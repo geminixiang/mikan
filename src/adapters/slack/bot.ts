@@ -1625,7 +1625,7 @@ export class SlackMessagingBot implements MessagingBot {
   private async backfillChannel(
     channelId: string,
     upperBoundTs?: string,
-  ): Promise<{ count: number; threads: string[] }> {
+  ): Promise<{ count: number; threads: string[]; fetched: number; oldest: string | undefined }> {
     const existingTs = await this.getExistingTimestamps(channelId);
 
     let lastLoggedTs: string | undefined;
@@ -1660,7 +1660,7 @@ export class SlackMessagingBot implements MessagingBot {
       msg.ts && msg.thread_ts === msg.ts && (msg.reply_count ?? 0) > 0 ? [msg.ts] : [],
     );
     const count = await this.recordBackfilled(channelId, allMessages.toReversed(), existingTs);
-    return { count, threads };
+    return { count, threads, fetched: allMessages.length, oldest: lastLoggedTs };
   }
 
   private async readThreadReplies(
@@ -1737,11 +1737,14 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   private readHistoryOnJoin(channelId: string, joinTs: string): void {
+    log.logInfo(`[${channelId}] Joined at ${joinTs}`);
     if (this.joinReads.has(channelId)) return;
     const read = this.backfillChannel(channelId, joinTs)
       .then(
-        ({ count, threads }) => {
-          if (count > 0) log.logInfo(`[${channelId}] Recorded ${count} earlier messages`);
+        ({ count, threads, fetched, oldest }) => {
+          log.logInfo(
+            `[${channelId}] Read ${fetched} messages before the join (after ${oldest ?? "the start"}); recorded ${count}, ${threads.length} threads`,
+          );
           if (threads.length > 0) void this.readJoinThreads(channelId, threads, joinTs);
         },
         (error) => {
