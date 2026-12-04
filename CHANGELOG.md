@@ -11,6 +11,13 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-04
+
+Upgrading from 1.5.x also takes the changes of 1.6.0-beta.0 below, including its breaking changes.
+Back up the state directory (`~/.mikan`) before upgrading: Pi migrates its storage on first start,
+and an earlier version cannot open it afterwards. Start the daemon with `--sandbox=oci`, the new
+default, if it ran `host` or `container:<name>`.
+
 ### Added
 
 - mikan reads a Slack channel's earlier messages when it is invited (ADR 0035): up to 3,000
