@@ -60,3 +60,7 @@ The fix moved to A2 and made `backfillChannel` ignore logged messages newer than
 J5's context grows by about 27,000 characters because the bootstrap seeds up to 200 of the earlier top-level messages from the last 14 days; that is the improvement, bounded by the existing limits. Accepted: a message sent right after an invite waits for the history read and its attachments' downloads before it is logged and run.
 
 Real Slack after the change (local daemon, fresh state, QA workspace): S-025 passed in 6.2 s, and S-004 in the long-lived QA channel passed in 3.0 s, down from 89 s under A1.
+
+## Thread replies (2026-12-04, after release 1.6.0)
+
+The first production channel that asked for its history (a channel created two days earlier) held 127 messages, 96 of them thread replies, 11 threads in all. The join read had recorded only top-level messages and thread parents. The join read now also calls `conversations.replies` for each thread parent with `reply_count > 0`, newest first, at most 200 threads (`JOIN_THREAD_LIMIT`), after the top-level read resolves, so messages sent meanwhile wait only for the top-level read. The busiest QA channel has 1,530 threads; at `conversations.replies`' tier 3 limit (about 50 calls a minute) reading all of them would take about half an hour, which the limit avoids. Rate-limited calls are retried by the Slack SDK's default retry policy. The startup backfill is unchanged: it still reads top-level messages only.

@@ -47,9 +47,15 @@ export function readOfficeLog(office: Pick<Office, "logPath">): ConversationLogM
   for (const [index, line] of raw.split("\n").entries()) {
     if (!line.trim()) continue;
     const entry = parseLogLine(line, office.logPath, index + 1);
-    if (entry) entries.push(entry);
+    if (entry) entries.push(withoutOwnThread(entry));
   }
   return entries;
+}
+
+function withoutOwnThread(entry: ConversationLogMessage): ConversationLogMessage {
+  if (entry.threadTs === undefined || entry.threadTs !== entry.ts) return entry;
+  const { threadTs: _ownThread, ...topLevel } = entry;
+  return topLevel;
 }
 
 function parseLogLine(

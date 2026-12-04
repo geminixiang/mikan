@@ -22,6 +22,15 @@ afterEach(() => {
 });
 
 describe("office log", () => {
+  test("reads a thread parent that a backfill marked with its own ts as a top-level message", () => {
+    office.ensure();
+    appendFileSync(
+      office.logPath,
+      `${JSON.stringify({ ts: "1.0", threadTs: "1.0", user: "U1", text: "parent" })}\n`,
+    );
+    expect(readOfficeLog(office)).toEqual([{ ts: "1.0", user: "U1", text: "parent" }]);
+  });
+
   test("reads back what was appended, in order", () => {
     appendOfficeLog(office, { ts: "1.0", user: "U1", text: "hi", isMessagingBot: false });
     appendBotResponseLog(office, {

@@ -107,7 +107,12 @@ interface SlackIncomingMessage {
   files?: Array<{ name: string; url_private_download?: string; url_private?: string }>;
 }
 
-type SlackHistoryMessage = Omit<SlackIncomingMessage, "channel" | "ts"> & { ts?: string };
+type SlackHistoryMessage = Omit<SlackIncomingMessage, "channel" | "ts"> & {
+  ts?: string;
+  reply_count?: number;
+};
+
+const JOIN_THREAD_LIMIT = 200;
 
 function hasMessageContent(message: SlackHistoryMessage, includeBlocks = true): boolean {
   const content: Array<string | unknown[] | undefined> = [message.text, message.files];
@@ -1617,7 +1622,10 @@ export class SlackMessagingBot implements MessagingBot {
     );
   }
 
-  private async backfillChannel(channelId: string, upperBoundTs?: string): Promise<number> {
+  private async backfillChannel(
+    channelId: string,
+    upperBoundTs?: string,
+  ): Promise<{ count: number; threads: string[] }> {
     const existingTs = await this.getExistingTimestamps(channelId);
 
     let lastLoggedTs: string | undefined;
@@ -1648,14 +1656,57 @@ export class SlackMessagingBot implements MessagingBot {
       pageCount++;
     } while (cursor && pageCount < maxPages);
 
-    const relevantMessages = allMessages.filter((msg) => {
+    const threads = allMessages.flatMap((msg) =>
+      msg.ts && msg.thread_ts === msg.ts && (msg.reply_count ?? 0) > 0 ? [msg.ts] : [],
+    );
+    const count = await this.recordBackfilled(channelId, allMessages.toReversed(), existingTs);
+    return { count, threads };
+  }
+
+  private async readThreadReplies(
+    channelId: string,
+    threads: readonly string[],
+    upperBoundTs: string,
+  ): Promise<number> {
+    const existingTs = await this.getExistingTimestamps(channelId);
+    let count = 0;
+    for (const thread of threads) {
+      const replies: SlackHistoryMessage[] = [];
+      let cursor: string | undefined;
+      do {
+        const result = await this.webClient.conversations.replies({
+          channel: channelId,
+          ts: thread,
+          latest: upperBoundTs,
+          inclusive: false,
+          limit: 1000,
+          cursor,
+        });
+        replies.push(...((result.messages ?? []) as SlackHistoryMessage[]));
+        cursor = result.response_metadata?.next_cursor;
+      } while (cursor);
+      count += await this.recordBackfilled(
+        channelId,
+        replies.filter((msg) => msg.ts !== thread),
+        existingTs,
+      );
+    }
+    return count;
+  }
+
+  private async recordBackfilled(
+    channelId: string,
+    messages: readonly SlackHistoryMessage[],
+    existingTs: Set<string>,
+  ): Promise<number> {
+    const relevantMessages = messages.filter((msg) => {
       if (!msg.ts || existingTs.has(msg.ts)) return false;
       return this.isBackfillableMessage(msg);
     });
 
-    relevantMessages.reverse();
-
-    for (const msg of relevantMessages) {
+    for (const listed of relevantMessages) {
+      existingTs.add(listed.ts!);
+      const msg = listed.thread_ts === listed.ts ? { ...listed, thread_ts: undefined } : listed;
       const isMikanMessage = msg.user === this.botUserId;
       const isExternalMessagingBotMessage = !isMikanMessage && hasBotIdentity(msg);
       if (isExternalMessagingBotMessage) {
@@ -1689,8 +1740,9 @@ export class SlackMessagingBot implements MessagingBot {
     if (this.joinReads.has(channelId)) return;
     const read = this.backfillChannel(channelId, joinTs)
       .then(
-        (count) => {
+        ({ count, threads }) => {
           if (count > 0) log.logInfo(`[${channelId}] Recorded ${count} earlier messages`);
+          if (threads.length > 0) void this.readJoinThreads(channelId, threads, joinTs);
         },
         (error) => {
           log.logWarning(`Failed to record earlier messages of ${channelId}`, String(error));
@@ -1698,6 +1750,23 @@ export class SlackMessagingBot implements MessagingBot {
       )
       .finally(() => this.joinReads.delete(channelId));
     this.joinReads.set(channelId, read);
+  }
+
+  private async readJoinThreads(
+    channelId: string,
+    threads: readonly string[],
+    joinTs: string,
+  ): Promise<void> {
+    try {
+      const read = threads.slice(0, JOIN_THREAD_LIMIT);
+      const count = await this.readThreadReplies(channelId, read, joinTs);
+      const skipped = threads.length - read.length;
+      log.logInfo(
+        `[${channelId}] Recorded ${count} replies in ${read.length} earlier threads${skipped > 0 ? `; ${skipped} older threads not read` : ""}`,
+      );
+    } catch (error) {
+      log.logWarning(`Failed to record earlier thread replies of ${channelId}`, String(error));
+    }
   }
 
   private afterJoinRead(channelId: string): Promise<void> {
@@ -1719,7 +1788,7 @@ export class SlackMessagingBot implements MessagingBot {
     let totalMessages = 0;
     for (const [channelId, channel] of channelsToBackfill) {
       try {
-        const count = await this.backfillChannel(channelId, upperBoundTs);
+        const { count } = await this.backfillChannel(channelId, upperBoundTs);
         if (count > 0) log.logBackfillChannel(channel.name, count);
         totalMessages += count;
       } catch (error) {

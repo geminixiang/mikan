@@ -13,6 +13,9 @@ change in a minor release.
 
 ### Changed
 
+- When mikan is invited to a Slack channel, it also reads the replies of earlier threads, for at
+  most the 200 newest threads, after the top-level messages and without holding messages sent
+  meanwhile. In the first channel that asked for history, 86% of the messages were thread replies.
 - The system prompt says how to find a public channel's log: a channel's office directory under
   `/workspace/public/` contains its lowercased channel ID, and its `log.jsonl` holds the channel's
   messages and thread replies. Asked in a direct message to summarize a public channel, the model
@@ -34,6 +37,10 @@ change in a minor release.
 
 ### Fixed
 
+- A Slack thread parent recorded by backfill was treated as a message inside its own thread, so it
+  stayed out of the channel's session: Slack's history gives a parent a `thread_ts` equal to its own
+  `ts`, and backfill copied it. Backfill now records a parent as top-level, and reading the log treats
+  such records written earlier the same way (327 records in 49 production offices).
 - A one-shot event scheduled more than 24.8 days ahead fired as soon as it was created: the
   scheduler passed its delay to `setTimeout`, which Node treats as 1 ms above 2^31 - 1 ms. Such an
   event now waits in steps of at most that length.

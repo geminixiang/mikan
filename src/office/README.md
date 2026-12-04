@@ -50,13 +50,13 @@ objects that used to carry a workspace root plus a conversation id plus a
 state dir now carry one `office` field, and callers read `office.dir`,
 `office.key`, `office.stateDir` from it. The main crossings:
 
-| Consumer              | Entry point                                                                                                         |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| conversation settings | `conversationSettingsPath(office)`, `resolveConversationSettings(office)` (`src/settings/index.ts`)                 |
-| workspace projection  | `resolveWorkspaceProjection(office)` (`src/office/projection.ts`)                                                   |
-| conversation vault    | vault key = `officeKey(address)` (`src/vault/`)                                                                     |
-| chat log              | `appendOfficeLog`, `appendBotResponseLog`, `readOfficeLog` (`log.ts`); the record shape is `ConversationLogMessage` |
-| attachments           | `saveIncomingAttachments(office, …)` (`src/adapters/shared.ts`)                                                     |
+| Consumer              | Entry point                                                                                                                                                                                                                                                                        |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| conversation settings | `conversationSettingsPath(office)`, `resolveConversationSettings(office)` (`src/settings/index.ts`)                                                                                                                                                                                |
+| workspace projection  | `resolveWorkspaceProjection(office)` (`src/office/projection.ts`)                                                                                                                                                                                                                  |
+| conversation vault    | vault key = `officeKey(address)` (`src/vault/`)                                                                                                                                                                                                                                    |
+| chat log              | `appendOfficeLog`, `appendBotResponseLog`, `readOfficeLog` (`log.ts`); the record shape is `ConversationLogMessage`. A record whose `threadTs` is its own `ts` is read as top-level: Slack's history marks a thread parent that way, and backfills before 1.7.1 wrote it unchanged |
+| attachments           | `saveIncomingAttachments(office, …)` (`src/adapters/shared.ts`)                                                                                                                                                                                                                    |
 
 `officeStateDir(stateDir, address)` covers migration and settings surfaces
 that genuinely hold no Office.

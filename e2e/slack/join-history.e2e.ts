@@ -16,7 +16,7 @@ describe.skipIf(!ctx)("Slack channel join", () => {
   const { client, env } = ctx;
 
   it.skipIf(!env.mikanBotUserId)(
-    "S-025 mikan reads messages posted before it was invited",
+    "S-025 mikan reads messages and thread replies posted before it was invited",
     async () => {
       const botUserId = env.mikanBotUserId;
       if (!botUserId) return;
@@ -31,6 +31,12 @@ describe.skipIf(!ctx)("Slack channel join", () => {
           channel,
           `Before mikan joined, we agreed the release code name is ${code}.`,
         );
+        const replyTs = await postMessage(
+          client,
+          channel,
+          `In the thread: the demo deadline is ${code}-FRIDAY.`,
+          earlierTs,
+        );
         await client.conversations.invite({ channel, users: botUserId });
 
         const recorded = await waitForLocalLogMessage({
@@ -43,6 +49,17 @@ describe.skipIf(!ctx)("Slack channel join", () => {
         expect(recorded, "the message posted before the invite is not in the office log").toBe(
           true,
         );
+        const recordedReply = await waitForLocalLogMessage({
+          workingDir: env.workingDir,
+          channel,
+          ts: replyTs,
+          timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,
+          pollMs: env.pollMs,
+        });
+        expect(
+          recordedReply,
+          "the thread reply posted before the invite is not in the office log",
+        ).toBe(true);
 
         const startedAt = nowSeconds();
         const rootTs = await postMessage(

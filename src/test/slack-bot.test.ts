@@ -1834,6 +1834,20 @@ describe("SlackMessagingBot backfill", () => {
     ]);
   });
 
+  test("backfill records a thread parent as a top-level message", async () => {
+    const entries = await backfillC123(
+      { handler: makeHandler() },
+      async () => ({
+        ok: true,
+        messages: [
+          { user: "U1", text: "parent", ts: "1000.0001", thread_ts: "1000.0001", reply_count: 3 },
+        ],
+      }),
+      1,
+    );
+    expect(entries.map((entry) => [entry.text, entry.threadTs])).toEqual([["parent", undefined]]);
+  });
+
   test("backfill preserves threadTs for thread replies", async () => {
     const entries = await backfillC123(
       {
@@ -1950,6 +1964,54 @@ describe("SlackMessagingBot backfill", () => {
     expect(readLogEntries(workspace, "C123").map((entry) => entry.text)).toEqual([
       "what did we decide?",
     ]);
+  });
+
+  test("mikan joining a channel also records the replies of earlier threads", async () => {
+    const handler = makeHandler();
+    const harness = await startSlackHarness({ handler, workspace, auth: { user_id: "B123" } });
+    vi.mocked(harness.web.conversations.history).mockResolvedValue({
+      ok: true,
+      messages: [
+        { user: "U1", text: "plain earlier", ts: "1000.0002" },
+        {
+          user: "U1",
+          text: "thread parent",
+          ts: "1000.0001",
+          thread_ts: "1000.0001",
+          reply_count: 2,
+        },
+      ],
+    });
+    vi.mocked(harness.web.conversations.replies).mockResolvedValue({
+      ok: true,
+      messages: [
+        { user: "U1", text: "thread parent", ts: "1000.0001", thread_ts: "1000.0001" },
+        { user: "U2", text: "first reply", ts: "1000.0003", thread_ts: "1000.0001" },
+        { user: "U3", text: "second reply", ts: "1000.0004", thread_ts: "1000.0001" },
+      ],
+    });
+
+    await harness.socket.deliver("message", {
+      event: { subtype: "channel_join", user: "B123", channel: "C123", ts: "1001.0000" },
+      ack: makeAck(),
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        readLogEntries(workspace, "C123")
+          .map((entry) => [entry.text, entry.threadTs])
+          .toSorted(),
+      ).toEqual([
+        ["first reply", "1000.0001"],
+        ["plain earlier", undefined],
+        ["second reply", "1000.0001"],
+        ["thread parent", undefined],
+      ]),
+    );
+    expect(harness.web.conversations.replies).toHaveBeenCalledTimes(1);
+    expect(harness.web.conversations.replies).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "C123", ts: "1000.0001" }),
+    );
   });
 
   test("mikan joining a channel records the channel's earlier messages once", async () => {
