@@ -1,11 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { ENV_MANIFEST, readEnv } from "../../env-manifest.js";
-import type {
-  ToolExecutionApi,
-  ToolExecutionResult,
-  ToolRegistration,
-} from "@earendil-works/pi-durable";
+import type { ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 
 const MIN_SECRET_LENGTH = 8;
 
@@ -85,7 +81,7 @@ export function withSecretRedaction(tool: ToolRegistration): ToolRegistration {
     const secrets = collectSecretEntries();
     if (secrets.length === 0) return original(args, api, context);
     const redacting = redactingApi(api, secrets);
-    let result: ToolExecutionResult;
+    let result: Awaited<ReturnType<typeof original>>;
     try {
       result = await original(args, redacting.api, context);
     } catch (error) {
@@ -97,6 +93,7 @@ export function withSecretRedaction(tool: ToolRegistration): ToolRegistration {
     } finally {
       redacting.flush();
     }
+    if ("kind" in result) return result;
     return {
       ...result,
       output: result.output?.map((part): TextContent | ImageContent =>

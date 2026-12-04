@@ -11,6 +11,14 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded Pi to 1.8.0, all Pi packages pinned to that exact version. Pi migrates each office's
+  `sessions.db` to its storage schema version 3 on first open, so a state directory opened by this
+  version cannot be opened by 1.6.0; back up `~/.mikan` first. On a copy of a production state
+  directory (189 offices, 2.2 GB) every file migrated with unchanged row counts, the slowest in
+  215 ms. Each MCP server's tools are now one code-mode namespace of their own.
+
 ## [1.6.0] - 2026-12-04
 
 Upgrading from 1.5.x also takes the changes of 1.6.0-beta.0 below, including its breaking changes.

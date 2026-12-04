@@ -78,6 +78,9 @@ function createTestToolApi(options: TestToolOptions = {}): TestToolApi {
     snapshot: async () => undefined,
     snapshotAsOf: async () => undefined,
     watchDoc: async () => unsupported("watchDoc"),
+    wake: undefined,
+    checkpoint: undefined,
+    readSignal: async () => unsupported("readSignal"),
   };
   return { api, output: () => chunks.join(""), details, diagnostics };
 }
@@ -90,6 +93,7 @@ export async function runTestTool(
   const { api, output } = createTestToolApi(options);
   const context = options.signal ? withAbortSignal(options.signal, TEST_CONTEXT) : TEST_CONTEXT;
   const result = await tool.execute(args, api, context);
+  if ("kind" in result) throw new Error(`Test tool parked (${result.kind})`);
   return { ...result, content: result.output ?? [{ type: "text", text: output() }] };
 }
 

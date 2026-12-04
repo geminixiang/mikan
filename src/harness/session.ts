@@ -445,28 +445,33 @@ export class MikanAgentSession {
     const servers = this.sessionStore.mcpServers();
     const { conversation, registry, extensionName } = attached;
     const own = (id: ConversationId) => id === conversation.id;
+    const serverExtensions = servers.map((server) => {
+      const prefix = `mcp__${server.name}__`;
+      return defineExtension({
+        name: `${extensionName}/mcp/${server.name}`,
+        namespace: {
+          name: `mcp__${server.name}`,
+          description: server.description ?? `MCP server ${server.name}`,
+          instructions: server.instructions,
+        },
+        tools: registered.filter((tool) => tool.name.startsWith(prefix)),
+      });
+    });
+    const serverTools = new Set(
+      serverExtensions.flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),
+    );
+    const ownTools = registered.filter((tool) => !serverTools.has(tool.name));
     const added: Extension[] = [];
     if (registered.length > 0) {
-      added.push(
-        createCodemodeExtension({
-          sandbox: CODEMODE_SANDBOX,
-          namespaces: servers.map((server) => ({
-            name: `mcp__${server.name}`,
-            description: server.description,
-            instructions: server.instructions,
-            prefix: `mcp__${server.name}__`,
-          })),
-          models: false,
-        }),
-      );
+      added.push(createCodemodeExtension({ sandbox: CODEMODE_SANDBOX, models: false }));
     }
     if (registered.some((tool) => tool.deferred === true)) added.push(TOOL_SEARCH_EXTENSION);
     const addedTools = added.flatMap((extension) => extension.tools ?? []);
-    for (const extension of added) registry.install(extension);
+    for (const extension of [...serverExtensions, ...added]) registry.install(extension);
     registry.install(
       defineExtension({
         name: extensionName,
-        tools: registered,
+        tools: ownTools,
         sections: [
           section("mikan", (input) => (own(input.conversationId) ? this.systemPrompt : undefined), {
             tag: false,
@@ -483,7 +488,7 @@ export class MikanAgentSession {
       {
         model: { provider: this.model.provider, modelId: this.model.id },
         thinkingLevel: this.options.thinkingLevel,
-        extensions: [registry.snapshot().extension(extensionName)!, ...added],
+        extensions: [registry.snapshot().extension(extensionName)!, ...serverExtensions, ...added],
         tools: [...registered, ...addedTools],
       },
       context,
@@ -500,15 +505,15 @@ export class MikanAgentSession {
         beforeCompact: (_compaction, api) =>
           own(api.conversationId)
             ? this.beforeCompact(String(api.taskId))
-            : { decline: true as const },
+            : { kind: "decline" as const },
       }),
     ];
   }
 
-  private beforeCompact(taskId: string): { decline: true } | undefined {
+  private beforeCompact(taskId: string): { kind: "decline" } | undefined {
     if (!this.runActive) return undefined;
     if (this.runAborted || this.budgetExceededReason || this.callOverBudgetReason()) {
-      return { decline: true };
+      return { kind: "decline" };
     }
     this.tally.llmCalls += 1;
     this.activeRequest = { token: COMPACTION_REQUEST, runId: taskId };
