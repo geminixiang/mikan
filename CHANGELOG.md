@@ -11,6 +11,13 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
+Back up the state directory (`~/.mikan`) before upgrading: once this version opens it, 1.6.0 cannot.
+Every conversation directory in the workspace must be owned by the user mikan runs as. Since 1.6.0
+the sandbox's root has no capabilities and cannot write a directory another user owns; such an office
+fails every tool call with "The sandbox cannot write /workspace/<office>".
+
 ### Changed
 
 - Upgraded Pi to 1.8.0, all Pi packages pinned to that exact version. Pi migrates each office's
