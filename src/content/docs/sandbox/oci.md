@@ -49,7 +49,7 @@ The sandbox container has no Linux capabilities, so its root can use an office d
 - mikan runs as root with Docker or nerdctl, or
 - mikan runs as any user with a rootless engine such as Podman, which maps that user to the container's root.
 
-An unprivileged user on rootful Docker does not work: mikan removes the container it just created and reports that the sandbox cannot write the office. On macOS the engine's VM shares files without ownership, so any user works.
+An unprivileged user on rootful Docker does not work: mikan removes the container it just created and reports that the sandbox cannot write the office. On macOS the engine's VM shares files without ownership, so any user works. On Linux, mikan also logs at startup how many conversation directories another user owns, with the first five paths and the `chown` that fixes them; a state directory from an older daemon that ran as another user produces exactly this.
 
 ## Upgrading the sandbox image
 

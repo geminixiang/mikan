@@ -11,6 +11,13 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- On Linux, mikan logs at startup how many conversation directories another user owns, with the
+  first five paths and the `chown` that fixes them. The sandbox cannot write such a directory, so
+  every tool call there fails; in production, 74 of 307 directories left by an older daemon did this
+  after the upgrade to 1.6.0, and the first sign was a failed tool call.
+
 ### Changed
 
 - When mikan is invited to a Slack channel, it also reads the replies of earlier threads, for at

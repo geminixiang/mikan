@@ -84,6 +84,16 @@ export function officeStateDir(stateDir: string, address: OfficeAddress): string
   return join(stateDir, "conversations", officeKey(address));
 }
 
+export function officesNotOwnedBy(offices: readonly Office[], uid: number): string[] {
+  return offices.flatMap((office) => {
+    try {
+      return statSync(office.dir).uid === uid ? [] : [office.dir];
+    } catch {
+      return [];
+    }
+  });
+}
+
 export function sameOffice(left: OfficeAddress, right: OfficeAddress): boolean {
   const leftAddress = validateOfficeAddress(left);
   const rightAddress = validateOfficeAddress(right);

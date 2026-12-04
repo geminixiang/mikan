@@ -68,7 +68,12 @@ import { runMigrateCommand } from "./cli/migrate.js";
 import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import { formatPendingMigrations, pendingMigrations } from "./migrations/index.js";
-import { createOfficeAddress, createWorkspace, listRegisteredOffices } from "./office/index.js";
+import {
+  createOfficeAddress,
+  createWorkspace,
+  listRegisteredOffices,
+  officesNotOwnedBy,
+} from "./office/index.js";
 import { createConversationRuntime } from "./runtime/conversation-runtime.js";
 import type { McpServerConfig } from "./harness/types.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
@@ -266,6 +271,15 @@ for (const warning of retiredEnvWarnings()) {
   log.logWarning(
     "Environment variable that mikan ignores; remove it from ~/.mikan/mikan.env",
     warning,
+  );
+}
+const daemonUid = process.platform === "linux" ? process.getuid?.() : undefined;
+const foreignOffices =
+  daemonUid === undefined ? [] : officesNotOwnedBy(registeredOffices, daemonUid);
+if (foreignOffices.length > 0) {
+  log.logWarning(
+    `${foreignOffices.length} conversation directories are not owned by uid ${daemonUid}; their sandboxes cannot write them and every tool call there fails. Fix: chown -R $(id -u):$(id -g) <directory>`,
+    foreignOffices.slice(0, 5).join("\n"),
   );
 }
 for (const unused of findUnusedSettings(stateDir, registeredOffices)) {
