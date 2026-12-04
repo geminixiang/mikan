@@ -23,7 +23,7 @@ describe.skipIf(!ctx?.env.mikanBotUserId)("Slack thread stop routing", () => {
       workingDir: env.workingDir,
       threadTs: root,
       text: (delivery) =>
-        `<@${env.mikanBotUserId}> ${delivery} 請用 bash 執行 sleep 90，工具 label 必須是 ${marker}。不要先回覆完成，不要排程事件。`,
+        `<@${env.mikanBotUserId}> ${delivery} 請用 bash 在前景執行 sleep 90（不要用 bash_background），工具 label 必須是 ${marker}。不要先回覆完成，不要排程事件。`,
       timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,
       pollMs: env.pollMs,
     });

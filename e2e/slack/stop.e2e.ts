@@ -20,7 +20,7 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack stop", () => {
     await postMessage(
       client,
       env.channel,
-      `<@${botUserId}> e2e stop 測試：請使用 bash 執行 sleep 60，在等待期間不要先回覆完成。`,
+      `<@${botUserId}> e2e stop 測試：請使用 bash 在前景執行 sleep 60（不要用 bash_background），在等待期間不要先回覆完成。`,
     );
     await sleep(Math.min(8_000, Math.max(2_000, env.pollMs * 2)));
     await postMessage(client, env.channel, `<@${botUserId}> stop`);
