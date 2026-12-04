@@ -99,7 +99,6 @@ import { SlackReceipts } from "./receipts.js";
 
 const SLACK_EVENT_ANCHOR_TEXT = "Working on it...";
 const UNUSED_AGENT_EVENTS = [
-  "app_mention",
   "app_home_opened",
   "app_context_changed",
   "assistant_thread_started",
@@ -1070,6 +1069,7 @@ export class SlackMessagingBot implements MessagingBot {
       this.socketClient.on(event, (payload) =>
         this.intake.run(() => handle(withLoggedAck(event, payload))),
       );
+    on("app_mention", (payload) => this.handleMessageEvent(payload));
     on("message", (payload) => this.handleMessageEvent(payload));
     on("slash_commands", (payload) => this.handleSlashCommand(payload));
     for (const event of UNUSED_AGENT_EVENTS) on(event, ({ ack }) => void ack());

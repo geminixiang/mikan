@@ -19,6 +19,7 @@ description: Slack adapter 的 Socket Mode 事件、thread routing、Block Kit �
 
 Slack adapter 主要處理：
 
+- `app_mention`
 - `message`
 - Block Kit actions
 - assistant status API

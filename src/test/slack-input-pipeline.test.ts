@@ -187,6 +187,23 @@ test("a channel mention runs once under its occurrence ID, however Slack deliver
   expect(logged().filter((entry) => entry.ts === message.ts)).toHaveLength(1);
 });
 
+test("a mention in a group DM, which Slack sends only as app_mention, runs once", async () => {
+  const { handler, socket } = await boot();
+  const event = { ts: ago(0), user: "U1", text: `<@${BOT}> in a group DM`, channel: "G0123456789" };
+
+  const first = socket.deliver("app_mention", { event });
+  const again = socket.deliver("app_mention", { event });
+  await Promise.all([first.done, again.done]);
+
+  expect(again.ack).toHaveBeenCalled();
+  await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+  expect(runs(handler)[0]).toMatchObject({
+    text: "in a group DM",
+    address: { conversationId: "G0123456789" },
+    requestId: `slack:G0123456789:${event.ts}`,
+  });
+});
+
 test("after a restart a handled message is not run again, and one never seen runs however old", async () => {
   const first = await boot();
   const handled = mention("first question", ago(120));

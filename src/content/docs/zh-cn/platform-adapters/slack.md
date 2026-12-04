@@ -19,6 +19,7 @@ description: Slack 适配器的 Socket Mode 事件、话题路由、Block Kit �
 
 Slack 适配器主要处理：
 
+- `app_mention`
 - `message`
 - Block Kit 操作
 - assistant 状态 API

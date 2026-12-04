@@ -31,7 +31,7 @@ Slack event or history message
   -> submit                    pi-durable requestId = occurrence ID
 ```
 
-1. **One translation.** `normalizeSlackMessage` (`input.ts`) serves live events, history, and thread replies. A thread parent is top-level everywhere. A mention is a fact of the `message` event; the `app_mention` handler is removed and the event is only acknowledged. History and live share the live admission rule; the one deliberate difference is mikan's own messages, which a live event skips (the reply path logs them) and history records.
+1. **One translation.** `normalizeSlackMessage` (`input.ts`) serves live events, history, and thread replies. A thread parent is top-level everywhere. A mention is a fact of the message text; the separate `app_mention` handler is removed. `app_mention` and `message` events enter the same path and name the same occurrence, so the second one is a duplicate. `app_mention` stays an input because the manifest subscribes to no `message.mpim`: a mention in a group DM arrives only that way. History and live share the live admission rule; the one deliberate difference is mikan's own messages, which a live event skips (the reply path logs them) and history records.
 2. **Occurrence IDs.** A message is `slack:<channel>:<ts>`; a button tap is `slack:<channel>:action:<action_ts>`, Slack's own time for the tap. Scheduled events, job notices, slash commands, and continuations do not come through this path and keep their IDs.
 3. **Receipts are a host-only file.** `receipts.jsonl` in the office State dir, one line per sighting and per change (`id`, `ts`, `thread`, `decision`, `session`, `done`), mode 0600, pruned after seven days. The first sighting appends; any later delivery of that ID is acknowledged and dropped. `log.jsonl`, which the sandbox can write, is not asked.
 4. **Acknowledge right after the receipt**, before the judgement, the join gate, and downloads. A receipt that cannot be written is not acknowledged, so Slack redelivers.
@@ -61,7 +61,8 @@ Slack event or history message
 - A mention in a thread that was quiet for more than a day, sent while mikan was down, is still not read, as before.
 - A human history message with only blocks or attachments is now logged, as its live counterpart always was.
 - A tap's log `ts` is `action:<action_ts>` instead of `action:<milliseconds>`.
-- The Slack app manifest still subscribes to `app_mention`; removing it changes the installed app and is left to a later change.
+- The Slack app manifest is unchanged. Dropping `app_mention` would need `message.mpim` and the `mpim:history` scope, a change to the installed app.
+- An `app_mention` in a direct message, which mikan ignored, is now the duplicate of its `message` event.
 - `receipts.jsonl` grows by about 100 bytes per message and is rewritten when a receipt ages out.
 - Discord, Telegram, and GitHub are unchanged and keep their in-memory checks.
 

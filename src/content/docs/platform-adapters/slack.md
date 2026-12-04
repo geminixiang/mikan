@@ -19,6 +19,7 @@ description: Socket Mode events, thread routing, Block Kit, and response lifecyc
 
 The Slack adapter mainly handles:
 
+- `app_mention`
 - `message`
 - Block Kit actions
 - the assistant status API
