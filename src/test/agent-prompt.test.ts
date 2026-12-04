@@ -222,6 +222,24 @@ describe("sandbox environment description", () => {
     expect(prompt).not.toMatch(/saluting_face/);
   });
 
+  test("says how to find a public channel's log from another conversation", () => {
+    const workspace = createWorkspace({ root: workspaceDir, stateDir });
+    const office = workspace.office(createOfficeAddress("slack", "D123"));
+    const prompt = buildSystemPrompt({
+      workspacePath: workspaceDir,
+      office,
+      memory: "(no memory)",
+      platform: PLATFORM,
+      skills: [],
+      projection: resolveWorkspaceProjection(office),
+      scratch: NO_SCRATCH,
+    });
+
+    expect(prompt).toContain("office directory name contains its lowercased channel ID");
+    expect(prompt).toContain("| grep -i <channel ID>");
+    expect(prompt).toContain("its log.jsonl holds that channel's messages and thread replies");
+  });
+
   test("offers no way to answer a run without replying", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));

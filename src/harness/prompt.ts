@@ -233,12 +233,14 @@ function buildWorkspaceSkillsPrompt(
   const workspaceLayout = knowledgeReadOnly
     ? `${workspaceRoot}/ contains this private conversation's directory, read-only shared MEMORY.md and skills/, and read-only public/ with every public channel's office.`
     : `${workspaceRoot}/ contains this public conversation's directory, shared MEMORY.md and skills/, and read-only public/ with every public channel's office.`;
+  const publicOffices = `A public channel's office directory name contains its lowercased channel ID (\`ls ${workspaceRoot}/public | grep -i <channel ID>\`); its log.jsonl holds that channel's messages and thread replies.`;
   const skillStorageGuidance = knowledgeReadOnly
     ? `Store skills in \`${conversationPath}/skills/<name>/\`; shared \`${workspaceRoot}/skills/\` is read-only for this private office.`
     : `Store shared skills in \`${workspaceRoot}/skills/<name>/\` or conversation-specific skills in \`${conversationPath}/skills/<name>/\`.`;
 
   return `## Workspace Layout
 ${workspaceLayout}
+${publicOffices}
 ${workspaceRoot}/
 ├── MEMORY.md                    # Shared memory${knowledgeReadOnly ? " (read-only here)" : " (all public conversations)"}
 ├── skills/                      # Shared CLI tools${knowledgeReadOnly ? " (read-only here)" : " you create"}

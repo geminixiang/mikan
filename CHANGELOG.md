@@ -13,6 +13,10 @@ change in a minor release.
 
 ### Changed
 
+- The system prompt says how to find a public channel's log: a channel's office directory under
+  `/workspace/public/` contains its lowercased channel ID, and its `log.jsonl` holds the channel's
+  messages and thread replies. Asked in a direct message to summarize a public channel, the model
+  read that log in 6 of 6 runs, against 0 of 6 before, when it looked for a Slack connection instead.
 - Images that any tool returns, such as an MCP tool's screenshot or an `image()` in a code-mode
   script, are fitted to the model's image limits (2000x2000 pixels and 4.5 MB by default) before the
   model sees them, with pi-durable's `fit-images` extension. Only `read` did this before; a
