@@ -87,5 +87,6 @@ describe.skipIf(!ctx)("Slack channel join", () => {
         await client.conversations.archive({ channel }).catch(() => undefined);
       }
     },
+    240_000,
   );
 });
