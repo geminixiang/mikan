@@ -33,7 +33,7 @@ function withLabel(tool: ToolRegistration): ToolRegistration {
 
 let photonImages: Promise<ImageProcessor> | undefined;
 
-const READ_IMAGES: ImageProcessor = {
+export const IMAGE_PROCESSOR: ImageProcessor = {
   prepare: async (bytes, mimeType, limits) => {
     photonImages ??= createNodePhotonImages().catch((error: unknown) => {
       photonImages = undefined;
@@ -50,7 +50,7 @@ export function createSandboxTools(): ToolRegistration[] {
     },
   });
   return [
-    withLabel(createReadTool({ images: READ_IMAGES }) as ToolRegistration),
+    withLabel(createReadTool({ images: IMAGE_PROCESSOR }) as ToolRegistration),
     withLabel(createWriteTool() as ToolRegistration),
     withLabel(createEditTool() as ToolRegistration),
     withLabel(bash as ToolRegistration),

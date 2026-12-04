@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, expectTypeOf, test, vi } from "vitest";
@@ -328,6 +329,82 @@ test("codemode forwards an MCP tool's images only when the script emits them", a
   );
   expect(result?.role === "toolResult" ? result.content : []).toContainEqual(block);
 });
+
+function solidPng(width: number, height: number): string {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc32 = (bytes: Buffer) => {
+    let c = 0xffffffff;
+    for (const byte of bytes) c = crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const rows = Buffer.alloc((width * 3 + 1) * height, 0x80);
+  for (let y = 0; y < height; y++) rows[y * (width * 3 + 1)] = 0;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
+}
+
+test("images from any tool reach the model within its image limits", async () => {
+  const { faux, file, wrap } = setup({ models: [{ id: "faux-vision", input: ["text", "image"] }] });
+  const tool: ToolRegistration = {
+    name: "screenshot",
+    description: "Return a screenshot",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({
+      output: [{ type: "image", mimeType: "image/png", data: solidPng(2600, 1600) }],
+      details: {},
+    }),
+  };
+  const session = wrap(await openSessionAt(file), [tool]);
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("screenshot", { label: "Screenshot" }), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage("done"),
+  ]);
+  await session.prompt("take a screenshot");
+  const result = (await contextMessages(session)).find(
+    (message) => message.role === "toolResult" && message.toolName === "screenshot",
+  );
+  const image =
+    result?.role === "toolResult"
+      ? result.content.find((part) => part.type === "image")
+      : undefined;
+  expect(image).toBeDefined();
+  const bytes = Buffer.from(image?.type === "image" ? image.data : "", "base64");
+  const isPng = bytes.subarray(1, 4).toString() === "PNG";
+  const width = isPng ? bytes.readUInt32BE(16) : jpegWidth(bytes);
+  expect(width).toBeLessThanOrEqual(2000);
+});
+
+function jpegWidth(bytes: Buffer): number {
+  for (let i = 2; i < bytes.length - 9; i++) {
+    if (bytes[i] === 0xff && (bytes[i + 1] === 0xc0 || bytes[i + 1] === 0xc2)) {
+      return bytes.readUInt16BE(i + 7);
+    }
+  }
+  return Number.POSITIVE_INFINITY;
+}
 
 test("cancelling codemode aborts nested work and waits for its cleanup", async () => {
   const { faux, file, wrap } = setup();

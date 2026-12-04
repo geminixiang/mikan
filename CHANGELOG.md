@@ -11,6 +11,13 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- Images that any tool returns, such as an MCP tool's screenshot or an `image()` in a code-mode
+  script, are fitted to the model's image limits (2000x2000 pixels and 4.5 MB by default) before the
+  model sees them, with pi-durable's `fit-images` extension. Only `read` did this before; a
+  4000x3000 MCP screenshot reached the model as a 5.5 MB PNG and now arrives as a 0.5 MB JPEG.
+
 ### Fixed
 
 - A one-shot event scheduled more than 24.8 days ahead fired as soon as it was created: the
@@ -1085,74 +1092,5 @@ deployment guide, which lists what migrates, what does not, and what to check af
 
 - Hardened core writes; unified adapter retry and log helpers.
 - Eliminated duplication across adapters, vault, and Slack command factories (#53).
-- Session forks now anchor to raw split points.
-- Adapter-specific stop logic stays in adapters.
 
-### Fixed
-
-- Slack: tighten thread reply triggers.
-
-## [0.2.0-beta.3]
-
-### Added
-
-- Session view: Slack-aware session viewer with branching (#51).
-- Login: built-in credential presets and a redesigned credential portal.
-- Sandbox: image-mode container CPU/memory limits (#50), bridge network isolation, `ffmpeg` in the tools image.
-
-### Fixed
-
-- Discord: normalize thread sessions; queue follow-up messages; persistent channel sessions; hide usage summary by default.
-- Events: restore Slack synthetic notifications (#52).
-- Attachments: wait for downloads before the agent accesses them.
-
-## [0.2.0-beta.2]
-
-### Added
-
-- Per-user vault system for actor-scoped credential isolation (#24).
-- Managed image sandbox (`--sandbox=image:<image>`) (#47).
-- Login flow wired into the runtime; credential onboarding server (#32, #34).
-- Slack: `/pi-new` and `/pi-login` DM commands.
-- Events: actor-aware scheduling tool (#36, #39).
-
-### Changed
-
-- Internal contracts unified around "conversation" naming across adapter, store, config, log, and UI layers (#38, #41, #42, #43, #44, #46).
-
-### Fixed
-
-- Telegram: handle bare `stop` in shared chats; escape unsupported HTML entities.
-- Slack: queue follow-up messages per session.
-
-## [0.2.0-beta.1]
-
-### Added
-
-- File-backed credential vault (#31) and per-user vault routing (#33).
-- OAuth: GitHub redirect flow, scope parity with `gh` CLI, gcloud OAuth.
-- Sandbox: separate `stateDir` from `workspaceDir` to keep secrets out of sandboxes.
-
-### Security
-
-- Hardened vault writes, file permissions, and login flow.
-- Stopped leaking secrets in `docker exec` args.
-- Enforced vault sandbox isolation policy.
-
-### Changed
-
-- Renamed `docker` sandbox mode to `container` (breaking).
-- Replaced `DockerProvisioner` with `DockerContainerManager` + idle stop.
-
-## [0.2.0-beta.0]
-
-### Added
-
-- Sentry integration for error monitoring, tracing, and metrics (#21).
-- Persistent session management with in-thread replies (#18).
-- Telegram: native slash commands; private-chat session fix (#15).
-- `pi-coding-agent` extension loading (#12).
-
-## Earlier releases
-
-For releases prior to `0.2.0-beta.0` (i.e. the `0.1.x` line), see the [git tag history](https://github.com/geminixiang/mikan/tags).
+[Showing lines 1-1087 of 1159 (50.0KB limit). Use offset=1088 to continue.]

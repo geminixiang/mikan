@@ -50,17 +50,19 @@ import type {
 } from "./types.js";
 
 import * as log from "../log.js";
-import { withRequiredLabel } from "./tools/pi-tools.js";
+import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
 import { renderMcpServersSection } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
+import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { errorMessage } from "../unknown-values.js";
 
 const context: Context = BACKGROUND_CONTEXT;
 const COMPACTION_REQUEST = Symbol("compaction-request");
 const CODEMODE_SANDBOX = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
 const TOOL_SEARCH_EXTENSION = createToolSearchExtension();
+const FIT_IMAGES_EXTENSION = createFitImagesExtension(IMAGE_PROCESSOR);
 
 interface RunTally {
   usage: Usage;
@@ -461,7 +463,7 @@ export class MikanAgentSession {
       serverExtensions.flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),
     );
     const ownTools = registered.filter((tool) => !serverTools.has(tool.name));
-    const added: Extension[] = [];
+    const added: Extension[] = [FIT_IMAGES_EXTENSION];
     if (registered.length > 0) {
       added.push(createCodemodeExtension({ sandbox: CODEMODE_SANDBOX, models: false }));
     }

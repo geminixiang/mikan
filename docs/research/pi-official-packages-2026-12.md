@@ -50,6 +50,15 @@ mikan passes only allowlisted environment variables to the host process, so envi
 
 A 4,000x3,000 PNG (5.47 MB base64) in an MCP result. mikan passes it to the model unchanged, above the default limits (2,000 px, 4.5 MB). pi-durable `fitImages` with the Photon processor returns a 0.49 MB JPEG in 775 ms. mikan's `read` already fits images with Pi's processor; the gap is every other tool.
 
+Shipped: the session installs `createFitImagesExtension` with the processor `read` uses. Acceptance eval (`.workspace/images-fit-eval`, Slack bot, conversation runtime, a real stdio MCP server, faux vision model):
+
+| Case                                                 | main                                                      | After                                                       |
+| ---------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------------- |
+| F1 deferred MCP tool returns a 4000x3000 screenshot  | PNG 4000x3000, 5.47 MB                                    | JPEG 2000x1500, 0.49 MB, +0.75 s (first image loads Photon) |
+| F2 code-mode `image()` of a 2600x1600 MCP screenshot | PNG 2600x1600, 1.87 MB                                    | JPEG 2000x1231, 0.38 MB, +0.27 s                            |
+| F3 guard: a 200x100 image                            | unchanged                                                 | unchanged, same bytes                                       |
+| F4 code-mode `image()` of the 4000x3000 screenshot   | script fails: QuickJS `out of memory in regexp execution` | same (accepted: inside pi-codemode, before any hook)        |
+
 ### 4. Scheduled events and job watching as durable tasks
 
 `poc4-durable-schedule.ts`: three pi-durable tasks in an extension, on a SQLite file, with the Harness closed from +2.5 s to +4.5 s and reopened, as a daemon restart does. Delivery is a host callback, standing in for the platform's `enqueueEvent`, because an event still posts its anchor through the platform.
