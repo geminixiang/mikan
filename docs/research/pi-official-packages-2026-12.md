@@ -46,6 +46,18 @@ mikan's digest drops from 295 KB straight to under 1 KB although its budget is 5
 
 mikan passes only allowlisted environment variables to the host process, so environment secrets do not leak that way; the file system does, with the daemon user's rights (root in production).
 
+**Shipped (prompt and exposure).** Production settings (2026-12-04): 50 conversation `open-connector` entries and one global Metabase entry, all HTTP; no stdio server and no `exposure`. The `mcp_servers` section and `exposure: "deferred"` were removed; each server is an extension with `mcpServerNamespace()`. Acceptance eval (`.workspace/mcp-eval`, Slack bot, conversation runtime, real stdio MCP servers):
+
+| Case                                                                                        | main         | After                                   |
+| ------------------------------------------------------------------------------------------- | ------------ | --------------------------------------- |
+| M1 two servers: times a server's description appears in the request                         | 2            | 1                                       |
+| M2 a server without a description is listed with its instructions' first line               | yes          | yes                                     |
+| M3 a code-mode script calls an MCP tool and the model gets the result                       | yes          | yes                                     |
+| M4 a server set to `exposure: "deferred"`: reachable from code mode / through `tool_search` | yes / yes    | yes / no (accepted: no production user) |
+| M5 20 servers of 15 tools: request size                                                     | 40,527 chars | 39,071 chars                            |
+
+Still open: result bounding (needs an eval on Metabase questions) and stdio servers in the sandbox (no production stdio server; a gap for other deployments).
+
 ### 2. Images
 
 A 4,000x3,000 PNG (5.47 MB base64) in an MCP result. mikan passes it to the model unchanged, above the default limits (2,000 px, 4.5 MB). pi-durable `fitImages` with the Photon processor returns a 0.49 MB JPEG in 775 ms. mikan's `read` already fits images with Pi's processor; the gap is every other tool.

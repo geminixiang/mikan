@@ -70,10 +70,10 @@ filter.
 
 ## Codemode
 
-`codemode` and `tool_search` are pi-durable's own
-(`@earendil-works/pi-durable/codemode` and `/tool-search`). `installRunTools`
-selects them next to the session's extension: `codemode` whenever the run has
-tools, `tool_search` only when a granted tool is `deferred`. One `CodemodeSandbox` (64-MiB heap) serves
+`codemode` is pi-durable's own (`@earendil-works/pi-durable/codemode`).
+`installRunTools` selects it next to the session's extension whenever the run
+has tools, with pi-durable's `fit-images` extension, which fits the images of
+every tool result to the model's limits with the processor `read` uses. One `CodemodeSandbox` (64-MiB heap) serves
 every script in the process; Pi gives scripts no deadline unless they set
 `timeout_ms`. `models.*` globals are off (`models: false`); images come from
 `generate_image`.
@@ -90,21 +90,20 @@ schema-less tool resolves to its text, images left out; a tool with
 result, so `tools.bash` gives `{ output, exitCode, ... }`.
 
 mikan supplies only the tool fields Pi reads: `subagent` has
-`callers: ["model"]`, so scripts cannot delegate; Pi's `codemode` and
-`tool_search` take no `label`, so the session's extension wraps them with a
+`callers: ["model"]`, so scripts cannot delegate; Pi's `codemode` takes no `label`, so the session's extension wraps them with a
 required one (`withRequiredLabel`).
 
-## MCP exposure and deferred discovery
+## MCP tools
 
-MCP tools carry their server's `exposure` as Pi fields, from `mcp.ts`
-([research](../../../docs/research/pi-codemode-mcp-design-2026-10.md)):
-`codemode` (default) tools have `callers: ["tools"]`, so they are never declared
-and are reached only from scripts; `deferred` tools are `deferred: true` and are
-declared once `tool_search` loads them. Each server becomes a codemode
-namespace (`mcp__<server>`, prefix `mcp__<server>__`) carrying its description
+MCP tools have `callers: ["tools"]`, from `mcp.ts`
+([research](../../../docs/research/pi-codemode-mcp-design-2026-10.md)), so they are
+never declared and are reached only from scripts. Each server is its own
+extension with a code-mode namespace (`mcp__<server>`) carrying its description
 and instructions. Ordinary platform and execution tools remain direct.
-Connections and `listTools()` still happen during runner construction; exposure
-changes declaration, not network connection or authorization.
+Connections and `listTools()` still happen during runner construction. The
+`exposure: "deferred"` setting, which declared a server's tools through
+`tool_search`, was removed with no production user; a settings file that still
+has it gets the startup warning for ignored settings.
 
 Every MCP tool declares a `CallToolResult` `structuredOutputSchema`. A script
 receives the complete result (`content`, `structuredContent`, `isError`) as the

@@ -44,7 +44,7 @@ describe("MCP connection rollback", () => {
     const store = await SessionStore.inMemory();
     await store.connectMcp({ service: { command: "unused" } });
     expect(store.mcpServers()).toEqual([
-      { name: "service", exposure: "codemode", instructions: "Use the service safely" },
+      { name: "service", instructions: "Use the service safely" },
     ]);
     await Promise.all([store.close(), store.close()]);
     expect(client.close).toHaveBeenCalledOnce();
@@ -111,7 +111,7 @@ describe("MCP connection rollback", () => {
   });
 });
 
-test("each request lists connected servers in an mcp_servers section, not their full guidance", async () => {
+test("each request names connected servers once, in code mode, without their full guidance", async () => {
   client.connect.mockReset().mockResolvedValue(undefined);
   client.listTools
     .mockReset()
@@ -144,9 +144,9 @@ test("each request lists connected servers in an mcp_servers section, not their 
       },
     ]);
     await session.prompt("hello");
-    expect(systemPrompt).toContain(
-      "<mcp_servers>\nMCP servers whose tools are not declared to you. Call the tools of `codemode` servers from codemode scripts.\n- mcp__service (codemode): Use the service safely.\n</mcp_servers>",
-    );
+    expect(systemPrompt).toContain("mcp__service");
+    expect(systemPrompt.split("Use the service safely.").length - 1).toBe(1);
+    expect(systemPrompt).not.toContain("<mcp_servers>");
     expect(systemPrompt).not.toContain("Page with cursors.");
   } finally {
     await store.close();

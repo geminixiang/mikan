@@ -18,6 +18,16 @@ change in a minor release.
   model sees them, with pi-durable's `fit-images` extension. Only `read` did this before; a
   4000x3000 MCP screenshot reached the model as a 5.5 MB PNG and now arrives as a 0.5 MB JPEG.
 
+### Removed
+
+- The `exposure: "deferred"` setting of an MCP server, which declared its tools to the model through
+  `tool_search`. No production deployment used it, and code mode already reaches every MCP tool: its
+  prompt section lists each server and declares tools within a token budget, and scripts find the
+  rest with `searchTools()`. A settings file that still sets `exposure` gets the startup warning for
+  settings mikan ignores, and the server's tools are reached from code mode.
+- The `mcp_servers` prompt section. Pi's code-mode section already names each server once, with the
+  first line of its description or instructions, so every server was described twice.
+
 ### Fixed
 
 - A one-shot event scheduled more than 24.8 days ahead fired as soon as it was created: the

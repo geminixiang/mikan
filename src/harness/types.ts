@@ -294,15 +294,11 @@ export interface McpServerConfig {
   url?: string;
   headers?: Record<string, string>;
   disabled?: boolean;
-  exposure?: McpExposure;
   description?: string;
 }
 
-export type McpExposure = "codemode" | "deferred";
-
 export interface McpServerSummary {
   name: string;
-  exposure: McpExposure;
   description?: string;
   instructions?: string;
 }

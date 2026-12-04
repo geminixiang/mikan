@@ -165,18 +165,16 @@ stdio or streamable-HTTP servers, namespaces tools as `mcp__<server>__<tool>`,
 and keeps each server's description and instructions. The session-owned
 `SessionStore.connectMcp()` acquires these capabilities under the session writer's
 lifetime and returns only the tools; the agent runner does not retain a separate
-cleanup handle. Each request carries Pi's `mcp_servers` prompt section, one line
-per server (`renderMcpServersSection`), in its own section so the base prompt
-stays cached; scripts read full instructions with `describeNamespace()`.
+cleanup handle. Each server is one extension with a Pi code-mode namespace
+(`mcpServerNamespace`): Pi's `codemode` section lists it once with the first line
+of its description or instructions, also before it has tools, and scripts read
+the full instructions with `describeNamespace()`.
 
 MCP tools are harness-native tools, so each call receives the turn's execution
-env. They connect at construction as before and are never declared by default
-(`codemode` exposure): codemode discovers and calls any currently granted MCP
-tool. A server with `exposure: "deferred"` also gets `tool_search`, which
-declares matches for the next model call. Loaded names follow the session branch, and a run offers only the
-ones its grants enable; direct platform/execution tools remain declared. See
-[tools/README.md](tools/README.md#mcp-exposure-and-deferred-discovery) for discovery and recovery
-contracts. `mcp-result.ts` converts a result's content blocks (`structuredContent`
+env. They connect at construction and are never declared to the model:
+codemode discovers and calls any currently granted MCP tool. Direct
+platform/execution tools remain declared. See
+[tools/README.md](tools/README.md#mcp-tools) for the contracts. `mcp-result.ts` converts a result's content blocks (`structuredContent`
 only when `content` is empty; binary resources and audio become one-line
 descriptions), re-serializes JSON text compactly, and bounds the text by Pi's
 `DEFAULT_MAX_BYTES`/`DEFAULT_MAX_LINES`, the same limits as `read` and `bash`.

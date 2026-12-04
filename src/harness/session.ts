@@ -51,17 +51,15 @@ import type {
 
 import * as log from "../log.js";
 import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
-import { renderMcpServersSection } from "./mcp.js";
+import { mcpServerNamespace } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
-import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { errorMessage } from "../unknown-values.js";
 
 const context: Context = BACKGROUND_CONTEXT;
 const COMPACTION_REQUEST = Symbol("compaction-request");
 const CODEMODE_SANDBOX = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
-const TOOL_SEARCH_EXTENSION = createToolSearchExtension();
 const FIT_IMAGES_EXTENSION = createFitImagesExtension(IMAGE_PROCESSOR);
 
 interface RunTally {
@@ -451,11 +449,7 @@ export class MikanAgentSession {
       const prefix = `mcp__${server.name}__`;
       return defineExtension({
         name: `${extensionName}/mcp/${server.name}`,
-        namespace: {
-          name: `mcp__${server.name}`,
-          description: server.description ?? `MCP server ${server.name}`,
-          instructions: server.instructions,
-        },
+        namespace: mcpServerNamespace(server),
         tools: registered.filter((tool) => tool.name.startsWith(prefix)),
       });
     });
@@ -467,7 +461,6 @@ export class MikanAgentSession {
     if (registered.length > 0) {
       added.push(createCodemodeExtension({ sandbox: CODEMODE_SANDBOX, models: false }));
     }
-    if (registered.some((tool) => tool.deferred === true)) added.push(TOOL_SEARCH_EXTENSION);
     const addedTools = added.flatMap((extension) => extension.tools ?? []);
     for (const extension of [...serverExtensions, ...added]) registry.install(extension);
     registry.install(
@@ -478,9 +471,6 @@ export class MikanAgentSession {
           section("mikan", (input) => (own(input.conversationId) ? this.systemPrompt : undefined), {
             tag: false,
           }),
-          section("mcp_servers", (input) =>
-            own(input.conversationId) ? renderMcpServersSection(servers) || undefined : undefined,
-          ),
         ],
         hooks: this.extensionHooks(own),
         wraps: addedTools.map((tool) => wrapTool(tool, withRequiredLabel)),

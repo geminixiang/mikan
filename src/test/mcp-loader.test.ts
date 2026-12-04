@@ -7,7 +7,7 @@ import { createReadTool } from "@earendil-works/pi-durable/tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { runTestTool } from "./tool-api.js";
 import { afterAll, describe, expect, it } from "vitest";
-import { loadMcpTools, renderMcpServersSection } from "../harness/mcp.js";
+import { loadMcpTools, mcpServerNamespace } from "../harness/mcp.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 const SERVER_SCRIPT = `
@@ -255,7 +255,6 @@ describe("loadMcpTools", () => {
       expect(result.servers).toEqual([
         {
           name: "open-connector",
-          exposure: "codemode",
           instructions: "Search for an action before executing it.",
         },
       ]);
@@ -305,47 +304,31 @@ describe("loadMcpTools", () => {
     }
   });
 
-  it("lists each server once in the prompt, not its tools or full instructions", async () => {
-    const section = renderMcpServersSection([
-      { name: "open-connector", exposure: "codemode", instructions: "Run actions.\nMore detail." },
-      { name: "docs", exposure: "deferred", description: "Search the product docs" },
-      { name: "quiet", exposure: "codemode" },
-    ]);
-    expect(section).toBe(
-      [
-        "MCP servers whose tools are not declared to you. Call the tools of `codemode` servers from codemode scripts. Load the tools of `tool_search` servers with `tool_search`.",
-        "- mcp__docs (tool_search): Search the product docs",
-        "- mcp__open-connector (codemode): Run actions.",
-        "- mcp__quiet (codemode)",
-      ].join("\n"),
-    );
-    expect(renderMcpServersSection([])).toBe("");
-    const many = Array.from({ length: 200 }, (_, index) => ({
-      name: `server-${String(index).padStart(3, "0")}`,
-      exposure: "codemode" as const,
-      description: "d".repeat(400),
-    }));
-    const bounded = renderMcpServersSection(many);
-    expect(bounded.length).toBeLessThanOrEqual(4096);
-    expect(bounded).toMatch(/- … \d+ more servers; find their tools with searchTools\(\)$/);
+  it("names each server's code-mode namespace with the first line of its description or instructions", () => {
+    expect(
+      mcpServerNamespace({ name: "open-connector", instructions: "Run actions.\nMore detail." }),
+    ).toEqual({
+      name: "mcp__open-connector",
+      description: "Run actions.",
+      instructions: "Run actions.\nMore detail.",
+    });
+    expect(mcpServerNamespace({ name: "docs", description: "Search the product docs" })).toEqual({
+      name: "mcp__docs",
+      description: "Search the product docs",
+      instructions: undefined,
+    });
+    expect(mcpServerNamespace({ name: "quiet" }).description).toBe("MCP server quiet");
   });
 
-  it("lets a server opt into tool_search and describe itself", async () => {
+  it("reaches every server's tools only from code-mode scripts", async () => {
     const result = await loadMcpTools({
-      test: {
-        command: process.execPath,
-        args: [serverPath],
-        exposure: "deferred",
-        description: "Test fixtures",
-      },
+      test: { command: process.execPath, args: [serverPath], description: "Test fixtures" },
     });
     try {
       expect(
-        result.tools.every((tool) => tool.deferred === true && tool.callers === undefined),
+        result.tools.every((tool) => tool.deferred === undefined && tool.callers?.[0] === "tools"),
       ).toBe(true);
-      expect(result.servers).toEqual([
-        { name: "test", exposure: "deferred", description: "Test fixtures" },
-      ]);
+      expect(result.servers).toEqual([{ name: "test", description: "Test fixtures" }]);
     } finally {
       await result.dispose();
     }
