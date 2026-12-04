@@ -34,7 +34,13 @@ Date: 2026-12-04. Question: can scheduled events (and later background job recor
 - **Wake for other work**: `onWake` also reports retries and other sleeps of an office; the host timer then opens that office for them too, which is the behavior those tasks expect but today get only while the storage happens to be open.
 - **Background job records** (`jobs.json`) follow the same pattern with a signal for the exit; out of scope for the first change.
 
-## Next steps (AGENTS.md)
+## Decision: not adopted (2026-12-04)
+
+Office storages close when idle, so durable sleeps need `onWake` plus a host-side wake index and a host timer that opens the office when due. That timer is a scheduler: the change would replace `scheduler.ts` (about 260 lines) and the event file store (about 150) with a wake keeper, an event task, a task-backed store, a delivery port into task phases, and a migration step, about the same amount of code, and add a wake index as new state. What drove the question, the 24.8-day overflow, is fixed in place (`4d903b2c`), and today's scheduler already fires a late one-shot at start and skips periodic runs missed in downtime. By the AGENTS.md bar (least new code, state, and special cases), keeping the scheduler wins.
+
+Revisit when office storages stay open for the process's life (then durable sleeps need no wake index), or when Pi offers a host-wide wake for many storages.
+
+## Next steps if revisited (AGENTS.md)
 
 1. Decide the delivery port (step 3), with a prototype.
 2. Acceptance eval on `main` first: an event created through the `event` tool fires at its time; a one-shot 30 days out does not fire early; a periodic event fires each period and skips runs missed during downtime; delete and update take effect; a one-shot due during downtime fires once at start; existing event files are migrated; Admin lists them.
