@@ -1935,6 +1935,92 @@ describe("SlackMessagingBot backfill", () => {
     );
     expect(logContent).toContain('"text":"ask <@U999> about this"');
   });
+
+  test("a first message from a channel mikan did not just join reads no history", async () => {
+    const handler = makeHandler();
+    const harness = await startSlackHarness({ handler, workspace });
+
+    await harness.socket.deliver("app_mention", {
+      event: { text: "<@B123> what did we decide?", channel: "C123", user: "U1", ts: "1001.0000" },
+      ack: makeAck(),
+    });
+
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+    expect(harness.web.conversations.history).not.toHaveBeenCalled();
+    expect(readLogEntries(workspace, "C123").map((entry) => entry.text)).toEqual([
+      "what did we decide?",
+    ]);
+  });
+
+  test("mikan joining a channel records the channel's earlier messages once", async () => {
+    const handler = makeHandler();
+    const harness = await startSlackHarness({ handler, workspace, auth: { user_id: "B123" } });
+    vi.mocked(harness.web.conversations.history).mockResolvedValue({
+      ok: true,
+      messages: [{ user: "U1", text: "before the invite", ts: "1000.0001" }],
+    });
+
+    await Promise.all([
+      harness.socket.deliver("message", {
+        event: {
+          subtype: "channel_join",
+          user: "B123",
+          text: "<@B123> has joined the channel",
+          channel: "C123",
+          ts: "1001.0000",
+        },
+        ack: makeAck(),
+      }),
+      harness.socket.deliver("message", {
+        event: {
+          text: "welcome",
+          channel: "C123",
+          user: "U1",
+          ts: "1001.0001",
+          channel_type: "channel",
+        },
+        ack: makeAck(),
+      }),
+    ]);
+
+    await vi.waitFor(() =>
+      expect(readLogEntries(workspace, "C123").map((entry) => entry.text)).toEqual([
+        "before the invite",
+        "welcome",
+      ]),
+    );
+    expect(harness.web.conversations.history).toHaveBeenCalledTimes(1);
+    expect(harness.web.conversations.history).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "C123", latest: "1001.0000" }),
+    );
+  });
+
+  test("a re-invite reads from the last message logged before the join, not from later ones", async () => {
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    office.ensure();
+    writeFileSync(
+      office.logPath,
+      [
+        { ts: "1000.0001", user: "U1", text: "before mikan left" },
+        { ts: "1001.0005", user: "U1", text: "delivered before the join message" },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n") + "\n",
+    );
+    const handler = makeHandler();
+    const harness = await startSlackHarness({ handler, workspace, auth: { user_id: "B123" } });
+
+    await harness.socket.deliver("message", {
+      event: { subtype: "channel_join", user: "B123", channel: "C123", ts: "1001.0000" },
+      ack: makeAck(),
+    });
+
+    await vi.waitFor(() =>
+      expect(harness.web.conversations.history).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: "C123", oldest: "1000.0001", latest: "1001.0000" }),
+      ),
+    );
+  });
 });
 
 describe("SlackMessagingBot attachments", () => {

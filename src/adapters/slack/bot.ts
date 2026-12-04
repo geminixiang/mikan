@@ -269,6 +269,7 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly queues = new MessagingQueueMap("Slack", () => this.stopped);
   private intake = new MessagingIntakeTracker("Slack");
   private readonly recentMessageKeys = new Set<string>();
+  private readonly joinReads = new Map<string, Promise<void>>();
   private eventScheduler: EventScheduler | null = null;
 
   private office(channelId: string): Office {
@@ -1197,6 +1198,7 @@ export class SlackMessagingBot implements MessagingBot {
     const isOwnMessage =
       event.user === this.botUserId || (!!this.botId && event.bot_id === this.botId);
     if (isOwnMessage) {
+      if (event.subtype === "channel_join") this.readHistoryOnJoin(event.channel, event.ts);
       ack();
       return false;
     }
@@ -1207,9 +1209,11 @@ export class SlackMessagingBot implements MessagingBot {
     if (isExternalMessage) {
       const supportedSubtype = BOT_MESSAGE_SUBTYPES.has(event.subtype);
       if (supportedSubtype && hasSlackContent) {
-        void this.logExternalMessagingBotMessage(event).catch((err) => {
-          log.logWarning("Failed to log Slack bot message", String(err));
-        });
+        void this.afterJoinRead(event.channel)
+          .then(() => this.logExternalMessagingBotMessage(event))
+          .catch((err) => {
+            log.logWarning("Failed to log Slack bot message", String(err));
+          });
       }
       ack();
       return false;
@@ -1521,6 +1525,7 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   private async logUserMessage(event: SlackEvent): Promise<Attachment[]> {
+    await this.afterJoinRead(event.channel);
     const user = this.users.get(event.user);
     let attachments: Attachment[] = [];
     let attachmentError: unknown;
@@ -1617,6 +1622,7 @@ export class SlackMessagingBot implements MessagingBot {
 
     let lastLoggedTs: string | undefined;
     for (const ts of existingTs) {
+      if (upperBoundTs && parseFloat(ts) >= parseFloat(upperBoundTs)) continue;
       if (!lastLoggedTs || parseFloat(ts) > parseFloat(lastLoggedTs)) lastLoggedTs = ts;
     }
 
@@ -1677,6 +1683,25 @@ export class SlackMessagingBot implements MessagingBot {
     }
 
     return relevantMessages.length;
+  }
+
+  private readHistoryOnJoin(channelId: string, joinTs: string): void {
+    if (this.joinReads.has(channelId)) return;
+    const read = this.backfillChannel(channelId, joinTs)
+      .then(
+        (count) => {
+          if (count > 0) log.logInfo(`[${channelId}] Recorded ${count} earlier messages`);
+        },
+        (error) => {
+          log.logWarning(`Failed to record earlier messages of ${channelId}`, String(error));
+        },
+      )
+      .finally(() => this.joinReads.delete(channelId));
+    this.joinReads.set(channelId, read);
+  }
+
+  private afterJoinRead(channelId: string): Promise<void> {
+    return this.joinReads.get(channelId) ?? Promise.resolve();
   }
 
   private async backfillAllChannels(upperBoundTs?: string): Promise<void> {

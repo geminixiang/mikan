@@ -13,6 +13,11 @@ change in a minor release.
 
 ### Added
 
+- mikan reads a Slack channel's earlier messages when it is invited (ADR 0035): up to 3,000
+  top-level messages from before the join, with their files, go into `log.jsonl`, and a message
+  sent meanwhile waits for them. The model sees them like any synced chat: the session starts with
+  the last 14 days, and `history` searches all of them. Thread replies under earlier messages are
+  not read, and a channel mikan joined while it was not running is not read.
 - Suggested replies on Slack (ADR 0034): a reply that hands the person something to use or choose
   from ends with up to two buttons holding what they would most likely send next. A tap sends that
   line as the tapping person's message and replaces the buttons with who tapped which line. The model writes them as lines
@@ -55,6 +60,8 @@ change in a minor release.
 
 ### Fixed
 
+- Slack startup backfill read nothing for a channel when a message arrived and was logged before
+  it ran; it now starts from the newest message logged before startup.
 - On Linux, an unprivileged user running mikan with rootful Docker or nerdctl got a sandbox that
   could not enter its office: every file read and write failed with `EACCES`. mikan now checks the
   mounts of a container it creates and reports the cause and the two fixes: run mikan as root, or
