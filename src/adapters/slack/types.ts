@@ -65,6 +65,7 @@ export interface SlackEvent {
   files?: Array<{ name?: string; url_private_download?: string; url_private?: string }>;
   attachments?: Attachment[];
   sessionKey?: string;
+  requestId?: string;
 }
 
 export interface SlackIncomingDispatch {

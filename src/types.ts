@@ -46,6 +46,7 @@ export interface ConversationMessage {
   text: string;
   attachments?: { name: string; localPath: string }[];
   threadTs?: string;
+  requestId?: string;
 }
 
 export interface ReplaceResponseOptions {
@@ -91,6 +92,7 @@ export interface ConversationEvent {
   text: string;
   attachments?: { name: string; localPath: string }[];
   sessionKey?: string;
+  requestId?: string;
 }
 
 export interface MessagingBot {

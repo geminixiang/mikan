@@ -76,6 +76,7 @@ interface RunOptions {
   budget?: BudgetSettings;
   tools?: ToolRegistration[];
   continueInterrupted?: boolean;
+  requestId?: string;
 }
 
 const ENTRY_PAGE_SIZE = 200;
@@ -277,7 +278,7 @@ export class MikanAgentSession {
       });
       status = options?.continueInterrupted
         ? await this.continueRun()
-        : await this.drive(attached, text, options?.images);
+        : await this.drive(attached, text, options);
     } catch (error) {
       runFailure = { error };
       status = "failed";
@@ -297,8 +298,13 @@ export class MikanAgentSession {
   private async drive(
     { harness, conversation }: AttachedSessionHarness,
     text: string,
-    images?: ImageContent[],
+    options?: RunOptions,
   ): Promise<SessionRunStatus> {
+    const requestId = options?.requestId;
+    if (requestId !== undefined && (await this.sessionStore.hasRequest(requestId))) {
+      return this.continueRun();
+    }
+    const images = options?.images;
     await this.sessionStore.whenContinued();
     const interrupted = (await harness.snapshot(LiveDoc, conversation.id, context))?.run;
     if (interrupted) {
@@ -308,7 +314,7 @@ export class MikanAgentSession {
     const content: string | (TextContent | ImageContent)[] =
       images && images.length > 0 ? [{ type: "text", text }, ...images] : text;
     const submission = await conversation.submit(
-      { type: "input", content, whenBusy: "reject" },
+      { type: "input", content, whenBusy: "reject", requestId },
       context,
     );
     if (this.runAborted) this.requestCancellation();

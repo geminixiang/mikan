@@ -29,6 +29,7 @@ export function createSlackAdapters(
       localPath: a.localPath,
     })),
     threadTs: event.thread_ts,
+    requestId: event.requestId,
   });
 
   const platform = slack.getMessagingInfo();

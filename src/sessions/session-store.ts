@@ -781,6 +781,18 @@ class CachedSessionInspection implements SessionInspection {
   }
 }
 
+async function admitted(
+  storage: OfficeStorage,
+  conversationId: ConversationId,
+  requestId: string,
+): Promise<boolean> {
+  const submission = await storage.harness.commit(
+    (tx) => tx.submissionByRequest(conversationId, requestId),
+    context,
+  );
+  return submission !== undefined;
+}
+
 async function withOfficeStorage<T>(
   office: Office,
   read: (storage: OfficeStorage) => Promise<T>,
@@ -872,6 +884,18 @@ export class SessionStore implements SessionInspection {
   static async exists(office: Office, key: string): Promise<boolean> {
     if (!existsSync(office.sessionsPath)) return false;
     return withOfficeStorage(office, async (storage) => (await storage.index())[key] !== undefined);
+  }
+
+  static async hasRequest(office: Office, key: string, requestId: string): Promise<boolean> {
+    if (!existsSync(office.sessionsPath)) return false;
+    return withOfficeStorage(office, async (storage) => {
+      const session = await lookupSession(storage, key);
+      return session !== undefined && admitted(storage, session.conversation.id, requestId);
+    });
+  }
+
+  hasRequest(requestId: string): Promise<boolean> {
+    return admitted(this.storage, this.conversation.id, requestId);
   }
 
   static async list(office: Office): Promise<SessionListing[]> {

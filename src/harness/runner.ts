@@ -285,6 +285,7 @@ async function driveSession(
   await session.prompt(prepared.userMessage, {
     images: prepared.imageAttachments.length > 0 ? prepared.imageAttachments : undefined,
     budget: isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined,
+    requestId: message.requestId,
   });
 }
 
