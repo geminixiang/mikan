@@ -311,7 +311,7 @@ test("thread stop keeps acknowledgement and settlement in the thread", async () 
 
 test("shared-channel bare thread stop reaches control intake and never replies top-level", async () => {
   faux.setResponses([callHold()]);
-  await socket.deliver("app_mention", {
+  await socket.deliver("message", {
     text: "<@BOT> wait",
     channel: "C123",
     user: "U1",

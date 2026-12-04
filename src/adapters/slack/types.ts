@@ -68,12 +68,51 @@ export interface SlackEvent {
   requestId?: string;
 }
 
-export interface SlackIncomingDispatch {
-  event: SlackEvent & { sessionKey: string };
-  ack: () => void;
-  preStartupLogPrefix: string;
-  isAddressed: () => Promise<boolean>;
-  magicWordAddressed?: boolean;
+export interface SlackRawMessage {
+  text?: string;
+  channel?: string;
+  user?: string;
+  ts?: string;
+  thread_ts?: string;
+  channel_type?: string;
+  subtype?: string;
+  bot_id?: string;
+  app_id?: string;
+  username?: string;
+  bot_profile?: { id?: string; app_id?: string; name?: string; real_name?: string };
+  blocks?: unknown[];
+  attachments?: unknown[];
+  files?: Array<{ name: string; url_private_download?: string; url_private?: string }>;
+  reply_count?: number;
+}
+
+export type SlackInputDelivery = "live" | "history";
+
+export interface SlackInput {
+  id: string;
+  channel: string;
+  ts: string;
+  thread: string | undefined;
+  delivery: SlackInputDelivery;
+  kind: "message" | "join";
+  sender: "human" | "mikan" | "bot";
+  user: string | undefined;
+  text: string;
+  mentionsMe: boolean;
+  direct: boolean;
+  message: SlackRawMessage;
+}
+
+export type SlackInputDecision = SlackReceiptDecision | "judge";
+
+export type SlackReceiptDecision = "run" | "stop" | "record";
+
+export type SlackReceiptClaim = "new" | "resumed";
+
+export interface SlackReceiptFacts {
+  id: string;
+  ts: string;
+  thread?: string;
 }
 
 export interface SlackUser {
@@ -113,6 +152,7 @@ export interface SlackEventAnchorRunPlan<T = SlackEvent> {
 
 export interface SlackBlockAction {
   action_id: string;
+  action_ts?: string;
   block_id?: string;
   type?: string;
   value?: string;

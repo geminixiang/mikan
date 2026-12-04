@@ -1,0 +1,380 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+const evaluateWithJevMock = vi.fn();
+vi.mock("../harness/jev.js", async () => {
+  const actual = await vi.importActual<typeof import("../harness/jev.js")>("../harness/jev.js");
+  return { ...actual, evaluateWithJev: (...args: unknown[]) => evaluateWithJevMock(...args) };
+});
+import type { MessagingEventHandler } from "../types.js";
+import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import type { Workspace } from "../office/types.js";
+import { SlackMessagingBot } from "../adapters/slack/bot.js";
+import type {
+  SlackRawMessage,
+  SlackSocketConnection,
+  SlackSocketEventArgs,
+  SlackWebApi,
+} from "../adapters/slack/types.js";
+import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
+import { SessionStore } from "../sessions/session-store.js";
+
+const CHANNEL = "C0123456789";
+const BOT = "UBOT";
+
+class FakeSlackSocket implements SlackSocketConnection {
+  private readonly listeners = new Map<string, Array<(args: SlackSocketEventArgs) => unknown>>();
+  on(event: string, listener: (args: SlackSocketEventArgs) => unknown): this {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
+    return this;
+  }
+  async start(): Promise<void> {}
+  async disconnect(): Promise<void> {}
+  deliver(event: string, args: Omit<SlackSocketEventArgs, "ack">) {
+    const ack = vi.fn(async () => {});
+    const done = Promise.all(
+      (this.listeners.get(event) ?? []).map((listener) => listener({ ...args, ack })),
+    );
+    return { ack, done };
+  }
+}
+
+function makeHandler(): MessagingEventHandler {
+  return {
+    isRunning: vi.fn().mockReturnValue(false),
+    getRunningSessions: vi.fn().mockReturnValue([]),
+    handleEvent: vi.fn(),
+    handleStop: vi.fn(),
+    forceStop: vi.fn(),
+    handleNewCommand: vi.fn(),
+  };
+}
+
+let dir: string;
+let workspace: Workspace;
+let slack: SlackRawMessage[];
+let bots: SlackMessagingBot[];
+let seq: number;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "mikan-slack-input-"));
+  const stateDir = join(dir, "state");
+  mkdirSync(stateDir);
+  createGlobalSettingsFile(stateDir);
+  workspace = createWorkspace({ root: join(dir, "ws"), stateDir });
+  slack = [];
+  bots = [];
+  seq = 0;
+  evaluateWithJevMock.mockReset();
+});
+
+afterEach(async () => {
+  await Promise.all(bots.map((bot) => bot.stop()));
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const office = () => workspace.office(createOfficeAddress("slack", CHANNEL));
+
+function ago(seconds: number): string {
+  seq += 1;
+  return `${(Date.now() / 1000 - seconds).toFixed(3)}${String(seq).padStart(3, "0")}`;
+}
+
+function said(message: SlackRawMessage): SlackRawMessage {
+  slack.push(message);
+  return message;
+}
+
+const mention = (text: string, ts = ago(0), thread_ts?: string): SlackRawMessage =>
+  said({ ts, user: "U1", text: `<@${BOT}> ${text}`, thread_ts });
+
+const within = (ts: string | undefined, oldest?: string, latest?: string, inclusive?: boolean) =>
+  ts !== undefined &&
+  (oldest === undefined || Number(ts) > Number(oldest) || (!!inclusive && ts === oldest)) &&
+  (latest === undefined || Number(ts) < Number(latest));
+
+function fakeWebApi(): SlackWebApi {
+  const ok = vi.fn(async () => ({ ok: true }));
+  return {
+    auth: { test: vi.fn(async () => ({ ok: true, user_id: BOT })) },
+    chat: { postMessage: ok, postEphemeral: ok, update: ok, delete: ok },
+    conversations: {
+      open: ok,
+      history: vi.fn(async (args) => ({
+        ok: true,
+        messages: slack
+          .filter((m) => !m.thread_ts || m.thread_ts === m.ts)
+          .filter((m) => within(m.ts, args?.oldest, args?.latest, args?.inclusive))
+          .toSorted((a, b) => Number(b.ts) - Number(a.ts)),
+      })),
+      replies: vi.fn(async (args) => ({
+        ok: true,
+        messages: slack.filter(
+          (m) =>
+            m.ts === args?.ts ||
+            (m.thread_ts === args?.ts && within(m.ts, args?.oldest, args?.latest, args?.inclusive)),
+        ),
+      })),
+      list: vi.fn(async (args) => ({
+        ok: true,
+        channels: args?.types === "im" ? [] : [{ id: CHANNEL, name: "general", is_member: true }],
+      })),
+    },
+    users: {
+      list: vi.fn(async () => ({ ok: true, members: [{ id: "U1", name: "ann", is_bot: false }] })),
+    },
+    reactions: { add: ok },
+    files: { uploadV2: vi.fn(async () => ({ ok: true, files: [] })) },
+    apiCall: ok,
+  } as SlackWebApi;
+}
+
+async function boot(handler = makeHandler()) {
+  const web = fakeWebApi();
+  const socket = new FakeSlackSocket();
+  const bot = new SlackMessagingBot(handler, {
+    appToken: "xapp-test",
+    botToken: "xoxb-test",
+    workspace,
+    webApi: web,
+    socket,
+  });
+  bots.push(bot);
+  await bot.start();
+  const deliver = (message: SlackRawMessage) =>
+    socket.deliver("message", { event: { ...message, channel: CHANNEL, channel_type: "channel" } });
+  return { bot, web, socket, handler, deliver };
+}
+
+function logged(): Array<{ ts?: string; text?: string; threadTs?: string }> {
+  const { logPath } = office();
+  if (!existsSync(logPath)) return [];
+  return readFileSync(logPath, "utf-8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+const runs = (handler: MessagingEventHandler) =>
+  vi.mocked(handler.handleEvent).mock.calls.map(([event]) => event);
+
+async function historyRead(web: SlackWebApi): Promise<void> {
+  await vi.waitFor(() => expect(web.conversations.history).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 30));
+}
+
+test("a channel mention runs once under its occurrence ID, however Slack delivers it", async () => {
+  const { handler, deliver, socket } = await boot();
+  const message = mention("check the build");
+
+  const first = deliver(message);
+  const appMention = socket.deliver("app_mention", { event: { ...message, channel: CHANNEL } });
+  const again = deliver(message);
+  await Promise.all([first.done, appMention.done, again.done]);
+
+  expect(first.ack).toHaveBeenCalled();
+  expect(appMention.ack).toHaveBeenCalled();
+  expect(again.ack).toHaveBeenCalled();
+  await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+  expect(runs(handler)[0]).toMatchObject({
+    text: "check the build",
+    sessionKey: CHANNEL,
+    requestId: `slack:${CHANNEL}:${message.ts}`,
+  });
+  expect(logged().filter((entry) => entry.ts === message.ts)).toHaveLength(1);
+});
+
+test("after a restart a handled message is not run again, and one never seen runs however old", async () => {
+  const first = await boot();
+  const handled = mention("first question", ago(120));
+  await first.deliver(handled).done;
+  await vi.waitFor(() => expect(first.handler.handleEvent).toHaveBeenCalledTimes(1));
+  await first.bot.stop();
+
+  const second = await boot();
+  await historyRead(second.web);
+  const unseen = { ts: ago(90), user: "U1", text: `<@${BOT}> sent while restarting` };
+  await second.deliver(handled).done;
+  await second.deliver(unseen).done;
+
+  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
+  expect(runs(second.handler)[0]).toMatchObject({ text: "sent while restarting" });
+  expect(logged().map((entry) => entry.text)).toEqual(["first question", "sent while restarting"]);
+});
+
+test("Slack is acknowledged before the auto-reply judgement, which is asked once", async () => {
+  office().ensure();
+  setSlackConversationAutoReply(office(), "jev");
+  let judge!: (value: unknown) => void;
+  evaluateWithJevMock.mockImplementation(() => new Promise((resolve) => (judge = resolve)));
+  const { handler, deliver } = await boot();
+  const message = said({ ts: ago(0), user: "U1", text: "can someone check the build?" });
+
+  const first = deliver(message);
+  await vi.waitFor(() => expect(evaluateWithJevMock).toHaveBeenCalledTimes(1));
+  expect(first.ack).toHaveBeenCalled();
+  const again = deliver(message);
+  await again.done;
+  judge({ answers: { addressed: { probability: 0.9 } } });
+  await first.done;
+
+  await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+  expect(evaluateWithJevMock).toHaveBeenCalledTimes(1);
+});
+
+test("a redelivered button tap runs once and is named by Slack's action time", async () => {
+  const { handler, socket } = await boot();
+  const body = {
+    actions: [{ action_id: "pick", value: "a", action_ts: "1700000000.000200" }],
+    container: { channel_id: CHANNEL, message_ts: "1699999999.000100" },
+    user: { id: "U1", username: "ann" },
+  };
+
+  await socket.deliver("block_actions", { body }).done;
+  const again = socket.deliver("block_actions", { body });
+  await again.done;
+
+  expect(again.ack).toHaveBeenCalled();
+  await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+  expect(runs(handler)[0]).toMatchObject({
+    ts: "action:1700000000.000200",
+    requestId: `slack:${CHANNEL}:action:1700000000.000200`,
+  });
+  expect(logged().map((entry) => entry.ts)).toEqual(["action:1700000000.000200"]);
+});
+
+test("a redelivered stop does not stop a run that started after it", async () => {
+  const handler = makeHandler();
+  vi.mocked(handler.isRunning).mockReturnValue(true);
+  vi.mocked(handler.getRunningSessions).mockReturnValue([
+    { address: createOfficeAddress("slack", CHANNEL), sessionKey: CHANNEL },
+  ] as ReturnType<MessagingEventHandler["getRunningSessions"]>);
+  const { deliver } = await boot(handler);
+  const stop = mention("stop");
+
+  await deliver(stop).done;
+  await deliver(stop).done;
+
+  expect(handler.handleStop).toHaveBeenCalledTimes(1);
+});
+
+test("after a restart only the newest mention of the last hour is answered, per session", async () => {
+  const first = await boot();
+  const seen = said({ ts: ago(3 * 3600), user: "U1", text: "seen before the outage" });
+  await first.deliver(seen).done;
+  await first.bot.stop();
+  mention("missed two hours ago", ago(2 * 3600));
+  mention("missed ten minutes ago", ago(600));
+  const newest = mention("missed five minutes ago", ago(300));
+  const parent = said({ ts: ago(240), user: "U1", text: "a new thread", reply_count: 1 });
+  parent.thread_ts = parent.ts;
+  const inThread = mention("missed in a thread", ago(200), parent.ts);
+  said({ ts: ago(100), user: "U1", text: "not for mikan" });
+
+  const second = await boot();
+
+  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(2));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(runs(second.handler).map((event) => [event.text, event.requestId])).toEqual([
+    ["missed five minutes ago", `slack:${CHANNEL}:${newest.ts}`],
+    ["missed in a thread", `slack:${CHANNEL}:${inThread.ts}`],
+  ]);
+  expect(logged().map((entry) => entry.text)).toEqual([
+    "seen before the outage",
+    "missed two hours ago",
+    "missed ten minutes ago",
+    "missed five minutes ago",
+    "a new thread",
+    "not for mikan",
+    "missed in a thread",
+  ]);
+  expect(logged().find((entry) => entry.text === "a new thread")?.threadTs).toBeUndefined();
+});
+
+test("a mention answered before an upgrade to receipts is not answered again", async () => {
+  const answered = mention("answered by the old version", ago(120));
+  office().ensure();
+  writeFileSync(
+    office().logPath,
+    `${JSON.stringify({ ts: answered.ts, user: "U1", text: "answered by the old version" })}\n`,
+  );
+
+  const { handler, web } = await boot();
+  await historyRead(web);
+
+  expect(handler.handleEvent).not.toHaveBeenCalled();
+  expect(logged()).toHaveLength(1);
+});
+
+async function leaveUnfinished(): Promise<SlackRawMessage> {
+  const handler = makeHandler();
+  vi.mocked(handler.handleEvent).mockReturnValue(new Promise(() => {}));
+  const first = await boot(handler);
+  await first.deliver(mention("long job", ago(60))).done;
+  await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+  const queued = mention("queued behind the long job", ago(30));
+  await first.deliver(queued).done;
+  void first.bot.stop();
+  bots.length = 0;
+  return queued;
+}
+
+test("a mention left queued when the process stopped runs after the restart, logged once", async () => {
+  const queued = await leaveUnfinished();
+  vi.spyOn(SessionStore, "hasRequest").mockImplementation(
+    async (_office, _key, requestId) => requestId !== `slack:${CHANNEL}:${queued.ts}`,
+  );
+
+  const second = await boot();
+
+  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(runs(second.handler)).toHaveLength(1);
+  expect(runs(second.handler)[0]).toMatchObject({ text: "queued behind the long job" });
+  expect(logged().filter((entry) => entry.ts === queued.ts)).toHaveLength(1);
+});
+
+test("an unfinished input the session already admitted is not run again", async () => {
+  await leaveUnfinished();
+  vi.spyOn(SessionStore, "hasRequest").mockResolvedValue(true);
+
+  const second = await boot();
+  await historyRead(second.web);
+
+  expect(second.handler.handleEvent).not.toHaveBeenCalled();
+});
+
+test("startup reads the replies of threads that were active in the last day", async () => {
+  const first = await boot();
+  const parent = said({ ts: ago(7200), user: "U1", text: "an older thread" });
+  await first.deliver(parent).done;
+  await first.deliver(said({ ts: ago(7100), thread_ts: parent.ts, user: "U1", text: "a reply" }))
+    .done;
+  await first.bot.stop();
+  const missed = mention("missed in the older thread", ago(120), parent.ts);
+
+  const second = await boot();
+
+  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
+  expect(runs(second.handler)[0]).toMatchObject({
+    text: "missed in the older thread",
+    thread_ts: parent.ts,
+    requestId: `slack:${CHANNEL}:${missed.ts}`,
+  });
+  expect(second.web.conversations.replies).toHaveBeenCalledWith(
+    expect.objectContaining({ channel: CHANNEL, ts: parent.ts }),
+  );
+});
+
+test("history read on a join is recorded and never answered", async () => {
+  const { handler, deliver } = await boot();
+  const earlier = mention("asked before mikan joined", ago(300));
+
+  await deliver({ ts: ago(10), user: BOT, text: "joined", subtype: "channel_join" }).done;
+
+  await vi.waitFor(() => expect(logged().map((entry) => entry.ts)).toEqual([earlier.ts]));
+  expect(handler.handleEvent).not.toHaveBeenCalled();
+});

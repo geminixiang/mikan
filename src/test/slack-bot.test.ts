@@ -669,7 +669,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
   async function occupyQueue(
     harness: SlackHarness,
     handler: MessagingEventHandler,
-    message: { eventName: "app_mention" | "message"; event: Record<string, string> },
+    message: { eventName: "message"; event: Record<string, string> },
   ): Promise<() => void> {
     const run = deferred();
     const calls = vi.mocked(handler.handleEvent).mock.calls.length;
@@ -688,12 +688,12 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     const harness = await startSlackHarness({ handler, workspace });
     const { web, socket } = harness;
     const release = await occupyQueue(harness, handler, {
-      eventName: "app_mention",
+      eventName: "message",
       event: { text: "<@B123> first request", channel: "C123", user: "U123", ts: "1001.0000" },
     });
     const ack = makeAck();
 
-    await socket.deliver("app_mention", {
+    await socket.deliver("message", {
       event: {
         text: "<@B123> second request",
         channel: "C123",
@@ -721,7 +721,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     const handler = makeHandler();
     const { socket } = await startSlackHarness({ handler, workspace });
 
-    await socket.deliver("app_mention", {
+    await socket.deliver("message", {
       event: {
         text: "<@B123> run `a &lt; b &amp;&amp; c &gt; d` literally &amp;lt;",
         channel: "C123",
@@ -1097,7 +1097,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     const { socket } = await startSlackHarness({ handler, workspace });
     const ack = makeAck();
 
-    await socket.deliver("app_mention", {
+    await socket.deliver("message", {
       event: {
         text: "<@B123>",
         channel: "C123",
@@ -1120,7 +1120,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     const { socket } = await startSlackHarness({ handler, workspace });
     const ack = makeAck();
 
-    await socket.deliver("app_mention", {
+    await socket.deliver("message", {
       event: {
         text: "<@B123> ask <@U999> about this",
         channel: "C123",
@@ -1142,12 +1142,12 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     const handler = makeHandler();
     const harness = await startSlackHarness({ handler, workspace });
     const release = await occupyQueue(harness, handler, {
-      eventName: "app_mention",
+      eventName: "message",
       event: { text: "<@B123> top-level request", channel: "C123", user: "U123", ts: "1001.0" },
     });
     const ack = makeAck();
 
-    await harness.socket.deliver("app_mention", {
+    await harness.socket.deliver("message", {
       event: {
         text: "<@B123> thread request",
         channel: "C123",
@@ -1839,7 +1839,7 @@ describe("SlackMessagingBot backfill", () => {
     return readLogEntries(workspace, "C123");
   }
 
-  test("backfill keeps distinct human, external-bot, and own-message admission rules", async () => {
+  test("backfill admits human and external-bot messages by the live rules, and mikan's own by user", async () => {
     const messages = [
       { user: "U_SELF", subtype: "message_changed" },
       { bot_id: "B_SELF", text: "own bot identity" },
@@ -1856,13 +1856,14 @@ describe("SlackMessagingBot backfill", () => {
     const entries = await backfillC123(
       { handler: makeHandler(), auth: { user_id: "U_SELF", bot_id: "B_SELF" } },
       async () => ({ ok: true, messages }),
-      4,
+      5,
     );
 
     expect(entries.map((entry) => [entry.ts, entry.user])).toEqual([
       ["1000.5", "external-bot"],
       ["1000.4", "bot:B_OTHER"],
       ["1000.3", "U1"],
+      ["1000.2", "U1"],
       ["1000.0", "bot"],
     ]);
   });
@@ -2006,7 +2007,7 @@ describe("SlackMessagingBot backfill", () => {
     const handler = makeHandler();
     const harness = await startSlackHarness({ handler, workspace });
 
-    await harness.socket.deliver("app_mention", {
+    await harness.socket.deliver("message", {
       event: { text: "<@B123> what did we decide?", channel: "C123", user: "U1", ts: "1001.0000" },
       ack: makeAck(),
     });
@@ -2164,7 +2165,7 @@ describe("SlackMessagingBot attachments", () => {
     const { socket } = await startSlackHarness({ handler, workspace, fetch });
 
     const ack = makeAck();
-    await socket.deliver("app_mention", {
+    await socket.deliver("message", {
       event: {
         text: "<@B123> 看這個檔案",
         channel: "C123",
@@ -2199,7 +2200,7 @@ describe("SlackMessagingBot attachments", () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response("clip"));
     const { socket } = await startSlackHarness({ handler, workspace, fetch });
 
-    await socket.deliver("app_mention", {
+    await socket.deliver("message", {
       event: {
         text: "<@B123> 看這個檔案",
         channel: "C123",
@@ -2225,7 +2226,7 @@ describe("SlackMessagingBot attachments", () => {
     );
     const { socket } = await startSlackHarness({ handler, workspace, fetch });
 
-    await socket.deliver("app_mention", {
+    await socket.deliver("message", {
       event: {
         text: "<@B123> 看這個檔案",
         channel: "C123",
