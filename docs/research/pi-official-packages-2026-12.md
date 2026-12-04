@@ -56,7 +56,18 @@ mikan passes only allowlisted environment variables to the host process, so envi
 | M4 a server set to `exposure: "deferred"`: reachable from code mode / through `tool_search` | yes / yes    | yes / no (accepted: no production user) |
 | M5 20 servers of 15 tools: request size                                                     | 40,527 chars | 39,071 chars                            |
 
-Still open: result bounding (needs an eval on Metabase questions) and stdio servers in the sandbox (no production stdio server; a gap for other deployments).
+**Result bounding: kept.** Real-model eval (`.workspace/mcp-bound-eval`, OpenRouter `openai/gpt-6-luna`): a 2,000-row, 295 KB Metabase-like result, three questions that need every row (top publisher by clicks, rows on one date, top campaign by clicks), five runs each, a real shell to read the spilled file.
+
+|                           | mikan `guardMcpToolResult` (digest) | pi-mcp `limitMcpContent` (head and tail) |
+| ------------------------- | ----------------------------------- | ---------------------------------------- |
+| Correct answers           | 14 / 15                             | 10 / 15                                  |
+| Tool calls per question   | 4.4                                 | 5.3                                      |
+| Input tokens per question | 3,483                               | 68,794                                   |
+| First result              | 900 bytes                           | 20.7 KB                                  |
+
+The digest shows the shape and points at the full file, and the model computes the answer from it; with 130 rows in view the model more often answered from them. mikan keeps its own bounding.
+
+Still open: stdio servers in the sandbox (no production stdio server; documented as running on the host for Marketplace presets).
 
 ### 2. Images
 
