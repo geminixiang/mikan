@@ -76,6 +76,9 @@ default, if it ran `host` or `container:<name>`.
 
 ### Removed
 
+- `sentry-cli` from the sandbox image. Its installer now ships Sentry CLI v4, which renames the
+  command and writes into `/root`, so the 1.6.0 image failed to build. The Sentry vault preset still
+  stores `SENTRY_AUTH_TOKEN` and `/root/.sentryclirc`; run the CLI with `npx @sentry/cli`.
 - Slack task threads (ADR 0032): the `start_task` and `task_status` tools, the canned replies to
   "is it done?", and steering a running turn with a follow-up message. The model does long work in
   the conversation where it was asked, and a message sent meanwhile is answered after it; before,

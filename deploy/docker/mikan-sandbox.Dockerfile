@@ -104,8 +104,6 @@ RUN export UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin \
   && uv tool install yt-dlp \
   && rm -rf /tmp/uv-cache
 
-RUN curl -fsSL https://sentry.io/get-cli/ | INSTALL_DIR=/usr/local/bin sh
-
 RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99mikan-sandbox \
   && chown root:root /var/cache/apt/archives/partial
 
