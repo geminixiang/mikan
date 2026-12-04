@@ -23,6 +23,10 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # A release publishes its version's image; a manual run on main republishes the version in
+    # package.json, for an image a release failed to publish.
+    env:
+      PUBLISH: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
 
     steps:
       - uses: actions/checkout@v5
@@ -85,7 +89,7 @@ jobs:
           fi
 
       - name: Log in to GHCR
-        if: github.event_name == 'release'
+        if: env.PUBLISH == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -93,7 +97,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build sandbox image for smoke test
-        if: github.event_name != 'release' || steps.reuse.outputs.digest == ''
+        if: env.PUBLISH != 'true' || steps.reuse.outputs.digest == ''
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -104,11 +108,11 @@ jobs:
           cache-from: type=gha
 
       - name: Smoke test sandbox image
-        if: github.event_name != 'release' || steps.reuse.outputs.digest == ''
+        if: env.PUBLISH != 'true' || steps.reuse.outputs.digest == ''
         run: scripts/smoke-sandbox-image.sh mikan-sandbox:smoke
 
       - name: Tag the reused image with this release
-        if: github.event_name == 'release' && steps.reuse.outputs.digest != ''
+        if: env.PUBLISH == 'true' && steps.reuse.outputs.digest != ''
         shell: bash
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
@@ -121,7 +125,7 @@ jobs:
           docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"
 
       - name: Build and push sandbox image
-        if: github.event_name == 'release' && steps.reuse.outputs.digest == ''
+        if: env.PUBLISH == 'true' && steps.reuse.outputs.digest == ''
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -140,7 +144,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Summarize published tags
-        if: github.event_name == 'release'
+        if: env.PUBLISH == 'true'
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
