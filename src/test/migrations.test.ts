@@ -20,6 +20,7 @@ import {
   recordAllMigrations,
   runMigrations,
 } from "../migrations/index.js";
+import { repairOfficeLogs } from "../migrations/office-log-repair.js";
 import type { Migration, MigrationContext } from "../migrations/types.js";
 import {
   createOfficeAddress,
@@ -132,6 +133,101 @@ function writeRelease053State(): void {
   write(join(piAgentDir, "models.json"), '{"providers":{}}\n');
   containers = [`mikan-sandbox-${DM.toLowerCase()}`, `mikan-sandbox-${dmKey}`, "unrelated"];
 }
+
+describe("office log repair", () => {
+  const repair = MIGRATIONS.filter((step) => step.id === "0014-office-log-repair");
+  function fixture() {
+    const office = createWorkspace({ root: workspaceRoot, stateDir }).office(
+      createOfficeAddress("slack", CHANNEL),
+    );
+    office.ensure();
+    return office;
+  }
+  test("repairs only unambiguous messages and keeps a byte-for-byte private backup", async () => {
+    const office = fixture();
+    const bot = { user: "bot", isBot: true, ts: "1", attachments: [] };
+    const human = { user: "U0123456789", ts: "2", text: "one", threadTs: "2", taskRoot: true };
+    const json = JSON.stringify;
+    const rows = [
+      json({ ...bot, text: "orange", date: "first" }),
+      json({ ...bot, text: " juice", date: "second" }),
+      json(human),
+      json({ ...bot, ts: "3", text: "a" }),
+      json({ ...bot, ts: "3", text: "a" }),
+      json({ ...bot, ts: "4", text: "a" }),
+      json({ ...bot, ts: "4", text: "ab" }),
+      json({ ...bot, ts: "5", text: "one" }),
+      json({ ...bot, ts: "5", text: "two", attachments: [{ name: "x", localPath: "x" }] }),
+      json(human),
+      json({ ...human, text: "different" }),
+      "{broken\r",
+    ];
+    const original = rows.join("\n");
+    write(office.logPath, original);
+    const mode = lstatSync(office.logPath).mode;
+    const reports: string[] = [];
+    await runMigrations(context({ dryRun: true, report: (line) => reports.push(line) }), repair);
+    expect(readFileSync(office.logPath, "utf8")).toBe(original);
+    expect(reports.join("\n")).toContain("12 -> 10 lines");
+    expect(reports.join("\n")).toContain("3 ambiguous groups");
+    await runMigrations(context(), repair);
+    const after = readFileSync(office.logPath, "utf8").split("\n");
+    expect(after).toHaveLength(10);
+    expect(after.pop()).toBe("{broken\r");
+    const parsed = after.map((line) => JSON.parse(line));
+    expect(parsed.map((row) => row.text)).toEqual([
+      "orange juice",
+      "one",
+      "a",
+      "a",
+      "a",
+      "ab",
+      "one",
+      "two",
+      "different",
+    ]);
+    expect(parsed[0]).toEqual({
+      user: "bot",
+      isMessagingBot: true,
+      ts: "1",
+      attachments: [],
+      text: "orange juice",
+      date: "first",
+    });
+    expect(parsed[1]).toEqual({ user: human.user, ts: "2", text: "one" });
+    expect(parsed[7].attachments).toHaveLength(1);
+    const backup = join(office.stateDir, "0014-office-log-repair.bak");
+    expect(readFileSync(backup, "utf8")).toBe(original);
+    expect(lstatSync(backup).mode & 0o777).toBe(0o600);
+    expect(lstatSync(office.logPath).mode).toBe(mode);
+    const inode = lstatSync(office.logPath).ino;
+    await repair[0]!.run(context());
+    expect(lstatSync(office.logPath).ino).toBe(inode);
+  });
+  test("requires the directory owner and a stopped sandbox before replacing a log", async () => {
+    const office = fixture();
+    const source = '{"isBot":true}\n';
+    write(office.logPath, source);
+    await expect(repairOfficeLogs(context(), lstatSync(office.dir).uid + 1)).rejects.toThrow(
+      "directory owner",
+    );
+    containers = [`mikan-sandbox-${office.key}`];
+    await expect(repairOfficeLogs(context())).rejects.toThrow("Stop the office sandbox");
+    expect(readFileSync(office.logPath, "utf8")).toBe(source);
+    expect(existsSync(join(office.stateDir, "0014-office-log-repair.bak"))).toBe(false);
+  });
+  test("reports symlinks without reading or changing their targets", async () => {
+    const office = fixture();
+    const target = join(root, "outside");
+    write(target, "original");
+    symlinkSync(target, office.logPath);
+    const reports: string[] = [];
+    await runMigrations(context({ report: (line) => reports.push(line) }), repair);
+    expect(reports.join("\n")).toContain("symlink");
+    expect(lstatSync(office.logPath).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("original");
+  });
+});
 
 describe("migrating a 0.5.3 state directory", () => {
   test("moves every legacy file to its current home and records each migration", async () => {

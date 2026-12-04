@@ -2,7 +2,7 @@ import { RUN_CAUSE_CUSTOM_TYPE, type ImportedSessionEntry, type SessionEntry } f
 import type { Office } from "../office/types.js";
 import { SessionStore } from "./session-store.js";
 import type { ConversationLogMessage } from "../types.js";
-import { readOfficeLog } from "../office/log.js";
+import { appendMatchingBotChunk, readOfficeLog } from "../office/log.js";
 import {
   formatHistoryLine,
   stripHistoryLinePrefix,
@@ -539,25 +539,8 @@ function coalesceMessagingBotLogChunks(records: LogRecord[]): LogRecord[] {
   const coalesced: LogRecord[] = [];
   for (const record of records) {
     const previous = coalesced.at(-1);
-    if (previous && canCoalesceMessagingBotLogChunk(previous.message, record.message)) {
-      previous.message.text = `${previous.message.text ?? ""}${record.message.text ?? ""}`;
-      continue;
-    }
+    if (previous && appendMatchingBotChunk(previous.message, record.message)) continue;
     coalesced.push({ ...record, message: { ...record.message } });
   }
   return coalesced;
-}
-
-function canCoalesceMessagingBotLogChunk(
-  previous: ConversationLogMessage,
-  current: ConversationLogMessage,
-): boolean {
-  return (
-    previous.isMessagingBot === true &&
-    current.isMessagingBot === true &&
-    !!previous.ts &&
-    previous.ts === current.ts &&
-    previous.threadTs === current.threadTs &&
-    previous.user === current.user
-  );
 }

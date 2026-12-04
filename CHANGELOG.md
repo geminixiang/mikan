@@ -13,6 +13,7 @@ change in a minor release.
 
 ### Added
 
+- `mikan migrate` repairs old office chat logs in place, retaining a private original in each office State dir. Stop the daemon and office sandboxes first; use `--dry-run` for counts.
 - On Linux, mikan logs at startup how many conversation directories another user owns, with the
   first five paths and the `chown` that fixes them. The sandbox cannot write such a directory, so
   every tool call there fails; in production, 74 of 307 directories left by an older daemon did this

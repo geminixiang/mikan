@@ -38,6 +38,8 @@ its host-side directory layout, its durable record, and the legacy migration.
   raw-id directories into this layout belongs to `src/migrations/`.
 - **Projection** (`projection.ts`): The office-owned data-view policy seam. `resolveOfficeVisibility(office)` derives public/private from the platform (only Slack public channels are public; other platforms are private by decision), the recorded channel kind, and the operator override; `resolveWorkspaceProjection(office)` turns that into the uniform runtime mounts (own office rw, every other public office ro, shared knowledge rw/ro), authorizes prompt sources, and lists the conversations whose offices those mounts expose. The system prompt names only those conversations, so a private office's existence and name stay out of every other office's prompt.
 
+After offline log repair, shell readers see one row per unambiguous streamed answer. Malformed lines, snapshot-like groups and groups with attachments after the first chunk stay in place. No chronological sorting is implied.
+
 ## Consumers
 
 Runtime consumers are switched: session state, vaults, per-conversation host

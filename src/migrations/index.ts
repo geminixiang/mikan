@@ -5,6 +5,7 @@ import { conversationSettingsMigration } from "./conversation-settings.js";
 import { legacyOfficeFilesMigration } from "./legacy-office-files.js";
 import { modelsJsonMigration } from "./models-json.js";
 import { officeLayoutMigration } from "./office-layout.js";
+import { officeLogRepair } from "./office-log-repair.js";
 import { officeSessionsMigration } from "./office-sessions.js";
 import { sandboxContainersMigration } from "./sandbox-containers.js";
 import { sessionsSqliteMigration } from "./sessions-sqlite.js";
@@ -22,6 +23,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   sessionsSqliteMigration,
   legacyOfficeFilesMigration,
   sessionUsageMigration,
+  officeLogRepair,
 ]);
 
 const RECORD_FILENAME = "migrations.json";

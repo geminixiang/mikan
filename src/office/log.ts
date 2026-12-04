@@ -18,6 +18,23 @@ export interface BotResponseLogEntry {
   suggestions?: readonly string[];
 }
 
+export function appendMatchingBotChunk(
+  previous: ConversationLogMessage,
+  current: ConversationLogMessage,
+): boolean {
+  if (
+    previous.isMessagingBot !== true ||
+    current.isMessagingBot !== true ||
+    !previous.ts ||
+    previous.ts !== current.ts ||
+    previous.threadTs !== current.threadTs ||
+    previous.user !== current.user
+  )
+    return false;
+  previous.text = `${previous.text ?? ""}${current.text ?? ""}`;
+  return true;
+}
+
 export function appendOfficeLog(office: Office, entry: ConversationLogMessage): void {
   office.ensure();
   appendFileNoFollow(office.logPath, `${JSON.stringify(entry)}\n`);
