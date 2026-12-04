@@ -18,6 +18,8 @@ import {
 } from "./index.js";
 import { errorMessage } from "../unknown-values.js";
 
+const NODE_MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 interface Scheduled {
   address: OfficeAddress;
   filename: string;
@@ -114,11 +116,8 @@ export class EventScheduler implements EventScheduleSink {
           this.execute(entry);
           return;
         }
-        entry.timer = setTimeout(() => {
-          this.scheduled.delete(key);
-          this.execute(entry);
-        }, delay);
         this.scheduled.set(key, entry);
+        this.armOneShot(key, entry, new Date(event.at).getTime());
         return;
       }
       case "periodic":
@@ -140,6 +139,18 @@ export class EventScheduler implements EventScheduleSink {
 
   cancelRecord(address: OfficeAddress, filename: string): void {
     this.cancelKey(this.key(address, filename));
+  }
+
+  private armOneShot(key: string, entry: Scheduled, atMs: number): void {
+    const delay = atMs - Date.now();
+    if (delay > NODE_MAX_TIMEOUT_MS) {
+      entry.timer = setTimeout(() => this.armOneShot(key, entry, atMs), NODE_MAX_TIMEOUT_MS);
+      return;
+    }
+    entry.timer = setTimeout(() => {
+      this.scheduled.delete(key);
+      this.execute(entry);
+    }, delay);
   }
 
   private key(address: OfficeAddress, filename: string): string {

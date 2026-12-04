@@ -11,6 +11,12 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- A one-shot event scheduled more than 24.8 days ahead fired as soon as it was created: the
+  scheduler passed its delay to `setTimeout`, which Node treats as 1 ms above 2^31 - 1 ms. Such an
+  event now waits in steps of at most that length.
+
 ## [1.7.0] - 2026-12-04
 
 Back up the state directory (`~/.mikan`) before upgrading: once this version opens it, 1.6.0 cannot.

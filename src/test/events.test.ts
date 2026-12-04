@@ -143,6 +143,33 @@ describe("EventScheduler", () => {
     );
   });
 
+  test("a one-shot event more than 24.8 days ahead waits for its time", async () => {
+    vi.useFakeTimers();
+    const { bot, enqueueEvent } = makeMessagingBot("slack");
+    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    scheduler.start();
+    const thirtyDays = 30 * 24 * 60 * 60 * 1000;
+    await new OfficeEventStore(office("slack", "D1"), scheduler).create("next-month.json", {
+      type: "one-shot",
+      platform: "slack",
+      conversationId: "D1",
+      text: "next month",
+      at: new Date(Date.now() + thirtyDays).toISOString(),
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(enqueueEvent).not.toHaveBeenCalled();
+    expect(scheduler.scheduledCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(thirtyDays - 2_000);
+    expect(enqueueEvent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(enqueueEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("next month") }),
+    );
+    scheduler.stop();
+  });
+
   test("stop cancels every pending timer and cron", async () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");

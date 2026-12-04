@@ -16,7 +16,7 @@ Records live under `<state dir>/conversations/<office-key>/events/*.json`. No sa
 
 ## Lifecycle
 
-The scheduler loads every registered office's records once at `start()`; afterwards its only inputs are store mutations through `EventScheduleSink` (`scheduleRecord`/`cancelRecord`). There is no filesystem watcher, so a hand-edited file takes effect on the next start. `delete` cancels the timer or cron before the file is removed, and `update` replaces the schedule atomically. Immediate and one-shot records are removed after enqueue (including queue-full discards, which are reported); periodic records stay until deleted. `stop()` cancels every pending timer and cron.
+The scheduler loads every registered office's records once at `start()`; afterwards its only inputs are store mutations through `EventScheduleSink` (`scheduleRecord`/`cancelRecord`). There is no filesystem watcher, so a hand-edited file takes effect on the next start. A one-shot timer is armed in steps of at most `NODE_MAX_TIMEOUT_MS` (2^31 - 1 ms, about 24.8 days), because Node runs a longer `setTimeout` delay after 1 ms. `delete` cancels the timer or cron before the file is removed, and `update` replaces the schedule atomically. Immediate and one-shot records are removed after enqueue (including queue-full discards, which are reported); periodic records stay until deleted. `stop()` cancels every pending timer and cron.
 
 ## Background jobs
 
