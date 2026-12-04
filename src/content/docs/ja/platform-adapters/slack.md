@@ -19,7 +19,6 @@ description: Slack adapter の Socket Mode イベント、thread routing、Block
 
 Slack adapter は主に次を処理します。
 
-- `app_mention`
 - `message`
 - Block Kit actions
 - assistant status API

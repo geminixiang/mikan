@@ -21,6 +21,15 @@ change in a minor release.
 
 ### Changed
 
+- Slack messages, button taps, and messages read from history take one input path that records a
+  receipt per message in the office State dir (`receipts.jsonl`). A message Slack delivers twice is
+  answered once, also after a restart; a message delivered late is answered however old it is;
+  Slack is acknowledged before the auto-reply judgement. Before, a message redelivered after a
+  restart was logged and never answered, and a redelivered button tap ran twice.
+- After a restart mikan answers the newest mention or direct message of the last hour in each
+  channel or thread that arrived while it was not running, and a mention that was still waiting
+  behind a run when it stopped. Older ones are recorded only. Startup also reads the replies of
+  threads active in the last day.
 - When mikan is invited to a Slack channel, it also reads the replies of earlier threads, for at
   most the 200 newest threads, after the top-level messages and without holding messages sent
   meanwhile. In the first channel that asked for history, 86% of the messages were thread replies.

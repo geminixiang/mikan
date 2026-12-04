@@ -29,7 +29,7 @@ An invited mikan saw only what was posted after the invite: startup backfill rea
 ## Consequences
 
 - Messages posted before mikan joined are in the office log, so they reach the model and the office's sandbox. People who wrote them before the invite did not write them to mikan; inviting mikan is the act that shares them, as reading the channel is for a person who joins.
-- Replies of earlier threads are read after the top-level messages, in the background, for at most the 200 newest threads (`JOIN_THREAD_LIMIT`); messages sent meanwhile do not wait for them. Production evidence (2026-12-04): in the first channel that asked for this, 96 of 112 messages were thread replies. The startup backfill still reads top-level messages only.
+- Replies of earlier threads are read after the top-level messages, in the background, for at most the 200 newest threads (`JOIN_THREAD_LIMIT`); messages sent meanwhile do not wait for them. Production evidence (2026-12-04): in the first channel that asked for this, 96 of 112 messages were thread replies. The startup backfill read top-level messages only until [ADR 0036](0036-slack-input-receipts.md).
 - A mention sent while the read and its downloads run waits for them. A channel with many files can take a minute.
 - A channel mikan joined while the daemon was down is not read; its log starts at the first message after startup, as before.
 - No new scope, event subscription, setting, or state.

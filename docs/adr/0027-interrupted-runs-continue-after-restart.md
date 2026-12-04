@@ -50,6 +50,6 @@ A prototype inside mikan on a local Slack workspace, killing the daemon during `
 - A deploy no longer waits for Slack runs, and a Slack run continues after it.
 - A step may run twice when its tool is not replay-safe; the model sees that it was interrupted.
 - A run whose step crashes the daemon crashes it again after each restart, as in Pi; the process manager's restart backoff bounds it.
-- A message queued behind a run but not yet started when the process stops is lost, as before.
+- A message queued behind a run but not yet started when the process stops is lost, as before. On Slack, [ADR 0036](0036-slack-input-receipts.md) runs it after the restart when it is less than an hour old.
 - Offices idle for more than 24 hours, and offices of platforms that do not continue, still abort interrupted work when they are next opened.
 - A scheduled event or a message that opens an office before the startup scan reaches it aborts that office's interrupted runs; the scan runs before the socket connects to keep that window short.
