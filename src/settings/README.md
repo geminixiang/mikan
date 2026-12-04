@@ -19,6 +19,7 @@ The global file is found through the caller's state dir: `office.workspace.state
 
 - Office settings override global settings key by key; `mcpServers` merges per entry, and an office entry with `disabled: true` suppresses an inherited MCP server.
 - Office settings live at `conversationSettingsPath(office)` under the state dir, never inside the office's workspace directory, so sandboxed code cannot edit its own policy. `mikan migrate` moves a 0.5.3 in-workspace file there (`0003-conversation-settings`).
+- Slack auto-reply is `slack.autoReply` (`on` or `jev`; absent is off) in the office's settings file, read and written only by `slackConversationAutoReplyMode` and `setSlackConversationAutoReply`. It is not merged from the global file and is not part of `AgentConfig`, so a global value turns nothing on and `findUnusedSettings` reports it as ignored. `mikan migrate` moves the marker files earlier versions kept in the office directory (`0015-host-owned-office-state`).
 - Keys outside the schema, such as the retired `llm.autoReply` and `sandbox.image`, still parse so old files load, but nothing reads them and nothing rewrites them on disk. The daemon logs each file's ignored keys at startup (`findUnusedSettings`) so the operator removes them.
 - Office visibility (`office.visibility`) has its own reader and writer rather than flowing through `AgentConfig`: it is a projection input (`src/office/projection.ts`), not an agent setting.
 

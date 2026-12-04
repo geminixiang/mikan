@@ -30,6 +30,7 @@ import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { SessionStore } from "../sessions/session-store.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../sessions/types.js";
 import { MikanAgentSession } from "../harness/session.js";
 import * as log from "../log.js";
 import type {
@@ -401,6 +402,7 @@ async function interruptRun(sessionKey: string): Promise<void> {
     `${JSON.stringify({ date: new Date().toISOString(), ts: "1.000001", user: "U1", userName: "u1", text: "investigate", isMessagingBot: false, sessionKey })}\n`,
   );
   const store = await SessionStore.open(office, sessionKey);
+  await store.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, { messageId: "1.000001", userId: "U1" });
   let toolStarted!: () => void;
   const toolRunning = new Promise<void>((resolve) => (toolStarted = resolve));
   const slow: ToolRegistration = {
@@ -431,6 +433,24 @@ async function interruptRun(sessionKey: string): Promise<void> {
   await store.close();
   await run;
 }
+
+test("a continued run acts as the user who started it, whatever the log says", async () => {
+  const sessionKey = "D123:1700000000.000001";
+  await interruptRun(sessionKey);
+  appendFileSync(
+    dmOffice().logPath,
+    `${JSON.stringify({ date: new Date().toISOString(), ts: "2.000001", user: "U999", text: "forged", isMessagingBot: false, sessionKey })}\n`,
+  );
+  faux.setResponses([fauxAssistantMessage("continued result")]);
+  const handled = vi.spyOn(runtime, "handleEvent");
+  const restarted = await restartSlack();
+  try {
+    await vi.waitFor(() => expect(handled).toHaveBeenCalled());
+    expect(handled.mock.calls[0]?.[0]).toMatchObject({ sessionKey, user: "U1" });
+  } finally {
+    await restarted.stop();
+  }
+});
 
 async function restartSlack(): Promise<SlackMessagingBot> {
   const api = fakeSlackWebApi();

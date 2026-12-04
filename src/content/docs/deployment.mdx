@@ -167,7 +167,9 @@ start and prints the `mikan migrate` command for your install.
 - copies `~/.pi/agent/models.json` (or `$PI_CODING_AGENT_DIR/models.json`) to `~/.mikan/models.json`
   when mikan does not have one yet;
 - removes `last_prompt.jsonl` and `auto-reply.disabled` from each conversation directory, since 1.0
-  writes neither.
+  writes neither;
+- moves each Slack conversation's `auto-reply` or `auto-reply.jev` marker file into
+  `slack.autoReply` in that conversation's `settings.json`, and removes the marker.
 
 Vaults that a `host` or `container:<name>` daemon wrote are left in place under `~/.mikan/vaults`
 and are no longer read.

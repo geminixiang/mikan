@@ -26,7 +26,7 @@ import type {
   SlackSocketEventArgs,
   SlackWebApi,
 } from "../adapters/slack/types.js";
-import { createGlobalSettingsFile } from "../settings/index.js";
+import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
 import { readPlatformChannelKind } from "../office/projection.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { isRecord } from "../unknown-values.js";
@@ -737,9 +737,65 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     expect(readLogEntries(workspace, "C123").map((entry) => entry.text)).toEqual([expected]);
   });
 
-  test("auto-reply marker enables unaddressed channel messages", async () => {
+  test.each(["auto-reply", "auto-reply.jev"])(
+    "an %s file in the office directory does not turn auto-reply on",
+    async (marker) => {
+      mkdirSync(join(workingDir, C123_OFFICE), { recursive: true });
+      writeFileSync(join(workingDir, C123_OFFICE, marker), "");
+      evaluateWithJevMock.mockReset();
+      evaluateWithJevMock.mockResolvedValue({ addressed: { probability: 0.99 } });
+
+      const handler = makeHandler();
+      const { socket } = await startSlackHarness({ handler, workspace });
+      const ack = makeAck();
+      await socket.deliver("message", {
+        event: {
+          text: "deployment failed",
+          channel: "C123",
+          user: "U123",
+          ts: "1001.0001",
+          channel_type: "channel",
+        },
+        ack,
+      });
+
+      await vi.waitFor(() =>
+        expect(readLogEntries(workspace, "C123").map((entry) => entry.text)).toEqual([
+          "deployment failed",
+        ]),
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      expect(evaluateWithJevMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a log line claiming a Block Kit message does not make it updatable", async () => {
+    const { bot } = await startSlackHarness({ handler: makeHandler(), workspace });
     mkdirSync(join(workingDir, C123_OFFICE), { recursive: true });
-    writeFileSync(join(workingDir, C123_OFFICE, "auto-reply"), "");
+    writeFileSync(
+      join(workingDir, C123_OFFICE, "log.jsonl"),
+      `${JSON.stringify({ ts: "1000.0001", user: "bot", isMessagingBot: true, platform: "slack", slackBlocks: [{}] })}\n`,
+    );
+
+    expect(bot.ownsBlockKitMessage("C123", "1000.0001")).toBe(false);
+  });
+
+  test("a recorded Block Kit message is updatable only in the thread it was posted to", async () => {
+    const { bot } = await startSlackHarness({ handler: makeHandler(), workspace });
+
+    bot.recordBlockKitMessage("C123", "1000.0001");
+    bot.recordBlockKitMessage("C123", "1000.0003", "1000.0002");
+
+    expect(bot.ownsBlockKitMessage("C123", "1000.0001")).toBe(true);
+    expect(bot.ownsBlockKitMessage("C123", "1000.0001", "1000.0002")).toBe(false);
+    expect(bot.ownsBlockKitMessage("C123", "1000.0003", "1000.0002")).toBe(true);
+    expect(bot.ownsBlockKitMessage("C123", "1000.0003")).toBe(false);
+    expect(bot.ownsBlockKitMessage("C999", "1000.0001")).toBe(false);
+    expect(existsSync(join(workingDir, C123_OFFICE))).toBe(false);
+  });
+
+  test("auto-reply set for the conversation enables unaddressed channel messages", async () => {
+    setSlackConversationAutoReply(workspace.office(createOfficeAddress("slack", "C123")), "on");
 
     const handler = makeHandler();
     const { socket } = await startSlackHarness({ handler, workspace });
@@ -762,7 +818,6 @@ describe("SlackMessagingBot queues follow-up messages", () => {
       address: { conversationId: "C123" },
       text: "deployment failed",
     });
-    expect(readFileSync(join(workingDir, C123_OFFICE, "auto-reply"), "utf-8")).toBe("");
   });
 
   test("opening the app's Home tab publishes nothing, because mikan has no Home tab", async () => {
@@ -851,8 +906,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     expect(ack).toHaveBeenCalled();
     expect(handler.handleEvent).not.toHaveBeenCalled();
 
-    mkdirSync(join(workingDir, C123_OFFICE), { recursive: true });
-    writeFileSync(join(workingDir, C123_OFFICE, "auto-reply"), "");
+    setSlackConversationAutoReply(workspace.office(createOfficeAddress("slack", "C123")), "on");
     await socket.deliver("message", {
       event: {
         text: "try the deployment again",
@@ -874,8 +928,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
 
   test("jev auto-reply mode asks Jev per message and fails closed on error", async () => {
     evaluateWithJevMock.mockReset();
-    mkdirSync(join(workingDir, C123_OFFICE), { recursive: true });
-    writeFileSync(join(workingDir, C123_OFFICE, "auto-reply.jev"), "");
+    setSlackConversationAutoReply(workspace.office(createOfficeAddress("slack", "C123")), "jev");
 
     const handler = makeHandler();
     const { socket } = await startSlackHarness({ handler, workspace });
@@ -921,8 +974,8 @@ describe("SlackMessagingBot queues follow-up messages", () => {
 
   test("jev auto-reply mode judges bare thread replies with the thread as context", async () => {
     evaluateWithJevMock.mockReset();
+    setSlackConversationAutoReply(workspace.office(createOfficeAddress("slack", "C123")), "jev");
     mkdirSync(join(workingDir, C123_OFFICE), { recursive: true });
-    writeFileSync(join(workingDir, C123_OFFICE, "auto-reply.jev"), "");
     writeFileSync(
       join(workingDir, C123_OFFICE, "log.jsonl"),
       [
@@ -1015,8 +1068,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
   });
 
   test("bare shared channel stop does not trigger auto-reply", async () => {
-    mkdirSync(join(workingDir, C123_OFFICE), { recursive: true });
-    writeFileSync(join(workingDir, C123_OFFICE, "auto-reply"), "");
+    setSlackConversationAutoReply(workspace.office(createOfficeAddress("slack", "C123")), "on");
 
     const handler = makeHandler();
     const { bot, web, socket } = await startSlackHarness({ handler, workspace });

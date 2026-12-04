@@ -101,6 +101,7 @@ beforeEach(async () => {
         createSlackToolPack({
           postBlocks: async (conversationId, { text, blocks, threadTs }) => {
             const ts = await bot.postMessageBlocks(conversationId, text, blocks, threadTs);
+            bot.recordBlockKitMessage(conversationId, ts, threadTs);
             bot.logBotResponse(conversationId, text, ts, threadTs, { slackBlocks: blocks });
             return { ts };
           },

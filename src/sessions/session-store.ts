@@ -939,6 +939,19 @@ export class SessionStore implements SessionInspection {
     }
   }
 
+  static async lastRunUser(office: Office, key: string): Promise<string | undefined> {
+    if (!existsSync(office.sessionsPath)) return undefined;
+    return withOfficeStorage(office, async (storage) => {
+      const session = await lookupSession(storage, key);
+      if (!session) return undefined;
+      const cause = (await readRecords(session.conversation)).findLast((record) =>
+        isRunCause(record),
+      );
+      const data = cause && CustomSessionEntry.is(cause) ? cause.data.data : undefined;
+      return isRecord(data) && typeof data.userId === "string" ? data.userId : undefined;
+    });
+  }
+
   static async inspectExecution(office: Office, key: string): Promise<SessionExecution> {
     if (!existsSync(office.sessionsPath)) return { open: false };
     return withOfficeStorage(office, async (storage) => {

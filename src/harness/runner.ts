@@ -331,7 +331,10 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
     image_attachment_count: prepared.imageAttachments.length,
   });
 
-  await session.sessionStore.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, { messageId: message.id });
+  await session.sessionStore.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, {
+    messageId: message.id,
+    userId: message.userId,
+  });
   await driveSession(session, message, prepared);
   await presentation.wait();
   if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";

@@ -1,5 +1,5 @@
 import type { ConversationLogMessage, RunAnswer } from "../../types.js";
-import { appendBotResponseLog, appendOfficeLog, readOfficeLog } from "../../office/log.js";
+import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { SessionStore } from "../../sessions/session-store.js";
 import { continuedRunId } from "../../harness/continued-run.js";
 import { SocketModeClient } from "@slack/socket-mode";
@@ -79,6 +79,7 @@ import {
   withSuggestedReplies,
 } from "./suggested-replies.js";
 import { buildAutoReplyState, JEV_ADDRESSED_INSTRUCTIONS } from "./auto-reply-context.js";
+import { ownsBlockKitMessage, recordBlockKitMessage } from "./blockkit-ownership.js";
 import { StreamStartLimiter } from "./stream-limits.js";
 import { errorMessage } from "../../unknown-values.js";
 
@@ -673,14 +674,12 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
+  recordBlockKitMessage(channel: string, ts: string, threadTs?: string): void {
+    recordBlockKitMessage(this.office(channel), ts, threadTs);
+  }
+
   ownsBlockKitMessage(channel: string, ts: string, threadTs?: string): boolean {
-    const entry = readOfficeLog(this.office(channel)).findLast((candidate) => candidate.ts === ts);
-    return (
-      entry?.isMessagingBot === true &&
-      entry.platform === "slack" &&
-      Array.isArray(entry.slackBlocks) &&
-      entry.threadTs === threadTs
-    );
+    return ownsBlockKitMessage(this.office(channel), ts, threadTs);
   }
 
   getMessagingInfo(): MessagingInfo {
@@ -806,16 +805,10 @@ export class SlackMessagingBot implements MessagingBot {
       const office = this.office(channelId);
       const sessionKeys = await SessionStore.continueInterrupted(office);
       if (sessionKeys.length === 0) continue;
-      const entries = readOfficeLog(office);
       for (const sessionKey of sessionKeys) {
         const ref = parseSlackSessionKey(sessionKey);
         const threadTs = ref.kind === "thread" ? ref.threadTs : undefined;
-        const user =
-          entries.findLast(
-            (entry) => !entry.isMessagingBot && entry.user && entry.sessionKey === sessionKey,
-          )?.user ??
-          entries.findLast((entry) => !entry.isMessagingBot && entry.user)?.user ??
-          "";
+        const user = (await SessionStore.lastRunUser(office, sessionKey)) ?? "";
         const direct = this.channelKindFor(channelId) === "im";
         this.enqueueContinuation({
           type: direct ? "dm" : "mention",

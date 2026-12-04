@@ -1,11 +1,10 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { existsSync, lstatSync, rmSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   atomicWritePrivateFile,
-  ensureDirExists,
   ensurePrivateDirExists,
   readJsonSchemaFileIfExists,
 } from "../file-guards.js";
@@ -55,6 +54,10 @@ export function isThinkingLevel(value: unknown): value is ModelThinkingLevel {
   return typeof value === "string" && Object.hasOwn(THINKING_LEVEL_KEYS, value);
 }
 
+export type SlackAutoReplyMode = "off" | "on" | "jev";
+
+const STORED_AUTO_REPLY_MODES: Exclude<SlackAutoReplyMode, "off">[] = ["on", "jev"];
+
 const SettingsFileSchema = Type.Object({
   llm: Type.Optional(
     Type.Object({
@@ -76,6 +79,7 @@ const SettingsFileSchema = Type.Object({
   slack: Type.Optional(
     Type.Object({
       replyMode: Type.Optional(Type.Union([Type.Literal("top-level"), Type.Literal("thread")])),
+      autoReply: Type.Optional(Type.Enum(STORED_AUTO_REPLY_MODES)),
     }),
   ),
   office: Type.Optional(
@@ -125,7 +129,9 @@ function normalizeSettingsConfig(config: SettingsFileConfig): Partial<AgentConfi
     ...(config.llm?.model !== undefined ? { model: config.llm.model } : {}),
     ...(config.llm?.thinkingLevel !== undefined ? { thinkingLevel: config.llm.thinkingLevel } : {}),
     ...(config.sandbox !== undefined ? { sandbox: normalizeSandboxSettings(config.sandbox) } : {}),
-    ...(config.slack !== undefined ? { slack: config.slack } : {}),
+    ...(config.slack?.replyMode !== undefined
+      ? { slack: { replyMode: config.slack.replyMode } }
+      : {}),
     ...(config.mcpServers !== undefined ? { mcpServers: config.mcpServers } : {}),
   };
 }
@@ -156,14 +162,16 @@ function unusedKeys(value: unknown, used: unknown, prefix: string): string[] {
   });
 }
 
-function unusedSettingsKeys(settingsPath: string): string[] {
+function unusedSettingsKeys(settingsPath: string, scope: "global" | "conversation"): string[] {
   let settings: SettingsFileConfig | undefined;
   try {
     settings = loadSettingsFile(settingsPath);
   } catch {
     return [];
   }
-  return unusedKeys(settings, Value.Clean(SettingsFileSchema, structuredClone(settings)), "");
+  const used = Value.Clean(SettingsFileSchema, structuredClone(settings));
+  if (scope === "global" && isRecord(used) && isRecord(used.slack)) delete used.slack.autoReply;
+  return unusedKeys(settings, used, "");
 }
 
 export interface UnusedSettings {
@@ -172,12 +180,15 @@ export interface UnusedSettings {
 }
 
 export function findUnusedSettings(stateDir: string, offices: readonly Office[]): UnusedSettings[] {
-  const paths = [
-    globalSettingsPath(stateDir),
-    ...offices.map((office) => join(office.stateDir, "settings.json")),
+  const files = [
+    { path: globalSettingsPath(stateDir), scope: "global" as const },
+    ...offices.map((office) => ({
+      path: join(office.stateDir, "settings.json"),
+      scope: "conversation" as const,
+    })),
   ];
-  return paths.flatMap((path) => {
-    const keys = unusedSettingsKeys(path);
+  return files.flatMap(({ path, scope }) => {
+    const keys = unusedSettingsKeys(path, scope);
     return keys.length > 0 ? [{ path, keys }] : [];
   });
 }
@@ -260,31 +271,15 @@ function assertSettingsFile(path: string, label: string): void {
   }
 }
 
-export type SlackAutoReplyMode = "off" | "on" | "jev";
-
-const AUTO_REPLY_FILE = "auto-reply";
-const AUTO_REPLY_JEV_FILE = "auto-reply.jev";
-const AUTO_REPLY_MARKERS: Record<Exclude<SlackAutoReplyMode, "off">, string> = {
-  on: AUTO_REPLY_FILE,
-  jev: AUTO_REPLY_JEV_FILE,
-};
-
 export function slackConversationAutoReplyMode(office: Office): SlackAutoReplyMode {
-  if (existsSync(join(office.dir, AUTO_REPLY_JEV_FILE))) return "jev";
-  if (existsSync(join(office.dir, AUTO_REPLY_FILE))) return "on";
-  return "off";
+  return loadSettingsFile(conversationSettingsPath(office))?.slack?.autoReply ?? "off";
 }
 
 export function setSlackConversationAutoReply(office: Office, mode: SlackAutoReplyMode): void {
-  ensureDirExists(office.dir);
-  for (const [markerMode, fileName] of Object.entries(AUTO_REPLY_MARKERS)) {
-    const path = join(office.dir, fileName);
-    if (markerMode === mode) {
-      if (!existsSync(path)) atomicWritePrivateFile(path, "");
-    } else if (existsSync(path)) {
-      rmSync(path);
-    }
-  }
+  rewriteSettingsFile(conversationSettingsPath(office), {}, (existing) => ({
+    ...existing,
+    slack: { ...existing.slack, autoReply: mode === "off" ? undefined : mode },
+  }));
 }
 
 export function resolveConversationSettings(office: Office): AgentConfig {

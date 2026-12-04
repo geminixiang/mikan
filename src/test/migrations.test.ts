@@ -30,6 +30,7 @@ import {
   OfficeRegistry,
 } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
+import { slackConversationAutoReplyMode } from "../settings/index.js";
 import type { PlatformName } from "../types.js";
 
 let root: string;
@@ -338,6 +339,76 @@ describe("a record written by a 1.0.0 prerelease", () => {
 
     expect(pendingMigrations(stateDir)).toEqual([]);
     expect(await runMigrations(context())).toEqual([]);
+  });
+});
+
+describe("moving auto-reply out of the office directory", () => {
+  const channel = () =>
+    createWorkspace({ root: workspaceRoot, stateDir }).office(
+      createOfficeAddress("slack", CHANNEL),
+    );
+  const dm = () =>
+    createWorkspace({ root: workspaceRoot, stateDir }).office(createOfficeAddress("slack", DM));
+
+  function registerOffices(): void {
+    const registry = new OfficeRegistry(stateDir);
+    registry.recordOffice(createOfficeAddress("slack", CHANNEL));
+    registry.recordOffice(createOfficeAddress("slack", DM));
+  }
+
+  test("stores each marker's mode in the conversation settings and removes the markers", async () => {
+    registerOffices();
+    write(join(channel().dir, "auto-reply"), "");
+    write(join(channel().dir, "auto-reply.jev"), "");
+    write(join(dm().dir, "auto-reply"), "");
+    write(join(stateDir, "conversations", dmKey, "settings.json"), '{"llm":{"model":"m"}}\n');
+
+    await runMigrations(context());
+
+    expect(slackConversationAutoReplyMode(channel())).toBe("jev");
+    expect(slackConversationAutoReplyMode(dm())).toBe("on");
+    expect(
+      JSON.parse(readFileSync(join(stateDir, "conversations", dmKey, "settings.json"), "utf-8")),
+    ).toEqual({ llm: { model: "m" }, slack: { autoReply: "on" } });
+    expect(readdirSync(channel().dir)).toEqual([]);
+    expect(readdirSync(dm().dir)).toEqual([]);
+  });
+
+  test("a dry run reports the mode and leaves the markers and the settings alone", async () => {
+    registerOffices();
+    write(join(channel().dir, "auto-reply"), "");
+    const lines: string[] = [];
+
+    await runMigrations(context({ dryRun: true, report: (line) => lines.push(line) }));
+
+    expect(lines.join("\n")).toContain(`auto-reply on: ${join(channel().dir, "auto-reply")}`);
+    expect(existsSync(join(channel().dir, "auto-reply"))).toBe(true);
+    expect(existsSync(join(stateDir, "conversations", channelKey))).toBe(false);
+  });
+
+  test("a marker that is a link turns nothing on and is reported", async () => {
+    registerOffices();
+    write(join(root, "host-only", "file"), "host\n");
+    mkdirSync(channel().dir, { recursive: true });
+    symlinkSync(join(root, "host-only", "file"), join(channel().dir, "auto-reply"));
+    const lines: string[] = [];
+
+    await runMigrations(context({ report: (line) => lines.push(line) }));
+
+    expect(slackConversationAutoReplyMode(channel())).toBe("off");
+    expect(lines.join("\n")).toMatch(/skip.*auto-reply.*not a regular file/);
+    expect(readFileSync(join(root, "host-only", "file"), "utf-8")).toBe("host\n");
+  });
+
+  test("a second run after the markers are gone keeps the stored mode", async () => {
+    registerOffices();
+    write(join(channel().dir, "auto-reply"), "");
+    await runMigrations(context());
+    rmSync(join(stateDir, "migrations.json"));
+
+    await runMigrations(context());
+
+    expect(slackConversationAutoReplyMode(channel())).toBe("on");
   });
 });
 

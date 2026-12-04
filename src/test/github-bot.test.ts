@@ -9,6 +9,7 @@ import {
   buildGithubConversationId,
   createOfficeAddress,
   createWorkspace,
+  listRegisteredOffices,
   officeKey,
   parseGithubConversationId,
 } from "../office/index.js";
@@ -363,8 +364,9 @@ describe("GithubMessagingBot", () => {
   }
 
   function participate(): void {
-    mkdirSync(join(workingDir, CONVERSATION_OFFICE, "repo"), { recursive: true });
-    writeFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "{}\n");
+    createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") })
+      .office(createOfficeAddress("github", CONVERSATION_ID))
+      .ensure();
   }
 
   test("start fails when the agent token is rejected", async () => {
@@ -435,6 +437,38 @@ describe("GithubMessagingBot", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(client.getCollaboratorPermission).not.toHaveBeenCalled();
     expect(existsSync(join(workingDir, CONVERSATION_OFFICE))).toBe(false);
+  });
+
+  test("unmentioned comments, assignments to others, and a first-contact stop record no participation", async () => {
+    const bot = await startedBot();
+    await deliver(
+      bot,
+      commentDelivery("unrelated chatter"),
+      assignedDelivery("someone-else"),
+      commentDelivery("@acme-agent stop", { id: 9003 }),
+    );
+    expect(listRegisteredOffices(join(workingDir, "state"))).toEqual([]);
+
+    await deliver(bot, commentDelivery("more chatter", { id: 9004 }));
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+
+  test("a log file in the office directory does not make a conversation participating", async () => {
+    mkdirSync(join(workingDir, CONVERSATION_OFFICE), { recursive: true });
+    writeFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "{}\n");
+    const bot = await startedBot();
+    await deliver(bot, commentDelivery("follow-up question"));
+
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+
+  test("a comment after the conversation's first trigger is a follow-up", async () => {
+    const bot = await startedBot();
+    await deliver(bot, commentDelivery("@acme-agent thoughts?"));
+    await deliver(bot, commentDelivery("follow-up question", { id: 9002 }));
+
+    expect(handler.handleEvent).toHaveBeenCalledTimes(2);
+    expect(client.getIssue).toHaveBeenCalledTimes(1);
   });
 
   test("an unmentioned comment in a participating conversation triggers", async () => {

@@ -90,7 +90,7 @@ Consequences to keep in mind:
   mounted; the `event` tool is the only agent path and reaches only the
   current office. Event text is agent-visible and must never contain secrets.
 - **Background job files are agent-writable.** `<office dir>/.jobs/<id>/` holds a job's `log`, `pid`, and `exit`. The host reads only `exit`, without following links and with a byte bound, and routes a job's notice from its host-only record (`conversations/<office key>/jobs.json`), never from these files.
-- Retired auto-reply marker files are inert and are not deleted when settings are read.
+- **No host decision reads the office directory** (ADR 0016 rule 4). A file there named `auto-reply`, a line in `log.jsonl`, or the log's existence changes nothing the host decides; the host reads its own records under the office's State dir and the Pi session.
 
 ### Paths in prompts and tool output
 

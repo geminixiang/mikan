@@ -44,6 +44,11 @@ with the setting that replaces them.
 - First contact via a comment fetches the issue title/body and logs it ahead
   of the comment so the session knows what the thread is about. Assignments
   and review requests use the title and body from the payload.
+- mikan takes part in an issue or pull request once its office is in the
+  office registry, which `Office.ensure()` writes in the State dir before the
+  first message is logged. The `followup` trigger and the one-time issue
+  context read that record, never the office directory, which the sandbox can
+  write.
 - A mentioned `stop` (or `/stop`) stops the running session; the magic word
   is recognized by conversation intake with one grammar across platforms.
 - `uploadFile` posts a pointer comment; the REST API cannot attach files.

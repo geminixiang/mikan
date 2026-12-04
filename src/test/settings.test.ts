@@ -11,6 +11,8 @@ import {
   loadGlobalSettings,
   resolveConversationSettings,
   loadGithubSettings,
+  setSlackConversationAutoReply,
+  slackConversationAutoReplyMode,
   updateConversationSettings,
   updateGlobalSettings,
 } from "../settings/index.js";
@@ -63,6 +65,7 @@ describe("loadGlobalSettings", () => {
       JSON.stringify({
         llm: { provider: "anthropic", model: "main", thinkingLevel: "off", autoReply: {} },
         sandbox: { cpus: "1", image: { workspaceMount: "full" } },
+        slack: { replyMode: "thread", autoReply: "on" },
         autoReply: { enabled: true },
       }),
     );
@@ -70,7 +73,11 @@ describe("loadGlobalSettings", () => {
     mkdirSync(configured.stateDir, { recursive: true });
     writeFileSync(
       join(configured.stateDir, "settings.json"),
-      JSON.stringify({ llm: { model: "other" }, mcpServers: { docs: { url: "x", timeout: 5 } } }),
+      JSON.stringify({
+        llm: { model: "other" },
+        slack: { autoReply: "jev" },
+        mcpServers: { docs: { url: "x", timeout: 5 } },
+      }),
     );
     const unconfigured = createWorkspace({ root: join(stateDir, "workspace"), stateDir }).office(
       createOfficeAddress("slack", "C456"),
@@ -79,7 +86,7 @@ describe("loadGlobalSettings", () => {
     expect(findUnusedSettings(stateDir, [configured, unconfigured])).toEqual([
       {
         path: join(stateDir, "settings.json"),
-        keys: ["llm.autoReply", "sandbox.image", "autoReply"],
+        keys: ["llm.autoReply", "sandbox.image", "slack.autoReply", "autoReply"],
       },
       { path: join(configured.stateDir, "settings.json"), keys: ["mcpServers.docs.timeout"] },
     ]);
@@ -353,6 +360,37 @@ describe("loadGlobalSettings", () => {
     expect(JSON.parse(readFileSync(conversationSettingsPath(conversation), "utf-8"))).toEqual({
       slack: { replyMode: "thread" },
     });
+  });
+
+  test("auto-reply is stored with the conversation and leaves the reply mode alone", () => {
+    updateGlobalSettings(stateDir, { slack: { replyMode: "thread" } });
+    const conversation = office();
+    expect(slackConversationAutoReplyMode(conversation)).toBe("off");
+
+    setSlackConversationAutoReply(conversation, "jev");
+    expect(slackConversationAutoReplyMode(conversation)).toBe("jev");
+    expect(resolveConversationSettings(conversation).slack).toEqual({ replyMode: "thread" });
+
+    updateConversationSettings(conversation, { slack: { replyMode: "top-level" } });
+    expect(slackConversationAutoReplyMode(conversation)).toBe("jev");
+
+    setSlackConversationAutoReply(conversation, "off");
+    expect(JSON.parse(readFileSync(conversationSettingsPath(conversation), "utf-8"))).toEqual({
+      slack: { replyMode: "top-level" },
+    });
+  });
+
+  test("auto-reply in the global settings does not apply to a conversation", () => {
+    createGlobalSettingsFile(stateDir);
+    writeFileSync(
+      join(stateDir, "settings.json"),
+      JSON.stringify({
+        llm: { provider: "anthropic", model: "main", thinkingLevel: "off" },
+        slack: { autoReply: "on" },
+      }),
+    );
+
+    expect(slackConversationAutoReplyMode(office())).toBe("off");
   });
 
   test("never reads a settings.json planted in the sandbox-visible office directory", () => {

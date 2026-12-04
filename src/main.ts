@@ -362,6 +362,7 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
         const ts = threadTs
           ? await bot.postInThreadBlocks(conversationId, threadTs, text, blocks)
           : await bot.postMessageBlocks(conversationId, text, blocks);
+        bot.recordBlockKitMessage(conversationId, ts, threadTs);
         bot.logBotResponse(conversationId, text, ts, threadTs, { slackBlocks: blocks });
         return { ts };
       },

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { atomicWritePrivateFile, readTextFileIfExists } from "../file-guards.js";
 import { isRecord } from "../unknown-values.js";
 import { conversationSettingsMigration } from "./conversation-settings.js";
+import { hostOwnedOfficeStateMigration } from "./host-owned-office-state.js";
 import { legacyOfficeFilesMigration } from "./legacy-office-files.js";
 import { modelsJsonMigration } from "./models-json.js";
 import { officeLayoutMigration } from "./office-layout.js";
@@ -24,6 +25,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   legacyOfficeFilesMigration,
   sessionUsageMigration,
   officeLogRepair,
+  hostOwnedOfficeStateMigration,
 ]);
 
 const RECORD_FILENAME = "migrations.json";

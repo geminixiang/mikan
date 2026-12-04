@@ -1,6 +1,5 @@
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
-import { existsSync } from "node:fs";
 import type {
   MessagingBot,
   MessagingEventHandler,
@@ -20,7 +19,9 @@ import {
   buildGithubConversationId,
   createConversationEvent,
   createOfficeAddress,
+  listRegisteredOffices,
   parseGithubConversationId,
+  sameOffice,
 } from "../../office/index.js";
 import type { Office, GithubConversationRef } from "../../office/types.js";
 import { GITHUB_ISSUE_BODY_TS, githubReviewCommentTs, parseReviewCommentTs } from "./ids.js";
@@ -323,7 +324,10 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   private isParticipating(conversationId: string): boolean {
-    return existsSync(this.office(conversationId).logPath);
+    const { address } = this.office(conversationId);
+    return listRegisteredOffices(this.config.workspace.stateDir).some((recorded) =>
+      sameOffice(recorded, address),
+    );
   }
 
   private async hasTriggerPermission(ref: GithubConversationRef, user: string): Promise<boolean> {

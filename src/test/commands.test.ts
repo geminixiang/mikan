@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -6,7 +6,7 @@ import type { MessagingBot, ConversationResponder } from "../types.js";
 import { MikanModels } from "../harness/models.js";
 import { AdminCommandHandler } from "../adapters/commands/admin.js";
 import { AutoReplyCommandHandler } from "../adapters/commands/auto-reply.js";
-import { slackConversationAutoReplyMode } from "../settings/index.js";
+import { conversationSettingsPath, slackConversationAutoReplyMode } from "../settings/index.js";
 import { dispatchCommand } from "../adapters/commands/registry.js";
 import { COMMAND_MANIFEST } from "../adapters/commands/manifest.js";
 import { LoginCommandHandler, parseLoginCommand } from "../adapters/commands/login.js";
@@ -309,21 +309,21 @@ describe("AutoReplyCommandHandler", () => {
       const on = buildContext({ commandText: "/pi-auto-reply on", services: { workspace } });
       const office = workspace.office(on.address);
 
+      const stored = () => JSON.parse(readFileSync(conversationSettingsPath(office), "utf-8"));
+
       expect(await handler.tryHandle(on)).toBe(true);
       expect(slackConversationAutoReplyMode(office)).toBe("on");
-      expect(existsSync(join(office.dir, "auto-reply"))).toBe(true);
+      expect(stored()).toEqual({ slack: { autoReply: "on" } });
 
       const jev = buildContext({ commandText: "/pi-auto-reply jev", services: { workspace } });
       expect(await handler.tryHandle(jev)).toBe(true);
       expect(slackConversationAutoReplyMode(office)).toBe("jev");
-      expect(existsSync(join(office.dir, "auto-reply"))).toBe(false);
-      expect(existsSync(join(office.dir, "auto-reply.jev"))).toBe(true);
 
       const off = buildContext({ commandText: "/pi-auto-reply off", services: { workspace } });
       expect(await handler.tryHandle(off)).toBe(true);
       expect(slackConversationAutoReplyMode(office)).toBe("off");
-      expect(existsSync(join(office.dir, "auto-reply"))).toBe(false);
-      expect(existsSync(join(office.dir, "auto-reply.jev"))).toBe(false);
+      expect(stored()).toEqual({});
+      expect(existsSync(office.dir)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
