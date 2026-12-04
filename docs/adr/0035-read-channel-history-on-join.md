@@ -12,9 +12,9 @@ An invited mikan saw only what was posted after the invite: startup backfill rea
 
 ## Decision
 
-- On its own `channel_join` message, `readHistoryOnJoin` in `src/adapters/slack/bot.ts` runs the existing `backfillChannel` with the join's `ts` as the exclusive upper bound. A new channel gets its newest 3,000 top-level messages with their attachments; a channel mikan left and rejoins gets the messages after the last one logged before the join. A failure is logged and nothing else changes.
+- On its own `channel_join` message, `readHistoryOnJoin` in `src/adapters/slack/bot.ts` runs the existing `backfillChannel` with the join's `ts` as the exclusive upper bound. It reads the newest 3,000 top-level messages before the join, with their attachments, whatever the log already holds, and skips messages already logged by `ts`: a message posted just before the invite can arrive as a live event before the join message and be logged first, so starting from the last logged message missed everything older (found by the Slack E2E in CI, 2026-12-04). A failure is logged and nothing else changes.
 - While the read runs, every live path that writes the channel's log waits for it: a human message (through `logUserMessage`, which the run already awaits) and an external bot's message. One read runs per channel at a time.
-- `backfillChannel` starts from the newest logged message older than its upper bound. Before, it started from the newest logged message, so a message logged after the bound, by an event delivered before the join message or before startup backfill ran, made it read nothing.
+- The startup backfill starts from the newest logged message older than its upper bound (startup). Before, it started from the newest logged message, so a message logged after the bound, by an event delivered before startup backfill ran, made it read nothing.
 - The earlier messages reach the model through what already reads the log: the session bootstrap (last 14 days, at most 200 top-level messages, sorted by time) and the `history` tool's `chat` action.
 
 ## Options considered

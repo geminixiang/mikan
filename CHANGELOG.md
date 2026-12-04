@@ -44,6 +44,10 @@ change in a minor release.
 
 ### Fixed
 
+- Inviting mikan to a Slack channel could record none of the earlier messages: a message posted
+  just before the invite can arrive as a live event before the join and be logged first, and the
+  join read started after the newest logged message. The join read now reads the newest messages
+  before the join regardless of the log and skips those already logged.
 - A Slack thread parent recorded by backfill was treated as a message inside its own thread, so it
   stayed out of the channel's session: Slack's history gives a parent a `thread_ts` equal to its own
   `ts`, and backfill copied it. Backfill now records a parent as top-level, and reading the log treats

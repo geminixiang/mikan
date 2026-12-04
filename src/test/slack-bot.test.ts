@@ -2057,20 +2057,25 @@ describe("SlackMessagingBot backfill", () => {
     );
   });
 
-  test("a re-invite reads from the last message logged before the join, not from later ones", async () => {
+  test("a reply delivered live just before the join does not hide earlier messages from the join read", async () => {
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     office.ensure();
     writeFileSync(
       office.logPath,
-      [
-        { ts: "1000.0001", user: "U1", text: "before mikan left" },
-        { ts: "1001.0005", user: "U1", text: "delivered before the join message" },
-      ]
-        .map((entry) => JSON.stringify(entry))
-        .join("\n") + "\n",
+      `${JSON.stringify({ ts: "1000.0003", threadTs: "1000.0001", user: "U1", text: "reply delivered live" })}\n`,
     );
     const handler = makeHandler();
     const harness = await startSlackHarness({ handler, workspace, auth: { user_id: "B123" } });
+    const channel = [
+      { user: "U1", text: "the parent", ts: "1000.0001", thread_ts: "1000.0001", reply_count: 1 },
+      { user: "U1", text: "another earlier", ts: "1000.0002" },
+    ];
+    vi.mocked(harness.web.conversations.history).mockImplementation(async (args) => ({
+      ok: true,
+      messages: channel
+        .filter((message) => !args?.oldest || Number(message.ts) > Number(args.oldest))
+        .toReversed(),
+    }));
 
     await harness.socket.deliver("message", {
       event: { subtype: "channel_join", user: "B123", channel: "C123", ts: "1001.0000" },
@@ -2078,10 +2083,11 @@ describe("SlackMessagingBot backfill", () => {
     });
 
     await vi.waitFor(() =>
-      expect(harness.web.conversations.history).toHaveBeenCalledWith(
-        expect.objectContaining({ channel: "C123", oldest: "1000.0001", latest: "1001.0000" }),
+      expect(readLogEntries(workspace, "C123").map((entry) => entry.text)).toEqual(
+        expect.arrayContaining(["the parent", "another earlier", "reply delivered live"]),
       ),
     );
+    expect(readLogEntries(workspace, "C123")).toHaveLength(3);
   });
 });
 

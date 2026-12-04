@@ -1624,12 +1624,12 @@ export class SlackMessagingBot implements MessagingBot {
 
   private async backfillChannel(
     channelId: string,
-    upperBoundTs?: string,
+    { upperBoundTs, afterLastLogged }: { upperBoundTs?: string; afterLastLogged: boolean },
   ): Promise<{ count: number; threads: string[]; fetched: number; oldest: string | undefined }> {
     const existingTs = await this.getExistingTimestamps(channelId);
 
     let lastLoggedTs: string | undefined;
-    for (const ts of existingTs) {
+    for (const ts of afterLastLogged ? existingTs : []) {
       if (upperBoundTs && parseFloat(ts) >= parseFloat(upperBoundTs)) continue;
       if (!lastLoggedTs || parseFloat(ts) > parseFloat(lastLoggedTs)) lastLoggedTs = ts;
     }
@@ -1739,7 +1739,7 @@ export class SlackMessagingBot implements MessagingBot {
   private readHistoryOnJoin(channelId: string, joinTs: string): void {
     log.logInfo(`[${channelId}] Joined at ${joinTs}`);
     if (this.joinReads.has(channelId)) return;
-    const read = this.backfillChannel(channelId, joinTs)
+    const read = this.backfillChannel(channelId, { upperBoundTs: joinTs, afterLastLogged: false })
       .then(
         ({ count, threads, fetched, oldest }) => {
           log.logInfo(
@@ -1791,7 +1791,10 @@ export class SlackMessagingBot implements MessagingBot {
     let totalMessages = 0;
     for (const [channelId, channel] of channelsToBackfill) {
       try {
-        const { count } = await this.backfillChannel(channelId, upperBoundTs);
+        const { count } = await this.backfillChannel(channelId, {
+          upperBoundTs,
+          afterLastLogged: true,
+        });
         if (count > 0) log.logBackfillChannel(channel.name, count);
         totalMessages += count;
       } catch (error) {
