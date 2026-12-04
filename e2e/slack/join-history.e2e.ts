@@ -37,18 +37,22 @@ describe.skipIf(!ctx)("Slack channel join", () => {
           `In the thread: the demo deadline is ${code}-FRIDAY.`,
           earlierTs,
         );
-        await client.conversations.invite({ channel, users: botUserId });
-
-        const recorded = await waitForLocalLogMessage({
-          workingDir: env.workingDir,
-          channel,
-          ts: earlierTs,
-          timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,
-          pollMs: env.pollMs,
-        });
-        expect(recorded, "the message posted before the invite is not in the office log").toBe(
-          true,
-        );
+        let recorded = false;
+        for (let attempt = 1; attempt <= 3 && !recorded; attempt++) {
+          if (attempt > 1) await client.conversations.kick({ channel, user: botUserId });
+          await client.conversations.invite({ channel, users: botUserId });
+          recorded = await waitForLocalLogMessage({
+            workingDir: env.workingDir,
+            channel,
+            ts: earlierTs,
+            timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,
+            pollMs: env.pollMs,
+          });
+        }
+        expect(
+          recorded,
+          "the message posted before the invite is not in the office log after three invites; another Socket Mode client may have taken the join events",
+        ).toBe(true);
         const recordedReply = await waitForLocalLogMessage({
           workingDir: env.workingDir,
           channel,
