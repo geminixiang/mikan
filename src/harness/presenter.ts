@@ -686,7 +686,7 @@ function observeHarnessEvent(event: HarnessEvent, context: RunObserverContext): 
       observeLifecycleEvent(event, context);
       return;
     default:
-      return;
+      event satisfies never;
   }
 }
 

@@ -744,8 +744,10 @@ function createLiveRunProjection(
           .then(send)
           .catch((error) => send({ type: "error", message: errorMessage(error) }));
         return;
-      default:
+      case "tool_started":
         return;
+      default:
+        event satisfies never;
     }
   };
 }
