@@ -10,4 +10,4 @@ Update mikan documentation against verified implementation behavior. Read `AGENT
 
 Keep relevant translated counterparts under `src/content/docs/` consistent. Application code is outside this assignment unless requested.
 
-Report updated paths, implementation evidence, useful checks, and any remaining translation gaps. Documentation-only changes do not require the code test suite.
+Report updated paths, implementation evidence, useful checks, and any remaining translation gaps.

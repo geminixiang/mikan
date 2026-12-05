@@ -5,7 +5,7 @@ description: Use when a behavior change needs before-and-after acceptance number
 
 # Acceptance eval
 
-An acceptance eval runs the same black-box scenarios against two checkouts, `main` and the change's branch, and prints one result per case. The user accepts the change from the table of baseline, expected, and actual results, so build it before the implementation and leave it unchanged after the user approves it.
+An acceptance eval runs the same black-box scenarios against two checkouts, `main` and the change's branch, and prints one result per case. The table of baseline, expected, and actual results is the change's acceptance record, so build it before the implementation and leave its cases and expected results unchanged once they are recorded.
 
 [`references/subagent.eval.ts`](references/subagent.eval.ts) is a worked example: the `subagent` tool driven through `SlackMessagingBot` and the conversation runtime with a fake Socket Mode connection, a fake Web API, and Pi's faux provider. Its cases cover the answer a delegated task returns, the limit on delegation, how many children run at once, `stop`, usage, and the session list. It has no upgrade case; `run.sh` runs the test whose name contains "upgrade" twice, first on the checkout that writes the state (`EVAL_UPGRADE_PHASE=create`) and then on the one that reads it (`read`), with `EVAL_UPGRADE_DIR` naming where the state is kept between the two. Start a new eval by copying the `references/` folder.
 
@@ -30,5 +30,5 @@ An acceptance eval runs the same black-box scenarios against two checkouts, `mai
    Done when it passes on `main`.
 
 3. **Baseline**: `git worktree add ../mikan-eval-base origin/main`, symlink its `node_modules` to this checkout's, and run `run.sh ../mikan-eval-base <out>.json ../mikan-eval-base`.
-4. **Agree**: show the user one row per case with the baseline result and the expected result after the change, and wait for approval. These rows are the acceptance criteria.
-5. **Verify** after implementing: run `run.sh <branch worktree> <after>.json ../mikan-eval-base`, so the upgrade case reads state that `main` wrote. Report baseline, expected, and actual side by side; every row must match its expected result. Put the table in the PR body.
+4. **Record**: write one row per case, with the baseline result and the expected result after the change, into the research doc or ADR, then continue to the implementation. These rows are the acceptance criteria; you decide them and nobody approves them (`AGENTS.md`, Maintenance). Stop for the owner only when a case needs what `AGENTS.md` Boundaries reserves: production, spending, credentials, or a real platform.
+5. **Verify** after implementing: run `run.sh <branch worktree> <after>.json ../mikan-eval-base`, so the upgrade case reads state that `main` wrote. Report baseline, expected, and actual side by side; every row must match its expected result. Put the table in the commit message.

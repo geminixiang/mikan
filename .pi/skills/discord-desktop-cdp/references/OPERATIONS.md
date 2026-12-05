@@ -101,17 +101,7 @@ Observations, not API — re-probe rather than trusting this list:
 - `[id^=chat-messages-]` — one per rendered message
 - Class names are hashed (`markup__75297`) and change between releases
 
-## Commands
-
-```bash
-node cdp.mjs eval    '<javascript expression>'
-node cdp.mjs click   '<css selector>'        # element's own .click()
-node cdp.mjs clickat '<exact element text>'  # real mouse events, for controls that ignore click()
-node cdp.mjs text    '<css selector>'
-node cdp.mjs type    '<text>'                # compose without sending
-node cdp.mjs press   'Enter'
-node cdp.mjs send    '<text>'                # needs CDP_EXPECT_CONVERSATION
-```
+Run `node cdp.mjs` without arguments for the command list; `clickat` sends real mouse events for controls that ignore `click`.
 
 ## Not yet tested
 
@@ -125,16 +115,3 @@ Stated so nobody mistakes silence for evidence:
   been checked.
 - **`clickat` on Discord controls.** It works on Slack's Block Kit buttons; the
   same need has not come up here.
-
-## Checklist
-
-Before:
-
-- [ ] The question genuinely needs rendering — otherwise use the REST API.
-- [ ] User has confirmed opening a debug port, knowing any local process can
-      then drive their Discord.
-- [ ] `CDP_EXPECT_CONVERSATION` set to the intended channel.
-
-After:
-
-- [ ] Tell the user to restart Discord normally to close the port.

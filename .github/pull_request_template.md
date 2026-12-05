@@ -10,12 +10,7 @@
 
 ## How I tested
 
-- [ ] `npm run lint`
-- [ ] `npm test`
-- [ ] `npm run build`
-- [ ] Manual verification (describe below)
-
-<!-- Notes on manual testing — which platform, which sandbox mode, edge cases hit. -->
+<!-- CI runs lint, build, typecheck, and tests. Describe manual testing: which platform, which sandbox mode, edge cases hit. -->
 
 ## Notes for reviewers
 

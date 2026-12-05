@@ -15,4 +15,4 @@ Choose the documentation level that owns the change:
 
 Verify architectural claims against relevant source and tests. Keep affected documents consistent without expanding the index into an inventory of private helpers or hypothetical modules.
 
-When editing `architecture.toml`, load [references/SCHEMA.md](references/SCHEMA.md) for record and reference rules. Preserve IDs for continuous concepts; validate changed records, references, paths, and anchors. Use a TOML parser for syntax checks when TOML changes. Documentation-only edits do not require the code test suite.
+When editing `architecture.toml`, load [references/SCHEMA.md](references/SCHEMA.md) for what belongs in a record, and preserve IDs for continuous concepts. `src/test/architecture-index.test.ts` checks the records, references, paths, and anchors.

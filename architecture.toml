@@ -208,7 +208,7 @@ consumers = [
   "web-adapter",
 ]
 interface = "resolve settings, apply settings mutations"
-docs = "ARCHITECTURE.md#configuration-authority"
+docs = "src/settings/README.md"
 
 [[seams]]
 id = "projection"
@@ -295,7 +295,7 @@ id = "settings"
 authority = "configuration"
 scope = "deployment-and-conversation"
 classification = "host-authoritative"
-docs = "ARCHITECTURE.md#configuration-authority"
+docs = "src/settings/README.md"
 
 [[resources]]
 id = "session-files"

@@ -2,36 +2,7 @@
 
 Architecture diagram: [`docs/architecture.html`](docs/architecture.html) — a single-page HTML/SVG diagram of system ownership, execution flow, and Slack sessions.
 
-This document explains mikan's system-level architecture: the concepts that span modules, the main execution paths, the security and persistence model, and the invariants that must survive implementation changes.
-
-The machine-readable global index is [`architecture.toml`](architecture.toml). Its normative schema and maintenance workflow live in [`.pi/skills/mikan-architecture/`](.pi/skills/mikan-architecture/SKILL.md). Detailed module behavior lives beside its implementation in `src/*/README.md`. Accepted trade-offs live in `docs/adr/`.
-
-## Documentation model
-
-The architecture has four documentation levels, each with one responsibility:
-
-| Authority                 | Answers                                                                                              |
-| ------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `architecture.toml`       | What modules, seams, resources, flows, invariants, and deviations exist, and how are they connected? |
-| Architecture skill/schema | What makes the TOML index conformant, and how is it maintained?                                      |
-| `ARCHITECTURE.md`         | How does the system work across modules, and which properties must remain true?                      |
-| `src/*/README.md`         | How does one module's interface, lifecycle, failure handling, and implementation work?               |
-| `docs/adr/*.md`           | Why was a consequential, difficult-to-reverse design chosen?                                         |
-
-Source and tests are the final evidence that the documented architecture is implemented. `CONTEXT.md` remains the domain glossary; it does not duplicate implementation or architecture specifications.
-
-### Global-index convention
-
-`architecture.toml` is intentionally shallow. The exact fields, enums, typed references, ID grammar, and versioning rules are defined by [the project architecture skill's schema](.pi/skills/mikan-architecture/references/SCHEMA.md):
-
-- IDs are stable references and must not be reassigned to another concept.
-- Module and resource records identify ownership, not every source file.
-- A seam is a relationship callers depend on, not every TypeScript interface.
-- Flow paths show topology, not function-level call traces.
-- Invariants and deviations link here for their complete semantics.
-- Long explanations, error modes, and algorithms belong in Markdown.
-
-A source-file refactor that preserves ownership and seams normally changes only `sources`. A change to identity, authority, flow topology, trust, or compatibility must update both the index and the relevant explanation here.
+The machine-readable global index is [`architecture.toml`](architecture.toml); the `mikan-architecture` skill says which document owns which kind of change. Module behavior lives beside its implementation in `src/*/README.md`, and accepted trade-offs in `docs/adr/`.
 
 ## System model
 
@@ -81,21 +52,6 @@ mikan separates four kinds of authority:
 4. **Host capabilities** — platform clients and repository-defined services that never become ambient sandbox authority.
 
 The Open network is not an authority boundary. A Sandbox runtime may reach the network; access comes from explicit credentials and capabilities.
-
-## Core module map
-
-The complete machine-readable inventory is in `architecture.toml`. The main groups are:
-
-| Group                   | Modules                                           | Detailed documentation                                                                                                                                     |
-| ----------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Platform edge           | Platform adapters, Conversation intake            | [`src/adapters/README.md`](src/adapters/README.md)                                                                                                         |
-| Orchestration           | Composition root, Conversation runtime            | [`src/runtime/README.md`](src/runtime/README.md), `src/main.ts`                                                                                            |
-| Agent core              | Harness and generic agent tools                   | [`src/harness/README.md`](src/harness/README.md)                                                                                                           |
-| Identity and data       | Office, Sessions, Configuration, State migrations | [`src/office/README.md`](src/office/README.md), [`src/sessions/README.md`](src/sessions/README.md), [`src/migrations/README.md`](src/migrations/README.md) |
-| Execution and authority | Harness execution resolution, Sandbox, Vault      | [`src/harness/README.md`](src/harness/README.md), [`src/sandbox/README.md`](src/sandbox/README.md), [`src/vault/README.md`](src/vault/README.md)           |
-| External/control edges  | Platform/Web adapters and Commands                | [`src/adapters/README.md`](src/adapters/README.md), [`src/adapters/commands/README.md`](src/adapters/commands/README.md)                                   |
-| Scheduling              | Scheduled events and the background job watcher   | [`src/events/README.md`](src/events/README.md)                                                                                                             |
-| Observability           | OpenTelemetry pipeline and Sentry adapter         | [`src/observability/README.md`](src/observability/README.md), [ADR 0007](docs/adr/0007-standard-otlp-observability.md)                                     |
 
 ## Main flows
 
@@ -213,23 +169,11 @@ The conversation `MEMORY.md` is revisable orientation rather than final truth. N
     └── sessions/                         agent history; host-only (ADR 0016)
 ```
 
-The exact paths are owned by the relevant modules, not by this diagram. Code must derive conversation paths from an `Office` value where one is available.
+The exact paths are owned by the relevant modules, not by this diagram.
 
 The State dir is never part of a Workspace projection.
 
 Only the current file formats are read at runtime. `mikan migrate` converts the 0.5.3 layout, the only supported starting point, in the order and with the record described in [`src/migrations/README.md`](src/migrations/README.md), [ADR 0014](docs/adr/0014-versioned-state-migrations.md), and [ADR 0019](docs/adr/0019-migrations-start-from-0-5-3-only.md). A managed sandbox container is disposable: only the workspace projection and vault mounts outlive an image or mount change.
-
-## Configuration authority
-
-`src/settings/index.ts` owns settings format, defaults, normalization, validation, and scope merge; `src/settings/apply.ts` is the one write seam for settings that affect live conversations.
-
-Settings baked into a cached runner—such as model selection or prompt-affecting workspace policy—require cache coordination:
-
-- A conversation mutation clears the affected idle runner before writing, or refuses the write while that conversation is busy.
-- A global mutation writes the new default and clears idle conversations; busy conversations are marked stale and refresh before their next turn.
-- Settings read at use time may be written without runner invalidation.
-
-This ordering prevents disk settings and the behavior of an apparently current runner from silently disagreeing.
 
 ## Security model
 
@@ -259,15 +203,11 @@ These IDs correspond to `[[invariants]]` records in `architecture.toml`.
 
 **`identity-office-address`** — `OfficeAddress = platform + conversationId` is canonical conversation identity inside mikan. Raw IDs remain at platform I/O, registry mapping, and session-key seams; they are not general storage identity.
 
-Evidence: `src/office/index.ts`, `src/office/types.ts`, ADR 0005.
-
 ### INV identity office key
 
 <a id="inv-identity-office-key"></a>
 
 **`identity-office-key`** — Conversation-scoped workspace, State-dir, session, and credential paths use the versioned collision-resistant `OfficeKey`. Its readable segment is only a hint; the digest is authoritative.
-
-Evidence: `src/office/index.ts`, ADR 0005.
 
 ### INV office record before directory
 
@@ -275,15 +215,11 @@ Evidence: `src/office/index.ts`, ADR 0005.
 
 **`office-record-before-directory`** — Office materialization records the durable address-to-key mapping before creating the office directory.
 
-Evidence: `src/office/index.ts`.
-
 ### INV runtime composite identity
 
 <a id="inv-runtime-composite-identity"></a>
 
 **`runtime-composite-identity`** — Runtime state is identified by `(OfficeAddress, sessionKey)`. A session key follows `conversationId[:suffix]`, is unique only inside its office, and reserves `:` from conversation IDs.
-
-Evidence: `src/runtime/session-lifecycle.ts`, `src/sessions/session-key.ts`.
 
 ### INV intake order
 
@@ -291,15 +227,11 @@ Evidence: `src/runtime/session-lifecycle.ts`, `src/sessions/session-key.ts`.
 
 **`intake-order`** — Every platform uses the centralized order `magic word → trigger → attachments → log → busy policy → queue → dispatch`. Platform adapters provide policy data rather than reimplementing this grammar.
 
-Evidence: `src/adapters/intake.ts`.
-
 ### INV session serialization
 
 <a id="inv-session-serialization"></a>
 
 **`session-serialization`** — Events sharing an office and session key execute serially. Different session keys may progress independently. Session lifecycle single-flights runner materialization, grants leases for every runner use, and prevents invalidation, disposal, or eviction until those leases and settlements complete.
-
-Evidence: `src/runtime/session-lifecycle.ts`, `src/runtime/conversation-runtime.ts`.
 
 ### INV process shutdown order
 
@@ -307,15 +239,11 @@ Evidence: `src/runtime/session-lifecycle.ts`, `src/runtime/conversation-runtime.
 
 **`process-shutdown-order`** — Graceful shutdown is single-flight. It begins closing external platform/Web intake, stops the event watcher, and gives already-accepted adapter work a bounded 30-second drain window. Conversation runtime closes after a successful drain; after a drain timeout, unresolved adapter promises cannot block exit, runtime aborts stuck work immediately, and the process exits non-zero after bounded cleanup. Every phase is attempted even after an earlier failure. Diagnostics flush last, and a second OS signal forces a non-zero exit without starting another shutdown.
 
-Evidence: `src/main.ts`, `src/cli/process-lifecycle.ts`, `src/adapters/`, `src/adapters/web/server.ts`, `src/events/scheduler.ts`, `src/runtime/conversation-runtime.ts`.
-
 ### INV runner materialization rollback
 
 <a id="inv-runner-materialization-rollback"></a>
 
 **`runner-materialization-rollback`** — Runner construction either returns a fully owned runner or settles rollback before rejecting. Shutdown propagates an abort signal through Conversation runtime, OpenConnector provisioning, and MCP connection/tool discovery. Once acquired, MCP connections are disposed before the session writer is closed; cleanup failures are reported without replacing the original construction error, and the same office/session identity can be reconstructed immediately. Session lifecycle awaits cooperative rollback, but reports a non-zero shutdown failure after a fixed five-second materialization grace instead of waiting forever for non-cancellable repository I/O.
-
-Evidence: `src/harness/runner.ts`, `src/harness/mcp.ts`, `src/sessions/session-store.ts`.
 
 ### INV run settlement
 
@@ -323,15 +251,11 @@ Evidence: `src/harness/runner.ts`, `src/harness/mcp.ts`, `src/sessions/session-s
 
 **`run-settlement`** — A run remains active through response delivery, usage, diagnostics, working-state cleanup, and post-run settlement. Session lifecycle owns the settlement record and runner lease; deferred invalidation and eviction run only after both are released.
 
-Evidence: `src/runtime/conversation-runtime.ts`, `src/harness/`.
-
 ### INV projection coherence
 
 <a id="inv-projection-coherence"></a>
 
 **`projection-coherence`** — Runtime mounts and host-side prompt sources come from one Workspace-projection decision carried by the run's execution decision. A private office never receives another private office's data, no projection mounts the workspace root, and callers cannot independently recompute prompt visibility after execution resolution.
-
-Evidence: `src/office/projection.ts`.
 
 ### INV state dir host only
 
@@ -339,15 +263,11 @@ Evidence: `src/office/projection.ts`.
 
 **`state-dir-host-only`** — The State dir is host-private, outside the Workspace root, and never projected into a Sandbox. Important state writes are private and atomic where readers must not observe partial content.
 
-Evidence: `src/settings/index.ts`, `src/file-guards.ts`, `src/office/index.ts`, `src/vault/index.ts`.
-
 ### INV execution policy enforcement
 
 <a id="inv-execution-policy-enforcement"></a>
 
 **`execution-policy-enforcement`** — The OCI sandbox enforces office visibility (read-only global knowledge, no reach into other private offices) by mounting only the office's projection into its container.
-
-Evidence: `src/harness/execution-resolver.ts`, `src/sandbox/registry.ts`.
 
 ### INV credential least authority
 
@@ -355,15 +275,11 @@ Evidence: `src/harness/execution-resolver.ts`, `src/sandbox/registry.ts`.
 
 **`credential-least-authority`** — Credential access derives from actor, office, and trigger trust. Open-trigger conversations receive no ambient shared vault, and credential mounts cannot shadow workspace mounts.
 
-Evidence: `src/harness/execution-resolver.ts`, `src/vault/`.
-
 ### INV MCP conversation authority
 
 <a id="inv-mcp-conversation-authority"></a>
 
 **`mcp-conversation-authority`** — A default-provisioned OpenConnector runtime token identifies one Slack or GitHub Conversation office and is named from its stable conversation ID, qualified by the workspace ID on Slack; it is minted only when neither settings scope declares `open-connector`. Shared provider OAuth credentials remain in OpenConnector. `OPENCONNECTOR_ENDPOINT` is the deployment default, and its origin is the only destination that may receive the host-only admin token; settings may declare a different server or disable the entry but cannot redirect the admin token. The runtime token is stored as an ordinary conversation `mcpServers` entry in host-only settings and is never projected into a managed Sandbox or the Vault. Failure to provision leaves settings untouched and that runner without OpenConnector. The fixed platform trust gate runs before provisioning and loading: `open-trigger` unconditionally gives the runner an empty MCP map, so configured servers are not launched and MCP tools/instructions cannot enter the tool set. Trust is static for an `OfficeAddress`, is not a runner cache key, and changing it requires runner replacement rather than another cache entry.
-
-Evidence: `src/runtime/conversation-runtime.ts`, `src/harness/runner.ts`, `src/harness/open-connector.ts`, `src/adapters/slack/bot.ts`.
 
 ### INV settings runner coherence
 
@@ -371,15 +287,11 @@ Evidence: `src/runtime/conversation-runtime.ts`, `src/harness/runner.ts`, `src/h
 
 **`settings-runner-coherence`** — Runner-baked conversation settings are changed only after lifecycle invalidation succeeds; otherwise the mutation is refused. Global changes mark leased or settling runners for deferred invalidation, which disposes them immediately after their last active lease settles.
 
-Evidence: `src/settings/apply.ts`.
-
 ### INV session format compatibility
 
 <a id="inv-session-format-compatibility"></a>
 
 **`session-format-compatibility`** — Each office keeps its sessions in one pi-durable SQLite storage, `sessions.db` in its State dir (ADR 0018). The top-level session is the storage's root conversation, every other session is a conversation found through a session-key index, and lineage is pi-durable's fork parent. `/new` resets the conversation instead of replacing it, so earlier entries stay readable. Opening the storage aborts work a previous process left unfinished, before anything is submitted. `mikan migrate` imports 0.5.3 session files straight into the office storage, keeping the originals under `sessions-v3/`.
-
-Evidence: `src/sessions/session-store.ts`, `src/migrations/session-v3.ts`, `src/migrations/sessions-sqlite.ts`.
 
 ## Known deviations
 
@@ -393,18 +305,6 @@ These are explicit current-state limitations, not implicit changes to the accept
 
 ## Evolution rules
 
-Update `architecture.toml` when any of these changes:
-
-- a top-level module is added, removed, merged, or split;
-- ownership of a seam or resource changes;
-- a major control path changes topology;
-- a cross-module invariant is introduced, weakened, or removed;
-- a known deviation is opened or resolved.
-
 Update this file when system-level semantics, trust, ordering, failure behavior, or an invariant's meaning changes. Update a module-local README when the change is contained behind that module's existing seam.
 
 Create an ADR only when a decision is difficult to reverse, surprising without context, and the result of a real trade-off. An ADR explains the decision; it does not replace the current architecture index.
-
-Stable IDs in `architecture.toml` must not be reused for a different concept. Renames should preserve the old ID when the concept is continuous. Removed IDs should remain documented long enough for references to migrate.
-
-The global index should remain shallow. If TOML starts accumulating algorithms, long prose, exhaustive exports, or function-level traces, move that material to this file or the owning module's README.

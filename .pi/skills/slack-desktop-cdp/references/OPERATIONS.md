@@ -34,12 +34,10 @@ Slack's message list is virtualised: items are recycled on scroll, DOM order is
 not visual order, and counts change under you. Several rounds of "is the reply
 there?" produced nothing; two files answered it immediately.
 
-Resolve the conversation's `Office` through the office registry (`src/office/README.md`); do not construct paths from raw conversation IDs. Relevant evidence includes:
+Resolve the conversation's `Office` through the office registry (`src/office/README.md`); do not construct paths from raw conversation IDs. Two records answer it:
 
-| File               | Holds                                              |
-| ------------------ | -------------------------------------------------- |
-| `log.jsonl`        | what mikan actually sent to the platform           |
-| `sessions/*.jsonl` | the raw model turn, before any platform truncation |
+- `log.jsonl` in the office directory: what mikan actually sent to the platform.
+- The office's session storage in its State dir (`src/sessions/README.md`): the raw model turn, before any platform truncation. Read it through Session View or a copy; another process must not open the live storage.
 
 Diffing those two is the single highest-value move in this whole workflow. It
 found real data loss — a reply the model produced as 152 lines reached Slack as
@@ -77,7 +75,7 @@ That is enough for navigation, but **Block Kit interactive elements ignore it**
 — a vote button clicked this way registered nothing, not even a dropped-action
 warning on the mikan side, because the event never left the client. Use
 `clickat <exact text>`, which dispatches real mouse events through the Input
-domain. That is what made the poll extension's buttons respond.
+domain.
 
 Neither of these is clicking at _screen_ coordinates. An early attempt did
 that and hit Chrome, because the user changed the frontmost app mid-action;
@@ -118,11 +116,7 @@ registered command or not, menu open or dismissed. Plain text sends fine
 through the same key events, so this is Slack validating the command path
 rather than the driver failing.
 
-Send `" /pm status"` with a leading space instead. Slack treats it as an
-ordinary message, and mikan trims before parsing on both command paths
-(`parseCommandInput` and `matchCommand`), so the command still runs.
-
-These command names and the leading-space workaround are historical observations, not current command contracts. Check `src/adapters/commands/manifest.ts` and current parsing before using them. Slack's slash-menu suggestions are not proof that mikan supports a command.
+Send the command with a leading space instead. Slack treats it as an ordinary message, and mikan trims before matching a command (`matchCommand` in `src/adapters/commands/manifest.ts`), so the command still runs.
 
 ### 9. The visible composer may belong to a thread
 
@@ -142,36 +136,17 @@ to close the thread view rather than fighting it.
 
 Two mikan replies that look missing are simply threaded:
 
-- **Diagnostic output** (`replyDiagnosticWithContext`, `style: "muted"`) — how
-  `/pi-extensions` and friends answer.
+- **Diagnostic output**, which commands answer with.
 - **The continuation** of a message too long for one Slack message.
 
 Both had me conclude "no reply" from a clean `conversations.history` read.
 Fetch `conversations.replies` on the triggering message before believing a
 command produced nothing.
 
-### 11. An inert agent pane is usually an unsubscribed event
-
-Missing suggested prompts are not evidence that mikan failed to call
-`assistant.threads.setSuggestedPrompts` — Slack only shows prompts on an empty
-conversation, so a DM with history looks identical either way. Chasing this
-through the DOM alone settles nothing.
-
-The distinguishing signal is the `Slack agent DM opened` line. Opening the
-app's DM should produce it; if messages in that same DM start runs normally and
-this line never appears, Slack is not delivering `app_home_opened` at all, and
-no amount of mikan-side work will help. Check **Event Subscriptions → bot
-events** for `app_home_opened` (and `app_context_changed` under `agent_view`).
-
-That is what a live check found: a healthy conversation, messages arriving,
-extensions loaded — and the event simply never sent.
-
-### 12. An unresolved model can resemble an intake failure
+### 11. An unresolved model can resemble an intake failure
 
 A conversation whose configured model does not resolve looks like a dead
-socket: messages start no run, extensions fail to activate, and their scheduled
-callbacks never register. One `Unknown model` line in the log explains all
-three, and an agent-surface test run in that state means nothing.
+socket: messages start no run. One `Unknown model` line in the log explains it.
 
 It can also hide: a process that resolved the model at boot keeps working after
 the setting is edited, so the breakage appears only at the next restart, long
@@ -185,27 +160,9 @@ The test that found real breakage, start to finish:
    countable, ordered lines so loss is measurable:
    `"output 320 lines, each NNN | <fixed 40-char body>, numbered 001 upward"`.
    Do not ask for prose — you cannot tell truncation from brevity.
-2. Poll until the run settles. mikan's own status text (`代理正在評估…`) marks
-   it as working; its disappearance marks the end.
-3. Compare `sessions/*.jsonl` (152 lines produced) against `log.jsonl`
+2. Poll until the run settles: the working status disappears.
+3. Compare the session's answer (152 lines produced) against `log.jsonl`
    (53 lines delivered).
 4. Reach for the code only once the gap is measured.
 
 If output stops short, compare model output with delivered output before attributing the difference to platform truncation.
-
-## Checklist
-
-Before:
-
-- [ ] User has confirmed opening a debug port, knowing any local process can
-      then drive their Slack.
-- [ ] `CDP_EXPECT_CONVERSATION` set to the intended conversation.
-
-During:
-
-- [ ] Prefer disk evidence over DOM evidence for anything about content.
-- [ ] Re-read `location.href` before acting on a stale assumption about view.
-
-After:
-
-- [ ] Tell the user to restart Slack normally to close the port.
