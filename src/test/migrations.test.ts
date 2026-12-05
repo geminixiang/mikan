@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -20,8 +21,10 @@ import {
   recordAllMigrations,
   runMigrations,
 } from "../migrations/index.js";
+import { officeEventsDir } from "../events/index.js";
 import { repairOfficeLogs } from "../migrations/office-log-repair.js";
 import type { Migration, MigrationContext } from "../migrations/types.js";
+import { workspaceEventsMigration } from "../migrations/workspace-events.js";
 import {
   createOfficeAddress,
   createWorkspace,
@@ -82,6 +85,23 @@ function write(path: string, content: string): void {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, content);
 }
+
+test("the event move publishes a private record before any later migration runs", async () => {
+  const source = join(workspaceRoot, "events", "reminder.json");
+  const payload = { type: "immediate", platform: "slack", conversationId: CHANNEL, text: "check" };
+  write(source, JSON.stringify(payload));
+  chmodSync(source, 0o644);
+
+  await workspaceEventsMigration.run(context());
+
+  const office = createWorkspace({ root: workspaceRoot, stateDir }).office(
+    createOfficeAddress("slack", CHANNEL),
+  );
+  const target = join(officeEventsDir(office), "reminder.json");
+  expect(lstatSync(target).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(target, "utf8"))).toEqual(payload);
+  expect(existsSync(source)).toBe(false);
+});
 
 function writeV3Session(officeDir: string, text: string): string {
   const name = "2026-06-01T00-00-00-000Z_11111111.jsonl";
