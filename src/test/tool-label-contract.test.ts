@@ -1,11 +1,13 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Type } from "typebox";
 import { describe, expect, test, vi } from "vitest";
 import { createMikanTools } from "../harness/tools/index.js";
 import { createGithubToolPack } from "../adapters/github/tool-pack.js";
 import type { PlatformGithubOps } from "../adapters/github/types.js";
 import type { EventStore } from "../events/index.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { isRecord } from "../unknown-values.js";
 
 const address = createOfficeAddress("slack", "C1");
 const workspace = createWorkspace({
@@ -37,16 +39,50 @@ function mockEventStore(): EventStore {
 
 const EXEMPT_TOOL_NAMES = new Set(["event", "read", "write", "edit", "bash"]);
 
+function assembledTools() {
+  return createMikanTools(
+    { env: () => undefined },
+    mockEventStore(),
+    {},
+    [createGithubToolPack(mockGithubOps(), new Set(["triage", "push"]))],
+    undefined,
+    { sink: { register: vi.fn(), forget: vi.fn() }, office: workspace.office(address) },
+  ).tools;
+}
+
+function rootProblem(schema: unknown): string | undefined {
+  if (!isRecord(schema)) return "is not a schema object";
+  const combinator = ["anyOf", "oneOf", "allOf", "not", "enum"].find((key) => key in schema);
+  if (combinator) return `has ${combinator} at its root`;
+  return schema.type === "object" ? undefined : `has root type ${String(schema.type)}`;
+}
+
+describe("every provider-facing tool schema has an object root", () => {
+  test("recognizes unions and non-objects at the root, not inside it", () => {
+    const one = Type.Object({ mode: Type.Literal("one") });
+    const two = Type.Object({ mode: Type.Literal("two") });
+    expect(rootProblem(Type.Union([one, two]))).toBe("has anyOf at its root");
+    expect(rootProblem(Type.Intersect([one, two]))).toBe("has allOf at its root");
+    expect(rootProblem(Type.Array(Type.String()))).toBe("has root type array");
+    expect(rootProblem(Type.Object({ mode: Type.Union([Type.String(), Type.Number()]) }))).toBe(
+      undefined,
+    );
+  });
+
+  test("across the full assembled tool list, because OpenAI rejects a top-level union", () => {
+    const tools = assembledTools();
+    const problems = tools.flatMap((tool) => {
+      const problem = rootProblem(tool.parameters);
+      return problem ? [`${tool.name} ${problem}; validate alternate modes inside the object`] : [];
+    });
+    expect(problems).toEqual([]);
+    expect(tools.length).toBeGreaterThan(10);
+  });
+});
+
 describe("every agent-facing tool requires a label parameter", () => {
   test("across the full assembled tool list, including the GitHub platform pack", () => {
-    const { tools } = createMikanTools(
-      { env: () => undefined },
-      mockEventStore(),
-      {},
-      [createGithubToolPack(mockGithubOps(), new Set(["triage", "push"]))],
-      undefined,
-      { sink: { register: vi.fn(), forget: vi.fn() }, office: workspace.office(address) },
-    );
+    const tools = assembledTools();
     expect(tools.map((tool) => tool.name)).toContain("bash_background");
 
     const missing: string[] = [];
