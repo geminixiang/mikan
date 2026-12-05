@@ -48,6 +48,11 @@ const linkFollowingFileCalls = new Set([
   "createWriteStream",
 ]);
 const privatePackagePath = /(^|\/)node_modules\/|^@earendil-works\/[^/]+\/(dist|src)(\/|$)/;
+const platformSdks = [
+  { packages: /^@slack\//, adapter: "src/adapters/slack/" },
+  { packages: /^(discord\.js|@discordjs\/)/, adapter: "src/adapters/discord/" },
+  { packages: /^(grammy$|grammy\/|@grammyjs\/)/, adapter: "src/adapters/telegram/" },
+];
 const officeAgentFileReference =
   /\blogPath\b|\bOFFICE_LOG_FILENAME\b|\boffice\.memoryPath\b|\bconversationMemoryPath\b/;
 
@@ -455,6 +460,56 @@ const rules: BoundaryRule[] = [
       {
         file: "src/cli/boot.ts",
         code: 'import { join } from "node:path";',
+        violates: false,
+      },
+    ],
+  },
+  {
+    id: "platform-sdk-stays-in-its-adapter",
+    rule: "A platform SDK is imported only inside that platform's adapter directory; the harness, runtime, and other adapters receive platform-neutral messages, responders, and tool packs, so platform objects and credentials never reach them",
+    appliesTo: isProductionFile,
+    violates: (file, source) =>
+      moduleReferences(source)
+        .filter(({ specifier }) =>
+          platformSdks.some(
+            ({ packages, adapter }) => packages.test(specifier) && !file.startsWith(adapter),
+          ),
+        )
+        .map(({ position }) => position),
+    spellings: [
+      {
+        file: "src/harness/x.ts",
+        code: 'import type { WebClient } from "@slack/web-api";',
+        violates: true,
+      },
+      {
+        file: "src/runtime/x.ts",
+        code: 'import { Client } from "discord.js";',
+        violates: true,
+      },
+      {
+        file: "src/adapters/slack/x.ts",
+        code: 'import { Bot } from "grammy";',
+        violates: true,
+      },
+      {
+        file: "src/main.ts",
+        code: 'const { SocketModeClient } = await import("@slack/socket-mode");',
+        violates: true,
+      },
+      {
+        file: "src/adapters/slack/bot.ts",
+        code: 'import { WebClient } from "@slack/web-api";',
+        violates: false,
+      },
+      {
+        file: "src/adapters/telegram/bot.ts",
+        code: 'import { Bot } from "grammy";',
+        violates: false,
+      },
+      {
+        file: "src/harness/x.ts",
+        code: 'import type { MessagingBot } from "../types.js";',
         violates: false,
       },
     ],
