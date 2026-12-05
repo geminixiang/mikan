@@ -515,6 +515,35 @@ const rules: BoundaryRule[] = [
     ],
   },
   {
+    id: "events-imports-nothing-from-sandbox",
+    rule: "src/events/ takes its container operations as a port (JobContainers) from the composition root and imports nothing from src/sandbox/, so the scheduler and job watcher run without a container engine",
+    appliesTo: (file) => isProductionFile(file) && file.startsWith("src/events/"),
+    violates: (file, source) =>
+      referencesResolvingTo(file, source, (resolved) => resolved.startsWith("src/sandbox/")),
+    spellings: [
+      {
+        file: "src/events/jobs.ts",
+        code: 'import { exec } from "../sandbox/provisioner.js";',
+        violates: true,
+      },
+      {
+        file: "src/events/jobs.ts",
+        code: 'import type { Provisioner } from "../sandbox/provisioner.js";',
+        violates: true,
+      },
+      {
+        file: "src/events/jobs.ts",
+        code: 'import type { Office } from "../office/types.js";',
+        violates: false,
+      },
+      {
+        file: "src/harness/x.ts",
+        code: 'import { exec } from "../sandbox/provisioner.js";',
+        violates: false,
+      },
+    ],
+  },
+  {
     id: "no-double-assertion-in-tests",
     rule: "Tests must not bypass the type checker with a double assertion through unknown; build typed fakes, narrow the production parameter type, or inject the dependency through the class options",
     appliesTo: (file) => file.startsWith("src/test/"),
