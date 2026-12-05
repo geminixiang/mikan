@@ -393,6 +393,73 @@ const rules: BoundaryRule[] = [
     ],
   },
   {
+    id: "telemetry-sdks-stay-in-observability",
+    rule: "Only src/observability/ imports the Sentry and OpenTelemetry SDKs; other modules call its facade in index.ts, so one module owns what leaves the process and a backend can change without touching callers",
+    appliesTo: (file) => isProductionFile(file) && !file.startsWith("src/observability/"),
+    violates: (_file, source) =>
+      moduleReferences(source)
+        .filter(({ specifier }) => /^@(sentry|opentelemetry)\//.test(specifier))
+        .map(({ position }) => position),
+    spellings: [
+      {
+        file: "src/harness/x.ts",
+        code: 'import * as Sentry from "@sentry/node";',
+        violates: true,
+      },
+      {
+        file: "src/runtime/x.ts",
+        code: 'import { trace } from "@opentelemetry/api";',
+        violates: true,
+      },
+      {
+        file: "src/adapters/slack/x.ts",
+        code: 'import type { Span } from "@opentelemetry/api";',
+        violates: true,
+      },
+      {
+        file: "src/observability/tracing.ts",
+        code: 'import { trace } from "@opentelemetry/api";',
+        violates: false,
+      },
+      {
+        file: "src/harness/x.ts",
+        code: 'import { recordJevOutcome } from "../observability/index.js";',
+        violates: false,
+      },
+    ],
+  },
+  {
+    id: "instrument-loads-first",
+    rule: "src/main.ts imports ./observability/instrument.js before anything else, so the providers exist before any module takes a tracer or meter",
+    appliesTo: (file) => file === "src/main.ts",
+    violates: (_file, source) => {
+      const first = source.statements.find(ts.isImportDeclaration);
+      if (!first) return [0];
+      const specifier = ts.isStringLiteral(first.moduleSpecifier) ? first.moduleSpecifier.text : "";
+      return specifier === "./observability/instrument.js" && !first.importClause
+        ? []
+        : [first.getStart(source)];
+    },
+    spellings: [
+      {
+        file: "src/main.ts",
+        code: 'import { join } from "node:path";\nimport "./observability/instrument.js";',
+        violates: true,
+      },
+      { file: "src/main.ts", code: "const started = Date.now();", violates: true },
+      {
+        file: "src/main.ts",
+        code: 'import "./observability/instrument.js";\nimport { join } from "node:path";',
+        violates: false,
+      },
+      {
+        file: "src/cli/boot.ts",
+        code: 'import { join } from "node:path";',
+        violates: false,
+      },
+    ],
+  },
+  {
     id: "no-double-assertion-in-tests",
     rule: "Tests must not bypass the type checker with a double assertion through unknown; build typed fakes, narrow the production parameter type, or inject the dependency through the class options",
     appliesTo: (file) => file.startsWith("src/test/"),
