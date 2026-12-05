@@ -122,7 +122,7 @@ Send `" /pm status"` with a leading space instead. Slack treats it as an
 ordinary message, and mikan trims before parsing on both command paths
 (`parseCommandInput` and `matchCommand`), so the command still runs.
 
-These command names and the leading-space workaround are historical observations, not current command contracts. Check `src/commands/manifest.ts` and current parsing before using them. Slack's slash-menu suggestions are not proof that mikan supports a command.
+These command names and the leading-space workaround are historical observations, not current command contracts. Check `src/adapters/commands/manifest.ts` and current parsing before using them. Slack's slash-menu suggestions are not proof that mikan supports a command.
 
 ### 9. The visible composer may belong to a thread
 

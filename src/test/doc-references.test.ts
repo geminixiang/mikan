@@ -12,7 +12,10 @@ const repositoryPathPrefixes = [
   "deploy/",
   ".config/",
   ".github/",
+  ".pi/",
 ];
+const instructionRoots = [".pi/skills", ".pi/agents", "docs/testing"];
+const instructionFiles = ["docs/office-policy.md"];
 
 const siteDocsDir = "src/content/docs";
 
@@ -21,6 +24,14 @@ function siteDocs(directory = siteDocsDir): string[] {
     const path = `${directory}/${entry.name}`;
     if (entry.isDirectory()) return siteDocs(path);
     return /\.mdx?$/.test(entry.name) ? [path] : [];
+  });
+}
+
+function markdownFiles(directory: string): string[] {
+  return readdirSync(join(repositoryRoot, directory), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${directory}/${entry.name}`;
+    if (entry.isDirectory()) return markdownFiles(path);
+    return entry.name.endsWith(".md") ? [path] : [];
   });
 }
 
@@ -90,8 +101,19 @@ describe("documentation references", () => {
     expect(broken).toEqual([]);
   });
 
+  test("skills, subagents, and testing guides point at files and anchors that exist", () => {
+    const files = [...instructionRoots.flatMap((root) => markdownFiles(root)), ...instructionFiles];
+    expect(files.length).toBeGreaterThanOrEqual(15);
+    const broken = files.flatMap((file) =>
+      brokenReferences(file, readFileSync(join(repositoryRoot, file), "utf8")),
+    );
+    expect(broken).toEqual([]);
+  });
+
   test("site docs name repository files that exist", () => {
-    const prefixes = repositoryPathPrefixes.filter((prefix) => prefix !== ".config/");
+    const prefixes = repositoryPathPrefixes.filter(
+      (prefix) => prefix !== ".config/" && prefix !== ".pi/",
+    );
     const broken = siteDocs().flatMap((file) =>
       brokenPathMentions(file, readFileSync(join(repositoryRoot, file), "utf8"), prefixes),
     );

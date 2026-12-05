@@ -4,7 +4,7 @@ Status: **Normative**
 
 Schema version: **1.0**
 
-Instance: [`../../../architecture.toml`](../../../architecture.toml)
+Instance: [`architecture.toml`](../../../../architecture.toml)
 
 This specification defines the exact shape and reference rules of mikan's shallow global architecture index. It specifies the index format, not mikan's architecture content. System semantics belong in `ARCHITECTURE.md` and module-local README files.
 
