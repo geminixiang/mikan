@@ -35,7 +35,11 @@ IDs are scoped by record kind, but keep them unique across modules, seams, and r
 - **Resource**: recorded when its ownership, lifecycle scope, or security class matters across modules. Its one authority owns its naming, convention, and lifecycle, and need not be its only reader or writer.
 - **Flow**: the topology of a high-value path across modules. A module may repeat when the path leaves and re-enters it. Branches and function-level steps go in the linked Markdown.
 - **Invariant**: a cross-module property intended to remain true. Owners are the modules responsible for preserving and documenting it, not its only enforcers; list an owner in `applies_to` when the invariant governs that owner too.
-- **Deviation**: a current mismatch, limitation, or explicit exception to the accepted architecture, with its observation and disposition explained in the linked `docs` section. `open` means the implementation has not reached the accepted model; `accepted` means the exception is intentional with no planned convergence; `resolved` stays only until references have migrated. It needs an ADR only when the underlying exception meets the ADR threshold in `ARCHITECTURE.md`.
+- **Deviation**: a current mismatch, limitation, or explicit exception to the accepted architecture, with its observation and disposition explained in the linked `docs` section. `open` means the implementation has not reached the accepted model; `accepted` means the exception is intentional with no planned convergence; `resolved` stays only until references have migrated. It needs an ADR only when the exception is difficult to reverse, surprising without context, and the result of a real trade-off.
+
+## Where a record's contract is written
+
+`docs` names the one place that states the record's contract: the owning module's README, an ADR, or the test file that holds it (`src/test/<name>.test.ts`). When a contract a test can hold has no test, write the test and point at it. Write a cross-module invariant no test can hold as one or two sentences in the README of the module that owns it; there is no system-level document beside the index.
 
 ## Schema evolution
 

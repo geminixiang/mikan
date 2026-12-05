@@ -1,17 +1,17 @@
-schema_version = "1.0"
+schema_version = "1.1"
 system = "mikan"
-docs = "ARCHITECTURE.md"
+docs = "CONTEXT.md"
 
 # Canonical global architecture index.
 # Schema: .pi/skills/mikan-architecture/references/SCHEMA.md
-# Detailed semantics live in ARCHITECTURE.md and module-local README files.
+# Each record's `docs` names where its contract is written: a module README, an ADR, or the test that holds it.
 # IDs are stable references and must not be reused for a different concept.
 
 [[modules]]
 id = "composition-root"
 name = "Process composition root"
 kind = "entrypoint"
-docs = "ARCHITECTURE.md#boot-and-process-lifecycle"
+docs = "src/cli/README.md"
 sources = ["src/main.ts", "src/cli/process-lifecycle.ts", "src/cli/boot.ts"]
 
 [[modules]]
@@ -164,7 +164,7 @@ id = "runner"
 owner = "harness"
 consumers = ["conversation-runtime"]
 interface = "PiAgentWrapper"
-docs = "ARCHITECTURE.md#agent-execution"
+docs = "src/harness/README.md#run-lifecycle"
 
 [[seams]]
 id = "mcp-tools"
@@ -260,7 +260,7 @@ id = "workspace-root"
 authority = "office"
 scope = "deployment"
 classification = "shared-workspace-data"
-docs = "ARCHITECTURE.md#storage-and-authority-map"
+docs = "src/sandbox/README.md#workspace-mounts"
 
 [[resources]]
 id = "office-directory"
@@ -274,7 +274,7 @@ id = "state-dir"
 authority = "configuration"
 scope = "deployment"
 classification = "host-private"
-docs = "ARCHITECTURE.md#storage-and-authority-map"
+docs = "src/settings/README.md#state-directory"
 
 [[resources]]
 id = "migration-record"
@@ -344,14 +344,14 @@ id = "events-bus"
 authority = "events"
 scope = "conversation"
 classification = "host-authoritative"
-docs = "ARCHITECTURE.md#scheduled-execution"
+docs = "src/events/README.md#location-and-access"
 
 [[resources]]
 id = "job-records"
 authority = "events"
 scope = "conversation"
 classification = "host-authoritative"
-docs = "ARCHITECTURE.md#background-jobs"
+docs = "src/events/README.md#background-jobs"
 
 [[flows]]
 id = "boot"
@@ -365,7 +365,7 @@ path = [
   "web-adapter",
   "events",
 ]
-docs = "ARCHITECTURE.md#boot-and-process-lifecycle"
+docs = "src/cli/README.md"
 
 [[flows]]
 id = "conversation-run"
@@ -376,115 +376,115 @@ path = [
   "harness",
   "platform-adapters",
 ]
-docs = "ARCHITECTURE.md#conversation-run"
+docs = "src/runtime/README.md"
 
 [[flows]]
 id = "execution-resolution"
 path = ["harness", "office", "harness", "vault", "sandbox"]
-docs = "ARCHITECTURE.md#execution-resolution"
+docs = "src/harness/README.md#run-lifecycle"
 
 [[flows]]
 id = "scheduled-text-event"
 path = ["events", "platform-adapters", "conversation-runtime", "harness", "platform-adapters"]
-docs = "ARCHITECTURE.md#scheduled-execution"
+docs = "src/events/README.md#lifecycle"
 
 [[invariants]]
 id = "identity-office-address"
 owners = ["office"]
 applies_to = ["platform-adapters", "conversation-runtime", "sessions", "vault"]
-docs = "ARCHITECTURE.md#inv-identity-office-address"
+docs = "docs/adr/0005-office-address-identity.md"
 adr = "docs/adr/0005-office-address-identity.md"
 
 [[invariants]]
 id = "identity-office-key"
 owners = ["office"]
 applies_to = ["configuration", "sessions", "vault"]
-docs = "ARCHITECTURE.md#inv-identity-office-key"
+docs = "src/office/README.md#contracts"
 adr = "docs/adr/0005-office-address-identity.md"
 
 [[invariants]]
 id = "office-record-before-directory"
 owners = ["office"]
 applies_to = ["office-registry", "office-directory"]
-docs = "ARCHITECTURE.md#inv-office-record-before-directory"
+docs = "src/test/office-layout.test.ts"
 
 [[invariants]]
 id = "runtime-composite-identity"
 owners = ["conversation-runtime", "sessions"]
 applies_to = ["runner-state", "session-files"]
-docs = "ARCHITECTURE.md#inv-runtime-composite-identity"
+docs = "docs/adr/0005-office-address-identity.md"
 
 [[invariants]]
 id = "intake-order"
 owners = ["conversation-intake"]
 applies_to = ["platform-adapters", "conversation-runtime"]
-docs = "ARCHITECTURE.md#inv-intake-order"
+docs = "src/adapters/README.md#contracts"
 
 [[invariants]]
 id = "session-serialization"
 owners = ["conversation-runtime"]
 applies_to = ["runner-state"]
-docs = "ARCHITECTURE.md#inv-session-serialization"
+docs = "src/test/session-lifecycle.test.ts"
 
 [[invariants]]
 id = "process-shutdown-order"
 owners = ["composition-root", "platform-adapters", "web-adapter", "events", "conversation-runtime"]
 applies_to = ["platform-adapters", "web-adapter", "events", "events-bus", "runner-state"]
-docs = "ARCHITECTURE.md#inv-process-shutdown-order"
+docs = "src/cli/README.md"
 
 [[invariants]]
 id = "runner-materialization-rollback"
 owners = ["harness", "sessions"]
 applies_to = ["runner-state", "mcp-tools", "session-files"]
-docs = "ARCHITECTURE.md#inv-runner-materialization-rollback"
+docs = "src/test/runner-rollback.test.ts"
 
 [[invariants]]
 id = "run-settlement"
 owners = ["conversation-runtime", "harness"]
 applies_to = ["runner-state", "platform-adapters"]
-docs = "ARCHITECTURE.md#inv-run-settlement"
+docs = "src/runtime/README.md#contracts"
 
 [[invariants]]
 id = "projection-coherence"
 owners = ["office"]
 applies_to = ["office", "office-directory", "workspace-projection", "harness", "sandbox"]
-docs = "ARCHITECTURE.md#inv-projection-coherence"
+docs = "src/harness/README.md#run-lifecycle"
 
 [[invariants]]
 id = "state-dir-host-only"
 owners = ["configuration"]
 applies_to = ["state-dir", "workspace-projection", "vault-store"]
-docs = "ARCHITECTURE.md#inv-state-dir-host-only"
+docs = "docs/adr/0016-host-sandbox-trust-boundary.md"
 
 [[invariants]]
 id = "execution-policy-enforcement"
 owners = ["harness", "sandbox"]
 applies_to = ["workspace-projection"]
-docs = "ARCHITECTURE.md#inv-execution-policy-enforcement"
+docs = "src/sandbox/README.md#workspace-mounts"
 
 [[invariants]]
 id = "credential-least-authority"
 owners = ["harness", "vault"]
 applies_to = ["vault-store", "sandbox"]
-docs = "ARCHITECTURE.md#inv-credential-least-authority"
+docs = "src/vault/README.md#identity-model-which-credentials-a-conversation-gets"
 
 [[invariants]]
 id = "mcp-conversation-authority"
 owners = ["harness", "conversation-runtime"]
 applies_to = ["mcp-tools", "openconnector-runtime-token", "office", "runner-state"]
-docs = "ARCHITECTURE.md#inv-mcp-conversation-authority"
+docs = "src/harness/README.md#host-mcp-capabilities"
 
 [[invariants]]
 id = "settings-runner-coherence"
 owners = ["configuration", "conversation-runtime"]
 applies_to = ["settings", "runner-state"]
-docs = "ARCHITECTURE.md#inv-settings-runner-coherence"
+docs = "src/test/settings-apply.test.ts"
 
 [[invariants]]
 id = "session-format-compatibility"
 owners = ["sessions", "harness"]
 applies_to = ["session-files"]
-docs = "ARCHITECTURE.md#inv-session-format-compatibility"
+docs = "src/sessions/README.md"
 
 # Deviations make current implementation limits visible without changing the
 # accepted target model in prose or ADRs.
@@ -493,5 +493,5 @@ docs = "ARCHITECTURE.md#inv-session-format-compatibility"
 id = "runtime-resource-identity"
 status = "open"
 affects = ["sandbox", "office"]
-docs = "ARCHITECTURE.md#dev-runtime-resource-identity"
+docs = "docs/adr/0005-office-address-identity.md"
 adr = "docs/adr/0005-office-address-identity.md"

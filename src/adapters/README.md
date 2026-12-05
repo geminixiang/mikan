@@ -2,6 +2,7 @@
 
 ## Contracts
 
+- `intake.ts` is the one ingress pipeline for every platform, ordered `magic word → trigger policy → attachments → log → busy policy → queue → dispatch`. `stop` bypasses trigger policy and queueing, and adapters state platform policy as data (`magicWord.scopeFallback`, `busyPolicy`), not callbacks.
 - A message the queue admits behind earlier work gets a ⏳ reaction through the adapter's `react`; it is never removed, because it records that the message waited, and a failed reaction never affects delivery.
 - An event given to `enqueueEvent` that carries a `sessionKey` runs in that session and is answered where its `thread_ts` points; background job notices rely on this (ADR 0033). An event without one is a scheduled event and gets the platform's own treatment: an anchor thread on Slack, a new session per firing on Telegram and Discord, the conversation's one session on GitHub. An injected event's `ts` is not a platform message ID (`event:…`, `job:…`). No context replies to one, and none reacts to a job notice; Telegram and GitHub still try to react to a scheduled event's ID, which fails and is logged.
 - Slack closes a queue created after `stop()` and does not wait for its queues to drain, because its runs continue after a restart (ADR 0027); the other bots wait for every queue on `stop()`.

@@ -8,8 +8,7 @@ description: Use when changing module boundaries or updating the architecture in
 Choose the documentation level that owns the change:
 
 - `architecture.toml` — shallow global topology, ownership, stable references.
-- `ARCHITECTURE.md` — cross-module behavior and invariants.
-- `src/*/README.md` — module-local interfaces and implementation.
+- `src/*/README.md` — a module's contracts, and a cross-module invariant in the README of the module that owns it.
 - `docs/adr/` — consequential decisions and trade-offs.
 - `CONTEXT.md` — domain vocabulary.
 

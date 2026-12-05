@@ -2,11 +2,11 @@
 
 ## Location and access
 
-Records live under `<state dir>/conversations/<office-key>/events/*.json`. No sandbox layout mounts this directory: agents reach their office's events only through the `event` tool, and only their own office's records exist from the store's point of view.
+Records live under `<state dir>/conversations/<office-key>/events/*.json`. No sandbox layout mounts this directory: agents reach their office's events only through the `event` tool, and only their own office's records exist from the store's point of view. Event text is agent-visible and must never contain secrets. Cross-office scheduling is not a feature of this module: it needs the explicit grants in [the Office policy](../../docs/office-policy.md), which are not implemented.
 
 ## Lifecycle
 
-The scheduler loads every registered office's records once at `start()`; afterwards its only inputs are store mutations through `EventScheduleSink` (`scheduleRecord`/`cancelRecord`). There is no filesystem watcher, so a hand-edited file takes effect on the next start. A one-shot timer is armed in steps of at most `NODE_MAX_TIMEOUT_MS` (2^31 - 1 ms, about 24.8 days), because Node runs a longer `setTimeout` delay after 1 ms.
+The scheduler loads every registered office's records once at `start()`; afterwards its only inputs are store mutations through `EventScheduleSink` (`scheduleRecord`/`cancelRecord`). There is no filesystem watcher, so a hand-edited file takes effect on the next start. `delete` cancels the timer or cron before the file is removed. A due record becomes a normal conversation event submitted through the target platform's bot, so it shares queueing, credentials, tools, and stop behavior with chat. A one-shot timer is armed in steps of at most `NODE_MAX_TIMEOUT_MS` (2^31 - 1 ms, about 24.8 days), because Node runs a longer `setTimeout` delay after 1 ms.
 
 ## Background jobs
 

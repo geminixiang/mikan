@@ -4,6 +4,8 @@ mikan's agent execution module, integrating the pi-durable `Harness` and the `pi
 
 ## Run lifecycle
 
+Each run resolves one execution decision in `execution-resolver.ts`: the workspace projection, the `ExecutionEnv`, the runtime paths, and the Vault grant. The prompt sources and the mounts both come from that decision, so what the prompt shows cannot drift from what the filesystem allows.
+
 With a resolver, a runner has no environment until its first run resolves one, so a tool called earlier fails instead of reaching the host. `desktop.ts` builds the one `OpenDesktop` service, which readies an actor's office container through the same resolver and starts its desktop; the composition root hands it to the `/pi-desktop` command, so the command builds no resolver of its own. `prompt.ts` owns prompt construction; `presenter.ts` turns session events into responder operations in two passes: a run observer records telemetry, run accounting, and daemon logs from the raw Pi event, then `run-events.ts` translates the event into a platform-neutral `RunEvent` that the front projection renders through the responder. The front projection reads only `RunEvent`s, so another view of the same run (such as Session View) can consume the same stream without re-deriving state from chat-shaped responder calls. Thinking goes only to diagnostics. The final answer is written once, by `finalizeRunResponse` with `{ final: true }`; the front projection never writes it, because two writers of the final message disagreed about attribution and progress and rewrote it up to three times.
 
 Suggested replies (ADR 0034) are split off at that one write: `suggestions.ts` owns the `↳` mark, the limit, and the prompt section, and `publishFinalResponse` passes the trailing marked lines as `suggestions` beside the text on every platform. The split only parses; whether a reply should have suggestions is the model's decision. The session keeps the reply as the model wrote it, so the lines are in the transcript and in run events, and absent from the chat and `log.jsonl`. The prompt section is added only for a platform whose `MessagingInfo` reports `showsSuggestedReplies`.
@@ -50,7 +52,9 @@ Installation materializes a preset into the existing global/conversation setting
 
 Creating the default OpenConnector entry (`open-connector.ts`) is single-flight per office, and a failure leaves settings untouched and is logged. The loader passes tool arguments through unchanged — connection selection is the server's own concern.
 
-MCP connection setup/cleanup is not performed per turn.
+The default OpenConnector token is host-side authority: `OPENCONNECTOR_ADMIN_TOKEN` is sent only to the origin of the deployment's `OPENCONNECTOR_ENDPOINT` and never enters settings, the Vault, or a sandbox. The runtime token it mints names one Slack or GitHub office and is saved as an ordinary conversation `mcpServers` entry, only when neither settings scope declares `open-connector`.
+
+The platform trust gate runs before provisioning and loading: an `open-trigger` runner gets an empty MCP map, so no configured server is launched. Trust is fixed for an `OfficeAddress` and is not a runner cache key. MCP connection setup/cleanup is not performed per turn.
 
 ## Skills
 

@@ -1,6 +1,6 @@
 # src/sessions
 
-Each office keeps its sessions in one pi-durable SQLite storage, `Office.sessionsPath`, under the office's State dir, which no sandbox sees (ADR 0016, ADR 0018).
+Each office keeps its sessions in one pi-durable SQLite storage, `Office.sessionsPath`, under the office's State dir, which no sandbox sees (ADR 0016, ADR 0018). The top-level session is the storage's root conversation; every other session is a conversation that the `mikan.sessions` document maps from its session key, and lineage is pi-durable's fork parent. `/new` resets the session's conversation instead of replacing it, so earlier entries stay in storage, and chat sync records the reset time so it does not replay older messages.
 
 A session's name is its `mikan.session` document (a document written before 2026-11-23 may also hold a `run` field, which nothing reads), and host bookkeeping entries are `mikan.custom` entries.
 

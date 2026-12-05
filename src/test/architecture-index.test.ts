@@ -13,12 +13,14 @@ type Field =
   | { type: "reference"; targets: readonly RecordKind[] }
   | { type: "references"; targets: readonly RecordKind[]; minimum: number; ordered?: boolean }
   | { type: "sources" }
-  | { type: "document"; optional?: boolean };
+  | { type: "document"; optional?: boolean; markdownOnly?: boolean };
 
 const idPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const header = { schema_version: "1.0", system: "mikan", docs: "ARCHITECTURE.md" };
+const header = { schema_version: "1.1", system: "mikan", docs: "CONTEXT.md" };
+const testFile = /^src\/test\/[^/#]+\.test\.ts$/;
 const anyRecord = ["modules", "seams", "resources"] as const;
 const document: Field = { type: "document" };
+const decisionRecord: Field = { type: "document", optional: true, markdownOnly: true };
 
 const schema: Record<RecordKind, Record<string, Field>> = {
   modules: {
@@ -86,13 +88,13 @@ const schema: Record<RecordKind, Record<string, Field>> = {
     owners: { type: "references", targets: ["modules"], minimum: 1 },
     applies_to: { type: "references", targets: anyRecord, minimum: 1 },
     docs: document,
-    adr: { type: "document", optional: true },
+    adr: decisionRecord,
   },
   deviations: {
     status: { type: "enum", values: ["open", "accepted", "resolved"] },
     affects: { type: "references", targets: anyRecord, minimum: 1 },
     docs: document,
-    adr: { type: "document", optional: true },
+    adr: decisionRecord,
   },
 };
 
@@ -113,9 +115,12 @@ function pathProblem(path: string): string | undefined {
   return undefined;
 }
 
-function documentProblem(reference: string): string | undefined {
+function documentProblem(reference: string, markdownOnly: boolean): string | undefined {
   const [target = "", fragment] = reference.split("#");
-  if (!target.endsWith(".md")) return "must name a Markdown file";
+  if (!markdownOnly && testFile.test(reference)) return missingTarget(reference, undefined);
+  if (!target.endsWith(".md")) {
+    return markdownOnly ? "must name a Markdown file" : "must name a Markdown file or a test file";
+  }
   return pathProblem(target) ?? missingTarget(target, fragment);
 }
 
@@ -156,7 +161,9 @@ function fieldProblem(
       return broken ? `names ${broken}, which does not exist in the repository` : undefined;
     }
     case "document":
-      return isText(value) ? documentProblem(value) : "must be a non-empty string";
+      return isText(value)
+        ? documentProblem(value, field.markdownOnly === true)
+        : "must be a non-empty string";
     default:
       return field satisfies never;
   }
@@ -229,9 +236,9 @@ function indexProblems(text: string): string[] {
   return problems;
 }
 
-const valid = `schema_version = "1.0"
+const valid = `schema_version = "1.1"
 system = "mikan"
-docs = "ARCHITECTURE.md"
+docs = "CONTEXT.md"
 
 [[modules]]
 id = "office"
@@ -264,25 +271,25 @@ docs = "src/office/README.md"
 [[flows]]
 id = "run"
 path = ["office", "sessions", "office"]
-docs = "ARCHITECTURE.md#conversation-run"
+docs = "src/runtime/README.md#contracts"
 
 [[invariants]]
 id = "identity"
 owners = ["office"]
 applies_to = ["office", "office-resolution", "office-registry"]
-docs = "ARCHITECTURE.md#conversation-run"
+docs = "src/test/office-layout.test.ts"
 adr = "docs/adr/0005-office-address-identity.md"
 
 [[deviations]]
 id = "naming"
 status = "open"
 affects = ["office"]
-docs = "ARCHITECTURE.md#conversation-run"
+docs = "docs/adr/0005-office-address-identity.md"
 `;
 
 const violations: [rule: string, from: string, to: string, problem: RegExp][] = [
   ["invalid TOML", 'system = "mikan"', 'system = "mikan', /^invalid TOML/],
-  ["unknown schema version", 'schema_version = "1.0"', 'schema_version = "2.0"', /schema_version/],
+  ["unknown schema version", 'schema_version = "1.1"', 'schema_version = "2.0"', /schema_version/],
   ["unknown top-level key", 'system = "mikan"', 'system = "mikan"\nowner = "x"', /owner: unknown/],
   ["missing field", 'name = "Sessions"\n', "", /modules\.sessions\.name: missing/],
   ["unknown field", 'kind = "core"', 'kind = "core"\ntier = "1"', /sessions\.tier: unknown field/],
@@ -300,8 +307,31 @@ const violations: [rule: string, from: string, to: string, problem: RegExp][] = 
   ["missing source path", '"src/sessions/"', '"src/no-such-module/"', /sources: names/],
   ["path leaving the repository", '"src/sessions/"', '"../mikan/src/"', /sources: names/],
   ["missing document", "src/sessions/README.md", "src/sessions/NONE.md", /docs: missing file/],
-  ["non-Markdown document", "src/sessions/README.md", "src/sessions/index.ts", /docs: must name/],
-  ["unresolved fragment", "#conversation-run", "#no-such-anchor", /docs: missing anchor/],
+  [
+    "non-Markdown document",
+    "src/sessions/README.md",
+    "src/sessions/index.ts",
+    /docs: must name a Markdown file or a test file/,
+  ],
+  [
+    "unresolved fragment",
+    "README.md#contracts",
+    "README.md#no-such-anchor",
+    /docs: missing anchor/,
+  ],
+  ["missing test file", "office-layout.test.ts", "no-such.test.ts", /docs: missing file/],
+  [
+    "test file as an ADR",
+    "docs/adr/0005-office-address-identity.md",
+    "src/test/office-layout.test.ts",
+    /adr: must name a Markdown file/,
+  ],
+  [
+    "test file with a fragment",
+    "office-layout.test.ts",
+    "office-layout.test.ts#case",
+    /docs: must name/,
+  ],
   [
     "flow shorter than two modules",
     '["office", "sessions", "office"]',
