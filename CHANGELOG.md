@@ -11,6 +11,12 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-05
+
+Back up `~/.mikan` and stop the daemon and every office sandbox, then run `mikan migrate`: it repairs
+fragmented office chat logs and moves Slack auto-reply markers into conversation settings. mikan
+does not start while a step is pending.
+
 ### Added
 
 - `mikan migrate` repairs old office chat logs in place, retaining a private original in each office State dir. Stop the daemon and office sandboxes first; use `--dry-run` for counts.
@@ -51,6 +57,21 @@ change in a minor release.
   settings mikan ignores, and the server's tools are reached from code mode.
 - The `mcp_servers` prompt section. Pi's code-mode section already names each server once, with the
   first line of its description or instructions, so every server was described twice.
+
+### Security
+
+- Host decisions no longer read files the office sandbox can write. Whether `slack_blockkit` may
+  replace a message, a Slack conversation's auto-reply mode, the user of a run continued after a
+  restart, and whether GitHub answers without a mention were read from the office directory, which
+  is mounted read-write into the sandbox, so the agent could change them. They now read host-only
+  state in the office State dir, the conversation `settings.json`, and the session.
+- Slack auto-reply is now `slack.autoReply` (`"on"` or `"jev"`) in a conversation's `settings.json`,
+  read only there; in the global file it is ignored with the startup warning. `mikan migrate`
+  moves each conversation's `auto-reply` or `auto-reply.jev` marker into it and removes the marker.
+  It cannot tell a marker `/pi-auto-reply` wrote from one an agent created, so run it with
+  `--dry-run` first to list the conversations it turns on.
+- A Block Kit message posted before this version can no longer be replaced by `slack_blockkit`; its
+  buttons still work.
 
 ### Fixed
 
