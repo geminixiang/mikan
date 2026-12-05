@@ -624,7 +624,10 @@ describe("production double-assertion ratchet", () => {
         .slice(productionDoubleAssertionBudget[file] ?? 0)
         .map((position) => describeLocation(ast, position)),
     );
-    expect(offenders).toEqual([]);
+    expect(
+      offenders,
+      "A double assertion through unknown bypasses the type checker: narrow the value, validate it, or add a typed seam instead of raising productionDoubleAssertionBudget.",
+    ).toEqual([]);
   });
 
   test("lowers each per-file budget as soon as its assertions are removed", () => {

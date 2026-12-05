@@ -342,6 +342,16 @@ describe("a record written by a 1.0.0 prerelease", () => {
   });
 });
 
+describe("the list of steps", () => {
+  test("numbers ascend without repeats and never reuse the removed 0010 and 0011", () => {
+    const numbers = MIGRATIONS.map((migration) => Number(/^(\d{4})-/.exec(migration.id)?.[1]));
+    expect(numbers.every(Number.isInteger)).toBe(true);
+    expect(numbers).toEqual([...new Set(numbers)].toSorted((left, right) => left - right));
+    expect(numbers).not.toContain(10);
+    expect(numbers).not.toContain(11);
+  });
+});
+
 describe("moving auto-reply out of the office directory", () => {
   const channel = () =>
     createWorkspace({ root: workspaceRoot, stateDir }).office(

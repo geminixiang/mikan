@@ -80,6 +80,14 @@ describe("every provider-facing tool schema has an object root", () => {
   });
 });
 
+describe("tools that need a host capability", () => {
+  test("bash_background is offered only when the runner is given a job sink", () => {
+    const { tools } = createMikanTools({ env: () => undefined }, mockEventStore(), {}, []);
+    expect(tools.map((tool) => tool.name)).not.toContain("bash_background");
+    expect(assembledTools().map((tool) => tool.name)).toContain("bash_background");
+  });
+});
+
 describe("every agent-facing tool requires a label parameter", () => {
   test("across the full assembled tool list, including the GitHub platform pack", () => {
     const tools = assembledTools();
@@ -92,7 +100,10 @@ describe("every agent-facing tool requires a label parameter", () => {
       if (!schema.required?.includes("label")) missing.push(tool.name);
     }
 
-    expect(missing).toEqual([]);
+    expect(
+      missing,
+      "The system prompt promises a label on every tool and the presenter shows it as the run's current step; the TypeScript type does not carry the JSON Schema required list, so a missing label compiles. Use defineHostFnTool, which injects it.",
+    ).toEqual([]);
     expect(tools.length).toBeGreaterThan(10);
   });
 });
