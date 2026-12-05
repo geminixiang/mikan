@@ -343,7 +343,7 @@ docs = "src/runtime/README.md"
 id = "events-bus"
 authority = "events"
 scope = "conversation"
-classification = "host-only-scheduling"
+classification = "host-authoritative"
 docs = "ARCHITECTURE.md#scheduled-execution"
 
 [[resources]]

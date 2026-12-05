@@ -1,9 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
+import { missingTarget, repositoryRoot } from "./doc-targets.js";
 
-const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
 const rootGuides = ["AGENTS.md", "ARCHITECTURE.md", "CONTEXT.md"];
 const repositoryPathPrefixes = [
   "src/",
@@ -31,28 +30,6 @@ function moduleReadmes(directory = "src"): string[] {
     if (entry.isDirectory()) return path === "src/content" ? [] : moduleReadmes(path);
     return entry.name === "README.md" ? [path] : [];
   });
-}
-
-function headingAnchors(file: string): Set<string> {
-  const text = readFileSync(join(repositoryRoot, file), "utf8");
-  const headings = [...text.matchAll(/^#{1,6} (.+)$/gm)].map(([, heading = ""]) =>
-    heading
-      .trim()
-      .toLowerCase()
-      .replace(/[`*_]/g, "")
-      .replace(/[^\p{L}\p{N}\- ]/gu, "")
-      .replaceAll(" ", "-"),
-  );
-  const ids = [...text.matchAll(/id="([^"]+)"/g)].map(([, id = ""]) => id);
-  return new Set([...headings, ...ids]);
-}
-
-function missingTarget(target: string, fragment: string | undefined): string | undefined {
-  if (!existsSync(join(repositoryRoot, target))) return "missing file";
-  if (fragment && target.endsWith(".md") && !headingAnchors(target).has(fragment)) {
-    return "missing anchor";
-  }
-  return undefined;
 }
 
 function brokenPathMentions(
@@ -118,16 +95,6 @@ describe("documentation references", () => {
     const broken = siteDocs().flatMap((file) =>
       brokenPathMentions(file, readFileSync(join(repositoryRoot, file), "utf8"), prefixes),
     );
-    expect(broken).toEqual([]);
-  });
-
-  test("architecture.toml docs and ADR links resolve", () => {
-    const toml = readFileSync(join(repositoryRoot, "architecture.toml"), "utf8");
-    const broken = [...toml.matchAll(/^\s*(?:docs|adr) = "([^"]+)"/gm)].flatMap(([, ref = ""]) => {
-      const [target = "", fragment] = ref.split("#");
-      const problem = missingTarget(target, fragment);
-      return problem ? [`architecture.toml: ${ref} (${problem})`] : [];
-    });
     expect(broken).toEqual([]);
   });
 });
