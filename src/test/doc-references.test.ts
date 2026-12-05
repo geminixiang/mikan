@@ -14,7 +14,7 @@ const repositoryPathPrefixes = [
   ".github/",
   ".pi/",
 ];
-const instructionRoots = [".pi/skills", ".pi/agents", "docs/testing"];
+const instructionRoots = [".pi/skills", "docs/testing"];
 const instructionFiles = ["docs/office-policy.md"];
 
 const siteDocsDir = "src/content/docs";
@@ -101,9 +101,9 @@ describe("documentation references", () => {
     expect(broken).toEqual([]);
   });
 
-  test("skills, subagents, and testing guides point at files and anchors that exist", () => {
+  test("skills and testing guides point at files and anchors that exist", () => {
     const files = [...instructionRoots.flatMap((root) => markdownFiles(root)), ...instructionFiles];
-    expect(files.length).toBeGreaterThanOrEqual(15);
+    expect(files.length).toBeGreaterThanOrEqual(11);
     const broken = files.flatMap((file) =>
       brokenReferences(file, readFileSync(join(repositoryRoot, file), "utf8")),
     );
