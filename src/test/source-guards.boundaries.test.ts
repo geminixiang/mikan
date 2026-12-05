@@ -47,6 +47,7 @@ const linkFollowingFileCalls = new Set([
   "createReadStream",
   "createWriteStream",
 ]);
+const privatePackagePath = /(^|\/)node_modules\/|^@earendil-works\/[^/]+\/(dist|src)(\/|$)/;
 const officeAgentFileReference =
   /\blogPath\b|\bOFFICE_LOG_FILENAME\b|\boffice\.memoryPath\b|\bconversationMemoryPath\b/;
 
@@ -341,6 +342,52 @@ const rules: BoundaryRule[] = [
       {
         file: "src/harness/x.ts",
         code: "atomicWritePrivateFile(office.memoryPath, content);",
+        violates: false,
+      },
+    ],
+  },
+  {
+    id: "no-pi-private-imports",
+    rule: "Import Pi through the entry points its packages export; a dist or node_modules path is private and moves on a Pi upgrade. Where Pi lacks a public hook, keep a small local exception outside the import and remove it once upstream exposes the capability",
+    appliesTo: () => true,
+    violates: (_file, source) =>
+      moduleReferences(source)
+        .filter(({ specifier }) => privatePackagePath.test(specifier))
+        .map(({ position }) => position),
+    spellings: [
+      {
+        file: "src/harness/x.ts",
+        code: 'import { a } from "@earendil-works/pi-durable/dist/harness/run.js";',
+        violates: true,
+      },
+      {
+        file: "src/sessions/x.ts",
+        code: 'import type { A } from "@earendil-works/pi-ai/dist/types.js";',
+        violates: true,
+      },
+      {
+        file: "src/harness/x.ts",
+        code: 'const m = await import("../../node_modules/@earendil-works/pi-env/dist/index.js");',
+        violates: true,
+      },
+      {
+        file: "src/test/x.test.ts",
+        code: 'vi.mock("@earendil-works/pi-mcp/dist/client.js");',
+        violates: true,
+      },
+      {
+        file: "src/harness/x.ts",
+        code: 'import { a } from "@earendil-works/pi-durable/storage/sqlite/node";',
+        violates: false,
+      },
+      {
+        file: "src/harness/x.ts",
+        code: 'import { a } from "@earendil-works/pi-ai";',
+        violates: false,
+      },
+      {
+        file: "src/harness/x.ts",
+        code: 'const text = "@earendil-works/pi-ai/dist/types.js";',
         violates: false,
       },
     ],
