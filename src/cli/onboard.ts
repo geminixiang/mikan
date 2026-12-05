@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as prompts from "@clack/prompts";
 import { ENV_MANIFEST, envSetReport, readEnv } from "../env-manifest.js";
-import { createGlobalSettingsFile } from "../settings/index.js";
+import { createGlobalSettingsFile, globalSettingsPath } from "../settings/index.js";
 import { recordAllMigrations } from "../migrations/index.js";
 import type { OnboardLlmChoice } from "../types.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
@@ -253,7 +253,7 @@ export async function runOnboardWizard(
   paths?: { envFilePath?: string },
   deps: { slackApps?: SlackAppApi } = {},
 ): Promise<number> {
-  const settingsPath = join(stateDir, "settings.json");
+  const settingsPath = globalSettingsPath(stateDir);
   if (existsSync(settingsPath)) {
     io.print(`Global settings already exists at ${settingsPath}.`);
     io.print("Remove it first to re-run onboarding, or edit it directly.");
@@ -295,7 +295,7 @@ async function finishOnboarding(
   { githubRepos, slackApp }: AdapterAnswers,
   paths?: { envFilePath?: string },
 ): Promise<number> {
-  const settingsPath = join(stateDir, "settings.json");
+  const settingsPath = globalSettingsPath(stateDir);
   const { llm, modelsJson } = await askLlm(io, env);
   const sandboxSpec = await askSandboxSpec(io);
 

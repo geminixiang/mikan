@@ -484,6 +484,24 @@ const guards: FactOwnerGuard[] = [
     ],
   },
   {
+    id: "settings-filename",
+    owner:
+      "globalSettingsPath or conversationSettingsPath in src/settings/index.ts (src/migrations/conversation-settings.ts names the 0.5.3 in-workspace file it moves)",
+    ownerFiles: ["src/settings/index.ts", "src/migrations/conversation-settings.ts"],
+    find: literalsMatching(/^(?:\S*\/)?settings\.json$/, literalEndings),
+    copies: [
+      'const path = join(stateDir, "settings.json");',
+      "const path = `${stateDir}/settings.json`;",
+      "const path = join(office.stateDir, 'settings.json');",
+    ],
+    legitimate: [
+      "const path = globalSettingsPath(stateDir);",
+      'const hint = "Edit ~/.mikan/settings.json and restart.";',
+      "const hint = `Model set in ${path}; see settings.json for the rest.`;",
+      'const path = join(stateDir, "slack.json");',
+    ],
+  },
+  {
     id: "job-directory-name",
     owner: "JOBS_DIR_NAME in src/events/jobs.ts",
     ownerFiles: ["src/events/jobs.ts"],
