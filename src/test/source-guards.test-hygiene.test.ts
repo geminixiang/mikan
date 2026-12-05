@@ -25,6 +25,29 @@ const fixedSleepBudget: Record<string, Budget> = {
   },
 };
 
+const globalReplacementBudget: Record<string, Budget> = {
+  "src/test/generate-image-tool.test.ts": {
+    count: 3,
+    reason: "the tool calls global fetch and takes no client",
+  },
+  "src/test/harness-http.test.ts": {
+    count: 2,
+    reason: "the subject is configureHttpDispatcher, which installs global fetch",
+  },
+  "src/test/harness-jev.test.ts": {
+    count: 2,
+    reason: "pi-ai's provider transport calls global fetch",
+  },
+  "src/test/link-server.test.ts": {
+    count: 2,
+    reason: "the OAuth token exchange calls global fetch",
+  },
+  "src/test/oauth-link-server.test.ts": {
+    count: 2,
+    reason: "the OAuth token exchange calls global fetch",
+  },
+};
+
 function fixedSleepPositions(source: ts.SourceFile): number[] {
   return collectNodes(source, (node) => {
     if (!ts.isNewExpression(node) || node.expression.getText(source) !== "Promise") return false;
@@ -41,6 +64,17 @@ function fixedSleepPositions(source: ts.SourceFile): number[] {
           /(^|\.)setTimeout$/.test(inner.expression.getText(source)) &&
           inner.arguments[0]?.getText(source) === resolve,
       ).length > 0
+    );
+  }).map((node) => node.getStart(source));
+}
+
+function globalReplacementPositions(source: ts.SourceFile): number[] {
+  return collectNodes(source, (node) => {
+    if (ts.isCallExpression(node)) return node.expression.getText(source) === "vi.stubGlobal";
+    return (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      /^(globalThis|global)\.\w+$/.test(node.left.getText(source))
     );
   }).map((node) => node.getStart(source));
 }
@@ -71,7 +105,7 @@ function budgetCounts(budget: Record<string, Budget>): Record<string, number> {
 describe("test hygiene guard patterns", () => {
   test("scans the test tree and every budget carries a reason", () => {
     expect(testSources.length).toBeGreaterThanOrEqual(minimumTestFiles);
-    const unexplained = [fixedSleepBudget].flatMap((budget) =>
+    const unexplained = [fixedSleepBudget, globalReplacementBudget].flatMap((budget) =>
       Object.entries(budget)
         .filter(([, { reason }]) => reason.trim() === "")
         .map(([file]) => file),
@@ -92,6 +126,17 @@ describe("test hygiene guard patterns", () => {
     ).toBe(0);
     expect(count("await vi.waitFor(() => expect(spy).toHaveBeenCalled());")).toBe(0);
   });
+
+  test("recognizes a replaced process global, not a read or a local", () => {
+    const count = (code: string) =>
+      globalReplacementPositions(parseSource("x.test.ts", code)).length;
+    expect(count("globalThis.fetch = fetchMock;")).toBe(1);
+    expect(count("global.fetch = originalFetch;")).toBe(1);
+    expect(count('vi.stubGlobal("fetch", fetchMock);')).toBe(1);
+    expect(count("const original = globalThis.fetch;")).toBe(0);
+    expect(count("const tool = createTool({ fetch: fetchMock });")).toBe(0);
+    expect(count("options.fetch = fetchMock;")).toBe(0);
+  });
 });
 
 describe("fixed-sleep ratchet", () => {
@@ -104,5 +149,18 @@ describe("fixed-sleep ratchet", () => {
 
   test("lowers each per-file budget as soon as its sleeps are removed", () => {
     expect(counts(fixedSleepPositions)).toEqual(budgetCounts(fixedSleepBudget));
+  });
+});
+
+describe("process-global replacement ratchet", () => {
+  test("a test injects its client; a replaced global stays within its file's budget", () => {
+    expect(
+      overBudget(globalReplacementPositions, globalReplacementBudget),
+      "A replaced process global leaks into other tests. Inject the client into the operation that owns it and keep the production default.",
+    ).toEqual([]);
+  });
+
+  test("lowers each per-file budget as soon as its replacements are removed", () => {
+    expect(counts(globalReplacementPositions)).toEqual(budgetCounts(globalReplacementBudget));
   });
 });
