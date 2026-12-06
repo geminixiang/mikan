@@ -45,13 +45,16 @@
         "**/deploy/examples/**",
         "**/scripts/**",
         "**/tools/**",
-        "**/.pi/**"
+        "**/.pi/**",
+        "**/docs/figures/**"
       ],
       "rules": {
         "typescript/consistent-type-imports": "off",
         "eslint/max-lines-per-function": "off",
         "eslint/max-params": "off",
-        "node/no-process-env": "off"
+        "node/no-process-env": "off",
+        "unicorn/consistent-function-scoping": "off",
+        "eslint/no-control-regex": "off"
       }
     },
     {

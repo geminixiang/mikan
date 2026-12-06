@@ -124,7 +124,8 @@
     "ignore": [
       ".pi/**",
       "scripts/**",
-      "deploy/**"
+      "deploy/**",
+      "docs/figures/**"
     ],
     "astro": {
       "config": [
