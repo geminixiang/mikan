@@ -33,7 +33,7 @@ export async function resolveAdminModelAccessStatuses(
 
   await Promise.all(
     [...byProvider.entries()].map(async ([provider, providerModels]) => {
-      const providerModelIds = await fetchProviderModelIds(registry, provider);
+      const providerModelIds = await fetchProviderModelIds(registry, provider, providerModels);
       for (const model of providerModels) {
         result.set(modelKey(model.provider, model.id), {
           status: modelIsListed(providerModelIds, model.id) ? "available" : "unverified",
@@ -62,21 +62,27 @@ function groupModelsByProvider(models: Model<Api>[]): Map<string, Model<Api>[]> 
 async function fetchProviderModelIds(
   registry: MikanModels,
   provider: string,
+  models: Model<Api>[],
 ): Promise<Set<string> | undefined> {
   if (provider !== "openai" && provider !== "anthropic") return new Set<string>();
+  const [baseUrl, ...otherRoutes] = new Set(models.map((model) => model.baseUrl));
+  if (!baseUrl || otherRoutes.length || !URL.canParse(baseUrl)) return undefined;
+  const endpoint = new URL(baseUrl);
+  const prefix = endpoint.pathname.replace(/\/+$/, "");
+  endpoint.pathname = `${prefix}${provider === "anthropic" && !prefix.endsWith("/v1") ? "/v1" : ""}/models`;
 
   const apiKey = await registry.getApiKeyForProvider(provider);
   if (!apiKey) return new Set<string>();
 
-  const cacheKey = `${provider}:${hashApiKey(apiKey)}`;
+  const cacheKey = `${provider}:${endpoint.href}:${hashApiKey(apiKey)}`;
   const cached = providerModelsCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.modelIds;
 
   try {
     const modelIds =
       provider === "openai"
-        ? await fetchOpenAiModelIds(apiKey)
-        : await fetchAnthropicModelIds(apiKey);
+        ? await fetchOpenAiModelIds(endpoint.href, apiKey)
+        : await fetchAnthropicModelIds(endpoint.href, apiKey);
     providerModelsCache.set(cacheKey, {
       expiresAt: Date.now() + CACHE_TTL_MS,
       modelIds,
@@ -87,16 +93,16 @@ async function fetchProviderModelIds(
   }
 }
 
-async function fetchOpenAiModelIds(apiKey: string): Promise<Set<string>> {
-  const response = await fetchWithTimeout("https://api.openai.com/v1/models", {
+async function fetchOpenAiModelIds(url: string, apiKey: string): Promise<Set<string>> {
+  const response = await fetchWithTimeout(url, {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
   if (!response.ok) throw new Error(`OpenAI models request failed: ${response.status}`);
   return readModelIds(response, "OpenAI");
 }
 
-async function fetchAnthropicModelIds(apiKey: string): Promise<Set<string>> {
-  const response = await fetchWithTimeout("https://api.anthropic.com/v1/models", {
+async function fetchAnthropicModelIds(url: string, apiKey: string): Promise<Set<string>> {
+  const response = await fetchWithTimeout(url, {
     headers: {
       "anthropic-version": "2023-06-01",
       "x-api-key": apiKey,
@@ -119,7 +125,7 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { ...init, redirect: "error", signal: controller.signal });
   } finally {
     clearTimeout(timeout);
   }
