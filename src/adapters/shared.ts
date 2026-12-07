@@ -8,12 +8,12 @@ import type {
   ConversationMessage,
   MessagingEventHandler,
   OfficeAddress,
+  PinnedDirectory,
 } from "../types.js";
 import { createConversationMessage, sameOffice } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import type { Office } from "../office/types.js";
 import { pinDirectoryNoFollow } from "../file-guards.js";
-import type { PinnedDirectory } from "../file-guards.js";
 import * as log from "../log.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type {

@@ -1,8 +1,8 @@
 import {
   setSlackConversationAutoReply,
   slackConversationAutoReplyMode,
-  type SlackAutoReplyMode,
 } from "../../settings/index.js";
+import type { SlackAutoReplyMode } from "../../settings/types.js";
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler } from "./types.js";
 import { replySummary } from "./utils.js";

@@ -11,13 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-  BackgroundJobs,
-  isJobRunId,
-  jobRunId,
-  type BackgroundJobStart,
-  type JobContainers,
-} from "../events/jobs.js";
+import { BackgroundJobs, isJobRunId, jobRunId, type JobContainers } from "../events/jobs.js";
+import type { BackgroundJobStart } from "../events/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import type { ConversationEvent, MessagingBot } from "../types.js";

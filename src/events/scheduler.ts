@@ -7,15 +7,8 @@ import { createConversationEvent, listRegisteredOffices, officeKey } from "../of
 import type { Workspace } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress } from "../types.js";
-import {
-  eventRunId,
-  officeEventsDir,
-  parseEventPayload,
-  type EventRecord,
-  type EventScheduleSink,
-  type MikanEvent,
-  type PeriodicEventInfo,
-} from "./index.js";
+import { eventRunId, officeEventsDir, parseEventPayload } from "./index.js";
+import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
 const NODE_MAX_TIMEOUT_MS = 2 ** 31 - 1;

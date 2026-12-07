@@ -1,6 +1,5 @@
 import type { McpServerConfig, RunEventPublisher } from "../harness/types.js";
-import type { EventScheduleSink } from "../events/index.js";
-import type { BackgroundJobSink } from "../events/jobs.js";
+import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
 import type { CreateRunnerOptions, PiAgentWrapper, PlatformTrustModel } from "../types.js";
 import type {
   MessagingBot,

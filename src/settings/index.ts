@@ -54,7 +54,7 @@ export function isThinkingLevel(value: unknown): value is ModelThinkingLevel {
   return typeof value === "string" && Object.hasOwn(THINKING_LEVEL_KEYS, value);
 }
 
-export type SlackAutoReplyMode = "off" | "on" | "jev";
+import type { SlackAutoReplyMode } from "./types.js";
 
 const STORED_AUTO_REPLY_MODES: Exclude<SlackAutoReplyMode, "off">[] = ["on", "jev"];
 

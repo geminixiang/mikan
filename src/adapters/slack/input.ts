@@ -1,4 +1,4 @@
-import type { SlackAutoReplyMode } from "../../settings/index.js";
+import type { SlackAutoReplyMode } from "../../settings/types.js";
 import { matchMagicWord } from "../intake.js";
 import { resolveSlackSessionKey } from "./session.js";
 import type {

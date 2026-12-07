@@ -1,7 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync, lstatSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { ConversationMessage } from "../types.js";
+import type { ConversationMessage, PinnedDirectory } from "../types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";
@@ -11,7 +11,6 @@ import { formatHistoryLine, stripTriggerSignature } from "../sessions/history-li
 import type { BuildSystemPromptOptions, ScratchListing } from "./types.js";
 
 import { pinDirectoryNoFollow, readTextFileNoFollowIfExists } from "../file-guards.js";
-import type { PinnedDirectory } from "../file-guards.js";
 import * as log from "../log.js";
 import { eventRunName } from "../events/index.js";
 

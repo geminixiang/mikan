@@ -2,8 +2,7 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { RunEventPublisher, RunnerExecutionContext } from "./harness/types.js";
 import type { MikanModels } from "./harness/models.js";
 import type { McpServerConfig } from "./harness/types.js";
-import type { EventScheduleSink } from "./events/index.js";
-import type { BackgroundJobSink } from "./events/jobs.js";
+import type { EventScheduleSink, BackgroundJobSink } from "./events/types.js";
 import type { Office } from "./office/types.js";
 import type { DockerContainerManager } from "./sandbox/provisioner.js";
 import type { DesktopStart, DockerExecFile } from "./sandbox/types.js";
@@ -11,6 +10,14 @@ import type { ChatHistorySync } from "./sessions/chat-history-sync.js";
 import type { ResolvedSessionScope } from "./sessions/types.js";
 import type { PlatformToolPackFactory } from "./harness/tools/types.js";
 import type { VaultManager } from "./vault/types.js";
+
+import type { Dirent } from "node:fs";
+
+export interface PinnedDirectory {
+  pathOf(name: string): string;
+  entries(): Dirent[];
+  close(): void;
+}
 
 export type ConversationKind = "direct" | "shared";
 

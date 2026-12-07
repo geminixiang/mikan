@@ -7,7 +7,7 @@ import {
   upcomingRuns,
   validateEventFilename,
 } from "../../events/index.js";
-import type { EventPayload, EventStore } from "../../events/index.js";
+import type { EventPayload, EventStore } from "../../events/types.js";
 import * as log from "../../log.js";
 
 const eventSchema = Type.Object({

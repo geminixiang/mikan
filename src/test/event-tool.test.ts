@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { OfficeEventStore, officeEventsDir } from "../events/index.js";
-import type { EventPayload, EventStore } from "../events/index.js";
+import type { EventPayload, EventStore } from "../events/types.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { EventStore } from "../events/index.js";
+import type { EventStore } from "../events/types.js";
 import { createMikanTools } from "../harness/tools/index.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";

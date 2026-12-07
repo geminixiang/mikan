@@ -19,7 +19,7 @@ import {
   validateSkill,
 } from "../../../harness/skills.js";
 import { SessionStore } from "../../../sessions/session-store.js";
-import type { EventStore } from "../../../events/index.js";
+import type { EventStore } from "../../../events/types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import type { AdminToken, AdminTokenCreateOptions } from "./types.js";
 import {

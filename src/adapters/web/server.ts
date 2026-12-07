@@ -8,7 +8,8 @@ import {
 import type { MessagingBot, PlatformName } from "../../types.js";
 import { resolveLinkBaseUrl } from "../../env-manifest.js";
 import * as log from "../../log.js";
-import { OfficeEventStore, type EventScheduleSink } from "../../events/index.js";
+import { OfficeEventStore } from "../../events/index.js";
+import type { EventScheduleSink } from "../../events/types.js";
 import type { VaultManager } from "../../vault/types.js";
 import { handleAdminRequest } from "./admin/portal.js";
 import type { AdminRuntimeBridge } from "./admin/types.js";

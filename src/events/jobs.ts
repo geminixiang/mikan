@@ -6,29 +6,14 @@ import {
   pinDirectoryNoFollow,
   readSmallTextFileNoFollowIfExists,
   readJsonSchemaFileIfExists,
-  type PinnedDirectory,
 } from "../file-guards.js";
+import type { PinnedDirectory, MessagingBot } from "../types.js";
 import * as log from "../log.js";
 import { createConversationEvent, listRegisteredOffices } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
-import type { ConversationKind, MessagingBot } from "../types.js";
 import { errorMessage } from "../unknown-values.js";
 
-export interface BackgroundJobStart {
-  id: string;
-  command: string;
-  label: string;
-  sessionKey: string;
-  threadTs: string | undefined;
-  userId: string;
-  conversationKind: ConversationKind;
-  guestDir: string;
-}
-
-export interface BackgroundJobSink {
-  register(office: Office, job: BackgroundJobStart): void;
-  forget(office: Office, id: string): void;
-}
+import type { BackgroundJobSink, BackgroundJobStart } from "./types.js";
 
 export interface JobContainers {
   retain(containerKey: string): () => void;

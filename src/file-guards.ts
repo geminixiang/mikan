@@ -13,7 +13,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import type { Dirent } from "node:fs";
+import type { PinnedDirectory } from "./types.js";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
@@ -85,12 +85,6 @@ export function readSmallTextFileNoFollowIfExists(
   } finally {
     closeSync(fd);
   }
-}
-
-export interface PinnedDirectory {
-  pathOf(name: string): string;
-  entries(): Dirent[];
-  close(): void;
 }
 
 export function pinDirectoryNoFollow(dir: string): PinnedDirectory {
