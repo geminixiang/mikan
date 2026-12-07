@@ -15,7 +15,7 @@ A rule a check can hold is a test, not a line here: `src/test/source-guards.*.te
 ## Design rules
 
 - Keep object shapes stable: write `field: condition ? value : undefined` when absent and `undefined` are equivalent, and keep a conditional spread only where the property must be absent, such as for an `in` check.
-- Put shared exported types in the module's `types.ts`. Use a named options interface when a signature spans several lines or crosses a module boundary; call the underlying function instead of adding a pass-through helper.
+- Use a named options interface when a signature spans several lines or crosses a module boundary; call the underlying function instead of adding a pass-through helper.
 - Check preconditions first and return or throw early, keeping the happy path unnested; use EAFP when check-then-act would race or duplicate expensive work. For subprocesses, handle both the startup `error` event and exit, because a missing executable otherwise escapes as an unhandled error.
 - Delegate session and agent semantics to public `pi-durable` interfaces so mikan upgrades with Pi; a copy of Pi internals breaks on upgrade. Where Pi lacks a public hook, document the small local exception, verify it against native Pi behavior, and remove it once upstream exposes the capability.
 - Treat files whose format Pi defines, such as `models.json`, as Pi's schema: reach a new need through a field Pi already documents (a built-in provider given only `baseUrl` and `apiKey` is Pi's proxy override), and add no mikan-only field. Where mikan's reader lags Pi, close the gap by matching Pi's behavior.

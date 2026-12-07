@@ -570,6 +570,38 @@ function spellingViolates(rule: BoundaryRule, file: string, code: string): boole
 }
 
 describe("boundary guard patterns", () => {
+  test("two production consumers share a type through its module's types.ts, not an implementation file", () => {
+    const consumers = new Map<string, Set<string>>();
+    for (const { file, ast } of productionFiles) {
+      for (const statement of ast.statements) {
+        if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
+          continue;
+        const bindings = statement.importClause?.namedBindings;
+        if (!bindings || !ts.isNamedImports(bindings)) continue;
+        const owner = resolveSpecifier(file, statement.moduleSpecifier.text);
+        if (!owner || owner.endsWith("/types.ts")) continue;
+        for (const binding of bindings.elements) {
+          const key = `${owner}:${(binding.propertyName ?? binding.name).text}`;
+          const files = consumers.get(key) ?? new Set<string>();
+          files.add(file);
+          consumers.set(key, files);
+        }
+      }
+    }
+    const misplaced: string[] = [];
+    for (const { file, ast } of productionFiles) {
+      for (const statement of ast.statements) {
+        if (!ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement))
+          continue;
+        if (!statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword))
+          continue;
+        const key = `${file}:${statement.name.text}`;
+        if ((consumers.get(key)?.size ?? 0) >= 2) misplaced.push(key);
+      }
+    }
+    expect(misplaced).toEqual([]);
+  });
+
   test("package.json publishes the CLI and no module entry point", () => {
     const manifest: unknown = JSON.parse(readRepositoryFile("package.json"));
     expect(manifest).toHaveProperty("bin", { mikan: "dist/main.js" });
