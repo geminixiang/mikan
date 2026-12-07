@@ -23,15 +23,17 @@ describe("execSimple", () => {
     await expect(execSimple("echo", ["hi"])).resolves.toBe("hi\n");
   });
 
-  test("rejects with stderr on failure", async () => {
-    await expect(execSimple("sh", ["-c", "echo bad >&2; exit 2"])).rejects.toThrow(/bad/);
+  test("identifies the failed executable even when stderr does not name it", async () => {
+    await expect(execSimple("sh", ["-c", "echo bad >&2; exit 2"])).rejects.toThrow(/\bsh\b.*bad/);
   });
 
   test("rejects with the exit code when stderr is empty", async () => {
-    await expect(execSimple("sh", ["-c", "exit 7"])).rejects.toThrow(/Exit code 7/);
+    await expect(execSimple("sh", ["-c", "exit 7"])).rejects.toThrow(/\bsh\b.*Exit code 7/);
   });
 
   test("rejects when the executable cannot be started", async () => {
-    await expect(execSimple("mikan-command-that-does-not-exist", [])).rejects.toThrow(/ENOENT/);
+    await expect(execSimple("mikan-command-that-does-not-exist", [])).rejects.toThrow(
+      /mikan-command-that-does-not-exist.*ENOENT/,
+    );
   });
 });
