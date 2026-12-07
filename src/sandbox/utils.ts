@@ -16,7 +16,7 @@ export function execSimple(cmd: string, args: string[]): Promise<string> {
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0) resolve(stdout);
-      else reject(new Error(stderr || `Exit code ${code}`));
+      else reject(new Error(`${cmd}: ${stderr || `Exit code ${code}`}`));
     });
   });
 }
