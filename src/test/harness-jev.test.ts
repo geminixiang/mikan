@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 const recordJevOutcomeMock = vi.hoisted(() => vi.fn());
 vi.mock("../observability/index.js", () => ({ recordJevOutcome: recordJevOutcomeMock }));
 
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -154,6 +154,45 @@ describe("evaluateWithJev", () => {
       expect(requestBody(fetchMock, 0).model).toBe("jev-latest");
     } finally {
       useJevModels(undefined);
+    }
+  });
+
+  test("a catalog Jev on a newly supported provider needs no mikan model ID or vendor key variable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mikan-jev-catalog-"));
+    const modelsJsonPath = join(dir, "models.json");
+    writeFileSync(
+      modelsJsonPath,
+      JSON.stringify({
+        providers: {
+          "opencode-go": { baseUrl: "https://gateway.example.com/v1", apiKey: "example-key" },
+        },
+      }),
+    );
+    const registry = MikanModels.create({ modelsJsonPath });
+    const auth = registry.models.getAuth.bind(registry.models);
+    vi.spyOn(registry.models, "getAuth").mockImplementation((model) =>
+      typeof model !== "string" && model.provider === "opencode-go"
+        ? auth(model)
+        : Promise.resolve(undefined),
+    );
+    useJevModels(registry);
+    try {
+      fetchMock.mockResolvedValue(jsonResponse({ answers: { q: { type: "noul", noul: 0.8 } } }));
+      await evaluateWithJev(
+        "state",
+        { q: { type: "boolean", instructions: "is it?" } },
+        { caller: "jev_tool" },
+      );
+      const selected = registry.models.getModelOfType(
+        "classifier",
+        "opencode-go",
+        requestBody(fetchMock, 0).model,
+      );
+      expect(selected?.name).toMatch(/\bJev\b/i);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://gateway.example.com/v1/systemone");
+    } finally {
+      useJevModels(undefined);
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
