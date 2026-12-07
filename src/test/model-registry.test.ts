@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveAdminModelAccessStatuses } from "../adapters/web/admin/provider-models.js";
 import { defaultModelsJsonPath, MikanModels } from "../harness/models.js";
 import { describe, expect, test, vi } from "vitest";
 
@@ -170,6 +171,39 @@ describe("MikanModels built-in provider override", () => {
       if (previous !== undefined) process.env.TYPESAFE_API_KEY = previous;
     }
   });
+});
+
+describe("admin model discovery", () => {
+  test.each(["anthropic", "openai"])(
+    "%s probes only the configured model route, including after it changes",
+    async (provider) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ data: [] }));
+      try {
+        for (const host of ["first.example.com", "second.example.com"]) {
+          const baseUrl = `https://${host}/gateway/v1`;
+          const registry = withTempRegistry({
+            providers: { [provider]: { baseUrl, apiKey: "example-key" } },
+          });
+          const models = registry.models.getModels(provider);
+          expect(models.length).toBeGreaterThan(0);
+          await resolveAdminModelAccessStatuses(registry, [...models]);
+          expect(fetchMock.mock.lastCall?.[0]).toBe(`${baseUrl}/models`);
+          expect(fetchMock.mock.lastCall?.[1]?.redirect).toBe("error");
+          fetchMock.mockClear();
+          const statuses = await resolveAdminModelAccessStatuses(registry, [
+            ...models,
+            { ...models[0]!, baseUrl: "https://other.example.com" },
+          ]);
+          expect(fetchMock).not.toHaveBeenCalled();
+          expect([...statuses.values()].every(({ status }) => status === "unverified")).toBe(true);
+        }
+      } finally {
+        fetchMock.mockRestore();
+      }
+    },
+  );
 });
 
 describe("MikanModels.getAvailable", () => {
