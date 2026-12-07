@@ -15,12 +15,12 @@ import { recordJevOutcome } from "../observability/index.js";
 import type { JevCaller } from "../observability/types.js";
 import type { MikanModels } from "./models.js";
 
-const JEV_MODELS: readonly (readonly [provider: string, id: string])[] = [
-  ["openrouter", "~typesafe/jev-latest"],
-  ["typesafe", "jev-latest"],
-  ["vercel-ai-gateway", "typesafe-ai/jev"],
-  ["cloudflare-workers-ai", "typesafe/jev"],
-  ["opencode", "jev-1.13"],
+const preferredProviders = [
+  "openrouter",
+  "typesafe",
+  "vercel-ai-gateway",
+  "cloudflare-workers-ai",
+  "opencode",
 ];
 const JEV_TIMEOUT_MS = 30_000;
 const JEV_MAX_RETRIES = 2;
@@ -63,7 +63,7 @@ export interface JevResult<QUESTIONS extends JevQuestions> {
 export class JevNotConfiguredError extends Error {
   constructor() {
     super(
-      `Jev has no provider with a key. Configure one of ${JEV_MODELS.map(([provider, id]) => `${provider}/${id}`).join(", ")}, for example with OPENROUTER_API_KEY or TYPESAFE_API_KEY.`,
+      "Jev has no provider with a key. Configure a provider that offers a Jev classifier in the model catalog.",
     );
     this.name = "JevNotConfiguredError";
   }
@@ -104,9 +104,15 @@ function models(): Models {
 }
 
 async function availableJev(): Promise<ClassifierModel<ClassifierApi> | undefined> {
-  for (const [provider, id] of JEV_MODELS) {
-    const model = models().getModelOfType("classifier", provider, id);
-    if (model && (await models().getAuth(model))) return model;
+  const registry = models();
+  const catalog = registry
+    .getModelsOfType("classifier")
+    .filter((model) => /\bjev\b/i.test(model.name));
+  const providers = new Set([...preferredProviders, ...catalog.map((model) => model.provider)]);
+  for (const provider of providers) {
+    for (const model of catalog) {
+      if (model.provider === provider && (await registry.getAuth(model))) return model;
+    }
   }
   return undefined;
 }
