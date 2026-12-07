@@ -21,6 +21,10 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
+      - name: Check release metadata
+        if: github.event_name == 'release'
+        run: node scripts/check-release.mjs "$GITHUB_EVENT_PATH"
+
       - name: Update npm
         run: npm install -g npm@11.18.0
 

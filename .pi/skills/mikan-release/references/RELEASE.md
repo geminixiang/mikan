@@ -1,7 +1,5 @@
 # Mikan Release
 
-The git tag and the GitHub release title are the `package.json` version. A version with `-alpha.`, `-beta.`, or `-rc.` is a prerelease.
-
 ## Flow
 
 ### 1. Check state
@@ -23,11 +21,9 @@ Preferred:
 npm version <version> --no-git-tag-version
 ```
 
-Use this to sync `package.json` and `package-lock.json` without creating an automatic commit or tag. If the user already edited `package.json`, just verify `package-lock.json` matches.
-
 ### 3. Update CHANGELOG
 
-`CHANGELOG.md` follows Keep a Changelog with `### Added / Changed / Fixed / Removed / Security / Performance / Tests` subsections. The newest release sits at the top under an `## [Unreleased]` placeholder.
+`CHANGELOG.md` follows Keep a Changelog with `### Added / Changed / Fixed / Removed / Security / Performance / Tests` subsections.
 
 Gather user-visible changes since the previous tag:
 
@@ -37,8 +33,6 @@ git log --pretty=format:'%h %s' <previous-tag>..HEAD | grep -v "^[a-f0-9]* chore
 
 Then in `CHANGELOG.md`:
 
-- Keep `## [Unreleased]` at the top as an empty placeholder.
-- Insert a new section `## [<version>] - <YYYY-MM-DD>` (use today's date for stable, omit the date for prereleases to match the existing style).
 - Group entries by subsection; one bullet per user-visible change, imperative voice, no commit hashes.
 - Skip pure internal refactors that don't change behavior unless they affect contributors (then list under `### Changed`).
 
@@ -49,7 +43,7 @@ If you generated draft release notes in step 5 first, copy the same wording into
 Stage version files and CHANGELOG together — the bump and the changelog entry belong in the same commit.
 
 ```bash
-git add package.json package-lock.json CHANGELOG.md
+node scripts/check-release.mjs && git add package.json package-lock.json CHANGELOG.md
 git commit -m "chore: bump version to <version>"
 git push origin main
 ```
