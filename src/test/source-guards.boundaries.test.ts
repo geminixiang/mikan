@@ -570,6 +570,28 @@ function spellingViolates(rule: BoundaryRule, file: string, code: string): boole
 }
 
 describe("boundary guard patterns", () => {
+  test("exported functions name their options so callers share the contract instead of copying its shape", () => {
+    const anonymous = productionFiles.flatMap(({ ast }) =>
+      ast.statements.flatMap((node) => {
+        if (
+          !ts.isFunctionDeclaration(node) ||
+          !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+        )
+          return [];
+        return node.parameters
+          .filter(
+            (parameter) =>
+              ts.isIdentifier(parameter.name) &&
+              /^(options|opts)$/.test(parameter.name.text) &&
+              parameter.type &&
+              ts.isTypeLiteralNode(parameter.type),
+          )
+          .map((parameter) => describeLocation(ast, parameter.getStart()));
+      }),
+    );
+    expect(anonymous).toEqual([]);
+  });
+
   test("two production consumers share a type through its module's types.ts, not an implementation file", () => {
     const consumers = new Map<string, Set<string>>();
     for (const { file, ast } of productionFiles) {
