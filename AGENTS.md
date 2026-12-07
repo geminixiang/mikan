@@ -21,7 +21,7 @@ A rule a check can hold is a test, not a line here: `src/test/source-guards.*.te
 - Treat files whose format Pi defines, such as `models.json`, as Pi's schema: reach a new need through a field Pi already documents (a built-in provider given only `baseUrl` and `apiKey` is Pi's proxy override), and add no mikan-only field. Where mikan's reader lags Pi, close the gap by matching Pi's behavior.
 - Call models through pi-ai `Models`, built from the daemon's `models.json`: generated text comes from the office's resolved `settings.json` model. A provider URL, model ID, or API key variable in code ties a feature to one vendor and leaves it outside the operator's routing.
 - Design for two audiences, because the repository is public: an outside user with any one provider key, and a private deployment behind its own gateway. The private case is reached through the same generic configuration, never through code or settings shaped around one service.
-- Derive office paths and vault keys from an `Office` value, never from raw platform conversation IDs (ADRs 0003–0005). Keep credential and mount isolation intact across sandbox backends, set secret file permissions explicitly, and write state that must not be partially visible with `atomicWritePrivateFile`.
+- Keep credential and mount isolation intact across sandbox backends (ADRs 0003–0005). Write state that must not be partially visible with `atomicWritePrivateFile`.
 - Name the need a comment would explain in a file or function instead; the urge to comment signals a split responsibility or unclear name.
 - Solve the requested problem with the simplest design. Leave unrelated behavior unchanged, add no speculative abstraction or compatibility layer, and state consequential compatibility changes in the report.
 

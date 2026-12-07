@@ -1,7 +1,9 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
   statSync,
@@ -198,6 +200,24 @@ describe("FileVaultManager", () => {
     expect(readFileSync(join(targetDir, ".config", "gh", "hosts.yml"), "utf-8")).toContain(
       "shared",
     );
+  });
+
+  test("shared credential replacement leaves open readers on the old version and publishes private bytes", () => {
+    const mgr = new FileVaultManager(tmpDir);
+    mgr.upsertFile("shared/team-tools", "bundle.bin", "");
+    const bytes = Buffer.alloc(150_001, Buffer.from([0, 255, 192, 128]));
+    writeFileSync(join(vaultsDir, "shared", "team-tools", "bundle.bin"), bytes);
+    mgr.upsertFile("c123", "bundle.bin", "old");
+    const path = join(vaultsDir, "c123", "bundle.bin");
+    const reader = openSync(path, "r");
+    try {
+      mgr.copySharedVaultTo("team-tools", "c123");
+      expect(readFileSync(reader, "utf8")).toBe("old");
+      expect(readFileSync(path)).toEqual(bytes);
+      expect(mode(path)).toBe(0o600);
+    } finally {
+      closeSync(reader);
+    }
   });
 
   test("copySharedVaultTo preserves explicit mount targets", () => {
