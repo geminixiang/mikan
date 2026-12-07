@@ -30,7 +30,15 @@ function realLookingIdentifiers(text: string): string[] {
   const hosts = [...text.matchAll(slackHost)]
     .filter(([, name = ""]) => !slackServiceHosts.has(name))
     .map(([host]) => host);
-  return [...ids, ...hosts];
+  const discordLinks = text.matchAll(
+    /\bdiscord(?:app)?\.com\/channels\/(?:@me|\d{17,20})(?:\/\d{17,20}){1,2}(?!\d)/gi,
+  );
+  const snowflakes = [
+    ...Array.from(text.matchAll(/<(?:@[!&]?|#)(\d{17,20})>/g), (match) => match[1] ?? ""),
+    ...Array.from(discordLinks).flatMap(([link]) => link.match(/\d{17,20}/g) ?? []),
+  ].filter((id) => !"12345678901234567890".startsWith(id) && !/^(\d)\1+$/.test(id));
+  const githubNodes = text.match(/\b(?:PR|I|IC|DC|D|R|U|RE)_k[gw][A-Za-z0-9_-]{8,}/g) ?? [];
+  return [...ids, ...hosts, ...snowflakes, ...githubNodes];
 }
 
 function trackedTextFiles(): string[] {
@@ -54,7 +62,34 @@ describe("public repository placeholders", () => {
     ).toEqual([]);
   });
 
-  test("tracked files name no real Slack workspace, channel, user, or app", () => {
+  test("flags Discord snowflakes in links and mentions without treating every number as an ID", () => {
+    const snowflake = ["82473", "61903", "75410", "952"].join("");
+    for (const mention of [
+      `<@${snowflake}>`,
+      `<@!${snowflake}>`,
+      `<@&${snowflake}>`,
+      `<#${snowflake}>`,
+    ]) {
+      expect(realLookingIdentifiers(mention)).toEqual([snowflake]);
+    }
+    expect(realLookingIdentifiers(`https://discord.com/channels/@me/${snowflake}`)).toEqual([
+      snowflake,
+    ]);
+    expect(
+      realLookingIdentifiers(
+        `https://discord.com/channels/123456789012345678/${snowflake}/${snowflake}`,
+      ),
+    ).toEqual([snowflake, snowflake]);
+    expect(realLookingIdentifiers(`duration ${snowflake} ns; <@123456789012345678>`)).toEqual([]);
+  });
+
+  test("flags opaque GitHub node IDs without treating public repository URLs as private", () => {
+    const nodeId = ["PR_", "kwDO", "AbCdEf1234"].join("");
+    expect(realLookingIdentifiers(`node_id: ${nodeId}`)).toEqual([nodeId]);
+    expect(realLookingIdentifiers("https://github.com/acme/example/pull/123")).toEqual([]);
+  });
+
+  test("tracked files use placeholders for platform identifiers so examples do not identify users or conversations", () => {
     const files = trackedTextFiles();
     expect(files.length).toBeGreaterThan(500);
     const found = files.flatMap((file) =>
@@ -64,7 +99,7 @@ describe("public repository placeholders", () => {
     );
     expect(
       found,
-      "This repository is public: write C0123456789, U0123456789, T0123456789, or acme.slack.com. If the match is a word, add it to notAnId with the reason.",
+      "Public examples must not identify actual users, workspaces, or repository objects: use synthetic IDs and example hosts.",
     ).toEqual([]);
   });
 });

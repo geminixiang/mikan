@@ -27,7 +27,7 @@ A rule a check can hold is a test, not a line here: `src/test/source-guards.*.te
 
 ## Boundaries
 
-- This repository is public. Commits, docs, tests, issues, PRs, and release notes use placeholders such as `C0123456789`, `acme`, and `example.com` in place of real organizations, customers, people, hosts, and platform IDs or links; describe production evidence without identifiers.
+- This repository is public. Commits, docs, tests, issues, PRs, and release notes use placeholders such as `acme` and `example.com` in place of real organizations, customers, people, hosts, and platform IDs or links; describe production evidence without identifiers.
 - Other agents may share this checkout. Stage explicit paths for your own changes, and compare against a commit with `git worktree add`. `git add -A`, `git add .`, `git stash`, `git checkout .`, `git reset --hard`, and `git clean` capture or discard work you did not make.
 - When a request turns out to need a design change, such as a new setting, a schema field, or changed behavior, record the options and the choice in the commit or an ADR; a published release cannot be taken back. Before retiring a credential or dependency, list every reader, including raw `fetch` calls and direct env reads.
 - The owner approves what reaches outside the repository: production changes, spending, credentials, real-platform E2E, UI automation, and messages to people. Use the access path the owner requests. Before a real Slack E2E run, follow `docs/testing/slack-e2e.md`: another daemon on the same Slack app silently answers instead.
