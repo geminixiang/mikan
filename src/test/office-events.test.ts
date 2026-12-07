@@ -83,6 +83,23 @@ describe("OfficeEventStore", () => {
     await expect(store.create("dup.json", payload)).rejects.toThrow(/already exists/);
   });
 
+  test("a failed cancellation leaves the event record intact so deletion can be retried", async () => {
+    const store = new OfficeEventStore(office("slack", "C1"), {
+      scheduleRecord() {},
+      cancelRecord() {
+        throw new Error("cancel failed");
+      },
+    });
+    await store.create("retry.json", {
+      type: "immediate",
+      platform: "slack",
+      conversationId: "C1",
+      text: "retry",
+    });
+    await expect(store.delete("retry.json")).rejects.toThrow("cancel failed");
+    expect((await store.read("retry.json")).payload.text).toBe("retry");
+  });
+
   test("one office cannot see or touch another office's events", async () => {
     const a = new OfficeEventStore(office("slack", "C1"));
     const b = new OfficeEventStore(office("slack", "C2"));

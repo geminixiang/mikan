@@ -7,8 +7,7 @@ GitHub adapter: one issue or PR = one conversation. mikan acts as a bound GitHub
 ## Behavior notes
 
 - Delivery is best effort: nothing about deliveries is persisted, repeated GUIDs are dropped in memory, and events sent while mikan is down are lost.
-- mikan takes part in an issue or pull request once its office is in the office registry, which `Office.ensure()` writes in the State dir before the first message is logged. The `followup` trigger and the one-time issue context read that record, never the office directory, which the sandbox can write.
-- `uploadFile` posts a pointer comment; the REST API cannot attach files.
+- mikan takes part in an issue or pull request once its office is in the office registry, which `Office.ensure()` writes in the State dir before the first message is logged.
 - There is no streaming: the finished response is posted as one comment, because per-delta edits would churn the API and mark every reply "edited".
 - GitHub sets `MessagingInfo.trustModel: "membership"`: only collaborators with at least write access trigger it (`github.minPermission` accepts nothing lower), so `sandbox.defaultSharedVault`, settings-declared MCP servers, and the default OpenConnector token apply as on Slack.
 

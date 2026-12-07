@@ -7,6 +7,4 @@
 
 ## Callers
 
-A chat log record whose `threadTs` is its own `ts` is read as top-level: Slack's history marks a thread parent that way, and backfills before 1.7.1 wrote it unchanged.
-
 The `Office` value is the argument, not a bag of derived strings: option objects that used to carry a workspace root plus a conversation id plus a state dir now carry one `office` field, and callers read `office.dir`, `office.key`, `office.stateDir` from it.

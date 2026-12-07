@@ -111,15 +111,14 @@ describe("evaluateWithJev", () => {
       outputTokens: 0,
       cost: expect.closeTo(0.000042, 12),
     });
-    expect(recordJevOutcomeMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        caller: "jev_tool",
-        status: "ok",
-        inputTokens: 1000,
-        outputTokens: 0,
-        costUsd: expect.closeTo(0.000042, 12),
-      }),
-    );
+    expect(recordJevOutcomeMock).toHaveBeenCalledWith({
+      caller: "jev_tool",
+      status: "ok",
+      inputTokens: 1000,
+      outputTokens: 0,
+      costUsd: expect.closeTo(0.000042, 12),
+      durationMs: expect.any(Number),
+    });
   });
 
   test("uses the daemon's models.json, so a proxied built-in Jev needs no OpenRouter key", async () => {

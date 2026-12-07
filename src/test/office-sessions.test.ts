@@ -186,6 +186,11 @@ test("native identity routes cloned generation and compaction requests to their 
   expect(
     seen.every((request) => request.sessionId === (request.owner === "C1" ? channelId : threadId)),
   ).toBe(true);
+  const requestsBeforeUnbound = seen.length;
+  await thread.harness.commit((tx) => tx.retireDoc(ProviderDoc, thread.conversation.id), context);
+  const unbound = await thread.conversation.submit({ type: "input", content: "unbound" }, context);
+  await unbound.wait(context);
+  expect(seen).toHaveLength(requestsBeforeUnbound);
 });
 
 test("binding backfills native identity once and preserves it across reset and reopen", async () => {
