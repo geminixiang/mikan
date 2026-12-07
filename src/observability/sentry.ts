@@ -161,30 +161,33 @@ export function recordSentryCounter(
   Sentry.metrics.count(name, value, { attributes });
 }
 
+interface SentryMetricOptions {
+  unit?: string;
+  attributes: SentryAttributionAttributes;
+}
+
 export function recordSentryDistribution(
   name: string,
   value: number,
-  options: { unit?: string; attributes: SentryAttributionAttributes },
+  options: SentryMetricOptions,
 ): void {
   Sentry.metrics.distribution(name, value, options);
 }
 
-export function recordSentryGauge(
-  name: string,
-  value: number,
-  options: { unit?: string; attributes: SentryAttributionAttributes },
-): void {
+export function recordSentryGauge(name: string, value: number, options: SentryMetricOptions): void {
   Sentry.metrics.gauge(name, value, options);
+}
+
+interface AddSentryBreadcrumbOptions {
+  category?: string;
+  level?: "info" | "warning";
+  log?: boolean;
 }
 
 export function addSentryBreadcrumb(
   message: string,
   data?: Record<string, unknown>,
-  options: {
-    category?: string;
-    level?: "info" | "warning";
-    log?: boolean;
-  } = {},
+  options: AddSentryBreadcrumbOptions = {},
 ): void {
   if (options.log) Sentry.logger.info(message, data);
   Sentry.addBreadcrumb({

@@ -63,11 +63,12 @@ export function recordCounter(
   counter.add(value, safeAttributes as Attributes);
 }
 
-export function recordDistribution(
-  name: string,
-  value: number,
-  options: { unit?: string; attributes?: ObservabilityAttributes } = {},
-): void {
+interface MetricOptions {
+  unit?: string;
+  attributes?: ObservabilityAttributes;
+}
+
+export function recordDistribution(name: string, value: number, options: MetricOptions = {}): void {
   const safeAttributes = metricAttributes(options.attributes ?? {});
   if (!isOpenTelemetryMetricsEnabled()) {
     recordSentryDistribution(name, value, {
@@ -85,11 +86,7 @@ export function recordDistribution(
   histogram.record(value, safeAttributes as Attributes);
 }
 
-export function recordGauge(
-  name: string,
-  value: number,
-  options: { unit?: string; attributes?: ObservabilityAttributes } = {},
-): void {
+export function recordGauge(name: string, value: number, options: MetricOptions = {}): void {
   const safeAttributes = metricAttributes(options.attributes ?? {});
   if (!isOpenTelemetryMetricsEnabled()) {
     recordSentryGauge(name, value, {

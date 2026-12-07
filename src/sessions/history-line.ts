@@ -16,12 +16,14 @@ function pad(n: number): string {
   return n.toString().padStart(2, "0");
 }
 
-export function formatHistoryLine(options: {
+interface FormatHistoryLineOptions {
   date?: Date;
   userName?: string;
   threadTs?: string;
   text: string;
-}): string {
+}
+
+export function formatHistoryLine(options: FormatHistoryLineOptions): string {
   const timestamp = options.date ? formatLocalTimestamp(options.date) : null;
   const timestampPart = timestamp ? `[${timestamp}] ` : "";
   const threadPart = options.threadTs ? ` [in-thread:${options.threadTs}]` : "";

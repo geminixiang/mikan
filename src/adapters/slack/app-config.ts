@@ -201,11 +201,13 @@ function reinstallMessage(appId: string, missingScopes: string[]): string {
   return `mikan updated this Slack app, and it now needs permissions the installed bot does not have: ${missingScopes.join(", ")}. Reinstall the app to grant them: https://api.slack.com/apps/${appId}/install-on-team`;
 }
 
-export async function syncSlackApp(options: {
+interface SyncSlackAppOptions {
   stateDir: string;
   apps: SlackAppApi;
   bot: SlackBotApi;
-}): Promise<SlackAppSyncResult> {
+}
+
+export async function syncSlackApp(options: SyncSlackAppOptions): Promise<SlackAppSyncResult> {
   const { stateDir, apps, bot } = options;
   const stored = readConfigTokens(stateDir);
   if (!stored) return { status: "no-token" };
@@ -246,11 +248,15 @@ export function describeSlackAppSync(result: SlackAppSyncResult): string | undef
   }
 }
 
-export async function createSlackApp(options: {
+interface CreateSlackAppOptions {
   apps: SlackAppApi;
   refreshToken: string;
   customization: SlackAppCustomization;
-}): Promise<{ appId: string; installUrl: string; tokens: SlackConfigTokens }> {
+}
+
+export async function createSlackApp(
+  options: CreateSlackAppOptions,
+): Promise<{ appId: string; installUrl: string; tokens: SlackConfigTokens }> {
   const tokens = await options.apps.rotate(options.refreshToken);
   const created = await options.apps.create(tokens.token, slackAppManifest(options.customization));
   return { ...created, tokens };

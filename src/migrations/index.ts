@@ -96,10 +96,12 @@ export async function runMigrations(
   return ran;
 }
 
-export function formatPendingMigrations(options: {
+interface FormatPendingMigrationsOptions {
   pending: readonly Migration[];
   workspaceRoot: string;
-}): string {
+}
+
+export function formatPendingMigrations(options: FormatPendingMigrationsOptions): string {
   const { pending, workspaceRoot } = options;
   const command = `mikan migrate --workspace ${workspaceRoot}`;
   return [

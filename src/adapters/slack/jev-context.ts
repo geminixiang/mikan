@@ -23,10 +23,15 @@ export function humanizeMentions(
   });
 }
 
+interface ReadRecentScopeOptions {
+  limit?: number;
+  humanize?: (text: string) => string;
+}
+
 export function readRecentScope(
   conversationDir: string,
   event: { ts: string; thread_ts?: string },
-  options: { limit?: number; humanize?: (text: string) => string } = {},
+  options: ReadRecentScopeOptions = {},
 ): RecentLine[] {
   const limit = options.limit ?? 12;
   const humanize = options.humanize ?? ((text: string) => text);

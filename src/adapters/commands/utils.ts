@@ -11,10 +11,14 @@ async function replyDiagnosticWithContext(
   await responder.respondDiagnostic(text, options);
 }
 
+interface ReplyPrivatelyWithContextOptions {
+  style?: "muted" | "error";
+}
+
 export async function replyPrivatelyWithContext(
   context: CommandContext,
   text: string,
-  options?: { style?: "muted" | "error" },
+  options?: ReplyPrivatelyWithContextOptions,
 ): Promise<void> {
   if (context.privateConversation) {
     await replyDiagnosticWithContext(context.responder, text, options);

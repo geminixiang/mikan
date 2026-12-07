@@ -32,11 +32,13 @@ function readImageResponse(text: string): Static<typeof ImageResponseSchema> | u
   }
 }
 
-export function createGenerateImageTool(options: {
+interface CreateGenerateImageToolOptions {
   model: Model<Api>;
   getApiKey: () => Promise<string | undefined>;
   outputDir: string;
-}): {
+}
+
+export function createGenerateImageTool(options: CreateGenerateImageToolOptions): {
   tool: ToolRegistration<typeof schema>;
   setUploadFunction: (fn: (hostPath: string, title?: string) => Promise<void>) => void;
 } {

@@ -100,9 +100,14 @@ export function decideSlackInput(
   return context.autoReply === "jev" ? "judge" : "record";
 }
 
+interface MissedSlackMentionsOptions {
+  now: number;
+  candidate: (input: SlackInput) => boolean;
+}
+
 export function missedSlackMentions(
   inputs: readonly SlackInput[],
-  options: { now: number; candidate: (input: SlackInput) => boolean },
+  options: MissedSlackMentionsOptions,
 ): Set<string> {
   const oldest = options.now / 1000 - MISSED_MENTION_WINDOW_SECONDS;
   const newestBySession = new Map<string, SlackInput>();

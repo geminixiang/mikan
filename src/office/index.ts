@@ -187,7 +187,12 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
   new Set(["skills", "events", "agents", "MEMORY.md"]),
 );
 
-export function createWorkspace(options: { root: string; stateDir: string }): Workspace {
+interface CreateWorkspaceOptions {
+  root: string;
+  stateDir: string;
+}
+
+export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
   const { root, stateDir } = options;
   let registry: OfficeRegistry | undefined;
   const recorded = new Set<string>();

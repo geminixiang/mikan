@@ -58,9 +58,13 @@ export function resolveSlackResponseRootTs(
   return event.thread_ts ?? (isSlackMessageTs(event.ts) ? event.ts : undefined);
 }
 
+interface PlanSlackAdapterSessionOptions {
+  initialMessageTs?: string;
+}
+
 export function planSlackAdapterSession(
   event: SlackSessionEventLike,
-  options: { initialMessageTs?: string } = {},
+  options: PlanSlackAdapterSessionOptions = {},
 ): SlackAdapterSessionPlan {
   const sessionKey =
     event.sessionKey ?? resolveSlackSessionKey(event.address.conversationId, event.thread_ts);

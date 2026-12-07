@@ -8,15 +8,17 @@ import {
 export const JEV_ADDRESSED_INSTRUCTIONS =
   "Given the recent Slack conversation, does the NEW message address, ask, or request the mikan AI assistant to do something (including continuing something mikan was already helping with), rather than being conversation between humans that needs no reply from mikan? A message that @-mentions a specific person other than mikan is directed at that person.";
 
+interface BuildAutoReplyStateOptions {
+  speaker?: string;
+  limit?: number;
+  resolveName?: SlackNameResolver;
+  botUserId?: string | null;
+}
+
 export function buildAutoReplyState(
   conversationDir: string,
   event: { ts: string; thread_ts?: string; user: string; text: string },
-  options: {
-    speaker?: string;
-    limit?: number;
-    resolveName?: SlackNameResolver;
-    botUserId?: string | null;
-  } = {},
+  options: BuildAutoReplyStateOptions = {},
 ): string {
   const resolve = options.resolveName ?? (() => undefined);
   const humanize = (text: string) => humanizeMentions(text, resolve, options.botUserId ?? null);

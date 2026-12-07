@@ -118,10 +118,14 @@ export function telegramCommandMenu(): { command: string; description: string }[
   }));
 }
 
+interface MatchCommandOptions {
+  stripMention?: boolean;
+}
+
 export function matchCommand<Command extends string>(
   text: string,
   aliases: readonly Command[],
-  options?: { stripMention?: boolean },
+  options?: MatchCommandOptions,
 ): { command: Command; args: string[] } | null {
   const tokens = text.trim().split(/\s+/).filter(Boolean);
   const first = tokens[0];

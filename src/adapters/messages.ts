@@ -45,10 +45,14 @@ export function formatContinuingRun(source: PlatformSource): string {
   return formatItalic(resolvePlatformName(source), "Restarted for an update; continuing.");
 }
 
+interface FormatAlreadyWorkingOptions {
+  scope?: "thread";
+}
+
 export function formatAlreadyWorking(
   source: PlatformSource,
   stopCommand: string,
-  options?: { scope?: "thread" },
+  options?: FormatAlreadyWorkingOptions,
 ): string {
   const platformName = resolvePlatformName(source);
   const command = formatCode(platformName, stopCommand);

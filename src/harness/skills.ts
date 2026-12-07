@@ -82,11 +82,16 @@ function scopedSkills(
     .toSorted((a, b) => a.directory.localeCompare(b.directory));
 }
 
-export function loadOfficeSkills(options: {
+interface LoadOfficeSkillsOptions {
   globalSkillsDir?: string;
   conversationSkillsDir: string;
   patterns: SkillPatterns;
-}): { skills: MikanSkill[]; skippedSkillLinks: string[] } {
+}
+
+export function loadOfficeSkills(options: LoadOfficeSkillsOptions): {
+  skills: MikanSkill[];
+  skippedSkillLinks: string[];
+} {
   const byName = new Map<string, MikanSkill>();
   if (options.globalSkillsDir) {
     const loaded = loadSkillsFromDir({ dir: options.globalSkillsDir });
@@ -231,10 +236,12 @@ function loadSkillFromFile(filePath: string): LoadSkillsResult {
   }
 }
 
-export function loadSkillsFromDir(options: {
+interface LoadSkillsFromDirOptions {
   dir: string;
   rejectSymlinks?: boolean;
-}): LoadSkillsResult {
+}
+
+export function loadSkillsFromDir(options: LoadSkillsFromDirOptions): LoadSkillsResult {
   const rejectSymlinks = options.rejectSymlinks === true;
   if (rejectSymlinks && isSymlink(options.dir)) {
     return {
