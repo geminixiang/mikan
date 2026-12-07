@@ -1,9 +1,13 @@
 import type { Dirent } from "node:fs";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { guestHomePath } from "../sandbox/layout.js";
 import type { OfficeAddress } from "../types.js";
-import { atomicWritePrivateFile, readTextFileIfExists } from "../file-guards.js";
+import {
+  atomicCopyPrivateFile,
+  atomicWritePrivateFile,
+  readTextFileIfExists,
+} from "../file-guards.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { PlatformTrustModel } from "../types.js";
 
@@ -329,8 +333,7 @@ function copyVaultEntry(sourceDir: string, targetDir: string, entry: Dirent): Va
   }
   if (!entry.isFile()) return { filesCopied: 0, envKeysCopied: 0 };
 
-  copyFileSync(sourcePath, targetPath);
-  chmodSync(targetPath, 0o600);
+  atomicCopyPrivateFile(sourcePath, targetPath);
   return { filesCopied: 1, envKeysCopied: 0 };
 }
 

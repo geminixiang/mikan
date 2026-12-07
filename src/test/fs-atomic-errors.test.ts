@@ -7,7 +7,7 @@ vi.mock("node:fs", async (importOriginal) => {
     constants: actual.constants,
     openSync: vi.fn(),
     closeSync: vi.fn(),
-    writeSync: vi.fn(),
+    writeFileSync: vi.fn(),
     renameSync: vi.fn(),
     unlinkSync: vi.fn(),
   };
@@ -21,14 +21,14 @@ describe("atomicWritePrivateFile error handling", () => {
     vi.mocked(fs.unlinkSync).mockReset();
   });
 
-  test("throws and cleans up temp file when writeSync fails", () => {
+  test("throws and cleans up temp file when writing fails", () => {
     vi.mocked(fs.openSync).mockReturnValue(42);
-    vi.mocked(fs.writeSync).mockImplementation(() => {
+    vi.mocked(fs.writeFileSync).mockImplementation(() => {
       throw new Error("disk full");
     });
 
     expect(() => atomicWritePrivateFile("/tmp/target.txt", "hello")).toThrow("disk full");
-    expect(fs.writeSync).toHaveBeenCalled();
+    expect(fs.writeFileSync).toHaveBeenCalledWith(42, "hello");
     expect(fs.unlinkSync).toHaveBeenCalledWith(
       expect.stringMatching(/\/tmp\/\.target\.txt\..+\.tmp$/),
     );
@@ -38,7 +38,7 @@ describe("atomicWritePrivateFile error handling", () => {
 
   test("throws and cleans up temp file when renameSync fails", () => {
     vi.mocked(fs.openSync).mockReturnValue(42);
-    vi.mocked(fs.writeSync).mockReturnValue("hello".length);
+    vi.mocked(fs.writeFileSync).mockReturnValue(undefined);
     vi.mocked(fs.renameSync).mockImplementation(() => {
       throw new Error("cross device");
     });

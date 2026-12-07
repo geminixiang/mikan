@@ -11,6 +11,7 @@ import {
   readdirSync,
   renameSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import type { PinnedDirectory } from "./types.js";
@@ -188,6 +189,26 @@ export function parseJsonSchemaValue<T extends TSchema>(
 const PRIVATE_FILE_MODE = 0o600;
 
 export function atomicWritePrivateFile(targetPath: string, content: string): void {
+  replacePrivateFile(targetPath, (fd) => writeFileSync(fd, content));
+}
+
+export function atomicCopyPrivateFile(sourcePath: string, targetPath: string): void {
+  const source = openRegularFileNoFollow(sourcePath, fsConstants.O_RDONLY);
+  try {
+    replacePrivateFile(targetPath, (fd) => {
+      const buffer = Buffer.alloc(64 * 1024);
+      for (;;) {
+        const count = readSync(source, buffer);
+        if (count === 0) return;
+        writeFileSync(fd, buffer.subarray(0, count));
+      }
+    });
+  } finally {
+    closeSync(source);
+  }
+}
+
+function replacePrivateFile(targetPath: string, write: (fd: number) => void): void {
   const dir = dirname(targetPath);
   const tmpPath = join(
     dir,
@@ -199,16 +220,11 @@ export function atomicWritePrivateFile(targetPath: string, content: string): voi
     PRIVATE_FILE_MODE,
   );
   try {
-    writeSync(fd, content);
-  } catch (err) {
     try {
-      unlinkSync(tmpPath);
-    } catch {}
-    throw err;
-  } finally {
-    closeSync(fd);
-  }
-  try {
+      write(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmpPath, targetPath);
   } catch (err) {
     try {
