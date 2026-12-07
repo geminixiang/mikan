@@ -56,6 +56,41 @@ describe("formatDiscordMarkdown", () => {
     expect(out).toContain("| A | B |");
   });
 
+  test("keeps narrow and wide tables intact beside a rule and an image", () => {
+    const wide = "x".repeat(121);
+    const divider = "| --- + --- |";
+    const url = "https://example.com/chart.png";
+    const source = [
+      "| A | B |",
+      divider,
+      "| 1 | 2 |",
+      "",
+      "---",
+      "",
+      "| C | D |",
+      divider,
+      `| ${wide} | 3 |`,
+      "",
+      `![chart](${url})`,
+    ];
+    expect(formatDiscordMarkdown(source.join("\n")).split("\n")).toEqual([
+      "```",
+      "A  B",
+      "─  ─",
+      "1  2",
+      "```",
+      "",
+      expect.stringMatching(/^─+$/u),
+      "",
+      "| C | D |",
+      "| --- | --- |",
+      `| ${wide} | 3 |`,
+      "",
+      "chart",
+      url,
+    ]);
+  });
+
   test("converts every table in a response, not just the first", () => {
     const table = ["| A | B |", "| - | - |", "| 1 | 2 |"].join("\n");
     const source = [table, "", "middle prose", "", table].join("\n");

@@ -35,6 +35,8 @@ jobs:
         run: npm run build
 
       - name: Test
+        env:
+          CHECK_MIGRATION_RELEASE_BOUNDARY: "1"
         run: npm test
 
       - name: Verify npm package

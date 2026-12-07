@@ -4,7 +4,7 @@ Every conversion of persisted files from an older format lives here ([ADR 0014](
 
 ## Contracts
 
-- Append new steps; once 1.0.0 is released, never renumber, reorder, or edit a released step, because `~/.mikan/migrations.json` records applied steps by ID. Unknown IDs in that record are ignored, so a removed step does not reappear as pending.
+- Append new steps; once 1.0.0 is released, never renumber, reorder, or edit a released step, because `~/.mikan/migrations.json` records applied steps by ID. Unknown IDs in that record are ignored, so a removed step does not reappear as pending. At release, run `CHECK_MIGRATION_RELEASE_BOUNDARY=1 npm test -- src/test/released-migrations.test.ts` and append only the new ID/digest pairs from the diff to `src/test/released-migrations.json`. If an existing pair differs, append a repair step instead.
 - The only supported upgrade is from 0.5.3 to 1.0.0. A step whose only users are 1.0.0 prerelease installs is not added, and before 1.0.0 is released such a step is removed.
 - `mikan migrate` (`src/cli/migrate.ts`) is the only runner. With steps pending, it refuses to start unless `~/.mikan/settings.json` and the workspace exist, because a missing `~/.mikan` or `--workspace` otherwise finds nothing to convert, records every step as applied, and leaves a rerun with the right paths nothing to do.
 - Resolve anything ambiguous before writing, and throw with the path and the fix, for example `--owner <conversationId>=<platform>` or "merge A into B".
