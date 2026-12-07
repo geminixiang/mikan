@@ -61,9 +61,9 @@ export interface JevResult<QUESTIONS extends JevQuestions> {
 }
 
 export class JevNotConfiguredError extends Error {
-  constructor() {
+  constructor(candidates: readonly string[]) {
     super(
-      "Jev has no provider with a key. Configure a provider that offers a Jev classifier in the model catalog.",
+      `Jev has no provider with a key. Configure a key for one of ${candidates.join(", ")}, for example OPENROUTER_API_KEY.`,
     );
     this.name = "JevNotConfiguredError";
   }
@@ -103,11 +103,15 @@ function models(): Models {
   return cachedModels;
 }
 
-async function availableJev(): Promise<ClassifierModel<ClassifierApi> | undefined> {
-  const registry = models();
-  const catalog = registry
+function jevCatalog(): ClassifierModel<ClassifierApi>[] {
+  return models()
     .getModelsOfType("classifier")
     .filter((model) => /\bjev\b/i.test(model.name));
+}
+
+async function availableJev(): Promise<ClassifierModel<ClassifierApi> | undefined> {
+  const registry = models();
+  const catalog = jevCatalog();
   const providers = new Set([...preferredProviders, ...catalog.map((model) => model.provider)]);
   for (const provider of providers) {
     for (const model of catalog) {
@@ -179,7 +183,10 @@ export async function evaluateWithJev<const QUESTIONS extends JevQuestions>(
   };
 
   const model = await availableJev();
-  if (!model) return fail(new JevNotConfiguredError());
+  if (!model)
+    return fail(
+      new JevNotConfiguredError(jevCatalog().map(({ provider, id }) => `${provider}/${id}`)),
+    );
 
   const result = await models().classify(
     model,

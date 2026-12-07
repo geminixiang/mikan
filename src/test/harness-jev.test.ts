@@ -65,6 +65,13 @@ describe("evaluateWithJev", () => {
         { caller: "jev_tool" },
       ),
     ).rejects.toThrow(JevNotConfiguredError);
+    await expect(
+      evaluateWithJev(
+        "state",
+        { q: { type: "boolean", instructions: "is it?" } },
+        { caller: "jev_tool" },
+      ),
+    ).rejects.toThrow(/openrouter\/~typesafe\/jev-latest/);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(recordJevOutcomeMock).toHaveBeenCalledWith(
       expect.objectContaining({ caller: "jev_tool", status: "error" }),
