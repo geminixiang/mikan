@@ -116,7 +116,17 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
   let matched = true;
   const readReceipt = (h: object) =>
     h === actual
-      ? { person, office, peer, kind, origin, occurrence: String(seq), family: "example", command }
+      ? {
+          notify: async () => {},
+          person,
+          office,
+          peer,
+          kind,
+          origin,
+          occurrence: String(seq),
+          family: "example",
+          command,
+        }
       : undefined;
   interface Result {
     labels: readonly string[];
@@ -126,6 +136,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
   let atTask!: (actual: object) => Promise<Result>;
   const k = await mountPersonalVault({
     ...config,
+    pageOrigin: "https://mikan.example.com",
     onWorkClose: (_work, cleanup) => {
       closing.push(cleanup);
     },
@@ -173,6 +184,17 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
       seq++;
       command = "enroll";
       const link = await receive(actual);
+      if (link)
+        await k.handlePage(
+          new Request(link, {
+            method: "POST",
+            headers: {
+              origin: "https://mikan.example.com",
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: "",
+          }),
+        );
       now += 2000;
       await k.poll();
       return link;

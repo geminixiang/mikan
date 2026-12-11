@@ -28,6 +28,38 @@ async function envelope(reply: Response) {
   return isRecord(json) && json.success === true && isRecord(json.data) ? json.data : undefined;
 }
 
+export const usesApiKey = (service: string) => ["openai", "gemini", "vercel"].includes(service);
+const email = (v: unknown): v is string =>
+  typeof v === "string" &&
+  v.length <= 254 &&
+  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v);
+function verifiedConnection(data: unknown, service: string) {
+  if (
+    !isRecord(data) ||
+    !safeId(data.id) ||
+    data.service !== service ||
+    data.status !== "active" ||
+    data.authType !== (usesApiKey(service) ? "api_key" : "oauth2") ||
+    data.marketplace !== undefined ||
+    typeof data.alias !== "string" ||
+    !data.alias ||
+    data.alias.trim() !== data.alias
+  )
+    return;
+  const account = data.providerAccountId;
+  const login =
+    service === "github" &&
+    typeof account === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(account) &&
+    !/^\d+$/.test(account);
+  const identity =
+    email(account) || login
+      ? String(account)
+      : email(data.displayName)
+        ? data.displayName
+        : undefined;
+  return { id: data.id, alias: data.alias, identity };
+}
 function issuer(options: Options) {
   const url = new URL(options.endpoint);
   const { adminToken, fetch = globalThis.fetch } = options;
@@ -42,9 +74,9 @@ function issuer(options: Options) {
       !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
   )
     throw new Error("Invalid OC issuer");
-  function admin(path: string, method: "GET" | "POST") {
+  function admin(path: string, method: "GET" | "POST", body?: { apiKey: string }) {
     return fetch(new URL(path, url.origin), {
-      ...(method === "POST" ? { method, body: "{}" } : { method }),
+      ...(method === "POST" ? { method, body: JSON.stringify(body ?? {}) } : { method }),
       redirect: "error",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
     });
@@ -56,18 +88,7 @@ function issuer(options: Options) {
       if (!safeId(id)) return;
       try {
         const d = await envelope(await admin(`/v1/connections/by-id/${id}`, "GET"));
-        if (
-          d?.id === id &&
-          d.service === service &&
-          d.status === "active" &&
-          d.authType === "oauth2" &&
-          d.marketplace === undefined &&
-          typeof d.alias === "string" &&
-          d.alias.trim() === d.alias &&
-          d.alias
-        )
-          return d.alias;
-        return undefined;
+        return d?.id === id ? verifiedConnection(d, service) : undefined;
       } catch {
         return;
       }
@@ -99,6 +120,7 @@ function bindStart({
   return async function start() {
     if (
       arguments.length ||
+      usesApiKey(service) ||
       !safeId(service) ||
       !safeId(nonce) ||
       !current() ||
@@ -240,7 +262,35 @@ export function openConnectionIntents(options: Options) {
             .update(JSON.stringify(["oc-intent-v2", binding, nonce, id, until]))
             .digest("base64url"),
       };
-      return Object.freeze({ start: bindStart(request), poll: bindPoll(request) });
+      return Object.freeze({
+        start: bindStart(request),
+        poll: bindPoll(request),
+        async createWithKey(apiKey: string) {
+          if (
+            arguments.length !== 1 ||
+            !current() ||
+            !usesApiKey(service) ||
+            expiresAt <= options.clock() ||
+            !apiKey.trim() ||
+            !db
+              .prepare("INSERT OR IGNORE INTO requests VALUES(?,?,NULL,NULL,?,0,'key-create',NULL)")
+              .run(nonce, binding, expiresAt).changes
+          )
+            return;
+          try {
+            const data = await envelope(
+              await server.admin("/v1/connections/" + service + "/connect/api-key", "POST", {
+                apiKey,
+              }),
+            );
+            return current() && options.clock() < expiresAt
+              ? verifiedConnection(data, service)
+              : undefined;
+          } catch {
+            return;
+          }
+        },
+      });
     },
   };
 }
