@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
@@ -29,6 +30,7 @@ import {
   type Storage,
   type TaskId,
   type ToolExecutionApi,
+  type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode";
@@ -93,6 +95,15 @@ const SessionIndexDoc = defineDoc<SessionIndexState>({
   initial: () => ({ sessions: {} }),
   checkpointWhen: () => false,
 });
+
+export function personalToolInvocations(){
+ const executing=new AsyncLocalStorage<{api:ToolExecutionApi;callContext:typeof context;open:boolean;occurrence:object}>();
+ return Object.freeze({wrap(tool:ToolRegistration):ToolRegistration{return {...tool,async execute(args,api,callContext){const call={api,callContext,open:true,occurrence:Object.freeze({})};try{return await executing.run(call,()=>tool.execute(args,api,callContext));}finally{call.open=false;}}};},
+ currentOccurrence(){const call=executing.getStore();return call?.open?call.occurrence:undefined;},
+ async proof(){const call=executing.getStore();if(!call?.open)return undefined;const {api,callContext}=call;
+ return api.commit(async tx=>{const {run}=await tx.doc(LiveDoc,api.conversationId);if(run?.inputs.length!==1)return undefined;const submission=await tx.submission(run.inputs[0]!);const workId=submission?.requestId;if(!workId||!await ownsInvocationTask(tx,api.conversationId,workId,api.taskId))return undefined;const index=await tx.doc(SessionIndexDoc);const records=Object.values(index.sessions).filter(record=>record.conversationId===api.conversationId);if(records.length!==1||!call.open)return undefined;const record=records[0]!;return {occurrence:call.occurrence,workId,instance:record.instanceId??record.id,conversation:api.conversationId};},callContext);
+ }});
+}
 
 const ChatHistoryEntry = defineEntry<Readonly<ChatHistoryMessageIdentity>>("mikan.chat_history");
 
