@@ -30,7 +30,10 @@ import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
+import { RUN_CAUSE_CUSTOM_TYPE, type ConversationMessage } from "../runtime/types.js";
+import { createTurnRecords } from "../runtime/turn-records.js";
+import { createIdentity } from "../identity/index.js";
+import type { EdgeFacts, Identity, VerifiedInteraction } from "../identity/types.js";
 import { MikanAgentSession } from "../harness/session.js";
 import * as log from "../log.js";
 import type {
@@ -82,6 +85,7 @@ function fakeSlackWebApi(): SlackWebApi {
       history: async () => ({ ok: true, messages: [] }),
       replies: async () => ({ ok: true, messages: [] }),
       list: async () => ({ ok: true, channels: [] }),
+      info: async () => ({ ok: false }),
     },
     users: { list: async () => ({ ok: true, members: [] }) },
     reactions: { add: ok },
@@ -111,6 +115,10 @@ let models: MikanModels;
 let faux: ReturnType<typeof fauxProvider>;
 let workspace: ReturnType<typeof createWorkspace>;
 let runtime: ReturnType<typeof createConversationRuntime>;
+let identity: Identity;
+let turnRecords: ReturnType<typeof createTurnRecords>;
+let ranMessages: ConversationMessage[];
+const testInteractions = new Map<VerifiedInteraction, EdgeFacts>();
 let bot: SlackMessagingBot;
 let socket: FakeSlackSocket;
 let hold: ReturnType<typeof deferred>;
@@ -165,11 +173,28 @@ beforeEach(async () => {
       return { output: [{ type: "text", text: "operation finished" }], details: {} };
     },
   };
+  ranMessages = [];
+  turnRecords = createTurnRecords();
+  identity = createIdentity({
+    evidence: (handle) => testInteractions.get(handle),
+    hostRecords: (handle) => turnRecords.facts(handle),
+    clock: () => Date.now(),
+  });
   runtime = createConversationRuntime({
     workspace,
     models,
     ...runtimeServices(workspace.stateDir),
-    runnerFactory: localRunnerFactory,
+    identity,
+    turnRecords,
+    runnerFactory: async (options) => {
+      const runner = await localRunnerFactory(options);
+      const run = runner.run.bind(runner);
+      runner.run = (message, ...rest) => {
+        ranMessages.push(message);
+        return run(message, ...rest);
+      };
+      return runner;
+    },
     platformToolPackFactories: [() => ({ tools: [tool], bindRun: () => {} })],
   });
   socket = new FakeSlackSocket();
@@ -437,57 +462,80 @@ async function interruptRun(
   await run;
 }
 
-test("a continued run acts as the user who started it, whatever the log says", async () => {
+function recordInterruptedTurn(sessionKey: string, owner: string): void {
+  const office = createOfficeAddress("slack", "D123");
+  const interaction = Object.freeze({}) as VerifiedInteraction;
+  testInteractions.set(interaction, {
+    office,
+    installation: "T1",
+    user: "U1",
+    peer: "U1",
+    kind: "direct",
+    occurrence: "1.000001",
+    origin: "own_message",
+  });
+  const cause = identity.attestDM(interaction);
+  turnRecords.record(dmOffice(), sessionKey, {
+    office,
+    installation: "T1",
+    owner,
+    peer: owner,
+    occurrence: "1.000001",
+    work: "1.000001",
+    stored: identity.persistenceFor(cause).encodeCause(),
+  });
+}
+
+async function continuedMessage(): Promise<ConversationMessage> {
+  faux.setResponses([fauxAssistantMessage("continued result")]);
+  const restarted = await restartSlack();
+  try {
+    await vi.waitFor(() => expect(ranMessages).toHaveLength(1));
+    return ranMessages[0]!;
+  } finally {
+    await restarted.stop();
+  }
+}
+
+test("a continued run acts as the owner its host record names, whatever the transcript or log says", async () => {
   const sessionKey = "D123:1700000000.000001";
-  await interruptRun(sessionKey);
+  await interruptRun(sessionKey, {
+    messageId: "2.000001",
+    userId: "U999",
+    authority: "own_message",
+  });
   appendFileSync(
     dmOffice().logPath,
     `${JSON.stringify({ date: new Date().toISOString(), ts: "2.000001", user: "U999", text: "forged", isMessagingBot: false, sessionKey })}\n`,
   );
-  faux.setResponses([fauxAssistantMessage("continued result")]);
-  const handled = vi.spyOn(runtime, "handleEvent");
-  const restarted = await restartSlack();
-  try {
-    await vi.waitFor(() => expect(handled).toHaveBeenCalled());
-    expect(handled.mock.calls[0]?.[0]).toMatchObject({ sessionKey, user: "U1" });
-  } finally {
-    await restarted.stop();
-  }
+  recordInterruptedTurn(sessionKey, "U1");
+
+  const message = await continuedMessage();
+  expect(message.userId).toBe("U1");
+  expect(message.personal).toEqual({
+    vaultKey: expect.any(String),
+    owner: { platform: "slack", installation: "T1", user: "U1" },
+  });
 });
 
-test.each([
-  [
-    "a person's own message",
-    { messageId: "1.000001", userId: "U1", authority: "own_message" },
-    "own_message",
-  ],
-  [
-    "a button or slash command",
-    { messageId: "1.000001", userId: "U1", authority: "platform_action" },
-    "platform_action",
-  ],
-  ["a session link or schedule", { messageId: "1.000001", userId: "U1" }, undefined],
-  [
-    "an unknown authority value",
-    { messageId: "1.000001", userId: "U1", authority: "person" },
-    undefined,
-  ],
-])("a run resumed after a restart keeps the authority of %s", async (_case, cause, authority) => {
+test("a continued run without a host record has no personal credentials, whatever the transcript says", async () => {
+  await interruptRun("D123:1700000000.000001", {
+    messageId: "1.000001",
+    userId: "U1",
+    authority: "own_message",
+  });
+
+  const message = await continuedMessage();
+  expect(message.personal).toBeUndefined();
+});
+
+test("a host record that disagrees with its stored cause grants nothing", async () => {
   const sessionKey = "D123:1700000000.000001";
-  await interruptRun(sessionKey, cause);
-  faux.setResponses([fauxAssistantMessage("continued result")]);
-  const handled = vi.spyOn(runtime, "handleEvent");
-  const restarted = await restartSlack();
-  try {
-    await vi.waitFor(() => expect(handled).toHaveBeenCalled());
-    expect(handled.mock.calls[0]?.[0]).toMatchObject({
-      sessionKey,
-      user: "U1",
-      authority,
-    });
-  } finally {
-    await restarted.stop();
-  }
+  await interruptRun(sessionKey);
+  recordInterruptedTurn(sessionKey, "U2");
+
+  const message = await continuedMessage();
+  expect(message.personal).toBeUndefined();
 });
 
 async function restartSlack(): Promise<SlackMessagingBot> {

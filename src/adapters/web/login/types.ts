@@ -1,3 +1,4 @@
+import type { Person } from "../../../identity/types.js";
 import type { PlatformName } from "../../../office/types.js";
 import type { TokenRecord } from "../types.js";
 
@@ -16,6 +17,7 @@ export interface OAuthService {
 }
 
 export interface LinkTokenInput {
+  owner: Person;
   platform: PlatformName;
   platformUserId: string;
   vaultId: string;

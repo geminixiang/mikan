@@ -33,6 +33,7 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
 
   function prepareEvent(attachments: LoggedAttachment[]): TEvent {
     const event = { ...options.eventBase, attachments } as TEvent;
+    options.carryAdmission?.(options.eventBase, event);
     options.log?.({ ...options.logEntryBase, attachments });
     return event;
   }

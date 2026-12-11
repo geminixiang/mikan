@@ -1,3 +1,4 @@
+import type { Person } from "../identity/types.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -11,7 +12,7 @@ import { reportUserFacingError } from "../observability/index.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import { selectRunCredentials } from "../vault/credentials.js";
 import type { VaultManager } from "../vault/types.js";
-import { createOfficeAddress, officeKey } from "../office/index.js";
+import { officeKey } from "../office/index.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
 import type { WorkspaceProjection, Workspace } from "../office/types.js";
 
@@ -20,8 +21,9 @@ const RUN_CREDENTIALS_TARGET = "/run/mikan/credentials";
 
 type RunCredentials = ReturnType<typeof selectRunCredentials>;
 
-function personalContainerKey(office: string, owner: string): string {
-  return `${office}-${createHash("sha256").update(owner).digest("hex").slice(0, 12)}`;
+function personalContainerKey(office: string, owner: Person): string {
+  const key = JSON.stringify([owner.platform, owner.installation, owner.user]);
+  return `${office}-${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
 }
 
 function stageFiles(target: string, dir: string, files: RunCredentials["files"]) {
@@ -57,7 +59,7 @@ export class ActorExecutionResolver {
   async resolve(context: ActorContext) {
     const office = officeKey(context.address);
     const projection = resolveWorkspaceProjection(this.workspace.office(context.address));
-    const sender = this.senderVault(context);
+    const sender = context.personal?.vaultKey === office ? context.personal : undefined;
     const run = selectRunCredentials({ vault: this.vaultManager, sender });
     const pathContext = getSandboxPathContext(this.workspace.root);
     const executionEnv = (plan: ExecutionPlan, env: Record<string, string> | undefined) =>
@@ -114,15 +116,6 @@ export class ActorExecutionResolver {
           : []),
       ],
     };
-  }
-
-  private senderVault(context: ActorContext) {
-    if (!context.senderDirectConversationId) return undefined;
-    const address = createOfficeAddress(
-      context.address.platform,
-      context.senderDirectConversationId,
-    );
-    return { vaultKey: officeKey(address), owner: `${context.address.platform}/${context.userId}` };
   }
 
   private buildEnsureReadyCallback(

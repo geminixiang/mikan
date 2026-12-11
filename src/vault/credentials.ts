@@ -1,5 +1,6 @@
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { readEnv } from "../env-manifest.js";
+import type { Person } from "../identity/types.js";
 import type { CredentialFamily, SelectedCredential, VaultManager } from "./types.js";
 
 export const CREDENTIAL_FAMILIES: readonly CredentialFamily[] = [
@@ -153,34 +154,51 @@ function isEmpty(material: FamilyMaterial): boolean {
   return Object.keys(material.env).length + Object.keys(material.files).length === 0;
 }
 
-function loginMac(owner: string, vaultKey: string, family: CredentialFamily, m: FamilyMaterial) {
-  const secret = readEnv(LOGIN_SECRET_ENV[owner.split("/")[0] ?? ""] ?? "");
+const MARKER_VERSION = "v2";
+
+function markerOwnerKey(person: Person): string {
+  return JSON.stringify([person.platform, person.installation, person.user]);
+}
+
+function loginMac(
+  ownerKey: string,
+  platform: string,
+  vaultKey: string,
+  family: CredentialFamily,
+  m: FamilyMaterial,
+) {
+  const secret = readEnv(LOGIN_SECRET_ENV[platform] ?? "");
   if (!secret) return undefined;
-  const key = Buffer.from(hkdfSync("sha256", secret, "", "mikan credential login v1", 32));
-  const fields = [owner, vaultKey, family.id, JSON.stringify(Object.entries(m.env).toSorted())];
+  const key = Buffer.from(hkdfSync("sha256", secret, "", "mikan credential login v2", 32));
+  const fields = [MARKER_VERSION, ownerKey, vaultKey, family.id];
+  fields.push(JSON.stringify(Object.entries(m.env).toSorted()));
   fields.push(JSON.stringify(Object.entries(m.files).toSorted()));
   return createHmac("sha256", key).update(fields.join("\0")).digest();
 }
 
-export function verifiedOwner(
+export function ownsLogin(
   vault: VaultReader,
   vaultKey: string,
   family: CredentialFamily,
-): string | undefined {
+  owner: Person,
+): boolean {
   const marker = vault.resolve(vaultKey)?.env[loginMarkerKey(family)];
-  const separator = marker?.lastIndexOf("#") ?? -1;
-  if (!marker || separator <= 0) return undefined;
-  const owner = marker.slice(0, separator);
+  const [version, encodedOwner, encodedMac, ...rest] = marker?.split(".") ?? [];
+  if (version !== MARKER_VERSION || !encodedOwner || !encodedMac || rest.length > 0) return false;
+  const ownerKey = markerOwnerKey(owner);
+  if (Buffer.from(encodedOwner, "base64url").toString("utf8") !== ownerKey) return false;
   const material = materialOf(vault, vaultKey, family);
-  const expected = isEmpty(material) ? undefined : loginMac(owner, vaultKey, family, material);
-  const given = Buffer.from(marker.slice(separator + 1), "base64url");
-  if (!expected || expected.length !== given.length) return undefined;
-  return timingSafeEqual(expected, given) ? owner : undefined;
+  const expected = isEmpty(material)
+    ? undefined
+    : loginMac(ownerKey, owner.platform, vaultKey, family, material);
+  const given = Buffer.from(encodedMac, "base64url");
+  if (!expected || expected.length !== given.length) return false;
+  return timingSafeEqual(expected, given);
 }
 
 export interface PersonalCredentialWrite {
   vaultKey: string;
-  owner: string;
+  owner: Person;
   family: CredentialFamily;
   env: Record<string, string>;
   files: Record<string, string>;
@@ -192,14 +210,23 @@ export function writePersonalCredentials(vault: VaultManager, write: PersonalCre
     env: Object.fromEntries(Object.entries(write.env).filter(([, value]) => value)),
     files: Object.fromEntries(Object.entries(write.files).filter(([, content]) => content)),
   };
-  const mac = isEmpty(material) ? undefined : loginMac(owner, vaultKey, family, material);
-  if (!mac) throw new Error(`Cannot sign a ${family.label} login for ${owner}`);
+  const ownerKey = markerOwnerKey(owner);
+  const mac = isEmpty(material)
+    ? undefined
+    : loginMac(ownerKey, owner.platform, vaultKey, family, material);
+  if (!mac) throw new Error(`Cannot sign a ${family.label} login`);
   for (const { relativePath } of family.files ?? []) {
     const content = material.files[relativePath];
     if (content) vault.upsertFile(vaultKey, relativePath, content);
     else vault.deleteFile(vaultKey, relativePath);
   }
-  const marker = { [loginMarkerKey(family)]: `${owner}#${mac.toString("base64url")}` };
+  const marker = {
+    [loginMarkerKey(family)]: [
+      MARKER_VERSION,
+      Buffer.from(ownerKey, "utf8").toString("base64url"),
+      mac.toString("base64url"),
+    ].join("."),
+  };
   vault.upsertEnv(vaultKey, { ...material.env, ...marker }, [
     ...familyEnvKeys(family),
     loginMarkerKey(family),
@@ -224,7 +251,7 @@ interface RunCredentialFile {
 
 export interface RunCredentialSelection {
   vault: VaultReader;
-  sender: { vaultKey: string; owner: string } | undefined;
+  sender: { vaultKey: string; owner: Person } | undefined;
 }
 
 export function selectRunCredentials({ vault, sender }: RunCredentialSelection) {
@@ -233,7 +260,7 @@ export function selectRunCredentials({ vault, sender }: RunCredentialSelection) 
   const selected: SelectedCredential[] = [];
   const own = sender ? (vault.resolve(sender.vaultKey)?.env ?? {}) : {};
   for (const family of loggedInFamilies(own)) {
-    if (!sender || verifiedOwner(vault, sender.vaultKey, family) !== sender.owner) continue;
+    if (!sender || !ownsLogin(vault, sender.vaultKey, family, sender.owner)) continue;
     const material = materialOf(vault, sender.vaultKey, family);
     if (isEmpty(material)) continue;
     Object.assign(env, material.env, family.runEnv);

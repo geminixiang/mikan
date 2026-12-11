@@ -35,7 +35,7 @@ flowchart LR
 | Block | Sole owner of | Files |
 | --- | --- | --- |
 | Edge | transport evidence, UI, boot, offline upgrade orchestration | `src/adapters/`<br>`src/cli/`<br>`src/main.ts`<br>`src/migrations/`<br>`src/content.config.ts` |
-| Identity | Person(platform, user), sender authority, persisted cause codec | none yet |
+| Identity | Person(platform, installation, user), sender authority, persisted cause codec | `src/identity/` |
 | Office | conversation address, workspace projection, conversation log, host settings | `src/office/`<br>`src/settings/` |
 | Run | turn admission, session binding, schedule/event and job records, deadlines and delivery | `src/runtime/`<br>`src/events/`<br>`src/sessions/session-key.ts`<br>`src/sessions/chat-history-sync.ts`<br>`src/sessions/history-line.ts`<br>`src/harness/execution-resolver.ts` |
 | Pi driver | model invocation, prompt, transcript access and streaming | `src/harness/budget-stop.ts`<br>`src/harness/continued-run.ts`<br>`src/harness/desktop.ts`<br>`src/harness/http.ts`<br>`src/harness/jev.ts`<br>`src/harness/mcp-result.ts`<br>`src/harness/mcp.ts`<br>`src/harness/models.ts`<br>`src/harness/open-connector.ts`<br>`src/harness/presenter.ts`<br>`src/harness/prompt.ts`<br>`src/harness/run-events.ts`<br>`src/harness/runner.ts`<br>`src/harness/session.ts`<br>`src/harness/skills.ts`<br>`src/harness/suggestions.ts`<br>`src/harness/tool-args.ts`<br>`src/harness/types.ts`<br>`src/harness/tools/`<br>`src/sessions/session-store.ts`<br>`src/sessions/compaction-summary.ts`<br>`src/sessions/slot-pool.ts`<br>`src/sessions/types.ts` |
@@ -149,9 +149,3 @@ flowchart LR
 | RunAnswer | Office | Two inert string fields (replyTo/sessionKey) for log correlation only; not permission to route, open, restore or deliver. | Edge, Run | `src/office/types.ts#RunAnswer` | none | `6c61086c:src/office/types.ts:74–77`; `src/office/log.ts`; `src/runtime/types.ts`; manager-approved 12-12, owner review pending |
 | Record Jev outcome | Infrastructure | Fixed metric names, configured sink and active lifecycle event; no selectable endpoint, session, logger or callback. | Pi driver | `src/observability/index.ts#recordJevOutcome` | none | `6c61086c:src/observability/index.ts:238–260`; `src/test/harness-jev.test.ts`; manager-approved 12-12, owner review pending |
 | JevCaller | Infrastructure | Two literal attribution labels only; not a capability. | Pi driver | `src/observability/types.ts#JevCaller` | none | `6c61086c:src/observability/types.ts:55`; `src/harness/jev.ts:81,176,205`; manager-approved 12-12, owner review pending |
-
-## Allowances
-
-| Allowance | Block | Rule | Expires |
-| --- | --- | --- | --- |
-| identity-empty | Identity | empty-block | M1-c1 |

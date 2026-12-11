@@ -1137,20 +1137,15 @@ function renderStoredEnvMessage(envKeys: string[]): string {
   return `${envKeys.length} secrets stored successfully in vault: ${envKeys.join(", ")}.`;
 }
 
-function linkOwner(linkToken: LinkToken): string {
-  return `${linkToken.platform}/${linkToken.platformUserId}`;
-}
-
 function storeTypedCredentials(
   vaultManager: VaultManager,
   linkToken: LinkToken,
   env: Record<string, string>,
 ): void {
   for (const write of groupCredentialWrites(env)) {
-    const owner = linkOwner(linkToken);
     writePersonalCredentials(vaultManager, {
       vaultKey: linkToken.vaultId,
-      owner,
+      owner: linkToken.owner,
       ...write,
       files: {},
     });
@@ -1414,10 +1409,9 @@ function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] 
   );
   const stored = [...Object.keys(env), ...Object.keys(files)].toSorted();
   try {
-    const owner = linkOwner(linkToken);
     writePersonalCredentials(vaultManager, {
       vaultKey: linkToken.vaultId,
-      owner,
+      owner: linkToken.owner,
       family,
       env,
       files,

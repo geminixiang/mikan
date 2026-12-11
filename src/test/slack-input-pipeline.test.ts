@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const evaluateWithJevMock = vi.fn();
 vi.mock("../harness/jev.js", async () => {
@@ -11,6 +11,8 @@ vi.mock("../harness/jev.js", async () => {
 import type { MessagingEventHandler } from "../runtime/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
+import { createIdentity } from "../identity/index.js";
+import type { Identity } from "../identity/types.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import type {
   SlackRawMessage,
@@ -99,7 +101,7 @@ const within = (ts: string | undefined, oldest?: string, latest?: string, inclus
 function fakeWebApi(): SlackWebApi {
   const ok = vi.fn(async () => ({ ok: true }));
   return {
-    auth: { test: vi.fn(async () => ({ ok: true, user_id: BOT })) },
+    auth: { test: vi.fn(async () => ({ ok: true, user_id: BOT, team_id: "T1" })) },
     chat: { postMessage: ok, postEphemeral: ok, update: ok, delete: ok },
     conversations: {
       open: ok,
@@ -122,6 +124,7 @@ function fakeWebApi(): SlackWebApi {
         ok: true,
         channels: args?.types === "im" ? [] : [{ id: CHANNEL, name: "general", is_member: true }],
       })),
+      info: vi.fn(async () => ({ ok: true, channel: { is_im: true, user: dmPeer } })),
     },
     users: {
       list: vi.fn(async () => ({ ok: true, members: [{ id: "U1", name: "ann", is_bot: false }] })),
@@ -132,7 +135,9 @@ function fakeWebApi(): SlackWebApi {
   } as SlackWebApi;
 }
 
-async function boot(handler = makeHandler()) {
+let dmPeer = "U1";
+
+async function boot(handler = makeHandler(), identity?: Identity) {
   const web = fakeWebApi();
   const socket = new FakeSlackSocket();
   const bot = new SlackMessagingBot(handler, {
@@ -141,6 +146,7 @@ async function boot(handler = makeHandler()) {
     workspace,
     webApi: web,
     socket,
+    identity,
   });
   bots.push(bot);
   await bot.start();
@@ -183,7 +189,6 @@ test("a channel mention runs once under its occurrence ID, however Slack deliver
     text: "check the build",
     sessionKey: CHANNEL,
     requestId: `slack:${CHANNEL}:${message.ts}`,
-    authority: "own_message",
   });
   expect(logged().filter((entry) => entry.ts === message.ts)).toHaveLength(1);
 });
@@ -260,7 +265,6 @@ test("a redelivered button tap runs once and is named by Slack's action time", a
   expect(runs(handler)[0]).toMatchObject({
     ts: "action:1700000000.000200",
     requestId: `slack:${CHANNEL}:action:1700000000.000200`,
-    authority: "platform_action",
   });
   expect(logged().map((entry) => entry.ts)).toEqual(["action:1700000000.000200"]);
 });
@@ -327,10 +331,10 @@ test("a missed mention answered from history, or posted through an app, gets no 
   await second.deliver(typed).done;
 
   await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(3));
-  expect(runs(second.handler).map((event) => [event.text, event.authority])).toEqual([
-    ["missed while down", undefined],
-    ["relayed", undefined],
-    ["typed live", "own_message"],
+  expect(runs(second.handler).map((event) => event.text)).toEqual([
+    "missed while down",
+    "relayed",
+    "typed live",
   ]);
 });
 
@@ -417,4 +421,53 @@ test("history read on a join is recorded and never answered", async () => {
 
   await vi.waitFor(() => expect(logged().map((entry) => entry.ts)).toEqual([earlier.ts]));
   expect(handler.handleEvent).not.toHaveBeenCalled();
+});
+
+describe("verified Slack intake", () => {
+  async function verifiedBoot() {
+    let bot: SlackMessagingBot | undefined;
+    const identity = createIdentity({
+      evidence: (handle) => bot?.verifiedFacts(handle),
+      hostRecords: () => undefined,
+      clock: () => Date.now(),
+    });
+    const booted = await boot(makeHandler(), identity);
+    bot = booted.bot;
+    const admitted = (event: object) => {
+      const admission = booted.bot.admissionOf(event);
+      return admission && admission.binding.admits(admission.cause)
+        ? identity.isPersonal(admission.cause)
+        : undefined;
+    };
+    return { ...booted, admitted };
+  }
+
+  const dm = (socket: FakeSlackSocket, text: string, ts: string) =>
+    socket.deliver("message", {
+      event: { type: "message", user: "U1", text, ts, channel: "D1", channel_type: "im" },
+    });
+
+  test("the IM peer's own live DM message is an admitted personal cause", async () => {
+    dmPeer = "U1";
+    const { socket, handler, admitted } = await verifiedBoot();
+    await dm(socket, "hi", ago(0)).done;
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+    expect(admitted(runs(handler)[0]!)).toBe(true);
+  });
+
+  test("a DM whose platform-reported peer is someone else is not personal", async () => {
+    dmPeer = "U2";
+    const { socket, handler, admitted } = await verifiedBoot();
+    await dm(socket, "hi", ago(0)).done;
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+    expect(admitted(runs(handler)[0]!)).toBe(false);
+    dmPeer = "U1";
+  });
+
+  test("a channel mention is admitted but not personal", async () => {
+    const { deliver, handler, admitted } = await verifiedBoot();
+    await deliver(mention("in the channel")).done;
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+    expect(admitted(runs(handler)[0]!)).toBe(false);
+  });
 });

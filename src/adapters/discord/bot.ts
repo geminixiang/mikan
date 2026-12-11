@@ -1,3 +1,6 @@
+import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
+import { VerifiedIngress } from "../verified-ingress.js";
+import type { IngressAdmission } from "../types.js";
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import {
@@ -71,6 +74,7 @@ const discordRetry = <T>(fn: () => Promise<T>): Promise<T> =>
 export class DiscordMessagingBot implements MessagingBot {
   private client: DiscordClient;
   private handler: MessagingEventHandler;
+  private readonly ingress: VerifiedIngress;
   private token: string;
   private workspace: Workspace;
   private botUserId: string | null = null;
@@ -83,6 +87,7 @@ export class DiscordMessagingBot implements MessagingBot {
 
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
     this.handler = handler;
+    this.ingress = new VerifiedIngress(options.identity);
     this.token = options.token;
     this.workspace = options.workspace;
     this.client =
@@ -256,9 +261,12 @@ export class DiscordMessagingBot implements MessagingBot {
     });
   }
 
-  async directConversationIdOf(userId: string): Promise<string | undefined> {
-    const user = await this.client.users.fetch(userId);
-    return user.dmChannel?.id;
+  admissionOf(event: object): IngressAdmission | undefined {
+    return this.ingress.admissionOf(event);
+  }
+
+  verifiedFacts(handle: VerifiedInteraction): EdgeFacts | undefined {
+    return this.ingress.facts(handle);
   }
 
   async sendDirectMessage(userId: string, text: string): Promise<string> {
@@ -527,7 +535,6 @@ export class DiscordMessagingBot implements MessagingBot {
         user: interaction.user.id,
         text: commandText,
         attachments: [],
-        authority: "platform_action",
       });
 
       await this.handler.handleEvent(event, this, context);
@@ -598,11 +605,23 @@ export class DiscordMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: cleanedText,
-      authority: "own_message",
     }) as DiscordEvent;
+    const installation = this.botUserId;
+    if (installation) {
+      this.ingress.admit(eventBase, {
+        office: createOfficeAddress("discord", conversationId),
+        installation,
+        user: userId,
+        peer: msg.channel.type === ChannelType.DM ? (msg.channel.recipientId ?? null) : null,
+        kind: conversationKind,
+        occurrence: msgId,
+        origin: "own_message",
+      });
+    }
 
     await processMessageIntake({
       eventBase,
+      carryAdmission: (from, to) => this.ingress.carry(from, to),
       addressed,
       magicWord: { addressed, scopeFallback: "top-level" },
       busyPolicy: "queue",

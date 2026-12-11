@@ -5,6 +5,10 @@ import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/port
 import * as log from "../log.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 
+import { identityFixture } from "./identity-fixture.js";
+
+const people = identityFixture();
+
 const OFFICE = createWorkspace({
   root: "/tmp/mikan-token-test",
   stateDir: "/tmp/mikan-token-state",
@@ -131,6 +135,7 @@ describe("InMemoryLinkTokenStore", () => {
   test("create invalidates existing token for same platform user", () => {
     const store = new InMemoryLinkTokenStore();
     const first = store.create({
+      owner: people.person("slack", "U1"),
       platform: "slack",
       platformUserId: "U1",
       conversationId: "D1",
@@ -138,6 +143,7 @@ describe("InMemoryLinkTokenStore", () => {
       providerId: "github",
     });
     const second = store.create({
+      owner: people.person("slack", "U1"),
       platform: "slack",
       platformUserId: "U1",
       conversationId: "D1",
@@ -152,6 +158,7 @@ describe("InMemoryLinkTokenStore", () => {
   test("consume is one-shot", () => {
     const store = new InMemoryLinkTokenStore();
     const t = store.create({
+      owner: people.person("slack", "U1"),
       platform: "slack",
       platformUserId: "U1",
       conversationId: "D1",
@@ -167,6 +174,7 @@ describe("InMemoryLinkTokenStore", () => {
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const store = new InMemoryLinkTokenStore();
     const t = store.create({
+      owner: people.person("slack", "U1"),
       platform: "slack",
       platformUserId: "U1",
       conversationId: "D1",

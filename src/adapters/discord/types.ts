@@ -1,3 +1,4 @@
+import type { IngressIdentity } from "../types.js";
 import type {
   ApplicationCommandDataResolvable,
   Attachment,
@@ -24,6 +25,7 @@ export interface DiscordTextPayload {
 }
 
 export interface DiscordIncomingChannel {
+  recipientId?: string;
   type: ChannelType;
   isThread(): boolean;
   parentId?: string | null;
@@ -99,6 +101,7 @@ export interface DiscordMessagingBotOptions {
   token: string;
   workspace: Workspace;
   client?: DiscordClient;
+  identity?: IngressIdentity;
 }
 
 export type DiscordResponseBot = Pick<

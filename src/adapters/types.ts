@@ -1,3 +1,4 @@
+import type { AdmissionBinding, Cause, Identity } from "../identity/types.js";
 import type {
   Attachment,
   ConversationLogMessage,
@@ -160,6 +161,7 @@ export interface MessageIntakeOptions<TEvent extends ConversationEvent> {
   handler: MessagingEventHandler;
   bot: MessagingBot;
   createContext: (event: TEvent) => ConversationContext;
+  carryAdmission?: (from: TEvent, to: TEvent) => void;
   deferAttachmentsUntilRun?: boolean;
 }
 
@@ -169,3 +171,7 @@ export interface MarkdownTable {
   startLine: number;
   endLine: number;
 }
+
+export type IngressIdentity = Pick<Identity, "attestDM" | "bindAdmission">;
+
+export type IngressAdmission = Readonly<{ cause: Cause; binding: AdmissionBinding }>;

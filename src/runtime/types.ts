@@ -1,3 +1,5 @@
+import type { AdmissionBinding, Cause, Identity, Person } from "../identity/types.js";
+import type { TurnRecords } from "./turn-records.js";
 import type { McpServerConfig, RunEventPublisher } from "../harness/types.js";
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
 import type { CreateRunnerOptions, PiAgentWrapper } from "../harness/types.js";
@@ -57,6 +59,11 @@ export interface ConversationRuntimeOptions extends Omit<CommandServices, "runti
   platformToolPackFactories?: readonly PlatformToolPackFactory[];
   runnerFactory?: RunnerFactory;
   runEvents?: RunEventPublisher;
+  identity?: Pick<
+    Identity,
+    "isPersonal" | "causeOwner" | "causeOffice" | "persistenceFor" | "recoveryFor"
+  >;
+  turnRecords?: TurnRecords;
 }
 
 export interface ConversationRuntime
@@ -78,11 +85,24 @@ export interface ConversationMessage {
   attachments?: { name: string; localPath: string }[];
   threadTs?: string;
   requestId?: string;
-  authority?: SenderAuthority;
-  senderDirectConversationId?: string;
+  personal?: PersonalRun;
+  turnEntry?: TurnEntry;
 }
 
-export type SenderAuthority = "own_message" | "platform_action";
+interface TurnEntry {
+  type: string;
+  data: Readonly<Record<string, string>>;
+}
+
+export interface PersonalRun {
+  vaultKey: string;
+  owner: Person;
+}
+
+interface EventAdmission {
+  cause: Cause;
+  binding: AdmissionBinding;
+}
 
 export interface ReplaceResponseOptions {
   createOverflowLink?: () => string;
@@ -127,7 +147,6 @@ export interface ConversationEvent {
   attachments?: { name: string; localPath: string }[];
   sessionKey?: string;
   requestId?: string;
-  authority?: SenderAuthority;
 }
 
 export interface MessagingBot {
@@ -145,7 +164,7 @@ export interface MessagingBot {
   ): void;
   enqueueEvent(event: ConversationEvent): boolean;
   conversationKindOf(conversationId: string): ConversationKind;
-  directConversationIdOf?(userId: string): Promise<string | undefined>;
+  admissionOf?(event: ConversationEvent): EventAdmission | undefined;
   getMessagingInfo(): MessagingInfo;
   postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;
   postPrivateDiagnostic?(
@@ -204,7 +223,7 @@ export interface ActorContext {
   address: OfficeAddress;
   userId: string;
   trustModel?: PlatformTrustModel;
-  senderDirectConversationId?: string;
+  personal?: PersonalRun;
 }
 
 export interface RunnerCacheControl {

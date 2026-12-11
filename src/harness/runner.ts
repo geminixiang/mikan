@@ -2,7 +2,7 @@ import type { Office, Workspace } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../runtime/types.js";
+import type { ThreadRootMessage } from "../runtime/types.js";
 import { MikanAgentSession, DEFAULT_EVENT_BUDGET } from "./session.js";
 import { createMikanTools } from "./tools/index.js";
 import { readRuntimeFile } from "./tools/attach.js";
@@ -155,7 +155,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     address: message.address,
     userId: message.userId,
     trustModel: platform.trustModel,
-    senderDirectConversationId: message.senderDirectConversationId,
+    personal: message.personal,
   });
   const { pathContext, projection } = decision;
   const memory = getMemory(projection);
@@ -175,7 +175,10 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     projection,
     skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
-    credentials: { selected: decision.selectedCredentials, authority: message.authority },
+    credentials: {
+      selected: decision.selectedCredentials,
+      personal: message.personal !== undefined,
+    },
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);
@@ -347,11 +350,9 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
     image_attachment_count: prepared.imageAttachments.length,
   });
 
-  await session.sessionStore.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, {
-    messageId: message.id,
-    userId: message.userId,
-    authority: message.authority,
-  });
+  if (message.turnEntry) {
+    await session.sessionStore.appendCustomEntry(message.turnEntry.type, message.turnEntry.data);
+  }
   await driveSession(session, message, prepared);
   await presentation.wait();
   if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";

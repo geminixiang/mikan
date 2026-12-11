@@ -89,6 +89,7 @@ function createFakeWebApi(): SlackWebApi {
       history: vi.fn(async () => ({ ok: true, messages: [] })),
       replies: vi.fn(async () => ({ ok: true, messages: [] })),
       list: vi.fn(async () => ({ ok: true, channels: [] })),
+      info: vi.fn(async () => ({ ok: false })),
     },
     users: { list: vi.fn(async () => ({ ok: true, members: [] })) },
     reactions: { add: vi.fn(async () => ({ ok: true })) },
@@ -441,33 +442,6 @@ describe("Slack status transport", () => {
   });
 });
 
-describe("SlackMessagingBot sender DMs", () => {
-  test("finds only a DM that already exists and caches it", async () => {
-    const workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-dm-"));
-    try {
-      createGlobalSettingsFile(workingDir);
-      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
-      const { bot, web } = createSlackHarness({ handler: makeHandler(), workspace });
-      vi.mocked(web.conversations.open)
-        .mockResolvedValueOnce({ ok: true, no_op: true })
-        .mockRejectedValueOnce(new Error("channel_not_found"))
-        .mockResolvedValue({ ok: true, channel: { id: "D123" } });
-
-      await expect(bot.directConversationIdOf("U123")).resolves.toBeUndefined();
-      await expect(bot.directConversationIdOf("U123")).rejects.toThrow("channel_not_found");
-      await expect(bot.directConversationIdOf("U123")).resolves.toBe("D123");
-      await expect(bot.directConversationIdOf("U123")).resolves.toBe("D123");
-
-      expect(web.conversations.open).toHaveBeenCalledTimes(3);
-      for (const [args] of vi.mocked(web.conversations.open).mock.calls) {
-        expect(args).toEqual({ users: "U123", prevent_creation: true });
-      }
-    } finally {
-      rmSync(workingDir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("SlackMessagingBot slash commands", () => {
   let workingDir: string;
   let workspace: Workspace;
@@ -515,7 +489,6 @@ describe("SlackMessagingBot slash commands", () => {
       user: "U123",
       text: "/pi-login github",
       sessionKey: "C123",
-      authority: "platform_action",
     });
     expect(calledMessagingBot).toBe(bot);
 

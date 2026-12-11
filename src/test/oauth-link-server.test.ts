@@ -7,7 +7,11 @@ import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import type { NotifyFn } from "../adapters/web/login/types.js";
 import { FileVaultManager } from "../vault/index.js";
-import { CREDENTIAL_FAMILIES, verifiedOwner } from "../vault/credentials.js";
+import { CREDENTIAL_FAMILIES, ownsLogin } from "../vault/credentials.js";
+
+import { identityFixture } from "./identity-fixture.js";
+
+const people = identityFixture();
 
 const family = (id: string) => CREDENTIAL_FAMILIES.find((entry) => entry.id === id)!;
 
@@ -72,6 +76,7 @@ async function createFlow(
 
   const tokenStore = new InMemoryLinkTokenStore();
   const token = tokenStore.create({
+    owner: people.person("telegram", userId),
     platform: "telegram",
     platformUserId: userId,
     conversationId: userId.replace(/^U/, ""),
@@ -399,7 +404,14 @@ describe("OAuth link server flows", () => {
     const ownState = (await startOAuth(own.url, own.token, "github")).searchParams.get("state");
     await originalFetch(`${own.url}/oauth/callback?state=${ownState}&code=own`);
 
-    expect(verifiedOwner(own.vaultManager, "vault-u260", family("github"))).toBe("telegram/U260");
+    expect(
+      ownsLogin(
+        own.vaultManager,
+        "vault-u260",
+        family("github"),
+        people.person("telegram", "U260"),
+      ),
+    ).toBe(true);
     expect(own.vaultManager.resolve("vault-u260")?.env).toMatchObject({
       GH_TOKEN: "gho_personal",
       GITHUB_TOKEN: "gho_personal",
@@ -431,9 +443,14 @@ describe("OAuth link server flows", () => {
     expect(response.status).toBe(200);
     expect(html).toContain("Google Workspace CLI OAuth connected successfully.");
 
-    expect(verifiedOwner(vaultManager, "vault-u300", family("google_workspace_cli"))).toBe(
-      "telegram/U300",
-    );
+    expect(
+      ownsLogin(
+        vaultManager,
+        "vault-u300",
+        family("google_workspace_cli"),
+        people.person("telegram", "U300"),
+      ),
+    ).toBe(true);
 
     const credentialFile = join(stateDir, "vaults", "vault-u300", "gws.json");
     expect(readFileSync(credentialFile, "utf-8")).toContain('"refresh_token": "1//refresh-token"');
@@ -471,9 +488,14 @@ describe("OAuth link server flows", () => {
     expect(response.status).toBe(200);
     expect(html).toContain("Google Cloud SDK (gcloud) OAuth connected successfully.");
 
-    expect(verifiedOwner(vaultManager, "vault-u350", family("google_cloud_sdk"))).toBe(
-      "telegram/U350",
-    );
+    expect(
+      ownsLogin(
+        vaultManager,
+        "vault-u350",
+        family("google_cloud_sdk"),
+        people.person("telegram", "U350"),
+      ),
+    ).toBe(true);
 
     const credentialFile = join(stateDir, "vaults", "vault-u350", "gcloud-adc.json");
     expect(readFileSync(credentialFile, "utf-8")).toContain(

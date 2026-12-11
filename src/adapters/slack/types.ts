@@ -1,13 +1,13 @@
+import type { IngressIdentity } from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
 import type { Attachment, ConversationKind, OfficeAddress } from "../../office/types.js";
-import type { SenderAuthority } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 
 export interface SlackWebApi {
   auth: Pick<WebClient["auth"], "test">;
   chat: Pick<WebClient["chat"], "postMessage" | "postEphemeral" | "update" | "delete">;
-  conversations: Pick<WebClient["conversations"], "open" | "history" | "replies" | "list">;
+  conversations: Pick<WebClient["conversations"], "open" | "history" | "replies" | "list" | "info">;
   users: Pick<WebClient["users"], "list">;
   reactions: Pick<WebClient["reactions"], "add">;
   files: Pick<WebClient["files"], "uploadV2">;
@@ -33,6 +33,7 @@ export interface SlackMessagingBotOptions {
   webApi?: SlackWebApi;
   socket?: SlackSocketConnection;
   fetch?: typeof fetch;
+  identity?: IngressIdentity;
 }
 
 export type SlackResponderBot = Pick<
@@ -67,7 +68,6 @@ export interface SlackEvent {
   attachments?: Attachment[];
   sessionKey?: string;
   requestId?: string;
-  authority?: SenderAuthority;
 }
 
 export interface SlackRawMessage {
@@ -128,6 +128,7 @@ export interface SlackUser {
 export interface SlackChannel {
   id: string;
   name: string;
+  peer?: string;
   isPrivate?: boolean;
   isExternallyShared?: boolean;
 }

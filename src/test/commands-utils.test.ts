@@ -62,7 +62,7 @@ function makeContext(overrides: ContextOverrides = {}): CommandContext {
     commandText: "",
     privateConversation: overrides.privateConversation ?? false,
     directConversation: false,
-    authority: "own_message",
+    verifiedMessage: true,
     messagingInfo: { name: "slack", formattingGuide: "", channels: [], users: [] },
     services: {
       workspace: createWorkspace({

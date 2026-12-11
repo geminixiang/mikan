@@ -8,6 +8,7 @@ import type { MessagingEventHandler } from "../runtime/types.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
+import { createIdentity } from "../identity/index.js";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type {
   DiscordAttachmentSource,
@@ -115,6 +116,19 @@ async function startBot(
   return { bot, client };
 }
 
+async function startVerifiedBot(handler: MessagingEventHandler, workspace: Workspace) {
+  let bot: DiscordMessagingBot | undefined;
+  const identity = createIdentity({
+    evidence: (handle) => bot?.verifiedFacts(handle),
+    hostRecords: () => undefined,
+    clock: () => Date.now(),
+  });
+  const client = new FakeDiscordClient();
+  bot = new DiscordMessagingBot(handler, { token: "TEST_TOKEN", workspace, client, identity });
+  await bot.start();
+  return { bot, client, identity };
+}
+
 function firstHandledEvent(handler: MessagingEventHandler) {
   const call = vi.mocked(handler.handleEvent).mock.calls[0];
   if (!call) throw new Error("handleEvent was not called");
@@ -142,7 +156,11 @@ const guildTextChannel: DiscordIncomingChannel = {
   name: "general",
 };
 
-const dmChannel: DiscordIncomingChannel = { type: ChannelType.DM, isThread: () => false };
+const dmChannel: DiscordIncomingChannel = {
+  type: ChannelType.DM,
+  isThread: () => false,
+  recipientId: "U1",
+};
 
 function threadChannel(parentId: string, name: string): DiscordIncomingChannel {
   return { type: ChannelType.PublicThread, isThread: () => true, parentId, name };
@@ -169,35 +187,6 @@ function makeDiscordMessage(
     ...overrides,
   };
 }
-
-describe("DiscordMessagingBot sender DMs", () => {
-  test("a user's DM channel id comes only from a DM that already exists", async () => {
-    const workingDir = join(tmpdir(), `mikan-discord-dm-${Date.now()}`);
-    mkdirSync(workingDir, { recursive: true });
-    try {
-      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
-      const client = new FakeDiscordClient();
-      const createDM = vi.fn();
-      const fetchUser = vi
-        .fn()
-        .mockResolvedValueOnce({ dmChannel: { id: "DM-CHANNEL-1" }, createDM })
-        .mockResolvedValueOnce({ dmChannel: null, createDM });
-      Object.assign(client.users, { fetch: fetchUser });
-      const bot = new DiscordMessagingBot(makeHandler(), {
-        token: "TEST_TOKEN",
-        workspace,
-        client,
-      });
-
-      await expect(bot.directConversationIdOf("U1")).resolves.toBe("DM-CHANNEL-1");
-      await expect(bot.directConversationIdOf("U1")).resolves.toBeUndefined();
-      expect(fetchUser).toHaveBeenCalledWith("U1");
-      expect(createDM).not.toHaveBeenCalled();
-    } finally {
-      rmSync(workingDir, { recursive: true, force: true });
-    }
-  });
-});
 
 describe("DiscordMessagingBot attachments", () => {
   let workingDir: string;
@@ -283,7 +272,6 @@ describe("DiscordMessagingBot message routing", () => {
     });
     const event = firstHandledEvent(handler);
     expect(event.sessionKey).toBe("DM1");
-    expect(event.authority).toBe("own_message");
   });
 
   test("uses a persistent top-level session key for shared channels", async () => {
@@ -510,7 +498,6 @@ describe("DiscordMessagingBot message routing", () => {
       conversationKind: "shared",
       sessionKey: "C1",
       text: "/session",
-      authority: "platform_action",
     });
     expect(interaction.reply).toHaveBeenCalledWith({
       content: "session link",
@@ -698,5 +685,63 @@ describe("DiscordMessagingBot scheduled events", () => {
       sessionKey: target.sessionKey,
       threadTs: target.thread,
     });
+  });
+});
+
+describe("DiscordMessagingBot verified intake", () => {
+  let workingDir: string;
+  let workspace: Workspace;
+
+  beforeEach(() => {
+    workingDir = join(tmpdir(), `mikan-discord-verified-${Date.now()}`);
+    mkdirSync(workingDir, { recursive: true });
+    workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
+  });
+
+  afterEach(() => {
+    if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
+  });
+
+  async function admissionFor(message: DiscordIncomingMessage) {
+    const handler = makeHandler();
+    const { bot, client, identity } = await startVerifiedBot(handler, workspace);
+    client.deliverMessage(message);
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalled());
+    const admission = bot.admissionOf(firstHandledEvent(handler));
+    return { admission, identity, event: firstHandledEvent(handler), bot };
+  }
+
+  test("the DM recipient's own message reaches Run as an admitted personal cause", async () => {
+    const { admission, identity, event, bot } = await admissionFor(
+      makeDiscordMessage({
+        id: "DM-OWN",
+        channelId: "DM1",
+        content: "hi",
+        channel: dmChannel,
+        mentions: noMentions,
+      }),
+    );
+    expect(admission?.binding.admits(admission.cause)).toBe(true);
+    expect(identity.isPersonal(admission!.cause)).toBe(true);
+    expect(bot.admissionOf({ ...event })).toBeUndefined();
+  });
+
+  test("a DM whose recipient is not the author is not personal", async () => {
+    const { admission, identity } = await admissionFor(
+      makeDiscordMessage({
+        id: "DM-SPOOF",
+        channelId: "DM1",
+        content: "hi",
+        channel: { ...dmChannel, recipientId: "U2" },
+        mentions: noMentions,
+      }),
+    );
+    expect(identity.isPersonal(admission!.cause)).toBe(false);
+  });
+
+  test("a guild channel message is not personal", async () => {
+    const { admission, identity } = await admissionFor(makeDiscordMessage({ id: "GUILD-1" }));
+    expect(admission?.binding.admits(admission.cause)).toBe(true);
+    expect(identity.isPersonal(admission!.cause)).toBe(false);
   });
 });

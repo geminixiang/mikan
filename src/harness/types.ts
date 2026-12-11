@@ -1,4 +1,4 @@
-import type { ActorContext, SenderAuthority } from "../runtime/types.js";
+import type { ActorContext } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
 import type { SelectedCredential } from "../vault/types.js";
 import type { MikanAgentSession } from "./session.js";
@@ -60,7 +60,7 @@ export interface BuildSystemPromptOptions {
 
 interface RunCredentials {
   selected: readonly SelectedCredential[];
-  authority?: SenderAuthority;
+  personal: boolean;
 }
 
 export interface RunnerSessionState {

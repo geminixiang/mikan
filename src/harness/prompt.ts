@@ -364,14 +364,14 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 function buildCredentialsPrompt({ credentials }: BuildSystemPromptOptions): string {
   const lines = [
     "## Credentials",
-    "Service credentials are the sender's own accounts, linked with `/login`. They reach you only as environment variables of this run and credential files under `/run/mikan/credentials/`. Background jobs, schedules, and events get no credentials. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md): this conversation's files outlive the run and are shared by everyone who talks here.",
+    "Service credentials are the owner's own accounts, linked with `/login` in their direct messages with mikan, and are used only in that direct conversation. They reach you only as environment variables of this run and credential files under `/run/mikan/credentials/`. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md).",
   ];
   if (!credentials) return lines.join("\n");
   const labels = credentials.selected.map((entry) => entry.label).toSorted();
   lines.push(
-    credentials.authority === "own_message"
-      ? `The sender's own accounts, linked with \`/login\`: ${labels.join(", ") || "none"}. Other services have no credentials in this run; when a task needs one, tell the sender: "DM me \`/login <service>\` to link your account, then ask again."`
-      : "This run has no credentials: it was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command).",
+    credentials.personal
+      ? `The owner's own accounts, linked with \`/login\`: ${labels.join(", ") || "none"}. Other services have no credentials in this run; when a task needs one, tell the owner: "Send me \`/login <service>\` here to link your account, then ask again."`
+      : "This run has no personal credentials: personal accounts are used only for the owner's own messages in their direct conversation with mikan. Channels, links, buttons, schedules, and jobs get none.",
   );
   return lines.join("\n");
 }

@@ -204,12 +204,10 @@ describe("Admin response metadata", () => {
     await session.close();
     await backfillImportedUsage(office.sessionsPath, false);
     const thread = `${ADDRESS.conversationId}:1000.1`;
-    await SessionStore.forkRun(
-      office,
-      thread,
-      { sessionKey: ADDRESS.conversationId, messageId: "1000.1" },
-      [],
-    );
+    const answer = (await SessionStore.sessionEntries(office, ADDRESS.conversationId))!.findLast(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+    )!;
+    await SessionStore.forkRun(office, thread, ADDRESS.conversationId, answer.id, []);
 
     const response = await get<{ sessions: { sessionKey: string }[] }>("/admin/api/session-usage");
 

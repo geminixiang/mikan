@@ -1,3 +1,6 @@
+import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
+import { VerifiedIngress } from "../verified-ingress.js";
+import type { IngressAdmission } from "../types.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { SessionStore } from "../../sessions/session-store.js";
@@ -240,6 +243,7 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
+  private readonly ingress: VerifiedIngress;
   private workspace: Workspace;
   private botToken: string;
   private botUserId: string | null = null;
@@ -253,7 +257,6 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly queues = new MessagingQueueMap("Slack", () => this.stopped);
   private intake = new MessagingIntakeTracker("Slack");
   private readonly receiptsByChannel = new Map<string, SlackReceipts>();
-  private readonly directConversations = new Map<string, string>();
   private readonly joinReads = new Map<string, Promise<void>>();
   private eventScheduler: EventScheduler | null = null;
 
@@ -279,6 +282,7 @@ export class SlackMessagingBot implements MessagingBot {
 
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
     this.handler = handler;
+    this.ingress = new VerifiedIngress(config.identity);
     this.workspace = config.workspace;
     this.botToken = config.botToken;
     this.fetchFn = config.fetch ?? ((input, init) => fetch(input, init));
@@ -476,15 +480,52 @@ export class SlackMessagingBot implements MessagingBot {
     await this.postEphemeralBlocks(conversationId, userId, text, [buildMrkdwnContextBlock(text)]);
   }
 
-  async directConversationIdOf(userId: string): Promise<string | undefined> {
-    const cached = this.directConversations.get(userId);
-    if (cached) return cached;
-    const result = await slackRetry(() =>
-      this.webClient.conversations.open({ users: userId, prevent_creation: true }),
-    );
-    const channelId = result.channel?.id;
-    if (channelId) this.directConversations.set(userId, channelId);
-    return channelId;
+  admissionOf(event: object): IngressAdmission | undefined {
+    return this.ingress.admissionOf(event);
+  }
+
+  verifiedFacts(handle: VerifiedInteraction): EdgeFacts | undefined {
+    return this.ingress.facts(handle);
+  }
+
+  private async admitOccurrence(input: SlackInput, event: SlackEvent): Promise<void> {
+    if (!input.user || !this.teamId) return;
+    const peer = input.direct ? await this.directPeer(input.channel) : null;
+    this.ingress.admit(event, {
+      office: createOfficeAddress("slack", input.channel),
+      installation: this.teamId,
+      user: input.user,
+      peer: peer ?? null,
+      kind: input.direct ? "direct" : "shared",
+      occurrence: input.id,
+      origin:
+        input.authority === "own_message"
+          ? "own_message"
+          : input.delivery === "live"
+            ? "app"
+            : "history",
+    });
+  }
+
+  private async directPeer(channelId: string): Promise<string | undefined> {
+    const known = this.channels.get(channelId)?.peer;
+    if (known) return known;
+    try {
+      const result = await slackRetry(() =>
+        this.webClient.conversations.info({ channel: channelId }),
+      );
+      const channel = result.channel as { is_im?: boolean; user?: string } | undefined;
+      if (!channel?.is_im || !channel.user) return undefined;
+      const record = this.channels.get(channelId);
+      if (record) record.peer = channel.user;
+      return channel.user;
+    } catch (error) {
+      log.logWarning(
+        `[${channelId}] Could not verify the direct conversation's peer`,
+        errorMessage(error),
+      );
+      return undefined;
+    }
   }
 
   private async openDirectConversation(userId: string): Promise<string> {
@@ -787,16 +828,14 @@ export class SlackMessagingBot implements MessagingBot {
       for (const sessionKey of sessionKeys) {
         const ref = parseSlackSessionKey(sessionKey);
         const threadTs = ref.kind === "thread" ? ref.threadTs : undefined;
-        const sender = await SessionStore.lastRunSender(office, sessionKey);
         const direct = this.channelKindFor(channelId) === "im";
         this.enqueueContinuation({
           type: direct ? "dm" : "mention",
           conversationKind: direct ? "direct" : "shared",
           address: createOfficeAddress("slack", channelId),
           channel: channelId,
-          user: sender?.user ?? "",
+          user: "",
           ts: continuedRunId(sessionKey),
-          authority: sender?.authority,
           thread_ts: threadTs,
           sessionKey,
           text: formatContinuingRun(this),
@@ -882,6 +921,7 @@ export class SlackMessagingBot implements MessagingBot {
     };
     return processMessageIntake({
       eventBase: options.event as unknown as ConversationEvent,
+      carryAdmission: (from, to) => this.ingress.carry(from, to),
       addressed: options.addressed,
       magicWord: {
         addressed: options.magicWordAddressed,
@@ -1019,7 +1059,6 @@ export class SlackMessagingBot implements MessagingBot {
       attachments: [],
       thread_ts: threadTs || undefined,
       sessionKey,
-      authority: "platform_action",
     });
 
     const context = this.createCommandAdapters({
@@ -1196,8 +1235,8 @@ export class SlackMessagingBot implements MessagingBot {
       channel: input.channel,
       files: input.message.files,
       requestId: input.id,
-      authority: input.authority,
     }) as SlackEvent & { sessionKey: string };
+    await this.admitOccurrence(input, event);
 
     const resumedRun =
       claim === "resumed" && input.delivery === "live" && receipts.decisionOf(input.id) === "run";
@@ -1357,7 +1396,6 @@ export class SlackMessagingBot implements MessagingBot {
       thread_ts: threadTs || undefined,
       sessionKey,
       requestId: tap.id,
-      authority: "platform_action",
     });
 
     this.queues.get(await this.resolveQueueKey(channelId, sessionKey)).enqueue(async () => {
@@ -1374,7 +1412,6 @@ export class SlackMessagingBot implements MessagingBot {
           attachments: [],
           sessionKey,
           requestId: tap.id,
-          authority: "platform_action",
         }),
         channel: channelId,
         attachments: [],
@@ -1870,7 +1907,7 @@ export class SlackMessagingBot implements MessagingBot {
         if (!im.id) continue;
         const user = im.user ? this.users.get(im.user) : undefined;
         const name = user ? `DM:${user.userName}` : `DM:${im.id}`;
-        this.channels.set(im.id, { id: im.id, name });
+        this.channels.set(im.id, { id: im.id, name, peer: im.user });
       }
       cursor = result.response_metadata?.next_cursor;
     } while (cursor);

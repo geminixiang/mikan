@@ -78,7 +78,10 @@ async function spentTokens(key: string): Promise<number | undefined> {
 
 test("records the spend of imported answers once, and only in the session that holds them", async () => {
   await importedAnswer("C1", 10, "1000.1");
-  await SessionStore.forkRun(office, "C1:1000.1", { sessionKey: "C1", messageId: "1000.1" }, []);
+  const answer = (await SessionStore.sessionEntries(office, "C1"))!.findLast(
+    (entry) => entry.type === "message" && entry.message.role === "assistant",
+  )!;
+  await SessionStore.forkRun(office, "C1:1000.1", "C1", answer.id, []);
   expect(await spentTokens("C1")).toBe(0);
 
   await sessionUsageMigration.run(context(true));

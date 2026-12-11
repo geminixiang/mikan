@@ -1,3 +1,4 @@
+import type { Person } from "../../identity/types.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
@@ -10,7 +11,6 @@ import type {
   MessagingInfo,
   MessagingBot,
   RunnerCacheControl,
-  SenderAuthority,
 } from "../../runtime/types.js";
 import type {
   CompactOutcome,
@@ -87,7 +87,8 @@ export interface CommandContext {
   commandText: string;
   privateConversation: boolean;
   directConversation: boolean;
-  authority?: SenderAuthority;
+  verifiedMessage: boolean;
+  owner?: Person;
   messagingInfo: MessagingInfo;
   services: CommandServices;
 }

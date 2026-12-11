@@ -41,6 +41,7 @@ const { ActorExecutionResolver, RUN_CREDENTIALS_DIR, scrubRunCredentials } =
 const { FileVaultManager } = await import("../vault/index.js");
 const { CREDENTIAL_FAMILIES, writePersonalCredentials } = await import("../vault/credentials.js");
 const { createOfficeAddress, createWorkspace, officeKey } = await import("../office/index.js");
+const { identityFixture } = await import("./identity-fixture.js");
 
 const CHANNEL = createOfficeAddress("slack", "C1");
 const DM = createOfficeAddress("slack", "D1");
@@ -80,7 +81,7 @@ describe("ActorExecutionResolver credentials", () => {
   const link = (id: string, env: Record<string, string> = {}) =>
     writePersonalCredentials(new FileVaultManager(stateDir), {
       vaultKey: officeKey(DM),
-      owner: "slack/U1",
+      owner,
       family: family(id),
       env,
       files: Object.fromEntries(
@@ -96,7 +97,10 @@ describe("ActorExecutionResolver credentials", () => {
       guest.replace("/run/mikan/credentials/", ""),
     );
 
-  const sender = { userId: "U1", address: CHANNEL, senderDirectConversationId: "D1" };
+  const owner = identityFixture().person("slack", "U1");
+  const personal = { vaultKey: officeKey(DM), owner };
+  const sender = { userId: "U1", address: DM, personal };
+  const dmOffice = `mikan-sandbox-${officeKey(DM)}`;
   const office = `mikan-sandbox-${officeKey(CHANNEL)}`;
 
   test("a personal run executes in the sender's own container with only the sender's credentials", async () => {
@@ -108,7 +112,7 @@ describe("ActorExecutionResolver credentials", () => {
     expect(decision.selectedCredentials).toEqual([
       { id: "google_cloud_sdk", label: "Google Cloud" },
     ]);
-    expect(run!.container).not.toBe(office);
+    expect(run!.container).not.toBe(dmOffice);
     expect(run!.env).not.toHaveProperty("GH_TOKEN");
     const adc = hostPath(run!.container, run!.env!.GOOGLE_APPLICATION_CREDENTIALS!);
     expect(readFileSync(adc, "utf-8")).toBe('{"own":true}');
@@ -116,26 +120,47 @@ describe("ActorExecutionResolver credentials", () => {
     expect(existsSync(adc)).toBe(false);
   });
 
-  test("background jobs, other senders, and runs without a login get no credentials in the conversation's container", async () => {
+  test("the DM owner's own message in a channel gets no credentials and no lookup of their DM", async () => {
     link("github", { GH_TOKEN: "own-gh" });
 
-    const personal = await resolver().resolve(sender);
-    personal.jobEnv();
-    const other = await resolver().resolve({ userId: "U2", address: CHANNEL });
-    await resolver().resolve({
-      userId: "U1",
-      address: DM,
-      trustModel: "open-trigger",
-    });
-    const [, job, otherRun, openRun] = executions;
+    const channel = await resolver().resolve({ userId: "U1", address: CHANNEL });
+    const [run] = executions;
 
-    for (const execution of [job, otherRun]) {
-      expect(execution).toEqual({ container: office, env: undefined });
-    }
-    expect(openRun!.env).toBeUndefined();
-    expect(other.selectedCredentials).toEqual([]);
+    expect(channel.selectedCredentials).toEqual([]);
+    expect(run).toEqual({ container: office, env: undefined });
     expect(existsSync(join(stateDir, RUN_CREDENTIALS_DIR, officeKey(CHANNEL)))).toBe(false);
-    personal.release();
+  });
+
+  test("a DM's personal run presented on a channel run grants nothing there", async () => {
+    link("github", { GH_TOKEN: "own-gh" });
+
+    const moved = await resolver().resolve({ userId: "U1", address: CHANNEL, personal });
+    const borrowed = await resolver().resolve({ userId: "U2", address: CHANNEL, personal });
+
+    expect(moved.selectedCredentials).toEqual([]);
+    expect(borrowed.selectedCredentials).toEqual([]);
+    expect(executions.map((execution) => execution.env)).toEqual([undefined, undefined]);
+  });
+
+  test("runs without a personal cause get no credentials", async () => {
+    link("github", { GH_TOKEN: "own-gh" });
+
+    const noCause = await resolver().resolve({ userId: "U1", address: DM });
+    await resolver().resolve({ userId: "U1", address: DM, trustModel: "open-trigger" });
+
+    expect(noCause.selectedCredentials).toEqual([]);
+    expect(executions.map((execution) => execution.env)).toEqual([undefined, undefined]);
+  });
+
+  test("background jobs of a personal DM run get no credentials until the personal space lands", async () => {
+    link("github", { GH_TOKEN: "own-gh" });
+
+    const resolved = await resolver().resolve(sender);
+    resolved.jobEnv();
+    const [, job] = executions;
+
+    expect(job).toEqual({ container: dmOffice, env: undefined });
+    resolved.release();
   });
 
   test("a failed staging removes what it already wrote", async () => {

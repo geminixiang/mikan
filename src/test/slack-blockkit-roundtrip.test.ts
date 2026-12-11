@@ -85,6 +85,7 @@ beforeEach(async () => {
       history: async () => ({ ok: true, messages: [] }),
       replies: async () => ({ ok: true, messages: [] }),
       list: async () => ({ ok: true, channels: [] }),
+      info: async () => ({ ok: false }),
     },
     users: { list: async () => ({ ok: true, members: [] }) },
     reactions: { add: ok },

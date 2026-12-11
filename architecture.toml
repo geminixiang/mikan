@@ -18,9 +18,9 @@ files = ["src/adapters/", "src/cli/", "src/main.ts", "src/migrations/", "src/con
 [[blocks]]
 id = "identity"
 name = "Identity"
-owns = "Person(platform, user), sender authority, persisted cause codec"
+owns = "Person(platform, installation, user), sender authority, persisted cause codec"
 consumes = []
-files = []
+files = ["src/identity/"]
 
 [[blocks]]
 id = "office"
@@ -1168,9 +1168,3 @@ consumers = ["pi"]
 approval = "manager-approved 12-12, owner review pending"
 witness = "`6c61086c:src/observability/types.ts:55`; `src/harness/jev.ts:81,176,205`"
 tests = []
-
-[[allowances]]
-id = "identity-empty"
-block = "identity"
-rule = "empty-block"
-expires = "M1-c1"

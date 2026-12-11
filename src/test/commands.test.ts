@@ -2,7 +2,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { MessagingBot, ConversationResponder, SenderAuthority } from "../runtime/types.js";
+import type { MessagingBot, ConversationResponder } from "../runtime/types.js";
+import type { Person } from "../identity/types.js";
+import { identityFixture } from "./identity-fixture.js";
+
+const people = identityFixture();
 import { MikanModels } from "../harness/models.js";
 import { AdminCommandHandler } from "../adapters/commands/admin.js";
 import { AutoReplyCommandHandler } from "../adapters/commands/auto-reply.js";
@@ -82,6 +86,7 @@ function fakeVaultManager(): VaultManager {
 }
 
 interface RecordedLinkToken {
+  owner?: Person;
   platform: string;
   platformUserId: string;
   conversationId: string;
@@ -119,7 +124,8 @@ interface BuildContextArgs {
   commandText: string;
   privateConversation?: boolean;
   directConversation?: boolean;
-  authority?: SenderAuthority;
+  verifiedMessage?: boolean;
+  owner?: Person;
   conversationId?: string;
   bot?: MessagingBot;
   services?: Partial<CommandServices>;
@@ -155,7 +161,13 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     commandText: args.commandText,
     privateConversation: args.privateConversation ?? false,
     directConversation: args.directConversation ?? args.privateConversation ?? false,
-    authority: "authority" in args ? args.authority : "own_message",
+    verifiedMessage: args.verifiedMessage ?? true,
+    owner:
+      "owner" in args
+        ? args.owner
+        : (args.directConversation ?? args.privateConversation)
+          ? people.person(args.platform ?? "slack", "U123")
+          : undefined,
     messagingInfo: {
       name: args.platform ?? "slack",
       formattingGuide: "",
@@ -334,7 +346,7 @@ describe("AdminCommandHandler", () => {
     const ctx = buildContext({
       commandText: "/admin",
       privateConversation: true,
-      authority: undefined,
+      verifiedMessage: false,
       services: { adminTokenStore: { create } },
     });
 
@@ -381,7 +393,11 @@ describe("LoginCommandHandler", () => {
   });
 
   test.each([
-    ["a link or button", { authority: undefined }, "only works when you send it in the chat app"],
+    [
+      "a link or button",
+      { verifiedMessage: false, owner: undefined },
+      "only works when you send it in the chat app",
+    ],
     ["a channel", { directConversation: false }, "私訊"],
   ])("refuses a login from %s without creating a link", async (_case, overrides, reply) => {
     const linkTokenStore = fakeLinkTokenStore();
@@ -420,8 +436,10 @@ describe("LoginCommandHandler", () => {
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(linkTokenStore.created[0]?.owner).toBe(ctx.owner);
     expect(linkTokenStore.created).toEqual([
       {
+        owner: ctx.owner,
         platform: "slack",
         platformUserId: "U123",
         conversationId: "D123",
@@ -440,7 +458,7 @@ describe("LoginCommandHandler", () => {
       const dmKey = officeKey(createOfficeAddress("slack", "D123"));
       writePersonalCredentials(vaultManager, {
         vaultKey: dmKey,
-        owner: "slack/U123",
+        owner: people.person("slack", "U123"),
         family: GITHUB,
         env: { GH_TOKEN: "personal-token" },
         files: {},
@@ -453,7 +471,9 @@ describe("LoginCommandHandler", () => {
           conversationId: "D123",
           services: { vaultManager },
         });
-        return handler.tryHandle({ ...ctx, platformUserId }).then(() => ctx.responder.responses[0]);
+        return handler
+          .tryHandle({ ...ctx, platformUserId, owner: people.person("slack", platformUserId) })
+          .then(() => ctx.responder.responses[0]);
       };
 
       expect(await forget("U999")).toContain("No GitHub credential of yours");

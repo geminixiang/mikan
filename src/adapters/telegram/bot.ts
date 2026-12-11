@@ -1,3 +1,6 @@
+import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
+import { VerifiedIngress } from "../verified-ingress.js";
+import type { IngressAdmission } from "../types.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { readFileSync } from "node:fs";
@@ -76,6 +79,7 @@ export class TelegramMessagingBot implements MessagingBot {
   private client: TelegramClient;
   private handler: MessagingEventHandler;
   private botToken: string;
+  private readonly ingress: VerifiedIngress;
   private workspace: Workspace;
   private botUserId: string | null = null;
   private botUsername: string | null = null;
@@ -88,6 +92,7 @@ export class TelegramMessagingBot implements MessagingBot {
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
     this.handler = handler;
     this.botToken = options.token;
+    this.ingress = new VerifiedIngress(options.identity);
     this.workspace = options.workspace;
     this.client = options.client ?? new GrammyMessagingBot(options.token);
     this.onPollingFailure =
@@ -168,8 +173,26 @@ export class TelegramMessagingBot implements MessagingBot {
     return conversationId.startsWith("-") ? "shared" : "direct";
   }
 
-  async directConversationIdOf(userId: string): Promise<string | undefined> {
-    return userId;
+  admissionOf(event: object): IngressAdmission | undefined {
+    return this.ingress.admissionOf(event);
+  }
+
+  verifiedFacts(handle: VerifiedInteraction): EdgeFacts | undefined {
+    return this.ingress.facts(handle);
+  }
+
+  private admitOccurrence(event: TelegramEvent, mc: MessageContext): void {
+    const installation = this.botToken.split(":")[0];
+    if (!installation) return;
+    this.ingress.admit(event, {
+      office: createOfficeAddress("telegram", mc.chatId),
+      installation,
+      user: mc.userId,
+      peer: mc.chatType === "private" ? mc.chatId : null,
+      kind: mc.conversationKind,
+      occurrence: mc.msgId,
+      origin: "own_message",
+    });
   }
 
   enqueueEvent(scheduled: ConversationEvent): boolean {
@@ -380,7 +403,6 @@ export class TelegramMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: tapped.text,
-      authority: "platform_action",
     }) as TelegramEvent;
 
     await processMessageIntake({
@@ -445,8 +467,8 @@ export class TelegramMessagingBot implements MessagingBot {
             userName: mc.userName,
             text: commandText,
             attachments: [],
-            authority: "own_message",
           }) as TelegramEvent;
+          this.admitOccurrence(event, mc);
           this.logToFile(mc.chatId, {
             date: new Date(mc.msg.date * 1000).toISOString(),
             ts: mc.msgId,
@@ -482,11 +504,12 @@ export class TelegramMessagingBot implements MessagingBot {
           user: mc.userId,
           userName: mc.userName,
           text: cleanedText,
-          authority: "own_message",
         }) as TelegramEvent;
+        this.admitOccurrence(eventBase, mc);
 
         await processMessageIntake({
           eventBase,
+          carryAdmission: (from, to) => this.ingress.carry(from, to),
           addressed,
           magicWord: {
             addressed: addressedToMessagingBot || mc.chatType === "private",

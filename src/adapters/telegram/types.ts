@@ -1,3 +1,4 @@
+import type { IngressIdentity } from "../types.js";
 import type { Api, BotError } from "grammy";
 import type { CallbackQuery, Message } from "grammy/types";
 import type { ConversationEvent } from "../../runtime/types.js";
@@ -44,6 +45,7 @@ export interface TelegramMessagingBotOptions {
   workspace: Workspace;
   client?: TelegramClient;
   onPollingFailure?: (error: Error) => void;
+  identity?: IngressIdentity;
 }
 
 export type TelegramResponseBot = Pick<

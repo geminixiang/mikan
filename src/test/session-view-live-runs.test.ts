@@ -10,7 +10,6 @@ import { closeWebServer, startWebServer } from "../adapters/web/server.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { FileVaultManager } from "../vault/index.js";
-import { senderDirectConversationId } from "../runtime/sender.js";
 import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
 
 let root: string;
@@ -168,7 +167,6 @@ test("a message sent through a shared session link never runs as the link's issu
     enqueueEvent: () => true,
     conversationKindOf: () => "shared",
     getMessagingInfo: () => ({ name: "slack", formattingGuide: "", channels: [], users: [] }),
-    directConversationIdOf: async () => "D1",
   };
   server = startWebServer({
     port: 0,
@@ -205,6 +203,6 @@ test("a message sent through a shared session link never runs as the link's issu
 
   expect(response.ok).toBe(true);
   await expect.poll(() => dispatched.length).toBe(1);
-  expect(dispatched[0]?.authority).toBeUndefined();
-  await expect(senderDirectConversationId(dispatched[0]!, bot)).resolves.toBeUndefined();
+  expect(dispatched[0]).not.toHaveProperty("authority");
+  expect(dispatched[0]).not.toHaveProperty("personal");
 });

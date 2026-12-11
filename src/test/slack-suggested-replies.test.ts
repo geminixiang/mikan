@@ -261,6 +261,7 @@ describe("suggested replies on Slack", () => {
         history: async () => ({ ok: true, messages: [] }),
         replies: async () => ({ ok: true, messages: [] }),
         list: async () => ({ ok: true, channels: [] }),
+        info: async () => ({ ok: false }),
       },
       users: {
         list: async () => ({

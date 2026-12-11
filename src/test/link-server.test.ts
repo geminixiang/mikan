@@ -7,8 +7,12 @@ import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import { FileVaultManager } from "../vault/index.js";
-import { familyOfKey, verifiedOwner } from "../vault/credentials.js";
+import { familyOfKey, ownsLogin } from "../vault/credentials.js";
 import { createWorkspace } from "../office/index.js";
+
+import { identityFixture } from "./identity-fixture.js";
+
+const people = identityFixture();
 
 async function waitForListening(server: Server): Promise<void> {
   if (server.listening) return;
@@ -99,6 +103,7 @@ describe("link server", () => {
 
     const tokenStore = new InMemoryLinkTokenStore();
     const token = tokenStore.create({
+      owner: people.person("telegram", "U123"),
       platform: "telegram",
       platformUserId: "U123",
       conversationId: "123",
@@ -172,6 +177,7 @@ describe("link server", () => {
 
     const tokenStore = new InMemoryLinkTokenStore();
     const token = tokenStore.create({
+      owner: people.person("telegram", "U234"),
       platform: "telegram",
       platformUserId: "U234",
       conversationId: "234",
@@ -215,6 +221,7 @@ describe("link server", () => {
 
     const tokenStore = new InMemoryLinkTokenStore();
     const token = tokenStore.create({
+      owner: people.person("telegram", "U345"),
       platform: "telegram",
       platformUserId: "U345",
       conversationId: "345",
@@ -282,6 +289,7 @@ describe("link server", () => {
 
     const tokenStore = new InMemoryLinkTokenStore();
     const token = tokenStore.create({
+      owner: people.person("telegram", "U777"),
       platform: "telegram",
       platformUserId: "U777",
       conversationId: "777",
@@ -319,6 +327,7 @@ describe("link server", () => {
 
     const tokenStore = new InMemoryLinkTokenStore();
     const token = tokenStore.create({
+      owner: people.person("telegram", "U889"),
       platform: "telegram",
       platformUserId: "U889",
       conversationId: "889",
@@ -354,9 +363,14 @@ describe("link server", () => {
       SENTRY_ORG: "example-org",
       SENTRY_PROJECT: "mikan",
     });
-    expect(verifiedOwner(vaultManager, "vault-u889", familyOfKey("SENTRY_AUTH_TOKEN"))).toBe(
-      "telegram/U889",
-    );
+    expect(
+      ownsLogin(
+        vaultManager,
+        "vault-u889",
+        familyOfKey("SENTRY_AUTH_TOKEN"),
+        people.person("telegram", "U889"),
+      ),
+    ).toBe(true);
     expect(notify).toHaveBeenCalledWith(
       "telegram",
       "889",
@@ -372,6 +386,7 @@ describe("link server", () => {
       const vaultManager = new FileVaultManager(stateDir);
       const tokenStore = new InMemoryLinkTokenStore();
       const token = tokenStore.create({
+        owner: people.person("telegram", "U892"),
         platform: "telegram",
         platformUserId: "U892",
         conversationId: "892",
@@ -401,6 +416,7 @@ describe("link server", () => {
 
     const tokenStore = new InMemoryLinkTokenStore();
     const token = tokenStore.create({
+      owner: people.person("telegram", "U888"),
       platform: "telegram",
       platformUserId: "U888",
       conversationId: "888",
@@ -450,6 +466,7 @@ describe("link server", () => {
 
     const tokenStore = new InMemoryLinkTokenStore();
     const token = tokenStore.create({
+      owner: people.person("telegram", "U999"),
       platform: "telegram",
       platformUserId: "U999",
       conversationId: "999",

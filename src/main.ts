@@ -4,6 +4,9 @@ import "./observability/instrument.js";
 
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { scrubRunCredentials } from "./harness/execution-resolver.js";
+import { createIdentity } from "./identity/index.js";
+import type { EdgeFacts, VerifiedInteraction } from "./identity/types.js";
+import { createTurnRecords } from "./runtime/turn-records.js";
 import type { MessagingBot } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
@@ -406,8 +409,31 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
+const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
+const turnRecords = createTurnRecords();
+const identity = createIdentity({
+  evidence: (handle) => {
+    for (const lookup of evidenceLookups) {
+      const facts = lookup(handle);
+      if (facts) return facts;
+    }
+    return undefined;
+  },
+  hostRecords: (handle) => turnRecords.facts(handle),
+  clock: () => Date.now(),
+});
+const ingressIdentity = { attestDM: identity.attestDM, bindAdmission: identity.bindAdmission };
+
 let eventScheduler: EventScheduler | undefined;
 const handler = createConversationRuntime({
+  identity: {
+    isPersonal: identity.isPersonal,
+    causeOwner: identity.causeOwner,
+    causeOffice: identity.causeOffice,
+    persistenceFor: identity.persistenceFor,
+    recoveryFor: identity.recoveryFor,
+  },
+  turnRecords,
   workspace,
   models: mikanModels,
   eventScheduler: () => eventScheduler,
@@ -456,7 +482,9 @@ if (hasSlack) {
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
     workspace,
+    identity: ingressIdentity,
   });
+  evidenceLookups.push((handle) => slackMessagingBot.verifiedFacts(handle));
   botsByPlatform.slack = slackMessagingBot;
   log.logInfo("Platform: Slack");
   const appSync = await syncSlackApp({
@@ -478,6 +506,7 @@ if (hasTelegram) {
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
     token: telegramToken,
     workspace,
+    identity: ingressIdentity,
     onPollingFailure: (error) => {
       log.logWarning(
         "Telegram stopped delivering messages; exiting so the process restarts",
@@ -486,6 +515,7 @@ if (hasTelegram) {
       process.exit(1);
     },
   });
+  evidenceLookups.push((handle) => telegramMessagingBot.verifiedFacts(handle));
   botsByPlatform.telegram = telegramMessagingBot;
   log.logInfo("Platform: Telegram");
 }
@@ -498,7 +528,9 @@ if (hasDiscord) {
   const discordMessagingBot = new DiscordMessagingBot(handler, {
     token: discordToken,
     workspace,
+    identity: ingressIdentity,
   });
+  evidenceLookups.push((handle) => discordMessagingBot.verifiedFacts(handle));
   botsByPlatform.discord = discordMessagingBot;
   log.logInfo("Platform: Discord");
 }

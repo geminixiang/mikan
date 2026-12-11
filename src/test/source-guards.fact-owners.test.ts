@@ -439,16 +439,8 @@ function findPersonKeys(source: ts.SourceFile): number[] {
 const guards: FactOwnerGuard[] = [
   {
     id: "person-key",
-    owner: "Identity's Person (ADR 0038); Identity has no file until credentials commit B1",
+    owner: "Identity's Person: a (platform, installation, user) tuple, never a joined string key",
     ownerFiles: [],
-    pending: {
-      files: [
-        "src/adapters/commands/login.ts",
-        "src/adapters/web/login/portal.ts",
-        "src/harness/execution-resolver.ts",
-      ],
-      removal: "B1",
-    },
     find: findPersonKeys,
     copies: [
       "const owner = `${platform}/${userId}`;",

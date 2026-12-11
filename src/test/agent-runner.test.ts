@@ -209,11 +209,14 @@ describe("PiAgentWrapper.run", () => {
     expect(channelTools).toContain("history");
   });
 
-  test("records the message and the user that started each run", async () => {
+  test("appends exactly the opaque turn entry Run hands it, and nothing without one", async () => {
     const { runner, faux, office, sessionKey } = await createTestRunner();
     faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
     await runner.run(
-      makeMessage({ id: "1000.1", authority: "own_message" }),
+      makeMessage({
+        id: "1000.1",
+        turnEntry: { type: RUN_CAUSE_CUSTOM_TYPE, data: { messageId: "1000.1", userId: "U1" } },
+      }),
       makeResponder(),
       platform,
     );
@@ -221,18 +224,10 @@ describe("PiAgentWrapper.run", () => {
     await runner.dispose();
 
     const entries = (await (await SessionStore.inspect(office, sessionKey))?.getEntries()) ?? [];
-    const causes = entries.flatMap((entry) =>
+    const turns = entries.flatMap((entry) =>
       entry.type === "custom" && entry.customType === RUN_CAUSE_CUSTOM_TYPE ? [entry.data] : [],
     );
-    expect(causes).toEqual([
-      { messageId: "1000.1", userId: "U1", authority: "own_message" },
-      { messageId: "1000.2", userId: "U2" },
-    ]);
-    expect(await SessionStore.lastRunSender(office, sessionKey)).toEqual({
-      user: "U2",
-      authority: undefined,
-    });
-    expect(await SessionStore.lastRunSender(office, "C1:9.9")).toBeUndefined();
+    expect(turns).toEqual([{ messageId: "1000.1", userId: "U1" }]);
   });
 
   test("names a thread session after the first line of its root message", async () => {

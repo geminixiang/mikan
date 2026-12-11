@@ -1,7 +1,11 @@
+import type { Cause } from "../identity/types.js";
+import { officeKey, sameOffice } from "../office/index.js";
 import type {
   MessagingBot,
   ConversationContext,
   ConversationEvent,
+  ConversationMessage,
+  PersonalRun,
   HandleCompactCommandOptions,
   HandleNewCommandOptions,
   RunningSession,
@@ -37,7 +41,7 @@ import {
   formatStopped,
   formatStopping,
 } from "../adapters/messages.js";
-import type { ConversationRuntimeState } from "./types.js";
+import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
 
 type ConversationState = ConversationRuntimeState;
@@ -51,7 +55,6 @@ import type {
 import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { isContinuedRunId } from "../harness/continued-run.js";
-import { senderDirectConversationId } from "./sender.js";
 
 type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
 
@@ -302,11 +305,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           await context.responder.setTyping(true);
           await context.responder.setWorking(true);
           try {
-            const message = {
-              ...context.message,
-              authority: event.authority,
-              senderDirectConversationId: await senderDirectConversationId(event, bot),
-            };
+            const message = this.admitTurn(event, bot, context, sessionKey);
             return await state.runner.run(message, context.responder, context.platform);
           } finally {
             await context.responder.setWorking(false);
@@ -320,6 +319,70 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     } finally {
       recordGauge("agent.sessions.active", this.sessions.settlementCount() - 1);
     }
+  }
+
+  private admittedCause(event: ConversationEvent, bot: MessagingBot): Cause | undefined {
+    const admission = bot.admissionOf?.(event);
+    return admission?.binding.admits(admission.cause) ? admission.cause : undefined;
+  }
+
+  private personalRun(event: ConversationEvent, cause: Cause | undefined): PersonalRun | undefined {
+    const identity = this.options.identity;
+    if (!identity || !cause || !identity.isPersonal(cause)) return undefined;
+    const office = identity.causeOffice(cause);
+    const owner = identity.causeOwner(cause);
+    if (!owner || !sameOffice(office, event.address)) return undefined;
+    return { vaultKey: officeKey(office), owner };
+  }
+
+  private restoredCause(office: Office, sessionKey: string): Cause | undefined {
+    const { identity, turnRecords } = this.options;
+    const record = turnRecords?.openInterrupted(office, sessionKey);
+    if (!identity || !record) return undefined;
+    try {
+      return identity.recoveryFor(record).restoreCause();
+    } catch (error) {
+      log.logWarning(
+        `[${office.address.conversationId}] Interrupted turn has no valid cause record`,
+        errorMessage(error),
+      );
+      return undefined;
+    }
+  }
+
+  private admitTurn(
+    event: ConversationEvent,
+    bot: MessagingBot,
+    context: ConversationContext,
+    sessionKey: string,
+  ): ConversationMessage {
+    const office = this.options.workspace.office(event.address);
+    const continued = isContinuedRunId(event.ts);
+    const cause = continued
+      ? this.restoredCause(office, sessionKey)
+      : this.admittedCause(event, bot);
+    const personal = this.personalRun(event, cause);
+    const { identity, turnRecords } = this.options;
+    if (!continued && turnRecords) {
+      if (personal && cause && identity) {
+        turnRecords.record(office, sessionKey, {
+          office: identity.causeOffice(cause),
+          installation: personal.owner.installation,
+          owner: personal.owner.user,
+          peer: personal.owner.user,
+          occurrence: event.requestId ?? event.ts,
+          work: context.message.id,
+          stored: identity.persistenceFor(cause).encodeCause(),
+        });
+      } else turnRecords.forget(office, sessionKey);
+    }
+    const userId = continued && personal ? personal.owner.user : context.message.userId;
+    return {
+      ...context.message,
+      userId,
+      personal,
+      turnEntry: { type: RUN_CAUSE_CUSTOM_TYPE, data: { messageId: context.message.id, userId } },
+    };
   }
 
   private async waitForParentSession(address: OfficeAddress, sessionKey: string): Promise<void> {
@@ -354,7 +417,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       commandText: event.text,
       privateConversation: isPrivateConversation(event),
       directConversation: event.conversationKind === "direct",
-      authority: event.authority,
+      verifiedMessage: this.admittedCause(event, bot) !== undefined,
+      owner: this.personalRun(event, this.admittedCause(event, bot))?.owner,
       messagingInfo: context.platform,
       services: this.commandServices,
     });

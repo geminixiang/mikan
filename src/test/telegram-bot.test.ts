@@ -19,6 +19,7 @@ import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { conversationIdOf } from "../sessions/session-key.js";
 
+import { createIdentity } from "../identity/index.js";
 import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 import { createTelegramAdapters } from "../adapters/telegram/context.js";
 import {
@@ -219,22 +220,54 @@ function officeLogPath(workingDir: string, sessionKey: string): string {
   return join(workingDir, officeKey(officeOf(sessionKey)), "log.jsonl");
 }
 
-describe("TelegramMessagingBot sender DMs", () => {
-  test("a user's private chat id is their user id", async () => {
-    const workingDir = join(tmpdir(), `mikan-telegram-dm-${Date.now()}`);
-    mkdirSync(workingDir, { recursive: true });
-    try {
-      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
-      const bot = new TelegramMessagingBot(makeHandler(), {
-        token: "T",
-        workspace,
-        client: new FakeTelegramClient({}),
-      });
+describe("TelegramMessagingBot verified intake", () => {
+  let workingDir: string;
 
-      await expect(bot.directConversationIdOf("12345")).resolves.toBe("12345");
-    } finally {
-      rmSync(workingDir, { recursive: true, force: true });
-    }
+  beforeEach(() => {
+    workingDir = join(tmpdir(), `mikan-telegram-verified-${Date.now()}`);
+    mkdirSync(workingDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(workingDir, { recursive: true, force: true });
+  });
+
+  async function admitted(message: Message) {
+    const handler = makeHandler();
+    let bot: TelegramMessagingBot | undefined;
+    const identity = createIdentity({
+      evidence: (handle) => bot?.verifiedFacts(handle),
+      hostRecords: () => undefined,
+      clock: () => Date.now(),
+    });
+    const client = new FakeTelegramClient({});
+    bot = new TelegramMessagingBot(handler, {
+      token: "T",
+      workspace: createWorkspace({ root: workingDir, stateDir: workingDir }),
+      client,
+      identity,
+    });
+    await bot.start();
+    await client.deliverMessage(message);
+    await bot.stop();
+    const admission = bot.admissionOf(handledEvent(handler));
+    return admission && admission.binding.admits(admission.cause)
+      ? identity.isPersonal(admission.cause)
+      : undefined;
+  }
+
+  test("the sender's own private chat is an admitted personal cause", async () => {
+    expect(await admitted(makeMessage({ chat: privateChat(42) }))).toBe(true);
+  });
+
+  test("a private chat that is not the sender's own is not personal", async () => {
+    expect(await admitted(makeMessage({ chat: privateChat(123) }))).toBe(false);
+  });
+
+  test("a group message is admitted but not personal", async () => {
+    expect(
+      await admitted(makeMessage({ chat: groupChat(999), message_id: 51, text: "@mikan_bot hi" })),
+    ).toBe(false);
   });
 });
 
@@ -263,7 +296,7 @@ describe("TelegramMessagingBot /new routing", () => {
 
     expect(handler.handleNewCommand).not.toHaveBeenCalled();
     expect(handler.handleEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationKind, text: "/new", authority: "own_message" }),
+      expect.objectContaining({ conversationKind, text: "/new" }),
       bot,
       expect.any(Object),
     );
@@ -343,7 +376,6 @@ describe("TelegramMessagingBot message context", () => {
     await bot.stop();
 
     expect(handledEvent(handler).sessionKey).toBe("999:50");
-    expect(handledEvent(handler).authority).toBe("own_message");
   });
 
   test("group chat: reply uses threadTs in sessionKey", async () => {
@@ -828,7 +860,6 @@ describe("Telegram suggested replies", () => {
       conversationKind: "shared",
       sessionKey: "-100123:41",
       thread_ts: "500",
-      authority: "platform_action",
     });
     expect(answerCallbackQuery).toHaveBeenCalledWith("cb-1");
     expect(editMessageReplyMarkup).toHaveBeenCalledWith(-100123, 500, {

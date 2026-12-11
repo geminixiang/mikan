@@ -14,7 +14,7 @@ import { normalizeAttachRuntimePath } from "../harness/tools/attach.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
-import type { MessagingInfo, SenderAuthority } from "../runtime/types.js";
+import type { MessagingInfo } from "../runtime/types.js";
 
 const NO_SCRATCH = { folders: [], omitted: 0 };
 
@@ -243,7 +243,7 @@ describe("sandbox environment description", () => {
   test("tells the agent which of the sender's accounts it has and how the sender links another", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const build = (authority?: SenderAuthority, withCredentials = true) =>
+    const build = (personal: boolean, withCredentials = true) =>
       buildSystemPrompt({
         workspacePath: workspaceDir,
         office,
@@ -253,23 +253,24 @@ describe("sandbox environment description", () => {
         projection: resolveWorkspaceProjection(office),
         scratch: NO_SCRATCH,
         credentials: withCredentials
-          ? { selected: authority ? [{ id: "github", label: "GitHub" }] : [], authority }
+          ? { selected: personal ? [{ id: "github", label: "GitHub" }] : [], personal }
           : undefined,
       });
 
-    const own = build("own_message");
-    expect(own).toContain("The sender's own accounts, linked with `/login`: GitHub.");
+    const own = build(true);
+    expect(own).toContain("The owner's own accounts, linked with `/login`: GitHub.");
     expect(own).toContain("Other services have no credentials in this run");
-    expect(own).toContain("DM me `/login <service>`");
+    expect(own).toContain("Send me `/login <service>` here");
     expect(own).not.toMatch(/shared account|least-privilege/);
-    const action = build("platform_action");
-    expect(action).toContain("This run has no credentials");
-    expect(action).not.toContain("DM me");
+    const notPersonal = build(false);
+    expect(notPersonal).toContain("This run has no personal credentials");
+    expect(notPersonal).toContain("Channels, links, buttons, schedules, and jobs get none");
+    expect(notPersonal).not.toContain("Send me");
 
-    const plain = build(undefined, false);
+    const plain = build(false, false);
     expect(plain).toContain("only as environment variables of this run");
     expect(plain).toContain("/run/mikan/credentials/");
-    expect(plain).toContain("Background jobs, schedules, and events get no credentials");
+    expect(plain).toContain("used only in that direct conversation");
     expect(plain).toContain("Never copy a token, an environment value, or a credential file");
     expect(plain).toContain(".git-credentials");
   });

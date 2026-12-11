@@ -22,7 +22,6 @@ import {
   type Conversation,
   type ConversationId,
   type Cursor,
-  type EntryId,
   type EntryRecord,
   type HarnessOptions,
   type HarnessSettings,
@@ -49,8 +48,6 @@ import type {
   SessionSpend,
   ResponseUsage,
 } from "./types.js";
-import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
-import type { ConversationEvent, SenderAuthority } from "../runtime/types.js";
 import { loadMcpTools } from "../harness/mcp.js";
 import { addUsage, createEmptyUsage, sumUsageState } from "../harness/session.js";
 import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harness/types.js";
@@ -547,28 +544,6 @@ async function parentSessionId(
   return records.find((record) => record.conversationId === parent.conversationId)?.id;
 }
 
-function recordedAuthority(data: Record<string, unknown>): SenderAuthority | undefined {
-  return data.authority === "own_message" || data.authority === "platform_action"
-    ? data.authority
-    : undefined;
-}
-
-function isRunCause(record: EntryRecord, messageId?: string): boolean {
-  if (!CustomSessionEntry.is(record) || record.data.customType !== RUN_CAUSE_CUSTOM_TYPE) {
-    return false;
-  }
-  const { data } = record.data;
-  return messageId === undefined || (isRecord(data) && data.messageId === messageId);
-}
-
-function runEnd(records: readonly EntryRecord[], messageId: string): EntryId | undefined {
-  const start = records.findLastIndex((record) => isRunCause(record, messageId));
-  if (start < 0) return undefined;
-  const next = records.findIndex((record, index) => index > start && isRunCause(record));
-  const run = records.slice(start, next < 0 ? undefined : next);
-  return (run.findLast((record) => AssistantEntry.is(record)) ?? run.at(-1))?.id;
-}
-
 const EARLIER_SESSION_PREFIX = "earlier:";
 
 export function earlierSessionKey(sessionId: string): string {
@@ -851,17 +826,30 @@ export class SessionStore implements SessionInspection {
     }
   }
 
+  static async sessionEntries(office: Office, key: string): Promise<SessionEntry[] | undefined> {
+    if (!existsSync(office.sessionsPath)) return undefined;
+    return withOfficeStorage(office, async (storage) => {
+      const session = await lookupSession(storage, key);
+      if (!session) return undefined;
+      return toSessionEntries(await readRecords(session.conversation), session.record.id);
+    });
+  }
+
   static async forkRun(
     office: Office,
     key: string,
-    cause: { sessionKey: string; messageId: string },
+    parentKey: string,
+    entryId: string,
     entries: readonly ImportedSessionEntry[],
   ): Promise<boolean> {
     return withOfficeStorage(office, async (storage) => {
       if ((await storage.index())[key]) return false;
-      const parent = await lookupSession(storage, cause.sessionKey);
+      const parent = await lookupSession(storage, parentKey);
       if (!parent) return false;
-      const at = runEnd(await readRecords(parent.conversation), cause.messageId);
+      const prefix = `${parent.record.id}:`;
+      if (!entryId.startsWith(prefix)) return false;
+      const records = await readRecords(parent.conversation);
+      const at = records.find((record) => `${prefix}${record.id}` === entryId)?.id;
       if (at === undefined) return false;
       await parent.conversation.fork(
         at,
@@ -968,23 +956,6 @@ export class SessionStore implements SessionInspection {
     } finally {
       await storage.release();
     }
-  }
-
-  static async lastRunSender(
-    office: Office,
-    key: string,
-  ): Promise<Pick<ConversationEvent, "user" | "authority"> | undefined> {
-    if (!existsSync(office.sessionsPath)) return undefined;
-    return withOfficeStorage(office, async (storage) => {
-      const session = await lookupSession(storage, key);
-      if (!session) return undefined;
-      const cause = (await readRecords(session.conversation)).findLast((record) =>
-        isRunCause(record),
-      );
-      const data = cause && CustomSessionEntry.is(cause) ? cause.data.data : undefined;
-      if (!isRecord(data) || typeof data.userId !== "string") return undefined;
-      return { user: data.userId, authority: recordedAuthority(data) };
-    });
   }
 
   static async inspectExecution(office: Office, key: string): Promise<SessionExecution> {
