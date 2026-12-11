@@ -11,7 +11,15 @@ change in a minor release.
 
 ## [Unreleased]
 
-This is a breaking release: 2.0.0. After deploying it, remove the credentials from `vaults/shared/` and from conversation vaults on the host (back them up first), then revoke the shared account's tokens at their source.
+## [2.0.0] - 2026-12-11
+
+Credentials follow the sender, and only the sender ([ADR 0037](docs/adr/0037-credentials-follow-the-sender.md)). There are no shared credentials. Before upgrading:
+
+- Tell everyone who uses GitHub, Google, Sentry, or any API key through mikan to send `/login` to the bot in a direct message and link their own account after the upgrade. Logins made before 2.0.0 do not apply.
+- Move integrations the whole team uses to MCP servers or OpenConnector, and remove `sandbox.defaultSharedVault` from `settings.json`.
+- Keep `SLACK_BOT_TOKEN`, `TELEGRAM_BOT_TOKEN`, and `DISCORD_BOT_TOKEN` stable: they sign personal logins.
+
+At the first start, mikan removes every sandbox created before 2.0.0. After the upgrade, back up and then remove the credentials in `vaults/shared/` and in conversation vaults on the host, and revoke the shared account's tokens at their source.
 
 ### Added
 
@@ -36,6 +44,16 @@ This is a breaking release: 2.0.0. After deploying it, remove the credentials fr
 - **Breaking:** `OAUTH_SERVICES_JSON` is removed; `/login` offers the services in the credential table.
 - The system prompt lists the sender's linked services, tells the agent to ask for `/login <service>` when one is missing, and forbids copying credentials into files.
 - Slack, Telegram, and Discord bots can look up a user's existing direct conversation without creating one.
+
+### Fixed
+
+- Jev finds its classifier models from the configured model catalog, keeping the existing provider precedence. When no provider has a key, the error lists the catalog's Jev models.
+- The admin portal's model discovery for an authenticated provider stays on the provider's configured route. It rejects redirects instead of forwarding the provider credential, and treats mixed routes as unverified.
+- A sandbox command that exits nonzero names the executable in its error.
+
+### Security
+
+- Dependencies are updated within their declared ranges. The shipped `undici`, `markdown-it`, and `discord.js` move to versions without the reported advisories.
 
 ## [1.8.0] - 2026-12-05
 
