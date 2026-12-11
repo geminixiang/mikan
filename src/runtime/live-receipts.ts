@@ -1,72 +1,9 @@
-import type { Person, BoundHostRecord } from "../identity/types.js";
+import type { LiveReceiptOptions, ReceiptRun, ReceiptInput } from "./types.js";
+import type { Person } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
 
 type Journal = ReturnType<typeof startTurnJournal>;
-export interface ReceiptInput {
-  readonly text: string;
-  readonly attachments: readonly Readonly<{ name: string; workspaceFile: string }>[];
-}
 type Work = NonNullable<ReturnType<Journal["start"]>>;
-interface LiveSource<H> {
-  recovery?: {
-    platform: string;
-    installation: string;
-    locate(
-      office: string,
-      thread: string | null,
-      occurrence: string,
-    ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
-  };
-  install(receive: (actual: H) => Promise<void>): void;
-  evidence(actual: H):
-    | Readonly<{
-        office: Readonly<{ platform: string; conversationId: string }>;
-        installation: string;
-        occurrence: string;
-        user: string;
-        peer: string | null;
-        origin: string;
-        kind: string;
-      }>
-    | undefined;
-  delivery(actual: H):
-    | {
-        text: string;
-        materialize(): Promise<ReceiptInput["attachments"]>;
-        thread: string | null;
-        reply(text: string): Promise<void>;
-      }
-    | undefined;
-}
-export interface ReceiptRun {
-  readonly owner: Person;
-  readonly recovered: boolean;
-  retire(): void;
-  claim(task: number, digest: string): string;
-  acknowledge(task: number, digest: string): boolean;
-  attachEngine: Work["attachEngine"];
-  engineMatches: Work["engineMatches"];
-  readonly platform: string;
-  readonly conversationId: string;
-  readonly installation: string;
-  readonly userId: string;
-  readonly thread: string | null;
-  readonly occurrence: string;
-  readonly workId: string;
-  readonly sessionInstanceId: string;
-  current(): boolean;
-}
-export interface LiveReceiptOptions<H, C> {
-  source: LiveSource<H>;
-  journal: Journal;
-  attestDM(actual: H): C;
-  bindAdmission(actual: H): Readonly<{ admits(cause: C): boolean }>;
-  persistenceFor(cause: C): Readonly<{ encodeCause(): string }>;
-  causeOwner(cause: C): Person | undefined;
-  recoveryFor?(record: BoundHostRecord): { restoreCause(): C };
-  queue(commit: () => Promise<void>): void;
-  consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
-}
 
 interface ActiveReceipt {
   journal: Journal;

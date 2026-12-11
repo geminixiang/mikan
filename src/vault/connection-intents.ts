@@ -28,7 +28,7 @@ async function envelope(reply: Response) {
   return isRecord(json) && json.success === true && isRecord(json.data) ? json.data : undefined;
 }
 
-export const usesApiKey = (service: string) => ["openai", "gemini", "vercel"].includes(service);
+import { enrollmentAuth } from "./personal-catalog.js";
 const email = (v: unknown): v is string =>
   typeof v === "string" &&
   v.length <= 254 &&
@@ -39,7 +39,8 @@ function verifiedConnection(data: unknown, service: string) {
     !safeId(data.id) ||
     data.service !== service ||
     data.status !== "active" ||
-    data.authType !== (usesApiKey(service) ? "api_key" : "oauth2") ||
+    !enrollmentAuth(service) ||
+    data.authType !== enrollmentAuth(service) ||
     data.marketplace !== undefined ||
     typeof data.alias !== "string" ||
     !data.alias ||
@@ -120,7 +121,7 @@ function bindStart({
   return async function start() {
     if (
       arguments.length ||
-      usesApiKey(service) ||
+      enrollmentAuth(service) !== "oauth2" ||
       !safeId(service) ||
       !safeId(nonce) ||
       !current() ||
@@ -269,7 +270,7 @@ export function openConnectionIntents(options: Options) {
           if (
             arguments.length !== 1 ||
             !current() ||
-            !usesApiKey(service) ||
+            enrollmentAuth(service) !== "api_key" ||
             expiresAt <= options.clock() ||
             !apiKey.trim() ||
             !db

@@ -19,7 +19,8 @@ const intentSchema = Type.Object(
 );
 const connectionSchema = Type.Tuple([Type.String(), Type.String()]);
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
-import { openConnectionIntents, usesApiKey } from "./connection-intents.js";
+import { enrollmentAuth, personalCatalog } from "./personal-catalog.js";
+import { openConnectionIntents } from "./connection-intents.js";
 import { privateDatabase } from "./private-database.js";
 
 type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
@@ -56,7 +57,6 @@ interface Options extends ParametersOfJournal {
   pageOrigin: string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
-  catalog: readonly Family[];
   installPrivateSelection(
     receive: (binding: {
       work: object;
@@ -105,7 +105,7 @@ function grantStore(options: Options) {
   if (key.length < 32) throw new Error("Missing installation signing key");
   const { db, current } = privateDatabase(options.stateDir, "personal-vault.sqlite");
 
-  const catalog = new Map(structuredClone(options.catalog).map((f) => [f.family, f]));
+  const catalog = new Map<string, Family>(personalCatalog().map((f) => [f.family, f]));
   db.exec(
     `CREATE TABLE IF NOT EXISTS commands(receipt TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family));CREATE TABLE IF NOT EXISTS families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL);`,
   );
@@ -246,7 +246,9 @@ async function issuePage(
   if (!Value.Check(intentSchema, parsed)) return;
   const { nonce, expiresAt } = parsed;
   const intent = kernel.intents.bind(parsed);
-  const apiKey = usesApiKey(family.service);
+  const auth = enrollmentAuth(family.service);
+  if (!auth) return;
+  const apiKey = auth === "api_key";
   const link = apiKey ? undefined : await intent.start();
   const isCurrent = () => kernel.store.row(scope, family.family, "pending")?.version === nonce;
   if ((!apiKey && !link) || !isCurrent()) return;

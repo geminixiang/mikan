@@ -36,7 +36,9 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     const detail = {
       id: "verified",
       alias: "verified-alias",
-      authType: service === "github" ? "oauth2" : "api_key",
+      authType: ["openai", "gemini", "vercel", "anthropic", "openrouter"].includes(service)
+        ? "api_key"
+        : "oauth2",
       service,
       status: "active",
       providerAccountId: identity,
@@ -94,9 +96,6 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     journalFiles: fixtureJournalFiles(stateDir),
     signingKey: Buffer.alloc(32, 8),
     clock: () => now,
-    catalog: [
-      { family: service, service, label: service === "openai" ? "OpenAI" : service, actions: [] },
-    ],
     installReceipt(handler: typeof command) {
       command = handler;
     },
@@ -230,12 +229,13 @@ test("failed DM send retries to the original bound DM without repeating enrollme
     vi.useRealTimers();
   }
 });
-test.each(["openai", "gemini", "vercel"])(
+test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
   "enrolls %s once from its bound page without polling or adopting",
   async (service) => {
     const f = await setup(service);
     const url = await f.link();
     expect(await (await f.page(url)).text()).toMatch(/only open your own link/i);
+    expect(await (await f.page(url)).text()).toContain('name="apiKey"');
     f.switchDM();
     const result = await f.page(url, "apiKey=synthetic-key");
     expect(result.ok).toBe(true);
@@ -252,6 +252,28 @@ test.each(["openai", "gemini", "vercel"])(
     ]);
   },
 );
+test.each([
+  "sentry",
+  "gmail",
+  "googledrive",
+  "googlecalendar",
+  "google_bigquery",
+  "github",
+  "cloudflare_worker",
+])("%s uses only the recorded OAuth request", async (service) => {
+  const f = await setup(service);
+  const url = await f.link();
+  expect(await (await f.page(url)).text()).not.toContain('name="apiKey"');
+  expect((await f.page(url, "")).status).toBe(303);
+  f.advance(2000);
+  await f.poll();
+  expect(f.calls.map((c) => c.path)).toEqual([
+    "/v1/connections/" + service + "/connect",
+    "/v1/connection-requests/req-one",
+    "/v1/connections/by-id/verified",
+  ]);
+  expect(f.notices).toHaveLength(1);
+});
 test("unknown creation or an expired page cannot POST again", async () => {
   const f = await setup("openai");
   const first = await f.link();

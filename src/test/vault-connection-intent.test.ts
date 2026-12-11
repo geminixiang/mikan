@@ -26,7 +26,7 @@ function fixture() {
     expect(init?.redirect).toBe("error");
     const data = (body: object) => Response.json({ success: true, data: body });
     const expiresAt = new Date(700_000).toISOString();
-    if (path === "/v1/connections/example/connect") {
+    if (path === "/v1/connections/sentry/connect") {
       if (unknown) throw new Error("lost response");
       return data({
         connectionRequestId: request,
@@ -39,7 +39,7 @@ function fixture() {
       if (retry) return new Response(null, { status: 429, headers: { "Retry-After": "5" } });
       return data({
         connectionRequestId: resultId,
-        service: "example",
+        service: "sentry",
         status,
         appId: status === "connected" ? "app-one" : null,
         expiresAt,
@@ -64,8 +64,8 @@ function fixture() {
     installation: "acme",
     user: "one",
     office: "dm-one",
-    family: "example",
-    service: "example",
+    family: "sentry",
+    service: "sentry",
     expiresAt: 700_000,
   };
   return {
@@ -105,7 +105,7 @@ describe("OC ownership proof, downstream of verified DM enrollment", () => {
     expect(await intent.poll()).toEqual({ id: "app-one", expiresAt: 700_000 });
     expect(await intent.poll()).toBeUndefined();
     expect(f.calls).toEqual([
-      "POST /v1/connections/example/connect",
+      "POST /v1/connections/sentry/connect",
       "GET /v1/connection-requests/request-one",
     ]);
   });
@@ -129,7 +129,7 @@ describe("OC ownership proof, downstream of verified DM enrollment", () => {
     const intent = f.open().bind(f.original);
     expect(await intent.start()).toBeUndefined();
     expect(await f.open().bind(f.original).start()).toBeUndefined();
-    expect(f.calls).toEqual(["POST /v1/connections/example/connect"]);
+    expect(f.calls).toEqual(["POST /v1/connections/sentry/connect"]);
   });
   it("cannot adopt an existing connection without its own initiated request", async () => {
     const f = fixture();

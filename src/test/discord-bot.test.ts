@@ -704,7 +704,7 @@ describe("DiscordMessagingBot verified intake", () => {
       connectLive: probe.connect,
     });
     await bot.start();
-    client.deliverMessage(message);
+    client.deliverMessage({ ...message, createdTimestamp: Date.now() });
     await bot.stop();
     return probe.commits.length;
   }
