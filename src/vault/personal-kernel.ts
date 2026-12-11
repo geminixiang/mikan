@@ -18,7 +18,8 @@ const intentSchema = Type.Object(
   { additionalProperties: false },
 );
 const connectionSchema = Type.Tuple([Type.String(), Type.String()]);
-import { openConnectionIntents } from "./connection-intents.js";
+import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
+import { openConnectionIntents, usesApiKey } from "./connection-intents.js";
 import { privateDatabase } from "./private-database.js";
 
 type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
@@ -35,6 +36,7 @@ interface Scope {
   peer: string;
 }
 interface Receipt extends Scope {
+  notify(message: string): Promise<void>;
   kind: string;
   origin: string;
   occurrence: string;
@@ -42,6 +44,7 @@ interface Receipt extends Scope {
   command: string;
 }
 interface Family {
+  label?: string;
   family: string;
   service: string;
   actions: readonly Readonly<{
@@ -50,6 +53,7 @@ interface Family {
   }>[];
 }
 interface Options extends ParametersOfJournal {
+  pageOrigin: string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
   catalog: readonly Family[];
@@ -146,6 +150,8 @@ function grantStore(options: Options) {
   };
 }
 interface Kernel {
+  pages: ReturnType<typeof enrollmentPages>;
+  notices: Map<string, { notify: Receipt["notify"]; expiresAt: number }>;
   options: Options;
   intents: ReturnType<typeof openConnectionIntents>;
   store: ReturnType<typeof grantStore>;
@@ -164,12 +170,85 @@ async function invalidate(leases: Kernel["leases"], scope: string, family: strin
   );
   if (!set.size) leases.delete(id);
 }
-function mountReceipts({
-  options,
-  store: { db, catalog, marker, row, current },
-  leases,
-  intents,
-}: Kernel) {
+interface GrantCommit {
+  scope: string;
+  family: Family;
+  version: string;
+  expiresAt: number;
+  connection: { id: string; alias: string; identity?: string };
+}
+async function commitEnrollment(
+  kernel: Kernel,
+  { scope, family, version, expiresAt, connection }: GrantCommit,
+) {
+  const { db, row, marker } = kernel.store;
+  const target = kernel.notices.get(version);
+  if (!target || row(scope, family.family, "pending")?.version !== version) return false;
+  const body = JSON.stringify([connection.id, connection.alias]);
+  const committed = db
+    .prepare(
+      "UPDATE families SET phase='linked',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
+    )
+    .run(
+      body,
+      marker(scope, family.family, version, "linked", body),
+      version,
+      kernel.options.clock(),
+      Math.min(expiresAt, target.expiresAt),
+    );
+  if (!committed.changes) return false;
+  kernel.notices.delete(version);
+  const label = family.label ?? family.service;
+  await target.notify(
+    connection.identity
+      ? "Connected to " + label + " as " + connection.identity + "."
+      : "Connected to " + label + ". The provider did not report an account identity.",
+  );
+  return true;
+}
+async function issuePage(
+  kernel: Kernel,
+  body: string,
+  scope: string,
+  family: Family,
+  notify: Receipt["notify"],
+) {
+  const parsed: unknown = JSON.parse(body);
+  if (!Value.Check(intentSchema, parsed)) return;
+  const { nonce, expiresAt } = parsed;
+  const intent = kernel.intents.bind(parsed);
+  const apiKey = usesApiKey(family.service);
+  const link = apiKey ? undefined : await intent.start();
+  const isCurrent = () => kernel.store.row(scope, family.family, "pending")?.version === nonce;
+  if ((!apiKey && !link) || !isCurrent()) return;
+  return kernel.pages.issue({
+    expiresAt,
+    isCurrent,
+    apiKey,
+    async redeem(key) {
+      for (const [id, target] of kernel.notices)
+        if (target.expiresAt <= kernel.options.clock()) kernel.notices.delete(id);
+      kernel.notices.set(nonce, { notify, expiresAt });
+      if (!apiKey && link) return enrollmentResponse(303, link);
+      const connection = key ? await intent.createWithKey(key) : undefined;
+      if (!connection) {
+        kernel.notices.delete(nonce);
+        return enrollmentResponse(403);
+      }
+      return enrollmentResponse(
+        (await commitEnrollment(kernel, { scope, family, version: nonce, expiresAt, connection }))
+          ? 200
+          : 410,
+      );
+    },
+  });
+}
+function mountReceipts(kernel: Kernel) {
+  const {
+    options,
+    store: { db, catalog, marker, row, current },
+    leases,
+  } = kernel;
   options.installReceipt(async (actual) => {
     const receipt = options.readReceipt(actual);
     const scope = officeKey(receipt);
@@ -228,11 +307,14 @@ function mountReceipts({
     }
     await invalidate(leases, scope, family.family);
     if (!enroll || row(scope, family.family, "pending")?.version !== version) return;
-    const link = await intents.bind(JSON.parse(body)).start();
-    return row(scope, family.family, "pending")?.version === version ? link : undefined;
+    return issuePage(kernel, body, scope, family, receipt.notify);
   });
 }
-function pollEnrollments({ store: { db, row, marker, current }, intents, options }: Kernel) {
+function pollEnrollments(kernel: Kernel) {
+  const {
+    store: { db, row, current, catalog },
+    intents,
+  } = kernel;
   return async function poll() {
     if (!current()) return;
     for (const entry of db
@@ -243,23 +325,21 @@ function pollEnrollments({ store: { db, row, marker, current }, intents, options
       const { scope, family } = entry;
       if (typeof scope !== "string" || typeof family !== "string") continue;
       const expected = row(scope, family, "pending");
-      if (!expected) continue;
+      if (!expected || !kernel.notices.has(expected.version)) continue;
       const intent: unknown = JSON.parse(expected.body);
       if (!Value.Check(intentSchema, intent)) continue;
       const app = await intents.bind(intent).poll();
       if (!app) continue;
-      const alias = await intents.connection(app.id, intent.service);
-      if (!alias || row(scope, family, "pending")?.version !== expected.version) continue;
-      const body = JSON.stringify([app.id, alias]);
-      db.prepare(
-        "UPDATE families SET phase='linked',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
-      ).run(
-        body,
-        marker(scope, family, expected.version, "linked", body),
-        expected.version,
-        options.clock(),
-        Math.min(intent.expiresAt, app.expiresAt),
-      );
+      const connection = await intents.connection(app.id, intent.service);
+      const policy = catalog.get(family);
+      if (connection && policy)
+        await commitEnrollment(kernel, {
+          scope,
+          family: policy,
+          version: expected.version,
+          expiresAt: Math.min(intent.expiresAt, app.expiresAt),
+          connection,
+        });
     }
   };
 }
@@ -290,7 +370,10 @@ function mountInvocations({
       const connection: unknown = JSON.parse(record.body);
       if (!Value.Check(connectionSchema, connection)) continue;
       const [connectionId, connectionName] = connection;
-      if ((await intents.connection(connectionId, family.service)) !== connectionName || !live())
+      if (
+        (await intents.connection(connectionId, family.service))?.alias !== connectionName ||
+        !live()
+      )
         continue;
       const grant = {
         version: record.version,
@@ -347,12 +430,17 @@ export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const intents = openConnectionIntents(options);
   const leases: Kernel["leases"] = new Map();
-  const kernel = { options, store, intents, deployment, leases };
+  const pages = enrollmentPages(options.pageOrigin, options.clock);
+  const notices: Kernel["notices"] = new Map();
+  const kernel = { options, store, intents, deployment, leases, pages, notices };
   mountReceipts(kernel);
   mountInvocations(kernel);
   return Object.freeze({
+    handlePage: pages.handle,
     poll: pollEnrollments(kernel),
     async close() {
+      pages.clear();
+      notices.clear();
       store.close();
       await Promise.all(
         [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),

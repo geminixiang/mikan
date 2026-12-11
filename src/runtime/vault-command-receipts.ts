@@ -53,6 +53,7 @@ export function vaultCommandReceipts<Handle extends object, Cause>(
     return {
       reply: delivery.reply,
       receipt: Object.freeze({
+        notify: delivery.reply,
         person,
         office: office.conversationId,
         peer: facts.peer,
