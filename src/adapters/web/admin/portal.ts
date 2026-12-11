@@ -770,13 +770,14 @@ function serveConversationLoginLink(
     vaultId = office.key;
   }
   try {
-    const { token: linkToken } = services.linkTokenStore.create(
-      token.platform,
-      token.platformUserId,
-      office.address.conversationId,
+    const { token: linkToken } = services.linkTokenStore.create({
+      platform: token.platform,
+      platformUserId: token.platformUserId,
+      conversationId: office.address.conversationId,
       vaultId,
-      "",
-    );
+      providerId: "",
+      ownVault: false,
+    });
     const url = `${services.portalBaseUrl}/link?token=${encodeURIComponent(linkToken)}`;
     jsonRes(res, 200, { ok: true, url, vaultId });
   } catch (err) {

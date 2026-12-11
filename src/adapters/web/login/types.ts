@@ -26,12 +26,15 @@ export interface OAuthService {
   fileOutput?: OAuthAuthorizedUserFileOutput;
 }
 
-export interface LinkToken extends TokenRecord {
+export interface LinkTokenInput {
   platform: PlatformName;
   platformUserId: string;
   vaultId: string;
   providerId: string;
   conversationId: string;
+  ownVault: boolean;
 }
+
+export interface LinkToken extends TokenRecord, LinkTokenInput {}
 
 export type NotifyFn = (platform: string, conversationId: string, message: string) => Promise<void>;

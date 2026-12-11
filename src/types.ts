@@ -54,6 +54,7 @@ export interface ConversationMessage {
   attachments?: { name: string; localPath: string }[];
   threadTs?: string;
   requestId?: string;
+  senderDirectConversationId?: string;
 }
 
 export interface ReplaceResponseOptions {
@@ -83,6 +84,7 @@ export interface MessagingInfo {
   trustModel?: PlatformTrustModel;
   continuesInterruptedRuns?: boolean;
   showsSuggestedReplies?: boolean;
+  linksPersonalLogin?: boolean;
   diagnostics?: {
     showUsageSummary?: boolean;
   };
@@ -117,6 +119,7 @@ export interface MessagingBot {
   ): void;
   enqueueEvent(event: ConversationEvent): boolean;
   conversationKindOf(conversationId: string): ConversationKind;
+  directConversationIdOf?(userId: string): Promise<string>;
   getMessagingInfo(): MessagingInfo;
   postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;
   postPrivateDiagnostic?(
@@ -238,6 +241,7 @@ export interface ActorContext {
   address: OfficeAddress;
   userId: string;
   trustModel?: PlatformTrustModel;
+  senderDirectConversationId?: string;
 }
 
 export interface LogContext {

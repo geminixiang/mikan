@@ -240,6 +240,61 @@ describe("sandbox environment description", () => {
     expect(prompt).toContain("its log.jsonl holds that channel's messages and thread replies");
   });
 
+  test("tells the agent whose GitHub account a run has and how a sender links their own", () => {
+    const workspace = createWorkspace({ root: workspaceDir, stateDir });
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    const build = (
+      github: { identity: "sender" | "conversation" | "none"; humanSender: boolean },
+      platform: MessagingInfo = { ...PLATFORM, linksPersonalLogin: true },
+    ) =>
+      buildSystemPrompt({
+        workspacePath: workspaceDir,
+        office,
+        memory: "(no memory)",
+        platform,
+        skills: [],
+        projection: resolveWorkspaceProjection(office),
+        scratch: NO_SCRATCH,
+        github,
+      });
+
+    const own = build({ identity: "sender", humanSender: true });
+    expect(own).toContain("act as the sender's own GitHub account");
+    expect(own).not.toContain("direct message");
+
+    const shared = build({ identity: "conversation", humanSender: true });
+    expect(shared).toContain("may be read-only");
+    expect(shared).toContain("send `/login` to the bot in a direct message");
+
+    expect(build({ identity: "none", humanSender: true })).toContain(
+      "no GitHub credentials are available",
+    );
+    expect(build({ identity: "conversation", humanSender: true }, PLATFORM)).not.toContain(
+      "/login",
+    );
+
+    const unattended = build({ identity: "conversation", humanSender: false });
+    expect(unattended).toContain("no human sender");
+    expect(unattended).not.toContain("/login");
+  });
+
+  test("keeps credentials out of files in every run", () => {
+    const workspace = createWorkspace({ root: workspaceDir, stateDir });
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    const prompt = buildSystemPrompt({
+      workspacePath: workspaceDir,
+      office,
+      memory: "(no memory)",
+      platform: PLATFORM,
+      skills: [],
+      projection: resolveWorkspaceProjection(office),
+      scratch: NO_SCRATCH,
+    });
+
+    expect(prompt).toContain("Never write a token or other credential to a file");
+    expect(prompt).toContain(".git-credentials");
+  });
+
   test("offers no way to answer a run without replying", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));

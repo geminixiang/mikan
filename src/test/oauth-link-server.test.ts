@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import type { NotifyFn } from "../adapters/web/login/types.js";
-import { FileVaultManager } from "../vault/index.js";
+import { FileVaultManager, GITHUB_LOGIN_ENV, githubLoginOwner } from "../vault/index.js";
 
 const originalFetch = globalThis.fetch;
 const originalEnv = {
@@ -58,6 +58,7 @@ async function createFlow(
   stateDir: string,
   userId: string,
   notify: NotifyFn = async () => {},
+  ownVault = false,
 ): Promise<{
   server: Server;
   url: string;
@@ -68,7 +69,14 @@ async function createFlow(
   const vaultId = `vault-${userId.toLowerCase()}`;
 
   const tokenStore = new InMemoryLinkTokenStore();
-  const token = tokenStore.create("telegram", userId, userId.replace(/^U/, ""), vaultId, "");
+  const token = tokenStore.create({
+    platform: "telegram",
+    platformUserId: userId,
+    conversationId: userId.replace(/^U/, ""),
+    vaultId,
+    providerId: "",
+    ownVault,
+  });
   const server = startWebServer({
     port: 0,
     host: "127.0.0.1",
@@ -377,6 +385,27 @@ describe("OAuth link server flows", () => {
       GH_TOKEN: "gho_notify_ok",
     });
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  test("GitHub OAuth into the requester's own vault records them as the login's owner", async () => {
+    const stateDir = createStateDir(dirs);
+    configureGitHubOAuth();
+
+    const own = await createFlow(servers, stateDir, "U260", async () => {}, true);
+    mockTokenExchange({ body: JSON.stringify({ access_token: "gho_personal" }) });
+    const ownState = (await startOAuth(own.url, own.token, "github")).searchParams.get("state");
+    await originalFetch(`${own.url}/oauth/callback?state=${ownState}&code=own`);
+
+    const shared = await createFlow(servers, stateDir, "U261");
+    const sharedState = (await startOAuth(shared.url, shared.token, "github")).searchParams.get(
+      "state",
+    );
+    await originalFetch(`${shared.url}/oauth/callback?state=${sharedState}&code=shared`);
+
+    expect(githubLoginOwner(own.vaultManager.resolve("vault-u260")?.env ?? {})).toBe(
+      "telegram/U260",
+    );
+    expect(shared.vaultManager.resolve("vault-u261")?.env).not.toHaveProperty(GITHUB_LOGIN_ENV);
   });
 
   test("Google Workspace OAuth stores an authorized_user file mount", async () => {

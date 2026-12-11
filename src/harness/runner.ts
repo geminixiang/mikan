@@ -35,6 +35,7 @@ import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
 import { ensureDefaultOpenConnector } from "./open-connector.js";
 import { OfficeEventStore, eventRunName, isEventRunId } from "../events/index.js";
+import { isUnattendedRunId } from "../events/jobs.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
 import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import { conversationIdOf, isThreadSessionKey } from "../sessions/session-key.js";
@@ -72,7 +73,11 @@ function createRunnerExecutionContext(
     async resolveForRun(context) {
       const decision = await resolver.resolve(context);
       env = decision.env;
-      return { pathContext: decision.pathContext, projection: decision.projection };
+      return {
+        pathContext: decision.pathContext,
+        projection: decision.projection,
+        githubIdentity: decision.githubIdentity,
+      };
     },
   };
 }
@@ -142,6 +147,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     address: message.address,
     userId: message.userId,
     trustModel: platform.trustModel,
+    senderDirectConversationId: message.senderDirectConversationId,
   });
   const { pathContext, projection } = decision;
   const memory = getMemory(projection);
@@ -161,6 +167,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     projection,
     skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
+    github: { identity: decision.githubIdentity, humanSender: !isUnattendedRunId(message.id) },
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);

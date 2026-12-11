@@ -100,7 +100,14 @@ describe("link server", () => {
     );
 
     const tokenStore = new InMemoryLinkTokenStore();
-    const token = tokenStore.create("telegram", "U123", "123", "vault-u123", "");
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U123",
+      conversationId: "123",
+      vaultId: "vault-u123",
+      providerId: "",
+      ownVault: false,
+    });
     const server = startTestWebServer(0, tokenStore, vaultManager, async () => {});
     servers.push(server);
     await waitForListening(server);
@@ -167,7 +174,14 @@ describe("link server", () => {
     const vaultManager = new FileVaultManager(stateDir);
 
     const tokenStore = new InMemoryLinkTokenStore();
-    const token = tokenStore.create("telegram", "U234", "234", "vault-u234", "");
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U234",
+      conversationId: "234",
+      vaultId: "vault-u234",
+      providerId: "",
+      ownVault: false,
+    });
     const server = startTestWebServer(0, tokenStore, vaultManager, async () => {});
     servers.push(server);
     await waitForListening(server);
@@ -204,7 +218,14 @@ describe("link server", () => {
     const vaultManager = new FileVaultManager(stateDir);
 
     const tokenStore = new InMemoryLinkTokenStore();
-    const token = tokenStore.create("telegram", "U345", "345", "vault-u345", "");
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U345",
+      conversationId: "345",
+      vaultId: "vault-u345",
+      providerId: "",
+      ownVault: false,
+    });
     const notify = vi.fn().mockResolvedValue(undefined);
     const server = startTestWebServer(0, tokenStore, vaultManager, notify);
     servers.push(server);
@@ -265,7 +286,14 @@ describe("link server", () => {
     const vaultManager = new FileVaultManager(stateDir);
 
     const tokenStore = new InMemoryLinkTokenStore();
-    const token = tokenStore.create("telegram", "U777", "777", "vault-u777", "");
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U777",
+      conversationId: "777",
+      vaultId: "vault-u777",
+      providerId: "",
+      ownVault: false,
+    });
     const server = startTestWebServer(0, tokenStore, vaultManager, async () => {});
     servers.push(server);
     await waitForListening(server);
@@ -297,7 +325,14 @@ describe("link server", () => {
     const vaultManager = new FileVaultManager(stateDir);
 
     const tokenStore = new InMemoryLinkTokenStore();
-    const token = tokenStore.create("telegram", "U889", "889", "vault-u889", "");
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U889",
+      conversationId: "889",
+      vaultId: "vault-u889",
+      providerId: "",
+      ownVault: false,
+    });
     const notify = vi.fn().mockResolvedValue(undefined);
     const server = startTestWebServer(0, tokenStore, vaultManager, notify);
     servers.push(server);
@@ -349,7 +384,14 @@ describe("link server", () => {
     const vaultManager = new FileVaultManager(stateDir);
 
     const tokenStore = new InMemoryLinkTokenStore();
-    const token = tokenStore.create("telegram", "U888", "888", "vault-u888", "");
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U888",
+      conversationId: "888",
+      vaultId: "vault-u888",
+      providerId: "",
+      ownVault: false,
+    });
     const notify = vi.fn().mockResolvedValue(undefined);
     const server = startTestWebServer(0, tokenStore, vaultManager, notify);
     servers.push(server);
@@ -396,7 +438,14 @@ describe("link server", () => {
     const vaultManager = new FileVaultManager(stateDir);
 
     const tokenStore = new InMemoryLinkTokenStore();
-    const token = tokenStore.create("telegram", "U999", "999", "vault-u999", "");
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U999",
+      conversationId: "999",
+      vaultId: "vault-u999",
+      providerId: "",
+      ownVault: false,
+    });
     const server = startTestWebServer(0, tokenStore, vaultManager, async () => {});
     servers.push(server);
     await waitForListening(server);

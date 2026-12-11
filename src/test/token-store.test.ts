@@ -130,8 +130,22 @@ describe("InMemoryLinkTokenStore", () => {
 
   test("create invalidates existing token for same platform user", () => {
     const store = new InMemoryLinkTokenStore();
-    const first = store.create("slack", "U1", "D1", "vault1", "github");
-    const second = store.create("slack", "U1", "D1", "vault1", "github");
+    const first = store.create({
+      platform: "slack",
+      platformUserId: "U1",
+      conversationId: "D1",
+      vaultId: "vault1",
+      providerId: "github",
+      ownVault: false,
+    });
+    const second = store.create({
+      platform: "slack",
+      platformUserId: "U1",
+      conversationId: "D1",
+      vaultId: "vault1",
+      providerId: "github",
+      ownVault: false,
+    });
 
     expect(store.peek(first.token)).toBeUndefined();
     expect(store.peek(second.token)).toBeDefined();
@@ -139,7 +153,14 @@ describe("InMemoryLinkTokenStore", () => {
 
   test("consume is one-shot", () => {
     const store = new InMemoryLinkTokenStore();
-    const t = store.create("slack", "U1", "D1", "vault1", "");
+    const t = store.create({
+      platform: "slack",
+      platformUserId: "U1",
+      conversationId: "D1",
+      vaultId: "vault1",
+      providerId: "",
+      ownVault: false,
+    });
     expect(store.consume(t.token)).toMatchObject({ vaultId: "vault1" });
     expect(store.consume(t.token)).toBeUndefined();
   });
@@ -148,7 +169,14 @@ describe("InMemoryLinkTokenStore", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const store = new InMemoryLinkTokenStore();
-    const t = store.create("slack", "U1", "D1", "vault1", "");
+    const t = store.create({
+      platform: "slack",
+      platformUserId: "U1",
+      conversationId: "D1",
+      vaultId: "vault1",
+      providerId: "",
+      ownVault: false,
+    });
 
     vi.setSystemTime(new Date("2026-01-01T00:16:00Z"));
     expect(store.consume(t.token)).toBeUndefined();

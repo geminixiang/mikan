@@ -174,6 +174,31 @@ function makeDiscordMessage(
   };
 }
 
+describe("DiscordMessagingBot sender DMs", () => {
+  test("a user's DM channel id comes from the DM the bot opens with them", async () => {
+    const workingDir = join(tmpdir(), `mikan-discord-dm-${Date.now()}`);
+    mkdirSync(workingDir, { recursive: true });
+    try {
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      const client = new FakeDiscordClient();
+      const createDM = vi.fn(async () => ({ id: "DM-CHANNEL-1" }));
+      const fetchUser = vi.fn(async () => ({ createDM }));
+      Object.assign(client.users, { fetch: fetchUser });
+      const bot = new DiscordMessagingBot(makeHandler(), {
+        token: "TEST_TOKEN",
+        workspace,
+        client,
+      });
+
+      await expect(bot.directConversationIdOf("U1")).resolves.toBe("DM-CHANNEL-1");
+      expect(fetchUser).toHaveBeenCalledWith("U1");
+      expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
+    } finally {
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("DiscordMessagingBot attachments", () => {
   let workingDir: string;
   let workspace: Workspace;

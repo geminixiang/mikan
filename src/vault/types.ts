@@ -8,6 +8,8 @@ export interface ResolvedVault {
   env: Record<string, string>;
 }
 
+export type GithubIdentity = "sender" | "conversation" | "none";
+
 export interface VaultInjection {
   env?: Record<string, string>;
   mounts: ResolvedVaultMount[];

@@ -11,6 +11,19 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- `/login forget github` removes your own linked GitHub account from your DM vault.
+
+### Changed
+
+- GitHub credentials follow the sender ([ADR 0037](docs/adr/0037-github-credentials-follow-the-sender.md)).
+  - A GitHub account linked with `/login` in a DM now applies to every run its owner sends, in DMs, channels, and threads. In those runs it replaces the conversation's `GH_TOKEN`/`GITHUB_TOKEN`.
+  - Scheduled events and background-job notices never use a personal login.
+  - Logins made before this release apply in channels only after `/login` is run again.
+  - The system prompt now tells the agent whose GitHub account a run has, how a sender links their own, and never to write credentials to files.
+- Slack, Telegram, and Discord bots can look up a user's direct conversation (`directConversationIdOf`). On Slack this calls `conversations.open`, which needs the `im:write` scope already in the app manifest.
+
 ## [1.8.0] - 2026-12-05
 
 Back up `~/.mikan` and stop the daemon and every office sandbox, then run `mikan migrate`: it repairs

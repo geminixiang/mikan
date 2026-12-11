@@ -25,6 +25,7 @@ import type {
 import { SessionStore } from "../sessions/session-store.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { VaultManager } from "../vault/types.js";
+import { githubLoginEnv } from "../vault/index.js";
 
 interface RecordingResponseCtx extends ConversationResponder {
   responses: string[];
@@ -92,20 +93,15 @@ interface RecordedLinkToken {
   conversationId: string;
   vaultId: string;
   providerId: string;
+  ownVault: boolean;
 }
 
 function fakeLinkTokenStore() {
   const created: RecordedLinkToken[] = [];
   return {
     created,
-    create(
-      platform: "slack" | "discord" | "telegram",
-      platformUserId: string,
-      conversationId: string,
-      vaultId: string,
-      providerId: string,
-    ) {
-      created.push({ platform, platformUserId, conversationId, vaultId, providerId });
+    create(input: RecordedLinkToken) {
+      created.push(input);
       return { token: "tok-link" };
     },
   };
@@ -385,7 +381,62 @@ describe("LoginCommandHandler", () => {
       action: "copy_shared",
       name: "team-tools",
     });
+    expect(parseLoginCommand("/pi-login forget github")).toEqual({ action: "forget_github" });
+    expect(parseLoginCommand("/pi-login forget")).toBeNull();
     expect(parseLoginCommand("help")).toBeNull();
+  });
+
+  test("forget github removes only the sender's own GitHub login from their DM vault", async () => {
+    const vaultManager = fakeVaultManager();
+    const dmKey = officeKey(createOfficeAddress("slack", "D123"));
+    vaultManager.resolve = vi.fn(() => ({
+      mounts: [],
+      env: {
+        GH_TOKEN: "personal-token",
+        GITHUB_TOKEN: "personal-token",
+        GITHUB_OAUTH_ACCESS_TOKEN: "personal-token",
+        JINA_API_KEY: "kept",
+        ...githubLoginEnv("slack/U123", "personal-token"),
+      },
+    }));
+    const deleted: string[] = [];
+    vaultManager.deleteEnvKey = vi.fn((key: string, envKey: string) => {
+      expect(key).toBe(dmKey);
+      deleted.push(envKey);
+      return true;
+    });
+    const ctx = buildContext({
+      commandText: "/pi-login forget github",
+      privateConversation: true,
+      conversationId: "D123",
+      services: { vaultManager },
+    });
+
+    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(deleted.toSorted()).toEqual([
+      "GH_TOKEN",
+      "GITHUB_LOGIN",
+      "GITHUB_OAUTH_ACCESS_TOKEN",
+      "GITHUB_OAUTH_REFRESH_TOKEN",
+      "GITHUB_TOKEN",
+    ]);
+    expect(ctx.responder.responses[0]).toContain("no longer acts as you");
+  });
+
+  test("forget github leaves a vault alone when it holds no login of the sender", async () => {
+    const vaultManager = fakeVaultManager();
+    vaultManager.resolve = vi.fn(() => ({ mounts: [], env: { GH_TOKEN: "shared-read-only" } }));
+    vaultManager.deleteEnvKey = vi.fn(() => true);
+    const ctx = buildContext({
+      commandText: "/pi-login forget github",
+      privateConversation: true,
+      conversationId: "D123",
+      services: { vaultManager },
+    });
+
+    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(vaultManager.deleteEnvKey).not.toHaveBeenCalled();
+    expect(ctx.responder.responses[0]).toContain("No GitHub account is linked");
   });
 
   test("declines unrelated commands", async () => {
@@ -449,6 +500,7 @@ describe("LoginCommandHandler", () => {
         conversationId: "C123",
         vaultId: officeKey(createOfficeAddress("slack", "C123")),
         providerId: "",
+        ownVault: true,
       },
     ]);
     expect(ctx.responder.responses[0]).toContain("https://portal.example/link?token=tok-link");
@@ -470,6 +522,7 @@ describe("LoginCommandHandler", () => {
         conversationId: "C123",
         vaultId: "shared/team-tools",
         providerId: "",
+        ownVault: false,
       },
     ]);
     expect(ctx.responder.responses[0]).toContain("shared login profile (team-tools)");
@@ -571,6 +624,7 @@ describe("LoginCommandHandler", () => {
         conversationId: "D123",
         vaultId: officeKey(createOfficeAddress("slack", "C123")),
         providerId: "",
+        ownVault: false,
       },
     ]);
     expect(vaultManager.entries.size).toBe(0);

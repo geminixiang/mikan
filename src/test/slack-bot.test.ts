@@ -441,6 +441,26 @@ describe("Slack status transport", () => {
   });
 });
 
+describe("SlackMessagingBot sender DMs", () => {
+  test("finds a sender's DM once and reuses it, and links personal logins", async () => {
+    const workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-dm-"));
+    try {
+      createGlobalSettingsFile(workingDir);
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      const { bot, web } = createSlackHarness({ handler: makeHandler(), workspace });
+
+      await expect(bot.directConversationIdOf("U123")).resolves.toBe("D123");
+      await expect(bot.directConversationIdOf("U123")).resolves.toBe("D123");
+
+      expect(web.conversations.open).toHaveBeenCalledTimes(1);
+      expect(web.conversations.open).toHaveBeenCalledWith({ users: "U123" });
+      expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
+    } finally {
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("SlackMessagingBot slash commands", () => {
   let workingDir: string;
   let workspace: Workspace;

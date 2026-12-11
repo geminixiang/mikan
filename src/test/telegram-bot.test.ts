@@ -222,6 +222,26 @@ function officeLogPath(workingDir: string, sessionKey: string): string {
   return join(workingDir, officeKey(officeOf(sessionKey)), "log.jsonl");
 }
 
+describe("TelegramMessagingBot sender DMs", () => {
+  test("a user's private chat id is their user id", async () => {
+    const workingDir = join(tmpdir(), `mikan-telegram-dm-${Date.now()}`);
+    mkdirSync(workingDir, { recursive: true });
+    try {
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      const bot = new TelegramMessagingBot(makeHandler(), {
+        token: "T",
+        workspace,
+        client: new FakeTelegramClient({}),
+      });
+
+      await expect(bot.directConversationIdOf("12345")).resolves.toBe("12345");
+      expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
+    } finally {
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("TelegramMessagingBot /new routing", () => {
   let workingDir: string;
   let workspace: Workspace;

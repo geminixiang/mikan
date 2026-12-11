@@ -353,9 +353,36 @@ A tool result saying the tool was interrupted means the service restarted during
 
 Each tool requires a "label" parameter (shown to user).
 
+${buildCredentialsPrompt(input)}
+
 ## Signatures
 mikan adds the \`_Triggered by …_\` signature to your final chat response; do not write it there yourself. When you write to GitHub (\`gh issue comment\`, \`gh issue create\`, \`gh pr comment\`, \`gh pr create\`, \`gh pr review\`, or a github_* tool that posts text), end the body with \`_Triggered by @<user>_\`, where <user> is the name in the triggering message's \`[user]\` prefix. For a scheduled event, use \`_Triggered by [event: <name>]_\`, where <name> is the event file named in the Event Trigger Mode instructions, without \`.json\`.
 `;
+}
+
+function githubIdentityLine(input: BuildSystemPromptOptions): string | undefined {
+  const { github, platform } = input;
+  if (!github) return undefined;
+  if (github.identity === "sender") {
+    return "GitHub: `gh` and `git` in this run act as the sender's own GitHub account, which they linked with `/login`; what you write on GitHub appears under their name.";
+  }
+  const available =
+    github.identity === "none"
+      ? "no GitHub credentials are available"
+      : "they use this conversation's shared GitHub credentials, which may be read-only";
+  if (!github.humanSender) {
+    return `GitHub: this run has no human sender, so \`gh\` and \`git\` never act as a person; ${available}.`;
+  }
+  const login = platform.linksPersonalLogin
+    ? " When the sender needs a GitHub write (a comment, review, issue, push, or pull request) or GitHub refuses one, tell them to send `/login` to the bot in a direct message and link their GitHub account, then ask again so it runs as them."
+    : "";
+  return `GitHub: \`gh\` and \`git\` in this run do not act as the sender; ${available}.${login}`;
+}
+
+function buildCredentialsPrompt(input: BuildSystemPromptOptions): string {
+  const github = githubIdentityLine(input);
+  return `## Credentials
+Credentials reach you only as environment variables of this run. Never write a token or other credential to a file (\`gh auth login\`, \`.git-credentials\`, \`.netrc\`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.${github ? `\n${github}` : ""}`;
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {

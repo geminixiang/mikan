@@ -11,38 +11,31 @@ import {
 } from "../portal-shell.js";
 import { resolveLinkBaseUrl } from "../../../env-manifest.js";
 import { readEnv } from "../../../env-manifest.js";
-import type { PlatformName } from "../../../types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import type { TokenRecord } from "../types.js";
-import type { LinkToken, LoginCredentialKind, OAuthService, NotifyFn } from "./types.js";
+import type {
+  LinkToken,
+  LinkTokenInput,
+  LoginCredentialKind,
+  OAuthService,
+  NotifyFn,
+} from "./types.js";
 import { getOAuthServices, resolveOAuthService } from "./oauth.js";
 import * as log from "../../../log.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { PRODUCT_NAME } from "../../messages.js";
-import { defaultVaultTargetPath } from "../../../vault/index.js";
+import { defaultVaultTargetPath, githubLoginEnv } from "../../../vault/index.js";
 import type { VaultManager } from "../../../vault/types.js";
 
 const TTL_MS = 15 * 60 * 1000;
 
 export class InMemoryLinkTokenStore extends InMemoryTokenStore<LinkToken> {
   protected override readonly portal = "login";
-  create(
-    platform: PlatformName,
-    platformUserId: string,
-    conversationId: string,
-    vaultId: string,
-    providerId: string,
-  ): LinkToken {
+  create(input: LinkTokenInput): LinkToken {
     this.deleteWhere(
-      (token) => token.platform === platform && token.platformUserId === platformUserId,
+      (token) => token.platform === input.platform && token.platformUserId === input.platformUserId,
     );
-    return this.createRecord(TTL_MS, {
-      platform,
-      platformUserId,
-      vaultId,
-      providerId,
-      conversationId,
-    });
+    return this.createRecord(TTL_MS, { ...input });
   }
 }
 import { errorMessage, isRecord } from "../../../unknown-values.js";
@@ -1202,7 +1195,7 @@ async function handleLinkComplete(
   const sentryCliConfig = renderSentryCliConfig(updates);
 
   try {
-    vaultManager.upsertEnv(linkToken.vaultId, updates);
+    vaultManager.upsertEnv(linkToken.vaultId, withGithubLogin(updates, linkToken));
     if (sentryCliConfig) {
       const target = defaultVaultTargetPath(".sentryclirc");
       vaultManager.upsertFile(linkToken.vaultId, ".sentryclirc", sentryCliConfig, target);
@@ -1394,6 +1387,16 @@ function resolveOAuthCallback(options: OAuthCallbackOptions): ResolvedOAuthCallb
   return { code, codeVerifier: pending.codeVerifier, service, clientId, clientSecret, linkToken };
 }
 
+function withGithubLogin(
+  updates: Record<string, string>,
+  linkToken: LinkToken,
+): Record<string, string> {
+  const token = updates.GH_TOKEN || updates.GITHUB_TOKEN;
+  if (!linkToken.ownVault || !token) return updates;
+  const owner = `${linkToken.platform}/${linkToken.platformUserId}`;
+  return { ...updates, ...githubLoginEnv(owner, token) };
+}
+
 interface StoreOAuthCredentialsOptions {
   tokenResponse: Record<string, string>;
   service: OAuthService;
@@ -1440,7 +1443,7 @@ function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] 
   const storedTargets: string[] = [];
   try {
     if (Object.keys(updates).length > 0) {
-      vaultManager.upsertEnv(linkToken.vaultId, updates);
+      vaultManager.upsertEnv(linkToken.vaultId, withGithubLogin(updates, linkToken));
       storedTargets.push(...Object.keys(updates).toSorted());
     }
     if (fileOutput?.type === "authorized_user" && refreshToken) {

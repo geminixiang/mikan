@@ -1,5 +1,5 @@
 import * as log from "../../log.js";
-import { sharedVaultKey } from "../../vault/index.js";
+import { GITHUB_ENV_KEYS, githubLoginOwner, sharedVaultKey } from "../../vault/index.js";
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler, ParsedLoginCommand } from "./types.js";
 import { portalNotConfiguredLines, replySummary } from "./utils.js";
@@ -19,6 +19,9 @@ export function parseLoginCommand(text: string): ParsedLoginCommand | null {
   if (extra.length > 0) return null;
 
   const verb = subcommand.toLowerCase();
+  if (verb === "forget") {
+    return operation?.toLowerCase() === "github" && !name ? { action: "forget_github" } : null;
+  }
   if (verb === "shared") return parseSharedLogin(operation?.toLowerCase(), name);
   if (verb === "copy" && operation && !name) return { action: "copy_shared", name: operation };
   return operation ? null : { action: "setup" };
@@ -72,7 +75,8 @@ export class LoginCommandHandler implements CommandHandler {
       return true;
     }
 
-    if (parsed.action === "shared_list") await listSharedProfiles(context);
+    if (parsed.action === "forget_github") await forgetGithubLogin(context);
+    else if (parsed.action === "shared_list") await listSharedProfiles(context);
     else if (parsed.action === "shared_delete") await deleteSharedProfile(context, parsed.name);
     else if (parsed.action === "copy_shared") await copySharedProfile(context, parsed.name);
     else await startLoginSetup(context, parsed);
@@ -145,31 +149,50 @@ async function startLoginSetup(context: CommandContext, parsed: ParsedLoginComma
     return;
   }
 
-  const token = context.services.linkTokenStore.create(
-    context.platform,
-    context.platformUserId,
-    context.conversationId,
+  const token = context.services.linkTokenStore.create({
+    platform: context.platform,
+    platformUserId: context.platformUserId,
+    conversationId: context.conversationId,
     vaultId,
-    "",
-  );
+    providerId: "",
+    ownVault: !isSharedSetup(parsed) && vaultId === officeKey(context.address),
+  });
   await replySummary(context, "Vault", [
     `${context.services.portalBaseUrl}/link?token=${token.token}`,
     `Target: ${loginVaultLabel(parsed)} · Expires: 15 minutes`,
   ]);
 }
 
+function isSharedSetup(
+  parsed: ParsedLoginCommand,
+): parsed is { action: "shared_create" | "shared_update"; name: string } {
+  return parsed.action === "shared_create" || parsed.action === "shared_update";
+}
+
 function resolveLoginVaultId(context: CommandContext, parsed: ParsedLoginCommand): string {
-  const isSharedSetup = parsed.action === "shared_create" || parsed.action === "shared_update";
-  const vaultId = isSharedSetup ? (sharedVaultKey(parsed.name) ?? "") : ensureLoginVault(context);
+  const shared = isSharedSetup(parsed);
+  const vaultId = shared ? (sharedVaultKey(parsed.name) ?? "") : ensureLoginVault(context);
   if (vaultId) return vaultId;
   throw new Error(
-    isSharedSetup ? `Invalid shared login profile name: ${parsed.name}` : "Invalid vault id",
+    shared ? `Invalid shared login profile name: ${parsed.name}` : "Invalid vault id",
   );
 }
 
 function loginVaultLabel(parsed: ParsedLoginCommand): string {
-  if (parsed.action === "shared_create" || parsed.action === "shared_update") {
-    return `shared login profile (${parsed.name})`;
+  return isSharedSetup(parsed) ? `shared login profile (${parsed.name})` : "your vault";
+}
+
+async function forgetGithubLogin(context: CommandContext): Promise<void> {
+  const vaultId = ensureLoginVault(context);
+  const { vaultManager } = context.services;
+  const env = vaultManager.resolve(vaultId)?.env ?? {};
+  if (githubLoginOwner(env) !== `${context.platform}/${context.platformUserId}`) {
+    await replySummary(context, "Vault", ["No GitHub account is linked to you here."]);
+    return;
   }
-  return "your vault";
+  for (const key of GITHUB_ENV_KEYS) vaultManager.deleteEnvKey(vaultId, key);
+  await replySummary(context, "Vault", [
+    "Your GitHub account is removed from mikan; it no longer acts as you on GitHub.",
+    "To revoke the token itself, remove mikan under GitHub Settings → Applications, or delete a pasted token under Developer settings.",
+  ]);
 }

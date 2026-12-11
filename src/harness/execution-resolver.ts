@@ -6,10 +6,15 @@ import type { ContainerMount, ActorContext, ExecutionPlan } from "../types.js";
 import { createContainerExecutionEnv } from "../sandbox/container.js";
 import { getSandboxPathContext } from "../sandbox/registry.js";
 import { reportUserFacingError } from "../observability/index.js";
-import { normalizeSharedVaultName } from "../vault/index.js";
-import type { VaultManager } from "../vault/types.js";
-import { allowsAmbientDefaultSharedVault, resolveVaultInjection } from "../vault/index.js";
-import { officeKey } from "../office/index.js";
+import {
+  allowsAmbientDefaultSharedVault,
+  githubEnvForRun,
+  normalizeSharedVaultName,
+  resolveVaultInjection,
+  sharedVaultKey,
+} from "../vault/index.js";
+import type { GithubIdentity, VaultManager } from "../vault/types.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
 import type { WorkspaceProjection, Workspace } from "../office/types.js";
 
@@ -21,7 +26,7 @@ export class ActorExecutionResolver {
   ) {}
 
   async resolve(context: ActorContext) {
-    const { plan, projection } = this.resolvePlan(context);
+    const { plan, projection, githubIdentity } = this.resolvePlan(context);
     const pathContext = getSandboxPathContext(this.workspace.root);
     const env = createContainerExecutionEnv({
       container: plan.container,
@@ -30,7 +35,7 @@ export class ActorExecutionResolver {
       ensureReady: this.buildEnsureReadyCallback(plan, context.address.conversationId),
       markUsed: () => this.provisioner?.markUsed(plan.resourceKey),
     });
-    return { env, pathContext, projection };
+    return { env, pathContext, projection, githubIdentity };
   }
 
   async prepare(context: ActorContext): Promise<string> {
@@ -42,15 +47,22 @@ export class ActorExecutionResolver {
   private resolvePlan(context: ActorContext): {
     plan: ExecutionPlan;
     projection: WorkspaceProjection;
+    githubIdentity: GithubIdentity;
   } {
     const credentialKey = officeKey(context.address);
     const resourceKey = credentialKey;
     this.ensureDefaultSharedVault(credentialKey, context.trustModel);
 
     const vault = this.vaultManager.resolve(credentialKey);
+    const github = githubEnvForRun({
+      officeEnv: vault?.env ?? {},
+      senderEnv: this.senderVaultEnv(context, credentialKey, vault?.env),
+      sender: `${context.address.platform}/${context.userId}`,
+      sharedEnv: () => this.sharedProfileEnv(),
+    });
     const office = this.workspace.office(context.address);
     const projection = resolveWorkspaceProjection(office);
-    const injection = resolveVaultInjection(vault, office.address);
+    const injection = resolveVaultInjection(vault && { ...vault, env: github.env }, office.address);
     const mounts = this.resolveMounts(injection.mounts, projection);
     return {
       plan: {
@@ -61,7 +73,35 @@ export class ActorExecutionResolver {
         mounts,
       },
       projection,
+      githubIdentity: github.identity,
     };
+  }
+
+  private senderVaultEnv(
+    context: ActorContext,
+    credentialKey: string,
+    officeEnv: Record<string, string> | undefined,
+  ): Record<string, string> | undefined {
+    if (!context.senderDirectConversationId) return undefined;
+    const senderKey = officeKey(
+      createOfficeAddress(context.address.platform, context.senderDirectConversationId),
+    );
+    if (senderKey === credentialKey) return officeEnv;
+    return this.vaultManager.resolve(senderKey)?.env;
+  }
+
+  private sharedProfileEnv(): Record<string, string> | undefined {
+    const profile = this.defaultSharedVaultName();
+    const key = profile ? sharedVaultKey(profile) : undefined;
+    return key ? this.vaultManager.resolve(key)?.env : undefined;
+  }
+
+  private defaultSharedVaultName(): string | undefined {
+    try {
+      return loadGlobalSettings(this.workspace.stateDir).sandbox?.defaultSharedVault;
+    } catch {
+      return undefined;
+    }
   }
 
   private ensureDefaultSharedVault(
@@ -71,12 +111,7 @@ export class ActorExecutionResolver {
     if (!allowsAmbientDefaultSharedVault(trustModel)) return;
     if (this.vaultManager.hasEntry(credentialKey)) return;
 
-    let profile: string | undefined;
-    try {
-      profile = loadGlobalSettings(this.workspace.stateDir).sandbox?.defaultSharedVault;
-    } catch {
-      return;
-    }
+    const profile = this.defaultSharedVaultName();
     if (!profile || normalizeSharedVaultName(profile) !== profile) return;
     this.vaultManager.copySharedVaultTo(profile, credentialKey);
   }

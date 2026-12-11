@@ -192,6 +192,7 @@ export class DiscordMessagingBot implements MessagingBot {
     return {
       name: "discord",
       trustModel: "membership",
+      linksPersonalLogin: true,
       formattingGuide:
         "## Discord Formatting (Markdown)\nBold: **text**, Italic: *text*, Code: `code`, Block: ```language\ncode```\nLinks: [text](url), Spoiler: ||text||, Headings: # ## ###\nWrite ordinary Markdown, including tables — the adapter converts anything Discord cannot render. Use code blocks for code.",
       channels: this.getAllChannels(),
@@ -254,6 +255,11 @@ export class DiscordMessagingBot implements MessagingBot {
       const fileContent = readFileSync(filePath);
       await ch.send({ files: [{ attachment: fileContent, name: fileName }] });
     });
+  }
+
+  async directConversationIdOf(userId: string): Promise<string> {
+    const user = await this.client.users.fetch(userId);
+    return (await user.createDM()).id;
   }
 
   async sendDirectMessage(userId: string, text: string): Promise<string> {

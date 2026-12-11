@@ -19,6 +19,7 @@ import type {
 } from "../../types.js";
 import type { VaultManager } from "../../vault/types.js";
 import type { AdminTokenCreateOptions } from "../web/admin/types.js";
+import type { LinkTokenInput } from "../web/login/types.js";
 
 interface CommandArgSpec {
   name: string;
@@ -47,13 +48,7 @@ export interface CommandManifestEntry {
 }
 
 export interface LinkTokenStoreLike {
-  create(
-    platform: PlatformName,
-    platformUserId: string,
-    conversationId: string,
-    vaultId: string,
-    providerId: string,
-  ): { token: string };
+  create(input: LinkTokenInput): { token: string };
 }
 
 interface AdminTokenStoreLike {
@@ -114,6 +109,7 @@ export interface ParsedModelCommand {
 
 export type ParsedLoginCommand =
   | { action: "setup" }
+  | { action: "forget_github" }
   | { action: "shared_create" | "shared_update" | "shared_delete"; name: string }
   | { action: "shared_list" }
   | { action: "copy_shared"; name: string };

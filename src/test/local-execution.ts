@@ -14,7 +14,11 @@ export function localExecution(workspace: Workspace): RunnerExecutionContext {
     resolveForRun: async (context) => {
       const office = workspace.office(context.address);
       env = new NodeExecutionEnv({ cwd: office.dir });
-      return { pathContext, projection: resolveWorkspaceProjection(office) };
+      return {
+        pathContext,
+        projection: resolveWorkspaceProjection(office),
+        githubIdentity: "none",
+      };
     },
   };
 }

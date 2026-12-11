@@ -256,6 +256,7 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly queues = new MessagingQueueMap("Slack", () => this.stopped);
   private intake = new MessagingIntakeTracker("Slack");
   private readonly receiptsByChannel = new Map<string, SlackReceipts>();
+  private readonly directConversations = new Map<string, Promise<string>>();
   private readonly joinReads = new Map<string, Promise<void>>();
   private eventScheduler: EventScheduler | null = null;
 
@@ -478,6 +479,15 @@ export class SlackMessagingBot implements MessagingBot {
     await this.postEphemeralBlocks(conversationId, userId, text, [buildMrkdwnContextBlock(text)]);
   }
 
+  directConversationIdOf(userId: string): Promise<string> {
+    const cached = this.directConversations.get(userId);
+    if (cached) return cached;
+    const opened = this.openDirectConversation(userId);
+    this.directConversations.set(userId, opened);
+    opened.catch(() => this.directConversations.delete(userId));
+    return opened;
+  }
+
   private async openDirectConversation(userId: string): Promise<string> {
     return slackRetry(async () => {
       const result = await this.webClient.conversations.open({ users: userId });
@@ -659,6 +669,7 @@ export class SlackMessagingBot implements MessagingBot {
       trustModel: "membership",
       continuesInterruptedRuns: true,
       showsSuggestedReplies: true,
+      linksPersonalLogin: true,
       formattingGuide:
         '## Slack Formatting\nWrite standard Markdown/GFM: **bold**, _italic_, ~~strike~~, `code`, fenced code blocks, [links](url), lists, and pipe tables (rendered as native Slack tables).\nDo NOT use Slack mrkdwn syntax like *single-asterisk bold* or <url|label> links.\n## Slack Rendering\n- The Slack adapter renders responses natively from standard Markdown. Answer in normal Markdown/GFM.\n- Markdown pipe tables are rendered as native Slack tables.\n- For interactive elements (buttons, select menus), use the slack_blockkit tool; user interactions arrive as "[Slack action] <action_id>: <value>" messages.\n',
       channels: this.getAllChannels().map((c) => ({ id: c.id, name: c.name })),

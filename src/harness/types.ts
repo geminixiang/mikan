@@ -1,4 +1,5 @@
-import type { OfficeAddress, PlatformTrustModel } from "../types.js";
+import type { ActorContext, OfficeAddress } from "../types.js";
+import type { GithubIdentity } from "../vault/types.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -41,6 +42,12 @@ export interface BuildSystemPromptOptions {
   projection: WorkspaceProjection;
   skippedSkillLinks?: string[];
   scratch: ScratchListing;
+  github?: GithubRunIdentity;
+}
+
+interface GithubRunIdentity {
+  identity: GithubIdentity;
+  humanSender: boolean;
 }
 
 export interface RunnerSessionState {
@@ -94,13 +101,10 @@ export interface UsageReportContext {
 
 export interface RunnerExecutionContext {
   env(): ExecutionEnv | undefined;
-  resolveForRun(context: {
-    address: OfficeAddress;
-    userId: string;
-    trustModel?: PlatformTrustModel;
-  }): Promise<{
+  resolveForRun(context: ActorContext): Promise<{
     pathContext: RuntimePathContext;
     projection: WorkspaceProjection;
+    githubIdentity: GithubIdentity;
   }>;
 }
 

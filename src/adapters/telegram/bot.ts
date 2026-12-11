@@ -167,6 +167,10 @@ export class TelegramMessagingBot implements MessagingBot {
     return conversationId.startsWith("-") ? "shared" : "direct";
   }
 
+  async directConversationIdOf(userId: string): Promise<string> {
+    return userId;
+  }
+
   enqueueEvent(scheduled: ConversationEvent): boolean {
     if (this.stopped) return false;
     const event = withScheduledEventSession(scheduled);
@@ -181,6 +185,7 @@ export class TelegramMessagingBot implements MessagingBot {
       name: "telegram",
       trustModel: "membership",
       showsSuggestedReplies: true,
+      linksPersonalLogin: true,
       formattingGuide:
         "## Telegram Formatting (Markdown)\nWrite ordinary Markdown — headings, lists, tables, code fences, quotes and links all render natively. Nothing needs converting by hand.",
       channels: [],
