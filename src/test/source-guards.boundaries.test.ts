@@ -33,7 +33,6 @@ const moduleLoaderCalls = new Set([
   "vi.importActual",
   "vi.importMock",
 ]);
-const adapterImportAllowlist = ["src/main.ts", "src/cli/", "src/runtime/"];
 const linkFollowingFileCalls = new Set([
   "readFile",
   "readFileSync",
@@ -192,47 +191,6 @@ const rules: BoundaryRule[] = [
         code: 'export type { A };\nimport type { A } from "./types.js";',
         violates: false,
       },
-    ],
-  },
-  {
-    id: "no-adapter-imports-outside-composition",
-    rule: `Production modules outside src/adapters/ must not import from src/adapters/; pass the value in from the composition root. Allowed: ${adapterImportAllowlist.join(", ")}`,
-    appliesTo: (file) =>
-      isProductionFile(file) &&
-      !file.startsWith("src/adapters/") &&
-      !adapterImportAllowlist.some((allowed) =>
-        allowed.endsWith("/") ? file.startsWith(allowed) : file === allowed,
-      ),
-    violates: (file, source) =>
-      referencesResolvingTo(file, source, (resolved) => resolved.startsWith("src/adapters/")),
-    spellings: [
-      {
-        file: "src/harness/x.ts",
-        code: 'import { a } from "../adapters/slack/bot.js";',
-        violates: true,
-      },
-      {
-        file: "src/harness/tools/x.ts",
-        code: 'import type { A } from "../../adapters/types.js";',
-        violates: true,
-      },
-      {
-        file: "src/office/x.ts",
-        code: 'const m = await import("../adapters/index.js");',
-        violates: true,
-      },
-      { file: "src/x.ts", code: 'import { a } from "./adapters/shared.js";', violates: true },
-      {
-        file: "src/harness/x.ts",
-        code: 'import { a } from "../office/index.js";',
-        violates: false,
-      },
-      {
-        file: "src/harness/x.ts",
-        code: 'const text = "../adapters/slack/bot.js";',
-        violates: false,
-      },
-      { file: "src/harness/x.ts", code: 'import { a } from "./adapters.js";', violates: false },
     ],
   },
   {
@@ -630,13 +588,6 @@ describe("boundary guard patterns", () => {
     expect(manifest).toHaveProperty("exports", { "./package.json": "./package.json" });
     expect(manifest).not.toHaveProperty("main");
     expect(manifest).not.toHaveProperty("types");
-  });
-
-  test("every allowlisted file still exists", () => {
-    const missing = adapterImportAllowlist
-      .filter((allowed) => !allowed.endsWith("/"))
-      .filter((file) => !knownFiles.has(file));
-    expect(missing).toEqual([]);
   });
 
   test("each rule flags every violating spelling and no conforming one", () => {

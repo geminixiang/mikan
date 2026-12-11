@@ -1,368 +1,265 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "smol-toml";
-import { describe, expect, test } from "vitest";
-import { isRecord } from "../unknown-values.js";
-import { missingTarget, repositoryRoot } from "./doc-targets.js";
+import ts from "typescript";
+import { beforeAll, describe, expect, test } from "vitest";
+import {
+  blocksOf,
+  matchesMember,
+  productionFiles,
+  readArchitectureMap,
+  repositoryRoot,
+  symbolUses,
+  type ArchitectureMap,
+  type SymbolUse,
+} from "./architecture-graph.js";
+import { LEDGER, MILESTONES, type LedgerEntry } from "./architecture-ledger.js";
 
-type RecordKind = "modules" | "seams" | "resources" | "flows" | "invariants" | "deviations";
+const map = readArchitectureMap();
+const files = productionFiles();
+const blockIds = new Set(map.blocks.map((block) => block.id));
+const infrastructure = "infrastructure";
+const envReaders = new Set(["readEnv", "readStandardEnv", "resolveScopesFromEnv"]);
 
-type Field =
-  | { type: "text" }
-  | { type: "enum"; values: readonly string[] }
-  | { type: "reference"; targets: readonly RecordKind[] }
-  | { type: "references"; targets: readonly RecordKind[]; minimum: number; ordered?: boolean }
-  | { type: "sources" }
-  | { type: "document"; optional?: boolean; markdownOnly?: boolean };
-
-const idPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const header = { schema_version: "1.1", system: "mikan", docs: "CONTEXT.md" };
-const testFile = /^src\/test\/[^/#]+\.test\.ts$/;
-const anyRecord = ["modules", "seams", "resources"] as const;
-const document: Field = { type: "document" };
-const decisionRecord: Field = { type: "document", optional: true, markdownOnly: true };
-
-const schema: Record<RecordKind, Record<string, Field>> = {
-  modules: {
-    name: { type: "text" },
-    kind: {
-      type: "enum",
-      values: [
-        "entrypoint",
-        "orchestrator",
-        "core",
-        "authority",
-        "policy",
-        "registry",
-        "adapter",
-        "infrastructure",
-        "extension-host",
-      ],
-    },
-    docs: document,
-    sources: { type: "sources" },
-  },
-  seams: {
-    owner: { type: "reference", targets: ["modules"] },
-    consumers: { type: "references", targets: ["modules"], minimum: 1 },
-    interface: { type: "text" },
-    docs: document,
-  },
-  resources: {
-    authority: { type: "reference", targets: ["modules"] },
-    scope: {
-      type: "enum",
-      values: [
-        "deployment",
-        "workspace",
-        "conversation",
-        "session",
-        "office-and-session",
-        "conversation-runtime",
-        "credential-key",
-        "conversation-extension",
-        "deployment-and-conversation",
-      ],
-    },
-    classification: {
-      type: "enum",
-      values: [
-        "shared-workspace-data",
-        "conversation-data",
-        "host-private",
-        "host-authoritative",
-        "credential",
-        "authorized-view",
-        "ephemeral",
-        "agent-writable-scheduling",
-        "trusted-host-code",
-      ],
-    },
-    docs: document,
-  },
-  flows: {
-    path: { type: "references", targets: ["modules"], minimum: 2, ordered: true },
-    docs: document,
-  },
-  invariants: {
-    owners: { type: "references", targets: ["modules"], minimum: 1 },
-    applies_to: { type: "references", targets: anyRecord, minimum: 1 },
-    docs: document,
-    adr: decisionRecord,
-  },
-  deviations: {
-    status: { type: "enum", values: ["open", "accepted", "resolved"] },
-    affects: { type: "references", targets: anyRecord, minimum: 1 },
-    docs: document,
-    adr: decisionRecord,
-  },
-};
-
-const kinds = Object.keys(schema) as RecordKind[];
-
-function isText(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "";
+function mayConsume(consumer: string, owner: string): boolean {
+  if (owner === infrastructure) return consumer !== infrastructure;
+  return map.blocks.find((block) => block.id === consumer)?.consumes.includes(owner) ?? false;
 }
 
-function isTextArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every(isText);
+function contractFor(owner: string, consumer: string): Set<string> {
+  return new Set(
+    map.concepts
+      .filter((concept) => concept.owner === owner && concept.consumers.includes(consumer))
+      .flatMap((concept) => concept.contract),
+  );
 }
 
-function pathProblem(path: string): string | undefined {
-  if (/^[a-z]+:/i.test(path) || path.startsWith("/") || path.split("/").includes("..")) {
-    return "must be a repository-relative path";
+function key(entry: Pick<LedgerEntry, "rule" | "consumer" | "definer" | "symbol">): string {
+  return `${entry.rule} ${entry.consumer} -> ${entry.definer}#${entry.symbol}`;
+}
+
+function importViolations(architecture: ArchitectureMap, uses: SymbolUse[]): string[] {
+  const found = new Set<string>();
+  for (const use of uses) {
+    if (use.consumer === architecture.composition_root) continue;
+    const allowed =
+      mayConsume(use.consumerBlock, use.ownerBlock) &&
+      contractFor(use.ownerBlock, use.consumerBlock).has(`${use.definer}#${use.symbol}`);
+    if (!allowed) found.add(key({ rule: "import", ...use }));
   }
-  return undefined;
+  return [...found].toSorted();
 }
 
-function documentProblem(reference: string, markdownOnly: boolean): string | undefined {
-  const [target = "", fragment] = reference.split("#");
-  if (!markdownOnly && testFile.test(reference)) return missingTarget(reference, undefined);
-  if (!target.endsWith(".md")) {
-    return markdownOnly ? "must name a Markdown file" : "must name a Markdown file or a test file";
-  }
-  return pathProblem(target) ?? missingTarget(target, fragment);
-}
-
-function fieldProblem(
-  field: Field,
-  value: unknown,
-  ids: Record<RecordKind, Set<string>>,
-): string | undefined {
-  switch (field.type) {
-    case "text":
-      return isText(value) ? undefined : "must be a non-empty string";
-    case "enum":
-      return typeof value === "string" && field.values.includes(value)
-        ? undefined
-        : `must be one of ${field.values.join(", ")}`;
-    case "reference":
-      return isText(value) && field.targets.some((kind) => ids[kind].has(value))
-        ? undefined
-        : `must name an existing ${field.targets.join(" or ")} ID`;
-    case "references": {
-      if (!isTextArray(value)) return "must be an array of non-empty strings";
-      if (value.length < field.minimum) return `needs at least ${field.minimum} entries`;
-      const dangling = value.find((id) => !field.targets.some((kind) => ids[kind].has(id)));
-      if (dangling) return `names ${dangling}, which is no ${field.targets.join(" or ")} ID`;
-      if (field.ordered) {
-        return value.some((id, index) => id === value[index - 1])
-          ? "repeats a module in adjacent steps"
-          : undefined;
+function envReads(): string[] {
+  const found = new Set<string>();
+  for (const file of files) {
+    const [block] = blocksOf(map, file);
+    if (block === infrastructure) continue;
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(join(repositoryRoot, file), "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        node.expression.getText(source) === "process" &&
+        node.name.text === "env"
+      ) {
+        found.add(key({ rule: "env-read", consumer: file, definer: "process", symbol: "env" }));
       }
-      return new Set(value).size === value.length ? undefined : "lists an entry twice";
-    }
-    case "sources": {
-      if (!isTextArray(value) || value.length === 0) return "must be a non-empty array of paths";
-      if (new Set(value).size !== value.length) return "lists an entry twice";
-      const broken = value.find(
-        (path) => pathProblem(path) ?? missingTarget(path.replace(/\/$/, ""), undefined),
-      );
-      return broken ? `names ${broken}, which does not exist in the repository` : undefined;
-    }
-    case "document":
-      return isText(value)
-        ? documentProblem(value, field.markdownOnly === true)
-        : "must be a non-empty string";
-    default:
-      return field satisfies never;
+      if (
+        file !== map.composition_root &&
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        envReaders.has(node.expression.text)
+      ) {
+        found.add(
+          key({
+            rule: "env-read",
+            consumer: file,
+            definer: "src/env-manifest.ts",
+            symbol: node.expression.text,
+          }),
+        );
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
   }
+  return [...found].toSorted();
 }
 
-function recordProblems(
-  kind: RecordKind,
-  record: unknown,
-  ids: Record<RecordKind, Set<string>>,
-): string[] {
-  if (!isRecord(record)) return [`${kind}: a record is not a table`];
-  const name = `${kind}.${typeof record.id === "string" ? record.id : "?"}`;
-  const fields = schema[kind];
-  const problems = Object.keys(record)
-    .filter((key) => key !== "id" && !(key in fields))
-    .map((key) => `${name}.${key}: unknown field`);
-  if (typeof record.id !== "string" || !idPattern.test(record.id)) {
-    problems.push(`${name}.id: must match ${idPattern.source}`);
-  }
-  for (const [key, field] of Object.entries(fields)) {
-    if (!(key in record)) {
-      if (!(field.type === "document" && field.optional)) problems.push(`${name}.${key}: missing`);
-      continue;
-    }
-    const problem = fieldProblem(field, record[key], ids);
-    if (problem) problems.push(`${name}.${key}: ${problem}`);
-  }
-  if (kind === "seams" && isTextArray(record.consumers) && isText(record.owner)) {
-    if (record.consumers.includes(record.owner)) {
-      problems.push(`${name}.consumers: lists its own owner`);
-    }
-  }
-  return problems;
-}
-
-function indexProblems(text: string): string[] {
-  let index: unknown;
-  try {
-    index = parse(text);
-  } catch (error) {
-    return [`invalid TOML: ${String(error).split("\n")[0]}`];
-  }
-  if (!isRecord(index)) return ["invalid TOML: no top-level table"];
-  const tables: Record<string, unknown> = index;
-  const problems = Object.keys(tables)
-    .filter((key) => !(key in header) && !(key in schema))
-    .map((key) => `${key}: unknown top-level key`);
-  for (const [key, expected] of Object.entries(header)) {
-    if (tables[key] !== expected) problems.push(`${key}: must be "${expected}"`);
-  }
-  const records = (kind: RecordKind): unknown[] => {
-    const value = tables[kind];
-    return Array.isArray(value) ? value : [];
+describe("cross-block import rule", () => {
+  const use = (consumer: string, definer: string, symbol: string) => {
+    const [consumerBlock = ""] = blocksOf(map, consumer);
+    const [ownerBlock = ""] = blocksOf(map, definer);
+    return { consumer, consumerBlock, definer, ownerBlock, symbol };
   };
-  const ids = Object.fromEntries(
-    kinds.map((kind) => [
-      kind,
-      new Set(
-        records(kind).flatMap((record) =>
-          isRecord(record) && isText(record.id) ? [record.id] : [],
-        ),
-      ),
-    ]),
-  ) as Record<RecordKind, Set<string>>;
-  for (const kind of kinds) {
-    if (records(kind).length === 0) problems.push(`${kind}: must be a non-empty array of tables`);
-    if (ids[kind].size !== records(kind).length) problems.push(`${kind}: duplicate or missing IDs`);
-    problems.push(...records(kind).flatMap((record) => recordProblems(kind, record, ids)));
-  }
-  return problems;
-}
 
-const valid = `schema_version = "1.1"
-system = "mikan"
-docs = "CONTEXT.md"
-
-[[modules]]
-id = "office"
-name = "Conversation office"
-kind = "authority"
-docs = "src/office/README.md"
-sources = ["src/office/"]
-
-[[modules]]
-id = "sessions"
-name = "Sessions"
-kind = "core"
-docs = "src/sessions/README.md"
-sources = ["src/sessions/"]
-
-[[seams]]
-id = "office-resolution"
-owner = "office"
-consumers = ["sessions"]
-interface = "OfficeAddress and Office"
-docs = "src/office/README.md"
-
-[[resources]]
-id = "office-registry"
-authority = "office"
-scope = "deployment"
-classification = "host-authoritative"
-docs = "src/office/README.md"
-
-[[flows]]
-id = "run"
-path = ["office", "sessions", "office"]
-docs = "src/runtime/README.md#contracts"
-
-[[invariants]]
-id = "identity"
-owners = ["office"]
-applies_to = ["office", "office-resolution", "office-registry"]
-docs = "src/test/office-layout.test.ts"
-adr = "docs/adr/0005-office-address-identity.md"
-
-[[deviations]]
-id = "naming"
-status = "open"
-affects = ["office"]
-docs = "docs/adr/0005-office-address-identity.md"
-`;
-
-const violations: [rule: string, from: string, to: string, problem: RegExp][] = [
-  ["invalid TOML", 'system = "mikan"', 'system = "mikan', /^invalid TOML/],
-  ["unknown schema version", 'schema_version = "1.1"', 'schema_version = "2.0"', /schema_version/],
-  ["unknown top-level key", 'system = "mikan"', 'system = "mikan"\nowner = "x"', /owner: unknown/],
-  ["missing field", 'name = "Sessions"\n', "", /modules\.sessions\.name: missing/],
-  ["unknown field", 'kind = "core"', 'kind = "core"\ntier = "1"', /sessions\.tier: unknown field/],
-  ["wrong scalar type", 'name = "Sessions"', "name = 7", /sessions\.name: must be a non-empty/],
-  ["wrong array type", 'sources = ["src/sessions/"]', 'sources = "src/sessions/"', /sources/],
-  ["empty string", 'name = "Sessions"', 'name = " "', /sessions\.name/],
-  ["empty array", 'consumers = ["sessions"]', "consumers = []", /consumers: needs at least 1/],
-  ["empty record kind", /\[\[deviations\]\][^]*$/.source, "", /deviations: must be a non-empty/],
-  ["invalid ID", 'id = "sessions"', 'id = "Sessions"', /id: must match/],
-  ["duplicate ID", 'id = "sessions"', 'id = "office"', /modules: duplicate/],
-  ["invalid enum", 'kind = "core"', 'kind = "library"', /kind: must be one of/],
-  ["dangling reference", 'owner = "office"', 'owner = "vault"', /owner: must name an existing/],
-  ["wrong-kind reference", 'affects = ["office"]', 'affects = ["run"]', /affects: names run/],
-  ["duplicate set entry", 'owners = ["office"]', 'owners = ["office", "office"]', /owners: lists/],
-  ["missing source path", '"src/sessions/"', '"src/no-such-module/"', /sources: names/],
-  ["path leaving the repository", '"src/sessions/"', '"../mikan/src/"', /sources: names/],
-  ["missing document", "src/sessions/README.md", "src/sessions/NONE.md", /docs: missing file/],
-  [
-    "non-Markdown document",
-    "src/sessions/README.md",
-    "src/sessions/index.ts",
-    /docs: must name a Markdown file or a test file/,
-  ],
-  [
-    "unresolved fragment",
-    "README.md#contracts",
-    "README.md#no-such-anchor",
-    /docs: missing anchor/,
-  ],
-  ["missing test file", "office-layout.test.ts", "no-such.test.ts", /docs: missing file/],
-  [
-    "test file as an ADR",
-    "docs/adr/0005-office-address-identity.md",
-    "src/test/office-layout.test.ts",
-    /adr: must name a Markdown file/,
-  ],
-  [
-    "test file with a fragment",
-    "office-layout.test.ts",
-    "office-layout.test.ts#case",
-    /docs: must name/,
-  ],
-  [
-    "flow shorter than two modules",
-    '["office", "sessions", "office"]',
-    '["office"]',
-    /path: needs/,
-  ],
-  ["adjacent duplicate in a flow", '"sessions", "office"]', '"office"]', /path: repeats/],
-  ["seam owner among its consumers", '["sessions"]', '["sessions", "office"]', /own owner/],
-];
-
-function seeded(from: string, to: string): string {
-  const changed = from.startsWith("\\[")
-    ? valid.replace(new RegExp(from), to)
-    : valid.replace(from, to);
-  if (changed === valid) throw new Error(`Seed did not apply: ${from}`);
-  return changed;
-}
-
-describe("architecture index conformance rules", () => {
-  test("accepts a conforming index", () => {
-    expect(indexProblems(valid)).toEqual([]);
+  test.each([
+    [
+      "Edge using the Pi driver",
+      use("src/adapters/x.ts", "src/harness/types.ts", "PiAgentWrapper"),
+    ],
+    [
+      "Run using an Office helper outside the contract",
+      use("src/runtime/x.ts", "src/office/index.ts", "officeDir"),
+    ],
+    ["Infrastructure using a product block", use("src/log.ts", "src/office/index.ts", "officeKey")],
+    ["Pi using Office", use("src/harness/x.ts", "src/office/types.ts", "OfficeAddress")],
+    ["Sandbox using Run", use("src/sandbox/x.ts", "src/runtime/types.ts", "ConversationEvent")],
+  ])("flags %s", (_case, violating) => {
+    expect(importViolations(map, [violating])).toHaveLength(1);
   });
 
-  test.each(violations)("rejects %s", (_rule, from, to, problem) => {
-    expect(indexProblems(seeded(from, to)).join("\n")).toMatch(problem);
+  test.each([
+    [
+      "the composition root wiring anything",
+      use("src/main.ts", "src/harness/runner.ts", "createRunner"),
+    ],
+    [
+      "Edge using a Run contract",
+      use("src/adapters/x.ts", "src/runtime/types.ts", "ConversationEvent"),
+    ],
+    ["Run using an Office contract", use("src/runtime/x.ts", "src/office/index.ts", "officeKey")],
+    ["a block using Infrastructure", use("src/sandbox/x.ts", "src/log.ts", "logInfo")],
+  ])("allows %s", (_case, conforming) => {
+    expect(importViolations(map, [conforming])).toEqual([]);
   });
 });
 
 describe("architecture.toml", () => {
-  test("conforms: fields, enums, IDs, typed references, paths, and anchors", () => {
-    const problems = indexProblems(readFileSync(join(repositoryRoot, "architecture.toml"), "utf8"));
+  test("every block and concept has its fields, and IDs are unique", () => {
+    const problems: string[] = [];
+    if (map.composition_root !== "src/main.ts")
+      problems.push("composition_root must be src/main.ts");
+    for (const kind of ["blocks", "concepts"] as const) {
+      const ids = map[kind].map((record) => record.id);
+      if (new Set(ids).size !== ids.length) problems.push(`${kind}: duplicate IDs`);
+    }
+    for (const block of map.blocks) {
+      if (!block.name || !block.owns)
+        problems.push(`block ${block.id}: name and owns are required`);
+      for (const owner of block.consumes) {
+        if (!blockIds.has(owner) || owner === block.id || owner === infrastructure) {
+          problems.push(`block ${block.id}: consumes ${owner}, which is not another product block`);
+        }
+      }
+    }
+    for (const concept of map.concepts) {
+      const where = `concept ${concept.id}`;
+      if (!concept.name || !concept.meaning)
+        problems.push(`${where}: name and meaning are required`);
+      if (!blockIds.has(concept.owner)) problems.push(`${where}: unknown owner ${concept.owner}`);
+      if (concept.contract.length === 0) problems.push(`${where}: lists no contract`);
+      if (concept.tests.length === 0) problems.push(`${where}: names no test`);
+      for (const consumer of concept.consumers) {
+        if (!mayConsume(consumer, concept.owner)) {
+          problems.push(`${where}: ${consumer} may not consume ${concept.owner}`);
+        }
+      }
+      for (const testFile of concept.tests) {
+        if (
+          !/^src\/test\/[^/]+\.test\.ts$/.test(testFile) ||
+          !existsSync(join(repositoryRoot, testFile))
+        ) {
+          problems.push(`${where}: test ${testFile} does not exist`);
+        }
+      }
+    }
     expect(problems).toEqual([]);
+  });
+
+  test("every production file belongs to exactly one block", () => {
+    const problems = files.flatMap((file) => {
+      const owners = blocksOf(map, file);
+      return owners.length === 1 ? [] : [`${file}: ${owners.join(", ") || "no block"}`];
+    });
+    const unused = map.blocks.flatMap((block) =>
+      block.files
+        .filter((member) => !files.some((file) => matchesMember(file, member)))
+        .map((member) => `${block.id}: ${member} matches no production file`),
+    );
+    expect([...problems, ...unused]).toEqual([]);
+  });
+
+  test("an empty block is allowed only by a named allowance that expires at a milestone", () => {
+    const allowed = new Set(
+      (map.allowances ?? [])
+        .filter(
+          (allowance) => allowance.rule === "empty-block" && MILESTONES.includes(allowance.expires),
+        )
+        .map((allowance) => allowance.block),
+    );
+    const empty = map.blocks.filter((block) => block.files.length === 0).map((block) => block.id);
+    expect(empty.filter((block) => !allowed.has(block))).toEqual([]);
+    expect([...allowed].filter((block) => !empty.includes(block))).toEqual([]);
+  });
+
+  test("every contract symbol is an exported declaration in a file of its owner", () => {
+    const problems: string[] = [];
+    for (const concept of map.concepts) {
+      for (const entry of concept.contract) {
+        const [file = "", symbol = ""] = entry.split("#");
+        if (!blocksOf(map, file).includes(concept.owner)) {
+          problems.push(`${concept.id}: ${file} is not in ${concept.owner}`);
+          continue;
+        }
+        const text = readFileSync(join(repositoryRoot, file), "utf8");
+        const exported = new RegExp(
+          String.raw`^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|const|let|enum)\s+${symbol}\b`,
+          "m",
+        );
+        if (!exported.test(text)) problems.push(`${concept.id}: ${entry} is not exported`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("docs/architecture.md is generated from architecture.toml", () => {
+    const generated = spawnSync(
+      process.execPath,
+      [join(repositoryRoot, "scripts/architecture-view.mjs"), "--stdout"],
+      { encoding: "utf8" },
+    );
+    expect(generated.status).toBe(0);
+    const view = readFileSync(join(repositoryRoot, "docs/architecture.md"), "utf8");
+    expect(view, "run npm run architecture").toBe(generated.stdout);
+  });
+});
+
+describe("cross-block rules", () => {
+  let violations: string[];
+
+  beforeAll(() => {
+    violations = [...importViolations(map, symbolUses(map, files)), ...envReads()];
+  }, 120_000);
+
+  test("every ledger entry names its reason, an accountable block, and a removal milestone", () => {
+    const problems = LEDGER.flatMap((entry) => [
+      ...(entry.reason.trim() ? [] : [`${key(entry)}: no reason`]),
+      ...(blockIds.has(entry.owner) ? [] : [`${key(entry)}: unknown owner ${entry.owner}`]),
+      ...(MILESTONES.includes(entry.removal) ? [] : [`${key(entry)}: removal ${entry.removal}`]),
+    ]);
+    const keys = LEDGER.map(key);
+    expect([...problems, ...keys.filter((k, i) => keys.indexOf(k) !== i)]).toEqual([]);
+  });
+
+  test("no cross-block import or environment read is missing from the ledger", () => {
+    const ledger = new Set(LEDGER.map(key));
+    expect(
+      violations.filter((violation) => !ledger.has(violation)),
+      "use a contract symbol of a block you may consume, or ask the owner for a new contract",
+    ).toEqual([]);
+  });
+
+  test("the ledger holds no entry the code no longer needs", () => {
+    const current = new Set(violations);
+    expect(
+      LEDGER.map(key).filter((entry) => !current.has(entry)),
+      "remove fixed entries from src/test/architecture-ledger.ts",
+    ).toEqual([]);
   });
 });

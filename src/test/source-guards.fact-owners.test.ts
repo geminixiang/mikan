@@ -418,7 +418,40 @@ function findToolNameLiterals(source: ts.SourceFile): number[] {
   );
 }
 
+function findPersonKeys(source: ts.SourceFile): number[] {
+  return collectNodes(source, ts.isTemplateExpression)
+    .filter(ts.isTemplateExpression)
+    .filter((template) => {
+      const [first, second] = template.templateSpans;
+      return (
+        template.head.text === "" &&
+        template.templateSpans.length === 2 &&
+        first?.literal.text === "/" &&
+        second?.literal.text === "" &&
+        /platform/i.test(first.expression.getText(source)) &&
+        /user/i.test(second.expression.getText(source))
+      );
+    })
+    .map((template) => template.getStart(source));
+}
+
 const guards: FactOwnerGuard[] = [
+  {
+    id: "person-key",
+    owner: "Identity's Person (ADR 0038); Identity has no file until credentials commit B1",
+    ownerFiles: [],
+    find: findPersonKeys,
+    copies: [
+      "const owner = `${platform}/${userId}`;",
+      "const owner = `${context.platform}/${context.platformUserId}`;",
+      "return `${address.platform}/${message.user}`;",
+    ],
+    legitimate: [
+      "log.logWarning(`Failed for ${context.platform}/${context.platformUserId}`);",
+      "const office = `${payload.platform}/${payload.conversationId}`;",
+      "const label = `${platform}/${userId} (${name})`;",
+    ],
+  },
   {
     id: "error-message-fallback",
     owner: "errorMessage in src/unknown-values.ts",

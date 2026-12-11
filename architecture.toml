@@ -1,497 +1,403 @@
-schema_version = "1.1"
+# mikan architecture map (ADR 0038). The single editable record of which block owns each
+# production file and concept, and which blocks may use each concept's contract.
+# docs/architecture.md is generated from this file: npm run architecture.
+# src/test/architecture.test.ts checks it against the code.
+
+schema_version = "2"
 system = "mikan"
-docs = "CONTEXT.md"
+composition_root = "src/main.ts"
 
-# Canonical global architecture index.
-# Schema: .pi/skills/mikan-architecture/references/SCHEMA.md
-# Each record's `docs` names where its contract is written: a module README, an ADR, or the test that holds it.
-# IDs are stable references and must not be reused for a different concept.
+[[blocks]]
+id = "edge"
+name = "Edge"
+owns = "transport evidence, UI, boot, offline upgrade orchestration"
+consumes = ["run", "identity", "vault", "office"]
+files = ["src/adapters/", "src/cli/", "src/main.ts", "src/migrations/", "src/content.config.ts"]
 
-[[modules]]
-id = "composition-root"
-name = "Process composition root"
-kind = "entrypoint"
-docs = "src/cli/README.md"
-sources = ["src/main.ts", "src/cli/process-lifecycle.ts", "src/cli/boot.ts"]
+[[blocks]]
+id = "identity"
+name = "Identity"
+owns = "Person(platform, user), sender authority, persisted cause codec"
+consumes = []
+files = []
 
-[[modules]]
-id = "observability"
-name = "Process observability"
-kind = "infrastructure"
-docs = "src/observability/README.md"
-sources = ["src/observability/"]
-
-[[modules]]
-id = "platform-adapters"
-name = "Platform adapters"
-kind = "adapter"
-docs = "src/adapters/README.md"
-sources = ["src/adapters/"]
-
-[[modules]]
-id = "conversation-intake"
-name = "Conversation intake"
-kind = "orchestrator"
-docs = "src/adapters/README.md#contracts"
-sources = ["src/adapters/intake.ts"]
-
-[[modules]]
-id = "conversation-runtime"
-name = "Conversation runtime"
-kind = "orchestrator"
-docs = "src/runtime/README.md"
-sources = ["src/runtime/"]
-
-[[modules]]
-id = "harness"
-name = "Agent harness"
-kind = "core"
-docs = "src/harness/README.md"
-sources = ["src/harness/"]
-
-[[modules]]
+[[blocks]]
 id = "office"
-name = "Conversation office"
-kind = "authority"
-docs = "src/office/README.md"
-sources = ["src/office/"]
+name = "Office"
+owns = "conversation address, workspace projection, conversation log, host settings"
+consumes = []
+files = ["src/office/", "src/settings/"]
 
-[[modules]]
-id = "state-migrations"
-name = "State migrations"
-kind = "authority"
-docs = "src/migrations/README.md"
-sources = ["src/migrations/", "src/cli/migrate.ts"]
+[[blocks]]
+id = "run"
+name = "Run"
+owns = "turn admission, session binding, schedule/event and job records, deadlines and delivery"
+consumes = ["identity", "office", "vault", "sandbox", "pi"]
+files = [
+  "src/runtime/",
+  "src/events/",
+  "src/sessions/session-key.ts",
+  "src/sessions/chat-history-sync.ts",
+  "src/sessions/history-line.ts",
+  "src/harness/execution-resolver.ts",
+]
 
-[[modules]]
-id = "configuration"
-name = "Configuration and live settings"
-kind = "authority"
-docs = "src/settings/README.md"
-sources = ["src/settings/"]
+[[blocks]]
+id = "pi"
+name = "Pi driver"
+owns = "model invocation, prompt, transcript access and streaming"
+consumes = []
+files = [
+  "src/harness/budget-stop.ts",
+  "src/harness/continued-run.ts",
+  "src/harness/desktop.ts",
+  "src/harness/http.ts",
+  "src/harness/jev.ts",
+  "src/harness/mcp-result.ts",
+  "src/harness/mcp.ts",
+  "src/harness/models.ts",
+  "src/harness/open-connector.ts",
+  "src/harness/presenter.ts",
+  "src/harness/prompt.ts",
+  "src/harness/run-events.ts",
+  "src/harness/runner.ts",
+  "src/harness/session.ts",
+  "src/harness/skills.ts",
+  "src/harness/suggestions.ts",
+  "src/harness/tool-args.ts",
+  "src/harness/types.ts",
+  "src/harness/tools/",
+  "src/sessions/session-store.ts",
+  "src/sessions/compaction-summary.ts",
+  "src/sessions/slot-pool.ts",
+  "src/sessions/types.ts",
+]
 
-[[modules]]
-id = "sandbox"
-name = "Sandbox execution"
-kind = "infrastructure"
-docs = "src/sandbox/README.md"
-sources = ["src/sandbox/"]
-
-[[modules]]
-id = "sessions"
-name = "Conversation sessions"
-kind = "authority"
-docs = "src/sessions/README.md"
-sources = ["src/sessions/"]
-
-[[modules]]
+[[blocks]]
 id = "vault"
-name = "Credential vault"
-kind = "authority"
-docs = "src/vault/README.md"
-sources = ["src/vault/"]
+name = "Vault"
+owns = "family schema, personal enrollment, signatures, verified material"
+consumes = ["identity"]
+files = ["src/vault/"]
 
-[[modules]]
-id = "commands"
-name = "Built-in commands"
-kind = "registry"
-docs = "src/adapters/commands/README.md"
-sources = ["src/adapters/commands/"]
+[[blocks]]
+id = "sandbox"
+name = "Sandbox"
+owns = "container identity, mounts, leases, process groups and cleanup"
+consumes = []
+files = ["src/sandbox/"]
 
-[[modules]]
-id = "web-adapter"
-name = "Web adapter"
-kind = "adapter"
-docs = "src/adapters/README.md#contracts"
-sources = ["src/adapters/web/"]
-
-[[modules]]
-id = "events"
-name = "Scheduled events"
-kind = "infrastructure"
-docs = "src/events/README.md"
-sources = ["src/events/"]
-
-# A seam is a stable relationship callers depend on. Interface names refer to
-# source-level contracts or authority entry points; details stay in docs/code.
-
-[[seams]]
-id = "telemetry"
-owner = "observability"
-consumers = [
-  "composition-root",
-  "platform-adapters",
-  "conversation-runtime",
-  "harness",
-  "sandbox",
-  "vault",
-  "events",
-  "web-adapter",
+[[blocks]]
+id = "infrastructure"
+name = "Infrastructure"
+owns = "safe file I/O, the deployment-env reader, diagnostics, value guards"
+consumes = []
+files = [
+  "src/infrastructure/",
+  "src/observability/",
+  "src/file-guards.ts",
+  "src/env-manifest.ts",
+  "src/log.ts",
+  "src/package-version.ts",
+  "src/unknown-values.ts",
 ]
-interface = "vendor-neutral errors, spans, metrics, events, attribution, and shutdown"
-docs = "src/observability/README.md"
 
-[[seams]]
-id = "platform-messaging"
-owner = "platform-adapters"
-consumers = [
-  "composition-root",
-  "conversation-intake",
-  "conversation-runtime",
-  "harness",
-  "web-adapter",
-  "events",
+# Concepts: each is owned by one block. contract lists "file#Symbol" for every exported
+# declaration other blocks may import; consumers lists the blocks that may import them,
+# a subset of the blocks whose consumes names the owner (every product block may use
+# Infrastructure). tests hold the concept's invariants.
+
+[[concepts]]
+id = "safe-file-io"
+name = "Safe file I/O"
+owner = "infrastructure"
+meaning = "Reads and writes that do not follow links into agent-writable paths, private atomic writes, and validated JSON reads"
+contract = [
+  "src/file-guards.ts#appendFileNoFollow",
+  "src/file-guards.ts#assertStateDirOutsideWorkspace",
+  "src/file-guards.ts#atomicCopyPrivateFile",
+  "src/file-guards.ts#atomicWritePrivateFile",
+  "src/file-guards.ts#ensureDirExists",
+  "src/file-guards.ts#ensurePrivateDirExists",
+  "src/file-guards.ts#parseJsonSchemaValue",
+  "src/file-guards.ts#parseJsonValue",
+  "src/file-guards.ts#pinDirectoryNoFollow",
+  "src/file-guards.ts#readJsonFileIfExists",
+  "src/file-guards.ts#readJsonSchemaFileIfExists",
+  "src/file-guards.ts#readSmallTextFileNoFollowIfExists",
+  "src/file-guards.ts#readTextFileIfExists",
+  "src/file-guards.ts#readTextFileNoFollowIfExists",
+  "src/infrastructure/types.ts#PinnedDirectory",
 ]
-interface = "MessagingBot, ConversationEvent, ConversationResponder"
-docs = "src/adapters/README.md"
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+tests = ["src/test/file-guards.test.ts"]
 
-[[seams]]
-id = "intake"
-owner = "conversation-intake"
-consumers = ["platform-adapters"]
-interface = "processMessageIntake"
-docs = "src/adapters/README.md#contracts"
+[[concepts]]
+id = "deployment-env"
+name = "Deployment environment"
+owner = "infrastructure"
+meaning = "The manifest of environment variables mikan reads and the only reader of them"
+contract = [
+  "src/env-manifest.ts#ENV_MANIFEST",
+  "src/env-manifest.ts#envReport",
+  "src/env-manifest.ts#envSetReport",
+  "src/env-manifest.ts#envSummaryLines",
+  "src/env-manifest.ts#noPlatformsMessage",
+  "src/env-manifest.ts#platformIsActive",
+  "src/env-manifest.ts#readEnv",
+  "src/env-manifest.ts#readStandardEnv",
+  "src/env-manifest.ts#resolveLinkBaseUrl",
+  "src/env-manifest.ts#resolveLinkListenHost",
+  "src/env-manifest.ts#retiredEnvWarnings",
+]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+tests = ["src/test/env-manifest.test.ts"]
 
-[[seams]]
-id = "runtime"
-owner = "conversation-runtime"
-consumers = ["composition-root", "conversation-intake", "web-adapter", "configuration"]
-interface = "ConversationRuntime"
-docs = "src/runtime/README.md"
+[[concepts]]
+id = "diagnostics"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Console logging, vendor-neutral errors, spans, metrics, and run attribution"
+contract = [
+  "src/log.ts#logAgentRunStart",
+  "src/log.ts#logBackfillChannel",
+  "src/log.ts#logBackfillComplete",
+  "src/log.ts#logBackfillStart",
+  "src/log.ts#logConnected",
+  "src/log.ts#logInfo",
+  "src/log.ts#logResponse",
+  "src/log.ts#logResponseStart",
+  "src/log.ts#logStartup",
+  "src/log.ts#logThinking",
+  "src/log.ts#logToolError",
+  "src/log.ts#logToolStart",
+  "src/log.ts#logToolSuccess",
+  "src/log.ts#logUsageSummary",
+  "src/log.ts#logWarning",
+  "src/observability/index.ts#ObservabilitySpan",
+  "src/observability/index.ts#addLifecycleEvent",
+  "src/observability/index.ts#captureError",
+  "src/observability/index.ts#createRunAttributionAttributes",
+  "src/observability/index.ts#metricAttributes",
+  "src/observability/index.ts#recordCounter",
+  "src/observability/index.ts#recordDiagnosticEvent",
+  "src/observability/index.ts#recordDistribution",
+  "src/observability/index.ts#recordGauge",
+  "src/observability/index.ts#recordJevOutcome",
+  "src/observability/index.ts#reportUserFacingError",
+  "src/observability/index.ts#shutdownObservability",
+  "src/observability/index.ts#startOperationSpan",
+  "src/observability/index.ts#updateActiveSpanAttribution",
+  "src/observability/index.ts#withRunSpan",
+  "src/observability/types.ts#JevCaller",
+]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+tests = ["src/test/log.test.ts", "src/test/observability-index.test.ts"]
 
-[[seams]]
-id = "runner"
-owner = "harness"
-consumers = ["conversation-runtime"]
-interface = "PiAgentWrapper"
-docs = "src/harness/README.md#run-lifecycle"
+[[concepts]]
+id = "value-guards"
+name = "Value guards"
+owner = "infrastructure"
+meaning = "Narrowing of unknown values, error messages, JSON values, and the package version"
+contract = [
+  "src/unknown-values.ts#errorMessage",
+  "src/unknown-values.ts#isRecord",
+  "src/unknown-values.ts#toJsonValue",
+  "src/package-version.ts#packageVersion",
+]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+tests = ["src/test/value-guards.test.ts"]
 
-[[seams]]
-id = "mcp-tools"
-owner = "harness"
-consumers = ["web-adapter"]
-interface = "loadMcpTools"
-docs = "src/harness/README.md"
-
-[[seams]]
-id = "harness-model-calls"
-owner = "harness"
-consumers = ["platform-adapters"]
-interface = "evaluateWithJev"
-docs = "src/harness/README.md"
-
-[[seams]]
-id = "office-resolution"
+[[concepts]]
+id = "conversation-address"
+name = "Conversation address"
 owner = "office"
-consumers = [
-  "platform-adapters",
-  "conversation-runtime",
-  "sessions",
-  "vault",
-  "configuration",
-  "web-adapter",
-  "harness",
-  "events",
+meaning = "A platform and its raw conversation ID, the office key hashed from them, and the conversation kind"
+contract = [
+  "src/office/types.ts#OfficeAddress",
+  "src/office/types.ts#OfficeKey",
+  "src/office/types.ts#PlatformName",
+  "src/office/types.ts#ConversationKind",
+  "src/office/index.ts#createOfficeAddress",
+  "src/office/index.ts#officeKey",
+  "src/office/index.ts#sameOffice",
+  "src/office/index.ts#assertPlatformName",
+  "src/office/index.ts#isOfficeKey",
 ]
-interface = "Workspace.office, Office, createConversationEvent, createConversationMessage, parseGithubConversationId"
-docs = "src/office/README.md"
+consumers = ["edge", "run"]
+tests = ["src/test/office-address.test.ts"]
 
-[[seams]]
-id = "settings"
-owner = "configuration"
-consumers = [
-  "composition-root",
-  "conversation-runtime",
-  "commands",
-  "office",
-  "harness",
-  "web-adapter",
-]
-interface = "resolve settings, apply settings mutations"
-docs = "src/settings/README.md"
-
-[[seams]]
-id = "projection"
+[[concepts]]
+id = "office-workspace"
+name = "Office and workspace projection"
 owner = "office"
-consumers = ["harness"]
-interface = "resolveWorkspaceProjection"
-docs = "src/office/README.md"
+meaning = "Where a conversation's files live, the registry of offices, and the view of them a run's sandbox gets"
+contract = [
+  "src/office/types.ts#Workspace",
+  "src/office/types.ts#Office",
+  "src/office/types.ts#WorkspaceProjection",
+  "src/office/index.ts#createWorkspace",
+  "src/office/index.ts#listRegisteredOffices",
+  "src/office/projection.ts#resolveWorkspaceProjection",
+]
+consumers = ["edge", "run"]
+tests = [
+  "src/test/office-layout.test.ts",
+  "src/test/office-registry.test.ts",
+  "src/test/office-visibility.test.ts",
+]
 
-[[seams]]
-id = "executor"
+[[concepts]]
+id = "conversation-log"
+name = "Conversation log"
+owner = "office"
+meaning = "The office's log of platform messages and bot responses, appended and read through Office"
+contract = [
+  "src/office/types.ts#ConversationLogMessage",
+  "src/office/types.ts#LoggedAttachment",
+  "src/office/types.ts#Attachment",
+  "src/office/types.ts#RunAnswer",
+  "src/office/log.ts#appendOfficeLog",
+  "src/office/log.ts#appendBotResponseLog",
+  "src/office/log.ts#appendMatchingBotChunk",
+  "src/office/log.ts#readOfficeLog",
+]
+consumers = ["edge", "run"]
+tests = ["src/test/office-log.test.ts"]
+
+[[concepts]]
+id = "host-settings"
+name = "Host settings"
+owner = "office"
+meaning = "Global and per-conversation settings on the host: read as typed values, changed through apply and update calls"
+contract = [
+  "src/settings/types.ts#SandboxSettings",
+  "src/settings/types.ts#SlackAutoReplyMode",
+  "src/settings/types.ts#OnboardLlmChoice",
+  "src/settings/index.ts#GithubSettings",
+  "src/settings/index.ts#MissingGlobalSettingsError",
+  "src/settings/index.ts#loadGlobalSettings",
+  "src/settings/index.ts#resolveConversationSettings",
+  "src/settings/index.ts#loadGithubSettings",
+  "src/settings/index.ts#createGlobalSettingsFile",
+  "src/settings/index.ts#findUnusedSettings",
+  "src/settings/index.ts#loadOfficeVisibilityOverride",
+  "src/settings/index.ts#setSlackConversationAutoReply",
+  "src/settings/index.ts#slackConversationAutoReplyMode",
+  "src/settings/index.ts#loadSkillPatterns",
+  "src/settings/index.ts#updateSkillPatterns",
+  "src/settings/index.ts#loadScopeMcpServers",
+  "src/settings/apply.ts#applyConversationSettings",
+  "src/settings/apply.ts#applyGlobalSettings",
+  "src/settings/apply.ts#applyOfficeVisibility",
+]
+consumers = ["edge", "run"]
+tests = ["src/test/settings.test.ts", "src/test/settings-apply.test.ts"]
+
+[[concepts]]
+id = "conversation-submission"
+name = "Conversation submission and reply port"
+owner = "run"
+meaning = "What Edge submits to Run (events and messages for an office) and the ports Run answers through (responder, messaging bot, platform info)"
+contract = [
+  "src/runtime/types.ts#ConversationEvent",
+  "src/runtime/types.ts#ConversationMessage",
+  "src/runtime/types.ts#ConversationContext",
+  "src/runtime/types.ts#ConversationResponder",
+  "src/runtime/types.ts#ReplaceResponseOptions",
+  "src/runtime/types.ts#MessagingBot",
+  "src/runtime/types.ts#MessagingInfo",
+  "src/runtime/types.ts#MessagingEventHandler",
+  "src/runtime/types.ts#RunningSession",
+  "src/runtime/types.ts#HandleCompactCommandOptions",
+  "src/runtime/types.ts#HandleNewCommandOptions",
+  "src/runtime/types.ts#RunnerCacheControl",
+  "src/runtime/types.ts#GlobalRunnerCacheControl",
+  "src/runtime/conversation-input.ts#createConversationEvent",
+  "src/runtime/conversation-input.ts#createConversationMessage",
+]
+consumers = ["edge"]
+tests = ["src/test/adapters-intake.test.ts", "src/test/session-runtime.test.ts"]
+
+[[concepts]]
+id = "session-routing"
+name = "Session routing"
+owner = "run"
+meaning = "Which session of an office a platform message belongs to: session keys, thread suffixes, and thread registration"
+contract = [
+  "src/sessions/session-key.ts#deriveSessionKey",
+  "src/sessions/session-key.ts#resolveChatSessionKey",
+  "src/sessions/session-key.ts#makeThreadSessionKey",
+  "src/sessions/session-key.ts#isThreadSessionKey",
+  "src/sessions/session-key.ts#threadSuffixOf",
+  "src/sessions/session-key.ts#conversationIdOf",
+  "src/sessions/session-key.ts#assertSessionKeyBelongsToConversation",
+  "src/sessions/session-key.ts#withScheduledEventSession",
+  "src/sessions/chat-history-sync.ts#registerThreadSession",
+]
+consumers = ["edge"]
+tests = ["src/test/session-key.test.ts", "src/test/chat-history-sync.test.ts"]
+
+[[concepts]]
+id = "scheduled-events"
+name = "Scheduled event records"
+owner = "run"
+meaning = "The record format of scheduled events and the store interface Edge edits them through"
+contract = [
+  "src/events/types.ts#EventStore",
+  "src/events/types.ts#EventScheduleSink",
+  "src/events/index.ts#parseEventPayload",
+  "src/events/index.ts#validateEventFilename",
+]
+consumers = ["edge"]
+tests = ["src/test/event-format.test.ts", "src/test/events.test.ts"]
+
+[[concepts]]
+id = "turn-driver"
+name = "Turn driver"
+owner = "pi"
+meaning = "Executing one accepted turn with Pi: the runner interface Run calls, its options, compaction, models, MCP server shape, and run events"
+contract = [
+  "src/harness/types.ts#PiAgentWrapper",
+  "src/harness/types.ts#CompactOutcome",
+  "src/harness/types.ts#CreateRunnerOptions",
+  "src/harness/types.ts#RunEventPublisher",
+  "src/harness/types.ts#McpServerConfig",
+  "src/harness/models.ts#MikanModels",
+]
+consumers = ["run"]
+tests = ["src/test/harness-runner.test.ts", "src/test/runner-rollback.test.ts"]
+
+[[concepts]]
+id = "session-transcript"
+name = "Session transcript"
+owner = "pi"
+meaning = "Pi's transcript entries, which Run reads but whose format Pi owns"
+contract = ["src/sessions/types.ts#SessionEntry", "src/sessions/types.ts#ImportedSessionEntry"]
+consumers = ["run"]
+tests = ["src/test/office-sessions.test.ts"]
+
+[[concepts]]
+id = "execution-plan"
+name = "Execution plan"
 owner = "sandbox"
-consumers = ["harness"]
-interface = "pi-durable ExecutionEnv, SandboxAdapter"
-docs = "src/sandbox/README.md"
+meaning = "The container, its mounts, and its resource key that Run hands to the sandbox"
+contract = ["src/sandbox/types.ts#ExecutionPlan", "src/sandbox/types.ts#ContainerMount"]
+consumers = ["run"]
+tests = ["src/test/execution-resolver.test.ts", "src/test/provisioner.test.ts"]
 
-[[seams]]
-id = "session-store"
-owner = "sessions"
-consumers = ["conversation-runtime", "harness"]
-interface = "session-key policy, managed session store"
-docs = "src/sessions/README.md"
-
-[[seams]]
-id = "vault-resolution"
+[[concepts]]
+id = "credential-store"
+name = "Credential store"
 owner = "vault"
-consumers = ["harness", "web-adapter"]
-interface = "VaultManager"
-docs = "src/vault/README.md"
+meaning = "The vault interface through which credentials are stored and resolved"
+contract = ["src/vault/types.ts#VaultManager"]
+consumers = ["edge", "run"]
+tests = ["src/test/vault.test.ts"]
 
-[[seams]]
-id = "command-inventory"
-owner = "commands"
-consumers = ["platform-adapters", "conversation-runtime"]
-interface = "COMMAND_MANIFEST"
-docs = "src/adapters/commands/README.md"
-
-[[seams]]
-id = "event-protocol"
-owner = "events"
-consumers = ["harness", "web-adapter"]
-interface = "EventStore, OfficeEventStore, EventScheduler, buildEventPayload, parseEventPayload, BackgroundJobs, BackgroundJobSink"
-docs = "src/events/README.md"
-
-# Resources record global ownership and security classification. Paths are
-# conceptual locations; detailed layouts belong to the owning module docs.
-
-[[resources]]
-id = "workspace-root"
-authority = "office"
-scope = "deployment"
-classification = "shared-workspace-data"
-docs = "src/sandbox/README.md#workspace-mounts"
-
-[[resources]]
-id = "office-directory"
-authority = "office"
-scope = "conversation"
-classification = "conversation-data"
-docs = "src/office/README.md"
-
-[[resources]]
-id = "state-dir"
-authority = "configuration"
-scope = "deployment"
-classification = "host-private"
-docs = "src/settings/README.md#state-directory"
-
-[[resources]]
-id = "migration-record"
-authority = "state-migrations"
-scope = "deployment"
-classification = "host-authoritative"
-docs = "src/migrations/README.md"
-
-[[resources]]
-id = "office-registry"
-authority = "office"
-scope = "deployment"
-classification = "host-authoritative"
-docs = "src/office/README.md"
-
-[[resources]]
-id = "settings"
-authority = "configuration"
-scope = "deployment-and-conversation"
-classification = "host-authoritative"
-docs = "src/settings/README.md"
-
-[[resources]]
-id = "session-files"
-authority = "sessions"
-scope = "session"
-classification = "conversation-data"
-docs = "src/sessions/README.md"
-
-[[resources]]
-id = "platform-log"
-authority = "platform-adapters"
-scope = "conversation"
-classification = "conversation-data"
-docs = "src/adapters/README.md"
-
-[[resources]]
-id = "workspace-projection"
-authority = "office"
-scope = "conversation-runtime"
-classification = "authorized-view"
-docs = "src/office/README.md"
-
-[[resources]]
-id = "vault-store"
-authority = "vault"
-scope = "credential-key"
-classification = "credential"
-docs = "src/vault/README.md"
-
-[[resources]]
-id = "openconnector-runtime-token"
-authority = "harness"
-scope = "conversation"
-classification = "credential"
-docs = "src/harness/README.md"
-
-[[resources]]
-id = "runner-state"
-authority = "conversation-runtime"
-scope = "office-and-session"
-classification = "ephemeral"
-docs = "src/runtime/README.md"
-
-[[resources]]
-id = "events-bus"
-authority = "events"
-scope = "conversation"
-classification = "host-authoritative"
-docs = "src/events/README.md#location-and-access"
-
-[[resources]]
-id = "job-records"
-authority = "events"
-scope = "conversation"
-classification = "host-authoritative"
-docs = "src/events/README.md#background-jobs"
-
-[[flows]]
-id = "boot"
-path = [
-  "composition-root",
-  "observability",
-  "office",
-  "configuration",
-  "conversation-runtime",
-  "platform-adapters",
-  "web-adapter",
-  "events",
-]
-docs = "src/cli/README.md"
-
-[[flows]]
-id = "conversation-run"
-path = [
-  "platform-adapters",
-  "conversation-intake",
-  "conversation-runtime",
-  "harness",
-  "platform-adapters",
-]
-docs = "src/runtime/README.md"
-
-[[flows]]
-id = "execution-resolution"
-path = ["harness", "office", "harness", "vault", "sandbox"]
-docs = "src/harness/README.md#run-lifecycle"
-
-[[flows]]
-id = "scheduled-text-event"
-path = ["events", "platform-adapters", "conversation-runtime", "harness", "platform-adapters"]
-docs = "src/events/README.md#lifecycle"
-
-[[invariants]]
-id = "identity-office-address"
-owners = ["office"]
-applies_to = ["platform-adapters", "conversation-runtime", "sessions", "vault"]
-docs = "docs/adr/0005-office-address-identity.md"
-adr = "docs/adr/0005-office-address-identity.md"
-
-[[invariants]]
-id = "identity-office-key"
-owners = ["office"]
-applies_to = ["configuration", "sessions", "vault"]
-docs = "src/office/README.md#contracts"
-adr = "docs/adr/0005-office-address-identity.md"
-
-[[invariants]]
-id = "office-record-before-directory"
-owners = ["office"]
-applies_to = ["office-registry", "office-directory"]
-docs = "src/test/office-layout.test.ts"
-
-[[invariants]]
-id = "runtime-composite-identity"
-owners = ["conversation-runtime", "sessions"]
-applies_to = ["runner-state", "session-files"]
-docs = "docs/adr/0005-office-address-identity.md"
-
-[[invariants]]
-id = "intake-order"
-owners = ["conversation-intake"]
-applies_to = ["platform-adapters", "conversation-runtime"]
-docs = "src/adapters/README.md#contracts"
-
-[[invariants]]
-id = "session-serialization"
-owners = ["conversation-runtime"]
-applies_to = ["runner-state"]
-docs = "src/test/session-lifecycle.test.ts"
-
-[[invariants]]
-id = "process-shutdown-order"
-owners = ["composition-root", "platform-adapters", "web-adapter", "events", "conversation-runtime"]
-applies_to = ["platform-adapters", "web-adapter", "events", "events-bus", "runner-state"]
-docs = "src/cli/README.md"
-
-[[invariants]]
-id = "runner-materialization-rollback"
-owners = ["harness", "sessions"]
-applies_to = ["runner-state", "mcp-tools", "session-files"]
-docs = "src/test/runner-rollback.test.ts"
-
-[[invariants]]
-id = "run-settlement"
-owners = ["conversation-runtime", "harness"]
-applies_to = ["runner-state", "platform-adapters"]
-docs = "src/runtime/README.md#contracts"
-
-[[invariants]]
-id = "projection-coherence"
-owners = ["office"]
-applies_to = ["office", "office-directory", "workspace-projection", "harness", "sandbox"]
-docs = "src/harness/README.md#run-lifecycle"
-
-[[invariants]]
-id = "state-dir-host-only"
-owners = ["configuration"]
-applies_to = ["state-dir", "workspace-projection", "vault-store"]
-docs = "docs/adr/0016-host-sandbox-trust-boundary.md"
-
-[[invariants]]
-id = "execution-policy-enforcement"
-owners = ["harness", "sandbox"]
-applies_to = ["workspace-projection"]
-docs = "src/sandbox/README.md#workspace-mounts"
-
-[[invariants]]
-id = "credential-least-authority"
-owners = ["harness", "vault"]
-applies_to = ["vault-store", "sandbox"]
-docs = "src/vault/README.md#identity-model-which-credentials-a-conversation-gets"
-
-[[invariants]]
-id = "mcp-conversation-authority"
-owners = ["harness", "conversation-runtime"]
-applies_to = ["mcp-tools", "openconnector-runtime-token", "office", "runner-state"]
-docs = "src/harness/README.md#host-mcp-capabilities"
-
-[[invariants]]
-id = "settings-runner-coherence"
-owners = ["configuration", "conversation-runtime"]
-applies_to = ["settings", "runner-state"]
-docs = "src/test/settings-apply.test.ts"
-
-[[invariants]]
-id = "session-format-compatibility"
-owners = ["sessions", "harness"]
-applies_to = ["session-files"]
-docs = "src/sessions/README.md"
-
-# Deviations make current implementation limits visible without changing the
-# accepted target model in prose or ADRs.
-
-[[deviations]]
-id = "runtime-resource-identity"
-status = "open"
-affects = ["sandbox", "office"]
-docs = "docs/adr/0005-office-address-identity.md"
-adr = "docs/adr/0005-office-address-identity.md"
+# The Identity block has no files until credentials commit B1 adds its owner.
+[[allowances]]
+id = "identity-empty"
+block = "identity"
+rule = "empty-block"
+expires = "B1"

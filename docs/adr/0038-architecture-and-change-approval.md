@@ -58,6 +58,15 @@ Before dispatch the **manager** names changed blocks/contracts (or “none”), 
 
 Planning estimate **against the credentials tip**: 150–250 production lines removed, 120–200 added (exclude pure moves, generated docs and tests). Not a deletion quota: if the estimate or contract no longer fits, stop and rebrief. **Must not change:** personal-only grants on the sender’s own message; per-conversation/per-sender credentialed containers; no personal credentials for jobs, schedules, events, buttons or session links; manual stop → remove managed containers → start upgrade. No rollout in this work.
 
+### Amendment 2026-12-11: Milestone C
+
+The owner approved two changes to the sequencing:
+
+- Phase A includes pure mechanical moves of misplaced declarations.
+- Milestone C follows Phase B.
+
+Every cross-block import or environment read that the rules reject when Phase A lands is listed in `src/test/architecture-ledger.ts`. Each entry names its consumer file, defining module, symbol, reason, accountable block, and removal milestone. A B1–B4 milestone appears only where that credentials commit owns the fix; everything else is Milestone C. CI fails on a new entry and on a stale one. Milestone C is done when the ledger holds no entry; it has no unscheduled or permanent exceptions.
+
 ## Removal condition
 
 None: this records how mikan's code is owned and how changes are approved; it adds no feature.
