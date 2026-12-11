@@ -495,6 +495,7 @@ async function startPersonalVault(): Promise<void> {
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
+      readEffectGeneration: () => undefined,
       claimEffect: () => undefined,
     });
     personalVaultPoll = setInterval(() => {

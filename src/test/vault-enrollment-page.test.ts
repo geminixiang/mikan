@@ -117,6 +117,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       };
     },
     installPrivateSelection() {},
+    readEffectGeneration: () => undefined,
     claimEffect: () => undefined,
   };
   const kernel = await mountPersonalVault(opts);

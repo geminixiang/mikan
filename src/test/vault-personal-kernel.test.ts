@@ -110,6 +110,13 @@ async function fixture(
   const work = receipt.actual;
   const invocation = {};
   const effect = {};
+  const pins = new WeakMap<object, string>();
+  const claimed: object[] = [];
+  function pin(receiptEffect: object, action: object) {
+    const generation = Reflect.get(action, "grantGeneration");
+    if (typeof generation === "string" && !pins.has(receiptEffect))
+      pins.set(receiptEffect, generation);
+  }
   if (!engine) work.attachEngine("fixture-instance", 1);
   let office = "dm-one";
   let kind = "direct";
@@ -170,7 +177,9 @@ async function fixture(
       receive = handler;
     },
     readReceipt,
+    readEffectGeneration: (e: object) => pins.get(e),
     claimEffect: (e: object, w: object, action: string) => {
+      claimed.push(e);
       if (engine) {
         engine.claims.push(e);
         return undefined;
@@ -196,6 +205,8 @@ async function fixture(
     },
     stateDir,
     effect,
+    pin,
+    claimed,
     setReceipt: (changes: { office?: string; origin?: string; kind?: string; peer?: string }) => {
       office = changes.office ?? office;
       origin = changes.origin ?? origin;
@@ -284,6 +295,10 @@ test("a retained action checks the executing task before claiming even an inert 
         if (api.conversationId === ownerConversation) {
           const selection = await f.select();
           retained = selection.boundActions[0];
+          if (retained) {
+            f.pin(own, retained);
+            f.pin(foreign, retained);
+          }
           ready();
           await release;
           await retained?.invoke(own);
@@ -371,6 +386,7 @@ test("an enrolled action calls only the attested connection, never a retargeted 
   const f = await fixture();
   await f.enroll();
   const action = (await f.select()).boundActions[0]!;
+  f.pin(f.effect, action);
   expect((await action.invoke(f.effect)).outcome).toBe("ok");
   f.oc.accounts.reverse();
   f.oc.accounts[0] = { ...f.oc.accounts[0]!, alias: "alice" };
@@ -392,6 +408,7 @@ test("forget during an already dispatched action withholds the result and blocks
   await f.enroll();
   const action = (await f.select()).boundActions[0]!;
   const wait = f.holdReply();
+  f.pin(f.effect, action);
   const pending = action.invoke(f.effect);
   await wait.submitted;
   await f.forget();
@@ -407,6 +424,24 @@ test("missing connector never substitutes a default", async () => {
   await f.enroll();
   expect((await f.select()).labels).toEqual([]);
 });
+test.each(["substituted generation", "forget", "rotate"] as const)(
+  "rejects an effect pinned before %s without claiming it",
+  async (change) => {
+    const f = await fixture();
+    await f.enroll();
+    const selected = (await f.select()).boundActions[0]!;
+    f.pin(f.effect, selected);
+    if (change === "forget") await f.forget();
+    else await f.enroll();
+    const dispatch =
+      change === "substituted generation" ? (await f.select()).boundActions[0]! : selected;
+    expect((await dispatch.invoke(f.effect)).outcome).toBe("denied");
+    expect(f.claimed).toEqual([]);
+    expect(f.oc.dispatches).toHaveLength(0);
+    expect(typeof Reflect.get(selected, "grantGeneration")).toBe("string");
+    expect(Object.keys(selected)).not.toContain("grantGeneration");
+  },
+);
 test.each(["forget", "rotate"] as const)(
   "%s invalidates an outstanding lease",
   async (operation) => {

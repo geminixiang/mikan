@@ -25,7 +25,13 @@ import { enrollmentNotices, type NoticeDestination } from "./enrollment-notices.
 import { privateDatabase } from "./private-database.js";
 
 type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
-type Selected = Awaited<ReturnType<Selection["port"]["select"]>>;
+type BrokerSelection = Awaited<ReturnType<Selection["port"]["select"]>>;
+interface Selected {
+  readonly labels: readonly string[];
+  readonly boundActions: readonly (BrokerSelection["boundActions"][number] & {
+    readonly grantGeneration: string;
+  })[];
+}
 type BrokerOptions = Parameters<typeof createOpenConnectorSelection<object, object>>[0];
 interface Owner {
   platform: string;
@@ -75,6 +81,7 @@ interface Options extends ParametersOfJournal {
   };
   installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
   readReceipt(actual: object): Receipt | undefined;
+  readEffectGeneration(effect: object): string | undefined;
   claimEffect(
     effect: object,
     work: object,
@@ -413,8 +420,18 @@ function mountInvocations({
           live() && row(scope, family.family, "linked")?.version === grant.version
             ? grant
             : undefined,
-        claimEffect: (effect, action, version) =>
-          options.claimEffect(effect, work, action, version),
+        claimEffect: (effect, action, version) => {
+          const pinned = options.readEffectGeneration(effect);
+          if (
+            !pinned ||
+            !live() ||
+            pinned !== version ||
+            pinned !== record.version ||
+            pinned !== row(scope, family.family, "linked")?.version
+          )
+            return;
+          return options.claimEffect(effect, work, action, version);
+        },
       });
       const id = JSON.stringify([scope, family.family]);
       let set = leases.get(id);
@@ -432,13 +449,20 @@ function mountInvocations({
         const selected = await lease.port.select(work);
         for (const action of selected.boundActions)
           actions.push(
-            Object.freeze({
-              label: action.label,
-              invoke: async (effect: object) =>
-                (await binding.ownsInvocation()) && live()
-                  ? action.invoke(effect)
-                  : { outcome: "denied" as const, text: "Work no longer authorized" },
-            }),
+            Object.freeze(
+              Object.defineProperty(
+                {
+                  grantGeneration: record.version,
+                  label: action.label,
+                  invoke: async (effect: object) =>
+                    (await binding.ownsInvocation()) && live()
+                      ? action.invoke(effect)
+                      : { outcome: "denied" as const, text: "Work no longer authorized" },
+                },
+                "grantGeneration",
+                { enumerable: false },
+              ),
+            ),
           );
       } catch {
         await lease.revoke();
