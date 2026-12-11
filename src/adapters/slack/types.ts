@@ -1,4 +1,4 @@
-import type { IngressIdentity } from "../types.js";
+import type { ConnectNativeSource } from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
 import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../../office/types.js";
 import type { Workspace } from "../../office/types.js";
@@ -8,7 +8,7 @@ export interface SlackWebApi {
   auth: Pick<WebClient["auth"], "test">;
   chat: Pick<WebClient["chat"], "postMessage" | "postEphemeral" | "update" | "delete">;
   conversations: Pick<WebClient["conversations"], "open" | "history" | "replies" | "list" | "info">;
-  users: Pick<WebClient["users"], "list">;
+  users: Pick<WebClient["users"], "list"> & Partial<Pick<WebClient["users"], "info">>;
   reactions: Pick<WebClient["reactions"], "add">;
   files: Pick<WebClient["files"], "uploadV2">;
   apiCall: WebClient["apiCall"];
@@ -33,7 +33,7 @@ export interface SlackMessagingBotOptions {
   webApi?: SlackWebApi;
   socket?: SlackSocketConnection;
   fetch?: typeof fetch;
-  identity?: IngressIdentity;
+  connectLive?: ConnectNativeSource;
 }
 
 export type SlackResponderBot = Pick<

@@ -1,5 +1,5 @@
-import type { AdmissionBinding, Cause, Identity, Person } from "../identity/types.js";
-import type { TurnRecords } from "./turn-records.js";
+import type { TaskFence } from "../sessions/types.js";
+import type { Person } from "../identity/types.js";
 import type { McpServerConfig, RunEventPublisher } from "../harness/types.js";
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
 import type { CreateRunnerOptions, PiAgentWrapper } from "../harness/types.js";
@@ -24,6 +24,7 @@ export interface SessionLifecycleOptions {
 }
 
 export interface ConversationRuntimeState {
+  retireActiveWork?: () => void;
   address: OfficeAddress;
   sessionKey: string;
   running: boolean;
@@ -52,6 +53,7 @@ export interface SessionStateOptions {
 }
 
 export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
+  retireEngine?(instance: string): void;
   models: MikanModels;
   openConnector?: McpServerConfig;
   eventScheduler?: () => EventScheduleSink | undefined;
@@ -59,11 +61,6 @@ export interface ConversationRuntimeOptions extends Omit<CommandServices, "runti
   platformToolPackFactories?: readonly PlatformToolPackFactory[];
   runnerFactory?: RunnerFactory;
   runEvents?: RunEventPublisher;
-  identity?: Pick<
-    Identity,
-    "isPersonal" | "causeOwner" | "causeOffice" | "persistenceFor" | "recoveryFor"
-  >;
-  turnRecords?: TurnRecords;
 }
 
 export interface ConversationRuntime
@@ -86,6 +83,7 @@ export interface ConversationMessage {
   threadTs?: string;
   requestId?: string;
   personal?: PersonalRun;
+  taskFence?: TaskFence;
   turnEntry?: TurnEntry;
 }
 
@@ -94,14 +92,9 @@ interface TurnEntry {
   data: Readonly<Record<string, string>>;
 }
 
-export interface PersonalRun {
+interface PersonalRun {
   vaultKey: string;
   owner: Person;
-}
-
-interface EventAdmission {
-  cause: Cause;
-  binding: AdmissionBinding;
 }
 
 export interface ReplaceResponseOptions {
@@ -164,7 +157,6 @@ export interface MessagingBot {
   ): void;
   enqueueEvent(event: ConversationEvent): boolean;
   conversationKindOf(conversationId: string): ConversationKind;
-  admissionOf?(event: ConversationEvent): EventAdmission | undefined;
   getMessagingInfo(): MessagingInfo;
   postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;
   postPrivateDiagnostic?(

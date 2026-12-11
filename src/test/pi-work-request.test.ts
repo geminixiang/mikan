@@ -14,7 +14,7 @@ import { expect, test } from "vitest";
 import {
   interruptedSubmissionTask,
   ownsInvocationTask,
-} from "../runtime/interrupted-submission.js";
+} from "../sessions/interrupted-submission.js";
 
 const pending = defineTask<null, { phase: "wait" }, null>({
   name: "fixture.pending",

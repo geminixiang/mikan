@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
+import type { BoundHostRecord, HostFacts } from "../identity/types.js";
+
 const nonempty = Type.String({ minLength: 1 });
 const anchorSchema = Type.Object(
   {
@@ -46,6 +48,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS inputs(ref TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS receipts(occurrence TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, route TEXT NOT NULL, instance TEXT NOT NULL, original TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS turns(work TEXT PRIMARY KEY, anchor TEXT NOT NULL, holder TEXT NOT NULL, fence INTEGER NOT NULL, settled INTEGER);
+  CREATE TABLE IF NOT EXISTS pi_sessions(work TEXT PRIMARY KEY, instance TEXT NOT NULL, conversation INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS effects(work TEXT NOT NULL, step INTEGER NOT NULL, ordinal INTEGER NOT NULL, digest TEXT NOT NULL, upstreamKey TEXT UNIQUE NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(work,step,ordinal));`;
 
 const currentRows = `FROM turns t JOIN receipts r ON r.work=t.work AND t.anchor=r.original
@@ -84,8 +87,10 @@ export function startTurnJournal(path: string) {
       throw error;
     }
   }
-  const bind = bindTurn({ db, epoch, isClosed: () => closed, transaction });
+  const records = new WeakMap<BoundHostRecord, () => HostFacts | undefined>();
+  const bind = bindTurn({ db, epoch, isClosed: () => closed, transaction }, records);
   return journalOperations({
+    facts: (record) => records.get(record)?.(),
     db,
     epoch,
     lease,
@@ -105,7 +110,10 @@ interface JournalContext {
   transaction<T>(body: () => T): T;
 }
 
-function bindTurn({ db, epoch, isClosed, transaction }: JournalContext) {
+function bindTurn(
+  { db, epoch, isClosed, transaction }: JournalContext,
+  records: WeakMap<BoundHostRecord, () => HostFacts | undefined>,
+) {
   return (anchor: Anchor, fence: number) => {
     const work = anchor.workId;
     const current = () =>
@@ -113,9 +121,48 @@ function bindTurn({ db, epoch, isClosed, transaction }: JournalContext) {
       !!db
         .prepare(`SELECT 1 ${currentRows} AND t.work=? AND t.holder=? AND t.fence=?`)
         .get(work, epoch, fence);
+    const record = Object.freeze({}) as BoundHostRecord;
+    records.set(record, () => {
+      const platform = anchor.platform;
+      if (!current() || (platform !== "slack" && platform !== "discord" && platform !== "telegram"))
+        return undefined;
+      return {
+        office: { platform, conversationId: anchor.privateOfficeId },
+        installation: anchor.installation,
+        owner: anchor.ownerUserId,
+        peer: anchor.privatePeerId,
+        occurrence: anchor.occurrenceId,
+        work,
+        stored: anchor.encodedCause,
+      };
+    });
     return Object.freeze({
+      record,
       anchor: Object.freeze(anchor),
       current,
+      attachEngine(instance: string, conversation: number) {
+        if (!instance || !Number.isSafeInteger(conversation) || conversation < 0 || !current())
+          return false;
+        return transaction(() => {
+          if (!current()) return false;
+          db.prepare("INSERT OR IGNORE INTO pi_sessions VALUES(?,?,?)").run(
+            work,
+            instance,
+            conversation,
+          );
+          return !!db
+            .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
+            .get(work, instance, conversation);
+        });
+      },
+      engineMatches(instance: string, conversation: number) {
+        return (
+          current() &&
+          !!db
+            .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
+            .get(work, instance, conversation)
+        );
+      },
       resetSession() {
         return (
           !isClosed() &&
@@ -142,64 +189,118 @@ function bindTurn({ db, epoch, isClosed, transaction }: JournalContext) {
           )
         );
       },
-      claimMutation(step: number, ordinal: number, digest: string) {
-        if (
-          isClosed() ||
-          !Number.isSafeInteger(step) ||
-          step < 0 ||
-          !Number.isSafeInteger(ordinal) ||
-          ordinal < 0 ||
-          !digest
-        )
-          return "refused";
-        return transaction(() => {
-          if (!current()) return "refused";
-          const row = db
-            .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=?")
-            .get(work, step, ordinal);
-          if (row) {
-            if (row.digest !== digest) return "refused";
-            if (row.outcome === "acknowledged") return "acknowledged";
-            db.prepare(
-              "UPDATE effects SET outcome='unknown' WHERE work=? AND step=? AND ordinal=? AND outcome='claimed'",
-            ).run(work, step, ordinal);
-            return "unknown";
-          }
-          db.prepare("INSERT INTO effects VALUES(?,?,?,?,?,'claimed')").run(
-            work,
-            step,
-            ordinal,
-            digest,
-            randomUUID(),
-          );
-          return "claimed";
-        });
-      },
-      acknowledge(step: number, ordinal: number, digest: string) {
-        return (
-          !isClosed() &&
-          transaction(
-            () =>
-              current() &&
-              db
-                .prepare(
-                  "UPDATE effects SET outcome='acknowledged' WHERE work=? AND step=? AND ordinal=? AND digest=? AND outcome='claimed'",
-                )
-                .run(work, step, ordinal, digest).changes === 1,
-          )
-        );
-      },
+      ...mutationClaims({ db, transaction, isClosed, current, work }),
     });
   };
 }
 
+function mutationClaims({
+  db,
+  transaction,
+  isClosed,
+  current,
+  work,
+}: Pick<JournalContext, "db" | "transaction" | "isClosed"> & { current(): boolean; work: string }) {
+  return {
+    claimMutation(step: number, ordinal: number, digest: string) {
+      if (
+        isClosed() ||
+        !Number.isSafeInteger(step) ||
+        step < 0 ||
+        !Number.isSafeInteger(ordinal) ||
+        ordinal < 0 ||
+        !digest
+      )
+        return "refused";
+      return transaction(() => {
+        if (!current()) return "refused";
+        const row = db
+          .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=?")
+          .get(work, step, ordinal);
+        if (row) {
+          if (row.digest !== digest) return "refused";
+          if (row.outcome === "acknowledged") return "acknowledged";
+          db.prepare(
+            "UPDATE effects SET outcome='unknown' WHERE work=? AND step=? AND ordinal=? AND outcome='claimed'",
+          ).run(work, step, ordinal);
+          return "unknown";
+        }
+        if (
+          db
+            .prepare(
+              "SELECT 1 FROM effects WHERE work=? AND digest=? AND outcome IN ('claimed','unknown')",
+            )
+            .get(work, digest)
+        )
+          return "unknown";
+        db.prepare("INSERT INTO effects VALUES(?,?,?,?,?,'claimed')").run(
+          work,
+          step,
+          ordinal,
+          digest,
+          randomUUID(),
+        );
+        return "claimed";
+      });
+    },
+    acknowledge(step: number, ordinal: number, digest: string) {
+      return (
+        !isClosed() &&
+        transaction(
+          () =>
+            current() &&
+            db
+              .prepare(
+                "UPDATE effects SET outcome='acknowledged' WHERE work=? AND step=? AND ordinal=? AND digest=? AND outcome='claimed'",
+              )
+              .run(work, step, ordinal, digest).changes === 1,
+        )
+      );
+    },
+  };
+}
+
 interface JournalOperations extends JournalContext {
+  facts(record: BoundHostRecord): HostFacts | undefined;
   lease: DatabaseSync;
   markClosed(): void;
   bind: ReturnType<typeof bindTurn>;
 }
 
+function recoverRecords({
+  db,
+  epoch,
+  transaction,
+  bind,
+  isClosed,
+}: Pick<JournalOperations, "db" | "epoch" | "transaction" | "bind" | "isClosed">) {
+  return function recover(platform?: string, installation?: string) {
+    if (isClosed()) return [];
+    return transaction(() =>
+      db
+        .prepare(
+          `SELECT t.work,t.anchor,t.fence,t.holder ${currentRows} AND t.holder<>? AND (? IS NULL OR json_extract(t.anchor,'$.platform')=?) AND (? IS NULL OR json_extract(t.anchor,'$.installation')=?)`,
+        )
+        .all(epoch, platform ?? null, platform ?? null, installation ?? null, installation ?? null)
+        .flatMap((row) => {
+          if (typeof row.anchor !== "string" || typeof row.fence !== "number") return [];
+          const anchor: unknown = JSON.parse(row.anchor);
+          if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
+            return [];
+          const fence = row.fence + 1;
+          const changed = db
+            .prepare(
+              "UPDATE turns SET holder=?, fence=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
+            )
+            .run(epoch, fence, row.work!, row.holder!, row.fence);
+          return changed.changes === 1 ? [bind(anchor, fence)] : [];
+        }),
+    );
+  };
+}
+
 function journalOperations({
+  facts,
   db,
   epoch,
   lease,
@@ -209,6 +310,7 @@ function journalOperations({
   bind,
 }: JournalOperations) {
   return Object.freeze({
+    facts,
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() &&
@@ -260,27 +362,18 @@ function journalOperations({
         return bind(anchor, 0);
       });
     },
-    recover() {
-      if (isClosed()) return [];
-      return transaction(() =>
-        db
-          .prepare(`SELECT t.work,t.anchor,t.fence,t.holder ${currentRows} AND t.holder<>?`)
-          .all(epoch)
-          .flatMap((row) => {
-            if (typeof row.anchor !== "string" || typeof row.fence !== "number") return [];
-            const anchor: unknown = JSON.parse(row.anchor);
-            if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
-              return [];
-            const fence = row.fence + 1;
-            const changed = db
-              .prepare(
-                "UPDATE turns SET holder=?, fence=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
-              )
-              .run(epoch, fence, row.work!, row.holder!, row.fence);
-            return changed.changes === 1 ? [bind(anchor, fence)] : [];
-          }),
-      );
+    retireEngine(instance: string) {
+      if (isClosed()) return;
+      transaction(() => {
+        db.prepare(
+          "UPDATE turns SET settled=? WHERE settled IS NULL AND work IN (SELECT work FROM pi_sessions WHERE instance=?)",
+        ).run(Date.now(), instance);
+        db.prepare(
+          "DELETE FROM sessions WHERE instance IN (SELECT r.instance FROM receipts r JOIN pi_sessions p ON p.work=r.work WHERE p.instance=?)",
+        ).run(instance);
+      });
     },
+    recover: recoverRecords({ db, epoch, transaction, bind, isClosed }),
     close() {
       if (isClosed()) return;
       markClosed();

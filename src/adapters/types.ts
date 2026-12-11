@@ -1,4 +1,3 @@
-import type { AdmissionBinding, Cause, Identity } from "../identity/types.js";
 import type {
   PublishedAttachment,
   ConversationLogMessage,
@@ -11,6 +10,30 @@ import type {
   ConversationEvent,
   MessagingEventHandler,
 } from "../runtime/types.js";
+
+import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
+export interface NativeDelivery {
+  text: string;
+  thread: string | null;
+  materialize(): Promise<readonly { name: string; workspaceFile: string }[]>;
+  reply(text: string): Promise<void>;
+}
+export interface NativeRecovery {
+  platform: string;
+  installation: string;
+  locate(
+    office: string,
+    thread: string | null,
+    occurrence: string,
+  ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
+}
+interface NativeSource {
+  recovery?: NativeRecovery;
+  evidence(actual: VerifiedInteraction): EdgeFacts | undefined;
+  delivery(actual: VerifiedInteraction): NativeDelivery | undefined;
+  install(receive: (actual: VerifiedInteraction) => Promise<void>): void;
+}
+export type ConnectNativeSource = (source: NativeSource) => void | Promise<void>;
 
 export type ChatResponseErrorOperation =
   | "respond"
@@ -149,7 +172,6 @@ export interface MessageIntakeOptions<TEvent extends ConversationEvent> {
   handler: MessagingEventHandler;
   bot: MessagingBot;
   createContext: (event: TEvent) => ConversationContext;
-  carryAdmission?: (from: TEvent, to: TEvent) => void;
   deferAttachmentsUntilRun?: boolean;
 }
 
@@ -159,7 +181,3 @@ export interface MarkdownTable {
   startLine: number;
   endLine: number;
 }
-
-export type IngressIdentity = Pick<Identity, "attestDM" | "bindAdmission">;
-
-export type IngressAdmission = Readonly<{ cause: Cause; binding: AdmissionBinding }>;

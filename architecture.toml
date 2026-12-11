@@ -69,6 +69,7 @@ files = [
   "src/harness/types.ts",
   "src/harness/tools/",
   "src/sessions/session-store.ts",
+  "src/sessions/interrupted-submission.ts",
   "src/sessions/compaction-summary.ts",
   "src/sessions/slot-pool.ts",
   "src/sessions/types.ts",
@@ -149,6 +150,36 @@ witness = "`src/adapters/slack/live-receipts.ts` retains the actual receipt inde
 tests = ["src/test/live-receipt-queue.test.ts"]
 
 [[concepts]]
+id = "run-record-handle"
+name = "BoundHostRecord"
+owner = "identity"
+meaning = "Run-private proof handle issued only over fenced journal records."
+contract = ["src/identity/types.ts#BoundHostRecord"]
+consumers = ["run"]
+witness = "runtime/turn-journal.ts"
+tests = ["src/test/run-interruption-journal.test.ts"]
+
+[[concepts]]
+id = "run-record-facts"
+name = "HostFacts"
+owner = "identity"
+meaning = "Inert recovery coordinates looked up through the private Run journal."
+contract = ["src/identity/types.ts#HostFacts"]
+consumers = ["run"]
+witness = "runtime/turn-journal.ts"
+tests = ["src/test/slack-run-control.test.ts"]
+
+[[concepts]]
+id = "pi-task-fence"
+name = "TaskFence"
+owner = "pi"
+meaning = "Host driver checks Run's current work and the Pi-owned generation and task chain before dispatch. Never exported to the model."
+contract = ["src/sessions/types.ts#TaskFence"]
+consumers = ["run"]
+witness = "sessions/session-store.ts"
+tests = ["src/test/pi-work-request.test.ts", "src/test/slack-run-control.test.ts"]
+
+[[concepts]]
 id = "identity-edge-facts"
 name = "EdgeFacts"
 owner = "identity"
@@ -196,8 +227,7 @@ id = "identity-person"
 name = "Person"
 owner = "identity"
 meaning = "Two immutable identity-owned values. Can compare/consume; cannot mint or upgrade. Non-personal causes carry no enrollment/selection authority."
-contract = []
-planned = ["Person"]
+contract = ["src/identity/types.ts#Person"]
 consumers = ["run", "vault"]
 witness = "`runtime/types.ts`; `8ffea48f:vault/credentials.ts:225–243`"
 tests = []

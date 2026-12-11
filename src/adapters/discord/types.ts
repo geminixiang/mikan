@@ -1,4 +1,4 @@
-import type { IngressIdentity } from "../types.js";
+import type { ConnectNativeSource } from "../types.js";
 import type {
   ApplicationCommandDataResolvable,
   Attachment,
@@ -35,6 +35,9 @@ export interface DiscordIncomingChannel {
 export type DiscordAttachmentSource = Pick<Attachment, "name" | "url">;
 
 export interface DiscordIncomingMessage {
+  webhookId?: string | null;
+  applicationId?: string | null;
+  system?: boolean;
   id: string;
   channelId: string;
   createdTimestamp: number;
@@ -101,7 +104,7 @@ export interface DiscordMessagingBotOptions {
   token: string;
   workspace: Workspace;
   client?: DiscordClient;
-  identity?: IngressIdentity;
+  connectLive?: ConnectNativeSource;
 }
 
 export type DiscordResponseBot = Pick<

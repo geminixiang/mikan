@@ -11,8 +11,8 @@ vi.mock("../harness/jev.js", async () => {
 import type { MessagingEventHandler } from "../runtime/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
-import { createIdentity } from "../identity/index.js";
-import type { Identity } from "../identity/types.js";
+import { receiptProbe } from "./native-receipt-probe.js";
+import type { ConnectNativeSource } from "../adapters/types.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import type {
   SlackRawMessage,
@@ -37,7 +37,9 @@ class FakeSlackSocket implements SlackSocketConnection {
   deliver(event: string, args: Omit<SlackSocketEventArgs, "ack">) {
     const ack = vi.fn(async () => {});
     const done = Promise.all(
-      (this.listeners.get(event) ?? []).map((listener) => listener({ ...args, ack })),
+      (this.listeners.get(event) ?? []).map((listener) =>
+        listener({ body: { team_id: "T1" }, ...args, ack }),
+      ),
     );
     return { ack, done };
   }
@@ -127,6 +129,10 @@ function fakeWebApi(): SlackWebApi {
       info: vi.fn(async () => ({ ok: true, channel: { is_im: true, user: dmPeer } })),
     },
     users: {
+      info: async () => ({
+        ok: true,
+        user: { id: "U1", team_id: "T1", is_bot: false, is_app_user: false },
+      }),
       list: vi.fn(async () => ({ ok: true, members: [{ id: "U1", name: "ann", is_bot: false }] })),
     },
     reactions: { add: ok },
@@ -137,7 +143,7 @@ function fakeWebApi(): SlackWebApi {
 
 let dmPeer = "U1";
 
-async function boot(handler = makeHandler(), identity?: Identity) {
+async function boot(handler = makeHandler(), connectLive?: ConnectNativeSource) {
   const web = fakeWebApi();
   const socket = new FakeSlackSocket();
   const bot = new SlackMessagingBot(handler, {
@@ -146,12 +152,14 @@ async function boot(handler = makeHandler(), identity?: Identity) {
     workspace,
     webApi: web,
     socket,
-    identity,
+    connectLive,
   });
   bots.push(bot);
   await bot.start();
   const deliver = (message: SlackRawMessage) =>
-    socket.deliver("message", { event: { ...message, channel: CHANNEL, channel_type: "channel" } });
+    socket.deliver("message", {
+      event: { type: "message", ...message, channel: CHANNEL, channel_type: "channel" },
+    });
   return { bot, web, socket, handler, deliver };
 }
 
@@ -425,21 +433,9 @@ test("history read on a join is recorded and never answered", async () => {
 
 describe("verified Slack intake", () => {
   async function verifiedBoot() {
-    let bot: SlackMessagingBot | undefined;
-    const identity = createIdentity({
-      evidence: (handle) => bot?.verifiedFacts(handle),
-      hostRecords: () => undefined,
-      clock: () => Date.now(),
-    });
-    const booted = await boot(makeHandler(), identity);
-    bot = booted.bot;
-    const admitted = (event: object) => {
-      const admission = booted.bot.admissionOf(event);
-      return admission && admission.binding.admits(admission.cause)
-        ? identity.isPersonal(admission.cause)
-        : undefined;
-    };
-    return { ...booted, admitted };
+    const probe = receiptProbe(dir);
+    const booted = await boot(makeHandler(), probe.connect);
+    return { ...booted, commits: probe.commits };
   }
 
   const dm = (socket: FakeSlackSocket, text: string, ts: string) =>
@@ -449,25 +445,23 @@ describe("verified Slack intake", () => {
 
   test("the IM peer's own live DM message is an admitted personal cause", async () => {
     dmPeer = "U1";
-    const { socket, handler, admitted } = await verifiedBoot();
+    const { socket, commits } = await verifiedBoot();
     await dm(socket, "hi", ago(0)).done;
-    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-    expect(admitted(runs(handler)[0]!)).toBe(true);
+    expect(commits).toHaveLength(1);
   });
 
   test("a DM whose platform-reported peer is someone else is not personal", async () => {
     dmPeer = "U2";
-    const { socket, handler, admitted } = await verifiedBoot();
+    const { socket, commits } = await verifiedBoot();
     await dm(socket, "hi", ago(0)).done;
-    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-    expect(admitted(runs(handler)[0]!)).toBe(false);
+    expect(commits).toHaveLength(0);
     dmPeer = "U1";
   });
 
   test("a channel mention is admitted but not personal", async () => {
-    const { deliver, handler, admitted } = await verifiedBoot();
+    const { deliver, handler, commits } = await verifiedBoot();
     await deliver(mention("in the channel")).done;
     await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-    expect(admitted(runs(handler)[0]!)).toBe(false);
+    expect(commits).toHaveLength(0);
   });
 });

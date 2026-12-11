@@ -1,21 +1,20 @@
-import type { Cause } from "../identity/types.js";
-import { officeKey, sameOffice } from "../office/index.js";
 import type {
   MessagingBot,
   ConversationContext,
   ConversationEvent,
   ConversationMessage,
-  PersonalRun,
   HandleCompactCommandOptions,
   HandleNewCommandOptions,
   RunningSession,
 } from "./types.js";
+import { officeKey } from "../office/index.js";
 import type { CompactOutcome } from "../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Office } from "../office/types.js";
 import { createRunner } from "../harness/runner.js";
 import type { PiAgentWrapper } from "../harness/types.js";
-import { isCommandText } from "../adapters/commands/manifest.js";
+import { loginReply, parseLoginCommand } from "../adapters/commands/login.js";
+import { isCommandText, matchCommand, slashForms } from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
 import type { CommandHandler, CommandServices } from "../adapters/commands/types.js";
 import { isPrivateConversation } from "../adapters/commands/utils.js";
@@ -66,6 +65,7 @@ import { isContinuedRunId } from "../harness/continued-run.js";
 type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
 
 function requestStop(state: ConversationRuntimeState): void {
+  state.retireActiveWork?.();
   state.stopRequested = true;
   state.runner.abort();
 }
@@ -96,11 +96,19 @@ async function postAbortNotice(
 
 export function createConversationRuntime<H, C>(
   options: ConversationRuntimeOptions,
-  intake?: Omit<LiveReceiptOptions<H, C>, "consume">,
+  intake?:
+    | Omit<LiveReceiptOptions<H, C>, "consume">
+    | ((install: (options: Omit<LiveReceiptOptions<H, C>, "consume">) => Promise<void>) => void),
 ): ConversationRuntime {
   return new ConversationRuntimeImpl(
     options,
-    intake ? (consume) => mountLiveReceipts({ ...intake, consume }) : undefined,
+    intake
+      ? (consume) => {
+          if (typeof intake === "function")
+            intake((binding) => mountLiveReceipts({ ...binding, consume }));
+          else mountLiveReceipts({ ...intake, consume });
+        }
+      : undefined,
   );
 }
 
@@ -113,28 +121,89 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   constructor(
     private readonly options: ConversationRuntimeOptions,
-    mount?: (consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<string>) => void,
+    mount?: (
+      consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<string | undefined>,
+    ) => void,
   ) {
     this.commandServices = { ...options, runtime: this };
     this.commandHandlers = defaultCommandHandlers(options.models);
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
   }
 
-  private async consumeLiveReceipt(input: ReceiptInput, actual: ReceiptRun): Promise<string> {
+  private liveCommandReply(
+    text: string,
+    actual: ReceiptRun,
+    address: OfficeAddress,
+  ): string | undefined {
+    if (actual.recovered || !actual.current()) return undefined;
+    if (matchCommand(text, slashForms("admin"), { stripMention: true })) {
+      if (!this.options.portalBaseUrl) return "Admin portal is not configured.";
+      const { token } = this.options.adminTokenStore.create({
+        platform: address.platform,
+        platformUserId: actual.userId,
+        conversationId: address.conversationId,
+      });
+      return this.options.portalBaseUrl + "/admin?token=" + token;
+    }
+    const login = parseLoginCommand(text);
+    return login
+      ? loginReply({ command: login, address, owner: actual.owner, services: this.options }).join(
+          "\n",
+        )
+      : undefined;
+  }
+
+  private async consumeLiveReceipt(
+    input: ReceiptInput,
+    actual: ReceiptRun,
+  ): Promise<string | undefined> {
     const { platform, conversationId, thread, workId, userId } = actual;
     if (platform !== "slack" && platform !== "discord" && platform !== "telegram")
       throw new Error("Unsupported private receipt");
     const address = { platform, conversationId } satisfies OfficeAddress;
+    if (!actual.current() || this.isShuttingDown) return undefined;
+    const commandReply = this.liveCommandReply(input.text, actual, address);
+    if (commandReply !== undefined) return commandReply;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
-    let response = "";
-    await this.sessions.enqueue(address, sessionKey, async () => {
+    const office = this.options.workspace.office(address);
+    let response: string | undefined;
+    const dispatch = async () => {
       if (this.isShuttingDown || !actual.current())
         throw new Error("Private work is no longer current");
+      if (actual.recovered) {
+        const engine = await SessionStore.engineRegistration(office, sessionKey, workId);
+        if (!engine || !actual.engineMatches(engine.instance, engine.conversation)) return;
+      }
       const lease = await this.acquireState({ address, sessionKey, trustModel: "membership" });
       try {
         if (!actual.current()) throw new Error("Private work is no longer current");
+        const engine = await SessionStore.engineRegistration(
+          office,
+          sessionKey,
+          actual.recovered ? workId : undefined,
+        );
+        const registered =
+          engine &&
+          (actual.recovered ? actual.engineMatches : actual.attachEngine)(
+            engine.instance,
+            engine.conversation,
+          );
+        if (actual.recovered && !registered) return;
         const message: ConversationMessage = {
           id: actual.occurrence,
+          personal: registered ? { vaultKey: officeKey(address), owner: actual.owner } : undefined,
+          taskFence:
+            registered && engine
+              ? {
+                  workId,
+                  instance: engine.instance,
+                  resume: actual.recovered,
+                  conversation: engine.conversation,
+                  current: actual.current,
+                  claim: actual.claim,
+                  acknowledge: actual.acknowledge,
+                }
+              : undefined,
           requestId: workId,
           address,
           sessionKey,
@@ -144,12 +213,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           text: input.text,
           attachments: [...input.attachments],
         };
+        lease.state.retireActiveWork = actual.retire;
+        lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
           await lease.state.runner.run(
             message,
             {
               respond: async (text) => {
-                response += text;
+                response = (response ?? "") + text;
               },
               replaceResponse: async (text) => {
                 response = text;
@@ -168,9 +239,13 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           );
         });
       } finally {
+        lease.state.retireActiveWork = undefined;
         lease.release();
       }
-    });
+    };
+    await this.sessions.enqueue(address, sessionKey, () =>
+      actual.recovered ? SessionStore.whileCheckingInterruption(office, dispatch) : dispatch(),
+    );
     return response;
   }
 
@@ -271,6 +346,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   ): Promise<void> {
     const conversationId = address.conversationId;
     const office = this.options.workspace.office(address);
+    const previous = await SessionStore.engineRegistration(office, sessionKey);
+    if (previous) this.options.retireEngine?.(previous.instance);
     await this.sessions.discardAndWait(address, sessionKey);
     await this.chatSessionManager.resetSession({ office, sessionKey });
 
@@ -374,7 +451,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           await context.responder.setTyping(true);
           await context.responder.setWorking(true);
           try {
-            const message = this.admitTurn(event, bot, context, sessionKey);
+            const message = {
+              ...context.message,
+              personal: undefined,
+              taskFence: undefined,
+              turnEntry: {
+                type: RUN_CAUSE_CUSTOM_TYPE,
+                data: { messageId: context.message.id, userId: context.message.userId },
+              },
+            };
             return await state.runner.run(message, context.responder, context.platform);
           } finally {
             await context.responder.setWorking(false);
@@ -388,70 +473,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     } finally {
       recordGauge("agent.sessions.active", this.sessions.settlementCount() - 1);
     }
-  }
-
-  private admittedCause(event: ConversationEvent, bot: MessagingBot): Cause | undefined {
-    const admission = bot.admissionOf?.(event);
-    return admission?.binding.admits(admission.cause) ? admission.cause : undefined;
-  }
-
-  private personalRun(event: ConversationEvent, cause: Cause | undefined): PersonalRun | undefined {
-    const identity = this.options.identity;
-    if (!identity || !cause || !identity.isPersonal(cause)) return undefined;
-    const office = identity.causeOffice(cause);
-    const owner = identity.causeOwner(cause);
-    if (!owner || !sameOffice(office, event.address)) return undefined;
-    return { vaultKey: officeKey(office), owner };
-  }
-
-  private restoredCause(office: Office, sessionKey: string): Cause | undefined {
-    const { identity, turnRecords } = this.options;
-    const record = turnRecords?.openInterrupted(office, sessionKey);
-    if (!identity || !record) return undefined;
-    try {
-      return identity.recoveryFor(record).restoreCause();
-    } catch (error) {
-      log.logWarning(
-        `[${office.address.conversationId}] Interrupted turn has no valid cause record`,
-        errorMessage(error),
-      );
-      return undefined;
-    }
-  }
-
-  private admitTurn(
-    event: ConversationEvent,
-    bot: MessagingBot,
-    context: ConversationContext,
-    sessionKey: string,
-  ): ConversationMessage {
-    const office = this.options.workspace.office(event.address);
-    const continued = isContinuedRunId(event.ts);
-    const cause = continued
-      ? this.restoredCause(office, sessionKey)
-      : this.admittedCause(event, bot);
-    const personal = this.personalRun(event, cause);
-    const { identity, turnRecords } = this.options;
-    if (!continued && turnRecords) {
-      if (personal && cause && identity) {
-        turnRecords.record(office, sessionKey, {
-          office: identity.causeOffice(cause),
-          installation: personal.owner.installation,
-          owner: personal.owner.user,
-          peer: personal.owner.user,
-          occurrence: event.requestId ?? event.ts,
-          work: context.message.id,
-          stored: identity.persistenceFor(cause).encodeCause(),
-        });
-      } else turnRecords.forget(office, sessionKey);
-    }
-    const userId = continued && personal ? personal.owner.user : context.message.userId;
-    return {
-      ...context.message,
-      userId,
-      personal,
-      turnEntry: { type: RUN_CAUSE_CUSTOM_TYPE, data: { messageId: context.message.id, userId } },
-    };
   }
 
   private async waitForParentSession(address: OfficeAddress, sessionKey: string): Promise<void> {
@@ -486,8 +507,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       commandText: event.text,
       privateConversation: isPrivateConversation(event),
       directConversation: event.conversationKind === "direct",
-      verifiedMessage: this.admittedCause(event, bot) !== undefined,
-      owner: this.personalRun(event, this.admittedCause(event, bot))?.owner,
+      verifiedMessage: false,
+      owner: undefined,
       messagingInfo: context.platform,
       services: this.commandServices,
     });

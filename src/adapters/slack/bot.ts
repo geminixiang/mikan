@@ -1,6 +1,4 @@
-import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
-import { VerifiedIngress } from "../verified-ingress.js";
-import type { IngressAdmission } from "../types.js";
+import { listenSlackReceipts } from "./live-receipts.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { SessionStore } from "../../sessions/session-store.js";
@@ -242,7 +240,7 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
-  private readonly ingress: VerifiedIngress;
+  readonly #connectLive: SlackMessagingBotOptions["connectLive"];
   private workspace: Workspace;
   private botToken: string;
   private botUserId: string | null = null;
@@ -281,7 +279,7 @@ export class SlackMessagingBot implements MessagingBot {
 
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
     this.handler = handler;
-    this.ingress = new VerifiedIngress(config.identity);
+    this.#connectLive = config.connectLive;
     this.workspace = config.workspace;
     this.botToken = config.botToken;
     this.fetchFn = config.fetch ?? ((input, init) => fetch(input, init));
@@ -323,11 +321,11 @@ export class SlackMessagingBot implements MessagingBot {
     log.logInfo(`Loaded ${this.channels.size} channels, ${this.users.size} users`);
     this.backfillChannelKinds();
 
+    await this.setupEventHandlers();
     await this.continueInterruptedRuns().catch((error) => {
       log.logWarning("Could not continue interrupted runs", errorMessage(error));
     });
 
-    this.setupEventHandlers();
     try {
       await this.socketClient.start();
     } catch (error) {
@@ -477,54 +475,6 @@ export class SlackMessagingBot implements MessagingBot {
       return;
     }
     await this.postEphemeralBlocks(conversationId, userId, text, [buildMrkdwnContextBlock(text)]);
-  }
-
-  admissionOf(event: object): IngressAdmission | undefined {
-    return this.ingress.admissionOf(event);
-  }
-
-  verifiedFacts(handle: VerifiedInteraction): EdgeFacts | undefined {
-    return this.ingress.facts(handle);
-  }
-
-  private async admitOccurrence(input: SlackInput, event: SlackEvent): Promise<void> {
-    if (!input.user || !this.teamId) return;
-    const peer = input.direct ? await this.directPeer(input.channel) : null;
-    this.ingress.admit(event, {
-      office: createOfficeAddress("slack", input.channel),
-      installation: this.teamId,
-      user: input.user,
-      peer: peer ?? null,
-      kind: input.direct ? "direct" : "shared",
-      occurrence: input.id,
-      origin:
-        input.authority === "own_message"
-          ? "own_message"
-          : input.delivery === "live"
-            ? "app"
-            : "history",
-    });
-  }
-
-  private async directPeer(channelId: string): Promise<string | undefined> {
-    const known = this.channels.get(channelId)?.peer;
-    if (known) return known;
-    try {
-      const result = await slackRetry(() =>
-        this.webClient.conversations.info({ channel: channelId }),
-      );
-      const channel = result.channel as { is_im?: boolean; user?: string } | undefined;
-      if (!channel?.is_im || !channel.user) return undefined;
-      const record = this.channels.get(channelId);
-      if (record) record.peer = channel.user;
-      return channel.user;
-    } catch (error) {
-      log.logWarning(
-        `[${channelId}] Could not verify the direct conversation's peer`,
-        errorMessage(error),
-      );
-      return undefined;
-    }
   }
 
   private async openDirectConversation(userId: string): Promise<string> {
@@ -920,7 +870,6 @@ export class SlackMessagingBot implements MessagingBot {
     };
     return processMessageIntake({
       eventBase: options.event as unknown as ConversationEvent,
-      carryAdmission: (from, to) => this.ingress.carry(from, to),
       addressed: options.addressed,
       magicWord: {
         addressed: options.magicWordAddressed,
@@ -1097,7 +1046,7 @@ export class SlackMessagingBot implements MessagingBot {
     await this.handler.handleEvent(event, this, context);
   }
 
-  private setupEventHandlers(): void {
+  private async setupEventHandlers(): Promise<void> {
     this.socketClient.on("error", (err: unknown) => {
       log.logWarning("Slack socket error", err ? String(err) : "");
     });
@@ -1119,7 +1068,30 @@ export class SlackMessagingBot implements MessagingBot {
         this.intake.run(() => handle(withLoggedAck(event, payload))),
       );
     on("app_mention", (payload) => this.handleMessageEvent(payload));
-    on("message", (payload) => this.handleMessageEvent(payload));
+    if (this.#connectLive) {
+      await this.#connectLive(
+        await listenSlackReceipts({
+          socket: { on },
+          web: {
+            auth: this.webClient.auth,
+            users: {
+              info: (args) =>
+                this.webClient.users.info
+                  ? this.webClient.users.info(args)
+                  : this.statusClient.users.info(args),
+            },
+            conversations: this.webClient.conversations,
+            chat: this.webClient.chat,
+          },
+          ordinaryChannel: (payload) => this.handleMessageEvent(payload),
+          publishFiles: (channel, files) =>
+            this.processAttachments(
+              channel,
+              files.map(({ id, name, url }) => ({ id, name, url_private_download: url })),
+            ),
+        }),
+      );
+    } else on("message", (payload) => this.handleMessageEvent(payload));
     on("slash_commands", (payload) => this.handleSlashCommand(payload));
     for (const event of UNUSED_AGENT_EVENTS) on(event, ({ ack }) => void ack());
     const blockAction = ({ body, ack }: SlackSocketEventArgs) =>
@@ -1235,7 +1207,6 @@ export class SlackMessagingBot implements MessagingBot {
       files: input.message.files,
       requestId: input.id,
     }) as SlackEvent & { sessionKey: string };
-    await this.admitOccurrence(input, event);
 
     const resumedRun =
       claim === "resumed" && input.delivery === "live" && receipts.decisionOf(input.id) === "run";
@@ -1494,7 +1465,6 @@ export class SlackMessagingBot implements MessagingBot {
       url_private_download?: string;
       url_private?: string;
     }>,
-    timestamp: string,
   ): Promise<PublishedAttachment[]> {
     const items = [];
     for (const file of files) {
@@ -1506,7 +1476,6 @@ export class SlackMessagingBot implements MessagingBot {
       items.push({
         name: file.name,
         nativeId: file.id ?? url,
-        timestampMs: Math.floor(parseFloat(timestamp) * 1000),
         download: (destPath: string) => this.downloadSlackFile(url, destPath),
       });
     }
@@ -1550,7 +1519,7 @@ export class SlackMessagingBot implements MessagingBot {
     let attachmentError: unknown;
     if (event.files) {
       try {
-        attachments = await this.processAttachments(event.channel, event.files, event.ts);
+        attachments = await this.processAttachments(event.channel, event.files);
       } catch (err) {
         attachmentError = err;
       }
@@ -1583,9 +1552,7 @@ export class SlackMessagingBot implements MessagingBot {
       });
       return;
     }
-    const attachments = message.files
-      ? await this.processAttachments(channel, message.files, ts)
-      : [];
+    const attachments = message.files ? await this.processAttachments(channel, message.files) : [];
     this.logToFile(channel, {
       date: new Date(parseFloat(ts) * 1000).toISOString(),
       ts,
@@ -1612,7 +1579,7 @@ export class SlackMessagingBot implements MessagingBot {
     files?: Array<{ name: string; url_private_download?: string; url_private?: string }>;
   }): Promise<PublishedAttachment[]> {
     const attachments = event.files
-      ? await this.processAttachments(event.channel, event.files, event.ts)
+      ? await this.processAttachments(event.channel, event.files)
       : [];
     const botName =
       event.username ?? event.bot_profile?.name ?? event.bot_profile?.real_name ?? event.bot_id;

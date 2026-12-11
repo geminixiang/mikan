@@ -28,6 +28,7 @@ import {
   type Registry,
   type Storage,
   type TaskId,
+  type ToolExecutionApi,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode";
@@ -42,6 +43,7 @@ import type {
   SessionContext,
   SessionEntry,
   SessionHeader,
+  TaskFence,
   SessionInspection,
   SessionListing,
   SessionExecution,
@@ -54,6 +56,7 @@ import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harne
 import * as log from "../log.js";
 import { compactionSummaryOf, wrapCompactionSummary } from "./compaction-summary.js";
 import { isThreadSessionKey } from "./session-key.js";
+import { interruptedSubmissionTask, ownsInvocationTask } from "./interrupted-submission.js";
 import { SlotPool } from "./slot-pool.js";
 import { errorMessage, isRecord, toJsonValue } from "../unknown-values.js";
 
@@ -75,7 +78,7 @@ const SessionDoc = defineDoc<SessionDocState>({
   checkpointWhen: () => false,
 });
 
-type SessionIndexRecord = Required<{
+type SessionIndexRecord = { instanceId?: string } & Required<{
   conversationId: number;
   id: string;
   createdAt: number;
@@ -876,6 +879,33 @@ export class SessionStore implements SessionInspection {
     return new SessionStore(storage, conversation, { id: randomUUID(), createdAt: Date.now() });
   }
 
+  static async whileCheckingInterruption(office: Office, run: () => Promise<void>) {
+    if (!existsSync(office.sessionsPath)) return;
+    const storage = await OfficeStorage.acquire(office.sessionsPath, true);
+    try {
+      await run();
+    } finally {
+      await storage.release();
+    }
+  }
+
+  static async engineRegistration(office: Office, key: string, interruptedWork?: string) {
+    if (!existsSync(office.sessionsPath)) return undefined;
+    return withOfficeStorage(office, (storage) =>
+      storage.harness.commit(async (tx) => {
+        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
+        if (!record) return undefined;
+        const conversation = record.conversationId as ConversationId;
+        if (
+          interruptedWork !== undefined &&
+          (await interruptedSubmissionTask(tx, conversation, interruptedWork)) === undefined
+        )
+          return undefined;
+        return { instance: record.instanceId ?? record.id, conversation };
+      }, context),
+    );
+  }
+
   static async exists(office: Office, key: string): Promise<boolean> {
     if (!existsSync(office.sessionsPath)) return false;
     return withOfficeStorage(office, async (storage) => (await storage.index())[key] !== undefined);
@@ -1002,6 +1032,28 @@ export class SessionStore implements SessionInspection {
     return structuredClone(this.header);
   }
 
+  async ownsToolInvocation(fence: TaskFence, api: ToolExecutionApi, callContext: typeof context) {
+    if (
+      this.closed ||
+      fence.conversation !== this.conversation.id ||
+      api.conversationId !== this.conversation.id
+    )
+      return false;
+    return api.commit(async (tx) => {
+      const index = await tx.doc(SessionIndexDoc);
+      if (
+        !Object.values(index.sessions).some(
+          (record) =>
+            record.id === this.header.id &&
+            (record.instanceId ?? record.id) === fence.instance &&
+            record.conversationId === api.conversationId,
+        )
+      )
+        return false;
+      return ownsInvocationTask(tx, api.conversationId, fence.workId, api.taskId);
+    }, callContext);
+  }
+
   getSessionId(): string {
     this.assertOpen();
     return this.header.id;
@@ -1120,6 +1172,12 @@ export class SessionStore implements SessionInspection {
 
   async reset(): Promise<void> {
     await this.mutate(async () => {
+      await this.conversation.commit(async (tx) => {
+        const index = await tx.doc(SessionIndexDoc);
+        for (const record of Object.values(index.sessions))
+          if (record.id === this.header.id && record.conversationId === this.conversation.id)
+            record.instanceId = randomUUID();
+      }, context);
       await this.conversation.reset(undefined, context);
       await this.conversation.commit(async (tx) => {
         (await tx.doc(CodemodeStoreDoc, this.conversation.id)).values = {};

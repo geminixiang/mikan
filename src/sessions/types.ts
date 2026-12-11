@@ -79,6 +79,15 @@ export interface SessionInspection {
   buildSessionContext(): Promise<SessionContext>;
 }
 
+export interface TaskFence {
+  readonly workId: string;
+  readonly instance: string;
+  readonly conversation: number;
+  readonly resume: boolean;
+  current(): boolean;
+  claim(task: number, digest: string): string;
+  acknowledge(task: number, digest: string): boolean;
+}
 export interface SessionHeader {
   id: string;
   createdAt: number;

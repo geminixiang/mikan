@@ -1,4 +1,4 @@
-import type { IngressIdentity } from "../types.js";
+import type { ConnectNativeSource } from "../types.js";
 import type { Api, BotError } from "grammy";
 import type { CallbackQuery, Message } from "grammy/types";
 import type { ConversationEvent } from "../../runtime/types.js";
@@ -32,7 +32,8 @@ export interface TelegramClient {
     | "sendChatAction"
     | "sendDocument"
     | "getFile"
-  >;
+  > &
+    Partial<Pick<Api, "getChat">>;
   catch(errorHandler: (error: BotError) => void): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -45,7 +46,7 @@ export interface TelegramMessagingBotOptions {
   workspace: Workspace;
   client?: TelegramClient;
   onPollingFailure?: (error: Error) => void;
-  identity?: IngressIdentity;
+  connectLive?: ConnectNativeSource;
 }
 
 export type TelegramResponseBot = Pick<

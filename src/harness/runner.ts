@@ -154,7 +154,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     address: message.address,
     userId: message.userId,
     trustModel: platform.trustModel,
-    personal: message.personal,
+    personal: undefined,
   });
   const { pathContext, projection } = decision;
   const memory = getMemory(projection);
@@ -289,14 +289,15 @@ async function driveSession(
   message: ConversationMessage,
   prepared: PreparedRunContext,
 ): Promise<void> {
-  if (isContinuedRunId(message.id)) {
-    await session.continueInterrupted();
+  if (message.taskFence?.resume || isContinuedRunId(message.id)) {
+    await session.continueInterrupted({ taskFence: message.taskFence });
     return;
   }
   await session.prompt(prepared.userMessage, {
     images: prepared.imageAttachments.length > 0 ? prepared.imageAttachments : undefined,
     budget: isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined,
     requestId: message.requestId,
+    taskFence: message.taskFence,
   });
 }
 

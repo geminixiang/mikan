@@ -19,7 +19,7 @@ import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { conversationIdOf } from "../sessions/session-key.js";
 
-import { createIdentity } from "../identity/index.js";
+import { receiptProbe } from "./native-receipt-probe.js";
 import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 import { createTelegramAdapters } from "../adapters/telegram/context.js";
 import {
@@ -234,26 +234,18 @@ describe("TelegramMessagingBot verified intake", () => {
 
   async function admitted(message: Message) {
     const handler = makeHandler();
-    let bot: TelegramMessagingBot | undefined;
-    const identity = createIdentity({
-      evidence: (handle) => bot?.verifiedFacts(handle),
-      hostRecords: () => undefined,
-      clock: () => Date.now(),
-    });
+    const probe = receiptProbe(workingDir);
     const client = new FakeTelegramClient({});
-    bot = new TelegramMessagingBot(handler, {
+    const bot = new TelegramMessagingBot(handler, {
       token: "T",
       workspace: createWorkspace({ root: workingDir, stateDir: workingDir }),
       client,
-      identity,
+      connectLive: probe.connect,
     });
     await bot.start();
     await client.deliverMessage(message);
     await bot.stop();
-    const admission = bot.admissionOf(handledEvent(handler));
-    return admission && admission.binding.admits(admission.cause)
-      ? identity.isPersonal(admission.cause)
-      : undefined;
+    return probe.commits.length === 1;
   }
 
   test("the sender's own private chat is an admitted personal cause", async () => {

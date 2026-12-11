@@ -1,6 +1,4 @@
-import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
-import { VerifiedIngress } from "../verified-ingress.js";
-import type { IngressAdmission } from "../types.js";
+import { connectNativeReceipts } from "../native-receipts.js";
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import {
@@ -55,7 +53,7 @@ import {
   withRetry,
 } from "../shared.js";
 import type { IncomingAttachment } from "../../office/types.js";
-import { COMMAND_MANIFEST } from "../commands/manifest.js";
+import { COMMAND_MANIFEST, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createDiscordAdapters } from "./context.js";
 import { errorMessage } from "../../unknown-values.js";
@@ -73,7 +71,8 @@ const discordRetry = <T>(fn: () => Promise<T>): Promise<T> =>
 export class DiscordMessagingBot implements MessagingBot {
   private client: DiscordClient;
   private handler: MessagingEventHandler;
-  private readonly ingress: VerifiedIngress;
+  readonly #connect: DiscordMessagingBotOptions["connectLive"];
+  #capture: Awaited<ReturnType<typeof connectNativeReceipts>> | undefined;
   private token: string;
   private workspace: Workspace;
   private botUserId: string | null = null;
@@ -86,7 +85,7 @@ export class DiscordMessagingBot implements MessagingBot {
 
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
     this.handler = handler;
-    this.ingress = new VerifiedIngress(options.identity);
+    this.#connect = options.connectLive;
     this.token = options.token;
     this.workspace = options.workspace;
     this.client =
@@ -111,6 +110,29 @@ export class DiscordMessagingBot implements MessagingBot {
           return;
         }
         this.botUserId = readyClient.user.id;
+        try {
+          if (this.#connect)
+            this.#capture = await connectNativeReceipts(this.#connect, {
+              platform: "discord",
+              installation: this.botUserId,
+              locate: async (channel, _thread, occurrence) => {
+                const dm = await this.client.channels.fetch(channel);
+                if (dm?.id !== channel || dm.type !== ChannelType.DM || !dm.recipientId)
+                  return undefined;
+                const actor = await this.client.users.fetch(dm.recipientId);
+                if (actor.id !== dm.recipientId || actor.bot !== false) return undefined;
+                return {
+                  peer: actor.id,
+                  reply: async (text) => {
+                    await this.postReply(channel, occurrence, text);
+                  },
+                };
+              },
+            });
+        } catch (error) {
+          reject(error);
+          return;
+        }
         this.startupTime = Date.now();
         log.logConnected("Discord");
         log.logInfo(`Discord bot started as ${readyClient.user.tag}`);
@@ -258,14 +280,6 @@ export class DiscordMessagingBot implements MessagingBot {
       const fileContent = readFileSync(filePath);
       await ch.send({ files: [{ attachment: fileContent, name: fileName }] });
     });
-  }
-
-  admissionOf(event: object): IngressAdmission | undefined {
-    return this.ingress.admissionOf(event);
-  }
-
-  verifiedFacts(handle: VerifiedInteraction): EdgeFacts | undefined {
-    return this.ingress.facts(handle);
   }
 
   async sendDirectMessage(userId: string, text: string): Promise<string> {
@@ -456,7 +470,7 @@ export class DiscordMessagingBot implements MessagingBot {
       void this.intake.run(() => this.handleInteractionCreate(interaction));
     });
     this.client.on(Events.MessageCreate, (message) => {
-      void this.intake.run(() => this.handleMessageCreate(message));
+      void this.intake.run(() => this.#handleMessageCreate(message));
     });
   }
 
@@ -549,7 +563,53 @@ export class DiscordMessagingBot implements MessagingBot {
     }
   }
 
-  private async handleMessageCreate(msg: DiscordIncomingMessage): Promise<void> {
+  async #submitDirect(msg: DiscordIncomingMessage, threadTs: string | undefined) {
+    if (!this.#capture) return false;
+    const installation = this.botUserId,
+      userId = msg.author.id,
+      conversationId = msg.channelId,
+      msgId = msg.id,
+      cleanedText = this.stripMessagingBotMention(msg.content);
+    const peer = msg.channel.recipientId;
+    if (
+      !installation ||
+      peer !== userId ||
+      msg.author.bot !== false ||
+      msg.webhookId ||
+      msg.applicationId ||
+      msg.system
+    )
+      return true;
+    if (isOrdinaryControl(cleanedText)) return false;
+    const files = new Map(
+      Array.from(
+        msg.attachments,
+        ([id, file]) => [id, { name: file.name, url: file.url }] as const,
+      ),
+    );
+    await this.#capture(
+      {
+        office: createOfficeAddress("discord", conversationId),
+        installation,
+        user: userId,
+        peer,
+        kind: "direct",
+        occurrence: msgId,
+        origin: "own_message",
+      },
+      {
+        text: cleanedText,
+        thread: threadTs ?? null,
+        materialize: () => this.processAttachments(conversationId, files),
+        reply: async (text) => {
+          await this.postReply(conversationId, msgId, text);
+        },
+      },
+    );
+    return true;
+  }
+
+  async #handleMessageCreate(msg: DiscordIncomingMessage): Promise<void> {
     if (msg.createdTimestamp < this.startupTime) return;
     if (msg.author.bot) return;
     const isDM = msg.channel.type === ChannelType.DM;
@@ -606,22 +666,9 @@ export class DiscordMessagingBot implements MessagingBot {
       userName,
       text: cleanedText,
     }) as DiscordEvent;
-    const installation = this.botUserId;
-    if (installation) {
-      this.ingress.admit(eventBase, {
-        office: createOfficeAddress("discord", conversationId),
-        installation,
-        user: userId,
-        peer: msg.channel.type === ChannelType.DM ? (msg.channel.recipientId ?? null) : null,
-        kind: conversationKind,
-        occurrence: msgId,
-        origin: "own_message",
-      });
-    }
-
+    if (isDM && (await this.#submitDirect(msg, threadTs))) return;
     await processMessageIntake({
       eventBase,
-      carryAdmission: (from, to) => this.ingress.carry(from, to),
       addressed,
       magicWord: { addressed, scopeFallback: "top-level" },
       busyPolicy: "queue",

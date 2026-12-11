@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { TaskFence } from "../sessions/types.js";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type {
@@ -72,6 +74,7 @@ interface RunTally {
 }
 
 interface RunOptions {
+  taskFence?: TaskFence;
   images?: ImageContent[];
   budget?: BudgetSettings;
   tools?: ToolRegistration[];
@@ -267,7 +270,34 @@ export class MikanAgentSession {
         );
       const attached = await this.attach();
       if (this.runAborted) return;
-      await this.installRunTools(attached, options?.tools ?? this.options.tools);
+      const tools = options?.tools ?? this.options.tools;
+      const fence = options?.taskFence;
+      const guarded = fence
+        ? tools.map((tool) => ({
+            ...tool,
+            execute: async (...args: Parameters<typeof tool.execute>) => {
+              const [, api, callContext] = args;
+              if (
+                !fence.current() ||
+                !(await this.sessionStore.ownsToolInvocation(fence, api, callContext)) ||
+                !fence.current()
+              )
+                throw new Error("Tool invocation is not owned by current work");
+              const digest = createHash("sha256")
+                .update(JSON.stringify([tool.name, args[0]]))
+                .digest("hex");
+              if (fence.claim(api.taskId, digest) !== "claimed")
+                throw new Error(
+                  "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
+                );
+              const result = await tool.execute(...args);
+              if (!fence.acknowledge(api.taskId, digest))
+                throw new Error("Work retired during tool dispatch");
+              return result;
+            },
+          }))
+        : tools;
+      await this.installRunTools(attached, guarded);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);

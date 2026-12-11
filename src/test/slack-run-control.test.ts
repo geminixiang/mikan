@@ -7,6 +7,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { beforeEach, afterEach, test, expect, vi } from "vitest";
 import { Type, type TSchema } from "typebox";
@@ -31,7 +32,9 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationMessage } from "../runtime/types.js";
-import { createTurnRecords } from "../runtime/turn-records.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import type { ConnectNativeSource } from "../adapters/types.js";
+import type { Cause } from "../identity/types.js";
 import { createIdentity } from "../identity/index.js";
 import type { EdgeFacts, Identity, VerifiedInteraction } from "../identity/types.js";
 import { MikanAgentSession } from "../harness/session.js";
@@ -69,7 +72,11 @@ class FakeSlackSocket implements SlackSocketConnection {
   async disconnect(): Promise<void> {}
 
   async deliver(event: string, payload: unknown): Promise<void> {
-    const args: SlackSocketEventArgs = { event: payload, ack: async () => {} };
+    const args: SlackSocketEventArgs = {
+      body: { team_id: "T1" },
+      event: { type: "message", ...(typeof payload === "object" ? payload : {}) },
+      ack: async () => {},
+    };
     await Promise.all((this.listeners.get(event) ?? []).map((listener) => listener(args)));
   }
 }
@@ -87,7 +94,13 @@ function fakeSlackWebApi(): SlackWebApi {
       list: async () => ({ ok: true, channels: [] }),
       info: async () => ({ ok: true, channel: { is_im: true, user: "U1" } }),
     },
-    users: { list: async () => ({ ok: true, members: [] }) },
+    users: {
+      list: async () => ({ ok: true, members: [] }),
+      info: async () => ({
+        ok: true,
+        user: { id: "U1", team_id: "T1", is_bot: false, is_app_user: false },
+      }),
+    },
     reactions: { add: ok },
     files: { uploadV2: async () => ({ ok: true, files: [] }) },
     apiCall: ok,
@@ -116,7 +129,6 @@ let faux: ReturnType<typeof fauxProvider>;
 let workspace: ReturnType<typeof createWorkspace>;
 let runtime: ReturnType<typeof createConversationRuntime>;
 let identity: Identity;
-let turnRecords: ReturnType<typeof createTurnRecords>;
 let services: ReturnType<typeof runtimeServices>;
 let ranMessages: ConversationMessage[];
 const testInteractions = new Map<VerifiedInteraction, EdgeFacts>();
@@ -175,10 +187,9 @@ beforeEach(async () => {
     },
   };
   ranMessages = [];
-  turnRecords = createTurnRecords();
   identity = createIdentity({
-    evidence: (handle) => testInteractions.get(handle) ?? bot?.verifiedFacts(handle),
-    hostRecords: (handle) => turnRecords.facts(handle),
+    evidence: (handle) => testInteractions.get(handle),
+    hostRecords: () => undefined,
     clock: () => Date.now(),
   });
   services = runtimeServices(workspace.stateDir);
@@ -187,8 +198,6 @@ beforeEach(async () => {
     models,
     ...services,
     portalBaseUrl: "https://example.com",
-    identity,
-    turnRecords,
     runnerFactory: async (options) => {
       const runner = await localRunnerFactory(options);
       const run = runner.run.bind(runner);
@@ -206,7 +215,6 @@ beforeEach(async () => {
     botToken: "test",
     workspace,
     webApi: fakeSlackWebApi(),
-    identity,
     socket,
   });
   await startAfterEpoch(bot);
@@ -242,22 +250,242 @@ async function dm(text: string, thread_ts?: string) {
   });
 }
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
-  const dispatch = vi.spyOn(runtime, "handleEvent");
-  const issue = vi.spyOn(services.adminTokenStore, "create");
-  await dm("/admin");
-  await vi.waitFor(() => expect(issue).toHaveBeenCalledTimes(1));
-  await socket.deliver("message", {
-    text: "/admin",
-    channel: "D123",
-    channel_type: "im",
-    user: "U1",
-    app_id: "APP",
-    ts: eventTs(),
+  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  let connectLive!: ConnectNativeSource;
+  const secure = createConversationRuntime<VerifiedInteraction, Cause>(
+    { workspace, models, ...services, portalBaseUrl: "https://example.com" },
+    (install) => {
+      connectLive = (source) => {
+        const issuer = createIdentity({
+          evidence: source.evidence,
+          hostRecords: () => undefined,
+          clock: Date.now,
+        });
+        install({
+          source,
+          journal,
+          attestDM: issuer.attestDM,
+          bindAdmission: issuer.bindAdmission,
+          causeOwner: issuer.causeOwner,
+          persistenceFor: issuer.persistenceFor,
+          queue: (work) => {
+            void work();
+          },
+        });
+      };
+    },
+  );
+  const web = fakeSlackWebApi();
+  const sent = vi.spyOn(web.chat, "postMessage");
+  const transport = new FakeSlackSocket();
+  const listener = new SlackMessagingBot(secure, {
+    workspace,
+    connectLive,
+    socket: transport,
+    webApi: web,
+    botToken: "test",
+    appToken: "test",
   });
-  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
-  await dispatch.mock.results[1]!.value;
-  expect(issue).toHaveBeenCalledTimes(1);
+  const issue = vi.spyOn(services.adminTokenStore, "create");
+  try {
+    await startAfterEpoch(listener);
+    const actual = {
+      text: "/admin",
+      channel: "D123",
+      channel_type: "im",
+      user: "U1",
+      ts: eventTs(),
+      thread_ts: "100.1",
+    };
+    await transport.deliver("message", actual);
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveBeenCalledWith({
+      channel: "D123",
+      thread_ts: "100.1",
+      text: expect.stringContaining("/admin?token="),
+    });
+    await transport.deliver("message", { ...actual, ts: eventTs(), app_id: "APP" });
+    await transport.deliver("message", actual);
+    expect(issue).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(1);
+  } finally {
+    await listener.stop();
+    await secure.shutdown();
+    journal.close();
+  }
 });
+
+test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as const)(
+  "real runtime restart checks %s journal state against the interrupted Pi submission",
+  async (fault) => {
+    const path = join(dir, "restart-journal.sqlite");
+    let restarted = false;
+    const invocations: string[] = [];
+    const slow: ToolRegistration<TSchema> = {
+      name: "interruption_probe",
+      description: "Restart fixture",
+      parameters: Type.Object({}),
+      execute: async (_args, _api, { abortSignal }) => {
+        invocations.push(restarted ? "second" : "first");
+        if (!restarted)
+          await new Promise<void>((_resolve, reject) =>
+            abortSignal?.addEventListener("abort", () => reject(new Error("store closed")), {
+              once: true,
+            }),
+          );
+        return { output: [{ type: "text", text: "ok" }], details: {} };
+      },
+    };
+    const open = vi.spyOn(SessionStore, "open");
+    async function start() {
+      const journal = startTurnJournal(path);
+      const pending: Promise<void>[] = [];
+      const messages: ConversationMessage[] = [];
+      let connectLive!: ConnectNativeSource;
+      const run = createConversationRuntime<VerifiedInteraction, Cause>(
+        {
+          workspace,
+          models,
+          ...services,
+          runnerFactory: async (options) => {
+            const agent = await localRunnerFactory(options);
+            const call = agent.run.bind(agent);
+            agent.run = (message, ...args) => {
+              messages.push(message);
+              return call(message, ...args);
+            };
+            return agent;
+          },
+          platformToolPackFactories: [
+            () => ({
+              tools: [
+                slow,
+                {
+                  name: "after_resume",
+                  description: "Read-only recovery fixture",
+                  parameters: Type.Object({}),
+                  execute: async () => {
+                    invocations.push("fresh");
+                    return { output: [{ type: "text" as const, text: "ok" }], details: {} };
+                  },
+                },
+              ],
+              bindRun: () => {},
+            }),
+          ],
+        },
+        (install) => {
+          connectLive = (source) => {
+            const issuer = createIdentity({
+              evidence: source.evidence,
+              hostRecords: journal.facts,
+              clock: Date.now,
+            });
+            return install({
+              source,
+              journal,
+              attestDM: issuer.attestDM,
+              bindAdmission: issuer.bindAdmission,
+              causeOwner: issuer.causeOwner,
+              persistenceFor: issuer.persistenceFor,
+              recoveryFor: issuer.recoveryFor,
+              queue: (commit) => {
+                pending.push(commit().catch(() => {}));
+              },
+            });
+          };
+        },
+      );
+      const transport = new FakeSlackSocket();
+      const web = fakeSlackWebApi();
+      const reply = vi.spyOn(web.chat, "postMessage");
+      const listener = new SlackMessagingBot(run, {
+        workspace,
+        connectLive,
+        socket: transport,
+        webApi: web,
+        botToken: "test",
+        appToken: "test",
+      });
+      await startAfterEpoch(listener);
+      return {
+        listener,
+        transport,
+        messages,
+        journal,
+        reply,
+        async close() {
+          await listener.stop();
+          journal.close();
+          await Promise.all(pending);
+          await run.shutdown();
+        },
+      };
+    }
+    const first = await start();
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("interruption_probe", {}), { stopReason: "toolUse" }),
+    ]);
+    await first.transport.deliver("message", {
+      text: "inspect",
+      channel: "D123",
+      channel_type: "im",
+      user: "U1",
+      ts: eventTs(),
+    });
+    await vi.waitFor(() => expect(invocations).toEqual(["first"]));
+    const original = first.messages[0]!;
+    expect(original.personal?.owner.user).toBe("U1");
+    expect(original.taskFence?.current()).toBe(true);
+    first.journal.close();
+    await (await open.mock.results.at(-1)!.value).close();
+    await first.close();
+    expect(original.taskFence?.current()).toBe(false);
+    if (fault !== "matching") {
+      const db = new DatabaseSync(path);
+      try {
+        if (fault === "wrong-instance")
+          db.exec("UPDATE pi_sessions SET instance='different-instance'");
+        if (fault === "retired") db.exec("UPDATE turns SET settled=1");
+        if (fault === "missing") db.exec("DELETE FROM turns");
+        if (fault === "wrong-work")
+          db.exec(
+            `BEGIN; UPDATE turns SET work='different-work',anchor=json_set(anchor,'$.workId','different-work'); UPDATE receipts SET work='different-work',original=json_set(original,'$.workId','different-work'); UPDATE inputs SET work='different-work'; UPDATE pi_sessions SET work='different-work';COMMIT;`,
+          );
+      } finally {
+        db.close();
+      }
+    }
+    restarted = true;
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("after_resume", {}), { stopReason: "toolUse" }),
+      fauxAssistantMessage("recovered result"),
+    ]);
+    const second = await start();
+    try {
+      if (fault !== "matching") {
+        expect(second.messages).toHaveLength(0);
+        expect(second.reply).not.toHaveBeenCalled();
+        return;
+      }
+      expect(invocations).toEqual(["first", "fresh"]);
+      expect(second.messages).toHaveLength(1);
+      expect(second.messages[0]?.requestId).toBe(original.requestId);
+      expect(second.messages[0]?.personal?.owner.user).toBe("U1");
+      expect(second.messages[0]?.taskFence?.current()).toBe(false);
+      expect(second.reply).toHaveBeenCalledTimes(1);
+    } finally {
+      await second.close();
+    }
+    const last = await start();
+    try {
+      expect(last.messages).toHaveLength(0);
+      expect(last.reply).not.toHaveBeenCalled();
+    } finally {
+      await last.close();
+    }
+  },
+);
 
 const THREAD = "100.1";
 async function startRun(thread_ts?: string) {
@@ -497,15 +725,20 @@ function recordInterruptedTurn(sessionKey: string, owner: string): void {
     origin: "own_message",
   });
   const cause = identity.attestDM(interaction);
-  turnRecords.record(dmOffice(), sessionKey, {
-    office,
-    installation: "T1",
-    owner,
-    peer: owner,
-    occurrence: "1.000001",
-    work: "1.000001",
-    stored: identity.persistenceFor(cause).encodeCause(),
-  });
+  writeFileSync(
+    join(dmOffice().stateDir, "turn-causes.json"),
+    JSON.stringify({
+      [sessionKey]: {
+        office,
+        installation: "T1",
+        owner,
+        peer: owner,
+        occurrence: "1.000001",
+        work: "1.000001",
+        stored: identity.persistenceFor(cause).encodeCause(),
+      },
+    }),
+  );
 }
 
 async function continuedMessage(): Promise<ConversationMessage> {
@@ -519,7 +752,7 @@ async function continuedMessage(): Promise<ConversationMessage> {
   }
 }
 
-test("a continued run acts as the owner its host record names, whatever the transcript or log says", async () => {
+test("a session-key record and transcript cannot authorize a continued run", async () => {
   const sessionKey = "D123:1700000000.000001";
   await interruptRun(sessionKey, {
     messageId: "2.000001",
@@ -533,11 +766,7 @@ test("a continued run acts as the owner its host record names, whatever the tran
   recordInterruptedTurn(sessionKey, "U1");
 
   const message = await continuedMessage();
-  expect(message.userId).toBe("U1");
-  expect(message.personal).toEqual({
-    vaultKey: expect.any(String),
-    owner: { platform: "slack", installation: "T1", user: "U1" },
-  });
+  expect(message.personal).toBeUndefined();
 });
 
 test("a continued run without a host record has no personal credentials, whatever the transcript says", async () => {

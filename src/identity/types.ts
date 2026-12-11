@@ -46,7 +46,7 @@ export type IdentityDeps = Readonly<{
 
 type AdmissionPersistence = Readonly<{ encodeCause(): StoredCause }>;
 type RecoveryPersistence = Readonly<{ restoreCause(): Cause }>;
-export type AdmissionBinding = Readonly<{ admits(cause: Cause): boolean }>;
+type AdmissionBinding = Readonly<{ admits(cause: Cause): boolean }>;
 
 export type Identity = Readonly<{
   personOf(interaction: VerifiedInteraction): Person;

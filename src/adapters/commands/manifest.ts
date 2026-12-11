@@ -143,6 +143,16 @@ const COMMAND_TEXT_PATTERN = new RegExp(
   "i",
 );
 
+const ordinaryControls = COMMAND_MANIFEST.filter(
+  (entry) => entry.name !== "admin" && entry.name !== "login",
+).flatMap((entry) => commandForms(entry.name));
+export function isOrdinaryControl(text: string) {
+  return (
+    text.trim().toLowerCase() === "stop" ||
+    matchCommand(text, ordinaryControls, { stripMention: true }) !== null
+  );
+}
+
 export function isCommandText(text: string): boolean {
   return COMMAND_TEXT_PATTERN.test(text.trim());
 }

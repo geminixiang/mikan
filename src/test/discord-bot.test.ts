@@ -8,7 +8,7 @@ import type { MessagingEventHandler } from "../runtime/types.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
-import { createIdentity } from "../identity/index.js";
+import { receiptProbe } from "./native-receipt-probe.js";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type {
   DiscordAttachmentSource,
@@ -114,19 +114,6 @@ async function startBot(
   const bot = new DiscordMessagingBot(handler, { token: "TEST_TOKEN", workspace, client });
   await bot.start();
   return { bot, client };
-}
-
-async function startVerifiedBot(handler: MessagingEventHandler, workspace: Workspace) {
-  let bot: DiscordMessagingBot | undefined;
-  const identity = createIdentity({
-    evidence: (handle) => bot?.verifiedFacts(handle),
-    hostRecords: () => undefined,
-    clock: () => Date.now(),
-  });
-  const client = new FakeDiscordClient();
-  bot = new DiscordMessagingBot(handler, { token: "TEST_TOKEN", workspace, client, identity });
-  await bot.start();
-  return { bot, client, identity };
 }
 
 function firstHandledEvent(handler: MessagingEventHandler) {
@@ -708,15 +695,22 @@ describe("DiscordMessagingBot verified intake", () => {
 
   async function admissionFor(message: DiscordIncomingMessage) {
     const handler = makeHandler();
-    const { bot, client, identity } = await startVerifiedBot(handler, workspace);
+    const probe = receiptProbe(workingDir);
+    const client = new FakeDiscordClient();
+    const bot = new DiscordMessagingBot(handler, {
+      token: "TEST_TOKEN",
+      workspace,
+      client,
+      connectLive: probe.connect,
+    });
+    await bot.start();
     client.deliverMessage(message);
-    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalled());
-    const admission = bot.admissionOf(firstHandledEvent(handler));
-    return { admission, identity, event: firstHandledEvent(handler), bot };
+    await bot.stop();
+    return probe.commits.length;
   }
 
   test("the DM recipient's own message reaches Run as an admitted personal cause", async () => {
-    const { admission, identity, event, bot } = await admissionFor(
+    const count = await admissionFor(
       makeDiscordMessage({
         id: "DM-OWN",
         channelId: "DM1",
@@ -725,13 +719,11 @@ describe("DiscordMessagingBot verified intake", () => {
         mentions: noMentions,
       }),
     );
-    expect(admission?.binding.admits(admission.cause)).toBe(true);
-    expect(identity.isPersonal(admission!.cause)).toBe(true);
-    expect(bot.admissionOf({ ...event })).toBeUndefined();
+    expect(count).toBe(1);
   });
 
   test("a DM whose recipient is not the author is not personal", async () => {
-    const { admission, identity } = await admissionFor(
+    const count = await admissionFor(
       makeDiscordMessage({
         id: "DM-SPOOF",
         channelId: "DM1",
@@ -740,12 +732,10 @@ describe("DiscordMessagingBot verified intake", () => {
         mentions: noMentions,
       }),
     );
-    expect(identity.isPersonal(admission!.cause)).toBe(false);
+    expect(count).toBe(0);
   });
 
   test("a guild channel message is not personal", async () => {
-    const { admission, identity } = await admissionFor(makeDiscordMessage({ id: "GUILD-1" }));
-    expect(admission?.binding.admits(admission.cause)).toBe(true);
-    expect(identity.isPersonal(admission!.cause)).toBe(false);
+    expect(await admissionFor(makeDiscordMessage({ id: "GUILD-1" }))).toBe(0);
   });
 });

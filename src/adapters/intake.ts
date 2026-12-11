@@ -32,7 +32,6 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
 
   function prepareEvent(attachments: NonNullable<ConversationEvent["attachments"]>): TEvent {
     const event = { ...options.eventBase, attachments } as TEvent;
-    options.carryAdmission?.(options.eventBase, event);
     options.log?.({ ...options.logEntryBase, attachments });
     return event;
   }
