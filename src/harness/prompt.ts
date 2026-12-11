@@ -369,7 +369,7 @@ function labelsFrom(sources: Record<string, CredentialSource>, source: Credentia
 function buildCredentialsPrompt({ credentials }: BuildSystemPromptOptions): string {
   const lines = [
     "## Credentials",
-    "Service credentials reach you only as environment variables of this run, and credential files under `/run/mikan/credentials/` that exist only during the run. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.",
+    "Service credentials reach you only as environment variables of this run and credential files under `/run/mikan/credentials/`. Background jobs get only the shared credentials. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.",
   ];
   if (!credentials) return lines.join("\n");
   lines.push(

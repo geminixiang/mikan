@@ -14,4 +14,4 @@ A person's vault is their DM office vault (`officeKey`). Office keys are platfor
 2. **Shared:** otherwise the `sandbox.defaultSharedVault` profile, which is least-privilege, read-only, and edited only on the host. Open-trigger surfaces get no shared profile.
 3. **None:** otherwise.
 
-Conversation vaults supply nothing. Credential files are copied per run under `run-credentials/<office>/<run>/`, mounted read-only at `/run/mikan/credentials`, and removed when the run ends.
+Conversation vaults supply nothing. A run with someone's own credentials runs in that person's container for the conversation; shared-only runs and all background jobs run in the conversation's container with shared credentials. Each container mounts only its own `run-credentials/<container>/` read-only at `/run/mikan/credentials`; personal files live there for one run.

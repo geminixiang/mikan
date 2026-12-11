@@ -38,8 +38,6 @@ function getBuiltinOAuthServices(): OAuthService[] {
       scopes: resolveScopesFromEnv("GITHUB_OAUTH_SCOPES", DEFAULT_GITHUB_OAUTH_SCOPES),
       clientIdEnvKey: "GITHUB_OAUTH_CLIENT_ID",
       clientSecretEnvKey: "GITHUB_OAUTH_CLIENT_SECRET",
-      accessTokenEnvKeys: ["GITHUB_OAUTH_ACCESS_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
-      refreshTokenEnvKey: "GITHUB_OAUTH_REFRESH_TOKEN",
     },
     {
       id: "google_workspace_cli",

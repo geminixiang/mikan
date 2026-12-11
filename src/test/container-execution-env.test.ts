@@ -126,11 +126,11 @@ for (const backend of backends) {
   );
 
   describe(`container ExecutionEnv (${backend.name})`, () => {
-    test("injects credentials and the GitHub credential helper into commands", async () => {
+    test("injects the run's credential env into commands", async () => {
       await inDir(backend, async (dir) => {
         let output = "";
         const result = await backend
-          .env(dir, { env: { GH_TOKEN: "token" } })
+          .env(dir, { env: { GH_TOKEN: "token", GIT_CONFIG_VALUE_1: "!gh auth git-credential" } })
           .exec(
             'printf "%s|%s" "$GH_TOKEN" "$GIT_CONFIG_VALUE_1"',
             { onOutput: (text) => (output += text) },

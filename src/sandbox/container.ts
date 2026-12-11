@@ -12,28 +12,6 @@ import * as log from "../log.js";
 
 const execFileAsync = promisify(execFile);
 
-const GITHUB_CREDENTIAL_KEY = "credential.https://github.com.helper";
-
-function withGitHubCredentialHelper(
-  env?: Record<string, string>,
-): Record<string, string> | undefined {
-  if (!env || !hasGitHubToken(env) || env.GIT_CONFIG_COUNT !== undefined) {
-    return env;
-  }
-  return {
-    ...env,
-    GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: GITHUB_CREDENTIAL_KEY,
-    GIT_CONFIG_VALUE_0: "",
-    GIT_CONFIG_KEY_1: GITHUB_CREDENTIAL_KEY,
-    GIT_CONFIG_VALUE_1: "!gh auth git-credential",
-  };
-}
-
-function hasGitHubToken(env: Record<string, string>): boolean {
-  return Boolean(env.GH_TOKEN || env.GITHUB_TOKEN);
-}
-
 const DAEMON_ARCH: Record<string, "x64" | "arm64"> = {
   x86_64: "x64",
   amd64: "x64",
@@ -143,7 +121,7 @@ export function createContainerExecutionEnv(options: ContainerExecutionEnvOption
     connection: containerConnection(options.engine, options.container, ensureReady),
     id: `container:${options.container}`,
     cwd: options.cwd,
-    shellEnv: withGitHubCredentialHelper(options.env),
+    shellEnv: options.env,
   });
   return readiedEnv(env, ensureReady, options.markUsed ?? (() => {}));
 }

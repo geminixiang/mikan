@@ -101,6 +101,7 @@ export interface UsageReportContext {
 
 export interface RunnerExecutionContext {
   env(): ExecutionEnv | undefined;
+  jobEnv(): ExecutionEnv | undefined;
   resolveForRun(context: ActorContext): Promise<{
     pathContext: RuntimePathContext;
     projection: WorkspaceProjection;
@@ -274,6 +275,7 @@ export interface SubagentHost {
 
 export interface MikanToolContext {
   env(): ExecutionEnv | undefined;
+  jobEnv(): ExecutionEnv | undefined;
   subagents?: SubagentHost;
 }
 

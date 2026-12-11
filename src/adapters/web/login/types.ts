@@ -12,8 +12,6 @@ export interface OAuthService {
   scopes: string[];
   clientIdEnvKey: string;
   clientSecretEnvKey: string;
-  accessTokenEnvKeys?: string[];
-  refreshTokenEnvKey?: string;
   authorizationParams?: Record<string, string>;
 }
 

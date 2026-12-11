@@ -22,7 +22,9 @@ change in a minor release.
   - Each service is overlaid by the sender's own credential when the sender's own message started the run and the sender linked that service with `/login` in a DM.
   - Session links, buttons, slash commands, interactions, schedules, job notices, app-posted Slack messages, and Slack messages answered from history use only the shared profile.
   - Conversation vaults no longer supply credentials. Link your own with `/login` in a DM, and ask the operator to put shared ones in the shared profile on the host.
-  - Personal logins are signed with a key derived from the platform bot token. Rotating it ends them.
+  - Personal logins are signed with a key derived from the platform's bot token. Rotating a platform's token ends that platform's logins.
+  - A login replaces the whole credential of that service; anything it did not supply is removed.
+  - A run that uses someone's own credentials runs in a container for that conversation and person. Shared-only runs and every background job run in the conversation's container with shared credentials only, so writes that need your own account belong in a foreground run.
 - **Breaking:** mikan never writes shared profiles.
   - `/login shared …` and `/login copy` are removed, along with admin-portal setup links and the copy of the shared profile into new conversations.
   - Edit `vaults/shared/<name>/` on the host.

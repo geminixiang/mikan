@@ -369,7 +369,7 @@ describe("LoginCommandHandler", () => {
     });
     expect(parseLoginCommand("/pi-login forget METABASE_API_KEY")).toMatchObject({
       action: "forget",
-      family: { envKeys: ["METABASE_API_KEY"] },
+      family: { id: "env:METABASE_API_KEY" },
     });
     expect(parseLoginCommand("/pi-login forget")).toBeNull();
     expect(parseLoginCommand("/pi-login shared create team")).toBeNull();

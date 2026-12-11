@@ -27,10 +27,11 @@ import { PRODUCT_NAME } from "../../messages.js";
 import {
   CREDENTIAL_FAMILIES,
   familyOfKey,
+  groupCredentialWrites,
   isReservedKey,
   writePersonalCredentials,
 } from "../../../vault/credentials.js";
-import type { CredentialFamily, VaultManager } from "../../../vault/types.js";
+import type { VaultManager } from "../../../vault/types.js";
 
 const TTL_MS = 15 * 60 * 1000;
 
@@ -74,7 +75,6 @@ class InMemoryOAuthStateStore extends InMemoryTokenStore<PendingOAuthState> {
 
 interface SecretPresetField {
   envKey: string;
-  envKeys?: string[];
   label: string;
   type: "text" | "password";
   placeholder: string;
@@ -93,7 +93,7 @@ interface SecretPreset {
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_SECRET_CONFIG_ID = "manual";
-const SECRET_PRESETS: SecretPreset[] = [
+export const SECRET_PRESETS: readonly SecretPreset[] = [
   {
     id: "cloudflare_wrangler",
     label: "Cloudflare / Wrangler",
@@ -152,7 +152,6 @@ const SECRET_PRESETS: SecretPreset[] = [
     fields: [
       {
         envKey: "GEMINI_API_KEY",
-        envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         label: "Gemini API Key",
         type: "password",
         placeholder: "AIza...",
@@ -207,15 +206,14 @@ const SECRET_PRESETS: SecretPreset[] = [
   {
     id: "sentry",
     label: "Sentry",
-    note: "Create an auth token from Sentry Settings → Account → API → Auth Tokens. Saving this preset also writes /root/.sentryclirc for sentry-cli.",
+    note: "Create an auth token from Sentry Settings → Account → API → Auth Tokens. sentry-cli reads these values from its environment variables.",
     fields: [
       {
         envKey: "SENTRY_AUTH_TOKEN",
         label: "Sentry Auth Token",
         type: "password",
         placeholder: "sntrys_...",
-        helpText:
-          "Required for Sentry CLI, releases, and sourcemap uploads. Also written to /root/.sentryclirc.",
+        helpText: "Required for Sentry CLI, releases, and sourcemap uploads.",
       },
       {
         envKey: "SENTRY_ORG",
@@ -749,8 +747,9 @@ function renderServiceLogo(kind: string): string {
   return `<span class="service-logo ${logo.className}" aria-hidden="true"><span class="service-logo-text">${logo.text}</span></span>`;
 }
 
-function resolveFieldEnvKeys(field: SecretPresetField): string[] {
-  return field.envKeys && field.envKeys.length > 0 ? field.envKeys : [field.envKey];
+function resolveFieldEnvKeys(field: SecretPresetField): readonly string[] {
+  const value = familyOfKey(field.envKey).values.find((entry) => entry.keys.includes(field.envKey));
+  return value?.keys ?? [field.envKey];
 }
 
 function renderStoredEnvKeysInline(field: SecretPresetField): string {
@@ -1144,19 +1143,12 @@ function storeTypedCredentials(
   linkToken: LinkToken,
   env: Record<string, string>,
 ): void {
-  const byFamily = new Map<string, { family: CredentialFamily; env: Record<string, string> }>();
-  for (const [key, value] of Object.entries(env)) {
-    const family = familyOfKey(key);
-    const group = byFamily.get(family.id) ?? { family, env: {} };
-    group.env[key] = value;
-    byFamily.set(family.id, group);
-  }
-  for (const group of byFamily.values()) {
+  for (const write of groupCredentialWrites(env)) {
     const owner = linkOwner(linkToken);
     writePersonalCredentials(vaultManager, {
       vaultKey: linkToken.vaultId,
       owner,
-      ...group,
+      ...write,
       files: {},
     });
   }
@@ -1404,9 +1396,13 @@ function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] 
     return undefined;
   }
 
-  const env: Record<string, string> = {};
-  for (const key of service.accessTokenEnvKeys ?? []) env[key] = accessToken;
-  if (refreshToken && service.refreshTokenEnvKey) env[service.refreshTokenEnvKey] = refreshToken;
+  const tokens = { access_token: accessToken, refresh_token: refreshToken };
+  const env = Object.fromEntries(
+    family.values.flatMap((value) => {
+      const token = value.oauth && tokens[value.oauth];
+      return token ? value.keys.map((key) => [key, token]) : [];
+    }),
+  );
   const files = Object.fromEntries(
     (family.files ?? []).map((file) => [
       file.relativePath,

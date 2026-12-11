@@ -1,15 +1,39 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const executionEnvs = vi.hoisted(() => [] as Array<Record<string, string> | undefined>);
+const executions = vi.hoisted(
+  () => [] as Array<{ container: string; env: Record<string, string> | undefined }>,
+);
+const failWrites = vi.hoisted(() => ({ after: Infinity }));
 vi.mock("../sandbox/container.js", () => ({
-  createContainerExecutionEnv: (options: { env?: Record<string, string> }) => {
-    executionEnvs.push(options.env);
+  createContainerExecutionEnv: (options: { container: string; env?: Record<string, string> }) => {
+    executions.push({ container: options.container, env: options.env });
     return {};
   },
 }));
+vi.mock("../file-guards.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../file-guards.js")>();
+  let writes = 0;
+  return {
+    ...original,
+    atomicWritePrivateFile: (path: string, content: string) => {
+      if (path.includes("run-credentials") && ++writes > failWrites.after) {
+        throw new Error("disk full");
+      }
+      original.atomicWritePrivateFile(path, content);
+    },
+  };
+});
 
 const { ActorExecutionResolver, RUN_CREDENTIALS_DIR } =
   await import("../harness/execution-resolver.js");
@@ -20,7 +44,7 @@ const { createOfficeAddress, createWorkspace, officeKey } = await import("../off
 
 const CHANNEL = createOfficeAddress("slack", "C1");
 const DM = createOfficeAddress("slack", "D1");
-const GOOGLE_CLOUD = CREDENTIAL_FAMILIES.find((family) => family.id === "google_cloud_sdk")!;
+const family = (id: string) => CREDENTIAL_FAMILIES.find((entry) => entry.id === id)!;
 
 describe("ActorExecutionResolver credentials", () => {
   let stateDir: string;
@@ -40,7 +64,8 @@ describe("ActorExecutionResolver credentials", () => {
     writeFileSync(join(shared, "env"), "GH_TOKEN=shared-gh\n");
     writeFileSync(join(shared, "gcloud-adc.json"), '{"shared":true}');
     vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-host-only");
-    executionEnvs.length = 0;
+    executions.length = 0;
+    failWrites.after = Infinity;
   });
 
   afterEach(() => {
@@ -55,35 +80,60 @@ describe("ActorExecutionResolver credentials", () => {
       createWorkspace({ root: join(stateDir, "workspace"), stateDir }),
     );
 
-  test("a linked sender's credential file exists only for the run, under the run directory", async () => {
-    writePersonalCredentials(new FileVaultManager(stateDir), {
-      vaultKey: officeKey(DM),
-      owner: "slack/U1",
-      family: GOOGLE_CLOUD,
-      env: {},
-      files: { "gcloud-adc.json": '{"own":true}' },
-    });
+  const linkGoogle = (...ids: string[]) => {
+    for (const id of ids) {
+      writePersonalCredentials(new FileVaultManager(stateDir), {
+        vaultKey: officeKey(DM),
+        owner: "slack/U1",
+        family: family(id),
+        env: {},
+        files: Object.fromEntries(
+          family(id).files!.map((file) => [file.relativePath, '{"own":true}']),
+        ),
+      });
+    }
+  };
 
-    const decision = await resolver().resolve({
-      userId: "U1",
-      address: CHANNEL,
-      senderDirectConversationId: "D1",
-    });
-    const env = executionEnvs.at(-1)!;
-    const guestPath = env.GOOGLE_APPLICATION_CREDENTIALS!;
-    const hostPath = join(
+  const hostPath = (container: string, guest: string) =>
+    join(
       stateDir,
       RUN_CREDENTIALS_DIR,
-      officeKey(CHANNEL),
-      guestPath.replace("/run/mikan/credentials/", ""),
+      container.replace("mikan-sandbox-", ""),
+      guest.replace("/run/mikan/credentials/", ""),
     );
 
-    expect(decision.credentialSources).toEqual({ GitHub: "shared", "Google Cloud": "sender" });
-    expect(env.CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE).toBe(guestPath);
-    expect(env.GH_TOKEN).toBe("shared-gh");
-    expect(readFileSync(hostPath, "utf-8")).toBe('{"own":true}');
-    decision.release();
-    expect(existsSync(hostPath)).toBe(false);
+  const sender = { userId: "U1", address: CHANNEL, senderDirectConversationId: "D1" };
+
+  test("a personal run executes in the sender's own container; jobs and other senders use the shared one", async () => {
+    linkGoogle("google_cloud_sdk");
+
+    const personal = await resolver().resolve(sender);
+    const other = await resolver().resolve({ userId: "U2", address: CHANNEL });
+    const [job, run, otherRun] = executions;
+
+    expect(personal.credentialSources).toEqual({ GitHub: "shared", "Google Cloud": "sender" });
+    expect(run!.container).not.toBe(job!.container);
+    expect(job!.container).toBe(`mikan-sandbox-${officeKey(CHANNEL)}`);
+    expect(otherRun!.container).toBe(job!.container);
+    expect(
+      readFileSync(hostPath(run!.container, run!.env!.GOOGLE_APPLICATION_CREDENTIALS!), "utf-8"),
+    ).toBe('{"own":true}');
+    expect(job!.env!.GOOGLE_APPLICATION_CREDENTIALS).toBe(
+      "/run/mikan/credentials/shared/google_cloud_sdk/gcloud-adc.json",
+    );
+    expect(
+      readFileSync(hostPath(job!.container, job!.env!.GOOGLE_APPLICATION_CREDENTIALS!), "utf-8"),
+    ).toBe('{"shared":true}');
+    expect(
+      JSON.stringify(
+        readdirSync(join(stateDir, RUN_CREDENTIALS_DIR, officeKey(CHANNEL)), { recursive: true }),
+      ),
+    ).not.toContain("own");
+    personal.release();
+    other.release();
+    expect(existsSync(hostPath(run!.container, run!.env!.GOOGLE_APPLICATION_CREDENTIALS!))).toBe(
+      false,
+    );
   });
 
   test("a run without a known sender gets the shared entries, and an open-trigger run gets none", async () => {
@@ -96,6 +146,19 @@ describe("ActorExecutionResolver credentials", () => {
 
     expect(shared.credentialSources).toEqual({ GitHub: "shared", "Google Cloud": "shared" });
     expect(open.credentialSources).toEqual({});
-    expect(executionEnvs.at(-1)).toBeUndefined();
+    expect(executions.at(-1)!.env).toBeUndefined();
+  });
+
+  test("a failed staging removes what it already wrote", async () => {
+    linkGoogle("google_cloud_sdk", "google_workspace_cli");
+    failWrites.after = 2;
+
+    await expect(resolver().resolve(sender)).rejects.toThrow("disk full");
+    const personalRoots = readdirSync(join(stateDir, RUN_CREDENTIALS_DIR)).filter(
+      (entry) => entry !== officeKey(CHANNEL),
+    );
+    for (const root of personalRoots) {
+      expect(readdirSync(join(stateDir, RUN_CREDENTIALS_DIR, root))).toEqual([]);
+    }
   });
 });

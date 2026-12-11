@@ -7,6 +7,7 @@ import {
   familyNamed,
   familyOfKey,
   forgetPersonalCredentials,
+  groupCredentialWrites,
   loginMarkerKey,
   selectRunCredentials,
   verifiedOwner,
@@ -67,6 +68,7 @@ describe("credentials follow the sender, one rule for every service", () => {
 
     expect(run.env).toEqual({
       GH_TOKEN: "shared-gh",
+      ...GITHUB.runEnv,
       SENTRY_AUTH_TOKEN: "shared-sentry",
       METABASE_API_KEY: "shared-metabase",
     });
@@ -92,6 +94,7 @@ describe("credentials follow the sender, one rule for every service", () => {
     expect(run.env).toEqual({
       GH_TOKEN: "own-gh",
       GITHUB_OAUTH_ACCESS_TOKEN: "own-gh",
+      ...GITHUB.runEnv,
       SENTRY_AUTH_TOKEN: "own-sentry",
       SENTRY_ORG: "example",
       METABASE_API_KEY: "own-metabase",
@@ -125,7 +128,7 @@ describe("credentials follow the sender, one rule for every service", () => {
     expect(verifiedOwner(vault, DM, SENTRY)).toBeUndefined();
     vi.stubEnv("SLACK_BOT_TOKEN", "");
     expect(() => link({ family: SENTRY, env: { SENTRY_AUTH_TOKEN: "x" } })).toThrow(
-      /SLACK_BOT_TOKEN/,
+      /Cannot sign a Sentry login/,
     );
   });
 
@@ -142,8 +145,58 @@ describe("credentials follow the sender, one rule for every service", () => {
     expect(familyNamed("METABASE_API_KEY")).toEqual(familyOfKey("METABASE_API_KEY"));
   });
 
-  test("shared profiles are never written by mikan", () => {
-    expect(() => vault.upsertEnv(SHARED, { GH_TOKEN: "x" })).toThrow(/only on the host/);
-    expect(() => vault.upsertFile(SHARED, "gws.json", "{}")).toThrow(/only on the host/);
+  test("a login signs only what it wrote, replacing stale and legacy members of the family", () => {
+    vault.upsertEnv(DM, {
+      GH_TOKEN: "seeded-shared-gh",
+      GITHUB_OAUTH_REFRESH_TOKEN: "stale-refresh",
+      SENTRY_AUTH_TOKEN: "unverified-old-token",
+    });
+    for (const write of groupCredentialWrites({ GITHUB_TOKEN: "own-gh", SENTRY_ORG: "example" })) {
+      link(write);
+    }
+
+    const run = select({ vaultKey: DM, owner: "slack/U1" });
+    expect(run.env).toMatchObject({
+      GH_TOKEN: "own-gh",
+      GITHUB_TOKEN: "own-gh",
+      GITHUB_OAUTH_ACCESS_TOKEN: "own-gh",
+      SENTRY_ORG: "example",
+    });
+    expect(vault.resolve(DM)!.env).not.toHaveProperty("GITHUB_OAUTH_REFRESH_TOKEN");
+    expect(vault.resolve(DM)!.env).not.toHaveProperty("SENTRY_AUTH_TOKEN");
+    expect(run.env).not.toHaveProperty("SENTRY_AUTH_TOKEN");
+  });
+
+  test("a login that cannot be signed leaves the existing login untouched", () => {
+    link({ family: SENTRY, env: { SENTRY_AUTH_TOKEN: "own-sentry" } });
+    vi.stubEnv("SLACK_BOT_TOKEN", "");
+
+    expect(() => link({ family: SENTRY, env: { SENTRY_AUTH_TOKEN: "replacement" } })).toThrow();
+    vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-host-only");
+    expect(vault.resolve(DM)!.env.SENTRY_AUTH_TOKEN).toBe("own-sentry");
+    expect(verifiedOwner(vault, DM, SENTRY)).toBe("slack/U1");
+  });
+
+  test("ad-hoc keys keep their exact name through save, select, and forget", () => {
+    for (const write of groupCredentialWrites({ metabase_key: "lower", METABASE_KEY: "upper" })) {
+      link(write);
+    }
+
+    expect(select({ vaultKey: DM, owner: "slack/U1" }).env).toMatchObject({
+      metabase_key: "lower",
+      METABASE_KEY: "upper",
+    });
+    forgetPersonalCredentials(vault, DM, familyNamed("metabase_key")!);
+    expect(select({ vaultKey: DM, owner: "slack/U1" }).env).not.toHaveProperty("metabase_key");
+    expect(select({ vaultKey: DM, owner: "slack/U1" }).env.METABASE_KEY).toBe("upper");
+    expect(familyNamed("MIKAN_LOGIN_GITHUB")).toBeUndefined();
+    expect(familyNamed("GOOGLE_APPLICATION_CREDENTIALS")).toBeUndefined();
+  });
+
+  test("shared profiles are never written by mikan, however the namespace is spelled", () => {
+    for (const key of [SHARED, "Shared/team", "SHARED/team", "nested/key"]) {
+      expect(() => vault.upsertEnv(key, { GH_TOKEN: "x" }), key).toThrow(/personal vault/);
+      expect(() => vault.upsertFile(key, "gws.json", "{}"), key).toThrow(/personal vault/);
+    }
   });
 });

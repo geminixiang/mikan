@@ -6,25 +6,30 @@ export const CREDENTIAL_FAMILIES: readonly CredentialFamily[] = [
   {
     id: "github",
     label: "GitHub",
-    envKeys: [
-      "GH_TOKEN",
-      "GITHUB_TOKEN",
-      "GITHUB_OAUTH_ACCESS_TOKEN",
-      "GITHUB_OAUTH_REFRESH_TOKEN",
+    values: [
+      { keys: ["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OAUTH_ACCESS_TOKEN"], oauth: "access_token" },
+      { keys: ["GITHUB_OAUTH_REFRESH_TOKEN"], oauth: "refresh_token" },
     ],
     oauthServiceId: "github",
+    runEnv: {
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+      GIT_CONFIG_VALUE_0: "",
+      GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
+      GIT_CONFIG_VALUE_1: "!gh auth git-credential",
+    },
   },
   {
     id: "google_workspace_cli",
     label: "Google Workspace",
-    envKeys: [],
+    values: [],
     files: [{ relativePath: "gws.json", envKeys: ["GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE"] }],
     oauthServiceId: "google_workspace_cli",
   },
   {
     id: "google_cloud_sdk",
     label: "Google Cloud",
-    envKeys: [],
+    values: [],
     files: [
       {
         relativePath: "gcloud-adc.json",
@@ -33,20 +38,32 @@ export const CREDENTIAL_FAMILIES: readonly CredentialFamily[] = [
     ],
     oauthServiceId: "google_cloud_sdk",
   },
-  { id: "sentry", label: "Sentry", envKeys: ["SENTRY_AUTH_TOKEN", "SENTRY_ORG", "SENTRY_PROJECT"] },
-  { id: "openai", label: "OpenAI", envKeys: ["OPENAI_API_KEY"] },
-  { id: "anthropic", label: "Anthropic", envKeys: ["ANTHROPIC_API_KEY"] },
-  { id: "gemini", label: "Gemini", envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] },
-  { id: "openrouter", label: "OpenRouter", envKeys: ["OPENROUTER_API_KEY"] },
+  {
+    id: "sentry",
+    label: "Sentry",
+    values: [
+      { keys: ["SENTRY_AUTH_TOKEN"] },
+      { keys: ["SENTRY_ORG"] },
+      { keys: ["SENTRY_PROJECT"] },
+    ],
+  },
+  { id: "openai", label: "OpenAI", values: [{ keys: ["OPENAI_API_KEY"] }] },
+  { id: "anthropic", label: "Anthropic", values: [{ keys: ["ANTHROPIC_API_KEY"] }] },
+  { id: "gemini", label: "Gemini", values: [{ keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] }] },
+  { id: "openrouter", label: "OpenRouter", values: [{ keys: ["OPENROUTER_API_KEY"] }] },
   {
     id: "vercel",
     label: "Vercel",
-    envKeys: ["VERCEL_TOKEN", "VERCEL_ORG_ID", "VERCEL_PROJECT_ID"],
+    values: [
+      { keys: ["VERCEL_TOKEN"] },
+      { keys: ["VERCEL_ORG_ID"] },
+      { keys: ["VERCEL_PROJECT_ID"] },
+    ],
   },
   {
     id: "cloudflare_wrangler",
     label: "Cloudflare",
-    envKeys: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
+    values: [{ keys: ["CLOUDFLARE_API_TOKEN"] }, { keys: ["CLOUDFLARE_ACCOUNT_ID"] }],
   },
 ];
 
@@ -57,26 +74,49 @@ const LOGIN_SECRET_ENV: Readonly<Record<string, string>> = {
 };
 
 const LOGIN_MARKER_PREFIX = "MIKAN_LOGIN_";
+const AD_HOC_PREFIX = "env:";
+
+function familyEnvKeys(family: CredentialFamily): string[] {
+  return family.values.flatMap((value) => value.keys);
+}
 
 export function loginMarkerKey(family: CredentialFamily): string {
-  return `${LOGIN_MARKER_PREFIX}${family.id.toUpperCase()}`;
+  const adHoc = family.id.startsWith(AD_HOC_PREFIX);
+  return `${LOGIN_MARKER_PREFIX}${adHoc ? `ENV_${family.label}` : family.id.toUpperCase()}`;
 }
 
 export function isReservedKey(key: string): boolean {
   if (key.startsWith(LOGIN_MARKER_PREFIX)) return true;
-  return CREDENTIAL_FAMILIES.some((family) =>
-    (family.files ?? []).some((file) => file.envKeys.includes(key)),
+  return CREDENTIAL_FAMILIES.some(
+    (family) =>
+      Object.keys(family.runEnv ?? {}).includes(key) ||
+      (family.files ?? []).some((file) => file.envKeys.includes(key)),
   );
 }
 
 export function familyOfKey(key: string): CredentialFamily {
-  const family = CREDENTIAL_FAMILIES.find((entry) => entry.envKeys.includes(key));
-  return family ?? { id: `env_${key.toLowerCase()}`, label: key, envKeys: [key] };
+  const family = CREDENTIAL_FAMILIES.find((entry) => familyEnvKeys(entry).includes(key));
+  return family ?? { id: `${AD_HOC_PREFIX}${key}`, label: key, values: [{ keys: [key] }] };
 }
 
 export function familyNamed(name: string): CredentialFamily | undefined {
-  const family = CREDENTIAL_FAMILIES.find((entry) => entry.id === name.toLowerCase());
-  return family ?? (/^[A-Z_][A-Z0-9_]*$/.test(name) ? familyOfKey(name) : undefined);
+  const family = CREDENTIAL_FAMILIES.find((entry) => entry.id === name);
+  if (family) return family;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !isReservedKey(name)
+    ? familyOfKey(name)
+    : undefined;
+}
+
+export function groupCredentialWrites(env: Record<string, string>) {
+  const writes = new Map<string, { family: CredentialFamily; env: Record<string, string> }>();
+  for (const [key, value] of Object.entries(env)) {
+    const family = familyOfKey(key);
+    const write = writes.get(family.id) ?? { family, env: {} };
+    const keys = family.values.find((entry) => entry.keys.includes(key))?.keys ?? [key];
+    for (const alias of keys) write.env[alias] = value;
+    writes.set(family.id, write);
+  }
+  return [...writes.values()];
 }
 
 function runFamilies(shared: Record<string, string>, sender: Record<string, string>) {
@@ -101,7 +141,7 @@ interface FamilyMaterial {
 function materialOf(vault: VaultReader, vaultKey: string, family: CredentialFamily) {
   const env = vault.resolve(vaultKey)?.env ?? {};
   const material: FamilyMaterial = { env: {}, files: {} };
-  for (const key of family.envKeys) if (env[key]) material.env[key] = env[key];
+  for (const key of familyEnvKeys(family)) if (env[key]) material.env[key] = env[key];
   for (const { relativePath } of family.files ?? []) {
     const content = vault.readFile(vaultKey, relativePath);
     if (content) material.files[relativePath] = content;
@@ -148,13 +188,22 @@ export interface PersonalCredentialWrite {
 
 export function writePersonalCredentials(vault: VaultManager, write: PersonalCredentialWrite) {
   const { vaultKey, owner, family } = write;
-  for (const [relativePath, content] of Object.entries(write.files)) {
-    vault.upsertFile(vaultKey, relativePath, content);
+  const material: FamilyMaterial = {
+    env: Object.fromEntries(Object.entries(write.env).filter(([, value]) => value)),
+    files: Object.fromEntries(Object.entries(write.files).filter(([, content]) => content)),
+  };
+  const mac = isEmpty(material) ? undefined : loginMac(owner, vaultKey, family, material);
+  if (!mac) throw new Error(`Cannot sign a ${family.label} login for ${owner}`);
+  for (const { relativePath } of family.files ?? []) {
+    const content = material.files[relativePath];
+    if (content) vault.upsertFile(vaultKey, relativePath, content);
+    else vault.deleteFile(vaultKey, relativePath);
   }
-  vault.upsertEnv(vaultKey, write.env, [loginMarkerKey(family)]);
-  const mac = loginMac(owner, vaultKey, family, materialOf(vault, vaultKey, family));
-  if (!mac) throw new Error(`No ${LOGIN_SECRET_ENV[owner.split("/")[0] ?? ""]} to sign logins`);
-  vault.upsertEnv(vaultKey, { [loginMarkerKey(family)]: `${owner}#${mac.toString("base64url")}` });
+  const marker = { [loginMarkerKey(family)]: `${owner}#${mac.toString("base64url")}` };
+  vault.upsertEnv(vaultKey, { ...material.env, ...marker }, [
+    ...familyEnvKeys(family),
+    loginMarkerKey(family),
+  ]);
 }
 
 export function forgetPersonalCredentials(
@@ -162,7 +211,7 @@ export function forgetPersonalCredentials(
   vaultKey: string,
   family: CredentialFamily,
 ): void {
-  vault.upsertEnv(vaultKey, {}, [...family.envKeys, loginMarkerKey(family)]);
+  vault.upsertEnv(vaultKey, {}, [...familyEnvKeys(family), loginMarkerKey(family)]);
   for (const { relativePath } of family.files ?? []) vault.deleteFile(vaultKey, relativePath);
 }
 
@@ -190,7 +239,7 @@ export function selectRunCredentials({ vault, sharedKey, sender }: RunCredential
     const sourceKey = personal ? sender.vaultKey : sharedKey;
     const material = sourceKey ? materialOf(vault, sourceKey, family) : undefined;
     if (!material || isEmpty(material)) continue;
-    Object.assign(env, material.env);
+    Object.assign(env, material.env, family.runEnv);
     for (const file of family.files ?? []) {
       const content = material.files[file.relativePath];
       if (content) files.push({ familyId: family.id, ...file, content });

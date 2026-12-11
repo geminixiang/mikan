@@ -98,8 +98,10 @@ export class FileVaultManager implements VaultManager {
 
   private writableDir(key: string): string {
     if (!isSafeVaultKey(key)) throw new Error(`vault: invalid vault key: ${key}`);
-    if (key.split(/[\\/]/)[0] === SHARED_VAULT_DIR) {
-      throw new Error("vault: shared profiles are changed only on the host");
+    if (/[\\/]/.test(key) || key.toLowerCase() === SHARED_VAULT_DIR) {
+      throw new Error(
+        "vault: mikan writes only a personal vault; shared profiles change on the host",
+      );
     }
     const dir = join(this.vaultsDir, key);
     ensurePrivateDir(this.vaultsDir);

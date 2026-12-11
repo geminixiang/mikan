@@ -57,7 +57,7 @@ export function createBashBackgroundTool(
     description: `Start a shell command that keeps running after this call returns, and get its job ID at once. Use it for a command that takes minutes, such as a build, a test suite, or a download, so the conversation stays free; use bash for anything short. The output goes to a log file, not to you. When the job exits, a message starting with \`[job <id> exited <code> ...]\` arrives in this conversation naming the log file, and you get a turn to read it and act on it; tell the user you will report back, then end your turn instead of waiting. To look earlier, read the log with bash; to stop a job, kill its process group with the command this call returns. Limits: a job is killed after ${LIMIT}; it gets no stdin; it survives a restart of the service, \`stop\`, and \`/new\` (its message then arrives in the new context), but not a stop or replacement of the sandbox, which you learn only at the ${LIMIT} limit.`,
     parameters: withLabelParameter(parameters, "required"),
     execute: async (args, api, context) => {
-      const env = toolContext.env();
+      const env = toolContext.jobEnv();
       if (!env || !run) {
         throw new Error("Background jobs are unavailable here; run the command with bash.");
       }

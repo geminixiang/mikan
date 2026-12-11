@@ -69,13 +69,16 @@ function createRunnerExecutionContext(
 ): RunnerExecutionContext {
   const resolver = new ActorExecutionResolver(vaultManager, provisioner, workspace);
   let env: ExecutionEnv | undefined;
+  let jobEnv: ExecutionEnv | undefined;
   let release = noRelease;
   return {
     env: () => env,
+    jobEnv: () => jobEnv,
     async resolveForRun(context) {
       release();
       const decision = await resolver.resolve(context);
       env = decision.env;
+      jobEnv = decision.jobEnv;
       release = decision.release;
       return {
         pathContext: decision.pathContext,
@@ -618,7 +621,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
 
   const execution =
     options.execution ?? createRunnerExecutionContext(vaultManager, provisioner, office.workspace);
-  const toolContext: MikanToolContext = { env: execution.env };
+  const toolContext: MikanToolContext = { env: execution.env, jobEnv: execution.jobEnv };
 
   const modelRegistry = options.models;
   if (modelRegistry.getError()) {

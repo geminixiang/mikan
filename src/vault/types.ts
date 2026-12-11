@@ -9,12 +9,18 @@ interface CredentialFile {
   envKeys: readonly string[];
 }
 
+interface CredentialValue {
+  keys: readonly string[];
+  oauth?: "access_token" | "refresh_token";
+}
+
 export interface CredentialFamily {
   id: string;
   label: string;
-  envKeys: readonly string[];
+  values: readonly CredentialValue[];
   files?: readonly CredentialFile[];
   oauthServiceId?: string;
+  runEnv?: Readonly<Record<string, string>>;
 }
 
 export interface VaultManager {

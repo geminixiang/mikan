@@ -109,7 +109,11 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
         cwd: "/workspace",
         engine: ENGINE,
       });
-      const { tool, setRunContext } = createBashBackgroundTool({ env: () => env }, jobs, office);
+      const { tool, setRunContext } = createBashBackgroundTool(
+        { env: () => undefined, jobEnv: () => env },
+        jobs,
+        office,
+      );
       setRunContext({
         sessionKey: conversationId,
         threadTs: undefined,

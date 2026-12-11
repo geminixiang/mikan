@@ -56,7 +56,11 @@ function tool(
   jobs: BackgroundJobSink,
   run: typeof RUN | null = RUN,
 ) {
-  const created = createBashBackgroundTool({ env: () => env }, jobs, office);
+  const created = createBashBackgroundTool(
+    { env: () => undefined, jobEnv: () => env },
+    jobs,
+    office,
+  );
   if (run) created.setRunContext(run);
   return created.tool;
 }
@@ -181,7 +185,11 @@ describe.runIf(hasSetsid)("bash_background on a local shell", () => {
     const bot = { enqueueEvent } as Pick<MessagingBot, "enqueueEvent"> as MessagingBot;
     const jobs = new BackgroundJobs(workspace, { slack: bot });
     const env = new NodeExecutionEnv({ cwd: workspace.root });
-    const created = createBashBackgroundTool({ env: () => env }, jobs, office);
+    const created = createBashBackgroundTool(
+      { env: () => undefined, jobEnv: () => env },
+      jobs,
+      office,
+    );
     created.setRunContext({ ...RUN, runtimeWorkspaceRoot: workspace.root });
     const notice = async () => {
       await vi.waitFor(

@@ -41,7 +41,7 @@ const EXEMPT_TOOL_NAMES = new Set(["event", "read", "write", "edit", "bash"]);
 
 function assembledTools() {
   return createMikanTools(
-    { env: () => undefined },
+    { env: () => undefined, jobEnv: () => undefined },
     mockEventStore(),
     {},
     [createGithubToolPack(mockGithubOps(), new Set(["triage", "push"]))],
@@ -82,7 +82,12 @@ describe("every provider-facing tool schema has an object root", () => {
 
 describe("tools that need a host capability", () => {
   test("bash_background is offered only when the runner is given a job sink", () => {
-    const { tools } = createMikanTools({ env: () => undefined }, mockEventStore(), {}, []);
+    const { tools } = createMikanTools(
+      { env: () => undefined, jobEnv: () => undefined },
+      mockEventStore(),
+      {},
+      [],
+    );
     expect(tools.map((tool) => tool.name)).not.toContain("bash_background");
     expect(assembledTools().map((tool) => tool.name)).toContain("bash_background");
   });
