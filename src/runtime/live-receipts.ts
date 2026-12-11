@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { LiveReceiptOptions, ReceiptRun, ReceiptInput } from "./types.js";
 import type { Person } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
@@ -88,6 +89,9 @@ interface AdmittedReceipt {
   work: Work;
   owner: Person;
   recovered: boolean;
+  sendButton?: NonNullable<
+    ReturnType<LiveReceiptOptions<object, object>["source"]["delivery"]>
+  >["replyWithButton"];
   input: ReceiptInput;
   consume: LiveReceiptOptions<unknown, unknown>["consume"];
 }
@@ -96,6 +100,7 @@ async function consumeReceipt({
   work,
   owner,
   recovered,
+  sendButton,
   input,
   consume,
 }: AdmittedReceipt) {
@@ -111,6 +116,15 @@ async function consumeReceipt({
     current: work.current,
     owner,
     recovered,
+    issueButton: sendButton
+      ? async (text: string, actionId: string) => {
+          if (!issued.has(run) || !work.current() || !actionId || !text) return;
+          const value = randomBytes(24).toString("base64url");
+          const ref = await sendButton(text, { actionId, value });
+          if (issued.has(run) && ref.channel === work.anchor.privateOfficeId)
+            work.rememberButton(ref.message, actionId, value);
+        }
+      : undefined,
     retire: work.settle,
     claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
     acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
@@ -166,11 +180,34 @@ export function mountLiveReceipts<H, C>({
     if (
       !delivery ||
       receipt?.kind !== "direct" ||
-      receipt.origin !== "own_message" ||
+      (receipt.origin !== "own_message" && receipt.origin !== "owner_action") ||
       !receipt.peer ||
       receipt.peer !== receipt.user
     )
       return;
+    if (receipt.origin === "owner_action") {
+      if (!receipt.click || !recoveryFor) return;
+      const work = journal.consumeButton(actual);
+      if (!work) return;
+      const owner = causeOwner(recoveryFor(work.record).restoreCause());
+      if (!owner) {
+        work.settle();
+        return;
+      }
+      let consumed = false;
+      const input = { text: receipt.click.actionId, attachments: [] };
+      queue(async function commit() {
+        if (arguments.length || consumed || !work.current()) return;
+        consumed = true;
+        await finishExecution({
+          work,
+          execute: () => consumeReceipt({ journal, work, owner, recovered: false, input, consume }),
+          outbox,
+          reply: delivery.reply,
+        });
+      });
+      return;
+    }
     const binding = bindAdmission(actual);
     const cause = attestDM(actual);
     if (!binding.admits(cause)) return;
@@ -220,7 +257,16 @@ export function mountLiveReceipts<H, C>({
         consumed = true;
         await finishExecution({
           work,
-          execute: () => consumeReceipt({ journal, work, owner, recovered: false, input, consume }),
+          execute: () =>
+            consumeReceipt({
+              journal,
+              work,
+              owner,
+              recovered: false,
+              sendButton: delivery.replyWithButton,
+              input,
+              consume,
+            }),
           outbox,
           reply,
         });

@@ -1,11 +1,16 @@
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import type { BoundHostRecord, HostFacts } from "../identity/types.js";
+import type {
+  BoundHostRecord,
+  HostFacts,
+  VerifiedInteraction,
+  EdgeFacts,
+} from "../identity/types.js";
 
 const nonempty = Type.String({ minLength: 1 });
 const anchorSchema = Type.Object(
@@ -45,6 +50,7 @@ function openPrivate(path: string) {
 }
 
 const schema = `
+  CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS public_occurrences(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS sessions(route TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL);
   CREATE TABLE IF NOT EXISTS inputs(ref TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
@@ -59,7 +65,8 @@ const currentRows = `FROM turns t JOIN receipts r ON r.work=t.work AND t.anchor=
   WHERE t.settled IS NULL AND json_extract(t.anchor,'$.workId')=t.work
   AND json_extract(t.anchor,'$.sessionInstanceId')=s.instance`;
 
-export function startTurnJournal(path: string) {
+type ReadNativeClick = (actual: VerifiedInteraction) => EdgeFacts | undefined;
+export function startTurnJournal(path: string, readNativeClick?: ReadNativeClick) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
   try {
@@ -93,6 +100,7 @@ export function startTurnJournal(path: string) {
   const bind = bindTurn({ db, epoch, isClosed: () => closed, transaction }, records);
   const outbox = openReplyOutbox(db);
   return journalOperations({
+    readNativeClick,
     connectOutbox: outbox.connect,
     facts: (record) => records.get(record)?.(),
     db,
@@ -147,13 +155,24 @@ function bindTurn(
         installation: anchor.installation,
         owner: anchor.ownerUserId,
         peer: anchor.privatePeerId,
-        occurrence: anchor.occurrenceId,
+        occurrence: originOccurrence(db, work) ?? anchor.occurrenceId,
         work,
         stored: anchor.encodedCause,
       };
     });
     return Object.freeze({
       record,
+      rememberButton(message: string, action: string, value: string) {
+        if (!current() || !message || !action || !value) return false;
+        db.prepare("INSERT INTO owner_buttons VALUES(?,?,?,?,?,NULL)").run(
+          buttonDigest(value),
+          work,
+          message,
+          action,
+          Date.now() + 300_000,
+        );
+        return true;
+      },
       anchor: Object.freeze(anchor),
       current,
       attachEngine(instance: string, conversation: number) {
@@ -282,6 +301,7 @@ function mutationClaims({
 }
 
 interface JournalOperations extends JournalContext {
+  readNativeClick?: ReadNativeClick;
   connectOutbox: ReturnType<typeof openReplyOutbox>["connect"];
   facts(record: BoundHostRecord): HostFacts | undefined;
   lease: DatabaseSync;
@@ -321,7 +341,19 @@ function recoverRecords({
   };
 }
 
+function buttonDigest(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+function originOccurrence(db: DatabaseSync, work: string) {
+  const row = db
+    .prepare(
+      "SELECT json_extract(r.original,'$.occurrenceId') AS occurrence FROM owner_buttons b JOIN receipts r ON r.work=b.work WHERE b.consumed=?",
+    )
+    .get(work);
+  return typeof row?.occurrence === "string" ? row.occurrence : undefined;
+}
 function journalOperations({
+  readNativeClick,
   connectOutbox,
   facts,
   db,
@@ -332,9 +364,101 @@ function journalOperations({
   transaction,
   bind,
 }: JournalOperations) {
+  function insert(
+    receipt: Receipt,
+    input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }>,
+  ) {
+    const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
+    const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
+    const occurrence = JSON.stringify([...dm, receipt.occurrenceId]);
+    if (db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence)) return undefined;
+    db.prepare("INSERT OR IGNORE INTO sessions VALUES(?,?)").run(route, randomUUID());
+    const instance = db.prepare("SELECT instance FROM sessions WHERE route=?").get(route)?.instance;
+    if (typeof instance !== "string") throw new Error("No Run session registration");
+    const workId = randomUUID();
+    const inputRef = randomUUID();
+    db.prepare("INSERT INTO inputs VALUES(?,?,?)").run(inputRef, workId, JSON.stringify(input));
+    const anchor = {
+      ...receipt,
+      inputRef,
+      version: 1 as const,
+      sessionInstanceId: instance,
+      workId,
+    };
+    if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
+      throw new Error("Invalid Run receipt");
+    const original = JSON.stringify(anchor);
+    db.prepare("INSERT INTO receipts VALUES(?,?,?,?,?)").run(
+      occurrence,
+      workId,
+      route,
+      instance,
+      original,
+    );
+    db.prepare("INSERT INTO turns VALUES(?,?,?,0,NULL)").run(workId, original, epoch);
+    return bind(anchor, 0);
+  }
   return Object.freeze({
     connectOutbox,
     facts,
+    consumeButton(handle: unknown) {
+      if (isClosed() || !handle || typeof handle !== "object") return undefined;
+      const facts = readNativeClick?.(handle as VerifiedInteraction);
+      if (
+        !facts?.click ||
+        facts.origin !== "owner_action" ||
+        facts.kind !== "direct" ||
+        !facts.peer ||
+        facts.peer !== facts.user ||
+        facts.click.channel !== facts.office.conversationId ||
+        !facts.click.value
+      )
+        return undefined;
+      const actual = {
+        ...facts,
+        click: facts.click,
+        platform: facts.office.platform,
+        office: facts.office.conversationId,
+      };
+      return transaction(() => {
+        const digest = buttonDigest(actual.click.value);
+        const row = db
+          .prepare(
+            `SELECT r.original FROM owner_buttons b JOIN receipts r ON r.work=b.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE b.digest=? AND b.message=? AND b.action=? AND b.expires>? AND b.consumed IS NULL`,
+          )
+          .get(digest, actual.click.message, actual.click.actionId, Date.now());
+        if (typeof row?.original !== "string") return undefined;
+        const a: unknown = JSON.parse(row.original);
+        if (
+          !Value.Check(anchorSchema, a) ||
+          a.platform !== actual.platform ||
+          a.installation !== actual.installation ||
+          a.privateOfficeId !== actual.office ||
+          a.ownerUserId !== actual.user ||
+          a.privatePeerId !== actual.user
+        )
+          return undefined;
+        const work = insert(
+          {
+            platform: a.platform,
+            installation: a.installation,
+            privateOfficeId: a.privateOfficeId,
+            ownerUserId: a.ownerUserId,
+            privatePeerId: a.privatePeerId,
+            occurrenceId: actual.occurrence,
+            replyThreadId: a.replyThreadId,
+            encodedCause: a.encodedCause,
+          },
+          { text: actual.click.actionId, attachments: [] },
+        );
+        if (work)
+          db.prepare("UPDATE owner_buttons SET consumed=? WHERE digest=?").run(
+            work.anchor.workId,
+            digest,
+          );
+        return work;
+      });
+    },
     claimPublic(id: string) {
       return (
         !isClosed() &&
@@ -357,40 +481,7 @@ function journalOperations({
       },
     ) {
       if (isClosed()) return undefined;
-      return transaction(() => {
-        const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
-        const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
-        const occurrence = JSON.stringify([...dm, receipt.occurrenceId]);
-        if (db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence))
-          return undefined;
-        db.prepare("INSERT OR IGNORE INTO sessions VALUES(?,?)").run(route, randomUUID());
-        const instance = db
-          .prepare("SELECT instance FROM sessions WHERE route=?")
-          .get(route)?.instance;
-        if (typeof instance !== "string") throw new Error("No Run session registration");
-        const workId = randomUUID();
-        const inputRef = randomUUID();
-        db.prepare("INSERT INTO inputs VALUES(?,?,?)").run(inputRef, workId, JSON.stringify(input));
-        const anchor = {
-          ...receipt,
-          inputRef,
-          version: 1 as const,
-          sessionInstanceId: instance,
-          workId,
-        };
-        if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
-          throw new Error("Invalid Run receipt");
-        const original = JSON.stringify(anchor);
-        db.prepare("INSERT INTO receipts VALUES(?,?,?,?,?)").run(
-          occurrence,
-          workId,
-          route,
-          instance,
-          original,
-        );
-        db.prepare("INSERT INTO turns VALUES(?,?,?,0,NULL)").run(workId, original, epoch);
-        return bind(anchor, 0);
-      });
+      return transaction(() => insert(receipt, input));
     },
     retireEngine(instance: string) {
       if (isClosed()) return;

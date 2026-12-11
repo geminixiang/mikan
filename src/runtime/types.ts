@@ -26,6 +26,7 @@ interface LiveSource<H> {
         user: string;
         peer: string | null;
         origin: string;
+        click?: Readonly<{ channel: string; message: string; actionId: string; value: string }>;
         kind: string;
       }>
     | undefined;
@@ -35,12 +36,17 @@ interface LiveSource<H> {
         materialize(): Promise<ReceiptInput["attachments"]>;
         thread: string | null;
         reply(text: string): Promise<void>;
+        replyWithButton?(
+          text: string,
+          button: Readonly<{ actionId: string; value: string }>,
+        ): Promise<Readonly<{ channel: string; message: string }>>;
       }
     | undefined;
 }
 export interface ReceiptRun {
   readonly owner: Person;
   readonly recovered: boolean;
+  issueButton?(text: string, actionId: string): Promise<void>;
   retire(): void;
   claim(task: number, digest: string): string;
   acknowledge(task: number, digest: string): boolean;

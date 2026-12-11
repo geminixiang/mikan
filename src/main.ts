@@ -415,15 +415,16 @@ const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(s
 useJevModels(mikanModels);
 
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
-const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"));
+function readNativeEvidence(handle: VerifiedInteraction) {
+  for (const lookup of evidenceLookups) {
+    const facts = lookup(handle);
+    if (facts) return facts;
+  }
+  return undefined;
+}
+const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"), readNativeEvidence);
 const identity = createIdentity({
-  evidence: (handle) => {
-    for (const lookup of evidenceLookups) {
-      const facts = lookup(handle);
-      if (facts) return facts;
-    }
-    return undefined;
-  },
+  evidence: readNativeEvidence,
   hostRecords: journal.facts,
   clock: () => Date.now(),
 });
