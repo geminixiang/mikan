@@ -19,7 +19,6 @@ export type GithubConversationBot = Pick<
   | "logBotResponse"
   | "getMessagingInfo"
   | "capabilities"
-  | "agentIdentity"
 >;
 
 export type GithubTrigger = "mention" | "assign" | "review" | "followup";
@@ -41,11 +40,6 @@ export interface GithubBotConfig {
   token: string;
   policy: GithubPolicy;
   workspace: Workspace;
-}
-
-export interface GithubAgentIdentity {
-  login: string;
-  email: string;
 }
 
 export interface GithubRepoRef {

@@ -172,6 +172,9 @@ describe("bash_background", () => {
   test("its description states the limits the model has to plan around", () => {
     const { description } = tool(undefined, sink());
     expect(description).toContain("killed after 2h 0m");
+    expect(description).toContain("create the stop file");
+    expect(description).toContain("without credentials");
+    expect(description).not.toContain("process group");
     expect(description).toContain("`stop`");
     expect(description).toContain("`/new`");
     expect(description).toContain("naming the log file");

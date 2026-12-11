@@ -718,10 +718,6 @@ describe("GithubMessagingBot", () => {
     const bot = await startedBot();
     expect(bot.getMessagingInfo().trustModel).toBe("membership");
     expect(bot.getMessagingInfo().connectorScope).toBe("github");
-    expect(bot.agentIdentity).toEqual({
-      login: "Acme-Agent",
-      email: "999+Acme-Agent@users.noreply.github.com",
-    });
   });
 
   test("a mentioned review comment triggers with diff anchor context and rc- ts", async () => {

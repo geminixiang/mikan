@@ -330,8 +330,7 @@ const botsByPlatform: Record<string, MessagingBot> = {};
 const backgroundJobs = new BackgroundJobs(workspace, botsByPlatform, { containers: provisioner });
 
 if (provisioner) {
-  await provisioner.reconcile(workspace.root);
-  backgroundJobs.restore();
+  backgroundJobs.restore(new Set(await provisioner.reconcile(workspace.root)));
   await provisioner.stopIdle(MANAGED_SANDBOX_IDLE_TIMEOUT_MS);
   setInterval(
     () => provisioner.stopIdle(MANAGED_SANDBOX_IDLE_TIMEOUT_MS),

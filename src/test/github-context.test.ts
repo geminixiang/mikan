@@ -25,7 +25,6 @@ function makeEvent(overrides: Partial<GithubEvent> = {}): GithubEvent {
 function makeFakeBot(capabilities: ReadonlySet<GithubCapability> = new Set()) {
   return {
     capabilities,
-    agentIdentity: { login: "acme-agent", email: "999+acme-agent@users.noreply.github.com" },
     postComment: vi.fn<GithubConversationBot["postComment"]>().mockResolvedValue(555),
     updateMessage: vi.fn<GithubConversationBot["updateMessage"]>().mockResolvedValue(undefined),
     deleteComment: vi.fn<GithubConversationBot["deleteComment"]>().mockResolvedValue(undefined),
@@ -36,15 +35,19 @@ function makeFakeBot(capabilities: ReadonlySet<GithubCapability> = new Set()) {
 }
 
 describe("createGithubAdapters", () => {
-  test("the guide offers pushing and triage only when those capabilities are enabled", () => {
+  test("the guide never sends the agent to push, and offers github_pr and triage only when enabled", () => {
     const readOnly = createGithubAdapters(makeEvent(), makeFakeBot()).platform.formattingGuide;
-    expect(readOnly).toContain("Do not push branches or open pull requests here");
     expect(readOnly).not.toContain("github_pr");
     expect(readOnly).not.toContain("github_issue");
 
     const full = createGithubAdapters(makeEvent(), makeFakeBot(new Set(["push", "triage"])))
       .platform.formattingGuide;
-    expect(full).toContain("then call github_pr");
+    for (const guide of [readOnly, full]) {
+      expect(guide).toContain("You cannot push");
+      expect(guide).toContain("diff or suggestion block");
+      expect(guide).not.toMatch(/push a new branch|push to its head branch|git config user/);
+    }
+    expect(full).toContain("github_pr opens a pull request from a branch that already exists");
     expect(full).toContain("github_issue manages labels");
   });
 
@@ -111,13 +114,13 @@ describe("createGithubAdapters", () => {
     expect(platform.formattingGuide).toContain("first message");
   });
 
-  test("system prompt has the agent clone and push inside its sandbox as the agent account", () => {
+  test("system prompt says the sandbox has no GitHub credentials and reads public code anonymously", () => {
     const { platform } = createGithubAdapters(makeEvent(), makeFakeBot(new Set(["push"])));
     const guide = platform.formattingGuide;
+    expect(guide).toContain("no GitHub credentials");
     expect(guide).toContain("git clone https://github.com/octo/widgets.git");
-    expect(guide).toContain("gh pr checkout 5");
-    expect(guide).toContain('user.email "999+acme-agent@users.noreply.github.com"');
-    expect(guide).toContain("github_pr");
+    expect(guide).toContain("git fetch origin pull/5/head");
+    expect(guide).not.toContain("gh pr checkout");
     expect(guide).not.toContain("./repo");
     expect(guide).not.toContain("github_sync");
   });

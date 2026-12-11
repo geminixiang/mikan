@@ -75,6 +75,7 @@ class FakeEngine {
         "mikan.sandbox": "image",
         "mikan.network": DockerContainerManager.networkName(key),
         "mikan.image-id": "sha256:current",
+        "mikan.credentials": "sender-only",
         ...overrides.labels,
       },
     };
@@ -295,6 +296,8 @@ describe("DockerContainerManager", () => {
         "--label",
         "mikan.vault-id=slack-u123",
         "--label",
+        "mikan.credentials=sender-only",
+        "--label",
         "mikan.network=mikan-sandbox-net-slack-u123",
         "--label",
         "mikan.image-id=sha256:current",
@@ -349,6 +352,8 @@ describe("DockerContainerManager", () => {
       "mikan.sandbox=image",
       "--label",
       "mikan.vault-id=alice",
+      "--label",
+      "mikan.credentials=sender-only",
       "--label",
       "mikan.conversation-id=D123",
       "--label",
@@ -766,6 +771,26 @@ describe("DockerContainerManager", () => {
 
     await sandbox.stopIdle(999);
     expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-slack-u123-d123"]]);
+  });
+
+  test("reconcile removes pre-2.0 sandboxes, which may still hold shared credentials, and names them", async () => {
+    const engine = new FakeEngine();
+    engine.seed("mikan-sandbox-slack-old", "slack-old", {
+      mounts: mountedAt("/srv/a/workspace"),
+      labels: { "mikan.credentials": "<no value>" },
+    });
+    engine.seed("mikan-sandbox-slack-new", "slack-new", { mounts: mountedAt("/srv/a/workspace") });
+    const sandbox = manager(engine);
+
+    const removed = await sandbox.reconcile("/srv/a/workspace");
+    await sandbox.provision("slack-fresh");
+
+    expect(removed).toEqual(["slack-old"]);
+    expect(engine.containers.has("mikan-sandbox-slack-old")).toBe(false);
+    expect(engine.containers.has("mikan-sandbox-slack-new")).toBe(true);
+    expect(engine.containers.get("mikan-sandbox-slack-fresh")!.labels["mikan.credentials"]).toBe(
+      "sender-only",
+    );
   });
 
   test("reconcile leaves containers of another workspace alone", async () => {

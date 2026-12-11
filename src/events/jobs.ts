@@ -120,7 +120,7 @@ export class BackgroundJobs implements BackgroundJobSink {
     this.now = options.now ?? Date.now;
   }
 
-  restore(): void {
+  restore(removedContainers: ReadonlySet<string> = new Set()): void {
     for (const record of listRegisteredOffices(this.workspace.stateDir)) {
       const office = this.workspace.office(record);
       let jobs: JobRecord[];
@@ -136,10 +136,13 @@ export class BackgroundJobs implements BackgroundJobSink {
         continue;
       }
       if (jobs.length === 0) continue;
-      this.offices.set(office.key, { office, jobs });
-      for (const job of jobs) {
-        if (!job.ended) this.retain(office, job.id);
+      const entry = { office, jobs };
+      this.offices.set(office.key, entry);
+      for (const job of jobs.filter((running) => !running.ended)) {
+        if (removedContainers.has(office.key)) job.ended = { at: this.now(), exitCode: undefined };
+        else this.retain(office, job.id);
       }
+      if (removedContainers.has(office.key)) this.save(entry);
     }
   }
 
@@ -193,7 +196,9 @@ export class BackgroundJobs implements BackgroundJobSink {
     const key = `${office.key}/${job.id}`;
     if (!exit && !this.stopped.has(key) && readJobFile(office, job.id, "stop")) {
       this.stopped.add(key);
-      this.kill(office, job);
+      void this.kill(office, job, "on request").then((signalled) => {
+        if (!signalled) this.stopped.delete(key);
+      });
     }
     if (!exit && this.now() - job.startedAt < this.limitMs) return;
     this.stopped.delete(key);
@@ -201,18 +206,24 @@ export class BackgroundJobs implements BackgroundJobSink {
       ? { at: Math.min(Math.max(exit.at, job.startedAt), this.now()), exitCode: exit.exitCode }
       : { at: this.now(), exitCode: undefined };
     this.save(entry);
-    if (!exit) this.kill(office, job);
+    if (!exit) void this.kill(office, job, "at its limit");
     this.release(office, job.id);
   }
 
-  private kill(office: Office, job: JobRecord): void {
-    this.containers
-      ?.exec(office.key, ["sh", "-c", KILL_GROUP_SCRIPT, "kill", `${job.guestDir}/pid`])
-      .catch((error: unknown) =>
-        log.logInfo(
-          `Job ${job.id} of ${office.key} was not killed at its limit: ${errorMessage(error)}`,
-        ),
-      );
+  private async kill(office: Office, job: JobRecord, when: string): Promise<boolean> {
+    try {
+      await this.containers?.exec(office.key, [
+        "sh",
+        "-c",
+        KILL_GROUP_SCRIPT,
+        "kill",
+        `${job.guestDir}/pid`,
+      ]);
+      return true;
+    } catch (error) {
+      log.logInfo(`Job ${job.id} of ${office.key} was not killed ${when}: ${errorMessage(error)}`);
+      return false;
+    }
   }
 
   private deliver(entry: OfficeJobs, job: JobRecord): void {

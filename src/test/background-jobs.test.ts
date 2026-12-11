@@ -237,6 +237,42 @@ describe("BackgroundJobs", () => {
     expect(enqueueEvent.mock.calls[0]![0].text).toMatch(/^\[job a1 exited 143 /);
   });
 
+  test("a stop that fails to signal is retried until it succeeds, then not repeated", async () => {
+    const own = office();
+    const { jobs, enqueueEvent, containers } = world();
+    containers.exec.mockRejectedValueOnce(new Error("no pid yet"));
+    jobs.register(own, start(own, "a1"));
+    writeFileSync(join(jobDir(own, "a1"), "stop"), "");
+
+    jobs.poll();
+    await vi.waitFor(() => {
+      jobs.poll();
+      expect(containers.exec).toHaveBeenCalledTimes(2);
+    });
+    jobs.poll();
+    expect(containers.exec).toHaveBeenCalledTimes(2);
+
+    finish(own, "a1", 143);
+    jobs.poll();
+    expect(enqueueEvent).toHaveBeenCalledTimes(1);
+  });
+
+  test("a job that exits before a failed stop is retried is reported without another signal", async () => {
+    const own = office();
+    const { jobs, enqueueEvent, containers } = world();
+    containers.exec.mockRejectedValueOnce(new Error("engine busy"));
+    jobs.register(own, start(own, "a1"));
+    writeFileSync(join(jobDir(own, "a1"), "stop"), "");
+
+    jobs.poll();
+    expect(containers.exec).toHaveBeenCalledTimes(1);
+    finish(own, "a1", 0);
+    jobs.poll();
+
+    expect(containers.exec).toHaveBeenCalledTimes(1);
+    expect(enqueueEvent.mock.calls[0]![0].text).toMatch(/^\[job a1 exited 0 /);
+  });
+
   test("a job is still reported when its container cannot be reached at the limit", async () => {
     const own = office();
     const { jobs, enqueueEvent, containers } = world({ limitMs: 1000 });
@@ -262,6 +298,25 @@ describe("BackgroundJobs", () => {
   });
 
   describe("after a restart", () => {
+    test("jobs whose pre-2.0 sandbox was removed at startup are ended and reported, not retained", async () => {
+      const own = office();
+      const other = office("D2");
+      const before = world();
+      before.jobs.register(own, start(own, "old1"));
+      before.jobs.register(other, start(other, "kept1", { sessionKey: "D2" }));
+
+      const after = world();
+      after.jobs.restore(new Set([own.key]));
+      expect(after.containers.retain.mock.calls).toEqual([[other.key]]);
+
+      after.jobs.poll();
+      expect(after.enqueueEvent).toHaveBeenCalledTimes(1);
+      expect(after.enqueueEvent.mock.calls[0]![0].text).toMatch(
+        /^\[job old1 ended without an exit code .*its sandbox stopped\]/,
+      );
+      expect(after.containers.exec).not.toHaveBeenCalled();
+    });
+
     test("retains the containers of running jobs and reports each ended job exactly once", async () => {
       const own = office();
       const other = office("D2");

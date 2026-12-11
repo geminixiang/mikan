@@ -27,7 +27,6 @@ import type { Office, GithubConversationRef } from "../../office/types.js";
 import { GITHUB_ISSUE_BODY_TS, githubReviewCommentTs, parseReviewCommentTs } from "./ids.js";
 import type {
   GithubActivity,
-  GithubAgentIdentity,
   GithubApi,
   GithubBotConfig,
   GithubCapability,
@@ -96,7 +95,7 @@ export class GithubMessagingBot implements MessagingBot {
   private readonly handler: MessagingEventHandler;
   private readonly config: GithubBotConfig;
   readonly ops: GithubOps;
-  private identity: GithubAgentIdentity | null = null;
+  private identity: { login: string } | null = null;
   private readonly queues = new MessagingQueueMap("GitHub");
   private permissionCache = new Map<string, { allowed: boolean; expiresAt: number }>();
   private bodyTriggers = new Map<string, number>();
@@ -113,16 +112,9 @@ export class GithubMessagingBot implements MessagingBot {
     return this.config.policy.capabilities;
   }
 
-  get agentIdentity(): GithubAgentIdentity | undefined {
-    return this.identity ?? undefined;
-  }
-
   async start(): Promise<void> {
     const user = await this.client.getAuthenticatedUser();
-    this.identity = {
-      login: user.login,
-      email: `${user.id}+${user.login}@users.noreply.github.com`,
-    };
+    this.identity = { login: user.login };
     this.stopped = false;
     log.logConnected("GitHub");
     log.logInfo(

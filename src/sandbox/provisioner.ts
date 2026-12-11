@@ -48,6 +48,7 @@ export class DockerContainerManager {
   private static readonly MOUNT_SIGNATURE_LABEL_KEY = "mikan.mount-signature";
   private static readonly NETWORK_LABEL_KEY = "mikan.network";
   private static readonly IMAGE_ID_LABEL_KEY = "mikan.image-id";
+  private static readonly CREDENTIALS_LABEL = "mikan.credentials=sender-only";
 
   private readonly limits?: ResourceLimits;
   private readonly retained = new Map<string, number>();
@@ -232,7 +233,7 @@ export class DockerContainerManager {
     await Promise.all(toStop.map((containerKey) => this.stop(containerKey)));
   }
 
-  async reconcile(workspaceRoot: string): Promise<void> {
+  async reconcile(workspaceRoot: string): Promise<string[]> {
     const names = await this.listContainerNamesByLabel();
     this.state.clear();
 
@@ -243,11 +244,20 @@ export class DockerContainerManager {
       })),
     );
 
+    const removed: string[] = [];
     for (const { containerName, details } of inspected) {
       if (!details || !mountsWithin(details.bindSources, workspaceRoot)) continue;
       const containerKey = this.containerKeyFromContainerName(containerName);
       if (!containerKey) {
         log.logWarning(`Skipping unmanaged-style container without container key`, containerName);
+        continue;
+      }
+      if (!details.credentialsLabel) {
+        log.logInfo(
+          `Removing ${containerName}: created before 2.0, it may hold shared credentials`,
+        );
+        await this.remove(containerKey);
+        removed.push(containerKey);
         continue;
       }
       const status: ContainerStatus = details.running ? "running" : "stopped";
@@ -260,6 +270,7 @@ export class DockerContainerManager {
     log.logInfo(
       `Reconciled ${this.state.size} managed containers (running=${running}, stopped=${stopped})`,
     );
+    return removed;
   }
 
   private setState(containerKey: string, status: ContainerStatus): void {
@@ -289,6 +300,8 @@ export class DockerContainerManager {
       DockerContainerManager.IMAGE_MODE_LABEL,
       "--label",
       `${DockerContainerManager.VAULT_ID_LABEL_KEY}=${containerKey}`,
+      "--label",
+      DockerContainerManager.CREDENTIALS_LABEL,
     ];
     if (options.conversationId) {
       labels.push(
@@ -640,21 +653,26 @@ export class DockerContainerManager {
 
   private async inspectContainerDetails(
     containerName: string,
-  ): Promise<{ running: boolean; startedAtMs?: number; bindSources: string[] } | undefined> {
+  ): Promise<
+    | { running: boolean; startedAtMs?: number; bindSources: string[]; credentialsLabel: boolean }
+    | undefined
+  > {
     try {
+      const credentials = DockerContainerManager.CREDENTIALS_LABEL.split("=");
       const { stdout } = await this.run([
         "inspect",
         "-f",
-        `{{.State.Running}}\t{{.State.StartedAt}}\t{{json .Mounts}}`,
+        `{{.State.Running}}\t{{.State.StartedAt}}\t${labelField(credentials[0]!)}\t{{json .Mounts}}`,
         containerName,
       ]);
-      const [runningRaw, startedAtRaw, mountsRaw] = stdout.trim().split("\t");
+      const [runningRaw, startedAtRaw, credentialsRaw, mountsRaw] = stdout.trim().split("\t");
       const running = runningRaw === "true";
       const startedAtMs = parseEngineTimestamp(this.normalizeDockerValue(startedAtRaw));
       const bindSources = parseBindMounts(mountsRaw ?? "", containerName).map(
         (mount) => mount.source,
       );
-      return { running, startedAtMs, bindSources };
+      const credentialsLabel = this.normalizeDockerValue(credentialsRaw) === credentials[1];
+      return { running, startedAtMs, bindSources, credentialsLabel };
     } catch (err) {
       log.logWarning(
         `Failed to inspect container ${containerName} during reconcile`,
