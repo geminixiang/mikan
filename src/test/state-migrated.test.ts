@@ -63,7 +63,10 @@ function legacyInstall(ids: readonly string[] = RELEASED): Install {
 }
 
 function freshInstall(): Install {
-  const install = paths();
+  return freshInstallAt(paths());
+}
+
+function freshInstallAt(install: Install): Install {
   const onboarding = beginOnboarding(install.stateDir, install.workspace);
   onboarding.recordFreshBaseline();
   onboarding.release();
@@ -160,6 +163,26 @@ describe("startup reads the record without following or trusting the filesystem"
 });
 
 describe("a state and workspace pair must belong to one installation", () => {
+  test.each([[42], [""], [null], [{ id: "x" }]])(
+    "a fresh record whose installation ID is %j refuses startup instead of skipping the workspace check",
+    (installation) => {
+      const install = freshInstall();
+      const path = join(install.stateDir, "migrations.json");
+      const record = JSON.parse(readFileSync(path, "utf8"));
+      writeFileSync(path, JSON.stringify({ ...record, installation }), { mode: 0o600 });
+
+      expect(() => admit(install)).toThrow(/Invalid installation ID/);
+    },
+  );
+
+  test("guards against operator mistakes, not a same-user adversary racing onboarding or startup", () => {
+    const install = freshInstall();
+    const elsewhere = join(tempRoot(), "workspace");
+    mkdirSync(elsewhere, { mode: 0o700 });
+
+    expect(() => admit({ ...install, workspace: elsewhere })).toThrow(/does not belong/);
+  });
+
   test("a fresh baseline paired with a legacy workspace is refused", () => {
     const install = freshInstall();
     const legacyWorkspace = join(tempRoot(), "workspace");
@@ -259,5 +282,65 @@ describe("only a state directory this onboarding created gets the baseline", () 
     onboarding.release();
     expect(readFileSync(join(install.stateDir, "migrations.json"), "utf8")).toBe(competing);
     expect(() => admit(install)).toThrow(UPGRADE);
+  });
+});
+
+describe("every ancestor of the state and workspace roots must be trusted", () => {
+  function underParent(mode: number): string {
+    const parent = join(tempRoot(), "shared");
+    mkdirSync(parent, { mode: 0o700 });
+    chmodSync(parent, mode);
+    return parent;
+  }
+
+  test.each([
+    ["group-writable", 0o770],
+    ["world-writable", 0o777],
+  ])("a state root under a %s parent without the sticky bit is refused", (_case, mode) => {
+    const parent = underParent(0o700);
+    const install = {
+      stateDir: join(parent, ".mikan"),
+      workspace: join(parent, ".mikan", "workspace"),
+    };
+    freshInstallAt(install);
+    chmodSync(parent, mode);
+
+    expect(() => admit(install)).toThrow(parent);
+  });
+
+  test("a workspace under a group-writable parent without the sticky bit is refused", () => {
+    const install = legacyInstall();
+    const parent = underParent(0o770);
+    const workspace = join(parent, "workspace");
+    mkdirSync(workspace, { mode: 0o700 });
+
+    expect(() => admit({ ...install, workspace })).toThrow(parent);
+  });
+
+  test("a world-writable parent with the sticky bit is accepted", () => {
+    const parent = underParent(0o1777);
+    const install = {
+      stateDir: join(parent, ".mikan"),
+      workspace: join(parent, ".mikan", "workspace"),
+    };
+    freshInstallAt(install);
+
+    expect(() => admit(install)).not.toThrow();
+  });
+
+  test("onboarding under an untrusted parent creates nothing and names the parent", () => {
+    const parent = underParent(0o777);
+    const stateDir = join(parent, ".mikan");
+
+    expect(() => beginOnboarding(stateDir, join(stateDir, "workspace"))).toThrow(parent);
+    expect(existsSync(stateDir)).toBe(false);
+  });
+
+  test("onboarding refuses an explicit workspace under an untrusted parent", () => {
+    const install = paths();
+    const parent = underParent(0o770);
+
+    expect(() => beginOnboarding(install.stateDir, join(parent, "workspace"))).toThrow(parent);
+    expect(existsSync(join(parent, "workspace"))).toBe(false);
   });
 });

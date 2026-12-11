@@ -8,10 +8,11 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  realpathSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isRecord } from "./unknown-values.js";
 
 export function readEnv(name: string): string | undefined {
@@ -402,6 +403,51 @@ function pinDir(path: string): PinnedDir {
   return { path, fd, dev: stat.dev, ino: stat.ino };
 }
 
+function ancestorsOf(path: string): string[] {
+  const ancestors: string[] = [];
+  for (let current = dirname(path); ; current = dirname(current)) {
+    ancestors.push(current);
+    if (dirname(current) === current) return ancestors;
+  }
+}
+
+function nearestExisting(path: string): string {
+  for (let current = path; ; current = dirname(current)) {
+    try {
+      return realpathSync(current);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT" || dirname(current) === current) throw error;
+    }
+  }
+}
+
+function assertTrustedAncestors(root: string): void {
+  const lexical = resolve(root);
+  const physical = nearestExisting(lexical);
+  const uid = ownUid();
+  for (const ancestor of new Set([...ancestorsOf(lexical), physical, ...ancestorsOf(physical)])) {
+    if (ancestor === lexical) continue;
+    let stat;
+    try {
+      stat = lstatSync(ancestor);
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") continue;
+      throw error;
+    }
+    if (uid !== undefined && stat.uid !== 0 && stat.uid !== uid) {
+      throw new Error(
+        `${ancestor} is owned by another user; move ${root} under a directory you or root own`,
+      );
+    }
+    if (stat.isSymbolicLink()) continue;
+    if (stat.mode & 0o022 && !(stat.mode & 0o1000)) {
+      throw new Error(
+        `${ancestor} is writable by other users and not sticky; move ${root} under a directory only you or root can change`,
+      );
+    }
+  }
+}
+
 function pinnedPath(dir: PinnedDir, name: string): string {
   return join(process.platform === "linux" ? `/proc/self/fd/${dir.fd}` : dir.path, name);
 }
@@ -496,8 +542,11 @@ function parseMigrationRecord(text: string, path: string): MigrationRecord {
     }
     return entry.id;
   });
-  const installation = typeof value.installation === "string" ? value.installation : undefined;
-  return { installation, ids: new Set(ids) };
+  if (!("installation" in value)) return { installation: undefined, ids: new Set(ids) };
+  if (typeof value.installation !== "string" || value.installation === "") {
+    throw new Error(`Invalid installation ID in migration record at ${path}`);
+  }
+  return { installation: value.installation, ids: new Set(ids) };
 }
 
 function workspaceInstallation(workspace: PinnedDir): string | undefined {
@@ -528,6 +577,8 @@ export function assertStateMigrated(stateDir: string, workspaceDir: string): Sta
       cause: error,
     });
   }
+  assertTrustedAncestors(stateDir);
+  assertTrustedAncestors(workspaceDir);
   const state = pinDir(stateDir);
   const pinned = [state];
   try {
@@ -582,6 +633,8 @@ interface Onboarding {
 }
 
 export function beginOnboarding(stateDir: string, workspaceDir: string): Onboarding {
+  assertTrustedAncestors(stateDir);
+  assertTrustedAncestors(workspaceDir);
   const createdState = createExclusiveDir(stateDir);
   const state = pinDir(stateDir);
   const lockPath = pinnedPath(state, ONBOARDING_LOCK_FILENAME);
