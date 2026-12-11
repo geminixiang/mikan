@@ -8,7 +8,7 @@ export class VerifiedIngress {
   constructor(private readonly identity: IngressIdentity | undefined) {}
 
   admit(occurrence: object, facts: EdgeFacts): void {
-    if (!this.identity) return;
+    if (!this.identity || facts.origin !== "own_message") return;
     const handle = Object.freeze({}) as VerifiedInteraction;
     this.issued.set(
       handle,

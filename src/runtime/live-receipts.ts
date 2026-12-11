@@ -18,9 +18,7 @@ interface LiveSource<H> {
         kind: string;
       }>
     | undefined;
-  delivery(
-    actual: H,
-  ):
+  delivery(actual: H):
     | {
         text: string;
         materialize(): Promise<ReceiptInput["attachments"]>;
