@@ -298,50 +298,6 @@ describe("BackgroundJobs", () => {
   });
 
   describe("after a restart", () => {
-    test("jobs whose container is not among the verified survivors are ended, keeping a real exit", async () => {
-      const own = office();
-      const other = office("D2");
-      const before = world();
-      before.jobs.register(own, start(own, "cut1"));
-      before.jobs.register(own, start(own, "done1"));
-      before.jobs.register(other, start(other, "kept1", { sessionKey: "D2" }));
-      now += 10_000;
-      finish(own, "done1", 3, "", now - 5000);
-
-      const after = world();
-      after.jobs.restore(new Set([other.key]));
-      expect(after.containers.retain.mock.calls).toEqual([[other.key]]);
-      expect(records(own).map((job) => job.ended)).toEqual([
-        { at: now },
-        { at: now - 5000, exitCode: 3 },
-      ]);
-
-      after.jobs.poll();
-      const notices = after.enqueueEvent.mock.calls.map(([event]) => event.text);
-      expect(notices).toEqual([
-        expect.stringMatching(/^\[job cut1 ended without an exit code .*its sandbox stopped\]/),
-        expect.stringMatching(/^\[job done1 exited 3 /),
-      ]);
-      expect(after.containers.exec).not.toHaveBeenCalled();
-    });
-
-    test("a retirement interrupted after removing a container is finished on the next start", async () => {
-      const own = office();
-      const before = world();
-      before.jobs.register(own, start(own, "old1"));
-
-      const interrupted = world();
-      interrupted.jobs.restore(new Set([own.key]));
-      const resumed = world();
-      resumed.jobs.restore(new Set());
-      resumed.jobs.poll();
-
-      expect(resumed.containers.retain).not.toHaveBeenCalled();
-      expect(resumed.enqueueEvent).toHaveBeenCalledTimes(1);
-      expect(records(own)[0]).toMatchObject({ delivered: true, ended: { at: now } });
-      expect(records(own)[0]!.ended).not.toHaveProperty("exitCode");
-    });
-
     test("retains the containers of running jobs and reports each ended job exactly once", async () => {
       const own = office();
       const other = office("D2");

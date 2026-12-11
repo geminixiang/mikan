@@ -120,7 +120,7 @@ export class BackgroundJobs implements BackgroundJobSink {
     this.now = options.now ?? Date.now;
   }
 
-  restore(liveContainers?: ReadonlySet<string>): void {
+  restore(): void {
     for (const record of listRegisteredOffices(this.workspace.stateDir)) {
       const office = this.workspace.office(record);
       let jobs: JobRecord[];
@@ -136,14 +136,10 @@ export class BackgroundJobs implements BackgroundJobSink {
         continue;
       }
       if (jobs.length === 0) continue;
-      const entry = { office, jobs };
-      this.offices.set(office.key, entry);
-      const gone = liveContainers !== undefined && !liveContainers.has(office.key);
-      for (const job of jobs.filter((running) => !running.ended)) {
-        if (gone) this.end(job, readExit(office, job.id));
-        else this.retain(office, job.id);
+      this.offices.set(office.key, { office, jobs });
+      for (const job of jobs) {
+        if (!job.ended) this.retain(office, job.id);
       }
-      if (gone) this.save(entry);
     }
   }
 
@@ -203,16 +199,12 @@ export class BackgroundJobs implements BackgroundJobSink {
     }
     if (!exit && this.now() - job.startedAt < this.limitMs) return;
     this.stopped.delete(key);
-    this.end(job, exit);
-    this.save(entry);
-    if (!exit) void this.kill(office, job, "at its limit");
-    this.release(office, job.id);
-  }
-
-  private end(job: JobRecord, exit: ReturnType<typeof readExit>): void {
     job.ended = exit
       ? { at: Math.min(Math.max(exit.at, job.startedAt), this.now()), exitCode: exit.exitCode }
       : { at: this.now(), exitCode: undefined };
+    this.save(entry);
+    if (!exit) void this.kill(office, job, "at its limit");
+    this.release(office, job.id);
   }
 
   private async kill(office: Office, job: JobRecord, when: string): Promise<boolean> {

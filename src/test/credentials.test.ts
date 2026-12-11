@@ -176,7 +176,7 @@ describe("credentials follow the sender, one rule for every service", () => {
     expect(familyNamed("GOOGLE_APPLICATION_CREDENTIALS")).toBeUndefined();
   });
 
-  test("a key spelled like a service id is refused for new logins, and an old one is forgotten as env:<KEY>", () => {
+  test("a key spelled like a service id is refused, so a forget name always means one service", () => {
     expect(["github", "GitHub", "SENTRY", "google_cloud_sdk"].filter(namesBuiltInFamily)).toEqual([
       "github",
       "GitHub",
@@ -184,14 +184,7 @@ describe("credentials follow the sender, one rule for every service", () => {
       "google_cloud_sdk",
     ]);
     expect(namesBuiltInFamily("METABASE_API_KEY")).toBe(false);
-    link({ family: GITHUB, env: { GH_TOKEN: "own-gh" } });
-    link({ family: familyOfKey("github"), env: { github: "legacy" } });
-
     expect(familyNamed("github")).toBe(GITHUB);
-    forgetPersonalCredentials(vault, DM, familyNamed("env:github")!);
-    expect(select({ vaultKey: DM, owner: "slack/U1" }).env).not.toHaveProperty("github");
-    expect(select({ vaultKey: DM, owner: "slack/U1" }).env.GH_TOKEN).toBe("own-gh");
-    expect(familyNamed("env:MIKAN_LOGIN_GITHUB")).toBeUndefined();
   });
 
   test("mikan writes only a top-level personal vault", () => {

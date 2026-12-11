@@ -465,17 +465,4 @@ describe("updateGlobalSettings", () => {
     updateGlobalSettings(nested, { provider: "anthropic" });
     expect(existsSync(join(nested, "settings.json"))).toBe(true);
   });
-
-  test("a leftover defaultSharedVault is reported as unused and not loaded", () => {
-    writeFileSync(
-      join(stateDir, "settings.json"),
-      JSON.stringify({
-        llm: { provider: "anthropic", model: "claude-sonnet-4-6", thinkingLevel: "off" },
-        sandbox: { memory: "1g", defaultSharedVault: "team" },
-      }),
-    );
-
-    expect(loadGlobalSettings(stateDir).sandbox).toEqual({ memory: "1g" });
-    expect(findUnusedSettings(stateDir, [])[0]!.keys).toContain("sandbox.defaultSharedVault");
-  });
 });

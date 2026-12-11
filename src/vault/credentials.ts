@@ -106,8 +106,9 @@ export function namesBuiltInFamily(key: string): boolean {
 export function familyNamed(name: string): CredentialFamily | undefined {
   const family = CREDENTIAL_FAMILIES.find((entry) => entry.id === name);
   if (family) return family;
-  const key = name.startsWith(AD_HOC_PREFIX) ? name.slice(AD_HOC_PREFIX.length) : name;
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !isReservedKey(key) ? familyOfKey(key) : undefined;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !isReservedKey(name)
+    ? familyOfKey(name)
+    : undefined;
 }
 
 export function groupCredentialWrites(env: Record<string, string>) {
