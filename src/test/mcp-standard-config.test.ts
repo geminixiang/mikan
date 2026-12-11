@@ -2,26 +2,30 @@ import { describe, expect, it } from "vitest";
 import { isValidMcpServerName, parseStandardMcpServers, redactMcpUrl } from "../harness/mcp.js";
 
 describe("parseStandardMcpServers", () => {
-  it("stores a pasted mcpServers block as-is, Bearer header intact", () => {
+  it("stores a credential-free mcpServers block as-is", () => {
     const result = parseStandardMcpServers(
       JSON.stringify({
         mcpServers: {
-          browser: {
-            type: "http",
-            url: "https://mcp.example.test/mcp",
-            headers: { Authorization: "Bearer abc def" },
-          },
-          local: { command: "npx", args: ["-y", "pkg"], env: { TOKEN: "x y" } },
+          browser: { type: "http", url: "https://mcp.example.test/mcp" },
+          local: { command: "npx", args: ["-y", "pkg"] },
         },
       }),
     );
     expect(result.servers).toEqual({
-      browser: {
-        url: "https://mcp.example.test/mcp",
-        headers: { Authorization: "Bearer abc def" },
-      },
-      local: { command: "npx", args: ["-y", "pkg"], env: { TOKEN: "x y" } },
+      browser: { url: "https://mcp.example.test/mcp" },
+      local: { command: "npx", args: ["-y", "pkg"] },
     });
+  });
+
+  it("refuses a pasted block whose Bearer header or env would be a shared credential", () => {
+    for (const entry of [
+      { url: "https://mcp.example.test/mcp", headers: { Authorization: "Bearer abc def" } },
+      { command: "npx", args: ["-y", "pkg"], env: { TOKEN: "x y" } },
+    ]) {
+      const result = parseStandardMcpServers(JSON.stringify({ mcpServers: { s: entry } }));
+      expect(result.servers).toBeUndefined();
+      expect(result.error).toMatch(/shared credential/);
+    }
   });
 
   it("accepts a bare name-keyed map", () => {
@@ -56,10 +60,10 @@ describe("parseStandardMcpServers", () => {
 });
 
 describe("redactMcpUrl", () => {
-  it("hides every query value but keeps the path", () => {
-    expect(redactMcpUrl("https://mcp.example.test/mcp?token=secret&region=eu")).toBe(
-      "https://mcp.example.test/mcp?token=<redacted>&region=<redacted>",
+  it("shows only the origin: no userinfo, path, query or fragment", () => {
+    expect(redactMcpUrl("https://user:pass@mcp.example.test/ghp_abc/mcp?token=secret#frag")).toBe(
+      "https://mcp.example.test",
     );
-    expect(redactMcpUrl("https://mcp.example.test/mcp")).toBe("https://mcp.example.test/mcp");
+    expect(redactMcpUrl("not a url")).toBe("<redacted>");
   });
 });
