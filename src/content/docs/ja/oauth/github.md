@@ -70,6 +70,8 @@ GH_TOKEN
 
 これらはログインした本人の認証情報であり、sandbox に届くことが意図されています。エージェントはその人物として `gh` と `git` を実行します。これは [GitHub アダプター](/ja/platform-adapters/github/) が使う mikan 自身の GitHub App identity とは別物であり、そちらのトークンは host 側に留まり、ランタイムに入ることはありません。
 
+DM でリンクした GitHub アカウントは、mikan に頼むどこでもあなたのものです。あなたが送った run では、DM・チャンネル・スレッドのいずれでも、`gh` と `git` は会話の認証情報ではなくあなたのトークンを使います。DM vault のほかのキーは持ち出されません。人間の送信者がいない run（スケジュールされたイベントやバックグラウンドジョブの通知など）では使われません。リンクを解除するには DM で `/login forget github` を送り、GitHub Settings → Applications で mikan を取り消してください。この動作より前のログインは、もう一度 `/login` を実行するとチャンネルでも有効になります。[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md) を参照してください。
+
 ## スコープ
 
 デフォルトの GitHub OAuth スコープ：

@@ -52,13 +52,14 @@ Visibility follows the Slack conversation type (ADR 0008): public channels are p
 
 All vault commands are DM-only:
 
-| Command                       | Effect                                                                                      |
-| ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `/login shared list`          | List shared login profiles.                                                                 |
-| `/login shared create <name>` | Open a login link that creates a shared profile.                                            |
-| `/login shared update <name>` | Open a login link that updates a shared profile.                                            |
-| `/login shared delete <name>` | Delete a shared profile.                                                                    |
-| `/login copy <name>`          | Copy a shared profile into the current conversation vault. Matching values are overwritten. |
+| Command                       | Effect                                                                                         |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `/login shared list`          | List shared login profiles.                                                                    |
+| `/login shared create <name>` | Open a login link that creates a shared profile.                                               |
+| `/login shared update <name>` | Open a login link that updates a shared profile.                                               |
+| `/login shared delete <name>` | Delete a shared profile.                                                                       |
+| `/login copy <name>`          | Copy a shared profile into the current conversation vault. Matching values are overwritten.    |
+| `/login forget github`        | Remove your own linked GitHub account from your DM vault; mikan stops acting as you on GitHub. |
 
 Shared profiles are operator-managed credentials. Automatic inheritance through `sandbox.defaultSharedVault` is restricted to eligible membership-trust image conversations; open-trigger surfaces do not inherit it.
 

@@ -70,6 +70,8 @@ mikan injects these env vars into later tool runs.
 
 These are the credentials of the person who logged in, and they are meant to reach the sandbox — the agent runs `gh` and `git` as that person. Note that this is separate from mikan's own GitHub App identity used by the [GitHub adapter](/platform-adapters/github/), whose tokens stay host-side and never enter a runtime.
 
+A GitHub account you link in a DM is yours wherever you ask mikan: in any run you send, in a DM, a channel, or a thread, `gh` and `git` use your token instead of the conversation's credentials. No other key from your DM vault leaves it. Runs without a human sender, such as scheduled events and background-job notices, never use it. To unlink, send `/login forget github` in the DM, then revoke mikan under GitHub Settings → Applications. Logins made before this behavior existed apply in channels only after you run `/login` again. See [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md).
+
 ## Scopes
 
 Default GitHub OAuth scopes:

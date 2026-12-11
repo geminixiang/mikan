@@ -4,6 +4,8 @@ status: accepted
 
 # Vault is scoped to development keys
 
+Amended by [ADR 0037](0037-github-credentials-follow-the-sender.md) for personal GitHub credentials.
+
 OpenConnector is the primary path for retrieving information from and acting on third-party services. The Vault holds only development credentials that programs inside a conversation's sandbox must read directly, such as environment variables, private package registry tokens, or Git credentials used by sandbox-side `git` commands. Shared and personal provider integrations belong in OpenConnector.
 
 ## Context
@@ -26,6 +28,7 @@ Anything placed in the Vault becomes readable inside the sandbox, so the agent a
 
 - New integrations with external services use OpenConnector. A new use of the Vault needs a development workflow that requires the raw key inside the container.
 - Conversation vault `env` injection stays. Vault file mounts stay only as long as a development workflow needs file-shaped keys.
-- Named shared profiles and `/pi-login` personal OAuth are outside this scope. They are removed once OpenConnector covers their use cases. Until then they remain, and the product docs describe them as transitional.
+- Named shared profiles are outside this scope. They are removed once OpenConnector covers their use cases. Until then they remain, and the product docs describe them as transitional.
+- Personal GitHub `/login` is kept, as amended by [ADR 0037](0037-github-credentials-follow-the-sender.md). Sandbox `gh` and `git` need a raw token, and that ADR routes the token to the runs its owner sends.
 - The admin portal's vault management shrinks with the Vault: it keeps editing conversation `env`.
 - The boot-time migration of legacy vault directories stays until existing deployments have migrated.

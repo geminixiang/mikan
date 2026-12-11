@@ -48,13 +48,14 @@ Visibility 跟随 Slack 对话类型（ADR 0008）：公开频道是 public offi
 
 所有 vault 命令都仅限 DM：
 
-| 命令                          | 效果                                                   |
-| ----------------------------- | ------------------------------------------------------ |
-| `/login shared list`          | 列出共享登录配置文件。                                 |
-| `/login shared create <name>` | 打开创建共享配置文件的登录链接。                       |
-| `/login shared update <name>` | 打开更新共享配置文件的登录链接。                       |
-| `/login shared delete <name>` | 删除共享配置文件。                                     |
-| `/login copy <name>`          | 将共享配置文件复制到当前对话 vault。匹配的值会被覆盖。 |
+| 命令                          | 效果                                                                         |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| `/login shared list`          | 列出共享登录配置文件。                                                       |
+| `/login shared create <name>` | 打开创建共享配置文件的登录链接。                                             |
+| `/login shared update <name>` | 打开更新共享配置文件的登录链接。                                             |
+| `/login shared delete <name>` | 删除共享配置文件。                                                           |
+| `/login copy <name>`          | 将共享配置文件复制到当前对话 vault。匹配的值会被覆盖。                       |
+| `/login forget github`        | 从你的私信 vault 移除你关联的 GitHub 账号；mikan 不再以你的身份操作 GitHub。 |
 
 共享配置文件是由运维人员管理的凭证。通过 `sandbox.defaultSharedVault` 自动继承仅限符合条件、基于成员身份信任的 image 对话；开放触发表面不会继承它。
 

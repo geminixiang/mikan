@@ -50,13 +50,14 @@ Visibility 跟隨 Slack 對話類型（ADR 0008）：公開頻道是 public offi
 
 所有 vault 指令都僅限 DM：
 
-| 指令                          | 效果                                                      |
-| ----------------------------- | --------------------------------------------------------- |
-| `/login shared list`          | 列出共享 login profiles。                                 |
-| `/login shared create <name>` | 開啟建立共享 profile 的 login 連結。                      |
-| `/login shared update <name>` | 開啟更新共享 profile 的 login 連結。                      |
-| `/login shared delete <name>` | 刪除共享 profile。                                        |
-| `/login copy <name>`          | 將共享 profile 複製到目前對話的 vault。相符的值會被覆寫。 |
+| 指令                          | 效果                                                                         |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| `/login shared list`          | 列出共享 login profiles。                                                    |
+| `/login shared create <name>` | 開啟建立共享 profile 的 login 連結。                                         |
+| `/login shared update <name>` | 開啟更新共享 profile 的 login 連結。                                         |
+| `/login shared delete <name>` | 刪除共享 profile。                                                           |
+| `/login copy <name>`          | 將共享 profile 複製到目前對話的 vault。相符的值會被覆寫。                    |
+| `/login forget github`        | 從你的私訊 vault 移除你連結的 GitHub 帳號；mikan 不再以你的身分操作 GitHub。 |
 
 共享 profiles 是由 operator 管理的憑證。透過 `sandbox.defaultSharedVault` 自動繼承僅限符合資格的 membership-trust image 對話；open-trigger surface 不會繼承。
 
