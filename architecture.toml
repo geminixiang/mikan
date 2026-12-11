@@ -227,7 +227,7 @@ name = "Person"
 owner = "identity"
 meaning = "Two immutable identity-owned values. Can compare/consume; cannot mint or upgrade. Non-personal causes carry no enrollment/selection authority."
 contract = ["src/identity/types.ts#Person"]
-consumers = ["run", "vault"]
+consumers = ["run", "vault", "edge"]
 witness = "`runtime/types.ts`; `8ffea48f:vault/credentials.ts:225–243`"
 tests = []
 

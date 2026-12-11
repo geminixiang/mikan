@@ -11,19 +11,6 @@ export interface LedgerCause {
 
 export const LEDGER: LedgerCause[] = [
   {
-    id: "c1-identity-contract-promotion",
-    milestone: "M1-c1",
-    lead: "5 · contract records",
-    reason:
-      "Commit 1 implements the M1-SIGNATURES commit-1 types in src/identity; the sheet is not import permission, and promoting Identity's planned concepts to contracts awaits worker 5's review (QUESTIONS S10)",
-    exit: "Worker 5 records each used Identity type as a contract for exactly its consuming block, or names its replacement",
-    keys: [
-      "import src/adapters/commands/login.ts -> src/identity/types.ts#Person",
-      "import src/adapters/commands/types.ts -> src/identity/types.ts#Person",
-      "import src/adapters/web/login/types.ts -> src/identity/types.ts#Person",
-    ],
-  },
-  {
     id: "attested-carrier",
     milestone: "M1-c1",
     lead: "8 · Identity/Edge",
