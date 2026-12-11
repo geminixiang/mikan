@@ -59,6 +59,7 @@ export type WorkChannel<Effect> = Readonly<{
 export interface EgressHost<Effect> {
   workChannel(container: string, workStatus: WorkStatus): WorkChannel<Effect>;
   launchSpec(route: WorkRoute): LaunchSpec;
+  recover(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -88,6 +89,7 @@ export interface ContainerFacts {
 export interface SidecarLaunch {
   container: string;
   containerId: string;
+  generation: string;
 }
 
 export interface SidecarProcess {
@@ -105,5 +107,6 @@ export interface EgressHostOptions {
   processUids?: (container: string) => Promise<number[]>;
   candidateUid?: () => number;
   launchSidecar?: (launch: SidecarLaunch) => Promise<SidecarProcess>;
+  engineCommand?: (args: string[]) => Promise<string>;
   diagnostics?: (code: string) => void;
 }

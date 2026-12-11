@@ -10,6 +10,7 @@ const egress = createEgressHost<BoundEffect>({
   image: sandboxImage,
   upstreamCa: undefined,
 });
+await egress.recover(); // before admitting traffic: removes sidecars a crashed process left
 // shutdown: await egress.stop();
 ```
 
@@ -34,7 +35,7 @@ await workEgress.close();
 
 - Run's `OperationReceipt.dispatchOnce()` calls `channel.forwarder.forward(request, effect)` once, after it persists the effect key. Run's read effect is single-use, issued for exactly that request.
 - Vault verifies the request, effect, work, `facts.resource` against the enrolled resources, and the grant generation. It then calls `channel.transport(request, header)` once: `Basic x-access-token:<token>` for `kind: "git"`, `Bearer <token>` otherwise. Vault keeps the raw-header sink. It must never reach Run, Pi or another work.
-- Every GraphQL request arrives as a mutation, with `kind: "graphql"` and `resource: "graphql"`. With no authoritative parser, the broker cannot prove a document is a read, so `gh` commands that use GraphQL need a receipt per request.
+- GraphQL is disabled: `gh` commands that use GraphQL fail with a 403 from the broker. Only REST (`gh api` on allowlisted routes) and Git work.
 
 The launcher must:
 
@@ -42,7 +43,7 @@ The launcher must:
 2. Cache pi-env connections by engine, immutable container ID, work generation and UID; `sandbox/container.ts#containerConnection` caches by container name today. Close and evict the connection on `close()`, on container replacement and on daemon restart. A container name plus a UID can reconnect to the wrong process.
 3. Write `profile.files` as root: the CA certificate with mode `0444` and the `gh` wrapper with mode `0555`, under `/run/mikan-egress/<uid>/`, owned by root and not group-writable. Then put `profile.env` into the work's shell env and prepend `profile.pathPrepend` to `PATH`. Do not set a global `HTTPS_PROXY`.
 4. Give the work a `HOME` that only its UID can write.
-5. Give a registered job its own channel. `close()` on a foreground route cuts every connection on it, including one held by a surviving child.
+5. Give a registered job its own channel. Each channel has its own sidecar, and `close()` resolves only after that sidecar has exited and been removed, so every live connection, including one held by a surviving child, is gone before anything is reused.
 
 ## Removals this replaces
 
@@ -53,7 +54,7 @@ The launcher must:
 
 - The DM container runs with `--cap-drop ALL`, `--security-opt no-new-privileges`, a private network and a private PID namespace. `provisioner.ts` already does this. `attach()` checks the actual instance on every call.
 - `<engine> top <container> -eo uid,pid` must work. `attach()` fails if it can't read the live UIDs.
-- The sidecar `<container>-egress` runs as root with only `SYS_PTRACE` and `DAC_READ_SEARCH`. It joins the container's network and PID namespaces, has a read-only root, and is labelled `mikan.managed=true` and `mikan.egress-for=<container>`. It dies with its DM container. Reconcile and remove it together with that container.
+- Sidecars are unnamed, run as `65534` with no capabilities, join only the instance's network namespace, and carry the labels `mikan.managed=true`, `mikan.egress-instance=<container ID>` and `mikan.egress-generation=<generation>`. Reconcile must not adopt them; `recover()` removes them all.
 
 ## Shared workspace with distinct UIDs (offline, DM-only)
 
@@ -65,4 +66,5 @@ Work processes no longer share one UID. 164's upgrade doc owns this procedure:
 
 ## Open
 
-- Receipt-free GraphQL reads need an authoritative parser such as the `graphql` package. That is a new production dependency, which needs owner approval (`QUESTIONS.md` E9).
+- Attribution redesign (E10: one container per work, or another engine-enforced scope) is pending the owner's decision. Until then, admission checks the UID that created the socket.
+- GraphQL stays disabled until an authoritative parser is approved (E9).

@@ -27,6 +27,7 @@ import type {
   LaunchSpec,
   MatchedGitHubFacts,
   MatchedGitHubRequest,
+  SidecarLaunch,
   SidecarProcess,
   WorkChannel,
   WorkEgress,
@@ -228,12 +229,12 @@ export interface InProcessBroker {
   host: EgressHost<TestEffect>;
   lease(work: TestWork, container?: string): Promise<Lease>;
   attribute(localPort: number, uid: number): void;
-  holders: Map<string, number[] | undefined>;
   liveUids: number[];
   candidates: number[];
   diagnostics: string[];
   sidecarTraffic: string[];
-  launches: number;
+  launches: SidecarLaunch[];
+  exited: number;
 }
 
 export function inProcessBroker(
@@ -258,6 +259,7 @@ export function inProcessBroker(
     diagnostics: (code) => diagnostics.push(code),
     processUids: async () => state.liveUids,
     candidateUid: () => state.candidates.shift() ?? 100_000 + Math.floor(Math.random() * 1e8),
+    engineCommand: async () => "",
     inspectContainer: async (container) => ({
       id: `id-${container}`,
       capDrop,
@@ -268,8 +270,8 @@ export function inProcessBroker(
       pidMode: "",
       usernsMode: "",
     }),
-    launchSidecar: async (): Promise<SidecarProcess> => {
-      state.launches += 1;
+    launchSidecar: async (launch: SidecarLaunch): Promise<SidecarProcess> => {
+      state.launches.push(launch);
       const input = new PassThrough();
       const output = new PassThrough();
       output.on("data", (chunk: Buffer) => sidecarTraffic.push(chunk.toString()));
@@ -287,10 +289,9 @@ export function inProcessBroker(
             const port = socket.remotePort ?? 0;
             return { uid: await ownerOf(port), inode: String(port) };
           },
-          holders: async (inode) =>
-            state.holders.has(inode) ? state.holders.get(inode) : [owners.get(Number(inode)) ?? -1],
         },
       });
+      void exited.then(() => (state.exited += 1));
       return { input, output, exited, stop: () => input.end() };
     },
   });
@@ -306,12 +307,12 @@ export function inProcessBroker(
       waiters.get(localPort)?.(uid);
       waiters.delete(localPort);
     },
-    holders: new Map(),
     liveUids: [],
     candidates: [],
     diagnostics,
     sidecarTraffic,
-    launches: 0,
+    launches: [],
+    exited: 0,
   };
   return state;
 }

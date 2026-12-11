@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
-import { createEgressHost, githubCliProfile, sidecarName } from "../sandbox/egress/host.js";
+import { createEgressHost, githubCliProfile } from "../sandbox/egress/host.js";
 import { createCertificateAuthority, issueServerCertificate } from "../sandbox/egress/proxy.js";
 import type { EgressHost, LaunchSpec, WorkEgress } from "../sandbox/egress/types.js";
 import { containerEngine } from "../sandbox/engine.js";
@@ -14,13 +14,7 @@ import {
   TestWork,
   type TestEffect,
 } from "./fixtures/egress/harness.js";
-import {
-  FD_RECEIVER,
-  FD_SENDER,
-  fakeGithub,
-  keepaliveClient,
-  programSource,
-} from "./fixtures/egress/guest-programs.js";
+import { fakeGithub, keepaliveClient, programSource } from "./fixtures/egress/guest-programs.js";
 
 const execFileAsync = promisify(execFile);
 const ENGINE = containerEngine();
@@ -141,6 +135,15 @@ function upstreamCalls(): {
     .map((line) => JSON.parse(line));
 }
 
+function instanceId(container: string): string {
+  return engine(["inspect", "--format", "{{.Id}}", container]).trim();
+}
+
+function sidecars(instance: string): string[] {
+  const listed = engine(["ps", "-aq", "--filter", `label=mikan.egress-instance=${instance}`]);
+  return listed.split("\n").filter(Boolean);
+}
+
 function guestFile(container: string, path: string): string {
   return spawnSync(ENGINE, ["exec", container, "cat", path], { encoding: "utf8" }).stdout ?? "";
 }
@@ -192,7 +195,13 @@ describe.skipIf(!available())("egress broker in real containers", () => {
 
   afterAll(async () => {
     await host?.stop();
-    for (const name of [alice, bob, fake, sidecarName(alice), sidecarName(bob)]) {
+    for (const name of [alice, bob]) {
+      const id = spawnSync(ENGINE, ["inspect", "--format", "{{.Id}}", name], { encoding: "utf8" });
+      for (const sidecar of id.status === 0 ? sidecars(id.stdout.trim()) : []) {
+        spawnSync(ENGINE, ["rm", "-f", sidecar], { stdio: "ignore" });
+      }
+    }
+    for (const name of [alice, bob, fake]) {
       spawnSync(ENGINE, ["rm", "-f", name], { stdio: "ignore" });
     }
     spawnSync(ENGINE, ["network", "rm", network], { stdio: "ignore" });
@@ -296,9 +305,11 @@ describe.skipIf(!available())("egress broker in real containers", () => {
     expect(scan.output).not.toContain(ALICE_TOKEN);
     expect(scan.output).not.toContain("TOKEN-FILE-42");
     expect(scan.output).not.toContain("KEY-FILE-42");
-    expect(engine(["inspect", alice, sidecarName(alice)])).not.toContain(ALICE_TOKEN);
-    const sidecarLogs = spawnSync(ENGINE, ["logs", sidecarName(alice)], { encoding: "utf8" });
-    expect(`${sidecarLogs.stdout}${sidecarLogs.stderr}`).not.toContain(ALICE_TOKEN);
+    for (const sidecar of sidecars(instanceId(alice))) {
+      expect(engine(["inspect", sidecar])).not.toContain(ALICE_TOKEN);
+      const logs = spawnSync(ENGINE, ["logs", sidecar], { encoding: "utf8" });
+      expect(`${logs.stdout}${logs.stderr}`).not.toContain(ALICE_TOKEN);
+    }
     expect(hostLog.join("\n")).not.toContain(ALICE_TOKEN);
     const hostProcesses = spawnSync("ps", ["-axww", "-o", "command"], { encoding: "utf8" }).stdout;
     expect(hostProcesses).not.toContain(ALICE_TOKEN);
@@ -361,31 +372,15 @@ describe.skipIf(!available())("egress broker in real containers", () => {
   }, 120_000);
 
   test("a replaced container under the same name gets a new sidecar; old routes are dead", async () => {
-    const work = new TestWork(BOB_TOKEN);
-    const old = await startWork(work, bob);
-    const oldSidecar = engine([
-      "inspect",
-      "--format",
-      "{{.HostConfig.NetworkMode}}",
-      sidecarName(bob),
-    ]);
+    const old = await startWork(new TestWork(BOB_TOKEN), bob);
+    const oldInstance = instanceId(bob);
+    expect(sidecars(oldInstance)).toHaveLength(1);
     spawnSync(ENGINE, ["rm", "-f", bob], { stdio: "ignore" });
     sandbox(bob);
-    await vi.waitFor(
-      () => expect(spawnSync(ENGINE, ["inspect", sidecarName(bob)]).status).not.toBe(0),
-      { timeout: 20_000 },
-    );
-    await expect(old.egress.attach()).rejects.toThrow();
-    expect(() => host.launchSpec(Object.freeze(Object.create(null)))).toThrow();
+    await expect(old.egress.attach()).rejects.toThrow(/closed/);
+    expect(sidecars(oldInstance)).toEqual([]);
     const fresh = await startWork(new TestWork(BOB_TOKEN), bob);
-    const newSidecar = engine([
-      "inspect",
-      "--format",
-      "{{.HostConfig.NetworkMode}}",
-      sidecarName(bob),
-    ]);
-    expect(newSidecar).not.toBe(oldSidecar);
-    expect(() => host.launchSpec(Object.freeze(Object.create(null)))).toThrow();
+    expect(sidecars(instanceId(bob))).toHaveLength(1);
     const before = upstreamCalls().length;
     const stale = await run(
       bob,
@@ -403,66 +398,58 @@ describe.skipIf(!available())("egress broker in real containers", () => {
     );
     expect(own.output.trim()).toBe("bob");
     await fresh.egress.close();
+    expect(sidecars(instanceId(bob))).toEqual([]);
   }, 120_000);
 
-  test("an authorized socket passed to another uid is cut before any upstream call", async () => {
-    const lease = await startWork(new TestWork(ALICE_TOKEN), alice);
-    const receiver = String(lease.spec.runAsUid + 1);
-    const path = `/tmp/fdpass-${lease.uid}.sock`;
-    const out = `/tmp/fdpass-${lease.uid}.out`;
+  test("recovery after a crash removes every sidecar before routes are reused", async () => {
+    const crashed = createEgressHost<TestEffect>({
+      engine: ENGINE,
+      image: IMAGE,
+      upstreamCa: undefined,
+    });
+    const route = await new TestWork(ALICE_TOKEN).open(crashed, alice).egress.attach();
+    const spec = crashed.launchSpec(route);
+    const live = sidecars(instanceId(alice));
+    expect(live.length).toBeGreaterThan(0);
+    const restarted = createEgressHost<TestEffect>({
+      engine: ENGINE,
+      image: IMAGE,
+      upstreamCa: undefined,
+    });
+    await restarted.recover();
+    expect(sidecars(instanceId(alice))).toEqual([]);
     const before = upstreamCalls().length;
-    engine([
-      "exec",
-      "-d",
-      "--user",
-      lease.uid,
+    const stale = await run(
       alice,
-      "python3",
-      "-c",
-      FD_SENDER,
-      String(lease.spec.loopbackProxyPort),
-      path,
-      out,
-    ]);
-    const received = await execFileAsync(ENGINE, [
-      "exec",
-      "--user",
-      receiver,
-      alice,
-      "python3",
-      "-c",
-      FD_RECEIVER,
-      path,
-      lease.env.GIT_CONFIG_VALUE_1 ?? "",
-    ]).then(
-      ({ stdout }) => ({ output: stdout }),
-      (error: { stdout?: string }) => ({ output: error.stdout ?? "" }),
+      String(spec.runAsUid),
+      {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "http.https://github.com/.proxy",
+        GIT_CONFIG_VALUE_0: `http://127.0.0.1:${spec.loopbackProxyPort}`,
+        HOME: "/tmp",
+      },
+      LS_REMOTE,
     );
-    expect(guestFile(alice, out)).toContain("200");
-    expect(received.output).not.toMatch(/HTTP\/1\.1 200/);
+    expect(stale.ok).toBe(false);
     expect(upstreamCalls()).toHaveLength(before);
-    expect(hostLog).toContain("holder-mismatch");
-    await lease.egress.close();
-  }, 60_000);
+    await crashed.stop();
+    aliceLease = await startWork(aliceWork, alice);
+  }, 120_000);
 
-  test("guest root cannot read the sidecar's memory, environment or descriptors", async () => {
-    const result = await run(
+  test("the guest cannot see the sidecar, and SIGUSR1 opens no inspector", async () => {
+    const lease = await startWork(new TestWork(ALICE_TOKEN), alice);
+    const seen = await run(alice, "0", {}, 'ps -eo args | grep -c "await run[S]idecar" || true');
+    expect(seen.output.trim()).toBe("0");
+    for (const sidecar of sidecars(instanceId(alice))) engine(["kill", "-s", "USR1", sidecar]);
+    const inspector = await run(
       alice,
       "0",
       {},
-      [
-        "for p in /proc/[0-9]*; do",
-        '  if tr "\\0" " " < $p/cmdline 2>/dev/null | grep -q "await run""Sidecar"; then',
-        "    cat $p/environ >/dev/null 2>&1 && echo ENV-READ",
-        "    readlink $p/fd/0 >/dev/null 2>&1 && echo FD-READ",
-        "    head -c 1 $p/mem >/dev/null 2>&1 && echo MEM-READ",
-        "    echo SIDECAR-SEEN",
-        "  fi",
-        "done",
-      ].join("\n"),
+      "curl -s --max-time 3 http://127.0.0.1:9229/json/list",
     );
-    expect(result.output).toContain("SIDECAR-SEEN");
-    expect(result.output).not.toMatch(/ENV-READ|FD-READ|MEM-READ/);
+    expect(inspector.ok).toBe(false);
+    expect((await run(alice, lease.uid, lease.env, LS_REMOTE)).ok).toBe(true);
+    await lease.egress.close();
   }, 60_000);
 
   test("a uid still held by a surviving process is not reissued even when forced", async () => {

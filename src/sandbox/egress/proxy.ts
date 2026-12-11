@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, readdir, readFile, readlink, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -12,7 +12,7 @@ import tls from "node:tls";
 import type { MatchedFacts } from "./types.js";
 
 export type ApprovedOrigin = "github.com" | "api.github.com";
-export type RequestKind = "git" | "rest" | "graphql";
+export type RequestKind = "git" | "rest";
 export type EffectClass = "read" | "mutation";
 export type EgressOutcome = "acknowledged" | "refused" | "unknown";
 export type ResponseProfile =
@@ -88,7 +88,6 @@ export interface PeerSocket {
 
 export interface Attribution {
   peer: (socket: net.Socket) => Promise<PeerSocket | undefined>;
-  holders: (inode: string) => Promise<number[] | undefined>;
 }
 
 export interface ControlOptions {
@@ -127,7 +126,6 @@ const BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
 const NAME = "[A-Za-z0-9_][A-Za-z0-9_.-]*";
 const GIT_PATH = new RegExp(`^/(${NAME})/(${NAME})/(info/refs|git-upload-pack|git-receive-pack)$`);
 const GIT_SERVICES = new Set(["git-upload-pack", "git-receive-pack"]);
-const WITHHELD = "[withheld by mikan egress]";
 const CREDENTIAL_PATTERN =
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|v1\.[0-9a-f]{40})\b/;
 const SIGNED_QUERY_KEY =
@@ -529,33 +527,6 @@ function classifyGit(
     : classified("read", "git-upload-result");
 }
 
-function classifyGraphql(method: string, target: string, body: Buffer): ClassifiedRequest | Denial {
-  if (method !== "POST" || target !== "/graphql") {
-    return { deny: "GraphQL is brokered only as POST /graphql" };
-  }
-  let document: unknown;
-  try {
-    document = JSON.parse(body.toString("utf8"));
-  } catch {
-    return { deny: "GraphQL request body must be JSON" };
-  }
-  if (typeof document !== "object" || document === null || Array.isArray(document)) {
-    return { deny: "batched GraphQL requests are not brokered" };
-  }
-  if (typeof Reflect.get(document, "query") !== "string") {
-    return { deny: "persisted or empty GraphQL documents are not brokered" };
-  }
-  return {
-    kind: "graphql",
-    effectClass: "mutation",
-    origin: "api.github.com",
-    method,
-    target,
-    resource: "graphql",
-    profile: "json",
-  };
-}
-
 function classifyRest(
   method: string,
   target: string,
@@ -603,7 +574,7 @@ export function classifyRequest(
     if (method === "GET" && body.length > 0) return { deny: "a read request carries no body" };
     return classifyGit(method, parts.path, parts.query);
   }
-  if (parts.path === "/graphql") return classifyGraphql(method, target, body);
+  if (parts.path === "/graphql") return { deny: "GraphQL is not brokered" };
   return classifyRest(method, target, parts.path, parts.query, body);
 }
 
@@ -675,36 +646,17 @@ function signedUrl(text: string): boolean {
   }
 }
 
-export interface Projection {
-  value: unknown;
-  credential: boolean;
-}
-
-export function projectJson(value: unknown, needles: readonly string[], key = ""): Projection {
+export function withholdsJson(value: unknown, needles: readonly string[], key = ""): boolean {
   if (typeof value === "string") {
-    if (carriesCredential(value, needles)) return { value: WITHHELD, credential: true };
-    if (SECRET_FIELD.test(key) || signedUrl(value)) return { value: WITHHELD, credential: false };
-    return { value, credential: false };
+    return carriesCredential(value, needles) || SECRET_FIELD.test(key) || signedUrl(value);
   }
-  if (Array.isArray(value)) {
-    const items = value.map((item) => projectJson(item, needles));
-    return {
-      value: items.map((item) => item.value),
-      credential: items.some((item) => item.credential),
-    };
-  }
+  if (Array.isArray(value)) return value.some((item) => withholdsJson(item, needles));
   if (typeof value === "object" && value !== null) {
-    let credential = false;
-    const projected: Record<string, unknown> = {};
-    for (const [name, item] of Object.entries(value)) {
-      if (carriesCredential(name, needles)) return { value: null, credential: true };
-      const inner = projectJson(item, needles, name);
-      credential ||= inner.credential;
-      projected[name] = inner.value;
-    }
-    return { value: projected, credential };
+    return Object.entries(value).some(
+      ([name, item]) => carriesCredential(name, needles) || withholdsJson(item, needles, name),
+    );
   }
-  return { value, credential: false };
+  return false;
 }
 
 function pktLines(data: Buffer): Buffer[] | undefined {
@@ -744,16 +696,6 @@ export function receivePackOutcome(body: Buffer): EgressOutcome {
   if (refs.length === 0) return "unknown";
   if (refs.every((line) => line.startsWith("ok "))) return "acknowledged";
   return refs.every((line) => line.startsWith("ng ")) ? "refused" : "unknown";
-}
-
-export function graphqlOutcome(status: number, body: unknown): EgressOutcome {
-  if (status >= 400 && status < 500) return "refused";
-  if (status !== 200 || typeof body !== "object" || body === null) return "unknown";
-  const errors: unknown = Reflect.get(body, "errors");
-  const data: unknown = Reflect.get(body, "data");
-  if (!Array.isArray(errors) || errors.length === 0)
-    return data == null ? "unknown" : "acknowledged";
-  return data == null ? "refused" : "unknown";
 }
 
 function statusOutcome(status: number): EgressOutcome {
@@ -872,9 +814,9 @@ function projectedHeaders(
 ): http.OutgoingHttpHeaders | undefined {
   const projected: http.OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(headers)) {
-    if (value === undefined || !PROJECTED_RESPONSE_HEADERS.has(name)) continue;
-    if (carriesCredential(headerText(value), needles)) return undefined;
-    projected[name] = value;
+    if (value === undefined) continue;
+    if (carriesCredential(`${name}: ${headerText(value)}`, needles)) return undefined;
+    if (PROJECTED_RESPONSE_HEADERS.has(name)) projected[name] = value;
   }
   return projected;
 }
@@ -985,15 +927,8 @@ function admittedTunnel(state: ProxyState, request: http.IncomingMessage): Tunne
   return tunnel;
 }
 
-async function heldByRoute(state: ProxyState, tunnel: TunnelContext): Promise<boolean> {
-  if (!state.routes.has(tunnel.route.routeId)) return false;
-  const holders = await state.options.attribution.holders(tunnel.inode).catch(() => undefined);
-  return (
-    holders !== undefined &&
-    holders.length > 0 &&
-    holders.every((uid) => uid === tunnel.route.uid) &&
-    state.routes.has(tunnel.route.routeId)
-  );
+function routeOpen(state: ProxyState, tunnel: TunnelContext): boolean {
+  return state.routes.get(tunnel.route.routeId) === tunnel.route;
 }
 
 function sever(state: ProxyState, request: http.IncomingMessage, code: string): void {
@@ -1028,8 +963,8 @@ async function handle(
     deny(response, undefined, tunnel === "route is closed" ? 403 : 421, tunnel);
     return;
   }
-  if (!(await heldByRoute(state, tunnel))) {
-    sever(state, request, "holder-mismatch");
+  if (!routeOpen(state, tunnel)) {
+    sever(state, request, "route-closed");
     return;
   }
   const method = request.method ?? "";
@@ -1059,12 +994,10 @@ async function exchange(state: ProxyState, current: Exchange): Promise<void> {
   const { route, origin } = tunnel;
   const method = request.method ?? "";
   const target = request.url ?? "";
-  if (origin !== "api.github.com" || target.split("?")[0] !== "/graphql") {
-    const precheck = classifyRequest(origin, method, target, Buffer.alloc(0));
-    if ("deny" in precheck && !precheck.deny.includes("carries no")) {
-      deny(response, origin, 403, precheck.deny);
-      return;
-    }
+  const precheck = classifyRequest(origin, method, target, Buffer.alloc(0));
+  if ("deny" in precheck && !precheck.deny.includes("carries no")) {
+    deny(response, origin, 403, precheck.deny);
+    return;
   }
   let body: CapturedBody;
   try {
@@ -1079,8 +1012,8 @@ async function exchange(state: ProxyState, current: Exchange): Promise<void> {
     deny(response, origin, 403, classified.deny);
     return;
   }
-  if (!(await heldByRoute(state, tunnel))) {
-    sever(state, request, "holder-mismatch");
+  if (!routeOpen(state, tunnel)) {
+    sever(state, request, "route-closed");
     return;
   }
   const facts: MatchedFacts = { ...classified, bodyDigest: body.digest, bodySize: body.size };
@@ -1092,9 +1025,9 @@ async function exchange(state: ProxyState, current: Exchange): Promise<void> {
     deny(response, origin, decision.status, decision.message);
     return;
   }
-  if (!(await heldByRoute(state, tunnel))) {
+  if (!routeOpen(state, tunnel)) {
     state.options.report({ id, status: 0, outcome: "refused" });
-    sever(state, request, "holder-mismatch");
+    sever(state, request, "route-closed");
     return;
   }
   await forward(state, {
@@ -1159,11 +1092,11 @@ async function bufferedRelease(
   } catch {
     return blocked(502, facts.effectClass === "mutation" ? statusOutcome(status) : "refused");
   }
-  const projected = projectJson(parsed, needles);
-  const outcome = facts.kind === "graphql" ? graphqlOutcome(status, parsed) : statusOutcome(status);
-  if (projected.credential) return blocked(502, outcome === "acknowledged" ? "unknown" : outcome);
-  const body = raw.length === 0 ? raw : Buffer.from(JSON.stringify(projected.value));
-  return { status, headers, body, outcome };
+  const outcome = statusOutcome(status);
+  if (withholdsJson(parsed, needles)) {
+    return blocked(502, outcome === "acknowledged" ? "unknown" : outcome);
+  }
+  return { status, headers, body: raw, outcome };
 }
 
 function writeRelease(forwarded: Forward, release: Release): void {
@@ -1218,8 +1151,8 @@ async function relayResponse(
   if (release) {
     incoming.resume();
     report(release.outcome);
-    if (!(await heldByRoute(state, tunnel))) {
-      state.diagnostics("holder-mismatch");
+    if (!routeOpen(state, tunnel)) {
+      state.diagnostics("route-closed");
       response.socket?.destroy();
       return;
     }
@@ -1227,8 +1160,8 @@ async function relayResponse(
     return;
   }
   report(statusOutcome(status));
-  if (!(await heldByRoute(state, tunnel))) {
-    state.diagnostics("holder-mismatch");
+  if (!routeOpen(state, tunnel)) {
+    state.diagnostics("route-closed");
     incoming.destroy();
     response.socket?.destroy();
     return;
@@ -1342,8 +1275,8 @@ async function admit(state: ProxyState, route: RouteState, socket: net.Socket): 
     return;
   }
   const tunnel: TunnelContext = { route, origin: "github.com", inode: peer.inode };
-  if (!(await heldByRoute(state, tunnel))) {
-    state.diagnostics("holder-mismatch");
+  if (!routeOpen(state, tunnel)) {
+    state.diagnostics("route-closed");
     socket.destroy();
     return;
   }
@@ -1412,41 +1345,6 @@ export async function procNetPeer(socket: net.Socket): Promise<PeerSocket | unde
   }
   const table = await readFile("/proc/net/tcp", "utf8");
   return socketOwner(table, { remoteAddress, remotePort, localAddress, localPort });
-}
-
-export function statusUids(status: string): number[] | undefined {
-  const line = status.split("\n").find((entry) => entry.startsWith("Uid:"));
-  const uids = line?.split(/\s+/).slice(1).filter(Boolean).map(Number);
-  return uids && uids.length === 4 && uids.every(Number.isInteger) ? uids : undefined;
-}
-
-export async function procSocketHolders(
-  inode: string,
-  proc = "/proc",
-): Promise<number[] | undefined> {
-  const link = `socket:[${inode}]`;
-  const holders: number[] = [];
-  const pids = (await readdir(proc)).filter((entry) => /^\d+$/.test(entry));
-  for (const pid of pids) {
-    if (pid === String(process.pid)) continue;
-    let descriptors: string[];
-    try {
-      descriptors = await readdir(join(proc, pid, "fd"));
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
-      return undefined;
-    }
-    let holds = false;
-    for (const descriptor of descriptors) {
-      const target = await readlink(join(proc, pid, "fd", descriptor)).catch(() => "");
-      if (target === link) holds = true;
-    }
-    if (!holds) continue;
-    const uids = statusUids(await readFile(join(proc, pid, "status"), "utf8").catch(() => ""));
-    if (!uids) return undefined;
-    holders.push(...uids);
-  }
-  return holders;
 }
 
 function field(value: object, name: string): unknown {
@@ -1581,7 +1479,7 @@ export async function runSidecar(): Promise<void> {
   await serveControl({
     input: process.stdin,
     output: process.stdout,
-    attribution: { peer: procNetPeer, holders: (inode) => procSocketHolders(inode) },
+    attribution: { peer: procNetPeer },
     spool: { directory: "/spool", pushBytes: PUSH_SPOOL_BYTES, concurrentPushes: 1 },
   });
   process.exit(0);

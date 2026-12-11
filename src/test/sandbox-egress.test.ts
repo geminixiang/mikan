@@ -4,18 +4,18 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   EGRESS_PLACEHOLDER,
   containerFactsOf,
+  createEgressHost,
   githubCliProfile,
   processUidsOf,
   scopeEnforcementGap,
+  sidecarRunArgs,
 } from "../sandbox/egress/host.js";
 import {
   approvedRedirect,
   classifyRequest,
-  graphqlOutcome,
-  projectJson,
   receivePackOutcome,
   socketOwner,
-  statusUids,
+  withholdsJson,
 } from "../sandbox/egress/proxy.js";
 import {
   ALICE_TOKEN,
@@ -146,25 +146,18 @@ describe("egress request matching", () => {
     expect(classifyRequest(origin, method, path, EMPTY)).toHaveProperty("deny");
   });
 
-  test("every GraphQL document takes the receipt path; batches and persisted queries are denied", () => {
-    const classify = (body: string) =>
-      classifyRequest("api.github.com", "POST", "/graphql", Buffer.from(body));
-    for (const document of [
+  test("GraphQL fails closed for every document", () => {
+    for (const body of [
       graphql("{ viewer { login } }"),
-      graphql(
-        "query A { viewer { login } }\r# hidden\rmutation B { addComment(input: {}) { id } }",
-      ),
-      JSON.stringify({ query: "query A { a } mutation B { b }", operationName: "B" }),
-      graphql("subscription { x }"),
-      graphql("{ unbalanced "),
+      graphql("mutation { addComment(input: {}) { id } }"),
+      JSON.stringify([{ query: "{ a }" }]),
+      "not json",
+      "",
     ]) {
-      expect(classify(document)).toMatchObject({ kind: "graphql", effectClass: "mutation" });
+      expect(
+        classifyRequest("api.github.com", "POST", "/graphql", Buffer.from(body)),
+      ).toHaveProperty("deny");
     }
-    expect(classify(JSON.stringify([{ query: "{ a }" }]))).toHaveProperty("deny");
-    expect(
-      classify(JSON.stringify({ extensions: { persistedQuery: { sha256Hash: "a" } } })),
-    ).toHaveProperty("deny");
-    expect(classify("not json")).toHaveProperty("deny");
   });
 
   test("a redirect is approved only to a brokered HTTPS origin without signed parameters", () => {
@@ -205,36 +198,25 @@ describe("egress request matching", () => {
     expect(socketOwner([header, closing].join("\n"), accepted)).toBeUndefined();
   });
 
-  test("process uids come from all four Uid fields or not at all", () => {
-    expect(statusUids("Name:\tx\nUid:\t1\t2\t3\t4\nGid:\t0\t0\t0\t0\n")).toEqual([1, 2, 3, 4]);
-    expect(statusUids("Name:\tx\n")).toBeUndefined();
+  test("the live process list must be readable to pick a uid", () => {
     expect(processUidsOf("UID PID\n0 1\n123456 9\n")).toEqual([0, 123456]);
     expect(() => processUidsOf("UID PID\nroot 1\n")).toThrow(/uid/);
   });
 
-  test("response projection withholds credentials and signed URLs", () => {
+  test("a JSON body with any credential-shaped value is withheld whole", () => {
     const needles = ["sekret-token-value"];
-    expect(
-      projectJson({ download_url: "https://raw.example.com/a?token=abc", name: "a" }, needles),
-    ).toEqual({
-      value: { download_url: "[withheld by mikan egress]", name: "a" },
-      credential: false,
-    });
-    expect(projectJson({ token: "x" }, needles).value).toEqual({
-      token: "[withheld by mikan egress]",
-    });
-    expect(projectJson({ nested: [{ a: SEPARATE_TOKEN }] }, needles).credential).toBe(true);
-    expect(projectJson({ a: "prefix sekret-token-value" }, needles).credential).toBe(true);
-    expect(projectJson({ [SEPARATE_TOKEN]: 1 }, needles).credential).toBe(true);
+    expect(withholdsJson({ name: "a", items: [1, "b", null] }, needles)).toBe(false);
+    expect(withholdsJson({ download_url: "https://raw.example.com/a?token=abc" }, needles)).toBe(
+      true,
+    );
+    expect(withholdsJson({ token: "x" }, needles)).toBe(true);
+    expect(withholdsJson({ nested: [{ a: SEPARATE_TOKEN }] }, needles)).toBe(true);
+    expect(withholdsJson({ a: "prefix sekret-token-value" }, needles)).toBe(true);
+    expect(withholdsJson({ [SEPARATE_TOKEN]: 1 }, needles)).toBe(true);
+    expect(withholdsJson({ url: "https://user:pw@example.com/" }, needles)).toBe(true);
   });
 
-  test("mutation outcomes come from the provider's semantic result", () => {
-    expect(graphqlOutcome(200, { data: { addComment: { id: 1 } } })).toBe("acknowledged");
-    expect(graphqlOutcome(200, { data: null, errors: [{ message: "no" }] })).toBe("refused");
-    expect(graphqlOutcome(200, { data: { a: null }, errors: [{ message: "partial" }] })).toBe(
-      "unknown",
-    );
-    expect(graphqlOutcome(502, {})).toBe("unknown");
+  test("a push outcome comes from the receive-pack report status", () => {
     const ok = Buffer.from(pkt("unpack ok\n") + pkt("ok refs/heads/main\n") + "0000");
     const ng = Buffer.from(
       pkt("unpack ok\n") + pkt("ng refs/heads/main non-fast-forward\n") + "0000",
@@ -279,7 +261,7 @@ describe("egress engine scope", () => {
   test("a sandbox that keeps capabilities gets no route and no sidecar", async () => {
     harness = inProcessBroker(upstream, []);
     await expect(harness.lease(new TestWork(ALICE_TOKEN))).rejects.toThrow(/capabilities/);
-    expect(harness.launches).toBe(0);
+    expect(harness.launches).toEqual([]);
   });
 
   test("ended work gets no route; a closed work egress cannot attach again", async () => {
@@ -491,26 +473,13 @@ describe("egress broker", () => {
     expect(upstream.calls).toEqual([]);
   });
 
-  test.each([
-    ["passed to another uid", (uid: number) => [uid + 1]],
-    ["shared with another uid", (uid: number) => [uid, uid + 1]],
-    ["in flight with no holder", () => []],
-    ["unreadable", () => undefined],
-  ])("an authorized socket %s is cut before any upstream call", async (_name, holders) => {
-    const granted = await startLease(new TestWork(ALICE_TOKEN));
-    const opened = await connect(granted, "github.com:443");
-    expect((await opened.send(FETCH)).status).toBe(200);
-    harness.holders.set(String(opened.localPort), holders(granted.spec.runAsUid));
-    const after = await opened.send(FETCH).catch(() => undefined);
-    expect(after === undefined || after.status === 0).toBe(true);
-    expect(upstream.calls).toHaveLength(1);
-    expect(harness.diagnostics).toContain("holder-mismatch");
-  });
-
   test("another DM's route cannot be borrowed and acts only as its owner", async () => {
     const alice = await startLease(new TestWork(ALICE_TOKEN), "dm-alice");
     const bob = await startLease(new TestWork(BOB_TOKEN), "dm-bob");
-    expect(harness.launches).toBe(2);
+    expect(harness.launches.map((launch) => launch.containerId)).toEqual([
+      "id-dm-alice",
+      "id-dm-bob",
+    ]);
     expect((await connect(alice, "api.github.com:443", bob.spec.runAsUid)).status).toBe(0);
     const own = await connect(bob, "api.github.com:443");
     expect(JSON.parse((await own.send({ method: "GET", path: "/user" })).body)).toEqual({
@@ -526,7 +495,7 @@ describe("egress broker", () => {
     await foreground.egress.close();
     expect((await connect(foreground, "github.com:443")).status).toBe(0);
     expect((await (await connect(job, "github.com:443")).send(FETCH)).status).toBe(200);
-    expect(harness.launches).toBe(1);
+    expect(harness.launches).toHaveLength(2);
   });
 
   test("a request handle from one work is refused by another work's transport", async () => {
@@ -601,37 +570,17 @@ describe("egress broker", () => {
     expect(upstream.calls.filter((call) => call.method === "POST")).toHaveLength(3);
   });
 
-  test("GraphQL goes through a receipt and errors in a 200 are not success", async () => {
-    upstream.handlers.set(
-      "POST api.github.com/graphql",
-      json(200, { data: null, errors: [{ message: "denied" }] }),
-    );
+  test("GraphQL makes no upstream call, with or without a receipt", async () => {
     const work = new TestWork(ALICE_TOKEN);
-    const granted = await startLease(work);
-    const api = await connect(granted, "api.github.com:443");
-    const response = await api.send({
-      method: "POST",
-      path: "/graphql",
-      body: graphql("{ viewer { login } }"),
-    });
-    expect(response.status).toBe(200);
-    expect(work.claims).toEqual([
-      expect.objectContaining({ kind: "graphql", effectClass: "mutation" }),
-    ]);
-    expect(work.outcomes).toEqual(["refused"]);
-  });
-
-  test("a GraphQL document without a receipt makes no upstream call", async () => {
-    const work = new TestWork(ALICE_TOKEN);
-    work.allowMutations = false;
     const granted = await startLease(work);
     const api = await connect(granted, "api.github.com:443");
     for (const body of [
       graphql("{ viewer { login } }"),
-      graphql("query A { viewer { login } }\r# x\rmutation { addComment(input: {}) { id } }"),
+      graphql("mutation { addComment(input: {}) { id } }"),
     ]) {
       expect((await api.send({ method: "POST", path: "/graphql", body })).status).toBe(403);
     }
+    expect(work.claims).toEqual([]);
     expect(upstream.calls).toEqual([]);
   });
 
@@ -767,12 +716,16 @@ describe("egress broker", () => {
     expect(JSON.stringify(response)).not.toContain("trace");
   });
 
-  test("signed URLs and unreviewed headers are projected out of an allowed response", async () => {
+  test("a signed URL withholds the whole body; unlisted headers are dropped", async () => {
     upstream.handlers.set(
       "GET api.github.com/repos/acme/repo/contents/a.txt",
+      json(200, { name: "a.txt", download_url: "https://raw.example.com/a.txt?token=SIGNED" }),
+    );
+    upstream.handlers.set(
+      "GET api.github.com/repos/acme/repo",
       json(
         200,
-        { name: "a.txt", download_url: "https://raw.example.com/a.txt?token=SIGNED" },
+        { name: "repo" },
         {
           "x-oauth-scopes": "repo",
           "github-authentication-token-expiration": "soon",
@@ -781,19 +734,33 @@ describe("egress broker", () => {
       ),
     );
     const granted = await startLease(new TestWork(ALICE_TOKEN));
+    const api = await connect(granted, "api.github.com:443");
+    const signed = await api.send({ method: "GET", path: "/repos/acme/repo/contents/a.txt" });
+    expect(signed.status).toBe(502);
+    expect(signed.body).not.toContain("SIGNED");
+    expect(signed.body).not.toContain("a.txt");
+    const plain = await api.send({ method: "GET", path: "/repos/acme/repo" });
+    expect(JSON.parse(plain.body)).toEqual({ name: "repo" });
+    expect(plain.headers["x-oauth-scopes"]).toBeUndefined();
+    expect(plain.headers["github-authentication-token-expiration"]).toBeUndefined();
+    expect(plain.headers["x-ratelimit-remaining"]).toBe("10");
+  });
+
+  test("a credential in an unlisted header withholds the whole response", async () => {
+    upstream.handlers.set("GET api.github.com/repos/acme/repo", (request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "x-debug": request.headers.authorization ?? "",
+      });
+      response.end(JSON.stringify({ name: "repo" }));
+    });
+    const granted = await startLease(new TestWork(ALICE_TOKEN));
     const response = await (
       await connect(granted, "api.github.com:443")
-    ).send({
-      method: "GET",
-      path: "/repos/acme/repo/contents/a.txt",
-    });
-    expect(JSON.parse(response.body)).toEqual({
-      name: "a.txt",
-      download_url: "[withheld by mikan egress]",
-    });
-    expect(response.headers["x-oauth-scopes"]).toBeUndefined();
-    expect(response.headers["github-authentication-token-expiration"]).toBeUndefined();
-    expect(response.headers["x-ratelimit-remaining"]).toBe("10");
+    ).send({ method: "GET", path: "/repos/acme/repo" });
+    expect(response.status).toBe(502);
+    expect(JSON.stringify(response)).not.toContain(ALICE_TOKEN);
+    expect(response.body).not.toContain('repo"');
   });
 
   test("an allowed Git pack response streams through unchanged", async () => {
@@ -845,5 +812,69 @@ describe("egress broker", () => {
     const granted = await startLease(work);
     expect((await (await connect(granted, "github.com:443")).send(PUSH)).status).toBe(502);
     expect(work.outcomes).toEqual(["refused"]);
+  });
+});
+
+describe("egress sidecar lifecycle", () => {
+  test("each work gets its own sidecar bound to the instance and a fresh generation", async () => {
+    const first = await startLease(new TestWork(ALICE_TOKEN));
+    const second = await startLease(new TestWork(ALICE_TOKEN));
+    expect(harness.launches).toHaveLength(2);
+    const [a, b] = harness.launches;
+    expect(a?.containerId).toBe("id-dm-alice");
+    expect(b?.containerId).toBe("id-dm-alice");
+    expect(a?.generation).toMatch(/^[0-9a-f]{32}$/);
+    expect(a?.generation).not.toBe(b?.generation);
+    expect(first.spec.loopbackProxyPort).not.toBe(second.spec.loopbackProxyPort);
+  });
+
+  test("close resolves only after the sidecar has exited and its connections are gone", async () => {
+    const granted = await startLease(new TestWork(ALICE_TOKEN));
+    const opened = await connect(granted, "github.com:443");
+    expect((await opened.send(FETCH)).status).toBe(200);
+    await granted.egress.close();
+    expect(harness.exited).toBe(1);
+    const after = await opened.send(FETCH).catch(() => undefined);
+    expect(after === undefined || after.status === 0).toBe(true);
+    expect((await connect(granted, "github.com:443")).status).toBe(0);
+    expect(upstream.calls).toHaveLength(1);
+  });
+
+  test("recovery removes every egress sidecar left by a previous process", async () => {
+    const commands: string[][] = [];
+    const host = createEgressHost({
+      engine: "test-engine",
+      image: "test-image",
+      upstreamCa: undefined,
+      engineCommand: async (args) => {
+        commands.push(args);
+        return args[0] === "ps" ? "aaa111\nbbb222\n" : "";
+      },
+    });
+    await host.recover();
+    expect(commands).toEqual([
+      ["ps", "-aq", "--filter", "label=mikan.egress-generation"],
+      ["rm", "-f", "aaa111", "bbb222"],
+    ]);
+  });
+
+  test("the launcher binds the instance and generation, with no name, shared pid or added caps", () => {
+    const args = sidecarRunArgs("image:tag", {
+      container: "dm",
+      containerId: "abc123",
+      generation: "f".repeat(32),
+    });
+    const text = args.slice(0, -1).join(" ");
+    expect(args).toEqual(
+      expect.arrayContaining(["--network", "container:abc123", "--cap-drop", "ALL"]),
+    );
+    expect(args).toEqual(expect.arrayContaining(["--label", "mikan.egress-instance=abc123"]));
+    expect(args).toEqual(
+      expect.arrayContaining(["--label", `mikan.egress-generation=${"f".repeat(32)}`]),
+    );
+    expect(args).toEqual(expect.arrayContaining(["--env", "NODE_OPTIONS=", "--disable-sigusr1"]));
+    expect(args.indexOf("--disable-sigusr1")).toBeGreaterThan(args.indexOf("image:tag"));
+    expect(text).not.toMatch(/--name\b|--pid\b|--cap-add|--inspect|SYS_PTRACE|DAC_READ_SEARCH/);
+    expect(args).toEqual(expect.arrayContaining(["--user", "65534:65534"]));
   });
 });

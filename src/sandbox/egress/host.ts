@@ -115,44 +115,40 @@ function sidecarSource(): { source: string; inputType: string } {
   };
 }
 
-export function sidecarName(container: string): string {
-  return `${container}-egress`;
-}
+const GENERATION_LABEL = "mikan.egress-generation";
+const INSTANCE_LABEL = "mikan.egress-instance";
 
-function sidecarRunArgs(image: string, launch: SidecarLaunch): string[] {
+export function sidecarRunArgs(image: string, launch: SidecarLaunch): string[] {
   const { source, inputType } = sidecarSource();
   return [
     "run",
     "--rm",
     "-i",
-    "--name",
-    sidecarName(launch.container),
     "--network",
-    `container:${launch.containerId}`,
-    "--pid",
     `container:${launch.containerId}`,
     "--cap-drop",
     "ALL",
-    "--cap-add",
-    "SYS_PTRACE",
-    "--cap-add",
-    "DAC_READ_SEARCH",
     "--security-opt",
     "no-new-privileges",
     "--read-only",
     "--tmpfs",
-    `/spool:rw,noexec,nosuid,nodev,size=${SPOOL_TMPFS_BYTES},mode=0700`,
+    `/spool:rw,noexec,nosuid,nodev,size=${SPOOL_TMPFS_BYTES},uid=65534,gid=65534,mode=0700`,
     "--user",
-    "0:0",
+    "65534:65534",
     "--pids-limit",
     "64",
+    "--env",
+    "NODE_OPTIONS=",
     "--label",
     "mikan.managed=true",
     "--label",
-    `mikan.egress-for=${launch.container}`,
+    `${INSTANCE_LABEL}=${launch.containerId}`,
+    "--label",
+    `${GENERATION_LABEL}=${launch.generation}`,
     "--entrypoint",
     "node",
     image,
+    "--disable-sigusr1",
     `--input-type=${inputType}`,
     "-e",
     source,
@@ -161,7 +157,6 @@ function sidecarRunArgs(image: string, launch: SidecarLaunch): string[] {
 
 function launchWithEngine(engine: string, image: string, diagnostics: (code: string) => void) {
   return async (launch: SidecarLaunch): Promise<SidecarProcess> => {
-    await execFileAsync(engine, ["rm", "-f", sidecarName(launch.container)]).catch(() => undefined);
     const child = spawn(engine, sidecarRunArgs(image, launch), {
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -184,6 +179,11 @@ function launchWithEngine(engine: string, image: string, diagnostics: (code: str
       },
     };
   };
+}
+
+async function engineOutput(engine: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync(engine, args);
+  return stdout;
 }
 
 export function githubCliProfile(spec: LaunchSpec, ghPath: string): GuestProfile {
@@ -239,7 +239,7 @@ function factsOf(value: unknown): MatchedFacts | undefined {
   if (!isRecord(value)) return undefined;
   const { kind, effectClass, origin, method, target, resource, profile, bodyDigest, bodySize } =
     value;
-  if (kind !== "git" && kind !== "rest" && kind !== "graphql") return undefined;
+  if (kind !== "git" && kind !== "rest") return undefined;
   if (effectClass !== "read" && effectClass !== "mutation") return undefined;
   if (origin !== "github.com" && origin !== "api.github.com") return undefined;
   if (
@@ -290,6 +290,7 @@ interface Pending<Effect> {
 
 interface Sidecar<Effect> {
   containerId: string;
+  generation: string;
   child: SidecarProcess;
   ca: string;
   routes: Map<string, Route<Effect>>;
@@ -306,7 +307,8 @@ interface HostState<Effect> {
   candidateUid: () => number;
   launch: (launch: SidecarLaunch) => Promise<SidecarProcess>;
   diagnostics: (code: string) => void;
-  sidecars: Map<string, Promise<Sidecar<Effect>>>;
+  engineCommand: (args: string[]) => Promise<string>;
+  live: Set<Sidecar<Effect>>;
   issuedUids: Set<number>;
   routes: WeakMap<WorkRoute, Route<Effect>>;
   requests: WeakMap<MatchedGitHubRequest, Pending<Effect>>;
@@ -415,7 +417,8 @@ async function startSidecar<Effect>(
   container: string,
   containerId: string,
 ): Promise<Sidecar<Effect>> {
-  const child = await state.launch({ container, containerId });
+  const generation = randomBytes(16).toString("hex");
+  const child = await state.launch({ container, containerId, generation });
   const lines = createInterface({ input: child.output, crlfDelay: Infinity });
   const ready = sidecarReady(lines);
   const start: HostMessage = { type: "start", upstreamCa: state.options.upstreamCa };
@@ -426,6 +429,7 @@ async function startSidecar<Effect>(
   });
   const sidecar: Sidecar<Effect> = {
     containerId,
+    generation,
     child,
     ca,
     routes: new Map(),
@@ -438,31 +442,27 @@ async function startSidecar<Effect>(
     const message = sidecarMessage(line);
     if (message) receive(state, sidecar, message);
   });
+  state.live.add(sidecar);
   void child.exited.then(() => retire(sidecar));
   return sidecar;
 }
 
-async function sidecarFor<Effect>(
-  state: HostState<Effect>,
-  container: string,
-  containerId: string,
-): Promise<Sidecar<Effect>> {
-  const existing = state.sidecars.get(container);
-  if (existing) {
-    const sidecar = await existing.catch(() => undefined);
-    if (sidecar && !sidecar.closed && sidecar.containerId === containerId) return sidecar;
-    if (sidecar) {
-      retire(sidecar);
-      sidecar.child.stop();
-    }
-    if (state.sidecars.get(container) === existing) state.sidecars.delete(container);
-  }
-  const started = startSidecar(state, container, containerId);
-  state.sidecars.set(container, started);
-  started.catch(() => {
-    if (state.sidecars.get(container) === started) state.sidecars.delete(container);
-  });
-  return started;
+async function removeSidecars<Effect>(state: HostState<Effect>, filter: string): Promise<void> {
+  const ids = (await state.engineCommand(["ps", "-aq", "--filter", `label=${filter}`]))
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (ids.length > 0) await state.engineCommand(["rm", "-f", ...ids]);
+}
+
+async function teardown<Effect>(state: HostState<Effect>, sidecar: Sidecar<Effect>): Promise<void> {
+  retire(sidecar);
+  sidecar.child.stop();
+  await sidecar.child.exited;
+  state.live.delete(sidecar);
+  await removeSidecars(state, `${GENERATION_LABEL}=${sidecar.generation}`).catch(() =>
+    state.diagnostics("sidecar-remove-failed"),
+  );
 }
 
 const UID_ATTEMPTS = 64;
@@ -502,20 +502,22 @@ async function attach<Effect>(
   const gap = scopeEnforcementGap(facts);
   if (gap) throw new Error(`egress refused: ${gap}`);
   const uid = await allocateUid(state, channel.container);
-  const sidecar = await sidecarFor(state, channel.container, facts.id);
+  const sidecar = await startSidecar(state, channel.container, facts.id);
   const routeId = randomBytes(12).toString("hex");
-  const port = await openRoute(sidecar, routeId, uid);
+  const port = await openRoute(sidecar, routeId, uid).catch(async (error: unknown) => {
+    await teardown(state, sidecar);
+    throw error;
+  });
   const route: Route<Effect> = { routeId, uid, port, sidecar, channel, closed: false };
   sidecar.routes.set(routeId, route);
-  if (channel.closed) closeRoute(route);
+  if (channel.closed) await closeRoute(state, route);
   return route;
 }
 
-function closeRoute<Effect>(route: Route<Effect>): void {
-  if (route.closed) return;
+async function closeRoute<Effect>(state: HostState<Effect>, route: Route<Effect>): Promise<void> {
   route.closed = true;
-  if (route.sidecar.routes.get(route.routeId) === route) route.sidecar.routes.delete(route.routeId);
   send(route.sidecar, { type: "close", routeId: route.routeId });
+  await teardown(state, route.sidecar);
 }
 
 function workEgress<Effect>(state: HostState<Effect>, channel: Channel<Effect>): WorkEgress {
@@ -525,7 +527,7 @@ function workEgress<Effect>(state: HostState<Effect>, channel: Channel<Effect>):
       channel.route ??= attach(state, channel);
       const route = await channel.route;
       const instance = await state.inspect(channel.container).catch(() => undefined);
-      if (instance?.id !== route.sidecar.containerId) closeRoute(route);
+      if (instance?.id !== route.sidecar.containerId) await closeRoute(state, route);
       if (channel.closed || route.closed || !routeIsLive(route)) {
         throw new Error("egress refused: this work egress is closed");
       }
@@ -536,7 +538,7 @@ function workEgress<Effect>(state: HostState<Effect>, channel: Channel<Effect>):
     close: async (): Promise<void> => {
       channel.closed = true;
       const route = await channel.route?.catch(() => undefined);
-      if (route) closeRoute(route);
+      if (route) await closeRoute(state, route);
     },
   });
 }
@@ -614,14 +616,7 @@ function workChannel<Effect>(
 }
 
 async function stopHost<Effect>(state: HostState<Effect>): Promise<void> {
-  const all = await Promise.allSettled(state.sidecars.values());
-  state.sidecars.clear();
-  for (const result of all) {
-    if (result.status !== "fulfilled") continue;
-    retire(result.value);
-    result.value.child.stop();
-    await result.value.child.exited;
-  }
+  await Promise.all([...state.live].map((sidecar) => teardown(state, sidecar)));
 }
 
 export function createEgressHost<Effect>(options: EgressHostOptions): EgressHost<Effect> {
@@ -637,7 +632,8 @@ export function createEgressHost<Effect>(options: EgressHostOptions): EgressHost
       ((container: string) => processUidsWithEngine(options.engine, container)),
     candidateUid: options.candidateUid ?? (() => randomInt(UID_MIN, UID_MAX)),
     launch: options.launchSidecar ?? launchWithEngine(options.engine, options.image, diagnostics),
-    sidecars: new Map(),
+    engineCommand: options.engineCommand ?? ((args) => engineOutput(options.engine, args)),
+    live: new Set(),
     issuedUids: new Set(),
     routes: new WeakMap(),
     requests: new WeakMap(),
@@ -655,6 +651,7 @@ export function createEgressHost<Effect>(options: EgressHostOptions): EgressHost
         profile: "github-cli-v1",
       });
     },
+    recover: () => removeSidecars(state, GENERATION_LABEL),
     stop: () => stopHost(state),
   });
 }
