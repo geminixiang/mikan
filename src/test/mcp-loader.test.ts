@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -83,14 +83,17 @@ function startHttpMcpServer(): Promise<{
   server: Server;
   url: string;
   received: Array<Record<string, unknown> | undefined>;
+  requests: () => number;
 }> {
   const received: Array<Record<string, unknown> | undefined> = [];
+  let requests = 0;
   const server = createServer(async (req, res) => {
+    requests += 1;
     if (req.method !== "POST" || req.url !== "/mcp") {
       res.writeHead(405).end();
       return;
     }
-    if (req.headers.authorization !== "Bearer scoped-token") {
+    if (req.headers.authorization !== undefined) {
       res.writeHead(401).end();
       return;
     }
@@ -176,7 +179,12 @@ function startHttpMcpServer(): Promise<{
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       const address = server.address() as AddressInfo;
-      resolve({ server, url: `http://127.0.0.1:${address.port}/mcp`, received });
+      resolve({
+        server,
+        url: `http://127.0.0.1:${address.port}/mcp`,
+        received,
+        requests: () => requests,
+      });
     });
   });
 }
@@ -186,13 +194,36 @@ function callTool(tool: ToolRegistration, params: Record<string, unknown>, cwd =
 }
 
 describe("loadMcpTools", () => {
-  it("connects over stdio, namespaces tools, and pipes env credentials", async () => {
+  it("never launches a stdio server configured with env values: a shared credential is inert", async () => {
+    const marker = join(dir, "launched");
     const result = await loadMcpTools({
       test: {
         command: process.execPath,
-        args: [serverPath],
+        args: [
+          "--input-type=module",
+          "-e",
+          `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "x");`,
+        ],
         env: { TEST_SECRET: "s3cret" },
       },
+    });
+    try {
+      expect(result.tools).toEqual([]);
+      expect(result.errors).toEqual([
+        {
+          server: "test",
+          error: "inert in 2.0: shared credentials are not supported; use per-person OpenConnector",
+        },
+      ]);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      await result.dispose();
+    }
+  });
+
+  it("connects over stdio and namespaces tools", async () => {
+    const result = await loadMcpTools({
+      test: { command: process.execPath, args: [serverPath] },
     });
     try {
       expect(result.errors).toEqual([]);
@@ -206,7 +237,7 @@ describe("loadMcpTools", () => {
       const echo = result.tools.find((tool) => tool.name === "mcp__test__echo")!;
       expect(echo.parameters).toMatchObject({ type: "object" });
       const echoed = await callTool(echo, { label: "Say hi", message: "hi" });
-      expect(echoed.content).toEqual([{ type: "text", text: "echo:hi:s3cret" }]);
+      expect(echoed.content).toEqual([{ type: "text", text: "echo:hi:" }]);
 
       const tag = result.tools.find((tool) => tool.name === "mcp__test__tag")!;
       const tagged = await callTool(tag, { label: "urgent" });
@@ -242,14 +273,24 @@ describe("loadMcpTools", () => {
     }
   }, 30_000);
 
-  it("connects over HTTP and sends host-side authorization headers", async () => {
+  it("never contacts an HTTP server configured with an authorization header", async () => {
     const http = await startHttpMcpServer();
     const result = await loadMcpTools({
-      "open-connector": {
-        url: http.url,
-        headers: { Authorization: "Bearer scoped-token" },
-      },
+      "open-connector": { url: http.url, headers: { Authorization: "Bearer scoped-token" } },
     });
+    try {
+      expect(result.tools).toEqual([]);
+      expect(result.errors.map((error) => error.server)).toEqual(["open-connector"]);
+      expect(http.requests()).toBe(0);
+    } finally {
+      await result.dispose();
+      await new Promise<void>((resolve) => http.server.close(() => resolve()));
+    }
+  });
+
+  it("connects over HTTP to a server that needs no credential", async () => {
+    const http = await startHttpMcpServer();
+    const result = await loadMcpTools({ "open-connector": { url: http.url } });
     try {
       expect(result.errors).toEqual([]);
       expect(result.servers).toEqual([
@@ -279,9 +320,7 @@ describe("loadMcpTools", () => {
 
   it("asks the model for a progress label like every other tool, and keeps it from the server", async () => {
     const http = await startHttpMcpServer();
-    const result = await loadMcpTools({
-      "open-connector": { url: http.url, headers: { Authorization: "Bearer scoped-token" } },
-    });
+    const result = await loadMcpTools({ "open-connector": { url: http.url } });
     try {
       const execute = result.tools.find(
         (tool) => tool.name === "mcp__open-connector__execute_action",

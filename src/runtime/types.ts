@@ -1,6 +1,6 @@
 import type { TaskFence } from "../sessions/types.js";
 import type { Person } from "../identity/types.js";
-import type { McpServerConfig, RunEventPublisher } from "../harness/types.js";
+import type { RunEventPublisher } from "../harness/types.js";
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
 import type { CreateRunnerOptions, PiAgentWrapper } from "../harness/types.js";
 import type { OfficeAddress } from "../office/types.js";
@@ -49,13 +49,11 @@ export interface SessionStateOptions {
   address: OfficeAddress;
   sessionKey: string;
   trustModel: PlatformTrustModel;
-  connectorScope?: string;
 }
 
 export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
   retireEngine?(instance: string): void;
   models: MikanModels;
-  openConnector?: McpServerConfig;
   eventScheduler?: () => EventScheduleSink | undefined;
   backgroundJobs?: BackgroundJobSink;
   platformToolPackFactories?: readonly PlatformToolPackFactory[];
@@ -117,7 +115,6 @@ export interface ConversationResponder {
 
 export interface MessagingInfo {
   name: string;
-  connectorScope?: string;
   formattingGuide: string;
   channels: { id: string; name: string }[];
   users: { id: string; userName: string; displayName: string }[];

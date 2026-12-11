@@ -32,7 +32,6 @@ import type {
 import type { CreateRunnerOptions, PiAgentWrapper } from "./types.js";
 import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
-import { ensureDefaultOpenConnector } from "./open-connector.js";
 import { OfficeEventStore, eventRunName, isEventRunId } from "../events/index.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
 import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
@@ -57,7 +56,6 @@ import {
 } from "./presenter.js";
 
 import * as log from "../log.js";
-import { errorMessage } from "../unknown-values.js";
 
 function noRelease(): void {}
 
@@ -104,30 +102,6 @@ function buildThreadSessionName(message: ThreadRootMessage | null): string | und
       : firstLine;
   const userLabel = message?.userName || message?.user || "unknown";
   return `[${userLabel}]: ${title}`;
-}
-
-async function ensureDefaultMcpServers(options: {
-  office: Office;
-  trustModel: CreateRunnerOptions["trustModel"];
-  connectorScope?: string;
-  openConnector?: CreateRunnerOptions["openConnector"];
-  signal?: AbortSignal;
-}): Promise<void> {
-  if (options.trustModel === "open-trigger") return;
-  try {
-    await ensureDefaultOpenConnector({
-      office: options.office,
-      connectorScope: options.connectorScope,
-      defaultServer: options.openConnector,
-      signal: options.signal,
-    });
-  } catch (error) {
-    options.signal?.throwIfAborted();
-    log.logWarning(
-      `[${options.office.address.conversationId}] OpenConnector default provisioning failed`,
-      errorMessage(error),
-    );
-  }
 }
 
 interface PrepareRunParams {
@@ -600,14 +574,6 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     platformToolPackFactories,
   } = options;
   const conversationId = office.address.conversationId;
-  await ensureDefaultMcpServers({
-    office,
-    trustModel,
-    connectorScope: options.connectorScope,
-    openConnector: options.openConnector,
-    signal: options.signal,
-  });
-  options.signal?.throwIfAborted();
   const resolvedAgentConfig = resolveConversationSettings(office);
   const agentConfig = {
     ...resolvedAgentConfig,

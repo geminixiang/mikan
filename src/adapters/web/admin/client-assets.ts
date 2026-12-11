@@ -430,9 +430,10 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
       return '<article class="mcp-preset mcp-installed-card">' +
         '<div class="mcp-preset-top">' +
           '<span class="mcp-preset-category">' + (server.command ? 'STDIO' : 'HTTP') + '</span>' +
-          (server.disabled ? '<span class="mcp-badge mcp-badge-warn">disabled</span>' : '<span class="mcp-badge mcp-badge-ok">enabled</span>') +
+          (server.inert ? '<span class="mcp-badge mcp-badge-warn">inert</span>' : server.disabled ? '<span class="mcp-badge mcp-badge-warn">disabled</span>' : '<span class="mcp-badge mcp-badge-ok">enabled</span>') +
         '</div>' +
         '<h3>' + escHtml(name) + '</h3>' +
+        (server.inert ? '<p class="mcp-preset-meta">inert in 2.0: shared credentials are not supported; use per-person OpenConnector</p>' : '') +
         '<p class="mcp-preset-meta mcp-installed-transport">' + escHtml(transport) + '</p>' +
         (keys.length ? '<div class="mcp-preset-meta">' + escHtml(keys.join(' · ')) + '</div>' : '') +
         '<div class="mcp-preset-actions">' +

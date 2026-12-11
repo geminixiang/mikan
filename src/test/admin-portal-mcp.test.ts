@@ -44,6 +44,7 @@ interface McpServerSummary {
   url?: string;
   envKeys: string[];
   headerKeys: string[];
+  inert?: boolean;
 }
 
 interface McpListBody {
@@ -202,7 +203,9 @@ describe("Admin MCP preset API", () => {
       url: "https://metabase.example.com/api/metabase-mcp",
       envKeys: [],
       headerKeys: ["x-api-key"],
+      inert: true,
     });
+    expect(installed.body).toEqual({ ok: true, results: [{ error: INERT }] });
     expect(JSON.stringify(listed.body.global)).not.toContain("mb_key_123");
   });
 
@@ -231,8 +234,16 @@ describe("Admin MCP preset API", () => {
   });
 });
 
-function startFakeHttpMcpServer(): Promise<{ server: Server; url: string }> {
+const INERT = "inert in 2.0: shared credentials are not supported; use per-person OpenConnector";
+
+function startFakeHttpMcpServer(): Promise<{
+  server: Server;
+  url: string;
+  requests: () => number;
+}> {
+  let requests = 0;
   const instance = createServer(async (req, res) => {
+    requests += 1;
     if (req.method !== "POST") {
       res.writeHead(405).end();
       return;
@@ -243,7 +254,7 @@ function startFakeHttpMcpServer(): Promise<{ server: Server; url: string }> {
       id?: string | number;
       method?: string;
     };
-    if (req.headers.authorization !== "Bearer good-token") {
+    if (req.headers.authorization !== undefined) {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -277,36 +288,29 @@ function startFakeHttpMcpServer(): Promise<{ server: Server; url: string }> {
   return new Promise((resolve) => {
     instance.listen(0, "127.0.0.1", () => {
       const address = instance.address() as AddressInfo;
-      resolve({ server: instance, url: `http://127.0.0.1:${address.port}/mcp` });
+      resolve({
+        server: instance,
+        url: `http://127.0.0.1:${address.port}/mcp`,
+        requests: () => requests,
+      });
     });
   });
 }
 
 describe("Admin MCP import API", () => {
-  test("imports a pasted mcpServers block, stores the normalized shape, and reports tools", async () => {
+  test("imports a credential-free mcpServers block, stores the normalized shape, and reports tools", async () => {
     const fake = await startFakeHttpMcpServer();
     try {
       const imported = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
         action: "import",
         scope: "global",
-        json: JSON.stringify({
-          mcpServers: {
-            browser: {
-              type: "http",
-              url: fake.url,
-              headers: { Authorization: "Bearer good-token" },
-            },
-          },
-        }),
+        json: JSON.stringify({ mcpServers: { browser: { type: "http", url: fake.url } } }),
         conversationId: CONVERSATION_ID,
       });
 
       expect(imported.status).toBe(200);
       expect(imported.body.results).toEqual([{ tools: 2 }]);
-      expect(globalSettings().mcpServers?.browser).toEqual({
-        url: fake.url,
-        headers: { Authorization: "Bearer good-token" },
-      });
+      expect(globalSettings().mcpServers?.browser).toEqual({ url: fake.url });
 
       const tested = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
         action: "test",
@@ -320,7 +324,44 @@ describe("Admin MCP import API", () => {
     }
   });
 
-  test("keeps a bad entry on disk but surfaces the server's auth error, redacting the URL", async () => {
+  test("an entry with a bearer header is stored but inert, and the server is never contacted", async () => {
+    const fake = await startFakeHttpMcpServer();
+    try {
+      const imported = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
+        action: "import",
+        scope: "global",
+        json: JSON.stringify({
+          mcpServers: { browser: { url: fake.url, headers: { Authorization: "Bearer shared" } } },
+        }),
+        conversationId: CONVERSATION_ID,
+      });
+      const tested = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
+        action: "test",
+        scope: "global",
+        name: "browser",
+        conversationId: CONVERSATION_ID,
+      });
+      const listed = await get<McpListBody>(
+        `/admin/api/mcp-servers?conversationId=${CONVERSATION_ID}`,
+      );
+
+      expect(imported.body.results).toEqual([{ error: INERT }]);
+      expect(tested.body.results).toEqual([{ error: INERT }]);
+      expect(fake.requests()).toBe(0);
+      expect(globalSettings().mcpServers?.browser).toEqual({
+        url: fake.url,
+        headers: { Authorization: "Bearer shared" },
+      });
+      expect(listed.body.global.browser).toMatchObject({
+        inert: true,
+        headerKeys: ["Authorization"],
+      });
+    } finally {
+      await new Promise<void>((resolve) => fake.server.close(() => resolve()));
+    }
+  });
+
+  test("a URL carrying a token is stored and redacted but inert, and never contacted", async () => {
     const fake = await startFakeHttpMcpServer();
     try {
       const imported = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
@@ -333,9 +374,8 @@ describe("Admin MCP import API", () => {
       });
 
       expect(imported.status).toBe(200);
-      expect(imported.body.results).toHaveLength(1);
-      expect(imported.body.results[0]).not.toHaveProperty("name");
-      expect(imported.body.results[0]?.error).toContain("No API token provided");
+      expect(imported.body.results).toEqual([{ error: INERT }]);
+      expect(fake.requests()).toBe(0);
       expect(JSON.stringify(imported.body)).not.toContain("wrong-secret");
       expect(globalSettings().mcpServers?.browser?.url).toBe(`${fake.url}?token=wrong-secret`);
 
@@ -343,6 +383,7 @@ describe("Admin MCP import API", () => {
         `/admin/api/mcp-servers?conversationId=${CONVERSATION_ID}`,
       );
       expect(listed.body.global.browser?.url).toBe(`${fake.url}?token=<redacted>`);
+      expect(listed.body.global.browser?.inert).toBe(true);
     } finally {
       await new Promise<void>((resolve) => fake.server.close(() => resolve()));
     }

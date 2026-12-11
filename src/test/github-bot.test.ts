@@ -718,7 +718,6 @@ describe("GithubMessagingBot", () => {
   test("only collaborators with write access trigger, so the conversation trusts membership", async () => {
     const bot = await startedBot();
     expect(bot.getMessagingInfo().trustModel).toBe("membership");
-    expect(bot.getMessagingInfo().connectorScope).toBe("github");
   });
 
   test("a mentioned review comment triggers with diff anchor context and rc- ts", async () => {
