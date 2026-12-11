@@ -78,7 +78,7 @@ import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enroll
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
 import { privateReceiptSelections } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
-import { vaultCommandReceipts } from "./runtime/vault-command-receipts.js";
+import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { personalToolInvocations } from "./sessions/session-store.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
@@ -430,17 +430,13 @@ const identity = createIdentity({
 
 const nativeSources: NativeSource[] = [];
 const noticeRoutes: NativeRecovery[] = [];
-let routeEnrollment: ((actual: VerifiedInteraction) => Promise<void>) | undefined;
 const nativeSourceOf = (actual: VerifiedInteraction) =>
   nativeSources.find((source) => source.evidence(actual) !== undefined);
-const enrollmentReceipts = vaultCommandReceipts<VerifiedInteraction, Cause>({
-  install: (receive) => {
-    routeEnrollment = receive;
-  },
+const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   delivery: (actual) => {
     const delivery = nativeSourceOf(actual)?.delivery(actual);
     const command = delivery && enrollmentCommandOf(delivery.text);
-    if (!delivery || command === undefined || command === "usage") return undefined;
+    if (!delivery || command === undefined) return undefined;
     return { ...command, thread: delivery.thread, reply: delivery.reply };
   },
   evidence: (actual) => nativeSourceOf(actual)?.evidence(actual),
@@ -454,6 +450,17 @@ let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
 const PERSONAL_VAULT_POLL_MS = 5_000;
+
+function signingKey(root: string): Uint8Array {
+  const opened = openInstallationSigningKey(root);
+  if (opened.quarantined) {
+    log.logWarning(
+      "The personal vault signing key was missing; earlier personal grants were quarantined and are no longer used",
+      `quarantined at ${opened.quarantined}; each person must run /login again`,
+    );
+  }
+  return opened.key;
+}
 
 async function startPersonalVault(): Promise<void> {
   const endpoint = readEnv("OPENCONNECTOR_ENDPOINT");
@@ -481,13 +488,13 @@ async function startPersonalVault(): Promise<void> {
       adminToken,
       stateDir: root,
       journalFiles: personalVaultFiles.files,
-      signingKey: openInstallationSigningKey(root),
+      signingKey: signingKey(root),
       pageOrigin,
       clock: () => Date.now(),
       installPrivateSelection: personalSelections.installPrivateSelection,
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
-      installReceipt: enrollmentReceipts.installReceipt,
-      readReceipt: enrollmentReceipts.readReceipt,
+      installReceipt: enrollment.installReceipt,
+      readReceipt: enrollment.readReceipt,
       claimEffect: () => undefined,
     });
     personalVaultPoll = setInterval(() => {
@@ -499,7 +506,7 @@ async function startPersonalVault(): Promise<void> {
     }, PERSONAL_VAULT_POLL_MS);
     personalVaultPoll.unref();
   } catch (error) {
-    routeEnrollment = undefined;
+    enrollment.unavailable();
     personalVaultFiles?.close();
     personalVaultFiles = undefined;
     log.logWarning("Personal accounts are unavailable", errorMessage(error));
@@ -508,7 +515,7 @@ async function startPersonalVault(): Promise<void> {
 
 async function closePersonalVault(): Promise<void> {
   if (personalVaultPoll) clearInterval(personalVaultPoll);
-  routeEnrollment = undefined;
+  enrollment.unavailable();
   await personalVault?.close();
   personalVault = undefined;
   personalVaultFiles?.close();
@@ -541,7 +548,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
       nativeSources.push(source);
       if (source.recovery) noticeRoutes.push(source.recovery);
       return install({
-        source: divertEnrollmentCommands(source, () => routeEnrollment),
+        source: divertEnrollmentCommands(source, enrollment.route),
         journal,
         attestDM: identity.attestDM,
         bindAdmission: identity.bindAdmission,

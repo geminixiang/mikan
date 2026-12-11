@@ -3,8 +3,6 @@ import { divertEnrollmentCommands, enrollmentCommandOf } from "../adapters/enrol
 import type { NativeSource } from "../adapters/types.js";
 import type { VerifiedInteraction } from "../identity/types.js";
 
-const UNAVAILABLE = "Personal accounts are unavailable on this installation right now.";
-
 function nativeSource(text: string) {
   const reply = vi.fn(async (_text: string) => {});
   let receive: ((actual: VerifiedInteraction) => Promise<void>) | undefined;
@@ -24,8 +22,8 @@ describe("enrollment commands", () => {
   test.each([
     ["/login openai", { command: "enroll", family: "openai" }],
     ["/login forget openai", { command: "forget", family: "openai" }],
-    ["/login", "usage"],
-    ["/login forget", "usage"],
+    ["/login", { command: "usage", family: "" }],
+    ["/login forget", { command: "usage", family: "" }],
   ] as const)("%j is an enrollment command", (text, parsed) => {
     expect(enrollmentCommandOf(text)).toEqual(parsed);
   });
@@ -35,52 +33,28 @@ describe("enrollment commands", () => {
   });
 });
 
-describe("C1's live intake diverts enrollment commands before any work", () => {
-  test("a login command reaches the mounted vault router and never the model", async () => {
-    const native = nativeSource("/login openai");
-    const route = vi.fn(async () => {});
-    const work = vi.fn(async () => {});
-    divertEnrollmentCommands(native.source, () => route).install(work);
-
-    await native.deliver();
-
-    expect(route).toHaveBeenCalledWith(native.actual);
-    expect(work).not.toHaveBeenCalled();
-    expect(native.reply).not.toHaveBeenCalled();
-  });
-
+describe("C1's live intake diverts enrollment commands to the router, never replying itself", () => {
   test.each(["/login openai", "/login forget openai", "/login"])(
-    "%j while the vault is unavailable gets exactly the unavailable reply, no link",
+    "%j reaches the router and never the model",
     async (text) => {
       const native = nativeSource(text);
+      const route = vi.fn(async () => {});
       const work = vi.fn(async () => {});
-      divertEnrollmentCommands(native.source, () => undefined).install(work);
+      divertEnrollmentCommands(native.source, route).install(work);
 
       await native.deliver();
 
-      expect(native.reply.mock.calls).toEqual([[UNAVAILABLE]]);
+      expect(route).toHaveBeenCalledWith(native.actual);
       expect(work).not.toHaveBeenCalled();
+      expect(native.reply).not.toHaveBeenCalled();
     },
   );
-
-  test("a bare /login while the vault is mounted explains the command without a link", async () => {
-    const native = nativeSource("/login");
-    const route = vi.fn(async () => {});
-    divertEnrollmentCommands(native.source, () => route).install(vi.fn());
-
-    await native.deliver();
-
-    expect(route).not.toHaveBeenCalled();
-    expect(native.reply).toHaveBeenCalledTimes(1);
-    expect(native.reply.mock.calls[0]?.[0]).toContain("/login <service>");
-    expect(native.reply.mock.calls[0]?.[0]).not.toMatch(/https?:/);
-  });
 
   test("an ordinary message goes to the live work path unchanged", async () => {
     const native = nativeSource("summarize this thread");
     const route = vi.fn(async () => {});
     const work = vi.fn(async () => {});
-    divertEnrollmentCommands(native.source, () => route).install(work);
+    divertEnrollmentCommands(native.source, route).install(work);
 
     await native.deliver();
 

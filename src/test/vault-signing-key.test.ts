@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -32,8 +33,8 @@ describe("the installation signing key", () => {
   test("is created once as 32 private random bytes and read back unchanged", () => {
     const root = vaultRoot();
 
-    const first = openInstallationSigningKey(root);
-    const second = openInstallationSigningKey(root);
+    const first = openInstallationSigningKey(root).key;
+    const second = openInstallationSigningKey(root).key;
 
     expect(first).toHaveLength(32);
     expect(Buffer.from(second).equals(Buffer.from(first))).toBe(true);
@@ -42,18 +43,50 @@ describe("the installation signing key", () => {
   });
 
   test("two installations get different keys", () => {
-    const a = openInstallationSigningKey(vaultRoot());
-    const b = openInstallationSigningKey(vaultRoot());
+    const a = openInstallationSigningKey(vaultRoot()).key;
+    const b = openInstallationSigningKey(vaultRoot()).key;
 
     expect(Buffer.from(a).equals(Buffer.from(b))).toBe(false);
   });
 
-  test("a missing key on an install that already holds grants fails closed", () => {
+  test("a missing key with no grants generates a fresh key and quarantines nothing", () => {
     const root = vaultRoot();
-    writeFileSync(join(root, "personal-vault.sqlite"), "");
 
-    expect(() => openInstallationSigningKey(root)).toThrow(/re-run \/login/);
-    expect(() => statSync(join(root, KEY))).toThrow();
+    const opened = openInstallationSigningKey(root);
+
+    expect(opened.key).toHaveLength(32);
+    expect(opened.quarantined).toBeUndefined();
+  });
+
+  test("a missing key quarantines every key-signed store, never reads it again, and makes a fresh key", () => {
+    const root = vaultRoot();
+    const old = openInstallationSigningKey(root).key;
+    for (const name of [
+      "personal-vault.sqlite",
+      "personal-vault.sqlite-wal",
+      "connection-intents.sqlite",
+    ]) {
+      writeFileSync(join(root, name), name);
+    }
+    writeFileSync(join(root, "open-connector-mint-intents.json"), "{}");
+    rmSync(join(root, KEY));
+
+    const opened = openInstallationSigningKey(root);
+
+    expect(Buffer.from(opened.key).equals(Buffer.from(old))).toBe(false);
+    expect(opened.quarantined).toBeDefined();
+    expect(readdirSync(root).toSorted()).toEqual(
+      [KEY, "open-connector-mint-intents.json", "quarantine"].toSorted(),
+    );
+    expect(readdirSync(opened.quarantined!).toSorted()).toEqual(
+      [
+        "connection-intents.sqlite",
+        "personal-vault.sqlite",
+        "personal-vault.sqlite-wal",
+      ].toSorted(),
+    );
+    expect(statSync(opened.quarantined!).mode & 0o777).toBe(0o700);
+    expect(openInstallationSigningKey(root).quarantined).toBeUndefined();
   });
 
   test("a key that is a link is refused", () => {

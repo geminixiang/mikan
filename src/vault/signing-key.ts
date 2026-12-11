@@ -3,6 +3,9 @@ import {
   closeSync,
   constants,
   existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
   fstatSync,
   fsyncSync,
   linkSync,
@@ -14,7 +17,8 @@ import {
 import { join } from "node:path";
 
 const KEY_FILENAME = "installation-signing.key";
-const GRANTS_FILENAME = "personal-vault.sqlite";
+const KEY_SIGNED_STORES = ["personal-vault.sqlite", "connection-intents.sqlite"];
+const QUARANTINE_DIRNAME = "quarantine";
 const KEY_BYTES = 32;
 
 function readKey(path: string): Uint8Array {
@@ -60,15 +64,27 @@ function createKey(root: string, path: string): void {
   }
 }
 
-export function openInstallationSigningKey(root: string): Uint8Array {
+function isKeySigned(name: string): boolean {
+  return KEY_SIGNED_STORES.some((store) => name === store || name.startsWith(`${store}-`));
+}
+
+function quarantineKeySignedStores(root: string): string | undefined {
+  const signed = readdirSync(root).filter(isKeySigned);
+  if (signed.length === 0) return undefined;
+  mkdirSync(join(root, QUARANTINE_DIRNAME), { mode: 0o700, recursive: true });
+  const destination = join(root, QUARANTINE_DIRNAME, `${Date.now()}-${randomUUID()}`);
+  mkdirSync(destination, { mode: 0o700 });
+  for (const name of signed) renameSync(join(root, name), join(destination, name));
+  return destination;
+}
+
+export function openInstallationSigningKey(root: string): Readonly<{
+  key: Uint8Array;
+  quarantined?: string;
+}> {
   const path = join(root, KEY_FILENAME);
-  if (!existsSync(path)) {
-    if (existsSync(join(root, GRANTS_FILENAME))) {
-      throw new Error(
-        "The installation signing key is missing while personal grants exist; they cannot be verified, so each person must re-run /login",
-      );
-    }
-    createKey(root, path);
-  }
-  return readKey(path);
+  if (existsSync(path)) return Object.freeze({ key: readKey(path) });
+  const quarantined = quarantineKeySignedStores(root);
+  createKey(root, path);
+  return Object.freeze({ key: readKey(path), quarantined });
 }

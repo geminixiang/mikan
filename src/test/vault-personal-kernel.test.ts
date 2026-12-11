@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { privateReceiptSelections } from "../runtime/live-receipts.js";
+import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
 import { createWorkspace } from "../office/index.js";
@@ -30,12 +31,17 @@ interface EngineFixture {
   hooks: ReturnType<typeof personalToolInvocations>;
   claims: object[];
 }
-async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: EngineFixture) {
+async function fixture(
+  detailAt?: number,
+  issuerExpiry = 700_000,
+  engine?: EngineFixture,
+  at?: { stateDir: string; signingKey: Uint8Array },
+) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const { endpoint, adminToken, openConnectorFixture, ownerA, fixtureJournalFiles } =
     await import("./fixtures/open-connector/dispatch.js");
-  const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
-  onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
+  const stateDir = at?.stateDir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
+  if (!at) onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   const oc = openConnectorFixture();
   function barrier() {
     let resolve!: () => void;
@@ -96,7 +102,9 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
     fetch,
     journalFiles: fixtureJournalFiles(stateDir),
   };
-  const receipt = await privateReceiptFixture(stateDir);
+  const receipt = await privateReceiptFixture(
+    at ? mkdtempSync(join(stateDir, "receipt-")) : stateDir,
+  );
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};
   const work = receipt.actual;
@@ -156,7 +164,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
     pageOrigin: "https://mikan.example.com",
     installPrivateSelection: port.installPrivateSelection,
     clock: () => now,
-    signingKey: Buffer.alloc(32, 7),
+    signingKey: at?.signingKey ?? Buffer.alloc(32, 7),
 
     installReceipt: (handler: typeof receive) => {
       receive = handler;
@@ -172,8 +180,15 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
         : undefined;
     },
   });
-  onTestFinished(() => k.close());
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await k.close();
+  };
+  onTestFinished(close);
   return {
+    close,
     oc,
     holdReply: () => {
       hold = true;
@@ -417,3 +432,28 @@ test.each(["tampered", "v1.legacy"])(
     expect((await f.select()).labels).toEqual([]);
   },
 );
+
+test("a lost signing key quarantines old grants: they stay inert and a fresh /login enrolls again", async () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-lost-key-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const first = await fixture(undefined, undefined, undefined, {
+    stateDir: root,
+    signingKey: openInstallationSigningKey(root).key,
+  });
+  await first.enroll();
+  expect((await first.select()).labels).not.toEqual([]);
+  await first.close();
+
+  rmSync(join(root, "installation-signing.key"));
+  const reopened = openInstallationSigningKey(root);
+  expect(reopened.quarantined).toBeDefined();
+  expect(existsSync(join(root, "personal-vault.sqlite"))).toBe(false);
+
+  const second = await fixture(undefined, undefined, undefined, {
+    stateDir: root,
+    signingKey: reopened.key,
+  });
+  expect((await second.select()).labels).toEqual([]);
+  await second.enroll();
+  expect((await second.select()).labels).not.toEqual([]);
+});
