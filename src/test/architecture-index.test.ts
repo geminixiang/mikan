@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
 import {
   blocksOf,
@@ -11,6 +12,7 @@ import {
   readArchitectureMap,
   repositoryRoot,
   scanArchitecture,
+  type ArchitectureMap,
   type ScanResult,
 } from "./architecture-graph.js";
 import { LEDGER, MILESTONES } from "./architecture-ledger.js";
@@ -121,6 +123,149 @@ describe("architecture.toml", () => {
     expect(generated.status).toBe(0);
     const view = readFileSync(join(repositoryRoot, "docs/architecture.md"), "utf8");
     expect(view, "run npm run architecture").toBe(generated.stdout);
+  });
+});
+
+describe("cross-block scanner regressions", () => {
+  const fixtureMap: ArchitectureMap = {
+    schema_version: "2",
+    system: "mikan",
+    composition_root: "src/main.ts",
+    config_reader: "src/env-manifest.ts",
+    blocks: [
+      {
+        id: "edge",
+        name: "Edge",
+        owns: "intake",
+        files: ["src/adapters/"],
+        consumes: ["office"],
+      },
+      { id: "office", name: "Office", owns: "addresses", files: ["src/office/"], consumes: [] },
+      { id: "run", name: "Run", owns: "turns", files: ["src/runtime/"], consumes: ["office"] },
+      {
+        id: INFRASTRUCTURE,
+        name: "Infrastructure",
+        owns: "config",
+        files: ["src/env-manifest.ts"],
+        consumes: [],
+      },
+    ],
+    concepts: [
+      {
+        id: "ready",
+        name: "Ready",
+        owner: "office",
+        meaning: "Inert readiness data",
+        contract: ["src/office/index.ts#ready"],
+        consumers: ["edge", "run"],
+        tests: [],
+      },
+      {
+        id: "lookup",
+        name: "Lookup",
+        owner: INFRASTRUCTURE,
+        meaning: "Config checks with an explicit lookup",
+        contract: ["src/env-manifest.ts#platformIsActive"],
+        consumers: ["run"],
+        tests: [],
+      },
+    ],
+  };
+  const cases = [
+    {
+      name: "rejects a side-effect load on an allowed direction",
+      file: "src/runtime/side-effect.ts",
+      source: 'import "../office/index.js";',
+      expected: ["import src/runtime/side-effect.ts -> src/office/index.ts#*load"],
+    },
+    {
+      name: "rejects an unused namespace load on a forbidden direction",
+      file: "src/runtime/unused-namespace.ts",
+      source: 'import * as edge from "../adapters/index.js";',
+      expected: ["import src/runtime/unused-namespace.ts -> src/adapters/index.ts#*load"],
+    },
+    {
+      name: "rejects an empty named load on an allowed direction",
+      file: "src/runtime/empty-import.ts",
+      source: 'import {} from "../office/index.js";',
+      expected: ["import src/runtime/empty-import.ts -> src/office/index.ts#*load"],
+    },
+    {
+      name: "rejects a forbidden load even when the re-exported symbol is allowed",
+      file: "src/runtime/re-export.ts",
+      source: 'import { ready } from "../adapters/index.js"; export const value = ready;',
+      expected: ["import src/runtime/re-export.ts -> src/adapters/index.ts#*load"],
+    },
+    {
+      name: "accepts a same-block side-effect load",
+      file: "src/office/side-effect.ts",
+      source: 'import "./index.js";',
+      expected: [],
+    },
+    {
+      name: "rejects a dynamic side-effect load on an allowed direction",
+      file: "src/runtime/dynamic-side-effect.ts",
+      source: 'await import("../office/index.js");',
+      expected: ["import src/runtime/dynamic-side-effect.ts -> src/office/index.ts#*load"],
+    },
+    {
+      name: "rejects explicit undefined for an ambient default",
+      file: "src/runtime/undefined-default.ts",
+      source:
+        'import { platformIsActive } from "../env-manifest.js"; platformIsActive("X", undefined);',
+      expected: [
+        "env-read src/runtime/undefined-default.ts -> src/env-manifest.ts#platformIsActive",
+      ],
+    },
+    {
+      name: "rejects an aliased, maybe-undefined lookup",
+      file: "src/runtime/maybe-default.ts",
+      source: `import { platformIsActive as active } from "../env-manifest.js";
+        export function check(input?: (key: string) => string) {
+          const lookup = input;
+          return active("X", lookup);
+        }`,
+      expected: ["env-read src/runtime/maybe-default.ts -> src/env-manifest.ts#platformIsActive"],
+    },
+    {
+      name: "accepts a lookup narrowed to a definite callback",
+      file: "src/runtime/explicit-lookup.ts",
+      source: `import { platformIsActive } from "../env-manifest.js";
+        export function check(lookup?: (key: string) => string) {
+          return lookup ? platformIsActive("X", lookup) : false;
+        }`,
+      expected: [],
+    },
+  ];
+  let scan: ScanResult;
+
+  beforeAll(() => {
+    const root = mkdtempSync(join(tmpdir(), "mikan-architecture-index-"));
+    try {
+      const modules = {
+        "package.json": '{ "type": "module" }',
+        "src/adapters/index.ts": 'export { ready } from "../office/index.js";',
+        "src/office/index.ts": "export const ready = true;",
+        "src/env-manifest.ts": `function readEnv(key: string) { return process.env[key]; }
+          type Lookup = (key: string) => string | undefined;
+          export function platformIsActive(key: string, lookup: Lookup = readEnv) {
+            return Boolean(lookup(key));
+          }`,
+        ...Object.fromEntries(cases.map(({ file, source }) => [file, source])),
+      };
+      for (const [file, source] of Object.entries(modules)) {
+        const path = join(root, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, source);
+      }
+      scan = scanArchitecture(fixtureMap, root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test.each(cases)("$name", ({ file, expected }) => {
+    expect(scan.violations.filter((key) => key.split(" ")[1] === file)).toEqual(expected);
   });
 });
 
