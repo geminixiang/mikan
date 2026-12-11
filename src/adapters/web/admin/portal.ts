@@ -155,18 +155,8 @@ async function routeGetApiRequest(
     return;
   }
   switch (url.pathname) {
-    case "/admin/api/conversations":
-      return serveConversationsList(res, services);
-    case "/admin/api/session-usage":
-      return serveSessionUsage(res, services);
-    case "/admin/api/conversation-usage":
-      return serveConversationUsage(res, url, services);
     case "/admin/api/conversation-state":
       return serveConversationState(res, url, services, token);
-    case "/admin/api/settings/global":
-      return serveGlobalSettings(res, services.workspace);
-    case "/admin/api/models":
-      return serveModelsList(res, services.workspace);
     case "/admin/api/workspace/tree":
       return serveWorkspaceTree(res, url, services, token);
     case "/admin/api/workspace/file":
@@ -177,8 +167,6 @@ async function routeGetApiRequest(
       return serveSkillFile(res, url, services, token);
     case "/admin/api/mcp-servers":
       return serveMcpServersList(res, url, services, token);
-    case "/admin/api/events":
-      return serveEventsList(res, services);
     case "/admin/api/conversations/events":
       return serveConversationEventsList(res, url, services, token);
     default:
@@ -217,12 +205,6 @@ async function routePostApiRequest(
       return serveSkillMutation(res, body, services, token);
     case "/admin/api/skills/toggle":
       return serveSkillToggle(res, body, services, token);
-    case "/admin/api/settings/model":
-      return serveGlobalModelUpdate(res, body, services);
-    case "/admin/api/settings/sandbox":
-      return serveGlobalSandboxUpdate(res, body, services);
-    case "/admin/api/settings/slack":
-      return serveGlobalSlackUpdate(res, body, services);
     default:
       jsonRes(res, 404, { error: "Not found" });
   }
@@ -235,17 +217,12 @@ function scopedOffice(
   requestedPlatform: string,
   token: AdminToken,
 ): Office | undefined {
-  let address: OfficeAddress;
-  try {
-    address = createOfficeAddress(
-      requestedPlatform ? assertPlatformName(requestedPlatform) : token.platform,
-      requestedId || token.conversationId,
-    );
-  } catch {
+  if ((requestedId && requestedId !== token.conversationId) ||
+      (requestedPlatform && requestedPlatform !== token.platform)) {
     jsonRes(res, 403, { error: "Invalid conversation scope." });
     return undefined;
   }
-  return workspace.office(address);
+  return workspace.office(createOfficeAddress(token.platform, token.conversationId));
 }
 
 export function officeFromQuery(
@@ -1336,18 +1313,7 @@ function serveSkillFile(
 
 const SKILL_DIRECTORY_PATTERN = /^[a-z0-9-]+$/;
 
-function resolveSkillsRoot(
-  office: Office,
-  source: unknown,
-): { root: string; source: "global" | "conversation" } | { error: string } {
-  if (source !== "global" && source !== "conversation") {
-    return { error: "Invalid skill source" };
-  }
-  return {
-    root: source === "global" ? office.workspace.skillsDir : office.skillsDir,
-    source,
-  };
-}
+
 
 async function serveSkillMutation(
   res: ServerResponse,
@@ -1362,7 +1328,11 @@ async function serveSkillMutation(
   }
   const office = officeFromBody(res, services.workspace, body, token);
   if (!office) return;
-  const resolved = resolveSkillsRoot(office, body.source);
+  if (body.scope === "global" || body.source !== "conversation") {
+    jsonRes(res, 403, { error: "Office skills only" });
+    return;
+  }
+  const resolved = { root: office.skillsDir, source: "conversation" };
   if ("error" in resolved) {
     jsonRes(res, 400, { error: resolved.error });
     return;
@@ -1561,10 +1531,7 @@ function settingsPane(
 
 const adminViewBody = `<div class="settings-shell">
       <aside class="settings-rail" aria-label="Admin sections">
-        <div class="rail-scope" role="tablist" aria-label="Scope">
-          <button class="rail-scope-btn active" role="tab" aria-selected="true" aria-controls="panel-conversation" data-tab="conversation">This conversation</button>
-          <button class="rail-scope-btn" role="tab" aria-selected="false" aria-controls="panel-global" data-tab="global">Workspace</button>
-        </div>
+
         <nav class="rail-nav" id="rail-nav-conversation" data-scope="conversation">
           ${railLink("settings", "Settings", "settings", true)}
           ${railLink("workspace", "Workspace", "workspace")}
@@ -1574,14 +1541,7 @@ const adminViewBody = `<div class="settings-shell">
           ${railLink("events", "Events", "events")}
           ${railLink("session", "Session view", "session")}
         </nav>
-        <nav class="rail-nav" id="rail-nav-global" data-scope="global" hidden>
-          ${railLink("g-overview", "All conversations", "overview", true)}
-          ${railLink("g-usage", "Token usage", "usage")}
-          ${railLink("g-settings", "Defaults", "settings")}
-          ${railLink("g-mcp", "MCP servers", "mcp")}
-          ${railLink("g-skills", "Skills", "skills")}
-          ${railLink("g-events", "Events", "events")}
-        </nav>
+
       </aside>
 
       <div class="settings-panels">
@@ -1601,19 +1561,7 @@ const adminViewBody = `<div class="settings-shell">
           ${settingsPane("session", "Session view", "The full message and tool-call timeline for this conversation.", '<button class="primary-action-btn" onclick="openSessionView()">Open in new tab ↗</button>', '<div id="session-link-result" class="link-result" style="display:none"></div><p class="card-desc">Opens the session timeline for this conversation in a new tab.</p>')}
         </div>
 
-        <div class="tab-panel" id="panel-global">
-          ${settingsPane("g-overview", "All conversations", "Every registered conversation across every platform.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadAllConversations()">↻</button>', '<div id="all-conv-content"><div class="loading-msg">Loading…</div></div>')}
 
-          ${settingsPane("g-usage", "Token usage", "Spend and volume across every conversation.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadTokenUsage()">↻</button>', '<h3 class="card-subtitle">Top 20 sessions</h3><div id="session-usage-content"><div class="loading-msg">Loading…</div></div><h3 class="card-subtitle" style="margin-top:24px">Usage timeline</h3><div class="timeline-controls"><label>Conversation<select id="timeline-conv" onchange="loadUsageTimeline()"></select></label></div><div id="usage-timeline-content"><div class="loading-msg">Loading…</div></div>')}
-
-          ${settingsPane("g-settings", "Workspace defaults", "The fallback model, sandbox limits, and Slack behavior every conversation inherits.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadGlobalSettings()">↻</button>', '<div id="global-settings-content"><div class="loading-msg">Loading…</div></div>')}
-
-          ${settingsPane("g-mcp", "MCP servers", "External tools available to every conversation in this workspace.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadMcpServers()">↻</button>', '<div id="mcp-global-msg" class="status-msg" style="display:none"></div><div id="mcp-global-content"><div class="loading-msg">Loading…</div></div>')}
-
-          ${settingsPane("g-skills", "Skills", "Shared instructions available to every conversation in this workspace.", '<button class="primary-action-btn" onclick="openSkillDialog(\'global\')">+ New global skill</button><button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadGlobalSkills()">↻</button>', '<div class="skills-toolbar"><input id="global-skills-filter" class="skills-filter" type="search" placeholder="Filter skills" oninput="renderAllSkills()"><span id="global-skills-summary" class="skills-summary"></span></div><div class="workspace-split"><div id="global-skills-content" class="workspace-tree"><div class="loading-msg">Loading…</div></div><div id="global-skills-preview" class="workspace-preview"><div class="placeholder-msg">Click a skill to preview SKILL.md</div></div></div>')}
-
-          ${settingsPane("g-events", "Global events", "Every scheduled event across the whole workspace.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadEvents()">↻</button>', '<div id="global-events-content"><div class="loading-msg">Loading…</div></div>')}
-        </div>
       </div>
     </div>
 
@@ -1693,7 +1641,7 @@ ${adminViewStartupScript}`;
     activeView: "admin",
     pageTitle: "Admin",
     identity: { primary: token.platform, secondary: userLabel },
-    conversationSwitcher: { currentId: token.conversationId },
+
     body: adminViewBody,
     extraStyles: adminViewStyles,
     inlineScript: script,
