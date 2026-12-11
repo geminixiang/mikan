@@ -331,6 +331,8 @@ describe("Admin MCP import API", () => {
     ["a token in the URL path", (url: string) => ({ url: `${url}/ghp_canary123` })],
     ["a case-variant Headers field", (url: string) => ({ url, Headers: { "X-Key": "x" } })],
     ["a nested auth field", (url: string) => ({ url, options: { auth: { id: "x" } } })],
+    ["a nested private_key", (url: string) => ({ url, options: { tls: { private_key: "x" } } })],
+    ["a nested privateKey", (url: string) => ({ url, config: { privateKey: "x" } })],
   ])(
     "an import carrying %s is refused whole: nothing stored, nothing contacted",
     async (_case, entry) => {
