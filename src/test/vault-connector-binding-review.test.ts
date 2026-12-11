@@ -5,6 +5,7 @@ import { onTestFinished, expect, test, vi } from "vitest";
 import { createOpenConnectorSelection } from "../vault/connector-binding.js";
 import { prepareOpenConnector } from "../vault/connector-binding/transport.js";
 import {
+  fixtureJournalFiles,
   adminToken,
   endpoint,
   openConnectorFixture,
@@ -47,7 +48,7 @@ function setup(independentAuth = true) {
     if (switches.loseMintResponse) throw new Error("response lost after commit");
     return response;
   });
-  const config = { endpoint, adminToken, fetch, stateDir };
+  const config = { endpoint, adminToken, fetch, journalFiles: fixtureJournalFiles(stateDir) };
   const bind = async () => {
     const deployment = await prepareOpenConnector(config);
     const work = Object.freeze({});

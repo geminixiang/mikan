@@ -3,9 +3,7 @@ interface VerifiedCommandSource<Handle extends object, Cause> {
   delivery(
     actual: Handle,
   ): { command: string; family: string; reply(link: string): Promise<void> } | undefined;
-  evidence(
-    actual: Handle,
-  ):
+  evidence(actual: Handle):
     | {
         origin: string;
         kind: string;

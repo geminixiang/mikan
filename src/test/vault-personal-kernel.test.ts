@@ -6,7 +6,7 @@ import { expect, test, onTestFinished } from "vitest";
 
 async function fixture() {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
-  const { endpoint, adminToken, openConnectorFixture, ownerA } =
+  const { endpoint, adminToken, openConnectorFixture, ownerA, fixtureJournalFiles } =
     await import("./fixtures/open-connector/dispatch.js");
   const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
   onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
@@ -61,7 +61,13 @@ async function fixture() {
     }
     return reply;
   };
-  const config = { stateDir, endpoint, adminToken, fetch };
+  const config = {
+    stateDir,
+    endpoint,
+    adminToken,
+    fetch,
+    journalFiles: fixtureJournalFiles(stateDir),
+  };
   const closing: (() => Promise<void>)[] = [];
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};

@@ -1,6 +1,4 @@
-import { closeSync, fsyncSync, openSync } from "node:fs";
-import { join } from "node:path";
-import { atomicWritePrivateFile, readSmallTextFileNoFollowIfExists } from "../../file-guards.js";
+import type { OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
 import { isRecord } from "../../unknown-values.js";
 
 const JOURNAL_FILE = "open-connector-mint-intents.json";
@@ -10,19 +8,10 @@ export function isTokenId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value);
 }
 
-function sync(path: string): void {
-  const fd = openSync(path, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function readIntents(path: string, endpoint: string): Map<string, string | null> {
-  const file = readSmallTextFileNoFollowIfExists(path, 4 * 1024 * 1024);
-  if (!file) return new Map();
-  const parsed: unknown = JSON.parse(file.text);
+function readIntents(files: OwnedFileRead, endpoint: string): Map<string, string | null> {
+  const bytes = files.read(JOURNAL_FILE);
+  if (bytes === undefined) return new Map();
+  const parsed: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
   if (
     !isRecord(parsed) ||
     parsed.version !== 1 ||
@@ -41,11 +30,10 @@ function readIntents(path: string, endpoint: string): Map<string, string | null>
   return intents;
 }
 
-export function mintJournal(stateDir: string, endpoint: string) {
-  const path = join(stateDir, JOURNAL_FILE);
+export function mintJournal(files: OwnedFileRead & OwnedFileWrite, endpoint: string) {
   let intents: Map<string, string | null>;
   try {
-    intents = readIntents(path, endpoint);
+    intents = readIntents(files, endpoint);
   } catch {
     throw new Error("OpenConnector mint journal could not be read for this deployment");
   }
@@ -55,13 +43,11 @@ export function mintJournal(stateDir: string, endpoint: string) {
     if (id === undefined) next.delete(name);
     else next.set(name, id);
     try {
-      atomicWritePrivateFile(
-        path,
-        JSON.stringify({ version: 1, endpoint, intents: Object.fromEntries(next) }),
+      files.writeAtomic(
+        JOURNAL_FILE,
+        Buffer.from(JSON.stringify({ version: 1, endpoint, intents: Object.fromEntries(next) })),
       );
       intents = next;
-      sync(path);
-      sync(stateDir);
     } catch {
       throw new Error("OpenConnector mint journal could not be written");
     }
