@@ -63,10 +63,9 @@ import type { BootPlan } from "./cli/types.js";
 import { runOnboardCommand } from "./cli/onboard.js";
 import {
   assertStateMigrated,
-  claimFreshStateDir,
+  beginOnboarding,
   envReport,
   noPlatformsMessage,
-  recordFreshBaseline,
   platformIsActive,
   retiredEnvWarnings,
 } from "./env-manifest.js";
@@ -197,23 +196,29 @@ if (plan.mode === "version") {
 
 if (plan.mode === "onboard") {
   const stateDir = plan.stateDir;
-  const fresh = claimFreshStateDir(stateDir);
-  ensureSecureStateDir(stateDir);
+  let code = 1;
   try {
-    const code = await runOnboardCommand(stateDir);
-    if (code === 0 && fresh) recordFreshBaseline(fresh);
-    process.exit(code);
+    const onboarding = beginOnboarding(stateDir, plan.workingDir);
+    try {
+      ensureSecureStateDir(stateDir);
+      code = await runOnboardCommand(stateDir);
+      if (code === 0) onboarding.recordFreshBaseline();
+    } finally {
+      onboarding.release();
+    }
   } catch (err) {
     console.error(errorMessage(err));
-    process.exit(1);
+    code = 1;
   }
+  process.exit(code);
 }
 
 const sandbox = plan.sandbox;
 const stateDir = plan.stateDir;
 const workingDir = plan.workingDir;
+let stateFence: ReturnType<typeof assertStateMigrated> | undefined;
 try {
-  assertStateMigrated(stateDir);
+  stateFence = assertStateMigrated(stateDir, workingDir);
 } catch (error) {
   handleStartupError(error);
 }
@@ -629,6 +634,11 @@ eventScheduler = new EventScheduler(workspace, botsByPlatform);
 const slackMessagingBot = botsByPlatform.slack as SlackMessagingBotClass | undefined;
 if (slackMessagingBot) {
   slackMessagingBot.setEventScheduler(eventScheduler);
+}
+try {
+  stateFence?.assertUnchanged();
+} catch (error) {
+  handleStartupError(error);
 }
 eventScheduler.start();
 

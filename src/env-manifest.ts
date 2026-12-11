@@ -1,6 +1,17 @@
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { atomicWritePrivateFile, readTextFileIfExists } from "./file-guards.js";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { isRecord } from "./unknown-values.js";
 
 export function readEnv(name: string): string | undefined {
@@ -337,6 +348,9 @@ export interface EnvGroup {
 }
 
 const MIGRATION_RECORD_FILENAME = "migrations.json";
+const WORKSPACE_BASELINE_FILENAME = ".mikan-baseline.json";
+const ONBOARDING_LOCK_FILENAME = ".onboarding.lock";
+const MAX_RECORD_BYTES = 64 * 1024;
 const RELEASED_MIGRATION_IDS: readonly string[] = Object.freeze([
   "0001-office-layout",
   "0003-conversation-settings",
@@ -353,72 +367,274 @@ const RELEASED_MIGRATION_IDS: readonly string[] = Object.freeze([
 const FRESH_BASELINE_NOTE = "baseline: fresh 2.0.0";
 const UNMIGRATED_STATE_MESSAGE = "upgrade to 1.8.x, run `mikan migrate`, then follow UPGRADE-2.0.0";
 
-interface AppliedMigration {
-  id: string;
-  appliedAt: string;
+interface PinnedDir {
+  readonly path: string;
+  readonly fd: number;
+  readonly dev: number;
+  readonly ino: number;
 }
 
-function appliedMigrations(stateDir: string): AppliedMigration[] {
-  const path = join(stateDir, MIGRATION_RECORD_FILENAME);
-  const raw = readTextFileIfExists(path);
-  if (raw === undefined) return [];
-  let value: unknown;
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error && "code" in error ? String(error.code) : undefined;
+}
+
+function ownUid(): number | undefined {
+  return process.getuid?.();
+}
+
+function pinDir(path: string): PinnedDir {
+  let fd: number;
   try {
-    value = JSON.parse(raw);
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    throw new Error(`Expected a directory that is not a symbolic link: ${path}`, { cause: error });
+  }
+  const stat = fstatSync(fd);
+  const uid = ownUid();
+  if (uid !== undefined && stat.uid !== uid) {
+    closeSync(fd);
+    throw new Error(`Directory ${path} is not owned by this user`);
+  }
+  if (stat.mode & 0o022) {
+    closeSync(fd);
+    throw new Error(`Directory ${path} is writable by other users`);
+  }
+  return { path, fd, dev: stat.dev, ino: stat.ino };
+}
+
+function pinnedPath(dir: PinnedDir, name: string): string {
+  return join(process.platform === "linux" ? `/proc/self/fd/${dir.fd}` : dir.path, name);
+}
+
+function assertUnmoved(dir: PinnedDir): void {
+  let stat;
+  try {
+    stat = lstatSync(dir.path);
+  } catch (error) {
+    throw new Error(`Directory ${dir.path} was removed`, { cause: error });
+  }
+  if (stat.isSymbolicLink() || stat.dev !== dir.dev || stat.ino !== dir.ino) {
+    throw new Error(`Directory ${dir.path} was replaced`);
+  }
+}
+
+function readPrivateRecord(dir: PinnedDir, name: string): string | undefined {
+  const path = pinnedPath(dir, name);
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return undefined;
+    if (errorCode(error) === "ELOOP") {
+      throw new Error(`Refusing to follow a symbolic link: ${join(dir.path, name)}`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    const uid = ownUid();
+    if (!stat.isFile()) throw new Error(`Expected a regular file: ${join(dir.path, name)}`);
+    if (uid !== undefined && stat.uid !== uid) {
+      throw new Error(`${join(dir.path, name)} is not owned by this user`);
+    }
+    if (stat.mode & 0o077) throw new Error(`${join(dir.path, name)} is not private`);
+    if (stat.size > MAX_RECORD_BYTES) {
+      throw new Error(`Expected at most ${MAX_RECORD_BYTES} bytes: ${join(dir.path, name)}`);
+    }
+    const buffer = Buffer.alloc(MAX_RECORD_BYTES);
+    const read = readSync(fd, buffer, 0, MAX_RECORD_BYTES, 0);
+    return buffer.subarray(0, read).toString("utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function publishNoReplace(dir: PinnedDir, name: string, content: string): void {
+  assertUnmoved(dir);
+  const staged = pinnedPath(dir, `.${name}.${process.pid}.${randomUUID()}.tmp`);
+  const fd = openSync(
+    staged,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    try {
+      writeFileSync(fd, content);
+    } finally {
+      closeSync(fd);
+    }
+    linkSync(staged, pinnedPath(dir, name));
+  } finally {
+    unlinkSync(staged);
+  }
+  assertUnmoved(dir);
+}
+
+function parseJson(text: string, path: string): unknown {
+  try {
+    return JSON.parse(text);
   } catch (error) {
     throw new Error(`Invalid migration record JSON at ${path}`, { cause: error });
   }
+}
+
+interface MigrationRecord {
+  installation: string | undefined;
+  ids: ReadonlySet<string>;
+}
+
+function parseMigrationRecord(text: string, path: string): MigrationRecord {
+  const value = parseJson(text, path);
   if (!isRecord(value) || !Array.isArray(value.applied)) {
     throw new Error(`Invalid migration record at ${path}`);
   }
-  return value.applied.map((entry) => {
+  const ids = value.applied.map((entry) => {
     if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.appliedAt !== "string") {
       throw new Error(`Invalid migration record entry at ${path}`);
     }
-    return { id: entry.id, appliedAt: entry.appliedAt };
+    return entry.id;
   });
+  const installation = typeof value.installation === "string" ? value.installation : undefined;
+  return { installation, ids: new Set(ids) };
 }
 
-export function assertStateMigrated(stateDir: string): void {
-  if (!existsSync(stateDir)) {
-    throw new Error(`No mikan state at ${stateDir}: run \`mikan onboard\` first`);
+function workspaceInstallation(workspace: PinnedDir): string | undefined {
+  const path = join(workspace.path, WORKSPACE_BASELINE_FILENAME);
+  const text = readPrivateRecord(workspace, WORKSPACE_BASELINE_FILENAME);
+  if (text === undefined) return undefined;
+  const value = parseJson(text, path);
+  if (!isRecord(value) || typeof value.installation !== "string") {
+    throw new Error(`Invalid workspace baseline at ${path}`);
   }
-  const recorded = new Set(appliedMigrations(stateDir).map((entry) => entry.id));
-  if (RELEASED_MIGRATION_IDS.some((id) => !recorded.has(id))) {
-    throw new Error(`State at ${stateDir} is not migrated: ${UNMIGRATED_STATE_MESSAGE}`);
-  }
+  return value.installation;
 }
 
-declare const freshStateBrand: unique symbol;
-type FreshStateClaim = Readonly<{ [freshStateBrand]: true }>;
-const freshStateClaims = new WeakMap<FreshStateClaim, string>();
+function closePinned(dirs: readonly PinnedDir[]): void {
+  for (const dir of dirs) closeSync(dir.fd);
+}
 
-export function claimFreshStateDir(stateDir: string): FreshStateClaim | undefined {
-  let entries: string[];
+interface StateFence {
+  assertUnchanged(): void;
+}
+
+export function assertStateMigrated(stateDir: string, workspaceDir: string): StateFence {
   try {
-    entries = readdirSync(stateDir);
+    lstatSync(stateDir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
-    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    entries = [];
+    if (errorCode(error) !== "ENOENT") throw error;
+    throw new Error(`No mikan state at ${stateDir}: run \`mikan onboard\` first`, {
+      cause: error,
+    });
   }
-  if (entries.length > 0) return undefined;
-  const claim = Object.freeze({}) as FreshStateClaim;
-  freshStateClaims.set(claim, stateDir);
-  return claim;
+  const state = pinDir(stateDir);
+  const pinned = [state];
+  try {
+    try {
+      lstatSync(pinnedPath(state, ONBOARDING_LOCK_FILENAME));
+      throw new Error(
+        `Onboarding is in progress for ${stateDir}; wait for it, or remove ${join(stateDir, ONBOARDING_LOCK_FILENAME)} if none is running`,
+      );
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+    const recordPath = join(stateDir, MIGRATION_RECORD_FILENAME);
+    const text = readPrivateRecord(state, MIGRATION_RECORD_FILENAME);
+    const record = text === undefined ? undefined : parseMigrationRecord(text, recordPath);
+    if (!record || RELEASED_MIGRATION_IDS.some((id) => !record.ids.has(id))) {
+      throw new Error(`State at ${stateDir} is not migrated: ${UNMIGRATED_STATE_MESSAGE}`);
+    }
+    if (record.installation !== undefined) {
+      const workspace = pinDir(workspaceDir);
+      pinned.push(workspace);
+      if (workspaceInstallation(workspace) !== record.installation) {
+        throw new Error(
+          `Workspace ${workspaceDir} does not belong to the installation at ${stateDir}: start mikan with the workspace onboarding created`,
+        );
+      }
+    }
+    return Object.freeze({
+      assertUnchanged: () => {
+        for (const dir of pinned) assertUnmoved(dir);
+      },
+    });
+  } catch (error) {
+    closePinned(pinned);
+    throw error;
+  }
 }
 
-export function recordFreshBaseline(claim: FreshStateClaim): void {
-  const stateDir = freshStateClaims.get(claim);
-  if (stateDir === undefined) throw new Error("Not a fresh state directory claim");
-  freshStateClaims.delete(claim);
-  const path = join(stateDir, MIGRATION_RECORD_FILENAME);
-  if (existsSync(path)) throw new Error(`A migration record already exists at ${path}`);
-  const appliedAt = new Date().toISOString();
-  const applied = RELEASED_MIGRATION_IDS.map((id) => ({
-    id,
-    appliedAt,
-    note: FRESH_BASELINE_NOTE,
-  }));
-  atomicWritePrivateFile(path, `${JSON.stringify({ applied }, null, 2)}\n`);
+function createExclusiveDir(path: string): boolean {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(path, { mode: 0o700 });
+    return true;
+  } catch (error) {
+    if (errorCode(error) === "EEXIST") return false;
+    throw error;
+  }
+}
+
+interface Onboarding {
+  recordFreshBaseline(): void;
+  release(): void;
+}
+
+export function beginOnboarding(stateDir: string, workspaceDir: string): Onboarding {
+  const createdState = createExclusiveDir(stateDir);
+  const state = pinDir(stateDir);
+  const lockPath = pinnedPath(state, ONBOARDING_LOCK_FILENAME);
+  let lock: number;
+  try {
+    lock = openSync(
+      lockPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+  } catch (error) {
+    closeSync(state.fd);
+    if (errorCode(error) === "EEXIST") {
+      throw new Error(`Another onboarding holds ${join(stateDir, ONBOARDING_LOCK_FILENAME)}`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+  writeFileSync(lock, `${process.pid}\n`);
+  const createdWorkspace = createdState && createExclusiveDir(workspaceDir);
+  const workspace = createdWorkspace ? pinDir(workspaceDir) : undefined;
+  let open = true;
+  const release = () => {
+    if (!open) return;
+    open = false;
+    closeSync(lock);
+    assertUnmoved(state);
+    unlinkSync(lockPath);
+    closePinned(workspace ? [state, workspace] : [state]);
+  };
+  return Object.freeze({
+    recordFreshBaseline() {
+      if (!open) throw new Error("Onboarding was already released");
+      if (!workspace) return;
+      const installation = randomUUID();
+      const appliedAt = new Date().toISOString();
+      const applied = RELEASED_MIGRATION_IDS.map((id) => ({
+        id,
+        appliedAt,
+        note: FRESH_BASELINE_NOTE,
+      }));
+      publishNoReplace(
+        workspace,
+        WORKSPACE_BASELINE_FILENAME,
+        `${JSON.stringify({ installation, recordedAt: appliedAt }, null, 2)}\n`,
+      );
+      publishNoReplace(
+        state,
+        MIGRATION_RECORD_FILENAME,
+        `${JSON.stringify({ installation, applied }, null, 2)}\n`,
+      );
+    },
+    release,
+  });
 }
