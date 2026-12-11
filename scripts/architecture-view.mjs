@@ -1,0 +1,84 @@
+#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parse } from "smol-toml";
+
+const cell = (text) => String(text).replaceAll("|", "\\|").replaceAll("\n", " ");
+const code = (items) => items.map((item) => `\`${item}\``).join("<br>");
+
+export function renderArchitecture(tomlText) {
+  const map = parse(tomlText);
+  const name = (id) => map.blocks.find((block) => block.id === id)?.name ?? id;
+  const lines = [
+    "<!-- Generated from architecture.toml by `npm run architecture`; edit that file, not this one. -->",
+    "",
+    "# Architecture",
+    "",
+    "Each production file belongs to one block, and each block is the sole owner of its concepts.",
+    "An arrow points from a consumer to the owner whose contract it uses, labelled with the concepts.",
+    `Only \`${map.composition_root}\` may wire concrete implementations across blocks.`,
+    "Every product block may use Infrastructure's contract; Infrastructure uses no product block.",
+    "",
+    "```mermaid",
+    "flowchart LR",
+  ];
+  for (const block of map.blocks) {
+    if (block.id !== "infrastructure") lines.push(`  ${block.id}[${block.name}]`);
+  }
+  for (const block of map.blocks) {
+    for (const owner of block.consumes) {
+      const concepts = map.concepts
+        .filter((concept) => concept.owner === owner && concept.consumers.includes(block.id))
+        .map((concept) => concept.name);
+      const label = concepts.length > 0 ? concepts.join(", ") : "no contract yet";
+      lines.push(`  ${block.id} -->|${label}| ${owner}`);
+    }
+  }
+  lines.push(
+    "```",
+    "",
+    "## Blocks",
+    "",
+    "| Block | Sole owner of | Files |",
+    "| --- | --- | --- |",
+  );
+  for (const block of map.blocks) {
+    const files = block.files.length > 0 ? code(block.files) : "none yet";
+    lines.push(`| ${cell(block.name)} | ${cell(block.owns)} | ${files} |`);
+  }
+  lines.push(
+    "",
+    "## Concepts",
+    "",
+    "| Concept | Owner | Meaning | Consumers | Contract | Tests |",
+    "| --- | --- | --- | --- | --- | --- |",
+  );
+  for (const concept of map.concepts) {
+    lines.push(
+      `| ${cell(concept.name)} | ${cell(name(concept.owner))} | ${cell(concept.meaning)} | ${concept.consumers.map(name).join(", ")} | ${code(concept.contract)} | ${code(concept.tests)} |`,
+    );
+  }
+  const allowances = map.allowances ?? [];
+  if (allowances.length > 0) {
+    lines.push(
+      "",
+      "## Allowances",
+      "",
+      "| Allowance | Block | Rule | Expires |",
+      "| --- | --- | --- | --- |",
+    );
+    for (const allowance of allowances) {
+      lines.push(
+        `| ${allowance.id} | ${cell(name(allowance.block))} | ${allowance.rule} | ${allowance.expires} |`,
+      );
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const view = renderArchitecture(readFileSync(`${root}architecture.toml`, "utf8"));
+  if (process.argv.includes("--stdout")) process.stdout.write(view);
+  else writeFileSync(`${root}docs/architecture.md`, view);
+}

@@ -17,6 +17,7 @@ interface FactOwnerGuard {
   find: (source: ts.SourceFile) => number[];
   copies: string[];
   legitimate: string[];
+  pending?: { files: string[]; removal: string };
 }
 
 const minimumProductionFiles = 120;
@@ -418,7 +419,48 @@ function findToolNameLiterals(source: ts.SourceFile): number[] {
   );
 }
 
+function findPersonKeys(source: ts.SourceFile): number[] {
+  return collectNodes(source, ts.isTemplateExpression)
+    .filter(ts.isTemplateExpression)
+    .filter((template) => {
+      const [first, second] = template.templateSpans;
+      return (
+        template.head.text === "" &&
+        template.templateSpans.length === 2 &&
+        first?.literal.text === "/" &&
+        second?.literal.text === "" &&
+        /platform/i.test(first.expression.getText(source)) &&
+        /user/i.test(second.expression.getText(source))
+      );
+    })
+    .map((template) => template.getStart(source));
+}
+
 const guards: FactOwnerGuard[] = [
+  {
+    id: "person-key",
+    owner: "Identity's Person (ADR 0038); Identity has no file until credentials commit B1",
+    ownerFiles: [],
+    pending: {
+      files: [
+        "src/adapters/commands/login.ts",
+        "src/adapters/web/login/portal.ts",
+        "src/harness/execution-resolver.ts",
+      ],
+      removal: "B1",
+    },
+    find: findPersonKeys,
+    copies: [
+      "const owner = `${platform}/${userId}`;",
+      "const owner = `${context.platform}/${context.platformUserId}`;",
+      "return `${address.platform}/${message.user}`;",
+    ],
+    legitimate: [
+      "log.logWarning(`Failed for ${context.platform}/${context.platformUserId}`);",
+      "const office = `${payload.platform}/${payload.conversationId}`;",
+      "const label = `${platform}/${userId} (${name})`;",
+    ],
+  },
   {
     id: "error-message-fallback",
     owner: "errorMessage in src/unknown-values.ts",
@@ -730,6 +772,18 @@ describe("fact-owner guard patterns", () => {
 });
 
 describe("fact-owner source guards", () => {
+  test("each pending copy still exists until its removal milestone", () => {
+    const stale = guards.flatMap((guard) =>
+      (guard.pending?.files ?? [])
+        .filter((file) => {
+          const source = productionSources.find((candidate) => candidate.file === file);
+          return !source || guard.find(source.ast).length === 0;
+        })
+        .map((file) => `${guard.id}: ${file} no longer copies the fact; drop it from pending`),
+    );
+    expect(stale).toEqual([]);
+  });
+
   test("scans the production source tree", () => {
     expect(productionSources.length).toBeGreaterThanOrEqual(minimumProductionFiles);
   });
@@ -739,6 +793,7 @@ describe("fact-owner source guards", () => {
     (_id, guard) => {
       const offenders = productionSources
         .filter((source) => !guard.ownerFiles.includes(source.file))
+        .filter((source) => !guard.pending?.files.includes(source.file))
         .flatMap((source) =>
           guard.find(source.ast).map((position) => describeLocation(source.ast, position)),
         );
