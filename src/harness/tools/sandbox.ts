@@ -47,7 +47,7 @@ export function createSandboxTool(controller: SandboxToolController): {
     name: "sandbox",
     executionMode: "sequential",
     description:
-      "Inspect or temporarily set CPU/memory limits for this conversation's shared sandbox, where shared-credential runs and background jobs execute. A run with the sender's own credentials uses a separate sandbox that this tool does not change. Limits are cleared when the sandbox stops.",
+      "Inspect or temporarily set CPU/memory limits for this conversation's sandbox, where runs without credentials and background jobs execute. A run with the sender's own credentials uses a separate sandbox that this tool does not change. Limits are cleared when the sandbox stops.",
     parameters: sandboxSchema,
     execute: async (params: SandboxToolParams, _api, { abortSignal: signal }) => {
       if (signal?.aborted) {

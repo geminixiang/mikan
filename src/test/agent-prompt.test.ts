@@ -240,7 +240,7 @@ describe("sandbox environment description", () => {
     expect(prompt).toContain("its log.jsonl holds that channel's messages and thread replies");
   });
 
-  test("tells the agent which services use the sender's own accounts and how to link one", () => {
+  test("tells the agent which of the sender's accounts it has and how the sender links another", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const build = (authority?: SenderAuthority, withCredentials = true) =>
@@ -253,27 +253,23 @@ describe("sandbox environment description", () => {
         projection: resolveWorkspaceProjection(office),
         scratch: NO_SCRATCH,
         credentials: withCredentials
-          ? {
-              selected: [
-                { id: "github", label: "GitHub", source: "sender" as const },
-                { id: "sentry", label: "Sentry", source: "shared" as const },
-                { id: "google_cloud_sdk", label: "Google Cloud", source: "shared" as const },
-              ],
-              authority,
-            }
+          ? { selected: authority ? [{ id: "github", label: "GitHub" }] : [], authority }
           : undefined,
       });
 
     const own = build("own_message");
     expect(own).toContain("The sender's own accounts, linked with `/login`: GitHub.");
-    expect(own).toContain("shared accounts, which may be least-privilege: Google Cloud, Sentry.");
-    expect(own).toContain("send `/login` to the bot in a direct message");
-    expect(build("platform_action")).toContain("not started by the sender's own chat message");
-    expect(build("platform_action")).not.toContain("send `/login`");
+    expect(own).toContain("Other services have no credentials in this run");
+    expect(own).toContain("DM me `/login <service>`");
+    expect(own).not.toMatch(/shared account|least-privilege/);
+    const action = build("platform_action");
+    expect(action).toContain("This run has no credentials");
+    expect(action).not.toContain("DM me");
 
     const plain = build(undefined, false);
     expect(plain).toContain("only as environment variables of this run");
     expect(plain).toContain("/run/mikan/credentials/");
+    expect(plain).toContain("Background jobs, schedules, and events get no credentials");
     expect(plain).toContain("Never copy a token, an environment value, or a credential file");
     expect(plain).toContain(".git-credentials");
   });

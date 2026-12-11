@@ -584,7 +584,6 @@ function serveGlobalSettings(res: ServerResponse, workspace: Workspace): void {
       thinkingLevel: config.thinkingLevel,
       sandboxCpus: config.sandbox?.cpus ?? null,
       sandboxMemory: config.sandbox?.memory ?? null,
-      defaultSharedVault: config.sandbox?.defaultSharedVault ?? null,
       slack: {
         replyMode: config.slack?.replyMode ?? "top-level",
       },

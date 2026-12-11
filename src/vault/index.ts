@@ -1,22 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { atomicWritePrivateFile, readTextFileIfExists } from "../file-guards.js";
-import type { PlatformTrustModel } from "../types.js";
 import type { ResolvedVault, VaultManager } from "./types.js";
 
 const PRIVATE_DIR_MODE = 0o700;
-const SHARED_VAULT_DIR = "shared";
-
-function normalizeSharedVaultName(name: string): string | undefined {
-  const trimmed = name.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(trimmed)) return undefined;
-  return trimmed;
-}
-
-export function sharedVaultKey(name: string): string | undefined {
-  const normalized = normalizeSharedVaultName(name);
-  return normalized ? `${SHARED_VAULT_DIR}/${normalized}` : undefined;
-}
 
 export function parseEnvFile(content: string): Record<string, string> {
   const env: Record<string, string> = {};
@@ -98,11 +85,7 @@ export class FileVaultManager implements VaultManager {
 
   private writableDir(key: string): string {
     if (!isSafeVaultKey(key)) throw new Error(`vault: invalid vault key: ${key}`);
-    if (/[\\/]/.test(key) || key.toLowerCase() === SHARED_VAULT_DIR) {
-      throw new Error(
-        "vault: mikan writes only a personal vault; shared profiles change on the host",
-      );
-    }
+    if (/[\\/]/.test(key)) throw new Error("vault: mikan writes only a top-level personal vault");
     const dir = join(this.vaultsDir, key);
     ensurePrivateDir(this.vaultsDir);
     ensurePrivateDir(dir);
@@ -150,10 +133,4 @@ function normalizeVaultRelativePath(relativePath: string): string | undefined {
     return undefined;
   }
   return normalized;
-}
-
-export function allowsAmbientDefaultSharedVault(
-  trustModel: PlatformTrustModel = "membership",
-): boolean {
-  return trustModel !== "open-trigger";
 }

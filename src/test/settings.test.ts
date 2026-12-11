@@ -121,8 +121,10 @@ describe("loadGlobalSettings", () => {
     expect(config.thinkingLevel).toBe("off");
     expect(config.sandbox?.cpus).toBe("0.5");
     expect(config.sandbox?.memory).toBe("1g");
-    expect(config.sandbox?.defaultSharedVault).toBeUndefined();
-    expect(JSON.parse(readFileSync(settingsPath, "utf-8")).sandbox.defaultSharedVault).toBe("");
+    expect(JSON.parse(readFileSync(settingsPath, "utf-8")).sandbox).toEqual({
+      cpus: "0.5",
+      memory: "1g",
+    });
   });
 
   test("reads provider and model from settings.json", () => {
@@ -433,7 +435,6 @@ describe("updateGlobalSettings", () => {
       sandbox: {
         cpus: "0.5",
         memory: "1g",
-        defaultSharedVault: "",
       },
       slack: { replyMode: "top-level" },
     });
@@ -454,7 +455,6 @@ describe("updateGlobalSettings", () => {
       sandbox: {
         cpus: "0.5",
         memory: "1g",
-        defaultSharedVault: "",
       },
       slack: { replyMode: "top-level" },
     });
@@ -466,13 +466,16 @@ describe("updateGlobalSettings", () => {
     expect(existsSync(join(nested, "settings.json"))).toBe(true);
   });
 
-  test("saves global shared vault settings", () => {
-    updateGlobalSettings(stateDir, { sandbox: { defaultSharedVault: "shared-team" } });
+  test("a leftover defaultSharedVault is reported as unused and not loaded", () => {
+    writeFileSync(
+      join(stateDir, "settings.json"),
+      JSON.stringify({
+        llm: { provider: "anthropic", model: "claude-sonnet-4-6", thinkingLevel: "off" },
+        sandbox: { memory: "1g", defaultSharedVault: "team" },
+      }),
+    );
 
-    const config = loadGlobalSettings(stateDir);
-    expect(config.sandbox?.defaultSharedVault).toBe("shared-team");
-    expect(
-      JSON.parse(readFileSync(join(stateDir, "settings.json"), "utf-8")).sandbox,
-    ).toMatchObject({ defaultSharedVault: "shared-team" });
+    expect(loadGlobalSettings(stateDir).sandbox).toEqual({ memory: "1g" });
+    expect(findUnusedSettings(stateDir, [])[0]!.keys).toContain("sandbox.defaultSharedVault");
   });
 });

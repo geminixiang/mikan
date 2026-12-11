@@ -10,10 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ActorExecutionResolver, RUN_CREDENTIALS_DIR } from "../harness/execution-resolver.js";
+import { ActorExecutionResolver } from "../harness/execution-resolver.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { FileVaultManager, parseEnvFile, sharedVaultKey } from "../vault/index.js";
+import { FileVaultManager, parseEnvFile } from "../vault/index.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 
 const D123_OFFICE = officeKey(createOfficeAddress("slack", "D123"));
@@ -115,11 +115,6 @@ describe("FileVaultManager", () => {
 
     expect(mode(envPath) & 0o077).toBe(0);
   });
-
-  test("sharedVaultKey validates shared profile names", () => {
-    expect(sharedVaultKey("team-tools")).toBe("shared/team-tools");
-    expect(sharedVaultKey("../escape")).toBeUndefined();
-  });
 });
 
 describe("ActorExecutionResolver image mode", () => {
@@ -134,7 +129,6 @@ describe("ActorExecutionResolver image mode", () => {
       join(tmpDir, "settings.json"),
       JSON.stringify({
         llm: { provider: "anthropic", model: "claude-sonnet-4-6", thinkingLevel: "off" },
-        sandbox: { defaultSharedVault: "" },
       }),
     );
   });
@@ -148,7 +142,7 @@ describe("ActorExecutionResolver image mode", () => {
     ["a conversation", undefined],
     ["a retired full override", JSON.stringify({ sandbox: { image: { workspaceMount: "full" } } })],
   ])(
-    "provisions %s with the uniform office mounts and the run credential directory",
+    "provisions %s with the uniform office mounts and no credential mount",
     async (_case, settings) => {
       if (settings) {
         mkdirSync(join(tmpDir, D123_OFFICE), { recursive: true });
@@ -176,11 +170,6 @@ describe("ActorExecutionResolver image mode", () => {
           { source: join(tmpDir, D123_OFFICE), target: `/workspace/${D123_OFFICE}` },
           { source: join(tmpDir, "MEMORY.md"), target: "/workspace/MEMORY.md", readOnly: true },
           { source: join(tmpDir, "skills"), target: "/workspace/skills", readOnly: true },
-          {
-            source: join(tmpDir, RUN_CREDENTIALS_DIR, D123_OFFICE),
-            target: "/run/mikan/credentials",
-            readOnly: true,
-          },
         ],
       });
       expect(decision.env.id).toBe(`container:mikan-sandbox-${D123_OFFICE}`);

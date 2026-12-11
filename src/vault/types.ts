@@ -2,12 +2,9 @@ export interface ResolvedVault {
   env: Record<string, string>;
 }
 
-export type CredentialSource = "sender" | "shared";
-
 export interface SelectedCredential {
   id: string;
   label: string;
-  source: CredentialSource;
 }
 
 interface CredentialFile {

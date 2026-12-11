@@ -34,7 +34,6 @@ const ONBOARD_SETTINGS: SettingsFileConfig = {
   sandbox: {
     cpus: "0.5",
     memory: "1g",
-    defaultSharedVault: "",
   },
 };
 
@@ -91,7 +90,6 @@ const SettingsFileSchema = Type.Object({
     Type.Object({
       cpus: Type.Optional(Type.String()),
       memory: Type.Optional(Type.String()),
-      defaultSharedVault: Type.Optional(Type.String()),
     }),
   ),
   mcpServers: Type.Optional(
@@ -137,11 +135,9 @@ function normalizeSettingsConfig(config: SettingsFileConfig): Partial<AgentConfi
 }
 
 function normalizeSandboxSettings(sandbox: SandboxFileSettings): SandboxSettings {
-  const defaultSharedVault = sandbox.defaultSharedVault?.trim();
   return {
     ...(sandbox.cpus !== undefined ? { cpus: sandbox.cpus } : {}),
     ...(sandbox.memory !== undefined ? { memory: sandbox.memory } : {}),
-    ...(defaultSharedVault ? { defaultSharedVault } : {}),
   };
 }
 

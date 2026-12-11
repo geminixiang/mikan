@@ -122,16 +122,12 @@ export function groupCredentialWrites(env: Record<string, string>) {
   return [...writes.values()];
 }
 
-function runFamilies(shared: Record<string, string>, sender: Record<string, string>) {
-  const families = new Map(CREDENTIAL_FAMILIES.map((family) => [family.id, family]));
-  const keys = [
-    ...Object.keys(shared),
-    ...Object.keys(sender).filter((key) => sender[loginMarkerKey(familyOfKey(key))]),
-  ];
-  for (const family of keys.filter((key) => !isReservedKey(key)).map(familyOfKey)) {
-    families.set(family.id, family);
-  }
-  return [...families.values()];
+function loggedInFamilies(env: Record<string, string>) {
+  const adHoc = Object.keys(env)
+    .filter((key) => !isReservedKey(key))
+    .map(familyOfKey);
+  const families = [...CREDENTIAL_FAMILIES, ...adHoc].filter((f) => env[loginMarkerKey(f)]);
+  return [...new Map(families.map((family) => [family.id, family])).values()];
 }
 
 type VaultReader = Pick<VaultManager, "resolve" | "readFile">;
@@ -227,28 +223,24 @@ interface RunCredentialFile {
 
 export interface RunCredentialSelection {
   vault: VaultReader;
-  sharedKey: string | undefined;
   sender: { vaultKey: string; owner: string } | undefined;
 }
 
-export function selectRunCredentials({ vault, sharedKey, sender }: RunCredentialSelection) {
-  const shared = sharedKey ? (vault.resolve(sharedKey)?.env ?? {}) : {};
-  const own = sender ? (vault.resolve(sender.vaultKey)?.env ?? {}) : {};
+export function selectRunCredentials({ vault, sender }: RunCredentialSelection) {
   const env: Record<string, string> = {};
   const files: RunCredentialFile[] = [];
   const selected: SelectedCredential[] = [];
-  for (const family of runFamilies(shared, own)) {
-    const personal = !!sender && verifiedOwner(vault, sender.vaultKey, family) === sender.owner;
-    const sourceKey = personal ? sender.vaultKey : sharedKey;
-    const material = sourceKey ? materialOf(vault, sourceKey, family) : undefined;
-    if (!material || isEmpty(material)) continue;
+  const own = sender ? (vault.resolve(sender.vaultKey)?.env ?? {}) : {};
+  for (const family of loggedInFamilies(own)) {
+    if (!sender || verifiedOwner(vault, sender.vaultKey, family) !== sender.owner) continue;
+    const material = materialOf(vault, sender.vaultKey, family);
+    if (isEmpty(material)) continue;
     Object.assign(env, material.env, family.runEnv);
     for (const file of family.files ?? []) {
       const content = material.files[file.relativePath];
       if (content) files.push({ familyId: family.id, ...file, content });
     }
-    selected.push({ id: family.id, label: family.label, source: personal ? "sender" : "shared" });
+    selected.push({ id: family.id, label: family.label });
   }
-  const personal = selected.some((entry) => entry.source === "sender");
-  return { env, files, selected, personal };
+  return { env, files, selected };
 }

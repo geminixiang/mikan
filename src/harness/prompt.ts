@@ -2,7 +2,6 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync, lstatSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { ConversationMessage, PinnedDirectory } from "../types.js";
-import type { CredentialSource, SelectedCredential } from "../vault/types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";
@@ -361,24 +360,17 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 `;
 }
 
-function labelsFrom(selected: readonly SelectedCredential[], source: CredentialSource): string {
-  const labels = selected.filter((entry) => entry.source === source).map((entry) => entry.label);
-  return labels.toSorted().join(", ") || "none";
-}
-
 function buildCredentialsPrompt({ credentials }: BuildSystemPromptOptions): string {
   const lines = [
     "## Credentials",
-    "Service credentials reach you only as environment variables of this run and credential files under `/run/mikan/credentials/`. Background jobs get only the shared credentials. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.",
+    "Service credentials are the sender's own accounts, linked with `/login`. They reach you only as environment variables of this run and credential files under `/run/mikan/credentials/`. Background jobs, schedules, and events get no credentials. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md): this conversation's files outlive the run and are shared by everyone who talks here.",
   ];
   if (!credentials) return lines.join("\n");
-  lines.push(
-    `The sender's own accounts, linked with \`/login\`: ${labelsFrom(credentials.selected, "sender")}. The deployment's shared accounts, which may be least-privilege: ${labelsFrom(credentials.selected, "shared")}. Other services have no credentials in this run.`,
-  );
+  const labels = credentials.selected.map((entry) => entry.label).toSorted();
   lines.push(
     credentials.authority === "own_message"
-      ? "When the sender needs something done as themselves in a service listed as shared or missing, or the service refuses it, tell them to send `/login` to the bot in a direct message and link that account, then ask again."
-      : "This run was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command), so it never uses a person's own accounts.",
+      ? `The sender's own accounts, linked with \`/login\`: ${labels.join(", ") || "none"}. Other services have no credentials in this run; when a task needs one, tell the sender: "DM me \`/login <service>\` to link your account, then ask again."`
+      : "This run has no credentials: it was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command).",
   );
   return lines.join("\n");
 }

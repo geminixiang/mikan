@@ -197,7 +197,6 @@ export type WorkspaceVisibility = "public" | "private";
 export interface SandboxSettings {
   cpus?: string;
   memory?: string;
-  defaultSharedVault?: string;
 }
 
 export interface AgentConfig {
