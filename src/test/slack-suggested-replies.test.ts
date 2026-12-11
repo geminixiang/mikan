@@ -206,6 +206,7 @@ describe("suggested replies on Slack", () => {
     await socket.deliver("block_actions", {
       body: {
         type: "block_actions",
+        trigger_id: crypto.randomUUID(),
         user,
         container: { channel_id: "D123", message_ts: target.ts, thread_ts: target.thread_ts },
         message: { ts: target.ts, text: target.text, blocks: target.blocks },

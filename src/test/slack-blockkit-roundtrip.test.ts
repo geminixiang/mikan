@@ -212,6 +212,7 @@ test("buttons reach Slack, a click reaches the agent, and the agent replaces the
   await socket.deliver("block_actions", {
     body: {
       type: "block_actions",
+      trigger_id: "approve-click-1",
       user: { id: "U1", username: "alice" },
       container: { channel_id: "D123", message_ts: POSTED_TS },
       actions: [{ type: "button", action_id: "button_1", value: "yes" }],
