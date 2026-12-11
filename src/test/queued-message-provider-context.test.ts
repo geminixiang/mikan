@@ -11,7 +11,7 @@ import type {
   ConversationResponder,
   MessagingBot,
   MessagingInfo,
-} from "../types.js";
+} from "../runtime/types.js";
 import { MikanModels } from "../harness/models.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";

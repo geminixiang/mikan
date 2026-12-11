@@ -2,7 +2,8 @@ import { posix } from "node:path";
 
 import { loadGlobalSettings } from "../settings/index.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { ContainerMount, ActorContext, ExecutionPlan } from "../types.js";
+import type { ContainerMount, ExecutionPlan } from "../sandbox/types.js";
+import type { ActorContext } from "../runtime/types.js";
 import { createContainerExecutionEnv } from "../sandbox/container.js";
 import { getSandboxPathContext } from "../sandbox/registry.js";
 import { reportUserFacingError } from "../observability/index.js";

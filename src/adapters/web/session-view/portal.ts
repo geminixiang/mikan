@@ -15,11 +15,8 @@ import type {
 } from "./types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import MarkdownIt from "markdown-it";
-import type {
-  ConversationResponder,
-  ConversationContext,
-  SessionViewTokenCreateOptions,
-} from "../../../types.js";
+import type { ConversationResponder, ConversationContext } from "../../../runtime/types.js";
+import type { SessionViewTokenCreateOptions } from "../../../harness/types.js";
 import {
   createConversationEvent,
   createConversationMessage,

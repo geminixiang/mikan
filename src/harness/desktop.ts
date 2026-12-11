@@ -1,7 +1,7 @@
 import type { OfficeDesktop } from "../sandbox/desktop.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { Workspace } from "../office/types.js";
-import type { OpenDesktop } from "../types.js";
+import type { OpenDesktop } from "./types.js";
 import type { VaultManager } from "../vault/types.js";
 import { ActorExecutionResolver } from "./execution-resolver.js";
 

@@ -1,4 +1,4 @@
-import type { ConversationKind, OfficeAddress } from "../types.js";
+import type { ConversationKind, OfficeAddress } from "../office/types.js";
 import type { Office } from "../office/types.js";
 
 export type EventPayload = EventFilePayload;

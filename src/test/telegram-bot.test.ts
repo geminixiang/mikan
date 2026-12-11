@@ -12,7 +12,8 @@ import type {
   BotFullInfo,
 } from "grammy/types";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ConversationEvent, MessagingEventHandler, OfficeAddress } from "../types.js";
+import type { ConversationEvent, MessagingEventHandler } from "../runtime/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import {
   createConversationEvent,
   createOfficeAddress,

@@ -6,7 +6,7 @@ import {
   replyPrivatelyWithContext,
 } from "../adapters/commands/utils.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
-import type { ConversationEvent, ConversationResponder, MessagingBot } from "../types.js";
+import type { ConversationEvent, ConversationResponder, MessagingBot } from "../runtime/types.js";
 import type { VaultManager } from "../vault/types.js";
 
 interface ContextOverrides {

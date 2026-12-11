@@ -1,4 +1,4 @@
-import type { PlatformName } from "../types.js";
+import type { PlatformName } from "../office/types.js";
 
 export type DockerCli = (args: readonly string[]) => Promise<string>;
 

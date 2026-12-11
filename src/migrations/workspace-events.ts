@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { officeEventsDir, parseEventPayload } from "../events/index.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import { assertPlatformName, createOfficeAddress, createWorkspace } from "../office/index.js";
-import type { OfficeAddress } from "../types.js";
+import type { OfficeAddress } from "../office/types.js";
 import type { Migration, MigrationContext } from "./types.js";
 
 function eventAddress(source: string, filename: string): OfficeAddress {

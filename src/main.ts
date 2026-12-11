@@ -3,7 +3,7 @@
 import "./observability/instrument.js";
 
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import type { MessagingBot } from "./types.js";
+import type { MessagingBot } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
 import { parseGithubPolicy } from "./adapters/github/policy.js";

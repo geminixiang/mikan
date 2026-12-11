@@ -1,4 +1,4 @@
-import type { ConversationEvent } from "../../types.js";
+import type { ConversationEvent } from "../../runtime/types.js";
 import type { CommandContext } from "./types.js";
 
 async function replyDiagnosticWithContext(

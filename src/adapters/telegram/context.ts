@@ -1,6 +1,6 @@
 import type { InlineKeyboardMarkup } from "grammy/types";
 import { isJobRunId } from "../../events/jobs.js";
-import type { ConversationContext } from "../../types.js";
+import type { ConversationContext } from "../../runtime/types.js";
 import { deriveSessionKey } from "../../sessions/session-key.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { createEventMessage } from "../shared.js";

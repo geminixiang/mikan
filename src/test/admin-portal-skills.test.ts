@@ -16,7 +16,7 @@ import { createOfficeAddress, createWorkspace, officeKey } from "../office/index
 import { handleAdminRequest, InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import type { AdminServices } from "../adapters/web/admin/types.js";
 import { SessionStore, backfillImportedUsage } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE } from "../sessions/types.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 
 const CONVERSATION_ID = "C-SKILLS";
 const ADDRESS = createOfficeAddress("slack", CONVERSATION_ID);

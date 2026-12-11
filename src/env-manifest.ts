@@ -1,5 +1,3 @@
-import type { EnvGroup } from "./types.js";
-
 export function readEnv(name: string): string | undefined {
   const raw = process.env[name]?.trim();
   if (raw) return raw;
@@ -315,4 +313,21 @@ export function resolveLinkBaseUrl(): string | undefined {
   const raw = readEnv("LINK_URL");
   if (!raw) return undefined;
   return raw.replace(/\/+$/, "");
+}
+
+interface EnvVarSpec {
+  name: string;
+  required?: boolean;
+  secret?: boolean;
+  deploy?: boolean;
+  doc: string;
+}
+
+export interface EnvGroup {
+  key: string;
+  title: string;
+  kind: "platform" | "feature";
+  vars: EnvVarSpec[];
+  doc?: string;
+  folded?: boolean;
 }

@@ -15,7 +15,7 @@ import { BackgroundJobs, isJobRunId, jobRunId, type JobContainers } from "../eve
 import type { BackgroundJobStart } from "../events/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
-import type { ConversationEvent, MessagingBot } from "../types.js";
+import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
 
 let dir: string;
 let now: number;

@@ -2,16 +2,15 @@ import type {
   MessagingBot,
   ConversationContext,
   ConversationEvent,
-  CompactOutcome,
   HandleCompactCommandOptions,
   HandleNewCommandOptions,
-  OfficeAddress,
-  PlatformName,
   RunningSession,
-} from "../types.js";
+} from "./types.js";
+import type { CompactOutcome } from "../harness/types.js";
+import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Office } from "../office/types.js";
 import { createRunner } from "../harness/runner.js";
-import type { PiAgentWrapper } from "../types.js";
+import type { PiAgentWrapper } from "../harness/types.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
 import type { CommandHandler, CommandServices } from "../adapters/commands/types.js";

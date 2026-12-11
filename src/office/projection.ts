@@ -6,7 +6,7 @@ import { listRegisteredOffices } from "./index.js";
 import type { Office, PlatformChannelKind, WorkspaceProjection } from "./types.js";
 import * as log from "../log.js";
 import { guestPublicOfficePath, guestWorkspacePath } from "../sandbox/layout.js";
-import type { WorkspaceVisibility } from "../types.js";
+import type { WorkspaceVisibility } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
 const CHANNEL_KIND_FILE = "channel-kind";

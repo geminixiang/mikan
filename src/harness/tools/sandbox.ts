@@ -1,6 +1,7 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import type { OfficeAddress, ResourceLimits, SandboxResourceController } from "../../types.js";
+import type { OfficeAddress } from "../../office/types.js";
+import type { ResourceLimits, SandboxResourceController } from "../../sandbox/types.js";
 import { officeKey } from "../../office/index.js";
 import { LABEL_PARAMETER } from "./host-fn-tool.js";
 

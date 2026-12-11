@@ -10,7 +10,7 @@ import { containerEngine } from "../sandbox/engine.js";
 import { globalSettingsPath } from "../settings/index.js";
 import type { DockerCli } from "../migrations/types.js";
 import { assertPlatformName } from "../office/index.js";
-import type { PlatformName } from "../types.js";
+import type { PlatformName } from "../office/types.js";
 import { errorMessage } from "../unknown-values.js";
 import { cliCommand, commandExitCode, stateDirPath } from "./arg-grammar.js";
 

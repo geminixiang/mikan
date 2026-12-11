@@ -12,7 +12,7 @@ import type {
   UsageReportContext,
 } from "./types.js";
 import type { MikanAgentSession } from "./session.js";
-import type { ConversationResponder } from "../types.js";
+import type { ConversationResponder } from "../runtime/types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
 import {
   addLifecycleEvent,

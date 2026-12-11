@@ -1,5 +1,6 @@
 import { assertSessionKeyBelongsToConversation } from "../sessions/session-key.js";
-import type { ConversationEvent, LoggedAttachment } from "../types.js";
+import type { ConversationEvent } from "../runtime/types.js";
+import type { LoggedAttachment } from "../office/types.js";
 import { formatAlreadyWorking, formatNothingRunning } from "./messages.js";
 import { resolveOnlyScopedStopTarget, resolveStopTarget } from "./shared.js";
 import * as log from "../log.js";

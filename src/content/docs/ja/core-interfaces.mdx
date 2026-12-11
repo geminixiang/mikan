@@ -40,7 +40,7 @@ runtime は調整役です。platform は harness の永続化を知ってはな
 
 | 責任範囲               | 主なモジュール                                                           | 所有するもの                                                                                                                                 | 引き渡すもの                                                                                                         |
 | ---------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| **Platform entry**     | `src/adapters/`、`src/types.ts`                                          | SDK の正規化、intake の順序、platform への応答の転送、`trustModel` を含む `MessagingInfo`                                                    | platform 中立の `ConversationEvent`、`ConversationContext`、capability port                                          |
+| **Platform entry**     | `src/adapters/`、`src/runtime/types.ts`                                  | SDK の正規化、intake の順序、platform への応答の転送、`trustModel` を含む `MessagingInfo`                                                    | platform 中立の `ConversationEvent`、`ConversationContext`、capability port                                          |
 | **Office identity**    | `src/office/`                                                            | `OfficeAddress`/`OfficeKey` の導出、`Workspace`/`Office` のレイアウト値、office の materialization と workspace projection、registry journal | path を事前計算した凍結済みの `Office` 値と、現在の policy に基づく projection 解決。永続的な raw-id ↔ office の対応 |
 | **Runtime/session**    | `src/runtime/`、`src/sessions/`                                          | session key の文法、session ごとの直列化、chat/session 同期、runner lifecycle、stop/reset、shutdown                                          | runner への検証済み event。execution resolution への office と actor の入力                                          |
 | **Harness/tools**      | `src/harness/`、`src/harness/tools/`                                     | model turn、execution resolution、budgets、tool schema、skills、host capability 呼び出し                                                     | `ConversationResponder` への出力と `ExecutionEnv` 操作。platform SDK オブジェクトは受け取らない                      |
@@ -79,7 +79,7 @@ npm パッケージ `@geminixiang/mikan` は `mikan` コマンド（`dist/main.j
 
 ## 2. Platform intake と response のインターフェース
 
-ソース: `src/types.ts`。
+ソース: `src/runtime/types.ts`。
 
 ### `ConversationEvent`
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { buildPromptPayload } from "../harness/prompt.js";
 import { officeKey } from "../office/index.js";
-import type { ConversationMessage } from "../types.js";
+import type { ConversationMessage } from "../runtime/types.js";
 import { createMountedRuntimePathContext } from "../sandbox/utils.js";
 
 let workspaceDir: string;

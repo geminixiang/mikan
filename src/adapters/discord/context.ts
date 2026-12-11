@@ -1,6 +1,6 @@
 import { isEventRunId } from "../../events/index.js";
 import { isJobRunId } from "../../events/jobs.js";
-import type { ConversationContext } from "../../types.js";
+import type { ConversationContext } from "../../runtime/types.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { createEventMessage, persistentTopLevelSessionKey } from "../shared.js";
 import { DISCORD_V2_TEXT_LIMIT } from "./components.js";

@@ -2,14 +2,14 @@ import type { Dirent } from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { guestHomePath } from "../sandbox/layout.js";
-import type { OfficeAddress } from "../types.js";
+import type { OfficeAddress } from "../office/types.js";
 import {
   atomicCopyPrivateFile,
   atomicWritePrivateFile,
   readTextFileIfExists,
 } from "../file-guards.js";
 import { reportUserFacingError } from "../observability/index.js";
-import type { PlatformTrustModel } from "../types.js";
+import type { PlatformTrustModel } from "../runtime/types.js";
 
 const PRIVATE_DIR_MODE = 0o700;
 const SHARED_VAULT_DIR = "shared";

@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { JOBS_DIR_NAME, JOB_LIMIT_MS, formatJobDuration } from "../../events/jobs.js";
 import type { BackgroundJobSink } from "../../events/types.js";
 import type { Office } from "../../office/types.js";
-import type { ConversationKind } from "../../types.js";
+import type { ConversationKind } from "../../office/types.js";
 import type { MikanToolContext } from "../types.js";
 import { withLabelParameter } from "./host-fn-tool.js";
 

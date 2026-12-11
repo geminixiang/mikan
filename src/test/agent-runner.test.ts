@@ -14,7 +14,11 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Context } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import type { ConversationMessage, ConversationResponder, MessagingInfo } from "../types.js";
+import type {
+  ConversationMessage,
+  ConversationResponder,
+  MessagingInfo,
+} from "../runtime/types.js";
 import type { McpServerConfig, RunEvent } from "../harness/types.js";
 import { RunEventHub } from "../harness/run-events.js";
 import { createSlackToolPack } from "../adapters/slack/tool-pack.js";
@@ -23,11 +27,11 @@ import { createRunner } from "../harness/runner.js";
 import { loadSkillsFromDir } from "../harness/skills.js";
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../sessions/types.js";
+import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../runtime/types.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
-import type { CreateRunnerOptions } from "../types.js";
+import type { CreateRunnerOptions } from "../harness/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { FileVaultManager } from "../vault/index.js";

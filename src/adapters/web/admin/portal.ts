@@ -54,7 +54,8 @@ import {
   resolveConversationSettings,
   updateSkillPatterns,
 } from "../../../settings/index.js";
-import type { SandboxSettings, OfficeAddress } from "../../../types.js";
+import type { SandboxSettings } from "../../../settings/types.js";
+import type { OfficeAddress } from "../../../office/types.js";
 import { findMcpPreset, listMcpPresets, materializeMcpPreset } from "../../../harness/mcp.js";
 import { loadMcpTools } from "../../../harness/mcp.js";
 import {

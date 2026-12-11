@@ -4,7 +4,7 @@ import {
   readTextFileNoFollowIfExists,
 } from "../file-guards.js";
 import * as log from "../log.js";
-import type { ConversationLogMessage, PlatformName, RunAnswer } from "../types.js";
+import type { ConversationLogMessage, PlatformName, RunAnswer } from "./types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
 import type { Office } from "./types.js";
 

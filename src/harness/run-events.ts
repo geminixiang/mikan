@@ -1,5 +1,5 @@
 import { JEV_TOOL } from "./tools/jev.js";
-import type { OfficeAddress } from "../types.js";
+import type { OfficeAddress } from "../office/types.js";
 import * as log from "../log.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
 import type { HarnessEvent, RunEvent, RunEventListener } from "./types.js";

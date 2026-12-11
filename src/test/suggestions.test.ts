@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createRunState, finalizeRunResponse } from "../harness/presenter.js";
 import type { MikanAgentSession } from "../harness/session.js";
 import { splitSuggestions, SUGGESTED_REPLIES_PROMPT } from "../harness/suggestions.js";
-import type { ConversationResponder } from "../types.js";
+import type { ConversationResponder } from "../runtime/types.js";
 
 describe("splitSuggestions", () => {
   test("takes the trailing marked lines off the text", () => {

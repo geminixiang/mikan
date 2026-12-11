@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { OfficeAddress } from "../types.js";
-import type { ResolveSessionKeyOptions } from "./types.js";
+import type { OfficeAddress } from "../office/types.js";
+import type { ResolveSessionKeyOptions } from "../runtime/types.js";
 
 const PATH_SEPARATOR_PATTERN = /[\\/]/;
 

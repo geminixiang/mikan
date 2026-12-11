@@ -14,7 +14,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import type { PinnedDirectory } from "./types.js";
+import type { PinnedDirectory } from "./infrastructure/types.js";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";

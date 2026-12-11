@@ -11,7 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { MessagingEventHandler, OfficeAddress, RunningSession } from "../types.js";
+import type { MessagingEventHandler, RunningSession } from "../runtime/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import {
   MAX_PENDING_EVENTS,
   saveIncomingAttachments,

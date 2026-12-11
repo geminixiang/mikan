@@ -11,7 +11,7 @@ import {
 } from "../portal-shell.js";
 import { resolveLinkBaseUrl } from "../../../env-manifest.js";
 import { readEnv } from "../../../env-manifest.js";
-import type { PlatformName } from "../../../types.js";
+import type { PlatformName } from "../../../office/types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import type { TokenRecord } from "../types.js";
 import type { LinkToken, LoginCredentialKind, OAuthService, NotifyFn } from "./types.js";

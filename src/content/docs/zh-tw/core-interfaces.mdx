@@ -40,7 +40,7 @@ runtime 是協調者。平台不得知道 harness 的持久化細節，harness �
 
 | 歸屬範圍               | 主要模組                                                                 | 擁有                                                                                                                       | 交付                                                                                             |
 | ---------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| **Platform entry**     | `src/adapters/`、`src/types.ts`                                          | SDK 正規化、intake 順序、平台回應傳輸，以及包含 `trustModel` 的 `MessagingInfo`                                            | 平台中立的 `ConversationEvent`、`ConversationContext` 與 capability port                         |
+| **Platform entry**     | `src/adapters/`、`src/runtime/types.ts`                                  | SDK 正規化、intake 順序、平台回應傳輸，以及包含 `trustModel` 的 `MessagingInfo`                                            | 平台中立的 `ConversationEvent`、`ConversationContext` 與 capability port                         |
 | **Office identity**    | `src/office/`                                                            | `OfficeAddress`/`OfficeKey` 推導、`Workspace`/`Office` 版面值、office 實體化與 workspace projection，以及 registry journal | 預先算好路徑的凍結 `Office` 值，以及依目前 policy 解析的 projection；持久的 raw-id ↔ office 對照 |
 | **Runtime/session**    | `src/runtime/`、`src/sessions/`                                          | Session-key 文法、per-session 序列化、chat/session 同步、runner lifecycle、stop/reset 與 shutdown                          | 交給 runner 的已驗證 event；交給 execution resolution 的 office 與 actor 輸入                    |
 | **Harness/tools**      | `src/harness/`、`src/harness/tools/`                                     | Model turn、execution resolution、預算、tool schema、skill 與 host capability 呼叫                                         | `ConversationResponder` 輸出與 `ExecutionEnv` 操作；不接收平台 SDK 物件                          |
@@ -79,7 +79,7 @@ npm 套件 `@geminixiang/mikan` 安裝 `mikan` 指令（`dist/main.js`），不�
 
 ## 2. 平台 intake 與 response 介面
 
-來源：`src/types.ts`。
+來源：`src/runtime/types.ts`。
 
 ### `ConversationEvent`
 

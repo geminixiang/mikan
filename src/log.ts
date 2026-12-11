@@ -1,8 +1,6 @@
 import chalk from "chalk";
 import { formatToolArgs } from "./harness/tool-args.js";
 
-import type { LogContext } from "./types.js";
-
 function timestamp(): string {
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, "0");
@@ -214,4 +212,11 @@ export function logBackfillComplete(totalMessages: number, durationMs: number): 
       `${timestamp()} [system] Backfill complete: ${totalMessages} messages in ${duration}s`,
     ),
   );
+}
+
+export interface LogContext {
+  conversationId: string;
+  userName?: string;
+  conversationName?: string;
+  sessionId?: string;
 }

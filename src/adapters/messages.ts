@@ -1,4 +1,4 @@
-import type { MessagingBot, MessagingInfo } from "../types.js";
+import type { MessagingBot, MessagingInfo } from "../runtime/types.js";
 
 export const PRODUCT_NAME = "mikan";
 
