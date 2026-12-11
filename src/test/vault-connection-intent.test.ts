@@ -102,7 +102,7 @@ describe("OC ownership proof, downstream of verified DM enrollment", () => {
     f.advance(2000);
     expect(await Reflect.apply(intent.poll, intent, [{ appId: "app-injected" }])).toBeUndefined();
     expect(f.calls).toHaveLength(1);
-    expect(await intent.poll()).toBe("app-one");
+    expect(await intent.poll()).toEqual({ id: "app-one", expiresAt: 700_000 });
     expect(await intent.poll()).toBeUndefined();
     expect(f.calls).toEqual([
       "POST /v1/connections/example/connect",
@@ -168,7 +168,7 @@ describe("OC ownership proof, downstream of verified DM enrollment", () => {
     expect(await restored.poll()).toBeUndefined();
     expect(f.calls).toHaveLength(2);
     f.advance(1);
-    expect(await restored.poll()).toBe("app-one");
+    expect(await restored.poll()).toEqual({ id: "app-one", expiresAt: 700_000 });
   });
   it("does not redeem the same nonce from a different DM or installation", async () => {
     const f = fixture();
