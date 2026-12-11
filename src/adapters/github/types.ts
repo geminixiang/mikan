@@ -1,3 +1,4 @@
+import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { PublicConnection } from "../types.js";
 import type { ConversationEvent } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
@@ -39,6 +40,7 @@ export interface GithubPolicy {
 
 export interface GithubBotConfig {
   installWebhook?: (receive: (delivery: GithubWebhookDelivery) => Promise<void>) => void;
+  installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   token: string;
   policy: GithubPolicy;

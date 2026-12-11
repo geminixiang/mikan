@@ -105,12 +105,25 @@ export class GithubMessagingBot implements MessagingBot {
 
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: GithubBotConfig, client?: GithubApi) {
+    config.installNoticeTarget?.(
+      this.queues.noticeTarget({
+        platform: "github",
+        closed: () => this.stopped,
+        kind: this.conversationKindOf.bind(this),
+        post: this.postMessage.bind(this),
+      }),
+    );
     this.#publicReceipt = config.connectPublic
       ? connectPublicListener("github", config.connectPublic, () => this.identity?.login)
       : undefined;
     this.handler = handler;
     config.installWebhook?.((delivery) => this.#receiveVerified(delivery));
-    this.config = { ...config, connectPublic: undefined, installWebhook: undefined };
+    this.config = {
+      ...config,
+      connectPublic: undefined,
+      installWebhook: undefined,
+      installNoticeTarget: undefined,
+    };
     this.client = client ?? new GithubClient({ token: config.token });
     this.ops = new GithubOps(this.client);
   }

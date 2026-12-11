@@ -1,3 +1,4 @@
+import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
@@ -28,6 +29,7 @@ export interface SlackSocketConnection {
 }
 
 export interface SlackMessagingBotOptions {
+  installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   appToken: string;
   botToken: string;

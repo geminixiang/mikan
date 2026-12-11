@@ -280,6 +280,15 @@ export class SlackMessagingBot implements MessagingBot {
 
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
+    config.installNoticeTarget?.(
+      this.queues.noticeTarget({
+        platform: "slack",
+        closed: () => this.stopped,
+        kind: this.conversationKindOf.bind(this),
+        post: this.postMessage.bind(this),
+        postInThread: this.postInThread.bind(this),
+      }),
+    );
     this.#publicReceipt = config.connectPublic
       ? connectPublicListener("slack", config.connectPublic, () => this.teamId)
       : undefined;

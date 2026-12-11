@@ -1,3 +1,4 @@
+import { observeNotices } from "./notice-observer.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -172,7 +173,7 @@ describe("EventScheduler", () => {
       at,
     });
 
-    const scheduler = new EventScheduler(workspace(), { slack });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack }));
     scheduler.start();
     expect(scheduler.scheduledCount()).toBe(2);
     await vi.advanceTimersByTimeAsync(61_000);
@@ -189,7 +190,7 @@ describe("EventScheduler", () => {
   test("store mutations schedule, reschedule, and cancel without a filesystem watcher", async () => {
     vi.useFakeTimers();
     const { bot: slack, enqueueEvent } = bot();
-    const scheduler = new EventScheduler(workspace(), { slack });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack }));
     scheduler.start();
     const own = office("slack", "C1");
     const store = new OfficeEventStore(own, scheduler);
@@ -222,7 +223,7 @@ describe("EventScheduler", () => {
 
   test("lists periodic events per office only", async () => {
     const { bot: slack } = bot();
-    const scheduler = new EventScheduler(workspace(), { slack });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack }));
     scheduler.start();
     const c1 = office("slack", "C1");
     const c2 = office("slack", "C2");

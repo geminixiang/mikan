@@ -1,3 +1,4 @@
+import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
 import type { Api, BotError } from "grammy";
@@ -44,6 +45,7 @@ export interface TelegramClient {
 }
 
 export interface TelegramMessagingBotOptions {
+  installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   token: string;
   workspace: Workspace;

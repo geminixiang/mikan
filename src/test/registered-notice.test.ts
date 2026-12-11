@@ -1,23 +1,96 @@
-import {expect,test,vi} from 'vitest';
-import {createRegistrationSource,bindRegisteredNotice} from '../runtime/registered-notice.js';
-import type {ConversationMessage,QueueOutcome} from '../runtime/types.js';
+import { expect, test } from "vitest";
+import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
+import type { ConversationMessage, QueueOutcome } from "../runtime/types.js";
 
-function host(){
- const commits:(()=>Promise<void>)[]=[];const replies:string[]=[];const messages:ConversationMessage[]=[];
- let outcome:QueueOutcome='accepted';
- const register=createRegistrationSource(lookup=>bindRegisteredNotice(lookup,{slack:route=>({kind:'shared',offer(commit){commits.push(commit);return outcome;},reply:async text=>{replies.push(route.address.conversationId+':'+text);}})},async message=>{messages.push(message);return message.text;}));
- const occurrence=(office:string)=>register({address:{platform:'slack',conversationId:office},sessionKey:office,kind:'scheduled',occurrence:'event:alarm',thread:undefined});
- return {occurrence,commits,replies,messages,setOutcome:(value:QueueOutcome)=>{outcome=value;}};
+function host() {
+  const commits: (() => Promise<void>)[] = [];
+  const replies: string[] = [];
+  const messages: ConversationMessage[] = [];
+  let outcome: QueueOutcome = "accepted";
+  const transports = noticeTransportRegistry();
+  transports.install("slack", (inspect) => (actual) => {
+    const route = inspect(actual);
+    if (!route) return undefined;
+    return {
+      kind: "shared",
+      offer(commit) {
+        commits.push(commit);
+        return outcome;
+      },
+      reply: async (text) => {
+        replies.push(route.address.conversationId + ":" + text);
+      },
+    };
+  });
+  const register = createRegistrationSource((lookup) =>
+    transports.connect(lookup, async (message) => {
+      messages.push(message);
+      return message.text;
+    }),
+  );
+  const occurrence = (office: string) =>
+    register({
+      address: { platform: "slack", conversationId: office },
+      sessionKey: office,
+      kind: "scheduled",
+      occurrence: "event:alarm",
+      thread: undefined,
+    });
+  return {
+    occurrence,
+    commits,
+    replies,
+    messages,
+    setOutcome: (value: QueueOutcome) => {
+      outcome = value;
+    },
+  };
 }
-test('queued notices cannot redirect input, session, or reply; Run constructs the nonpersonal message',async()=>{
- const h=host(),a=h.occurrence('C1'),b=h.occurrence('C2');const notice={kind:'scheduled' as const,text:'one'};
- expect(await a({...notice,...{sessionKey:'C2',userId:'owner'}})).toBe('closed');expect(h.commits).toHaveLength(0);
- expect(await a(notice)).toBe('accepted');notice.text='changed';expect(await b({kind:'scheduled',text:'two'})).toBe('accepted');
- await Reflect.apply(h.commits[0]!,undefined,[h.commits[1]]);expect(h.messages).toEqual([]);
- await h.commits[1]!();await Promise.all([h.commits[0]!(),h.commits[0]!()]);expect(h.replies).toEqual(['C2:two','C1:one']);
- expect(h.messages.map(m=>[m.sessionKey,m.address.conversationId,m.userId,m.text,m.personal,m.taskFence])).toEqual([['C2','C2','EVENT','two',undefined,undefined],['C1','C1','EVENT','one',undefined,undefined]]);expect(h.messages[0]?.requestId).toBeTruthy();expect(h.messages[0]?.requestId).not.toBe(h.messages[1]?.requestId);
- expect(await a(notice)).toBe('closed');
+test("queued notices cannot redirect input, session, or reply; Run constructs the nonpersonal message", async () => {
+  const h = host(),
+    a = h.occurrence("C1"),
+    b = h.occurrence("C2");
+  const notice = { kind: "scheduled" as const, text: "one" };
+  const redirected = { ...notice, sessionKey: "C2", userId: "owner" };
+  expect(await a(redirected)).toBe("closed");
+  expect(h.commits).toHaveLength(0);
+  expect(await a(notice)).toBe("accepted");
+  notice.text = "changed";
+  expect(await b({ kind: "scheduled", text: "two" })).toBe("accepted");
+  await Reflect.apply(h.commits[0]!, undefined, [h.commits[1]]);
+  expect(h.messages).toEqual([]);
+  await h.commits[1]!();
+  await Promise.all([h.commits[0]!(), h.commits[0]!()]);
+  expect(h.replies).toEqual(["C2:two", "C1:one"]);
+  expect(
+    h.messages.map((m) => [
+      m.sessionKey,
+      m.address.conversationId,
+      m.userId,
+      m.text,
+      m.personal,
+      m.taskFence,
+    ]),
+  ).toEqual([
+    ["C2", "C2", "EVENT", "two", undefined, undefined],
+    ["C1", "C1", "EVENT", "one", undefined, undefined],
+  ]);
+  expect(h.messages[0]?.requestId).toBeTruthy();
+  expect(h.messages[0]?.requestId).not.toBe(h.messages[1]?.requestId);
+  expect(await a(notice)).toBe("closed");
 });
-test.each(['full','closed'] as const)('a %s queue cannot later dispatch its rejected commit',async outcome=>{
- const h=host(),deliver=h.occurrence('C1');h.setOutcome(outcome);expect(await deliver({kind:'scheduled',text:'notice'})).toBe(outcome);await h.commits[0]!();expect(h.messages).toEqual([]);h.setOutcome('accepted');expect(await deliver({kind:'scheduled',text:'notice'})).toBe('accepted');await h.commits[1]!();expect(h.messages).toHaveLength(1);
-});
+test.each(["full", "closed"] as const)(
+  "a %s queue cannot later dispatch its rejected commit",
+  async (outcome) => {
+    const h = host(),
+      deliver = h.occurrence("C1");
+    h.setOutcome(outcome);
+    expect(await deliver({ kind: "scheduled", text: "notice" })).toBe(outcome);
+    await h.commits[0]!();
+    expect(h.messages).toEqual([]);
+    h.setOutcome("accepted");
+    expect(await deliver({ kind: "scheduled", text: "notice" })).toBe("accepted");
+    await h.commits[1]!();
+    expect(h.messages).toHaveLength(1);
+  },
+);

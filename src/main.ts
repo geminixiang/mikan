@@ -91,6 +91,8 @@ import {
   officesNotOwnedBy,
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
+import { noticeTransportRegistry } from "./runtime/registered-notice.js";
+import type { ConnectNotices } from "./runtime/types.js";
 import { createConversationRuntime } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";
@@ -335,7 +337,13 @@ function portalBaseUrl(): string | undefined {
 const MANAGED_SANDBOX_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
 const botsByPlatform: Record<string, MessagingBot> = {};
-const backgroundJobs = new BackgroundJobs(workspace, botsByPlatform, { containers: provisioner });
+const noticeTransports = noticeTransportRegistry();
+let installNotices: ConnectNotices | undefined;
+const connectNotices: ConnectNotices = (lookup) => (actual) => {
+  if (!installNotices) return async () => "closed";
+  return installNotices(lookup)(actual);
+};
+const backgroundJobs = new BackgroundJobs(workspace, connectNotices, { containers: provisioner });
 
 if (provisioner) {
   await provisioner.reconcile(workspace.root);
@@ -531,6 +539,12 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     workspace,
     models: mikanModels,
+    notices: {
+      connect: noticeTransports.connect,
+      install: (connect) => {
+        installNotices = connect;
+      },
+    },
     retireEngine: journal.retireEngine,
     eventScheduler: () => eventScheduler,
     backgroundJobs,
@@ -595,6 +609,9 @@ if (hasSlack) {
     throw new Error("Slack startup requires both SLACK_APP_TOKEN and SLACK_BOT_TOKEN");
   }
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
+    installNoticeTarget: (bind) => {
+      noticeTransports.install("slack", bind);
+    },
     connectPublic,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
@@ -620,6 +637,9 @@ if (hasTelegram) {
     throw new Error("Telegram startup requires TELEGRAM_BOT_TOKEN");
   }
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
+    installNoticeTarget: (bind) => {
+      noticeTransports.install("telegram", bind);
+    },
     connectPublic,
     token: telegramToken,
     workspace,
@@ -642,6 +662,9 @@ if (hasDiscord) {
   }
   const { DiscordMessagingBot } = await import("./adapters/discord/bot.js");
   const discordMessagingBot = new DiscordMessagingBot(handler, {
+    installNoticeTarget: (bind) => {
+      noticeTransports.install("discord", bind);
+    },
     connectPublic,
     token: discordToken,
     workspace,
@@ -653,6 +676,9 @@ if (hasDiscord) {
 let receiveGithub: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
 if (githubPolicy && GITHUB_AGENT_TOKEN) {
   botsByPlatform.github = new GithubMessagingBot(handler, {
+    installNoticeTarget: (bind) => {
+      noticeTransports.install("github", bind);
+    },
     connectPublic,
     token: GITHUB_AGENT_TOKEN,
     installWebhook: (receive) => {
@@ -743,7 +769,7 @@ async function drainConversationWork(intakeStop: Promise<void>): Promise<void> {
   if (failures.length > 0) throw new AggregateError(failures, "Failed to drain conversation work");
 }
 
-eventScheduler = new EventScheduler(workspace, botsByPlatform);
+eventScheduler = new EventScheduler(workspace, connectNotices);
 const slackMessagingBot = botsByPlatform.slack as SlackMessagingBotClass | undefined;
 if (slackMessagingBot) {
   slackMessagingBot.setEventScheduler(eventScheduler);

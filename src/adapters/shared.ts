@@ -4,6 +4,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type {
+  BindNoticeTarget,
   ConversationEvent,
   ConversationMessage,
   MessagingEventHandler,
@@ -139,6 +140,13 @@ export class MessagingEventQueue {
     return this.queue.length;
   }
 
+  offerNotice(commit: () => Promise<void>) {
+    if (!this.accepting) return "closed" as const;
+    if (this.queue.length >= MAX_PENDING_EVENTS) return "full" as const;
+    this.enqueue(commit);
+    return "accepted" as const;
+  }
+
   offerEvent(event: ConversationEvent, work: () => Promise<void>): boolean {
     const conversationId = event.address.conversationId;
     const preview = event.text.substring(0, 50);
@@ -174,7 +182,44 @@ export class MessagingEventQueue {
   }
 }
 
+interface NoticeTransportOptions {
+  platform: OfficeAddress["platform"];
+  closed(): boolean;
+  kind(channel: string): "direct" | "shared";
+  post(channel: string, text: string): Promise<unknown>;
+  postInThread?(channel: string, thread: string, text: string): Promise<unknown>;
+}
 export class MessagingQueueMap {
+  noticeTarget({
+    platform,
+    closed,
+    kind,
+    post,
+    postInThread,
+  }: NoticeTransportOptions): BindNoticeTarget {
+    return (inspect) => (actual) => {
+      const route = inspect(actual);
+      if (
+        !route ||
+        route.address.platform !== platform ||
+        closed() ||
+        (route.thread && !postInThread)
+      )
+        return undefined;
+      const channel = route.address.conversationId,
+        thread = route.thread,
+        queue = this.get(route.sessionKey);
+      return {
+        kind: kind(channel),
+        offer: (commit) => (closed() ? "closed" : queue.offerNotice(commit)),
+        reply: async (text) => {
+          if (thread && postInThread) await postInThread(channel, thread, text);
+          else await post(channel, text);
+        },
+      };
+    };
+  }
+
   private readonly queues = new Map<string, MessagingEventQueue>();
 
   constructor(

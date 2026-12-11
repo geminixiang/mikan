@@ -1,3 +1,4 @@
+import { observeNotices } from "./notice-observer.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
@@ -187,7 +188,7 @@ describe.runIf(hasSetsid)("bash_background on a local shell", () => {
   function local() {
     const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
     const bot = { enqueueEvent } as Pick<MessagingBot, "enqueueEvent"> as MessagingBot;
-    const jobs = new BackgroundJobs(workspace, { slack: bot });
+    const jobs = new BackgroundJobs(workspace, observeNotices({ slack: bot }));
     const env = new NodeExecutionEnv({ cwd: workspace.root });
     const created = createBashBackgroundTool(
       { env: () => undefined, jobEnv: () => env },

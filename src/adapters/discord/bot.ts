@@ -86,6 +86,15 @@ export class DiscordMessagingBot implements MessagingBot {
 
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
+    options.installNoticeTarget?.(
+      this.queues.noticeTarget({
+        platform: "discord",
+        closed: () => this.stopped,
+        kind: this.conversationKindOf.bind(this),
+        post: this.postMessage.bind(this),
+        postInThread: this.postInThread.bind(this),
+      }),
+    );
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("discord", options.connectPublic, () => this.botUserId)
       : undefined;

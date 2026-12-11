@@ -208,6 +208,12 @@ export function officeEventsDir(office: Office): string {
   return join(office.stateDir, "events");
 }
 
+const issuingEvents = new WeakMap<EventRecord, OfficeAddress>();
+export function takeEventRegistration(record: EventRecord) {
+  const address = issuingEvents.get(record);
+  issuingEvents.delete(record);
+  return address;
+}
 export class OfficeEventStore implements EventStore {
   readonly address: OfficeAddress;
   private readonly eventsDir: string;
@@ -306,16 +312,25 @@ export class OfficeEventStore implements EventStore {
     safeFilename: string,
     payload: EventPayload,
   ): Promise<{ path: string; size: number }> {
+    const stored = Object.freeze({ ...payload });
     await mkdir(this.eventsDir, { recursive: true, mode: 0o700 });
     const filePath = join(this.eventsDir, safeFilename);
-    atomicWritePrivateFile(filePath, JSON.stringify(payload) + "\n");
+    atomicWritePrivateFile(filePath, JSON.stringify(stored) + "\n");
     const fileStat = await stat(filePath);
-    this.scheduler?.scheduleRecord(this.address, {
-      filename: safeFilename,
-      payload,
-      size: fileStat.size,
-      mtimeMs: fileStat.mtimeMs,
-    });
+    if (this.scheduler) {
+      const record = Object.freeze({
+        filename: safeFilename,
+        payload: stored,
+        size: fileStat.size,
+        mtimeMs: fileStat.mtimeMs,
+      });
+      issuingEvents.set(record, this.address);
+      try {
+        this.scheduler.scheduleRecord(record);
+      } finally {
+        issuingEvents.delete(record);
+      }
+    }
     return { path: filePath, size: fileStat.size };
   }
 }
