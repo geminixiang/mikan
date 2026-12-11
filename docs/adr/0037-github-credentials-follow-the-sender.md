@@ -25,9 +25,7 @@ Two facts make per-sender credentials possible:
 
 1. **The person's vault is their DM office vault.** GitHub OAuth through `/login` in a direct message stores into that office's vault, as before. It replaces the whole GitHub key family there in one write and adds `GITHUB_LOGIN=<platform>/<user>#<mac>`.
    - The MAC is an HMAC-SHA256 over the owner, the vault key, and the OAuth access token. Its key is derived with HKDF and its own label from the GitHub OAuth app's client secret (`GITHUB_OAUTH_CLIENT_SECRET`). That secret lives only in the daemon environment and never enters a vault or a sandbox. No new secret or file is added.
-   - The marker is reserved:
-     - The login portal rejects `GITHUB_LOGIN` as typed input.
-     - Admin links, shared profiles, and pasted tokens never get the marker, because only the OAuth exchange shows that the token came from GitHub for the person who followed the link.
+   - That sign-in is the only writer of GitHub keys into any vault but the host-managed default profile. The login portal refuses `GH_TOKEN`, `GITHUB_TOKEN`, the OAuth keys, and `GITHUB_LOGIN` as typed input, and refuses GitHub sign-in for any vault but the requester's own DM (admin links, shared profiles). `/login copy` and the copy of the default profile into a new conversation leave GitHub keys behind. Stored data matches what runs use; keys written before this change are still stripped at run time.
    - A copied, edited, or moved token or owner no longer verifies.
    - Rotating the client secret ends every login. Without a GitHub OAuth app there are no personal logins.
 2. **The runtime finds the sender's DM without creating one.**
@@ -43,18 +41,13 @@ Two facts make per-sender credentials possible:
    - If the sender's DM vault holds a login whose MAC verifies for that sender and that vault, the run gets `GH_TOKEN` and `GITHUB_TOKEN` set to that token. This applies even when the conversation has no vault of its own.
    - Otherwise the run gets the shared profile's token as `GH_TOKEN` and `GITHUB_TOKEN`, or no GitHub key. Open-trigger conversations get no shared token, as before.
    - No other key from the DM vault, and no DM file mount, is used.
-4. **Only the person's own message carries their token (an allow-list).**
-   - Adapters stamp `origin` on each event at ingress, from fields the platform puts on the event:
-     - `message` is a live message attributed to a user, with no app, bot, or subtype fields:
-       - on Slack, a live event with a `user` and no `bot_id`, `app_id`, `bot_profile`, or `subtype`;
-       - on Discord, a message whose author is not a bot;
-       - on Telegram, a message or command from a user who is not a bot.
-     - Slack messages that carry app or bot fields (posted through an app or a user token on someone's behalf), and messages answered from history after a restart, still run but carry no origin.
-   - This is a rule about the event envelope. It does not prove that the person typed the text. A platform identity that has been delegated (for example a user token given to a tool that posts as plain user messages) or compromised is outside this guarantee: mikan acts for whoever the platform attributes the message to.
-     - `platform_action` for buttons, slash commands, interactions, and suggested-reply taps.
-   - Only `origin: message` makes a run's trigger `message`. Everything else is `other` and gets no personal token, including events with no origin: session-view follow-ups (a bearer link, possibly posted in a shared conversation or derived from an event), scheduled events, job notices, and GitHub adapter events.
-   - Each run records its trigger with its cause in the session store. A run resumed after a Slack restart takes the recorded trigger. A cause without one is `other`.
-   - `/login` and `/admin` refuse events without an origin, so a session link cannot change its issuer's login.
+4. **Only the person's own message carries their token (an allow-list).** One value, `SenderAuthority`, travels from adapter to credential selection as `authority` on the event, the message, the stored run cause, and the command context.
+   - `own_message`: a live message attributed to a user with no app, bot, or subtype fields. On Slack, a live event with a `user` and no `bot_id`, `app_id`, `bot_profile`, or `subtype`; on Discord, a message from a non-bot author; on Telegram, a message or command from a non-bot user.
+   - `platform_action`: buttons, slash commands, interactions, and suggested-reply taps.
+   - Absent: everything else, including Slack messages carrying app or bot fields, messages answered from history after a restart, session-view follow-ups (bearer links, possibly posted in a shared conversation or derived from an event), scheduled events, job notices, and GitHub adapter events.
+   - This is a rule about the event envelope. It does not prove that the person typed the text. A delegated platform identity (for example a user token given to a tool that posts as plain user messages) or a compromised one is outside this guarantee: mikan acts for whoever the platform attributes the message to.
+   - Only `own_message` looks up the sender's DM and so can select a personal token. A run resumed after a Slack restart takes the authority recorded with its cause; a cause without one has none.
+   - `/login` and `/admin` refuse events without an authority, so a session link cannot change its issuer's login.
 
 5. **The agent is told which identity it has.** The system prompt states it for each run:
    - the sender's linked account;
@@ -62,7 +55,7 @@ Two facts make per-sender credentials possible:
    - no token; or
    - a run not started by the sender's own message.
 
-   On platforms that support it, the prompt also says how a sender links their own account: `/login` in a direct message. It says that GitHub tokens arrive only as run environment, that other credentials may be mounted as files, and that no credential may be copied into a file.
+   For a run started by the sender's own message, the prompt also says how they link their own account: `/login` in a direct message. It says that GitHub tokens arrive only as run environment, that other credentials may be mounted as files, and that no credential may be copied into a file.
 
 6. **`/login forget github`** removes the sender's whole GitHub key family from their DM vault in one write. It does nothing to a vault that holds no verified login of theirs.
 7. **The fallback profile belongs to the operator.**
@@ -93,7 +86,7 @@ Two facts make per-sender credentials possible:
 - A person who links GitHub once in a DM writes to GitHub as themselves when they ask mikan with their own message in a DM, channel, or thread, provided mikan can find their DM with the bot. On Discord, after a restart, that means a DM the bot has seen since; until the person messages the bot in DM again, their channel runs get the shared token. Buttons, slash commands, and session links never use the login.
 - Everyone else gets the shared token or none.
 - Breaking, by design (fail closed):
-  - A `GH_TOKEN` or `GITHUB_TOKEN` stored in a conversation vault (admin link, `/login copy`, a pasted token, or a GitHub login made before this change) no longer reaches `gh` or `git`.
+  - GitHub keys already stored in a conversation vault (admin links, `/login copy`, pasted tokens, or a GitHub login made before this change) no longer reach `gh` or `git`, and those paths now refuse or skip GitHub keys.
   - People must link again with GitHub OAuth `/login`.
   - A deployment that relied on per-conversation GitHub tokens must move that token into the `defaultSharedVault` profile.
   - A deployment without `defaultSharedVault` has no GitHub token for unlinked senders.
