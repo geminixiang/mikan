@@ -44,9 +44,13 @@ Two facts make per-sender credentials possible:
    - Otherwise the run gets the shared profile's token as `GH_TOKEN` and `GITHUB_TOKEN`, or no GitHub key. Open-trigger conversations get no shared token, as before.
    - No other key from the DM vault, and no DM file mount, is used.
 4. **Only the person's own message carries their token (an allow-list).**
-   - Adapters stamp `origin` on each event at ingress:
-     - `message` for a message the person typed themselves: a Slack message delivered live with no `bot_id`, `app_id`, bot profile, or subtype; a Discord message from a non-bot author; or a Telegram message or command.
-     - Slack messages posted through an app or a user token on a person's behalf, and messages answered from history after a restart, still run but carry no origin.
+   - Adapters stamp `origin` on each event at ingress, from fields the platform puts on the event:
+     - `message` is a live message attributed to a user, with no app, bot, or subtype fields:
+       - on Slack, a live event with a `user` and no `bot_id`, `app_id`, `bot_profile`, or `subtype`;
+       - on Discord, a message whose author is not a bot;
+       - on Telegram, a message or command from a user who is not a bot.
+     - Slack messages that carry app or bot fields (posted through an app or a user token on someone's behalf), and messages answered from history after a restart, still run but carry no origin.
+   - This is a rule about the event envelope. It does not prove that the person typed the text. A platform identity that has been delegated (for example a user token given to a tool that posts as plain user messages) or compromised is outside this guarantee: mikan acts for whoever the platform attributes the message to.
      - `platform_action` for buttons, slash commands, interactions, and suggested-reply taps.
    - Only `origin: message` makes a run's trigger `message`. Everything else is `other` and gets no personal token, including events with no origin: session-view follow-ups (a bearer link, possibly posted in a shared conversation or derived from an event), scheduled events, job notices, and GitHub adapter events.
    - Each run records its trigger with its cause in the session store. A run resumed after a Slack restart takes the recorded trigger. A cause without one is `other`.
