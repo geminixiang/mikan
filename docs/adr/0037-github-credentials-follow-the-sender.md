@@ -45,7 +45,8 @@ Two facts make per-sender credentials possible:
    - No other key from the DM vault, and no DM file mount, is used.
 4. **Only the person's own message carries their token (an allow-list).**
    - Adapters stamp `origin` on each event at ingress:
-     - `message` for an authenticated platform message: a Slack live or history message, a Discord message, or a Telegram message or command.
+     - `message` for a message the person typed themselves: a Slack message delivered live with no `bot_id`, `app_id`, bot profile, or subtype; a Discord message from a non-bot author; or a Telegram message or command.
+     - Slack messages posted through an app or a user token on a person's behalf, and messages answered from history after a restart, still run but carry no origin.
      - `platform_action` for buttons, slash commands, interactions, and suggested-reply taps.
    - Only `origin: message` makes a run's trigger `message`. Everything else is `other` and gets no personal token, including events with no origin: session-view follow-ups (a bearer link, possibly posted in a shared conversation or derived from an event), scheduled events, job notices, and GitHub adapter events.
    - Each run records its trigger with its cause in the session store. A run resumed after a Slack restart takes the recorded trigger. A cause without one is `other`.
@@ -65,7 +66,8 @@ Two facts make per-sender credentials possible:
    - Writing or deleting that profile is refused on every path except the host: `FileVaultManager`, `/login shared`, setup links (including links issued before it became the default), and the admin portal.
    - mikan has no authenticated operator role in chat, since `/admin` is open to any member. The operator therefore changes the profile, or which profile is the default, on the host: files and `settings.json`.
    - Other named profiles stay editable as before.
-   - When the settings cannot be read, every shared profile is read-only.
+   - Profile names are compared case-insensitively after `normalizeSharedVaultName`, because hosts such as APFS treat `Team` and `team` as one directory.
+   - When the settings are missing or cannot be read, every shared profile is read-only.
 
 ## Considered Options
 
