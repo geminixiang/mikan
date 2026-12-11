@@ -67,6 +67,17 @@ The owner approved two changes to the sequencing:
 
 Every cross-block import or environment read that the rules reject when Phase A lands is listed in `src/test/architecture-ledger.ts`. Each entry names its consumer file, defining module, symbol, reason, accountable block, and removal milestone. A B1–B4 milestone appears only where that credentials commit owns the fix; everything else is Milestone C. CI fails on a new entry and on a stale one. Milestone C is done when the ledger holds no entry; it has no unscheduled or permanent exceptions.
 
+### Amendment 2026-12-11: contracts are caller-specific operations
+
+The owner approved the contract design after review stopped the first map, which had promoted broad existing surfaces (the vault store, runner options, the model catalog) to contracts.
+
+- **What a contract is:** a block's contract is the operation each named caller needs. An existing function that grants exactly that authority is listed by its real symbol. A type whose fields expose a store, a provisioner, or unrestricted configuration is not narrow.
+- **Planned operations:** an approved operation without a symbol yet is recorded as planned in `architecture.toml` and grants no import.
+- **What is ruled out:** no enrollment-proof class, DM-lookup port, or sealed credential material. The authenticated DM-only command, the expiring link-store binding, `bot.directConversationIdOf`, and Vault's marker verification stay as they are.
+- **The environment:** only Infrastructure's config reader reads the process environment. A helper with an ambient default, or one that reads indirectly, is a reader too: it is callable only by Infrastructure and the composition root, and other callers pass their lookup explicitly.
+- **The ledger:** it groups exceptions by cause. Each cause has one reason, lead, and exit, with its exact keys under it. Milestones are B1 to B4, then C1 (config and Infrastructure), C2 (Edge, Office, and Run), and C3 (Pi), in that order.
+- **The scanner gate:** real temporary modules go through the scanner, covering every import and environment spelling it must reject or accept (`src/test/architecture-scanner.test.ts`).
+
 ## Removal condition
 
 None: this records how mikan's code is owned and how changes are approved; it adds no feature.
