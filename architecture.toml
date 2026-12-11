@@ -239,6 +239,13 @@ interface = "VaultManager"
 docs = "src/vault/README.md"
 
 [[seams]]
+id = "personal-connector-binding"
+owner = "vault"
+consumers = ["conversation-runtime"]
+interface = "Work-bound selection of OpenConnector action invokers"
+docs = "src/test/vault-connector-binding-actions.test.ts"
+
+[[seams]]
 id = "command-inventory"
 owner = "commands"
 consumers = ["platform-adapters", "conversation-runtime"]
