@@ -11,6 +11,14 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-11
+
+GitHub credentials now follow the sender ([ADR 0037](docs/adr/0037-github-credentials-follow-the-sender.md)). Before upgrading:
+
+- Make the `sandbox.defaultSharedVault` profile's GitHub token the deployment-wide read-only token, and edit that profile on the host. It is no longer writable from chat or the portals.
+- Tell everyone who writes to GitHub through mikan to send `/login` to the bot in a direct message and link GitHub again. GitHub tokens stored in conversation vaults, including earlier logins, are no longer used.
+- Keep `GITHUB_OAUTH_CLIENT_SECRET` set. It authenticates personal logins, and rotating it ends them.
+
 ### Added
 
 - `/login forget github` removes your own linked GitHub account from your DM vault.
@@ -30,6 +38,17 @@ change in a minor release.
   - Without readable settings, every shared profile is read-only.
 - `/login` and `/admin` sent through a session link are refused.
 - Slack, Telegram, and Discord bots can look up a user's existing direct conversation (`directConversationIdOf`) without creating one. On Slack this is `conversations.open` with `prevent_creation`.
+
+### Fixed
+
+- Copying a shared login profile into a conversation replaces each credential file by a private atomic rename, so a reader that has the old file open keeps it and no other user can read the new one mid-write.
+- Jev finds its classifier models from the configured model catalog, keeping the existing provider precedence. When no provider has a key, the error lists the catalog's Jev models.
+- The admin portal's model discovery for an authenticated provider stays on the provider's configured route. It rejects redirects instead of forwarding the provider credential, and treats mixed routes as unverified.
+- A sandbox command that exits nonzero names the executable in its error.
+
+### Security
+
+- Dependencies are updated within their declared ranges. The shipped `undici`, `markdown-it`, and `discord.js` move to versions without the reported advisories.
 
 ## [1.8.0] - 2026-12-05
 
