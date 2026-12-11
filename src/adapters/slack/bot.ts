@@ -16,12 +16,11 @@ import type {
   MessagingInfo,
 } from "../../runtime/types.js";
 import type { ConversationKind, OfficeAddress, Attachment } from "../../office/types.js";
+import { createOfficeAddress, listRegisteredOffices } from "../../office/index.js";
 import {
   createConversationEvent,
   createConversationMessage,
-  createOfficeAddress,
-  listRegisteredOffices,
-} from "../../office/index.js";
+} from "../../runtime/conversation-input.js";
 import type { Office, Workspace, PlatformChannelKind } from "../../office/types.js";
 import { COMMAND_MANIFEST } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";

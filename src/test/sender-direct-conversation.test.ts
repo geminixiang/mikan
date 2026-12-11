@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { senderDirectConversationId } from "../runtime/sender.js";
-import { createConversationEvent } from "../office/index.js";
+import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { ConversationKind } from "../office/types.js";
 import type { MessagingBot, SenderAuthority } from "../runtime/types.js";
 

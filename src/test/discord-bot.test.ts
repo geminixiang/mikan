@@ -5,12 +5,8 @@ import { join } from "node:path";
 import { ChannelType, Collection, Events, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { MessagingEventHandler } from "../runtime/types.js";
-import {
-  createConversationEvent,
-  createOfficeAddress,
-  createWorkspace,
-  officeKey,
-} from "../office/index.js";
+import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type {

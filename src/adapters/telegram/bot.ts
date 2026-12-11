@@ -35,7 +35,8 @@ import {
   tappedSuggestedReplyOf,
   TELEGRAM_TAP_TS_PREFIX,
 } from "./suggested-replies.js";
-import { createConversationEvent, createOfficeAddress } from "../../office/index.js";
+import { createOfficeAddress } from "../../office/index.js";
+import { createConversationEvent } from "../../runtime/conversation-input.js";
 import type { Workspace } from "../../office/types.js";
 import { errorMessage } from "../../unknown-values.js";
 

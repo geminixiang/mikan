@@ -1,5 +1,5 @@
 import type { ConversationContext } from "../../runtime/types.js";
-import { createConversationMessage } from "../../office/index.js";
+import { createConversationMessage } from "../../runtime/conversation-input.js";
 import type { SlackEvent, SlackAdapterOptions, SlackResponderBot } from "./types.js";
 import { createSlackResponseContext } from "./response-lifecycle.js";
 import { planSlackAdapterSession } from "./session.js";

@@ -14,12 +14,8 @@ import type {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConversationEvent, MessagingEventHandler } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
-import {
-  createConversationEvent,
-  createOfficeAddress,
-  createWorkspace,
-  officeKey,
-} from "../office/index.js";
+import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { conversationIdOf } from "../sessions/session-key.js";
 
