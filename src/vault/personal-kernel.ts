@@ -21,6 +21,7 @@ const connectionSchema = Type.Tuple([Type.String(), Type.String()]);
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
 import { enrollmentAuth, personalCatalog } from "./personal-catalog.js";
 import { openConnectionIntents } from "./connection-intents.js";
+import { enrollmentNotices, type NoticeDestination } from "./enrollment-notices.js";
 import { privateDatabase } from "./private-database.js";
 
 type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
@@ -67,8 +68,8 @@ interface Options extends ParametersOfJournal {
       onClose(cleanup: () => Promise<void>): void;
     }) => Promise<Selected>,
   ): void;
-  connectNotices(db: ReturnType<typeof privateDatabase>["db"]): {
-    enqueue(id: string, target: NoticeDestination, text: string): void;
+  connectNotices(port: ReturnType<typeof enrollmentNotices>["delivery"]): {
+    hasRoute(platform: string, installation: string): boolean;
     retry(): Promise<void>;
     close(): void;
   };
@@ -151,6 +152,7 @@ function grantStore(options: Options) {
     row,
     catalog,
     marker,
+    notices: enrollmentNotices(db, () => !closed && current()),
     current: () => !closed && current(),
     close() {
       closed = true;
@@ -158,14 +160,6 @@ function grantStore(options: Options) {
       key.fill(0);
     },
   };
-}
-interface NoticeDestination {
-  platform: string;
-  installation: string;
-  office: string;
-  peer: string;
-  thread: string | null;
-  occurrence: string;
 }
 interface Kernel {
   outbox: ReturnType<Options["connectNotices"]>;
@@ -203,6 +197,8 @@ async function commitEnrollment(
   const { db, row, marker } = kernel.store;
   const target = kernel.notices.get(version);
   if (!target || row(scope, family.family, "pending")?.version !== version) return false;
+  if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
+    return false;
   const body = JSON.stringify([connection.id, connection.alias]);
   const label = family.label ?? family.service;
   const message = connection.identity
@@ -225,7 +221,7 @@ async function commitEnrollment(
       db.exec("ROLLBACK");
       return false;
     }
-    kernel.outbox.enqueue(version, target.destination, message);
+    kernel.store.notices.enqueue(randomUUID(), target.destination, message);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -462,7 +458,7 @@ export async function mountPersonalVault(options: Options) {
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock);
   const notices: Kernel["notices"] = new Map();
-  const outbox = options.connectNotices(store.db);
+  const outbox = options.connectNotices(store.notices.delivery);
   const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
   await outbox.retry();
   mountReceipts(kernel);
