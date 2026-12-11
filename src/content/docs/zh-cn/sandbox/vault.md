@@ -1,6 +1,6 @@
 ---
 title: Vault
-description: mikan 如何在 state directory 中存储凭证，并把环境变量和文件挂载注入沙箱。
+description: mikan 如何存储凭证，并让每次 run 获得共享 profile，再叠加发送者自己的凭证。
 ---
 
 ## State directory 和 vault 位置
@@ -20,8 +20,8 @@ state directory 为：
 │   └── <office-key>/
 │       └── settings.json
 └── vaults/
-    ├── <office-key>/          # one conversation's credentials
-    ├── shared/<name>/         # shared login profiles
+    ├── <office-key>/          # 一个人的凭证，放在他的私信 office
+    ├── shared/<name>/         # 共享 profiles，仅在主机上编辑
     └── extensions/            # 旧版保留 namespace；不会加载或挂载
 ```
 
@@ -29,52 +29,21 @@ state directory 为：
 
 启动时，mikan 会拒绝全局可写或不归当前用户所有的 `~/.mikan`。新创建的 state/vault 目录和凭证文件使用私有模式，但现有的组/全局可读 state directory 不会自动收紧权限；请使用 `chmod 0700 ~/.mikan`。
 
-## Vault 内容
+## 所有凭证遵守同一条规则
 
-每个 vault 都是 `vaults/` 下的目录，可以包含：
+凭证跟随发送者（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。mikan 用一张表按服务分组 key：GitHub、Google Workspace CLI、Google Cloud SDK、Sentry、OpenAI、Anthropic、Gemini、OpenRouter、Vercel、Cloudflare。其他任何 key 自成一个服务。对每个服务，一次 run 只有一个来源：
 
-- `env` 文件：`KEY=value` 形式的环境变量
-- 文件凭证：例如 `gws.json`、`.ssh/config`
+1. **你自己的凭证**：当这次 run 由你自己的消息启动，且你已在与 bot 的私信中用 `/login` 关联该服务。它存放在你私信的 vault 中，附带签名标记；只要 bot 已有与你的私信，在私信、频道和话题中都适用。
+2. **共享 profile**：否则使用 `sandbox.defaultSharedVault` 指定、位于 `vaults/shared/` 的 profile。由运维人员在主机上编辑，并保持最小权限。开放触发界面永远得不到它。
+3. **没有**：其他情况。
 
-mikan 根据文件名/路径推断挂载目标——`gws.json` → `/root/.config/gws/credentials.json`，`gcloud-adc.json` → `/root/.config/gcloud/application_default_credentials.json`，`.ssh/` → `/root/.ssh`，`.kube/` → `/root/.kube`，`.config/gh/` → `/root/.config/gh`——其余一律默认为 `/root/<relative-path>`。每次解析 vault 时都会从文件名重新派生目标；它不会作为 metadata 存储，因此重命名凭证文件会改变它的落点。内置的 OAuth 流程会选用本身就能推断到正确位置的名称，并把对应的环境变量（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它。
+Session 链接、按钮、slash command、定时任务、后台任务通知、通过 app 发出的 Slack 消息，以及从历史补答的消息，只使用共享 profile。对话自己的 vault 不提供任何凭证。
 
-示例：
+Vault 包含一个 `env` 文件（`KEY=value`），文件型凭证另有文件（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 传入选定的环境变量值，并把选定的文件复制到 `/run/mikan/credentials/<run>/`，让该服务的环境变量（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它们。run 结束时这些文件被删除。Vault 目录永远不会被挂载。
 
-```text
-~/.mikan/vaults/
-└── v1-slack-c0123456789-1a2b3c4d5e6f7a8b/
-    ├── env
-    └── gws.json
-```
+平台 bot token 和其他 daemon 秘密永远不会进入沙箱。对话的沙箱由所有在其中发言的人共用，因此 run 环境中的凭证对该 run 的工具可见：共享凭证请保持最小权限；要移除自己的凭证，使用 `/login forget <service>`，并在来源端撤销 mikan 的访问权限。
 
-`env` 示例：
-
-```env
-SENTRY_AUTH_TOKEN=sntrys_xxx
-DATABASE_URL=postgres://example.com/db
-```
-
-## 哪些内容会进入沙箱
-
-Vault 中的材料并不是同一类无差别的 secret：
-
-- **对话自己的 vault 本就应该进入 guest。** 它的 `env` 条目会成为工具命令的环境变量，它的凭证文件会被投影到各自的目标路径（默认位于 `/root` 下）。这正是它的意义所在：代理以登录者本人的身份运行 `gh`、`gcloud` 或 `ssh`。
-- **vault 目录本身绝不会被整体挂载。** 只有已解析的 vault 所声明的单个凭证文件会被投影，每个文件一个 mount，而且只针对该 key 所解析到的那个对话。
-- **Daemon token 绝不会进入 guest。** 平台 bot token（`SLACK_BOT_TOKEN`、GitHub App private key 等）由 mikan 主机进程读取，不属于任何 vault 注入。
-- **旧版扩展 secret 保持停用。** `vaults/extensions/` 仍是保留 namespace，避免旧文件被误认为用户 vault；mikan 不再加载、挂载或注入它们。
-- **GitHub token 跟随发送者，而不是 vault。** `gh` 和 `git` 不会得到对话自己 vault 中的 `GH_TOKEN`、`GITHUB_TOKEN` 或 OAuth key。run 得到的是发送者在私信中通过 GitHub OAuth `/login` 关联的 token、`defaultSharedVault` profile 的 token，或没有（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)）。
-
-这是数据边界，而不是执行边界。凡是该对话自己的凭证能做的事，它的代理都能做——请据此限定你所存储的凭证权限范围。凭证进入 sandbox 只是因为开发需要，所以 mikan 让这个集合尽量小：优先使用短效或权限范围窄的 token，并优先使用工具自己的环境变量，而不是放在 home 里的文件。
-
-## 沙箱行为
-
-mikan 把 vault 的 `env` 条目注入办公室的容器，并把凭证文件以 bind mount 投影进去。vault key 就是 office key。
-
-office key 由平台名称与平台的原始对话 id 一起哈希派生，因此两个共用同一原始 id 的平台无法解析到彼此的凭证。`mikan migrate` 会把 0.5.3 的 vault 目录重命名为 office key；若两个目录同时存在，它会停止以便手动合并，而不是自行选一个。
-
-## 共享 vault
-
-`sandbox.defaultSharedVault` 指定 `vaults/shared/` 下的一个配置文件，它会在新对话首次使用时被复制进该对话的 vault。这种环境复制只发生在基于成员身份把关的平台（Slack、Discord、Telegram，以及只有具备 write 权限的协作者才能触发的 GitHub）上，且仅限隔离的 `oci` 拓扑。开放触发面绝不会继承它——管理员仍然可以为某个特定对话显式配置 vault。
+Office key 由平台名称和平台原始 conversation id 一起哈希得出，因此两个平台即使原始 id 相同也无法读取彼此的凭证。
 
 ## `/pi-login`
 
@@ -86,12 +55,7 @@ office key 由平台名称与平台的原始对话 id 一起哈希派生，因�
 
 `/login` 会作为同一个命令被接受；Slack 注册的是 `/pi-` 拼写。
 
-mikan 会创建一个有效期 15 分钟的引导链接。用户可以在网页中存储：
-
-- 任意 API key / 环境变量
-- GitHub OAuth 凭证
-- Google Cloud SDK OAuth 凭证
-- Google Workspace CLI OAuth 凭证
+mikan 会创建一个有效期 15 分钟、指向你自己凭证的引导链接。你可以在网页中存储表中服务的 API key 或任何其他 key，也可以用 GitHub、Google Cloud SDK 或 Google Workspace CLI 登录。`/login forget <service 或 KEY>` 可再次移除。
 
 该命令仅在 DM / 私聊中有效，因此共享频道中的其他人无法获取凭证引导链接。该链接是一个 bearer capability，凭证写入或 OAuth 回调完成后即被消耗——参阅 [Portal 身份验证和 capability 模型](/zh-cn/portal-auth-model/)。
 

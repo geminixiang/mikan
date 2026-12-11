@@ -19,7 +19,7 @@
 
 ### Workspace mounts
 
-Every office receives the same mount shape (ADR 0008), resolved in one place (`resolveWorkspaceProjection`): its own directory read-write, every other public office read-only under `/workspace/public/`, the workspace `MEMORY.md` and `skills/` read-write for a public office and read-only for a private one, and its vault mounts.
+Every office receives the same mount shape (ADR 0008), resolved in one place (`resolveWorkspaceProjection`): its own directory read-write, every other public office read-only under `/workspace/public/`, the workspace `MEMORY.md` and `skills/` read-write for a public office and read-only for a private one, and the office's run credential directory read-only at `/run/mikan/credentials` (ADR 0037).
 
 Changing the policy changes the container's desired mounts, which reads as drift: the provisioner recreates the container with the new binds while keeping its writable layer, so installed packages survive the switch.
 

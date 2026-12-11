@@ -64,13 +64,14 @@ After success, mikan writes the token into the corresponding vault's `env`, incl
 ```text
 GITHUB_OAUTH_ACCESS_TOKEN
 GH_TOKEN
+GITHUB_TOKEN
 ```
 
 mikan injects these env vars into later tool runs.
 
 These are the credentials of the person who logged in, and they are meant to reach the sandbox — the agent runs `gh` and `git` as that person. Note that this is separate from mikan's own GitHub App identity used by the [GitHub adapter](/platform-adapters/github/), whose tokens stay host-side and never enter a runtime.
 
-A GitHub account you link through GitHub OAuth in a DM follows your own messages: when you ask mikan with a message in a DM, a channel, or a thread, `gh` and `git` use your token, as long as the bot already has a DM with you (on Discord, one it has seen since it last started; message it in DM again if your channel runs fall back). Session links, buttons, and slash commands never use it. Every other run gets only the deployment's shared GitHub token (the `sandbox.defaultSharedVault` profile), which is usually read-only, or none. The login page stores GitHub tokens no other way: it refuses pasted GitHub tokens and GitHub sign-in for any vault but your own DM, and `/login copy` skips GitHub keys. No other key from your DM vault leaves it. Runs without a human sender, such as scheduled events and background-job notices, never use your login. To unlink, send `/login forget github` in the DM, then revoke mikan under GitHub Settings → Applications. Logins made before this behavior existed stop working until you run `/login` again. See [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md).
+Your GitHub login follows the same rule as every other credential ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)): when your own message starts a run, in a DM, a channel, or a thread, `gh` and `git` use your token, as long as the bot already has a DM with you (on Discord, one it has seen since it last started; message it in DM again if channel runs fall back). Session links, buttons, slash commands, and runs without your own message get the shared profile's GitHub entry, which operators keep least-privilege, or none. A pasted GitHub token in the login page works the same way. To unlink, send `/login forget github` in the DM, then revoke mikan under GitHub Settings → Applications. Logins made before this release stop working until you run `/login` again.
 
 ## Scopes
 

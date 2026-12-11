@@ -85,17 +85,16 @@ Source: `src/types.ts`.
 
 The platform-neutral trigger delivered to `MessagingEventHandler`.
 
-| Field                 | Contract                                                                                        |
-| --------------------- | ----------------------------------------------------------------------------------------------- |
-| `address`             | Canonical `OfficeAddress` (`platform` + raw `conversationId`), created by the adapter at intake |
-| `conversationKind`    | `direct` or `shared`; affects session and credential policy                                     |
-| `ts`                  | Triggering platform message identifier                                                          |
-| `thread_ts`           | Optional parent/root platform message identifier                                                |
-| `user`                | Platform user identifier                                                                        |
-| `text`                | Text after platform mention removal                                                             |
-| `attachments`         | Files already downloaded to host paths                                                          |
-| `sessionKey`          | Optional platform-selected override; otherwise derived by session policy                        |
-| `vaultConversationId` | Optional alternate identity used only for credential routing                                    |
+| Field              | Contract                                                                                        |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| `address`          | Canonical `OfficeAddress` (`platform` + raw `conversationId`), created by the adapter at intake |
+| `conversationKind` | `direct` or `shared`; affects session and credential policy                                     |
+| `ts`               | Triggering platform message identifier                                                          |
+| `thread_ts`        | Optional parent/root platform message identifier                                                |
+| `user`             | Platform user identifier                                                                        |
+| `text`             | Text after platform mention removal                                                             |
+| `attachments`      | Files already downloaded to host paths                                                          |
+| `sessionKey`       | Optional platform-selected override; otherwise derived by session policy                        |
 
 ### `ConversationContext`
 

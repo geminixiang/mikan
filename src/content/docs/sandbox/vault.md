@@ -1,6 +1,6 @@
 ---
 title: Vault
-description: How mikan stores credentials in the state directory and injects env and file mounts into the sandbox.
+description: How mikan stores credentials and gives each run the shared profile overlaid by the sender's own credentials.
 ---
 
 ## State directory and vault location
@@ -20,8 +20,8 @@ Important contents include:
 │   └── <office-key>/
 │       └── settings.json
 └── vaults/
-    ├── <office-key>/          # one conversation's credentials
-    ├── shared/<name>/         # shared login profiles
+    ├── <office-key>/          # a person's credentials, in their DM office
+    ├── shared/<name>/         # shared profiles, edited only on the host
     └── extensions/           # legacy reserved namespace; never loaded or mounted
 ```
 
@@ -29,54 +29,21 @@ The global settings file is at `~/.mikan/settings.json`. Conversation overrides 
 
 At startup, mikan refuses a `~/.mikan` that is world-writable or not owned by the current user. Newly created state/vault directories and credential files use private modes, but an existing group/world-readable state directory is not automatically tightened; use `chmod 0700 ~/.mikan`.
 
-## Vault contents
+## One rule for every credential
 
-Each vault is a directory under `vaults/` and may contain:
+Credentials follow the sender ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)). mikan groups keys by service in one table: GitHub, Google Workspace CLI, Google Cloud SDK, Sentry, OpenAI, Anthropic, Gemini, OpenRouter, Vercel, and Cloudflare. Any other key is a service of its own. For every service, a run gets exactly one source:
 
-- `env` file: environment variables in `KEY=value` form
-- file credentials: for example `gws.json`, `.ssh/config`
+1. **Your own credential**, when your own message started the run and you linked that service with `/login` in a direct message to the bot. It is stored in your DM's vault with a signed marker, and it applies in DMs, channels, and threads once the bot has a DM with you.
+2. **The shared profile**, otherwise: the profile named by `sandbox.defaultSharedVault` under `vaults/shared/`. Operators edit it on the host and keep it least-privilege. Open-trigger surfaces never get it.
+3. **Nothing**, otherwise.
 
-mikan infers mount targets from file names/paths — `gws.json` → `/root/.config/gws/credentials.json`, `gcloud-adc.json` → `/root/.config/gcloud/application_default_credentials.json`, `.ssh/` → `/root/.ssh`, `.kube/` → `/root/.kube`, `.config/gh/` → `/root/.config/gh` — and anything else defaults to `/root/<relative-path>`. The target is derived from the file name every time the vault is resolved; it is not stored as metadata, so renaming a credential file changes where it lands. The built-in OAuth flows pick names that already infer to the right place and set the matching env var (for example `GOOGLE_APPLICATION_CREDENTIALS`) to it.
+Session links, buttons, slash commands, schedules, job notices, app-posted Slack messages, and messages answered from history use only the shared profile. A conversation's own vault supplies nothing.
 
-In oci mode these are bind mounts and are writable from inside the sandbox, so tools may update them — keep backups for credentials whose mutation would matter.
+A vault holds an `env` file (`KEY=value`) and, for file credentials, their files (`gws.json`, `gcloud-adc.json`). For a run, mikan passes the selected env values and copies the selected files under `/run/mikan/credentials/<run>/`, pointing the service's env keys (for example `GOOGLE_APPLICATION_CREDENTIALS`) at them. The files are removed when the run ends. Vault directories are never mounted.
 
-Example:
+Platform bot tokens and other daemon secrets never reach the sandbox. A conversation's sandbox is shared by everyone who talks there, so a credential in a run's environment is visible to that run's tools: keep shared credentials least-privilege, and remove your own with `/login forget <service>` plus revoking mikan's access at the source.
 
-```text
-~/.mikan/vaults/
-└── v1-slack-c0123456789-1a2b3c4d5e6f7a8b/
-    ├── env
-    └── gws.json
-```
-
-`env` example:
-
-```env
-SENTRY_AUTH_TOKEN=sntrys_xxx
-DATABASE_URL=postgres://example.com/db
-```
-
-## What reaches the sandbox
-
-Vault material is not one undifferentiated class of secret:
-
-- **A conversation's own vault is meant to reach the guest.** Its `env` entries become environment variables for tool commands, and its credential files are projected to their target paths (by default under `/root`). That is the whole point: the agent runs `gh`, `gcloud`, or `ssh` as the person who logged in.
-- **The vault directory itself is never bulk-mounted.** Only the individual credential files that a resolved vault declares are projected, one mount per file, and only for the conversation whose key resolved.
-- **Daemon tokens never reach the guest.** Platform bot tokens (`SLACK_BOT_TOKEN`, the GitHub App private key, and friends) are read by the mikan host process and are not part of any vault injection.
-- **Legacy extension secrets stay inert.** `vaults/extensions/` remains reserved so old files are not mistaken for user vaults; mikan no longer loads them and never mounts or injects them.
-- **GitHub tokens follow the sender, not the vault.** `gh` and `git` never get `GH_TOKEN`, `GITHUB_TOKEN`, or the OAuth keys from the conversation's own vault. A run gets the token its sender linked through GitHub OAuth `/login` in a DM, or the `defaultSharedVault` profile's token, or none ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)).
-
-This is a data boundary, not an execution boundary. Anything the conversation's own credentials can do, its agent can do — scope the credentials you store accordingly. Credentials reach the sandbox only because development needs them, so mikan keeps that set small: prefer short-lived or narrowly scoped tokens, and prefer a tool's own environment variable over a file in home.
-
-## Sandbox behavior
-
-mikan injects the vault's `env` entries into the office's container and projects its credential files there as bind mounts. The vault key is the office key.
-
-The office key is derived by hashing the platform name together with the platform's raw conversation id, so two platforms that share a raw id cannot resolve each other's credentials. `mikan migrate` renames 0.5.3 vault directories to office keys; if both directories exist, it stops for a manual merge instead of picking one.
-
-## Shared vaults
-
-`sandbox.defaultSharedVault` names a profile under `vaults/shared/` that is copied into a new conversation's vault on first use. That ambient copy only happens for membership-gated platforms (Slack, Discord, Telegram, and GitHub, which only collaborators with write access can trigger) on the isolated `oci` topology. Open-trigger surfaces never inherit it; an admin can still provision a vault for a specific conversation explicitly.
+The office key is derived by hashing the platform name together with the platform's raw conversation id, so two platforms that share a raw id cannot resolve each other's credentials.
 
 ## `/pi-login`
 
@@ -88,12 +55,7 @@ In a DM / private message, run:
 
 `/login` is accepted as the same command; Slack registers the `/pi-` spelling.
 
-mikan creates a 15-minute onboarding link. In the web page, users can store:
-
-- arbitrary API keys / env vars
-- GitHub OAuth credentials
-- Google Cloud SDK OAuth credentials
-- Google Workspace CLI OAuth credentials
+mikan creates a 15-minute onboarding link to your own credentials. In the web page you can store API keys for the listed services or any other key, and sign in with GitHub, Google Cloud SDK, or Google Workspace CLI. `/login forget <service or KEY>` removes one again.
 
 The command only works in DMs / private messages so other people in shared channels cannot obtain a credential onboarding link. The link is a bearer capability and is consumed once a credential write or OAuth callback completes — see [Portal auth and capability model](/portal-auth-model/).
 

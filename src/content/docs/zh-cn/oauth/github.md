@@ -64,13 +64,14 @@ mikan --sandbox=oci:ubuntu:24.04 /path/to/workspace
 ```text
 GITHUB_OAUTH_ACCESS_TOKEN
 GH_TOKEN
+GITHUB_TOKEN
 ```
 
 mikan 会把这些 env 注入后续的工具执行。
 
 这些是登录者本人的 credentials，它们本就应该进入 sandbox——agent 以该身份运行 `gh` 和 `git`。请注意，这与 [GitHub 接入层](/zh-cn/platform-adapters/github/)所使用的 mikan 自身 GitHub App 身份是分开的，后者的 token 保留在主机侧，绝不进入 runtime。
 
-你在私信中通过 GitHub OAuth 关联的 GitHub 账号会跟随你自己的消息：你在私信、频道或话题中用消息请 mikan 做事时，`gh` 和 `git` 会使用你的 token，前提是 bot 已经有与你的私信（在 Discord 上指它上次启动后见过的私信；如果频道中回退到共享 token，再私信 bot 一次即可）。Session 链接、按钮和 slash command 绝不使用它。其他 run 只会得到部署的共享 GitHub token（`sandbox.defaultSharedVault` profile，通常是只读），或完全没有。登录页不会以其他方式存储 GitHub token：它拒绝粘贴的 GitHub token，也拒绝为你自己私信以外的 vault 进行 GitHub 登录；`/login copy` 会跳过 GitHub key。你私信 vault 中的其他 key 不会被带出。没有真人发送者的 run（例如定时事件和后台任务通知）绝不会使用你的登录。要取消关联，在私信中发送 `/login forget github`，然后在 GitHub Settings → Applications 撤销 mikan。此行为出现之前的登录会失效，需要重新运行 `/login`。见 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)。
+你的 GitHub 登录和其他所有凭证遵守同一条规则（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）：当你自己的消息启动 run，无论在私信、频道还是话题中，`gh` 和 `git` 都使用你的 token，前提是 bot 已有与你的私信（在 Discord 上指它上次启动后见过的私信；频道中回退到共享时，再私信 bot 一次）。Session 链接、按钮、slash command，以及不是由你自己消息启动的 run，得到共享 profile 的 GitHub 项（由运维人员保持最小权限）或什么都没有。在登录页粘贴 GitHub token 也一样。要取消关联，在私信中发送 `/login forget github`，然后在 GitHub Settings → Applications 撤销 mikan。此版本之前的登录需要重新运行 `/login` 才会生效。
 
 ## Scopes
 

@@ -7,7 +7,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="ログインと認証情報" icon="lock">
-    `/login` は API keys、OAuth、共有 vault profiles 用の 15 分間有効な capability link
+    `/login` は自分の API キーと OAuth サインインを保存する 15 分間有効な capability link
     を開きます。DM/private conversation でのみ利用できます。
   </Card>
   <Card title="セッション" icon="open-book">
@@ -49,20 +49,16 @@ visibility は Slack の conversation type に従います（ADR 0008）。publi
   にも登録する必要があります。
 </Aside>
 
-## 共有 vault コマンド
+## credential コマンド
 
-すべての vault commands は DM 専用です：
+どちらも DM 専用です：
 
-| コマンド                      | 効果                                                                                                            |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `/login shared list`          | 共有 login profiles を一覧表示します。                                                                          |
-| `/login shared create <name>` | 共有 profile を作成する login link を開きます。                                                                 |
-| `/login shared update <name>` | 共有 profile を更新する login link を開きます。                                                                 |
-| `/login shared delete <name>` | 共有 profile を削除します。                                                                                     |
-| `/login copy <name>`          | 共有 profile を現在の conversation vault にコピーします。一致する値は上書きされます。                           |
-| `/login forget github`        | DM vault から自分がリンクした GitHub アカウントを削除します。mikan はあなたとして GitHub を操作しなくなります。 |
+| コマンド                             | 効果                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `/login`                             | 自分の credentials を保存するリンクを開きます（API キー、または GitHub・Google でのサインイン）。 |
+| `/login forget <service または KEY>` | 自分の credential を 1 つ削除します（例：`github`、`sentry`、`METABASE_API_KEY`）。               |
 
-共有 profiles は operator が管理する credentials です。`sandbox.defaultSharedVault` が指す profile はチャットとポータルからは読み取り専用です。host 上で変更してください。`sandbox.defaultSharedVault` による自動継承は、対象となる membership-trust image conversations に限定されます。open-trigger surfaces は継承しません。
+共有 credentials は `sandbox.defaultSharedVault` profile にあり、operator が host 上で編集します。[Vault](/ja/sandbox/vault/) と [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md) を参照してください。
 
 ## Web portals
 

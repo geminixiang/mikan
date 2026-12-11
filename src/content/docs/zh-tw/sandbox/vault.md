@@ -1,6 +1,6 @@
 ---
 title: Vault
-description: mikan 如何把 credentials 存在 state directory，並把 env 與 file mounts 注入 sandbox。
+description: mikan 如何儲存憑證，並讓每次 run 取得共享 profile，再疊上發送者自己的憑證。
 ---
 
 ## State directory 與 vault 位置
@@ -20,8 +20,8 @@ state directory 是：
 │   └── <office-key>/
 │       └── settings.json
 └── vaults/
-    ├── <office-key>/          # one conversation's credentials
-    ├── shared/<name>/         # shared login profiles
+    ├── <office-key>/          # 一個人的憑證，放在他的私訊 office
+    ├── shared/<name>/         # 共享 profiles，只在 host 上編輯
     └── extensions/            # 舊版保留 namespace；不會載入或掛載
 ```
 
@@ -29,54 +29,21 @@ state directory 是：
 
 啟動時，mikan 會拒絕 world-writable 或不由目前使用者擁有的 `~/.mikan`。新建立的 state/vault directories 與 credential files 使用 private modes，但既有、group/world-readable 的 state directory 不會自動收緊權限；請執行 `chmod 0700 ~/.mikan`。
 
-## Vault 內容
+## 所有憑證都遵守同一條規則
 
-Vault 只用於研發工作必須交給 sandbox 內的程式直接讀取的開發憑證，例如環境變數、私有套件或 Git repository 的存取憑證。查詢第三方服務的資料、執行服務操作與一般使用者授權走 OpenConnector；其 provider OAuth 留在 OpenConnector，mikan 的 runtime token 留在 host-only MCP 設定，不會注入 sandbox。Git 憑證若是供 sandbox 裡的 `git` 指令直接使用，才屬於 Vault 的用途。既有的共享 profile 與個人 OAuth 登入是過渡功能。
+憑證跟著發送者（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。mikan 用一張表依服務分組 key：GitHub、Google Workspace CLI、Google Cloud SDK、Sentry、OpenAI、Anthropic、Gemini、OpenRouter、Vercel、Cloudflare。其他任何 key 自成一個服務。對每個服務，一次 run 只會有一個來源：
 
-每個 vault 是 `vaults/` 下的一個目錄，裡面可包含：
+1. **你自己的憑證**：當這次 run 由你自己的訊息啟動，且你已在和 bot 的私訊中用 `/login` 連結該服務。它存在你私訊的 vault，附有簽章標記；只要 bot 已有和你的私訊，在私訊、頻道與討論串都適用。
+2. **共享 profile**：否則使用 `sandbox.defaultSharedVault` 指定、位於 `vaults/shared/` 的 profile。由 operator 在 host 上編輯，並維持最小權限。open-trigger 介面永遠拿不到它。
+3. **沒有**：其他情況。
 
-- `env` file：`KEY=value` 形式的環境變數
-- file credentials：例如 `gws.json`、`.ssh/config`
+Session 連結、按鈕、slash command、排程、背景工作通知、透過 app 發的 Slack 訊息，以及從歷史補答的訊息，只會使用共享 profile。對話自己的 vault 不提供任何憑證。
 
-mikan 會從檔名／路徑推斷 mount targets——`gws.json` → `/root/.config/gws/credentials.json`、`gcloud-adc.json` → `/root/.config/gcloud/application_default_credentials.json`、`.ssh/` → `/root/.ssh`、`.kube/` → `/root/.kube`、`.config/gh/` → `/root/.config/gh`——其他則一律預設為 `/root/<relative-path>`。target 是在每次解析 vault 時從檔名推導的，並不會存成 metadata，因此把 credential 檔案改名就會改變它落腳的位置。內建的 OAuth flow 會挑選能推斷到正確位置的檔名，並把對應的 env var（例如 `GOOGLE_APPLICATION_CREDENTIALS`）設成該路徑。
+Vault 含一個 `env` 檔（`KEY=value`），檔案型憑證則另有檔案（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 傳入選定的 env 值，並把選定的檔案複製到 `/run/mikan/credentials/<run>/`，讓該服務的 env key（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它們。run 結束時這些檔案會被刪除。Vault 目錄永遠不會被掛載。
 
-範例：
+平台 bot token 與其他 daemon 秘密永遠不會進到 sandbox。對話的 sandbox 由所有在那裡說話的人共用，所以 run 環境裡的憑證對該 run 的工具可見：共享憑證請維持最小權限；要移除自己的憑證，使用 `/login forget <service>`，並到來源端撤銷 mikan 的存取權。
 
-```text
-~/.mikan/vaults/
-└── v1-slack-c0123456789-1a2b3c4d5e6f7a8b/
-    ├── env
-    └── gws.json
-```
-
-`env` 範例：
-
-```env
-SENTRY_AUTH_TOKEN=sntrys_xxx
-DATABASE_URL=postgres://example.com/db
-```
-
-## 什麼東西會進到 sandbox
-
-Vault 裡的內容並不是同一類的祕密：
-
-- **對話自己的 vault 本來就該進到 guest。** 它的 `env` 項目會成為工具指令的環境變數，credential 檔案則會被投影到各自的 target path（預設在 `/root` 底下）。這正是重點所在：agent 是以登入者的身分執行 `gh`、`gcloud` 或 `ssh`。
-- **Vault 目錄本身絕不會被整包掛載。** 只有已解析 vault 所宣告的個別 credential 檔案會被投影，一個檔案一個 mount，而且只針對解析出該 key 的那個對話。
-- **Daemon token 絕不會進到 guest。** 平台 bot token（`SLACK_BOT_TOKEN`、GitHub App private key 等）由 mikan host process 讀取，不屬於任何 vault injection。
-- **舊版 extension secret 保持停用。** `vaults/extensions/` 仍是保留 namespace，避免舊檔案被誤認為使用者 vault；mikan 不再載入、掛載或注入它們。
-- **GitHub token 跟著發送者，不跟著 vault。** `gh` 與 `git` 不會拿到對話自己 vault 裡的 `GH_TOKEN`、`GITHUB_TOKEN` 或 OAuth key。run 拿到的是發送者在私訊中透過 GitHub OAuth `/login` 連結的 token、`defaultSharedVault` profile 的 token，或沒有（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)）。
-
-這是資料邊界，不是執行邊界。對話自己的憑證能做的任何事，它的 agent 都能做——請據此決定你存進去的憑證要有多大權限。憑證會進到 sandbox 只是因為開發需要，所以 mikan 讓這個集合盡量小：優先用短效或權限範圍窄的 token，並優先用工具自己的環境變數，而不是放在 home 裡的檔案。
-
-## Sandbox 行為
-
-mikan 會把 vault 的 `env` 項目注入 office 的 container，並把 credential 檔案以 bind mount 投影進去。Vault key 就是 office key。
-
-office key 由平台名稱與該平台的原始 conversation id 一起雜湊而來，因此兩個共用相同 raw id 的平台無法解析到對方的憑證。`mikan migrate` 會把 0.5.3 的 vault 目錄改名為 office key；若兩個目錄都存在，它會停下來讓人手動合併，而不是自行挑一個。
-
-## Shared vault
-
-`sandbox.defaultSharedVault` 指定 `vaults/shared/` 底下的一份 profile，會在新對話第一次使用時複製進它的 vault。這種預設複製只發生在需要成員資格的平台（Slack、Discord、Telegram，以及只有具 write 權限的協作者才能觸發的 GitHub），且僅限 isolated 的 `oci` 拓撲。可由任何人觸發的介面永遠不會繼承它——但管理員仍可明確為特定對話佈建 vault。
+Office key 是把平台名稱和平台原始 conversation id 一起雜湊得出，因此兩個平台即使原始 id 相同也無法讀到彼此的憑證。
 
 ## `/pi-login`
 
@@ -88,12 +55,7 @@ office key 由平台名稱與該平台的原始 conversation id 一起雜湊而�
 
 `/login` 也會被接受為同一個指令；Slack 註冊的是 `/pi-` 這種寫法。
 
-mikan 會產生一個 15 分鐘有效的 onboarding link。使用者可在網頁中儲存：
-
-- 任意 API key / env var
-- GitHub OAuth credential
-- Google Cloud SDK OAuth credential
-- Google Workspace CLI OAuth credential
+mikan 會產生一個 15 分鐘有效、連到你自己憑證的 onboarding link。你可以在網頁中儲存表中服務的 API key 或任何其他 key，也可以用 GitHub、Google Cloud SDK 或 Google Workspace CLI 登入。`/login forget <service 或 KEY>` 可再移除。
 
 這個指令只能在 DM / 私訊使用，避免共享頻道中的其他人取得 credential onboarding link。該連結是一個 bearer capability，在憑證寫入或 OAuth callback 完成後就會被消耗掉——見 [Portal 驗證與 capability 模型](/zh-tw/portal-auth-model/)。
 

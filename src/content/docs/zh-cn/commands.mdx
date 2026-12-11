@@ -7,8 +7,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="登录和凭证" icon="lock">
-    `/login` 打开一个有效期 15 分钟的 capability 链接，用于 API key、OAuth 和共享 vault
-    配置文件。它仅在 DM/私聊中可用。
+    `/login` 打开一个有效期 15 分钟的 capability 链接，用于存储你自己的 API key 和 OAuth
+    登录。它仅在 DM/私聊中可用。
   </Card>
   <Card title="会话" icon="open-book">
     `session` 打开当前会话查看器；`/new` 重置当前 DM 会话，同时保留旧文件供检查。
@@ -44,20 +44,16 @@ Visibility 跟随 Slack 对话类型（ADR 0008）：公开频道是 public offi
   Slack 的 App manifest 也需要注册所用的 `/pi-*` 命令。
 </Aside>
 
-## 共享 vault 命令
+## 凭证命令
 
-所有 vault 命令都仅限 DM：
+两者都仅限私信使用：
 
-| 命令                          | 效果                                                                         |
-| ----------------------------- | ---------------------------------------------------------------------------- |
-| `/login shared list`          | 列出共享登录配置文件。                                                       |
-| `/login shared create <name>` | 打开创建共享配置文件的登录链接。                                             |
-| `/login shared update <name>` | 打开更新共享配置文件的登录链接。                                             |
-| `/login shared delete <name>` | 删除共享配置文件。                                                           |
-| `/login copy <name>`          | 将共享配置文件复制到当前对话 vault。匹配的值会被覆盖。                       |
-| `/login forget github`        | 从你的私信 vault 移除你关联的 GitHub 账号；mikan 不再以你的身份操作 GitHub。 |
+| 命令                             | 效果                                                                  |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `/login`                         | 打开存储你自己凭证的链接：API key，或用 GitHub、Google 登录。         |
+| `/login forget <service 或 KEY>` | 移除你自己的一项凭证，例如 `github`、`sentry` 或 `METABASE_API_KEY`。 |
 
-共享配置文件是由运维人员管理的凭证。`sandbox.defaultSharedVault` 指定的配置文件在聊天和 portal 中是只读的，请在主机上修改。通过 `sandbox.defaultSharedVault` 自动继承仅限符合条件、基于成员身份信任的 image 对话；开放触发表面不会继承它。
+共享凭证存放在 `sandbox.defaultSharedVault` profile 中，由运维人员在主机上编辑。参阅 [Vault](/zh-cn/sandbox/vault/) 和 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)。
 
 ## Web portals
 

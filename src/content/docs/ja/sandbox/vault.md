@@ -1,6 +1,6 @@
 ---
 title: Vault
-description: mikan が credentials を state directory に保存し、env と file mounts として sandbox に注入する仕組み。
+description: mikan が credentials を保存し、各 run に共有 profile と送信者自身の credentials を重ねて渡す仕組み。
 ---
 
 ## State directory と vault の場所
@@ -20,8 +20,8 @@ state directory のデフォルトは次のとおりです：
 │   └── <office-key>/
 │       └── settings.json
 └── vaults/
-    ├── <office-key>/          # 1 つの conversation の認証情報
-    ├── shared/<name>/         # 共有 login profiles
+    ├── <office-key>/          # ある人の credentials（その人の DM office）
+    ├── shared/<name>/         # 共有 profiles（host 上でのみ編集）
     └── extensions/            # legacy reserved namespace。load/mount されない
 ```
 
@@ -29,52 +29,21 @@ state directory のデフォルトは次のとおりです：
 
 起動時、mikan は world-writable または現在のユーザー所有でない `~/.mikan` の使用を拒否します。新しく作成される state/vault directories と credential files には private modes が使われますが、既存の group/world-readable state directory は自動的には制限されません。`chmod 0700 ~/.mikan` を使用してください。
 
-## Vault の内容
+## すべての credentials に 1 つのルール
 
-各 vault は `vaults/` 配下のディレクトリで、次を含められます：
+credentials は送信者に従います（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。mikan はキーをサービスごとに 1 つの表でまとめます：GitHub、Google Workspace CLI、Google Cloud SDK、Sentry、OpenAI、Anthropic、Gemini、OpenRouter、Vercel、Cloudflare。それ以外のキーはそれぞれ独立したサービスです。各サービスについて、run の供給元は 1 つだけです：
 
-- `env` file：`KEY=value` 形式の環境変数
-- file credentials：例：`gws.json`、`.ssh/config`
+1. **あなた自身の credential**：run があなた自身のメッセージで始まり、bot との DM で `/login` によりそのサービスをリンク済みの場合。署名付きマーカーとともにあなたの DM の vault に保存され、bot があなたとの DM を把握していれば DM・チャンネル・スレッドで使われます。
+2. **共有 profile**：それ以外では `sandbox.defaultSharedVault` が指す `vaults/shared/` の profile。operator が host 上で編集し、最小権限に保ちます。open-trigger の面には渡りません。
+3. **なし**：それ以外。
 
-mikan はファイル名/パスから mount target を自動推論します — `gws.json` → `/root/.config/gws/credentials.json`、`gcloud-adc.json` → `/root/.config/gcloud/application_default_credentials.json`、`.ssh/` → `/root/.ssh`、`.kube/` → `/root/.kube`、`.config/gh/` → `/root/.config/gh` — それ以外は既定で `/root/<relative-path>` になります。target は vault を解決するたびにファイル名から導出され、メタデータとして保存されるわけではありません。したがって credential file の名前を変えると、配置先も変わります。組み込みの OAuth flow は、正しい場所に推論される名前を選び、それに合わせて対応する環境変数（例：`GOOGLE_APPLICATION_CREDENTIALS`）を設定します。
+セッションリンク、ボタン、スラッシュコマンド、スケジュール、バックグラウンドジョブの通知、app 経由で投稿された Slack メッセージ、履歴から応答したメッセージは共有 profile だけを使います。会話自身の vault は何も供給しません。
 
-例：
+vault には `env` ファイル（`KEY=value`）と、ファイル型の credentials のファイル（`gws.json`、`gcloud-adc.json`）があります。run ごとに mikan は選ばれた env 値を渡し、選ばれたファイルを `/run/mikan/credentials/<run>/` にコピーして、そのサービスの env キー（例：`GOOGLE_APPLICATION_CREDENTIALS`）をそこに向けます。ファイルは run の終了時に削除されます。vault ディレクトリはマウントされません。
 
-```text
-~/.mikan/vaults/
-└── v1-slack-c0123456789-1a2b3c4d5e6f7a8b/
-    ├── env
-    └── gws.json
-```
+プラットフォームの bot token などの daemon の秘密は sandbox に入りません。会話の sandbox はそこで話す全員で共有されるため、run の環境にある credential はその run のツールから見えます。共有 credentials は最小権限に保ち、自分の credential は `/login forget <service>` と提供元でのアクセス取り消しで削除してください。
 
-`env` の例：
-
-```env
-SENTRY_AUTH_TOKEN=sntrys_xxx
-DATABASE_URL=postgres://example.com/db
-```
-
-## guest に届くもの
-
-Vault の内容は、一様な 1 種類の secret ではありません：
-
-- **conversation 自身の vault は guest に届くことが意図されています。** その `env` エントリは tool command の環境変数になり、credential file は target path（既定では `/root` 配下）へ投影されます。それこそが目的です。agent はログインした本人として `gh`、`gcloud`、`ssh` を実行します。
-- **vault directory 自体がまとめて mount されることはありません。** 解決された vault が宣言する個々の credential file だけが、1 ファイルにつき 1 mount で、しかもその key が解決した conversation に対してのみ投影されます。
-- **Daemon の token は guest に届きません。** プラットフォームの bot token（`SLACK_BOT_TOKEN`、GitHub App の private key など）は mikan の host プロセスが読み取るもので、vault 注入の対象ではありません。
-- **Legacy extension secrets は無効のままです。** `vaults/extensions/` は古いファイルを user vault と誤認しないための予約 namespace です。mikan は load、mount、inject しません。
-- **GitHub トークンは vault ではなく送信者に従います。** `gh` と `git` は会話自身の vault の `GH_TOKEN`・`GITHUB_TOKEN`・OAuth キーを受け取りません。run が受け取るのは、送信者が DM で GitHub OAuth `/login` によりリンクしたトークン、`defaultSharedVault` profile のトークン、またはなしです（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)）。
-
-これはデータの境界であって、実行の境界ではありません。その conversation 自身の認証情報でできることは、その agent にもできます。保存する認証情報の範囲は、それを踏まえて絞ってください。認証情報が sandbox に入るのは開発に必要だからにすぎないため、mikan はその範囲をできるだけ小さく保ちます。短命またはスコープの狭い token を優先し、home 内のファイルよりもツール自身の環境変数を優先してください。
-
-## Sandbox の挙動
-
-mikan は vault の `env` の項目を office の container に注入し、credential file を bind mount としてそこに投影します。vault key は office key です。
-
-office key は、platform 名とプラットフォームの生の conversation id を一緒に hash して導出されるため、生 id を共有する 2 つのプラットフォームが互いの認証情報を解決することはできません。衝突（両方の directory が存在する）が起きた場合は、どちらかを選ぶのではなく boot を止めて手作業での統合を促します。`mikan migrate` が 0.5.3 の vault directory を office key へ rename します。両方の directory が存在する場合は、どちらかを選ぶのではなく、手動マージのために停止します。
-
-## 共有 vault
-
-`sandbox.defaultSharedVault` は `vaults/shared/` 配下の profile を指定し、それが新しい conversation の vault に初回利用時にコピーされます。この ambient なコピーが起きるのは、membership でゲートされたプラットフォーム（Slack、Discord、Telegram、そして write 権限を持つ collaborator だけがトリガーできる GitHub）で、かつ隔離された `oci` のトポロジーの場合だけです。open-trigger な面が継承することはありません。管理者が特定の conversation に対して明示的に vault をプロビジョニングすることは引き続き可能です。
+office key はプラットフォーム名と生の conversation id をまとめてハッシュしたものなので、生の id が同じでも 2 つのプラットフォームが互いの credentials を読むことはありません。
 
 ## `/pi-login`
 
@@ -86,12 +55,7 @@ DM / private message で次を実行します：
 
 `/login` も同じコマンドとして受け付けられます。Slack には `/pi-` 綴りが登録されています。
 
-mikan は 15 分間有効な onboarding link を生成します。Web ページで次を保存できます：
-
-- 任意の API keys / env vars
-- GitHub OAuth credentials
-- Google Cloud SDK OAuth credentials
-- Google Workspace CLI OAuth credentials
+mikan はあなた自身の credentials 用に 15 分間有効な onboarding link を生成します。Web ページでは表にあるサービスの API キーやその他任意のキーを保存でき、GitHub・Google Cloud SDK・Google Workspace CLI でサインインできます。`/login forget <service または KEY>` で削除できます。
 
 このコマンドは DM / private messages でのみ使用でき、共有チャンネル内の他人が credential onboarding link を取得することを防ぎます。この link は bearer capability であり、credential の書き込みまたは OAuth callback が完了した時点で消費されます。[Portal 認証と capability モデル](/ja/portal-auth-model/) を参照してください。
 

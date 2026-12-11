@@ -121,7 +121,7 @@ GitHub bot started as @acme-agent, answering in acme/*
 
 Token 無效時，mikan 會啟動失敗。
 
-mikan 自己從不執行 git。agent 在 sandbox 裡 clone 和 push，sandbox 拿到的是 `sandbox.defaultSharedVault` profile 的 GitHub token。GitHub 上的發送者沒有和 bot 的私訊，所以個人 `/login` 在這裡不適用，對話 vault 裡的 `GH_TOKEN` 也不會被使用（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)）。見 [Vault](/zh-tw/sandbox/vault/)。沒有憑證時，agent 仍可讀公開 repo 並透過 API 回覆。請保護預設 branch，讓 agent 的變更只能經由 review 過的 pull request 進入。
+mikan 自己從不執行 git。agent 在 sandbox 裡 clone 和 push，sandbox 拿到的是 `sandbox.defaultSharedVault` profile 的 GitHub token。GitHub 上的發送者沒有和 bot 的私訊，所以個人 `/login` 在這裡不適用，對話 vault 裡的 `GH_TOKEN` 也不會被使用（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。見 [Vault](/zh-tw/sandbox/vault/)。沒有憑證時，agent 仍可讀公開 repo 並透過 API 回覆。請保護預設 branch，讓 agent 的變更只能經由 review 過的 pull request 進入。
 
 ## 7. 試試看
 

@@ -85,17 +85,16 @@ npm 套件 `@geminixiang/mikan` 安裝 `mikan` 指令（`dist/main.js`），不�
 
 交付給 `MessagingEventHandler` 的平台中立觸發器。
 
-| 欄位                  | 契約                                                                                      |
-| --------------------- | ----------------------------------------------------------------------------------------- |
-| `address`             | 正規的 `OfficeAddress`（`platform` + 原始 `conversationId`），由 adapter 在 intake 時建立 |
-| `conversationKind`    | `direct` 或 `shared`；影響 session 與憑證政策                                             |
-| `ts`                  | 觸發用的平台訊息識別碼                                                                    |
-| `thread_ts`           | 選用的 parent/root 平台訊息識別碼                                                         |
-| `user`                | 平台使用者識別碼                                                                          |
-| `text`                | 移除平台 mention 後的文字                                                                 |
-| `attachments`         | 已下載到 host 路徑的檔案                                                                  |
-| `sessionKey`          | 選用的平台指定覆寫；否則由 session policy 推導                                            |
-| `vaultConversationId` | 選用的替代身分，僅用於憑證 routing                                                        |
+| 欄位               | 契約                                                                                      |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `address`          | 正規的 `OfficeAddress`（`platform` + 原始 `conversationId`），由 adapter 在 intake 時建立 |
+| `conversationKind` | `direct` 或 `shared`；影響 session 與憑證政策                                             |
+| `ts`               | 觸發用的平台訊息識別碼                                                                    |
+| `thread_ts`        | 選用的 parent/root 平台訊息識別碼                                                         |
+| `user`             | 平台使用者識別碼                                                                          |
+| `text`             | 移除平台 mention 後的文字                                                                 |
+| `attachments`      | 已下載到 host 路徑的檔案                                                                  |
+| `sessionKey`       | 選用的平台指定覆寫；否則由 session policy 推導                                            |
 
 ### `ConversationContext`
 

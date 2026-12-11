@@ -85,17 +85,16 @@ npm パッケージ `@geminixiang/mikan` は `mikan` コマンド（`dist/main.j
 
 `MessagingEventHandler` に配信される platform 中立なトリガーです。
 
-| フィールド            | 契約                                                                                         |
-| --------------------- | -------------------------------------------------------------------------------------------- |
-| `address`             | 正規の `OfficeAddress`（`platform` + 生の `conversationId`）。adapter が intake 時に作成する |
-| `conversationKind`    | `direct` または `shared`。session と credential のポリシーに影響する                         |
-| `ts`                  | トリガーとなった platform message の識別子                                                   |
-| `thread_ts`           | 任意の parent/root platform message 識別子                                                   |
-| `user`                | Platform user 識別子                                                                         |
-| `text`                | platform mention 除去後のテキスト                                                            |
-| `attachments`         | すでに host paths にダウンロード済みのファイル                                               |
-| `sessionKey`          | 任意の platform 選択の override。指定がなければ session policy によって導出される            |
-| `vaultConversationId` | credential ルーティングにのみ使われる任意の代替 identity                                     |
+| フィールド         | 契約                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------- |
+| `address`          | 正規の `OfficeAddress`（`platform` + 生の `conversationId`）。adapter が intake 時に作成する |
+| `conversationKind` | `direct` または `shared`。session と credential のポリシーに影響する                         |
+| `ts`               | トリガーとなった platform message の識別子                                                   |
+| `thread_ts`        | 任意の parent/root platform message 識別子                                                   |
+| `user`             | Platform user 識別子                                                                         |
+| `text`             | platform mention 除去後のテキスト                                                            |
+| `attachments`      | すでに host paths にダウンロード済みのファイル                                               |
+| `sessionKey`       | 任意の platform 選択の override。指定がなければ session policy によって導出される            |
 
 ### `ConversationContext`
 

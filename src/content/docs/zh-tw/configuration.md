@@ -63,7 +63,7 @@ Office key 無法反推回原始平台 id，因此 host 會在 `~/.mikan/office-
 | `llm.model`                  | `claude-sonnet-4-6`        | 主要模型名稱                                                                              |
 | `llm.thinkingLevel`          | `off`                      | `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`                               |
 | `office.visibility`          | 未設定                     | 僅限對話的覆寫：`private` 把 Slack 公開頻道縮為 private office；不能放寬                  |
-| `sandbox.defaultSharedVault` | 空白                       | 複製到符合資格之 membership-trust image 對話的共享 vault                                  |
+| `sandbox.defaultSharedVault` | 空白                       | `vaults/shared/` 下的共享 profile，每個 membership-trust run 都會讀取；只在 host 上編輯   |
 | `github.*`                   | 選擇 GitHub 時寫入 `repos` | GitHub adapter 要回應哪裡、誰可以觸發；見 [GitHub](/zh-tw/platform-adapters/github/#設定) |
 | `slack.replyMode`            | `top-level`                | Slack 回應模式：`top-level` 或 `thread`                                                   |
 

@@ -7,7 +7,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="登入與憑證" icon="lock">
-    `/login` 會開啟 15 分鐘有效的 capability 連結，用於 API keys、OAuth 與共享 vault profiles。僅限
+    `/login` 會開啟 15 分鐘有效的 capability 連結，用來儲存你自己的 API keys 與 OAuth 登入。僅限
     DM／私人對話使用。
   </Card>
   <Card title="工作階段" icon="open-book">
@@ -46,20 +46,16 @@ Visibility 跟隨 Slack 對話類型（ADR 0008）：公開頻道是 public offi
   `/pi-auto-reply` 與 `/pi-admin` 也必須註冊在 Slack App manifest。
 </Aside>
 
-## 共享 vault 指令
+## 憑證指令
 
-所有 vault 指令都僅限 DM：
+兩者都只能在私訊使用：
 
-| 指令                          | 效果                                                                         |
-| ----------------------------- | ---------------------------------------------------------------------------- |
-| `/login shared list`          | 列出共享 login profiles。                                                    |
-| `/login shared create <name>` | 開啟建立共享 profile 的 login 連結。                                         |
-| `/login shared update <name>` | 開啟更新共享 profile 的 login 連結。                                         |
-| `/login shared delete <name>` | 刪除共享 profile。                                                           |
-| `/login copy <name>`          | 將共享 profile 複製到目前對話的 vault。相符的值會被覆寫。                    |
-| `/login forget github`        | 從你的私訊 vault 移除你連結的 GitHub 帳號；mikan 不再以你的身分操作 GitHub。 |
+| 指令                             | 效果                                                                  |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `/login`                         | 開啟儲存你自己憑證的連結：API key，或用 GitHub、Google 登入。         |
+| `/login forget <service 或 KEY>` | 移除你自己的一項憑證，例如 `github`、`sentry` 或 `METABASE_API_KEY`。 |
 
-共享 profiles 是由 operator 管理的憑證。`sandbox.defaultSharedVault` 指定的 profile 在聊天與 portal 中是唯讀的，請在 host 上修改。透過 `sandbox.defaultSharedVault` 自動繼承僅限符合資格的 membership-trust image 對話；open-trigger surface 不會繼承。
+共享憑證放在 `sandbox.defaultSharedVault` profile，由 operator 在 host 上編輯。見 [Vault](/zh-tw/sandbox/vault/) 與 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)。
 
 ## Web portals
 

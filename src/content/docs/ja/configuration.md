@@ -63,7 +63,7 @@ conversation を生のプラットフォーム id 配下に保存していたリ
 | `llm.model`                  | `claude-sonnet-4-6`     | メイン model 名                                                                                                   |
 | `llm.thinkingLevel`          | `off`                   | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか                                              |
 | `office.visibility`          | 未設定                  | conversation 限定の上書き。`private` は Slack public channel を private office に狭めます。広げることはできません |
-| `sandbox.defaultSharedVault` | 空                      | 対象となる membership-trust image conversations にコピーされる共有 vault                                          |
+| `sandbox.defaultSharedVault` | 空                      | `vaults/shared/` の共有 profile。membership-trust の run がすべて読み取り、host 上でのみ編集                      |
 | `github.*`                   | GitHub を選ぶと `repos` | GitHub adapter が応答する場所とトリガーできる人。[GitHub](/ja/platform-adapters/github/#設定) を参照              |
 | `slack.replyMode`            | `top-level`             | Slack 応答モード：`top-level` または `thread`                                                                     |
 

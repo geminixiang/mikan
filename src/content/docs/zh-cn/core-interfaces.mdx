@@ -85,17 +85,16 @@ npm 包 `@geminixiang/mikan` 安装 `mikan` 命令（`dist/main.js`），不导�
 
 传递给 `MessagingEventHandler` 的平台中立触发器。
 
-| 字段                  | 契约                                                                               |
-| --------------------- | ---------------------------------------------------------------------------------- |
-| `address`             | 规范的 `OfficeAddress`（`platform` + 原始 `conversationId`），由适配器在接收时创建 |
-| `conversationKind`    | `direct` 或 `shared`；影响会话与凭证策略                                           |
-| `ts`                  | 触发的平台消息标识符                                                               |
-| `thread_ts`           | 可选的父/根平台消息标识符                                                          |
-| `user`                | 平台用户标识符                                                                     |
-| `text`                | 移除平台 mention 后的文本                                                          |
-| `attachments`         | 已下载到主机路径的文件                                                             |
-| `sessionKey`          | 可选的平台选定覆盖值；否则由会话策略派生                                           |
-| `vaultConversationId` | 仅用于凭证路由的可选备用身份                                                       |
+| 字段               | 契约                                                                               |
+| ------------------ | ---------------------------------------------------------------------------------- |
+| `address`          | 规范的 `OfficeAddress`（`platform` + 原始 `conversationId`），由适配器在接收时创建 |
+| `conversationKind` | `direct` 或 `shared`；影响会话与凭证策略                                           |
+| `ts`               | 触发的平台消息标识符                                                               |
+| `thread_ts`        | 可选的父/根平台消息标识符                                                          |
+| `user`             | 平台用户标识符                                                                     |
+| `text`             | 移除平台 mention 后的文本                                                          |
+| `attachments`      | 已下载到主机路径的文件                                                             |
+| `sessionKey`       | 可选的平台选定覆盖值；否则由会话策略派生                                           |
 
 ### `ConversationContext`
 
