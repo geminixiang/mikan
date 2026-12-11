@@ -69,11 +69,11 @@ function createRunnerExecutionContext(
 ): RunnerExecutionContext {
   const resolver = new ActorExecutionResolver(vaultManager, provisioner, workspace);
   let env: ExecutionEnv | undefined;
-  let jobEnv: ExecutionEnv | undefined;
+  let jobEnv: (() => ExecutionEnv) | undefined;
   let release = noRelease;
   return {
     env: () => env,
-    jobEnv: () => jobEnv,
+    jobEnv: () => jobEnv?.(),
     async resolveForRun(context) {
       release();
       const decision = await resolver.resolve(context);
@@ -83,7 +83,7 @@ function createRunnerExecutionContext(
       return {
         pathContext: decision.pathContext,
         projection: decision.projection,
-        credentialSources: decision.credentialSources,
+        selectedCredentials: decision.selectedCredentials,
       };
     },
     endRun: () => release(),
@@ -175,7 +175,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     projection,
     skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
-    credentials: { sources: decision.credentialSources, authority: message.authority },
+    credentials: { selected: decision.selectedCredentials, authority: message.authority },
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);

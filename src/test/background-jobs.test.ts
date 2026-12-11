@@ -215,6 +215,28 @@ describe("BackgroundJobs", () => {
     expect(released).toEqual([own.key]);
   });
 
+  test("a stop file written from any container stops the job in the conversation's container once", async () => {
+    const own = office();
+    const { jobs, enqueueEvent, containers } = world();
+    jobs.register(own, start(own, "a1"));
+    writeFileSync(join(jobDir(own, "a1"), "stop"), "");
+
+    jobs.poll();
+    jobs.poll();
+    expect(containers.exec).toHaveBeenCalledExactlyOnceWith(own.key, [
+      "sh",
+      "-c",
+      'kill -- -"$(cat "$1")"',
+      "kill",
+      `/workspace/${own.key}/.jobs/a1/pid`,
+    ]);
+    expect(enqueueEvent).not.toHaveBeenCalled();
+
+    finish(own, "a1", 143);
+    jobs.poll();
+    expect(enqueueEvent.mock.calls[0]![0].text).toMatch(/^\[job a1 exited 143 /);
+  });
+
   test("a job is still reported when its container cannot be reached at the limit", async () => {
     const own = office();
     const { jobs, enqueueEvent, containers } = world({ limitMs: 1000 });

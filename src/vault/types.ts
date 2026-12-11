@@ -4,6 +4,12 @@ export interface ResolvedVault {
 
 export type CredentialSource = "sender" | "shared";
 
+export interface SelectedCredential {
+  id: string;
+  label: string;
+  source: CredentialSource;
+}
+
 interface CredentialFile {
   relativePath: string;
   envKeys: readonly string[];

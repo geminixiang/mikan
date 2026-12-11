@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 
 import { loadGlobalSettings } from "../settings/index.js";
@@ -26,6 +26,43 @@ function personalContainerKey(office: string, owner: string): string {
   return `${office}-${createHash("sha256").update(owner).digest("hex").slice(0, 12)}`;
 }
 
+function stageFiles(target: string, dir: string, files: RunCredentials["files"]) {
+  const env: Record<string, string> = {};
+  const written = new Set<string>();
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  try {
+    for (const file of files) {
+      const path = join(target, file.familyId, file.relativePath);
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      atomicWritePrivateFile(path, file.content);
+      written.add(path);
+      const guest = posix.join(RUN_CREDENTIALS_TARGET, dir, file.familyId, file.relativePath);
+      for (const key of file.envKeys) env[key] = guest;
+    }
+  } catch (error) {
+    rmSync(target, { recursive: true, force: true });
+    throw error;
+  }
+  for (const entry of readdirSync(target, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    if (!entry.isDirectory() && !written.has(path)) rmSync(path, { force: true });
+  }
+  return env;
+}
+
+export function scrubRunCredentials(stateDir: string): void {
+  const root = join(stateDir, RUN_CREDENTIALS_DIR);
+  if (!existsSync(root)) return;
+  for (const container of readdirSync(root, { withFileTypes: true })) {
+    if (!container.isDirectory()) continue;
+    for (const entry of readdirSync(join(root, container.name))) {
+      if (entry !== SHARED_CREDENTIALS_DIR) {
+        rmSync(join(root, container.name, entry), { recursive: true, force: true });
+      }
+    }
+  }
+}
+
 export class ActorExecutionResolver {
   constructor(
     private vaultManager: Pick<VaultManager, "resolve" | "readFile">,
@@ -39,10 +76,6 @@ export class ActorExecutionResolver {
     const sharedKey = this.sharedProfileKey(context);
     const sender = this.senderVault(context);
     const run = selectRunCredentials({ vault: this.vaultManager, sharedKey, sender });
-    const personal = sender && Object.values(run.sources).includes("sender");
-    const shared = personal
-      ? selectRunCredentials({ vault: this.vaultManager, sharedKey, sender: undefined })
-      : run;
     const pathContext = getSandboxPathContext(this.workspace.root);
     const staged: string[] = [];
     const release = () => {
@@ -50,15 +83,8 @@ export class ActorExecutionResolver {
     };
     const executionEnv = (containerKey: string, credentials: RunCredentials, dir: string) => {
       const plan = this.plan(containerKey, projection);
-      const root = join(this.workspace.stateDir, RUN_CREDENTIALS_DIR, containerKey);
-      if (dir !== SHARED_CREDENTIALS_DIR) staged.push(join(root, dir));
-      const env = { ...credentials.env };
-      for (const file of credentials.files) {
-        const path = join(dir, file.familyId, file.relativePath);
-        mkdirSync(dirname(join(root, path)), { recursive: true, mode: 0o700 });
-        atomicWritePrivateFile(join(root, path), file.content);
-        for (const key of file.envKeys) env[key] = posix.join(RUN_CREDENTIALS_TARGET, path);
-      }
+      const target = join(this.workspace.stateDir, RUN_CREDENTIALS_DIR, containerKey, dir);
+      const env = { ...credentials.env, ...stageFiles(target, dir, credentials.files) };
       return createContainerExecutionEnv({
         container: plan.container,
         cwd: posix.join(pathContext.runtimeWorkspaceRoot, office),
@@ -67,12 +93,22 @@ export class ActorExecutionResolver {
         markUsed: () => this.provisioner?.markUsed(plan.resourceKey),
       });
     };
+    const jobEnv = () =>
+      executionEnv(
+        office,
+        selectRunCredentials({ vault: this.vaultManager, sharedKey, sender: undefined }),
+        SHARED_CREDENTIALS_DIR,
+      );
+    if (!sender || !run.personal) {
+      const env = executionEnv(office, run, SHARED_CREDENTIALS_DIR);
+      return { env, jobEnv, pathContext, projection, selectedCredentials: run.selected, release };
+    }
+    const dir = randomUUID();
+    const containerKey = personalContainerKey(office, sender.owner);
+    staged.push(join(this.workspace.stateDir, RUN_CREDENTIALS_DIR, containerKey, dir));
     try {
-      const jobEnv = executionEnv(office, shared, SHARED_CREDENTIALS_DIR);
-      const env = personal
-        ? executionEnv(personalContainerKey(office, sender.owner), run, randomUUID())
-        : jobEnv;
-      return { env, jobEnv, pathContext, projection, credentialSources: run.sources, release };
+      const env = executionEnv(containerKey, run, dir);
+      return { env, jobEnv, pathContext, projection, selectedCredentials: run.selected, release };
     } catch (error) {
       release();
       throw error;

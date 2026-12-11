@@ -100,7 +100,8 @@ describe("bash_background", () => {
     expect(text(result)).toContain(`Started job ${id}.`);
     expect(text(result)).toContain(`log: ${guestDir}/log`);
     expect(text(result)).toContain(`${guestDir}/exit`);
-    expect(text(result)).toContain(`kill -- -$(cat ${guestDir}/pid)`);
+    expect(text(result)).toContain(`touch ${guestDir}/stop`);
+    expect(text(result)).not.toContain("kill --");
     expect(jobs.forget).not.toHaveBeenCalled();
   });
 

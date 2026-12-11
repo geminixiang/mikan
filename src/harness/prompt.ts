@@ -2,7 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync, lstatSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { ConversationMessage, PinnedDirectory } from "../types.js";
-import type { CredentialSource } from "../vault/types.js";
+import type { CredentialSource, SelectedCredential } from "../vault/types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";
@@ -361,8 +361,8 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 `;
 }
 
-function labelsFrom(sources: Record<string, CredentialSource>, source: CredentialSource): string {
-  const labels = Object.keys(sources).filter((label) => sources[label] === source);
+function labelsFrom(selected: readonly SelectedCredential[], source: CredentialSource): string {
+  const labels = selected.filter((entry) => entry.source === source).map((entry) => entry.label);
   return labels.toSorted().join(", ") || "none";
 }
 
@@ -373,7 +373,7 @@ function buildCredentialsPrompt({ credentials }: BuildSystemPromptOptions): stri
   ];
   if (!credentials) return lines.join("\n");
   lines.push(
-    `The sender's own accounts, linked with \`/login\`: ${labelsFrom(credentials.sources, "sender")}. The deployment's shared accounts, which may be least-privilege: ${labelsFrom(credentials.sources, "shared")}. Other services have no credentials in this run.`,
+    `The sender's own accounts, linked with \`/login\`: ${labelsFrom(credentials.selected, "sender")}. The deployment's shared accounts, which may be least-privilege: ${labelsFrom(credentials.selected, "shared")}. Other services have no credentials in this run.`,
   );
   lines.push(
     credentials.authority === "own_message"

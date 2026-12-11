@@ -1,5 +1,5 @@
 import type { ActorContext, OfficeAddress, SenderAuthority } from "../types.js";
-import type { CredentialSource } from "../vault/types.js";
+import type { SelectedCredential } from "../vault/types.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -46,7 +46,7 @@ export interface BuildSystemPromptOptions {
 }
 
 interface RunCredentials {
-  sources: Record<string, CredentialSource>;
+  selected: readonly SelectedCredential[];
   authority?: SenderAuthority;
 }
 
@@ -105,7 +105,7 @@ export interface RunnerExecutionContext {
   resolveForRun(context: ActorContext): Promise<{
     pathContext: RuntimePathContext;
     projection: WorkspaceProjection;
-    credentialSources: Record<string, CredentialSource>;
+    selectedCredentials: readonly SelectedCredential[];
   }>;
   endRun(): void;
 }

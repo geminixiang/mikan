@@ -1,6 +1,6 @@
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { readEnv } from "../env-manifest.js";
-import type { CredentialFamily, CredentialSource, VaultManager } from "./types.js";
+import type { CredentialFamily, SelectedCredential, VaultManager } from "./types.js";
 
 export const CREDENTIAL_FAMILIES: readonly CredentialFamily[] = [
   {
@@ -99,12 +99,15 @@ export function familyOfKey(key: string): CredentialFamily {
   return family ?? { id: `${AD_HOC_PREFIX}${key}`, label: key, values: [{ keys: [key] }] };
 }
 
+export function namesBuiltInFamily(key: string): boolean {
+  return CREDENTIAL_FAMILIES.some((family) => family.id === key.toLowerCase());
+}
+
 export function familyNamed(name: string): CredentialFamily | undefined {
   const family = CREDENTIAL_FAMILIES.find((entry) => entry.id === name);
   if (family) return family;
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !isReservedKey(name)
-    ? familyOfKey(name)
-    : undefined;
+  const key = name.startsWith(AD_HOC_PREFIX) ? name.slice(AD_HOC_PREFIX.length) : name;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !isReservedKey(key) ? familyOfKey(key) : undefined;
 }
 
 export function groupCredentialWrites(env: Record<string, string>) {
@@ -233,7 +236,7 @@ export function selectRunCredentials({ vault, sharedKey, sender }: RunCredential
   const own = sender ? (vault.resolve(sender.vaultKey)?.env ?? {}) : {};
   const env: Record<string, string> = {};
   const files: RunCredentialFile[] = [];
-  const sources: Record<string, CredentialSource> = {};
+  const selected: SelectedCredential[] = [];
   for (const family of runFamilies(shared, own)) {
     const personal = !!sender && verifiedOwner(vault, sender.vaultKey, family) === sender.owner;
     const sourceKey = personal ? sender.vaultKey : sharedKey;
@@ -244,7 +247,8 @@ export function selectRunCredentials({ vault, sharedKey, sender }: RunCredential
       const content = material.files[file.relativePath];
       if (content) files.push({ familyId: family.id, ...file, content });
     }
-    sources[family.label] = personal ? "sender" : "shared";
+    selected.push({ id: family.id, label: family.label, source: personal ? "sender" : "shared" });
   }
-  return { env, files, sources };
+  const personal = selected.some((entry) => entry.source === "sender");
+  return { env, files, selected, personal };
 }

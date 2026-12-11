@@ -79,16 +79,13 @@ export function formatJobDuration(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function readExit(office: Office, id: string): { exitCode: number; at: number } | undefined {
+function readJobFile(office: Office, id: string, name: "exit" | "stop") {
   let jobs: PinnedDirectory | undefined;
   let job: PinnedDirectory | undefined;
   try {
     jobs = pinDirectoryNoFollow(join(office.dir, JOBS_DIR_NAME));
     job = pinDirectoryNoFollow(jobs.pathOf(id));
-    const file = readSmallTextFileNoFollowIfExists(job.pathOf("exit"), EXIT_FILE_BYTES);
-    const text = file?.text.trim() ?? "";
-    if (!file || !/^\d{1,3}$/.test(text) || Number(text) > 255) return undefined;
-    return { exitCode: Number(text), at: file.mtimeMs };
+    return readSmallTextFileNoFollowIfExists(job.pathOf(name), EXIT_FILE_BYTES);
   } catch {
     return undefined;
   } finally {
@@ -97,9 +94,17 @@ function readExit(office: Office, id: string): { exitCode: number; at: number } 
   }
 }
 
+function readExit(office: Office, id: string): { exitCode: number; at: number } | undefined {
+  const file = readJobFile(office, id, "exit");
+  const text = file?.text.trim() ?? "";
+  if (!file || !/^\d{1,3}$/.test(text) || Number(text) > 255) return undefined;
+  return { exitCode: Number(text), at: file.mtimeMs };
+}
+
 export class BackgroundJobs implements BackgroundJobSink {
   private readonly offices = new Map<string, OfficeJobs>();
   private readonly retains = new Map<string, () => void>();
+  private readonly stopped = new Set<string>();
   private readonly containers: JobContainers | undefined;
   private readonly limitMs: number;
   private readonly now: () => number;
@@ -185,7 +190,13 @@ export class BackgroundJobs implements BackgroundJobSink {
   private check(entry: OfficeJobs, job: JobRecord): void {
     const { office } = entry;
     const exit = readExit(office, job.id);
+    const key = `${office.key}/${job.id}`;
+    if (!exit && !this.stopped.has(key) && readJobFile(office, job.id, "stop")) {
+      this.stopped.add(key);
+      this.kill(office, job);
+    }
     if (!exit && this.now() - job.startedAt < this.limitMs) return;
+    this.stopped.delete(key);
     job.ended = exit
       ? { at: Math.min(Math.max(exit.at, job.startedAt), this.now()), exitCode: exit.exitCode }
       : { at: this.now(), exitCode: undefined };

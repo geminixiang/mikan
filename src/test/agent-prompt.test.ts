@@ -253,7 +253,14 @@ describe("sandbox environment description", () => {
         projection: resolveWorkspaceProjection(office),
         scratch: NO_SCRATCH,
         credentials: withCredentials
-          ? { sources: { GitHub: "sender", Sentry: "shared", "Google Cloud": "shared" }, authority }
+          ? {
+              selected: [
+                { id: "github", label: "GitHub", source: "sender" as const },
+                { id: "sentry", label: "Sentry", source: "shared" as const },
+                { id: "google_cloud_sdk", label: "Google Cloud", source: "shared" as const },
+              ],
+              authority,
+            }
           : undefined,
       });
 

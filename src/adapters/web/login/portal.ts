@@ -29,6 +29,7 @@ import {
   familyOfKey,
   groupCredentialWrites,
   isReservedKey,
+  namesBuiltInFamily,
   writePersonalCredentials,
 } from "../../../vault/credentials.js";
 import type { VaultManager } from "../../../vault/types.js";
@@ -1113,7 +1114,8 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
       const envKey = rawKey.trim();
       const credential = typeof rawValue === "string" ? rawValue.trim() : "";
       if (!isValidEnvKey(envKey)) return { error: `Invalid envKey format: ${rawKey}` };
-      if (isReservedKey(envKey)) return { error: `Reserved envKey: ${envKey}` };
+      if (isReservedKey(envKey) || namesBuiltInFamily(envKey))
+        return { error: `Reserved envKey: ${envKey}` };
       if (!credential) return { error: `Missing value for envKey: ${envKey}` };
       updates[envKey] = credential;
     }
@@ -1124,7 +1126,8 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
   const envKey = data.envKey?.trim() ?? "";
   const credential = data.credential?.trim() ?? "";
   if (!isValidEnvKey(envKey)) return { error: "Invalid envKey format" };
-  if (isReservedKey(envKey)) return { error: `Reserved envKey: ${envKey}` };
+  if (isReservedKey(envKey) || namesBuiltInFamily(envKey))
+    return { error: `Reserved envKey: ${envKey}` };
   if (!credential) return { error: "Missing required field: credential" };
   return { updates: { [envKey]: credential } };
 }

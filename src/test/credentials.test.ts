@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   CREDENTIAL_FAMILIES,
   familyNamed,
+  namesBuiltInFamily,
   familyOfKey,
   forgetPersonalCredentials,
   groupCredentialWrites,
@@ -75,7 +76,7 @@ describe("credentials follow the sender, one rule for every service", () => {
     expect(run.files).toEqual([
       expect.objectContaining({ familyId: "google_cloud_sdk", content: '{"shared":true}' }),
     ]);
-    expect(run.sources).toEqual({
+    expect(Object.fromEntries(run.selected.map((entry) => [entry.label, entry.source]))).toEqual({
       GitHub: "shared",
       "Google Cloud": "shared",
       Sentry: "shared",
@@ -100,7 +101,13 @@ describe("credentials follow the sender, one rule for every service", () => {
       METABASE_API_KEY: "own-metabase",
     });
     expect(run.files.map((file) => file.content)).toEqual(['{"own":true}']);
-    expect(Object.values(run.sources)).toEqual(["sender", "sender", "sender", "sender"]);
+    expect(run.selected.map((entry) => entry.source)).toEqual([
+      "sender",
+      "sender",
+      "sender",
+      "sender",
+    ]);
+    expect(run.personal).toBe(true);
   });
 
   test("another sender, an unverified copy, or a moved vault gets only the shared entries", () => {
@@ -191,6 +198,24 @@ describe("credentials follow the sender, one rule for every service", () => {
     expect(select({ vaultKey: DM, owner: "slack/U1" }).env.METABASE_KEY).toBe("upper");
     expect(familyNamed("MIKAN_LOGIN_GITHUB")).toBeUndefined();
     expect(familyNamed("GOOGLE_APPLICATION_CREDENTIALS")).toBeUndefined();
+  });
+
+  test("a key spelled like a service id is refused for new logins, and an old one is forgotten as env:<KEY>", () => {
+    expect(["github", "GitHub", "SENTRY", "google_cloud_sdk"].filter(namesBuiltInFamily)).toEqual([
+      "github",
+      "GitHub",
+      "SENTRY",
+      "google_cloud_sdk",
+    ]);
+    expect(namesBuiltInFamily("METABASE_API_KEY")).toBe(false);
+    link({ family: GITHUB, env: { GH_TOKEN: "own-gh" } });
+    link({ family: familyOfKey("github"), env: { github: "legacy" } });
+
+    expect(familyNamed("github")).toBe(GITHUB);
+    forgetPersonalCredentials(vault, DM, familyNamed("env:github")!);
+    expect(select({ vaultKey: DM, owner: "slack/U1" }).env).not.toHaveProperty("github");
+    expect(select({ vaultKey: DM, owner: "slack/U1" }).env.GH_TOKEN).toBe("own-gh");
+    expect(familyNamed("env:MIKAN_LOGIN_GITHUB")).toBeUndefined();
   });
 
   test("shared profiles are never written by mikan, however the namespace is spelled", () => {
