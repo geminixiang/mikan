@@ -156,6 +156,7 @@ export interface NoticeRoute {
   readonly thread: string | undefined;
 }
 export interface NoticeRegistration extends NoticeRoute {
+  readonly fireId: string;
   readonly kind: Notice["kind"];
   readonly occurrence: string;
 }

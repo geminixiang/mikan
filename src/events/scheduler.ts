@@ -8,7 +8,7 @@ import { listRegisteredOffices, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress } from "../office/types.js";
-import { takeEventRegistration, eventRunId, officeEventsDir, parseEventPayload } from "./index.js";
+import { takeEventRegistration, eventRunId, officeEventsDir, parseStoredEvent } from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
@@ -17,6 +17,7 @@ const NODE_MAX_TIMEOUT_MS = 2 ** 31 - 1;
 interface Scheduled {
   address: OfficeAddress;
   filename: string;
+  registrationId: string;
   event: MikanEvent;
   timer?: NodeJS.Timeout;
   cron?: Cron;
@@ -42,8 +43,15 @@ export class EventScheduler implements EventScheduleSink {
       for (const filename of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
         const path = join(dir, filename);
         try {
-          const payload = parseEventPayload(readFileSync(path, "utf-8"), filename);
-          this.#scheduleRecord(office.address, { filename, payload, size: 0, mtimeMs: 0 });
+          const { payload, registrationId } = parseStoredEvent(
+            readFileSync(path, "utf-8"),
+            filename,
+          );
+          this.#scheduleRecord(
+            office.address,
+            { filename, payload, size: 0, mtimeMs: 0 },
+            registrationId ?? "legacy",
+          );
           loaded++;
         } catch (error) {
           log.logWarning(
@@ -87,10 +95,10 @@ export class EventScheduler implements EventScheduleSink {
   }
 
   scheduleRecord(record: EventRecord): void {
-    const address = takeEventRegistration(record);
-    if (address) this.#scheduleRecord(address, record);
+    const issued = takeEventRegistration(record);
+    if (issued) this.#scheduleRecord(issued.address, record, issued.registrationId);
   }
-  #scheduleRecord(address: OfficeAddress, record: EventRecord): void {
+  #scheduleRecord(address: OfficeAddress, record: EventRecord, registrationId: string): void {
     const key = this.key(address, record.filename);
     this.cancelKey(key);
     let event: MikanEvent;
@@ -104,6 +112,7 @@ export class EventScheduler implements EventScheduleSink {
     const entry: Scheduled = {
       address: Object.freeze({ ...address }),
       filename: record.filename,
+      registrationId,
       event,
     };
     switch (event.type) {
@@ -125,9 +134,10 @@ export class EventScheduler implements EventScheduleSink {
       }
       case "periodic":
         try {
-          entry.cron = new Cron(event.schedule, { timezone: event.timezone }, () =>
-            this.execute(entry, false),
-          );
+          entry.cron = new Cron(event.schedule, { timezone: event.timezone }, (cron) => {
+            const tick = cron.currentRun();
+            if (tick) this.execute(entry, false, tick.toISOString());
+          });
         } catch (error) {
           log.logWarning(`Invalid cron schedule for ${record.filename}`, String(error));
           this.removeFile(address, record.filename);
@@ -175,7 +185,7 @@ export class EventScheduler implements EventScheduleSink {
       throw new Error("event payload does not address its owning office");
     return { ...payload, platform, conversationKind: payload.conversationKind ?? "shared" };
   }
-  private execute(entry: Scheduled, deleteAfter = true): void {
+  private execute(entry: Scheduled, deleteAfter = true, tick?: string): void {
     const { event, address, filename } = entry,
       key = this.key(address, filename);
     this.scheduled.set(key, entry);
@@ -185,6 +195,7 @@ export class EventScheduler implements EventScheduleSink {
       thread: undefined,
       kind: "scheduled",
       occurrence: eventRunId(filename),
+      fireId: JSON.stringify([filename, entry.registrationId, tick]),
     });
     void deliver({ kind: "scheduled", text: buildEventPrompt(event) })
       .then((outcome) => {

@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { createWorkspace } from "../office/index.js";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { OfficeEventStore } from "../events/index.js";
@@ -21,7 +22,8 @@ test("the scheduler runs its stored occurrence and replies through the original 
   const queues: (() => Promise<void>)[] = [],
     replies = vi.fn(),
     messages: ConversationMessage[] = [];
-  const ports = noticeTransportRegistry();
+  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  const ports = noticeTransportRegistry(journal);
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;
@@ -61,10 +63,12 @@ test("the scheduler runs its stored occurrence and replies through the original 
       },
     }),
   });
+  await ports.ready("slack", connect);
   const scheduler = new EventScheduler(workspace, connect);
   onTestFinished(async () => {
     scheduler.stop();
     await runtime.shutdown();
+    journal.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const handback = vi.spyOn(runtime, "handleEvent");

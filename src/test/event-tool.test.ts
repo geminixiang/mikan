@@ -85,6 +85,7 @@ describe("createEventTool", () => {
     const files = readdirSync(officeEventsDir(own));
     expect(files).toEqual(["deploy-prod-1700000000000.json"]);
     expect(JSON.parse(readFileSync(join(officeEventsDir(own), files[0]!), "utf-8"))).toEqual({
+      registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       type: "immediate",
       platform: "slack",
       conversationId: "C123",
@@ -292,6 +293,7 @@ describe("createEventTool", () => {
       readFileSync(join(officeEventsDir(own), "followup-1700000000200.json"), "utf-8"),
     );
     expect(payload).toEqual({
+      registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       type: "one-shot",
       platform: "slack",
       conversationId: "C123",
@@ -381,6 +383,7 @@ describe("createEventTool", () => {
     expect(
       JSON.parse(readFileSync(join(officeEventsDir(own), "standup-1700000000300.json"), "utf-8")),
     ).toEqual({
+      registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       type: "periodic",
       platform: "slack",
       conversationId: "C123",

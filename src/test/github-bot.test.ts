@@ -1,3 +1,7 @@
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { noticeTransportRegistry } from "../runtime/registered-notice.js";
+import { EventScheduler } from "../events/scheduler.js";
+import { OfficeEventStore } from "../events/index.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -396,6 +400,57 @@ describe("GithubMessagingBot", () => {
           probe.close();
         }
         expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+  test.each(["restore first", "transport first"] as const)(
+    "restored GitHub notice reaches the native queue once: %s",
+    async (order) => {
+      const workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
+      const office = workspace.office(createOfficeAddress("github", CONVERSATION_ID));
+      office.ensure();
+      const store = new OfficeEventStore(office);
+      await store.create("alarm.json", {
+        type: "immediate",
+        platform: "github",
+        conversationId: CONVERSATION_ID,
+        text: "reminder",
+      });
+      const journal = startTurnJournal(join(workingDir, "notice.sqlite"));
+      const ports = noticeTransportRegistry(journal);
+      const dispatch = vi.fn(async () => undefined);
+      const scheduler = new EventScheduler(workspace, (lookup) => ports.connect(lookup, dispatch));
+      const bot = new GithubMessagingBot(
+        handler,
+        {
+          workspace,
+          token: AGENT_TOKEN,
+          policy: makePolicy(),
+          installNoticeTarget: (bind) => ports.install("github", bind),
+        },
+        client,
+      );
+      const ready = async () => {
+        await bot.start();
+        await ports.ready("github", (lookup) => ports.connect(lookup, dispatch));
+      };
+      try {
+        if (order === "restore first") {
+          scheduler.start();
+          await settleQueues();
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(await store.list()).toHaveLength(1);
+          await ready();
+        } else {
+          await ready();
+          scheduler.start();
+        }
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+        await vi.waitFor(async () => expect(await store.list()).toEqual([]));
+      } finally {
+        scheduler.stop();
+        await bot.stop();
+        journal.close();
       }
     },
   );
