@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { createIdentity } from "../identity/index.js";
+import { identityFixture } from "./identity-fixture.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
 let root: string;
@@ -31,6 +33,39 @@ afterEach(() => {
   for (const journal of journals.splice(0)) journal.close();
   rmSync(root, { recursive: true, force: true });
 });
+
+test.each(["settlement", "reset", "epoch"] as const)(
+  "retained restore loses personal authority after %s",
+  (reason) => {
+    const journal = boot();
+    const issuer = identityFixture();
+    const actual = issuer.interaction({
+      office: { platform: "slack", conversationId: receipt.privateOfficeId },
+      installation: receipt.installation,
+      user: receipt.ownerUserId,
+      peer: receipt.privatePeerId,
+      occurrence: receipt.occurrenceId,
+    });
+    const encodedCause = issuer.identity
+      .persistenceFor(issuer.identity.attestDM(actual))
+      .encodeCause();
+    const work = journal.start({ ...receipt, encodedCause })!;
+    const identity = createIdentity({
+      evidence: () => undefined,
+      hostRecords: journal.facts,
+      clock: Date.now,
+    });
+    const { restoreCause } = identity.recoveryFor(work.record);
+    expect(identity.isPersonal(restoreCause())).toBe(true);
+    if (reason === "settlement") expect(work.settle()).toBe(true);
+    else if (reason === "reset") expect(work.resetSession()).toBe(true);
+    else {
+      journal.close();
+      expect(boot().recover()).toHaveLength(1);
+    }
+    expect(identity.isPersonal(restoreCause())).toBe(false);
+  },
+);
 
 test("start is durable before effects; each epoch claims once and fences earlier holders", () => {
   const first = boot();

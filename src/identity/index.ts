@@ -172,10 +172,13 @@ export function createIdentity(deps: IdentityDeps): Identity {
       return Object.freeze({ encodeCause: () => encodeStored(bound) });
     },
     recoveryFor(record) {
-      const host = deps.hostRecords(record);
-      if (!host) throw new Error("identity: not a bound host record");
+      const initial = deps.hostRecords(record);
+      if (!initial) throw new Error("identity: not a bound host record");
+      const { office, installation, occurrence } = initial;
       return Object.freeze({
         restoreCause() {
+          const host = deps.hostRecords(record);
+          if (!host) return nonpersonal(office, installation, occurrence);
           const stored = decodeStored(host.stored);
           if (!stored || !stored.personal || stored.user === null) {
             return nonpersonal(host.office, host.installation, host.occurrence);
