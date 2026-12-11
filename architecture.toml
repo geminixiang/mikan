@@ -899,7 +899,18 @@ owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
 contract = ["src/infrastructure/types.ts#OwnedFileRead"]
 consumers = ["vault"]
-witness = "Vault's pinned file policy; no raw path, root or mode selection"
+witness = "Manager-approved provisionally, owner review pending. Vault's pinned file policy; no raw path, root or mode selection"
+tests = ["src/test/owned-files.test.ts"]
+
+[[concepts]]
+id = "infrastructure-owned-files-read-planned"
+name = "ownedFiles.read"
+owner = "infrastructure"
+meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+contract = []
+planned = ["ownedFiles.read(relativeRef)"]
+consumers = ["edge", "office", "run", "pi", "sandbox"]
+witness = "Planned bound port; not an import permission for these callers"
 tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
@@ -909,7 +920,18 @@ owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
 contract = ["src/infrastructure/types.ts#OwnedFileWrite"]
 consumers = ["vault"]
-witness = "Vault's pinned file policy; no raw path, root or mode selection"
+witness = "Manager-approved provisionally, owner review pending. Vault's pinned file policy; no raw path, root or mode selection"
+tests = ["src/test/owned-files.test.ts"]
+
+[[concepts]]
+id = "infrastructure-owned-files-write-atomic-planned"
+name = "ownedFiles.writeAtomic"
+owner = "infrastructure"
+meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+contract = []
+planned = ["ownedFiles.writeAtomic(relativeRef, bytes)"]
+consumers = ["edge", "office", "run", "pi", "sandbox"]
+witness = "Planned bound port; not an import permission for these callers"
 tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
@@ -919,7 +941,18 @@ owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
 contract = ["src/infrastructure/types.ts#OwnedFileAppend"]
 consumers = ["vault"]
-witness = "Vault's pinned file policy; no raw path, root or mode selection"
+witness = "Manager-approved provisionally, owner review pending. Vault's pinned file policy; no raw path, root or mode selection"
+tests = ["src/test/owned-files.test.ts"]
+
+[[concepts]]
+id = "infrastructure-owned-files-append-planned"
+name = "ownedFiles.append"
+owner = "infrastructure"
+meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+contract = []
+planned = ["ownedFiles.append(relativeRef, bytes)"]
+consumers = ["edge", "office", "run", "pi", "sandbox"]
+witness = "Planned bound port; not an import permission for these callers"
 tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
