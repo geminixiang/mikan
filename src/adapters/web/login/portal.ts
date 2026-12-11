@@ -27,9 +27,10 @@ import { PRODUCT_NAME } from "../../messages.js";
 import { DEFAULT_SHARED_PROFILE_READ_ONLY, defaultVaultTargetPath } from "../../../vault/index.js";
 import {
   GITHUB_ENV_KEYS,
-  GITHUB_LOGIN_ENV,
+  GITHUB_SIGN_IN_ONLY,
   githubLoginEnv,
   githubLoginKey,
+  isGithubEnvKey,
 } from "../../../vault/github-login.js";
 import type { VaultManager } from "../../../vault/types.js";
 
@@ -172,21 +173,6 @@ const SECRET_PRESETS: SecretPreset[] = [
         type: "password",
         placeholder: "sk-or-v1-...",
         helpText: "Used by OpenRouter SDKs and compatible model gateways.",
-      },
-    ],
-  },
-  {
-    id: "github_pat",
-    label: "GitHub PAT",
-    note: "Create a fine-grained or classic personal access token from GitHub Settings → Developer settings.",
-    fields: [
-      {
-        envKey: "GH_TOKEN",
-        envKeys: ["GH_TOKEN", "GITHUB_TOKEN"],
-        label: "GitHub Personal Access Token",
-        type: "password",
-        placeholder: "github_pat_...",
-        helpText: "One value will be written to both GH_TOKEN and GITHUB_TOKEN.",
       },
     ],
   },
@@ -758,7 +744,6 @@ function renderServiceLogo(kind: string): string {
     anthropic: { className: "anthropic", text: "AI" },
     gemini: { className: "gemini", text: "G" },
     openrouter: { className: "openrouter", text: "OR" },
-    github_pat: { className: "github", text: "GH" },
     vercel: { className: "vercel", text: "V" },
     sentry: { className: "sentry", text: "S" },
     manual: { className: "manual", text: ">_" },
@@ -1132,7 +1117,7 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
       const envKey = rawKey.trim();
       const credential = typeof rawValue === "string" ? rawValue.trim() : "";
       if (!isValidEnvKey(envKey)) return { error: `Invalid envKey format: ${rawKey}` };
-      if (envKey === GITHUB_LOGIN_ENV) return { error: `Reserved envKey: ${envKey}` };
+      if (isGithubEnvKey(envKey)) return { error: GITHUB_SIGN_IN_ONLY };
       if (!credential) return { error: `Missing value for envKey: ${envKey}` };
       updates[envKey] = credential;
     }
@@ -1143,7 +1128,7 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
   const envKey = data.envKey?.trim() ?? "";
   const credential = data.credential?.trim() ?? "";
   if (!isValidEnvKey(envKey)) return { error: "Invalid envKey format" };
-  if (envKey === GITHUB_LOGIN_ENV) return { error: `Reserved envKey: ${envKey}` };
+  if (isGithubEnvKey(envKey)) return { error: GITHUB_SIGN_IN_ONLY };
   if (!credential) return { error: "Missing required field: credential" };
   return { updates: { [envKey]: credential } };
 }
@@ -1292,6 +1277,10 @@ async function handleOAuthStart(
     jsonResponse(res, 400, { error: `Unsupported OAuth service: ${data.serviceId}` });
     return;
   }
+  if (service.id === "github" && !linkToken.ownVault) {
+    jsonResponse(res, 400, { error: GITHUB_SIGN_IN_ONLY });
+    return;
+  }
 
   const clientId = readEnv(service.clientIdEnvKey);
   const clientSecret = readEnv(service.clientSecretEnvKey);
@@ -1405,16 +1394,11 @@ function githubLoginUpdate(
   clientSecret: string,
   accessToken: string,
 ): { set: Record<string, string>; remove: readonly string[] } {
-  if (service.id !== "github") return { set: {}, remove: [] };
-  const key = linkToken.ownVault ? githubLoginKey(clientSecret) : undefined;
-  const set = key
-    ? githubLoginEnv(key, {
-        owner: `${linkToken.platform}/${linkToken.platformUserId}`,
-        vaultKey: linkToken.vaultId,
-        token: accessToken,
-      })
-    : {};
-  return { set: { GITHUB_TOKEN: accessToken, ...set }, remove: GITHUB_ENV_KEYS };
+  const key = githubLoginKey(clientSecret);
+  if (service.id !== "github" || !linkToken.ownVault || !key) return { set: {}, remove: [] };
+  const owner = `${linkToken.platform}/${linkToken.platformUserId}`;
+  const marker = githubLoginEnv(key, { owner, vaultKey: linkToken.vaultId, token: accessToken });
+  return { set: { GITHUB_TOKEN: accessToken, ...marker }, remove: GITHUB_ENV_KEYS };
 }
 
 interface StoreOAuthCredentialsOptions {

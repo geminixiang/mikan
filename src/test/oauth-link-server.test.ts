@@ -7,7 +7,7 @@ import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import type { NotifyFn } from "../adapters/web/login/types.js";
 import { FileVaultManager } from "../vault/index.js";
-import { GITHUB_LOGIN_ENV, githubLoginKey, githubLoginOwner } from "../vault/github-login.js";
+import { githubLoginKey, githubLoginOwner } from "../vault/github-login.js";
 
 const originalFetch = globalThis.fetch;
 const originalEnv = {
@@ -59,7 +59,7 @@ async function createFlow(
   stateDir: string,
   userId: string,
   notify: NotifyFn = async () => {},
-  ownVault = false,
+  ownVault = true,
 ): Promise<{
   server: Server;
   url: string;
@@ -403,11 +403,12 @@ describe("OAuth link server flows", () => {
     const ownState = (await startOAuth(own.url, own.token, "github")).searchParams.get("state");
     await originalFetch(`${own.url}/oauth/callback?state=${ownState}&code=own`);
 
-    const shared = await createFlow(servers, stateDir, "U261");
-    const sharedState = (await startOAuth(shared.url, shared.token, "github")).searchParams.get(
-      "state",
-    );
-    await originalFetch(`${shared.url}/oauth/callback?state=${sharedState}&code=shared`);
+    const shared = await createFlow(servers, stateDir, "U261", async () => {}, false);
+    const refused = await originalFetch(`${shared.url}/api/oauth/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: shared.url },
+      body: JSON.stringify({ token: shared.token, serviceId: "github" }),
+    });
 
     const key = githubLoginKey("github-client-secret");
     const ownEnv = own.vaultManager.resolve("vault-u260")?.env ?? {};
@@ -419,7 +420,8 @@ describe("OAuth link server flows", () => {
       JINA_API_KEY: "kept",
     });
     expect(ownEnv).not.toHaveProperty("GITHUB_OAUTH_REFRESH_TOKEN");
-    expect(shared.vaultManager.resolve("vault-u261")?.env).not.toHaveProperty(GITHUB_LOGIN_ENV);
+    expect(refused.status).toBe(400);
+    expect(shared.vaultManager.resolve("vault-u261")).toBeUndefined();
   });
 
   test("Google Workspace OAuth stores an authorized_user file mount", async () => {

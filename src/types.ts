@@ -54,17 +54,11 @@ export interface ConversationMessage {
   attachments?: { name: string; localPath: string }[];
   threadTs?: string;
   requestId?: string;
-  sender?: RunSender;
+  authority?: SenderAuthority;
+  senderDirectConversationId?: string;
 }
 
-export type RunTrigger = "message" | "other";
-
-export type EventOrigin = "message" | "platform_action";
-
-export interface RunSender {
-  trigger: RunTrigger;
-  directConversationId?: string;
-}
+export type SenderAuthority = "own_message" | "platform_action";
 
 export interface ReplaceResponseOptions {
   createOverflowLink?: () => string;
@@ -93,7 +87,6 @@ export interface MessagingInfo {
   trustModel?: PlatformTrustModel;
   continuesInterruptedRuns?: boolean;
   showsSuggestedReplies?: boolean;
-  linksPersonalLogin?: boolean;
   diagnostics?: {
     showUsageSummary?: boolean;
   };
@@ -111,8 +104,7 @@ export interface ConversationEvent {
   attachments?: { name: string; localPath: string }[];
   sessionKey?: string;
   requestId?: string;
-  origin?: EventOrigin;
-  continuedTrigger?: RunTrigger;
+  authority?: SenderAuthority;
 }
 
 export interface MessagingBot {

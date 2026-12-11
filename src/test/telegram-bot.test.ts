@@ -235,7 +235,6 @@ describe("TelegramMessagingBot sender DMs", () => {
       });
 
       await expect(bot.directConversationIdOf("12345")).resolves.toBe("12345");
-      expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
     } finally {
       rmSync(workingDir, { recursive: true, force: true });
     }
@@ -267,7 +266,7 @@ describe("TelegramMessagingBot /new routing", () => {
 
     expect(handler.handleNewCommand).not.toHaveBeenCalled();
     expect(handler.handleEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationKind, text: "/new", origin: "message" }),
+      expect.objectContaining({ conversationKind, text: "/new", authority: "own_message" }),
       bot,
       expect.any(Object),
     );
@@ -347,7 +346,7 @@ describe("TelegramMessagingBot message context", () => {
     await bot.stop();
 
     expect(handledEvent(handler).sessionKey).toBe("999:50");
-    expect(handledEvent(handler).origin).toBe("message");
+    expect(handledEvent(handler).authority).toBe("own_message");
   });
 
   test("group chat: reply uses threadTs in sessionKey", async () => {
@@ -832,7 +831,7 @@ describe("Telegram suggested replies", () => {
       conversationKind: "shared",
       sessionKey: "-100123:41",
       thread_ts: "500",
-      origin: "platform_action",
+      authority: "platform_action",
     });
     expect(answerCallbackQuery).toHaveBeenCalledWith("cb-1");
     expect(editMessageReplyMarkup).toHaveBeenCalledWith(-100123, 500, {

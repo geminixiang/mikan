@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { MessagingBot, ConversationResponder } from "../types.js";
+import type { MessagingBot, ConversationResponder, SenderAuthority } from "../types.js";
 import { MikanModels } from "../harness/models.js";
 import { AdminCommandHandler } from "../adapters/commands/admin.js";
 import { AutoReplyCommandHandler } from "../adapters/commands/auto-reply.js";
@@ -133,7 +133,7 @@ interface BuildContextArgs {
   commandText: string;
   privateConversation?: boolean;
   directConversation?: boolean;
-  platformAuthenticated?: boolean;
+  authority?: SenderAuthority;
   conversationId?: string;
   vaultConversationId?: string;
   bot?: MessagingBot;
@@ -171,7 +171,7 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     commandText: args.commandText,
     privateConversation: args.privateConversation ?? false,
     directConversation: args.directConversation ?? args.privateConversation ?? false,
-    platformAuthenticated: args.platformAuthenticated ?? true,
+    authority: "authority" in args ? args.authority : "own_message",
     messagingInfo: {
       name: args.platform ?? "slack",
       formattingGuide: "",
@@ -350,7 +350,7 @@ describe("AdminCommandHandler", () => {
     const ctx = buildContext({
       commandText: "/admin",
       privateConversation: true,
-      platformAuthenticated: false,
+      authority: undefined,
       services: { adminTokenStore: { create } },
     });
 
@@ -407,7 +407,7 @@ describe("LoginCommandHandler", () => {
     const ctx = buildContext({
       commandText: "/login",
       privateConversation: true,
-      platformAuthenticated: false,
+      authority: undefined,
       services: { linkTokenStore },
     });
 
@@ -618,6 +618,8 @@ describe("LoginCommandHandler", () => {
     );
     expect(remove).toHaveBeenCalledWith(officeKey(createOfficeAddress("slack", "C123")));
     expect(ctx.responder.responses[0]).toContain("Copied shared login profile `team-tools`");
+    expect(ctx.responder.responses[0]).toContain("GitHub keys are not copied");
+    expect(ctx.responder.responses[0]).toContain("/login in a direct message");
     expect(ctx.responder.responses[0]).toContain("will be recreated with the copied env");
   });
 

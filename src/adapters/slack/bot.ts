@@ -671,7 +671,6 @@ export class SlackMessagingBot implements MessagingBot {
       trustModel: "membership",
       continuesInterruptedRuns: true,
       showsSuggestedReplies: true,
-      linksPersonalLogin: true,
       formattingGuide:
         '## Slack Formatting\nWrite standard Markdown/GFM: **bold**, _italic_, ~~strike~~, `code`, fenced code blocks, [links](url), lists, and pipe tables (rendered as native Slack tables).\nDo NOT use Slack mrkdwn syntax like *single-asterisk bold* or <url|label> links.\n## Slack Rendering\n- The Slack adapter renders responses natively from standard Markdown. Answer in normal Markdown/GFM.\n- Markdown pipe tables are rendered as native Slack tables.\n- For interactive elements (buttons, select menus), use the slack_blockkit tool; user interactions arrive as "[Slack action] <action_id>: <value>" messages.\n',
       channels: this.getAllChannels().map((c) => ({ id: c.id, name: c.name })),
@@ -791,16 +790,16 @@ export class SlackMessagingBot implements MessagingBot {
       for (const sessionKey of sessionKeys) {
         const ref = parseSlackSessionKey(sessionKey);
         const threadTs = ref.kind === "thread" ? ref.threadTs : undefined;
-        const cause = await SessionStore.lastRunCause(office, sessionKey);
+        const sender = await SessionStore.lastRunSender(office, sessionKey);
         const direct = this.channelKindFor(channelId) === "im";
         this.enqueueContinuation({
           type: direct ? "dm" : "mention",
           conversationKind: direct ? "direct" : "shared",
           address: createOfficeAddress("slack", channelId),
           channel: channelId,
-          user: cause?.userId ?? "",
+          user: sender?.user ?? "",
           ts: continuedRunId(sessionKey),
-          continuedTrigger: cause?.trigger ?? "other",
+          authority: sender?.authority,
           thread_ts: threadTs,
           sessionKey,
           text: formatContinuingRun(this),
@@ -1023,7 +1022,7 @@ export class SlackMessagingBot implements MessagingBot {
       attachments: [],
       thread_ts: threadTs || undefined,
       sessionKey,
-      origin: "platform_action",
+      authority: "platform_action",
     });
 
     const context = this.createCommandAdapters({
@@ -1200,7 +1199,7 @@ export class SlackMessagingBot implements MessagingBot {
       channel: input.channel,
       files: input.message.files,
       requestId: input.id,
-      origin: input.typedByPerson ? "message" : undefined,
+      authority: input.authority,
     }) as SlackEvent & { sessionKey: string };
 
     const resumedRun =
@@ -1361,7 +1360,7 @@ export class SlackMessagingBot implements MessagingBot {
       thread_ts: threadTs || undefined,
       sessionKey,
       requestId: tap.id,
-      origin: "platform_action",
+      authority: "platform_action",
     });
 
     this.queues.get(await this.resolveQueueKey(channelId, sessionKey)).enqueue(async () => {
@@ -1378,7 +1377,7 @@ export class SlackMessagingBot implements MessagingBot {
           attachments: [],
           sessionKey,
           requestId: tap.id,
-          origin: "platform_action",
+          authority: "platform_action",
         }),
         channel: channelId,
         attachments: [],

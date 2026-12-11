@@ -191,7 +191,7 @@ describe("link server", () => {
       conversationId: "234",
       vaultId: "vault-u234",
       providerId: "",
-      ownVault: false,
+      ownVault: true,
     });
     const server = startTestWebServer(0, tokenStore, vaultManager, async () => {});
     servers.push(server);
@@ -235,7 +235,7 @@ describe("link server", () => {
       conversationId: "345",
       vaultId: "vault-u345",
       providerId: "",
-      ownVault: false,
+      ownVault: true,
     });
     const notify = vi.fn().mockResolvedValue(undefined);
     const server = startTestWebServer(0, tokenStore, vaultManager, notify);
@@ -318,12 +318,11 @@ describe("link server", () => {
     expect(html).toContain("Anthropic");
     expect(html).toContain("Gemini");
     expect(html).toContain("OpenRouter");
-    expect(html).toContain("GitHub PAT");
     expect(html).toContain("Vercel");
     expect(html).toContain("Sentry");
     expect(html).toContain("CLOUDFLARE_API_TOKEN");
     expect(html).toContain("GOOGLE_API_KEY");
-    expect(html).toContain("GITHUB_TOKEN");
+    expect(html).not.toContain("GITHUB_TOKEN");
     expect(html).toContain("VERCEL_PROJECT_ID");
     expect(html).toContain("SENTRY_AUTH_TOKEN");
     expect(html).toContain("Do not use the Global API Key.");
@@ -437,12 +436,12 @@ describe("link server", () => {
     const redeemDefault = await post("/api/link/complete", {
       token: toDefault.token,
       mode: "api_key",
-      env: { GH_TOKEN: "replaced" },
+      env: { SENTRY_ORG: "replaced" },
     });
     const redeemOther = await post("/api/link/complete", {
       token: toOther.token,
       mode: "api_key",
-      env: { GH_TOKEN: "other-profile" },
+      env: { SENTRY_ORG: "other-profile" },
     });
     process.env.MIKAN_LINK_URL = "https://portal.example.com";
     const adminDefault = await post(
@@ -469,6 +468,39 @@ describe("link server", () => {
     expect(adminDefault.status).toBe(403);
     expect(adminOther.status).toBe(200);
   });
+
+  test.each(["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OAUTH_ACCESS_TOKEN", "GITHUB_LOGIN"])(
+    "a link refuses to store %s, which only GitHub sign-in through /login in a DM writes",
+    async (envKey) => {
+      const stateDir = join(tmpdir(), `mikan-link-server-${Date.now()}-${Math.random()}`);
+      dirs.push(stateDir);
+      const vaultManager = new FileVaultManager(stateDir);
+      const tokenStore = new InMemoryLinkTokenStore();
+      const token = tokenStore.create({
+        platform: "telegram",
+        platformUserId: "U892",
+        conversationId: "892",
+        vaultId: "vault-u892",
+        providerId: "",
+        ownVault: true,
+      });
+      const server = startTestWebServer(0, tokenStore, vaultManager, async () => {});
+      servers.push(server);
+      await waitForListening(server);
+
+      const response = await originalFetch(`${baseUrl(server)}/api/link/complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: baseUrl(server) },
+        body: JSON.stringify({ token: token.token, mode: "api_key", env: { [envKey]: "value" } }),
+      });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: expect.stringContaining("/login in a direct message"),
+      });
+      expect(vaultManager.resolve("vault-u892")).toBeUndefined();
+    },
+  );
 
   test("a link cannot write the GitHub login marker itself", async () => {
     const stateDir = join(tmpdir(), `mikan-link-server-${Date.now()}-${Math.random()}`);
@@ -531,20 +563,16 @@ describe("link server", () => {
         env: {
           GEMINI_API_KEY: "AIza-test-gemini-key",
           GOOGLE_API_KEY: "AIza-test-gemini-key",
-          GH_TOKEN: "github_pat_test",
-          GITHUB_TOKEN: "github_pat_test",
         },
       }),
     });
     const body = (await response.json()) as { message: string };
 
     expect(response.status).toBe(200);
-    expect(body.message).toContain("4 secrets stored successfully in vault");
+    expect(body.message).toContain("2 secrets stored successfully in vault");
     expect(vaultManager.resolve("vault-u888")?.env).toMatchObject({
       GEMINI_API_KEY: "AIza-test-gemini-key",
       GOOGLE_API_KEY: "AIza-test-gemini-key",
-      GH_TOKEN: "github_pat_test",
-      GITHUB_TOKEN: "github_pat_test",
     });
     expect(notify).toHaveBeenCalledWith(
       "telegram",

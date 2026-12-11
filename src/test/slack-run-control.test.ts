@@ -458,17 +458,21 @@ test("a continued run acts as the user who started it, whatever the log says", a
 test.each([
   [
     "a person's own message",
-    { messageId: "1.000001", userId: "U1", trigger: "message" },
-    "message",
+    { messageId: "1.000001", userId: "U1", authority: "own_message" },
+    "own_message",
   ],
   [
-    "a session link, button, or schedule",
-    { messageId: "1.000001", userId: "U1", trigger: "other" },
-    "other",
+    "a button or slash command",
+    { messageId: "1.000001", userId: "U1", authority: "platform_action" },
+    "platform_action",
   ],
-  ["a cause recorded before triggers were", { messageId: "1.000001", userId: "U1" }, "other"],
-  ["an unknown trigger value", { messageId: "1.000001", userId: "U1", trigger: "person" }, "other"],
-])("a run resumed after a restart keeps the trigger of %s", async (_case, cause, trigger) => {
+  ["a session link or schedule", { messageId: "1.000001", userId: "U1" }, undefined],
+  [
+    "an unknown authority value",
+    { messageId: "1.000001", userId: "U1", authority: "person" },
+    undefined,
+  ],
+])("a run resumed after a restart keeps the authority of %s", async (_case, cause, authority) => {
   const sessionKey = "D123:1700000000.000001";
   await interruptRun(sessionKey, cause);
   faux.setResponses([fauxAssistantMessage("continued result")]);
@@ -479,7 +483,7 @@ test.each([
     expect(handled.mock.calls[0]?.[0]).toMatchObject({
       sessionKey,
       user: "U1",
-      continuedTrigger: trigger,
+      authority,
     });
   } finally {
     await restarted.stop();

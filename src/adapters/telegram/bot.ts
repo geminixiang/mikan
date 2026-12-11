@@ -185,7 +185,6 @@ export class TelegramMessagingBot implements MessagingBot {
       name: "telegram",
       trustModel: "membership",
       showsSuggestedReplies: true,
-      linksPersonalLogin: true,
       formattingGuide:
         "## Telegram Formatting (Markdown)\nWrite ordinary Markdown — headings, lists, tables, code fences, quotes and links all render natively. Nothing needs converting by hand.",
       channels: [],
@@ -380,7 +379,7 @@ export class TelegramMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: tapped.text,
-      origin: "platform_action",
+      authority: "platform_action",
     }) as TelegramEvent;
 
     await processMessageIntake({
@@ -445,7 +444,7 @@ export class TelegramMessagingBot implements MessagingBot {
             userName: mc.userName,
             text: commandText,
             attachments: [],
-            origin: "message",
+            authority: "own_message",
           }) as TelegramEvent;
           this.logToFile(mc.chatId, {
             date: new Date(mc.msg.date * 1000).toISOString(),
@@ -482,7 +481,7 @@ export class TelegramMessagingBot implements MessagingBot {
           user: mc.userId,
           userName: mc.userName,
           text: cleanedText,
-          origin: "message",
+          authority: "own_message",
         }) as TelegramEvent;
 
         await processMessageIntake({

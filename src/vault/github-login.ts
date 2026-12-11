@@ -13,6 +13,12 @@ export const GITHUB_ENV_KEYS = [
   GITHUB_LOGIN_ENV,
 ] as const;
 const GITHUB_ENV_KEY_SET = new Set<string>(GITHUB_ENV_KEYS);
+export const GITHUB_SIGN_IN_ONLY =
+  "GitHub credentials are stored only by GitHub sign-in through /login in a direct message to the bot.";
+
+export function isGithubEnvKey(key: string): boolean {
+  return GITHUB_ENV_KEY_SET.has(key);
+}
 const LOGIN_KEY_LABEL = "mikan github-login marker v1";
 
 export function githubLoginKey(secret: string | undefined): Buffer | undefined {
@@ -67,8 +73,8 @@ export function githubLoginToken(
     : undefined;
 }
 
-function withoutGithubEnv(env: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !GITHUB_ENV_KEY_SET.has(key)));
+export function withoutGithubEnv(env: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !isGithubEnvKey(key)));
 }
 
 export interface GithubEnvForRunOptions {

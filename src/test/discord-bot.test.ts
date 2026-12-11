@@ -197,7 +197,6 @@ describe("DiscordMessagingBot sender DMs", () => {
       await expect(bot.directConversationIdOf("U1")).resolves.toBeUndefined();
       expect(fetchUser).toHaveBeenCalledWith("U1");
       expect(createDM).not.toHaveBeenCalled();
-      expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
     } finally {
       rmSync(workingDir, { recursive: true, force: true });
     }
@@ -288,7 +287,7 @@ describe("DiscordMessagingBot message routing", () => {
     });
     const event = firstHandledEvent(handler);
     expect(event.sessionKey).toBe("DM1");
-    expect(event.origin).toBe("message");
+    expect(event.authority).toBe("own_message");
   });
 
   test("uses a persistent top-level session key for shared channels", async () => {
@@ -515,7 +514,7 @@ describe("DiscordMessagingBot message routing", () => {
       conversationKind: "shared",
       sessionKey: "C1",
       text: "/session",
-      origin: "platform_action",
+      authority: "platform_action",
     });
     expect(interaction.reply).toHaveBeenCalledWith({
       content: "session link",

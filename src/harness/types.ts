@@ -1,4 +1,4 @@
-import type { ActorContext, OfficeAddress } from "../types.js";
+import type { ActorContext, OfficeAddress, SenderAuthority } from "../types.js";
 import type { GithubIdentity } from "../vault/types.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
@@ -47,7 +47,7 @@ export interface BuildSystemPromptOptions {
 
 interface GithubRunIdentity {
   identity: GithubIdentity;
-  ownMessage: boolean;
+  authority?: SenderAuthority;
 }
 
 export interface RunnerSessionState {

@@ -8,7 +8,7 @@ export class AdminCommandHandler implements CommandHandler {
   async tryHandle(context: CommandContext): Promise<boolean> {
     if (!matchCommand(context.commandText, ADMIN_COMMANDS, { stripMention: true })) return false;
 
-    if (!context.platformAuthenticated) {
+    if (!context.authority) {
       await replySummary(context, "Admin", [
         "`/admin` only works when you send it in the chat app itself, not through a link or a button.",
       ]);

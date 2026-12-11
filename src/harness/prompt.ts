@@ -361,7 +361,7 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 }
 
 function githubIdentityLine(input: BuildSystemPromptOptions): string | undefined {
-  const { github, platform } = input;
+  const { github } = input;
   if (!github) return undefined;
   if (github.identity === "sender") {
     return "GitHub: `GH_TOKEN` in this run is the token the sender linked through mikan's GitHub login with `/login`, so `gh` and `git` act as that GitHub account and what you write on GitHub appears under it.";
@@ -370,13 +370,10 @@ function githubIdentityLine(input: BuildSystemPromptOptions): string | undefined
     github.identity === "none"
       ? "no GitHub token is available"
       : "`GH_TOKEN` is the deployment's shared GitHub token, which may be read-only";
-  if (!github.ownMessage) {
+  if (github.authority !== "own_message") {
     return `GitHub: this run was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command), so it never acts as a person; ${available}.`;
   }
-  const login = platform.linksPersonalLogin
-    ? " When the sender needs a GitHub write (a comment, review, issue, push, or pull request) or GitHub refuses one, tell them to send `/login` to the bot in a direct message and link their GitHub account, then ask again so it runs as them."
-    : "";
-  return `GitHub: this run does not act as the sender; ${available}.${login}`;
+  return `GitHub: this run does not act as the sender; ${available}. When the sender needs a GitHub write (a comment, review, issue, push, or pull request) or GitHub refuses one, tell them to send \`/login\` to the bot in a direct message and link their GitHub account, then ask again so it runs as them.`;
 }
 
 function buildCredentialsPrompt(input: BuildSystemPromptOptions): string {

@@ -2,6 +2,7 @@ import * as log from "../../log.js";
 import { DEFAULT_SHARED_PROFILE_READ_ONLY, sharedVaultKey } from "../../vault/index.js";
 import {
   GITHUB_ENV_KEYS,
+  GITHUB_SIGN_IN_ONLY,
   githubLoginKeyFromEnv,
   githubLoginOwner,
 } from "../../vault/github-login.js";
@@ -72,7 +73,7 @@ export class LoginCommandHandler implements CommandHandler {
     const parsed = parseLoginCommand(context.commandText);
     if (!parsed) return false;
 
-    if (!context.platformAuthenticated) {
+    if (!context.authority) {
       await replySummary(context, "Vault", [
         "`/login` only works when you send it in the chat app itself, not through a link or a button.",
       ]);
@@ -133,6 +134,7 @@ async function copySharedProfile(context: CommandContext, name: string): Promise
       `Copied shared login profile \`${name}\` into this conversation.`,
       "Shared values overwrite matching conversation values; conversation-only values are kept.",
       `Copied: ${result.envKeysCopied} env key(s), ${result.filesCopied} file(s).`,
+      `GitHub keys are not copied. ${GITHUB_SIGN_IN_ONLY}`,
       ...(refreshNote ? [refreshNote] : []),
     ]);
   } catch (error) {

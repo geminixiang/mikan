@@ -50,7 +50,7 @@ import type {
   ResponseUsage,
 } from "./types.js";
 import { RUN_CAUSE_CUSTOM_TYPE } from "./types.js";
-import type { RunTrigger } from "../types.js";
+import type { ConversationEvent, SenderAuthority } from "../types.js";
 import { loadMcpTools } from "../harness/mcp.js";
 import { addUsage, createEmptyUsage, sumUsageState } from "../harness/session.js";
 import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harness/types.js";
@@ -547,13 +547,10 @@ async function parentSessionId(
   return records.find((record) => record.conversationId === parent.conversationId)?.id;
 }
 
-export interface RunCause {
-  userId: string;
-  trigger: RunTrigger;
-}
-
-function recordedTrigger(data: Record<string, unknown>): RunTrigger {
-  return data.trigger === "message" ? "message" : "other";
+function recordedAuthority(data: Record<string, unknown>): SenderAuthority | undefined {
+  return data.authority === "own_message" || data.authority === "platform_action"
+    ? data.authority
+    : undefined;
 }
 
 function isRunCause(record: EntryRecord, messageId?: string): boolean {
@@ -973,7 +970,10 @@ export class SessionStore implements SessionInspection {
     }
   }
 
-  static async lastRunCause(office: Office, key: string): Promise<RunCause | undefined> {
+  static async lastRunSender(
+    office: Office,
+    key: string,
+  ): Promise<Pick<ConversationEvent, "user" | "authority"> | undefined> {
     if (!existsSync(office.sessionsPath)) return undefined;
     return withOfficeStorage(office, async (storage) => {
       const session = await lookupSession(storage, key);
@@ -983,7 +983,7 @@ export class SessionStore implements SessionInspection {
       );
       const data = cause && CustomSessionEntry.is(cause) ? cause.data.data : undefined;
       if (!isRecord(data) || typeof data.userId !== "string") return undefined;
-      return { userId: data.userId, trigger: recordedTrigger(data) };
+      return { user: data.userId, authority: recordedAuthority(data) };
     });
   }
 

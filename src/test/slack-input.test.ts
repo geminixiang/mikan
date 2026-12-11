@@ -98,14 +98,14 @@ describe("normalizeSlackMessage", () => {
   test("only a message the person typed and Slack delivered live carries their own authority", () => {
     const typed = (message: SlackRawMessage, delivery: "live" | "history" = "live") =>
       normalize({ ts: "1.000001", user: "U1", text: "push it", ...message }, { delivery })
-        ?.typedByPerson;
+        ?.authority;
 
-    expect(typed({})).toBe(true);
-    expect(typed({}, "history")).toBe(false);
-    expect(typed({ bot_id: "B0OTHER" })).toBe(false);
-    expect(typed({ app_id: "A0OTHER" })).toBe(false);
-    expect(typed({ bot_profile: { id: "B0OTHER" } })).toBe(false);
-    expect(typed({ subtype: "file_share" })).toBe(false);
+    expect(typed({})).toBe("own_message");
+    expect(typed({}, "history")).toBeUndefined();
+    expect(typed({ bot_id: "B0OTHER" })).toBeUndefined();
+    expect(typed({ app_id: "A0OTHER" })).toBeUndefined();
+    expect(typed({ bot_profile: { id: "B0OTHER" } })).toBeUndefined();
+    expect(typed({ subtype: "file_share" })).toBeUndefined();
   });
 
   test("another app's message is a bot input; a person posting through an app stays a person", () => {
@@ -116,7 +116,7 @@ describe("normalizeSlackMessage", () => {
       expect.objectContaining({ sender: "bot" }),
     );
     expect(normalize({ ts: "1.000001", bot_id: "B0OTHER", user: "U1", text: "posted" })).toEqual(
-      expect.objectContaining({ sender: "human", typedByPerson: false }),
+      expect.objectContaining({ sender: "human", authority: undefined }),
     );
   });
 
@@ -143,7 +143,7 @@ function input(overrides: Partial<SlackInput> = {}): SlackInput {
     delivery: "live",
     kind: "message",
     sender: "human",
-    typedByPerson: true,
+    authority: "own_message",
     user: "U1",
     text: "hello",
     mentionsMe: false,

@@ -442,7 +442,7 @@ describe("Slack status transport", () => {
 });
 
 describe("SlackMessagingBot sender DMs", () => {
-  test("finds only a DM that already exists, caches it, and links personal logins", async () => {
+  test("finds only a DM that already exists and caches it", async () => {
     const workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-dm-"));
     try {
       createGlobalSettingsFile(workingDir);
@@ -462,7 +462,6 @@ describe("SlackMessagingBot sender DMs", () => {
       for (const [args] of vi.mocked(web.conversations.open).mock.calls) {
         expect(args).toEqual({ users: "U123", prevent_creation: true });
       }
-      expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
     } finally {
       rmSync(workingDir, { recursive: true, force: true });
     }
@@ -516,7 +515,7 @@ describe("SlackMessagingBot slash commands", () => {
       user: "U123",
       text: "/pi-login github",
       sessionKey: "C123",
-      origin: "platform_action",
+      authority: "platform_action",
     });
     expect(calledMessagingBot).toBe(bot);
 

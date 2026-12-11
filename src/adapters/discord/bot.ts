@@ -192,7 +192,6 @@ export class DiscordMessagingBot implements MessagingBot {
     return {
       name: "discord",
       trustModel: "membership",
-      linksPersonalLogin: true,
       formattingGuide:
         "## Discord Formatting (Markdown)\nBold: **text**, Italic: *text*, Code: `code`, Block: ```language\ncode```\nLinks: [text](url), Spoiler: ||text||, Headings: # ## ###\nWrite ordinary Markdown, including tables — the adapter converts anything Discord cannot render. Use code blocks for code.",
       channels: this.getAllChannels(),
@@ -528,7 +527,7 @@ export class DiscordMessagingBot implements MessagingBot {
         user: interaction.user.id,
         text: commandText,
         attachments: [],
-        origin: "platform_action",
+        authority: "platform_action",
       });
 
       await this.handler.handleEvent(event, this, context);
@@ -599,7 +598,7 @@ export class DiscordMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: cleanedText,
-      origin: "message",
+      authority: "own_message",
     }) as DiscordEvent;
 
     await processMessageIntake({

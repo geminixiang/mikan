@@ -19,9 +19,9 @@ change in a minor release.
 
 - GitHub credentials follow the sender ([ADR 0037](docs/adr/0037-github-credentials-follow-the-sender.md)).
   - A GitHub account linked through GitHub OAuth `/login` in a DM applies to runs started by its owner's own message, in DMs, channels, and threads, when mikan can find their DM with the bot. On Discord after a restart, that is a DM the bot has seen since. Session links, buttons, slash commands, interactions, app-posted Slack messages, and Slack messages answered from history never use it.
-  - Every other run gets only the `sandbox.defaultSharedVault` profile's GitHub token, or none. Scheduled events, job notices, and resumed runs without a provable human origin never use a personal login.
+  - Every other run gets only the `sandbox.defaultSharedVault` profile's GitHub token, or none. Scheduled events, job notices, and resumed runs without a recorded own-message authority never use a personal login.
   - The system prompt tells the agent whose GitHub token a run has, how a sender links their own, and never to copy credentials into files.
-- **Breaking:** `GH_TOKEN`, `GITHUB_TOKEN`, and the other GitHub keys stored in a conversation's own vault no longer reach the sandbox. This covers admin links, `/login copy`, pasted tokens, and GitHub logins made before this release.
+- **Breaking:** `GH_TOKEN`, `GITHUB_TOKEN`, and the other GitHub keys stored in a conversation's own vault no longer reach the sandbox. This covers admin links, `/login copy`, pasted tokens, and GitHub logins made before this release. The login portal now refuses to store GitHub keys, GitHub sign-in works only for your own DM, the GitHub token preset is removed, and `/login copy` and the default-profile copy into new conversations leave GitHub keys behind.
   - Link again with GitHub OAuth `/login` in a DM, or move a deployment-wide token into the `defaultSharedVault` profile.
   - Personal logins need `GITHUB_OAUTH_CLIENT_SECRET`, which also authenticates them. Rotating it ends every login.
 - **Breaking:** the `sandbox.defaultSharedVault` profile is read-only from chat and the portals.

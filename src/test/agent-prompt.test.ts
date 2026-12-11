@@ -14,7 +14,7 @@ import { normalizeAttachRuntimePath } from "../harness/tools/attach.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
-import type { MessagingInfo } from "../types.js";
+import type { MessagingInfo, SenderAuthority } from "../types.js";
 
 const NO_SCRATCH = { folders: [], omitted: 0 };
 
@@ -243,33 +243,35 @@ describe("sandbox environment description", () => {
   test("tells the agent whose GitHub account a run has and how a sender links their own", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const build = (
-      github: { identity: "sender" | "shared" | "none"; ownMessage: boolean },
-      platform: MessagingInfo = { ...PLATFORM, linksPersonalLogin: true },
-    ) =>
+    const build = (github: {
+      identity: "sender" | "shared" | "none";
+      authority?: SenderAuthority;
+    }) =>
       buildSystemPrompt({
         workspacePath: workspaceDir,
         office,
         memory: "(no memory)",
-        platform,
+        platform: PLATFORM,
         skills: [],
         projection: resolveWorkspaceProjection(office),
         scratch: NO_SCRATCH,
         github,
       });
 
-    const own = build({ identity: "sender", ownMessage: true });
+    const own = build({ identity: "sender", authority: "own_message" });
     expect(own).toContain("the token the sender linked through mikan's GitHub login");
     expect(own).not.toContain("direct message");
 
-    const shared = build({ identity: "shared", ownMessage: true });
+    const shared = build({ identity: "shared", authority: "own_message" });
     expect(shared).toContain("may be read-only");
     expect(shared).toContain("send `/login` to the bot in a direct message");
 
-    expect(build({ identity: "none", ownMessage: true })).toContain("no GitHub token is available");
-    expect(build({ identity: "shared", ownMessage: true }, PLATFORM)).not.toContain("/login");
+    expect(build({ identity: "none", authority: "own_message" })).toContain(
+      "no GitHub token is available",
+    );
+    expect(build({ identity: "shared", authority: "platform_action" })).not.toContain("/login");
 
-    const unattended = build({ identity: "shared", ownMessage: false });
+    const unattended = build({ identity: "shared", authority: undefined });
     expect(unattended).toContain("not started by the sender's own chat message");
     expect(unattended).not.toContain("/login");
   });

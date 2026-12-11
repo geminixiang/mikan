@@ -13,6 +13,7 @@ import type {
   OfficeAddress,
   PlatformName,
   RunnerCacheControl,
+  SenderAuthority,
   SessionViewTokenStoreLike,
   DesktopTokenStoreLike,
   OpenDesktop,
@@ -86,7 +87,7 @@ export interface CommandContext {
   commandText: string;
   privateConversation: boolean;
   directConversation: boolean;
-  platformAuthenticated: boolean;
+  authority?: SenderAuthority;
   messagingInfo: MessagingInfo;
   services: CommandServices;
 }

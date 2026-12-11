@@ -223,6 +223,22 @@ describe("FileVaultManager", () => {
     }
   });
 
+  test("copySharedVaultTo leaves every GitHub key behind, since runs read the shared token live", () => {
+    const sharedDir = join(vaultsDir, "shared", "team-tools");
+    mkdirSync(sharedDir, { recursive: true });
+    writeFileSync(
+      join(sharedDir, "env"),
+      "GH_TOKEN=shared\nGITHUB_TOKEN=shared\nGITHUB_OAUTH_ACCESS_TOKEN=shared\nSENTRY_ORG=example\n",
+    );
+
+    const result = new FileVaultManager(tmpDir).copySharedVaultTo("team-tools", "c123");
+
+    expect(result.envKeysCopied).toBe(1);
+    expect(parseEnvFile(readFileSync(join(vaultsDir, "c123", "env"), "utf-8"))).toEqual({
+      SENTRY_ORG: "example",
+    });
+  });
+
   test("copySharedVaultTo preserves explicit mount targets", () => {
     const mgr = new FileVaultManager(tmpDir);
     mgr.upsertFile("shared/team-tools", "custom.json", "secret", "/opt/provider/credentials.json");
@@ -445,7 +461,7 @@ describe("ActorExecutionResolver image mode", () => {
 
   test("github conversations never inherit the default shared vault", async () => {
     mkdirSync(join(vaultsDir, "shared", "claw"), { recursive: true });
-    writeFileSync(join(vaultsDir, "shared", "claw", "env"), "GH_TOKEN=ambient\n");
+    writeFileSync(join(vaultsDir, "shared", "claw", "env"), "SENTRY_ORG=ambient\n");
     writeFileSync(
       join(tmpDir, "settings.json"),
       JSON.stringify({
@@ -470,7 +486,7 @@ describe("ActorExecutionResolver image mode", () => {
         join(vaultsDir, officeKey(createOfficeAddress("slack", "D999")), "env"),
         "utf-8",
       ),
-    ).toContain("GH_TOKEN=ambient");
+    ).toContain("SENTRY_ORG=ambient");
   });
 
   test("does not copy the default shared vault over an existing image sandbox vault", async () => {
@@ -614,7 +630,7 @@ describe("the default shared profile", () => {
     expect(() => vault.deleteSharedVault("team")).toThrow(/read-only/);
     expect(() => vault.copySharedVaultTo("other", "shared/team")).toThrow(/read-only/);
     expect(vault.resolve("shared/team")?.env).toEqual({ GH_TOKEN: "shared-read-only" });
-    expect(vault.copySharedVaultTo("team", office).envKeysCopied).toBe(1);
+    expect(vault.copySharedVaultTo("team", office).envKeysCopied).toBe(0);
   });
 
   test("protects every shared profile while the settings cannot be read", () => {
