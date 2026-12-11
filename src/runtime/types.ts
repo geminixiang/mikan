@@ -120,6 +120,13 @@ export interface SessionStateOptions {
 }
 
 export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
+  notices?: {
+    connect(
+      lookup: NoticeLookup,
+      execute: (message: ConversationMessage) => Promise<string | undefined>,
+    ): ReturnType<ConnectNotices>;
+    install(connect: ConnectNotices): void;
+  };
   retireEngine?(instance: string): void;
   models: MikanModels;
   eventScheduler?: () => EventScheduleSink | undefined;
@@ -136,6 +143,36 @@ export interface ConversationRuntime
 }
 
 export type PlatformTrustModel = "membership" | "open-trigger";
+
+export type QueueOutcome = "accepted" | "full" | "closed";
+export interface Notice {
+  readonly kind: "scheduled" | "job-completed";
+  readonly text: string;
+}
+export type Deliver = (notice: Notice) => Promise<QueueOutcome>;
+export interface NoticeRoute {
+  readonly address: OfficeAddress;
+  readonly sessionKey: string;
+  readonly thread: string | undefined;
+}
+export interface NoticeRegistration extends NoticeRoute {
+  readonly kind: Notice["kind"];
+  readonly occurrence: string;
+}
+export interface NoticeTarget {
+  readonly kind: ConversationKind;
+  offer(commit: () => Promise<void>): QueueOutcome;
+  reply(text: string): Promise<void>;
+}
+export type BindNoticeTarget = (
+  inspect: (actual: RegisteredDestination) => NoticeRoute | undefined,
+) => (actual: RegisteredDestination) => NoticeTarget | undefined;
+declare const destination: unique symbol;
+export interface RegisteredDestination {
+  readonly [destination]: true;
+}
+export type NoticeLookup = (actual: RegisteredDestination) => NoticeRegistration | undefined;
+export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestination) => Deliver;
 
 export interface PublicInput {
   conversation: string;

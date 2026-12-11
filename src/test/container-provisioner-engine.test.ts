@@ -1,3 +1,4 @@
+import { observeNotices } from "./notice-observer.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -89,7 +90,9 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
     const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
     const jobs = new BackgroundJobs(
       workspace,
-      { slack: { enqueueEvent } as Pick<MessagingBot, "enqueueEvent"> as MessagingBot },
+      observeNotices({
+        slack: { enqueueEvent } as Pick<MessagingBot, "enqueueEvent"> as MessagingBot,
+      }),
       { containers: sandbox, limitMs: 60_000, now: () => now },
     );
     const sleeping = () =>

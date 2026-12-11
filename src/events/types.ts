@@ -20,7 +20,7 @@ export interface EventStore {
 }
 
 export interface EventScheduleSink {
-  scheduleRecord(address: OfficeAddress, record: EventRecord): void;
+  scheduleRecord(record: EventRecord): void;
   cancelRecord(address: OfficeAddress, filename: string): void;
 }
 

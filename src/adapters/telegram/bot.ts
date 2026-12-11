@@ -100,6 +100,16 @@ export class TelegramMessagingBot implements MessagingBot {
 
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
+    options.installNoticeTarget?.(
+      this.queues.noticeTarget({
+        platform: "telegram",
+        closed: () => this.stopped,
+        kind: this.conversationKindOf.bind(this),
+        post: this.postMessage.bind(this),
+        postInThread: (channel, thread, text) =>
+          this.postReply(Number(channel), Number(thread), text),
+      }),
+    );
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("telegram", options.connectPublic, () => this.botUserId)
       : undefined;
