@@ -2,9 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
-import ts from "typescript";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
+import ts from "typescript";
 
 export const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -22,6 +22,7 @@ const ConceptSchema = Type.Object({
   owner: Type.String(),
   meaning: Type.String(),
   contract: Type.Array(Type.String()),
+  planned: Type.Optional(Type.Array(Type.String())),
   consumers: Type.Array(Type.String()),
   tests: Type.Array(Type.String()),
 });
@@ -37,6 +38,7 @@ const ArchitectureMapSchema = Type.Object({
   schema_version: Type.Literal("2"),
   system: Type.Literal("mikan"),
   composition_root: Type.String(),
+  config_reader: Type.String(),
   blocks: Type.Array(BlockSchema),
   concepts: Type.Array(ConceptSchema),
   allowances: Type.Optional(Type.Array(AllowanceSchema)),
@@ -44,13 +46,7 @@ const ArchitectureMapSchema = Type.Object({
 
 export type ArchitectureMap = Static<typeof ArchitectureMapSchema>;
 
-export interface SymbolUse {
-  consumer: string;
-  consumerBlock: string;
-  definer: string;
-  ownerBlock: string;
-  symbol: string;
-}
+export const INFRASTRUCTURE = "infrastructure";
 
 export function readArchitectureMap(text?: string): ArchitectureMap {
   const raw = text ?? readFileSync(join(repositoryRoot, "architecture.toml"), "utf8");
@@ -62,10 +58,6 @@ export function readArchitectureMap(text?: string): ArchitectureMap {
   return value;
 }
 
-function toRepositoryPath(path: string): string {
-  return relative(repositoryRoot, path).split(sep).join("/");
-}
-
 function walk(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
@@ -74,9 +66,9 @@ function walk(directory: string): string[] {
   });
 }
 
-export function productionFiles(): string[] {
-  return walk(join(repositoryRoot, "src"))
-    .map(toRepositoryPath)
+export function productionFiles(root = repositoryRoot): string[] {
+  return walk(join(root, "src"))
+    .map((path) => relative(root, path).split(sep).join("/"))
     .filter((file) => !file.startsWith("src/test/") && !file.startsWith("src/content/"))
     .toSorted();
 }
@@ -91,85 +83,452 @@ export function blocksOf(map: ArchitectureMap, file: string): string[] {
     .map((block) => block.id);
 }
 
-function declarationOf(checker: ts.TypeChecker, node: ts.Node) {
-  let symbol = checker.getSymbolAtLocation(node);
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  const declaration = symbol?.declarations?.[0];
-  if (!symbol || !declaration) return undefined;
-  return { file: toRepositoryPath(declaration.getSourceFile().fileName), symbol: symbol.name };
+export function mayConsume(map: ArchitectureMap, consumer: string, owner: string): boolean {
+  if (owner === INFRASTRUCTURE) return consumer !== INFRASTRUCTURE;
+  return map.blocks.find((block) => block.id === consumer)?.consumes.includes(owner) ?? false;
 }
 
-export function symbolUses(map: ArchitectureMap, files = productionFiles()): SymbolUse[] {
+function contractFor(map: ArchitectureMap, owner: string, consumer: string): Set<string> {
+  return new Set(
+    map.concepts
+      .filter((concept) => concept.owner === owner && concept.consumers.includes(consumer))
+      .flatMap((concept) => concept.contract),
+  );
+}
+
+const MODULE_LOAD = "*load";
+const NAMESPACE_ESCAPE = "*namespace";
+
+export interface ScanResult {
+  violations: string[];
+  ambientReaders: string[];
+}
+
+interface Scanner {
+  root: string;
+  map: ArchitectureMap;
+  checker: ts.TypeChecker;
+  program: ts.Program;
+  found: Set<string>;
+}
+
+const repoPath = (scanner: Scanner, fileName: string) =>
+  relative(scanner.root, fileName).split(sep).join("/");
+
+function blockOfFile(scanner: Scanner, file: string): string | undefined {
+  const [block] = blocksOf(scanner.map, file);
+  return block;
+}
+
+function moduleFile(scanner: Scanner, from: ts.SourceFile, specifier: string): string | undefined {
+  const resolved = ts.resolveModuleName(
+    specifier,
+    from.fileName,
+    scanner.program.getCompilerOptions(),
+    ts.sys,
+  ).resolvedModule;
+  if (!resolved || resolved.isExternalLibraryImport) return undefined;
+  const file = repoPath(scanner, resolved.resolvedFileName);
+  return file.startsWith("src/") ? file : undefined;
+}
+
+function resolveExport(scanner: Scanner, target: string, name: string) {
+  const source = scanner.program.getSourceFile(join(scanner.root, target));
+  const moduleSymbol = source && scanner.checker.getSymbolAtLocation(source);
+  const exported = moduleSymbol
+    ? scanner.checker.getExportsOfModule(moduleSymbol).find((symbol) => symbol.name === name)
+    : undefined;
+  if (!exported) return { file: target, symbol: name };
+  const symbol =
+    exported.flags & ts.SymbolFlags.Alias ? scanner.checker.getAliasedSymbol(exported) : exported;
+  const declaration = symbol.declarations?.[0];
+  return declaration
+    ? { file: repoPath(scanner, declaration.getSourceFile().fileName), symbol: symbol.name }
+    : { file: target, symbol: name };
+}
+
+function report(scanner: Scanner, rule: string, consumer: string, definer: string, symbol: string) {
+  scanner.found.add(`${rule} ${consumer} -> ${definer}#${symbol}`);
+}
+
+function useSymbol(scanner: Scanner, consumer: string, target: string, name: string) {
+  if (consumer === scanner.map.composition_root) return;
+  const declared = resolveExport(scanner, target, name);
+  const consumerBlock = blockOfFile(scanner, consumer);
+  const ownerBlock = blockOfFile(scanner, declared.file);
+  if (!consumerBlock || !ownerBlock || consumerBlock === ownerBlock) return;
+  const allowed =
+    mayConsume(scanner.map, consumerBlock, ownerBlock) &&
+    contractFor(scanner.map, ownerBlock, consumerBlock).has(`${declared.file}#${declared.symbol}`);
+  if (!allowed) report(scanner, "import", consumer, declared.file, declared.symbol);
+}
+
+function useModule(scanner: Scanner, consumer: string, target: string, escape: boolean) {
+  if (consumer === scanner.map.composition_root) return;
+  const consumerBlock = blockOfFile(scanner, consumer);
+  const ownerBlock = blockOfFile(scanner, target);
+  if (!consumerBlock || !ownerBlock || consumerBlock === ownerBlock) return;
+  if (escape) report(scanner, "import", consumer, target, NAMESPACE_ESCAPE);
+  else if (!mayConsume(scanner.map, consumerBlock, ownerBlock)) {
+    report(scanner, "import", consumer, target, MODULE_LOAD);
+  }
+}
+
+function propertyName(node: ts.Node): string | undefined {
+  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
+  return undefined;
+}
+
+function unwrapAwait(node: ts.Node): ts.Node {
+  let current = node.parent;
+  while (current && (ts.isParenthesizedExpression(current) || ts.isAwaitExpression(current))) {
+    current = current.parent;
+  }
+  return current;
+}
+
+function trackModuleValue(
+  scanner: Scanner,
+  consumer: string,
+  target: string,
+  binding: ts.Identifier,
+  source: ts.SourceFile,
+) {
+  const symbol = scanner.checker.getSymbolAtLocation(binding);
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isIdentifier(node) &&
+      node !== binding &&
+      scanner.checker.getSymbolAtLocation(node) === symbol
+    ) {
+      useModuleMember(scanner, consumer, target, node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+function useBindingElements(
+  scanner: Scanner,
+  consumer: string,
+  target: string,
+  pattern: ts.ObjectBindingPattern,
+) {
+  for (const element of pattern.elements) {
+    const name = propertyName(element.propertyName ?? element.name);
+    if (name) useSymbol(scanner, consumer, target, name);
+    else useModule(scanner, consumer, target, true);
+  }
+}
+
+function useExportDeclaration(
+  scanner: Scanner,
+  consumer: string,
+  target: string,
+  statement: ts.ExportDeclaration,
+) {
+  const clause = statement.exportClause;
+  if (!clause || !ts.isNamedExports(clause)) {
+    useModule(scanner, consumer, target, true);
+    return;
+  }
+  for (const element of clause.elements) {
+    useSymbol(scanner, consumer, target, (element.propertyName ?? element.name).text);
+  }
+}
+
+function useModuleMember(scanner: Scanner, consumer: string, target: string, reference: ts.Node) {
+  const parent = reference.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === reference) {
+    useSymbol(scanner, consumer, target, parent.name.text);
+  } else if (ts.isQualifiedName(parent) && parent.left === reference) {
+    useSymbol(scanner, consumer, target, parent.right.text);
+  } else if (ts.isElementAccessExpression(parent) && parent.expression === reference) {
+    const name = propertyName(parent.argumentExpression);
+    if (name) useSymbol(scanner, consumer, target, name);
+    else useModule(scanner, consumer, target, true);
+  } else if (
+    ts.isVariableDeclaration(parent) &&
+    parent.initializer === reference &&
+    ts.isObjectBindingPattern(parent.name)
+  ) {
+    useBindingElements(scanner, consumer, target, parent.name);
+  } else if (ts.isTypeQueryNode(parent) || ts.isExportSpecifier(parent)) {
+    useModule(scanner, consumer, target, true);
+  } else {
+    useModule(scanner, consumer, target, true);
+  }
+}
+
+function scanImports(scanner: Scanner, consumer: string, source: ts.SourceFile) {
+  for (const statement of source.statements) {
+    if (
+      (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
+      statement.moduleSpecifier &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      const target = moduleFile(scanner, source, statement.moduleSpecifier.text);
+      if (!target) continue;
+      if (ts.isExportDeclaration(statement)) {
+        useExportDeclaration(scanner, consumer, target, statement);
+        continue;
+      }
+      const clause = statement.importClause;
+      if (!clause) {
+        useModule(scanner, consumer, target, false);
+        continue;
+      }
+      if (clause.name) useSymbol(scanner, consumer, target, "default");
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) {
+          useSymbol(scanner, consumer, target, (element.propertyName ?? element.name).text);
+        }
+      } else if (bindings && ts.isNamespaceImport(bindings)) {
+        trackModuleValue(scanner, consumer, target, bindings.name, source);
+      }
+    }
+  }
+  const visit = (node: ts.Node) => {
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      const literal = node.argument.literal;
+      const target = ts.isStringLiteral(literal)
+        ? moduleFile(scanner, source, literal.text)
+        : undefined;
+      if (target) {
+        const qualifier = node.qualifier;
+        const first = qualifier && (ts.isIdentifier(qualifier) ? qualifier : qualifier.left);
+        if (first && ts.isIdentifier(first)) useSymbol(scanner, consumer, target, first.text);
+        else useModule(scanner, consumer, target, true);
+      }
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const [argument] = node.arguments;
+      const target =
+        argument && ts.isStringLiteralLike(argument)
+          ? moduleFile(scanner, source, argument.text)
+          : undefined;
+      if (!target) {
+        if (
+          !(argument && ts.isStringLiteralLike(argument)) &&
+          consumer !== scanner.map.composition_root
+        ) {
+          report(scanner, "import", consumer, "<dynamic>", MODULE_LOAD);
+        }
+      } else {
+        const holder = unwrapAwait(node);
+        if (holder && ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name)) {
+          trackModuleValue(scanner, consumer, target, holder.name, source);
+        } else if (
+          holder &&
+          ts.isVariableDeclaration(holder) &&
+          ts.isObjectBindingPattern(holder.name)
+        ) {
+          useBindingElements(scanner, consumer, target, holder.name);
+        } else if (holder && ts.isPropertyAccessExpression(holder)) {
+          useSymbol(scanner, consumer, target, holder.name.text);
+        } else if (holder && ts.isExpressionStatement(holder)) {
+          useModule(scanner, consumer, target, false);
+        } else {
+          useModule(scanner, consumer, target, true);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+const processModules = new Set(["node:process", "process"]);
+
+function isProcessReference(scanner: Scanner, node: ts.Expression): boolean {
+  if (ts.isIdentifier(node)) {
+    if (node.text === "process") {
+      const symbol = scanner.checker.getSymbolAtLocation(node);
+      const declaration = symbol?.declarations?.[0];
+      if (!declaration || declaration.getSourceFile().isDeclarationFile) return true;
+    }
+    const symbol = scanner.checker.getSymbolAtLocation(node);
+    const declaration = symbol?.declarations?.[0];
+    if (declaration && (ts.isImportClause(declaration) || ts.isNamespaceImport(declaration))) {
+      const statement = ts.isImportClause(declaration)
+        ? declaration.parent
+        : declaration.parent.parent;
+      return (
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        processModules.has(statement.moduleSpecifier.text)
+      );
+    }
+    return false;
+  }
+  if (ts.isPropertyAccessExpression(node)) {
+    return node.name.text === "process" && node.expression.getText() === "globalThis";
+  }
+  return false;
+}
+
+function ambientAccess(scanner: Scanner, node: ts.Node): boolean {
+  if (ts.isPropertyAccessExpression(node) && node.name.text === "env") {
+    return isProcessReference(scanner, node.expression);
+  }
+  if (ts.isElementAccessExpression(node) && propertyName(node.argumentExpression) === "env") {
+    return isProcessReference(scanner, node.expression);
+  }
+  if (
+    ts.isVariableDeclaration(node) &&
+    node.initializer &&
+    ts.isObjectBindingPattern(node.name) &&
+    isProcessReference(scanner, node.initializer)
+  ) {
+    return node.name.elements.some(
+      (element) => propertyName(element.propertyName ?? element.name) === "env",
+    );
+  }
+  if (ts.isImportSpecifier(node)) {
+    const statement = node.parent.parent.parent;
+    return (
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      processModules.has(statement.moduleSpecifier.text) &&
+      (node.propertyName ?? node.name).text === "env"
+    );
+  }
+  return false;
+}
+
+function declarationKey(scanner: Scanner, declaration: ts.Declaration): string | undefined {
+  const name = ts.getNameOfDeclaration(declaration);
+  if (!name || !ts.isIdentifier(name)) return undefined;
+  return `${repoPath(scanner, declaration.getSourceFile().fileName)}#${name.text}`;
+}
+
+function calledDeclaration(scanner: Scanner, call: ts.CallExpression) {
+  let symbol = scanner.checker.getSymbolAtLocation(call.expression);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias)
+    symbol = scanner.checker.getAliasedSymbol(symbol);
+  const declaration = symbol?.declarations?.[0];
+  return declaration && ts.isFunctionDeclaration(declaration) ? declaration : undefined;
+}
+
+function findAmbient(scanner: Scanner, infrastructure: ts.SourceFile[]) {
+  const readers = new Set<string>();
+  const defaults = new Map<string, number>();
+  const functions = infrastructure.flatMap((source) =>
+    source.statements.filter(ts.isFunctionDeclaration).filter((fn) => fn.name && fn.body),
+  );
+  const readsAmbient = (node: ts.Node): boolean => {
+    let reads = false;
+    const visit = (child: ts.Node) => {
+      if (reads) return;
+      if (ambientAccess(scanner, child)) reads = true;
+      if (ts.isIdentifier(child) && !ts.isCallExpression(child.parent)) {
+        let symbol = scanner.checker.getSymbolAtLocation(child);
+        if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+          symbol = scanner.checker.getAliasedSymbol(symbol);
+        }
+        const declaration = symbol?.declarations?.[0];
+        const key = declaration && declarationKey(scanner, declaration);
+        if (key && readers.has(key)) reads = true;
+      }
+      if (ts.isCallExpression(child)) {
+        const callee = calledDeclaration(scanner, child);
+        const key = callee && declarationKey(scanner, callee);
+        if (key && readers.has(key)) reads = true;
+        const index = key ? defaults.get(key) : undefined;
+        if (index !== undefined && child.arguments.length <= index) reads = true;
+      }
+      ts.forEachChild(child, visit);
+    };
+    visit(node);
+    return reads;
+  };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const fn of functions) {
+      const key = declarationKey(scanner, fn);
+      if (!key || readers.has(key) || defaults.has(key)) continue;
+      const index = fn.parameters.findIndex(
+        (parameter) => parameter.initializer && readsAmbient(parameter.initializer),
+      );
+      if (index >= 0) {
+        defaults.set(key, index);
+        changed = true;
+      } else if (fn.body && readsAmbient(fn.body)) {
+        readers.add(key);
+        changed = true;
+      }
+    }
+  }
+  return { readers, defaults };
+}
+
+function scanEnvironment(
+  scanner: Scanner,
+  consumer: string,
+  source: ts.SourceFile,
+  defaults: Map<string, number>,
+) {
+  const block = blockOfFile(scanner, consumer);
+  const visit = (node: ts.Node) => {
+    if (consumer !== scanner.map.config_reader && ambientAccess(scanner, node)) {
+      report(scanner, "env-read", consumer, "process", "env");
+    }
+    if (
+      block !== INFRASTRUCTURE &&
+      consumer !== scanner.map.composition_root &&
+      ts.isCallExpression(node)
+    ) {
+      const callee = calledDeclaration(scanner, node);
+      const key = callee && declarationKey(scanner, callee);
+      const index = key ? defaults.get(key) : undefined;
+      if (key && index !== undefined && node.arguments.length <= index) {
+        const [file = "", symbol = ""] = key.split("#");
+        report(scanner, "env-read", consumer, file, symbol);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+export function scanArchitecture(map: ArchitectureMap, root = repositoryRoot): ScanResult {
+  const files = productionFiles(root);
   const program = ts.createProgram(
-    files.map((file) => join(repositoryRoot, file)),
+    files.map((file) => join(root, file)),
     {
       target: ts.ScriptTarget.ESNext,
       module: ts.ModuleKind.NodeNext,
       moduleResolution: ts.ModuleResolutionKind.NodeNext,
       noEmit: true,
       skipLibCheck: true,
-      types: [],
+      types: ["node"],
+      typeRoots: [join(repositoryRoot, "node_modules/@types")],
     },
   );
-  const checker = program.getTypeChecker();
-  const uses: SymbolUse[] = [];
-  const record = (consumer: string, node: ts.Node) => {
-    const declared = declarationOf(checker, node);
-    if (!declared || !declared.file.startsWith("src/")) return;
-    const [consumerBlock] = blocksOf(map, consumer);
-    const [ownerBlock] = blocksOf(map, declared.file);
-    if (!consumerBlock || !ownerBlock || consumerBlock === ownerBlock) return;
-    uses.push({
-      consumer,
-      consumerBlock,
-      definer: declared.file,
-      ownerBlock,
-      symbol: declared.symbol,
-    });
+  const scanner: Scanner = {
+    root,
+    map,
+    checker: program.getTypeChecker(),
+    program,
+    found: new Set(),
   };
-  for (const file of files) {
-    const source = program.getSourceFile(join(repositoryRoot, file));
+  const sources = files.map((file) => {
+    const source = program.getSourceFile(join(root, file));
     if (!source) throw new Error(`${file} is not in the program`);
-    const namespaces = new Set<string>();
-    for (const statement of source.statements) {
-      if (!ts.isImportDeclaration(statement)) continue;
-      const clause = statement.importClause;
-      if (!clause) continue;
-      if (clause.name) record(file, clause.name);
-      const bindings = clause.namedBindings;
-      if (bindings && ts.isNamedImports(bindings)) {
-        for (const element of bindings.elements) record(file, element.name);
-      }
-      if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
-    }
-    const visit = (node: ts.Node) => {
-      if (
-        ts.isPropertyAccessExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        namespaces.has(node.expression.text)
-      ) {
-        record(file, node.name);
-      } else if (
-        ts.isQualifiedName(node) &&
-        ts.isIdentifier(node.left) &&
-        namespaces.has(node.left.text)
-      ) {
-        record(file, node.right);
-      }
-      if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name)) {
-        const init = node.initializer;
-        const call = init && ts.isAwaitExpression(init) ? init.expression : init;
-        if (
-          call &&
-          ts.isCallExpression(call) &&
-          call.expression.kind === ts.SyntaxKind.ImportKeyword
-        ) {
-          for (const element of node.name.elements) record(file, element.name);
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
+    return { file, source };
+  });
+  const ambient = findAmbient(
+    scanner,
+    sources
+      .filter(({ file }) => blockOfFile(scanner, file) === INFRASTRUCTURE)
+      .map(({ source }) => source),
+  );
+  for (const { file, source } of sources) {
+    scanImports(scanner, file, source);
+    scanEnvironment(scanner, file, source, ambient.defaults);
   }
-  return uses;
+  return {
+    violations: [...scanner.found].toSorted(),
+    ambientReaders: [...ambient.readers].toSorted(),
+  };
 }

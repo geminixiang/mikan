@@ -6,6 +6,7 @@
 schema_version = "2"
 system = "mikan"
 composition_root = "src/main.ts"
+config_reader = "src/env-manifest.ts"
 
 [[blocks]]
 id = "edge"
@@ -102,10 +103,309 @@ files = [
   "src/unknown-values.ts",
 ]
 
-# Concepts: each is owned by one block. contract lists "file#Symbol" for every exported
-# declaration other blocks may import; consumers lists the blocks that may import them,
-# a subset of the blocks whose consumes names the owner (every product block may use
-# Infrastructure). tests hold the concept's invariants.
+# Concepts are caller-specific operations (ADR 0038, approved contract decision). contract lists
+# the "file#Symbol" exports that already grant exactly that operation; planned lists approved
+# operations with no symbol yet, which grant no import. consumers names the blocks that may use the
+# contract (empty means the composition root only); tests hold the concept.
+
+[[concepts]]
+id = "intake"
+name = "Intake"
+owner = "edge"
+meaning = "Authenticated transport evidence, UI and OAuth, and reply callbacks, started and stopped by the composition root"
+contract = []
+planned = ["startIntake(configSlice, ports) -> stop (composition root only)"]
+consumers = []
+tests = ["src/test/adapters-intake.test.ts"]
+
+[[concepts]]
+id = "person-and-cause"
+name = "Person and run cause"
+owner = "identity"
+meaning = "One platform-scoped Person constructor; the cause of a run, which permits personal selection only for the sender's own eligible message with a DM binding; the persisted cause codec"
+contract = []
+planned = [
+  "person(platform, verifiedUserId) -> Person (Edge, Run)",
+  "cause(person, verifiedOrigin, existingDM?) -> Cause (Edge, Run)",
+  "encodeCause / restoreCause(trustedHostRecord) (Run)",
+]
+consumers = ["edge", "run", "vault"]
+tests = ["src/test/office-sessions.test.ts"]
+
+[[concepts]]
+id = "conversation-address"
+name = "Conversation address"
+owner = "office"
+meaning = "A platform and raw conversation ID, the office key hashed from them, and the conversation kind"
+contract = [
+  "src/office/types.ts#OfficeAddress",
+  "src/office/types.ts#OfficeKey",
+  "src/office/types.ts#PlatformName",
+  "src/office/types.ts#ConversationKind",
+  "src/office/index.ts#createOfficeAddress",
+  "src/office/index.ts#officeKey",
+  "src/office/index.ts#sameOffice",
+  "src/office/index.ts#assertPlatformName",
+  "src/office/index.ts#isOfficeKey",
+]
+consumers = ["edge", "run"]
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "github-address"
+name = "GitHub address codec"
+owner = "office"
+meaning = "The conversation ID of a GitHub issue or pull request, built and parsed"
+contract = [
+  "src/office/index.ts#buildGithubConversationId",
+  "src/office/index.ts#parseGithubConversationId",
+  "src/office/types.ts#GithubConversationRef",
+]
+consumers = ["edge", "run"]
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "platform-channel-kind"
+name = "Platform channel kind"
+owner = "office"
+meaning = "The channel kind an authenticated platform event reports, recorded and read for an office"
+contract = [
+  "src/office/projection.ts#readPlatformChannelKind",
+  "src/office/projection.ts#recordPlatformChannelKind",
+  "src/office/types.ts#PlatformChannelKind",
+]
+consumers = ["edge"]
+tests = ["src/test/office-visibility.test.ts"]
+
+[[concepts]]
+id = "office-handle"
+name = "Office handle"
+owner = "office"
+meaning = "The handle the Office operations take; openOffice is planned to replace direct use of Workspace.office"
+contract = ["src/office/types.ts#Office", "src/office/types.ts#Workspace"]
+planned = ["openOffice(address) -> office (Run)"]
+consumers = ["edge", "run"]
+tests = ["src/test/office-layout.test.ts"]
+
+[[concepts]]
+id = "workspace-projection"
+name = "Workspace projection"
+owner = "office"
+meaning = "The view of the workspace a run's sandbox gets"
+contract = [
+  "src/office/projection.ts#resolveWorkspaceProjection",
+  "src/office/types.ts#WorkspaceProjection",
+]
+consumers = ["run"]
+tests = ["src/test/office-visibility.test.ts"]
+
+[[concepts]]
+id = "settings-read"
+name = "Settings read"
+owner = "office"
+meaning = "Typed reads of global and per-conversation host settings"
+contract = [
+  "src/settings/index.ts#loadGlobalSettings",
+  "src/settings/index.ts#resolveConversationSettings",
+  "src/settings/index.ts#loadGithubSettings",
+  "src/settings/index.ts#loadSkillPatterns",
+  "src/settings/index.ts#loadScopeMcpServers",
+  "src/settings/index.ts#loadOfficeVisibilityOverride",
+  "src/settings/index.ts#slackConversationAutoReplyMode",
+  "src/settings/index.ts#findUnusedSettings",
+  "src/settings/index.ts#MissingGlobalSettingsError",
+  "src/settings/index.ts#GithubSettings",
+  "src/settings/types.ts#SandboxSettings",
+  "src/settings/types.ts#SlackAutoReplyMode",
+]
+consumers = ["edge", "run"]
+tests = ["src/test/settings.test.ts"]
+
+[[concepts]]
+id = "settings-apply"
+name = "Settings apply"
+owner = "office"
+meaning = "Changes to host settings, made by an authorized Edge caller"
+contract = [
+  "src/settings/apply.ts#applyConversationSettings",
+  "src/settings/apply.ts#applyGlobalSettings",
+  "src/settings/apply.ts#applyOfficeVisibility",
+  "src/settings/index.ts#setSlackConversationAutoReply",
+  "src/settings/index.ts#updateSkillPatterns",
+  "src/settings/index.ts#createGlobalSettingsFile",
+  "src/settings/types.ts#OnboardLlmChoice",
+]
+consumers = ["edge"]
+tests = ["src/test/settings-apply.test.ts"]
+
+[[concepts]]
+id = "conversation-log"
+name = "Conversation log"
+owner = "office"
+meaning = "The office's chat log: platform messages and bot responses appended and read"
+contract = [
+  "src/office/log.ts#appendOfficeLog",
+  "src/office/log.ts#appendBotResponseLog",
+  "src/office/log.ts#appendMatchingBotChunk",
+  "src/office/log.ts#readOfficeLog",
+  "src/office/types.ts#ConversationLogMessage",
+  "src/office/types.ts#LoggedAttachment",
+  "src/office/types.ts#Attachment",
+  "src/office/types.ts#RunAnswer",
+]
+consumers = ["edge", "run"]
+tests = ["src/test/office-log.test.ts"]
+
+[[concepts]]
+id = "submission"
+name = "Submission and control"
+owner = "run"
+meaning = "What an authorized Edge caller submits to Run, the reply port Run answers through, the session the input belongs to, and stop, new, and compact control"
+contract = [
+  "src/runtime/types.ts#ConversationEvent",
+  "src/runtime/types.ts#ConversationMessage",
+  "src/runtime/types.ts#ConversationContext",
+  "src/runtime/types.ts#ConversationResponder",
+  "src/runtime/types.ts#ReplaceResponseOptions",
+  "src/runtime/types.ts#MessagingBot",
+  "src/runtime/types.ts#MessagingInfo",
+  "src/runtime/types.ts#MessagingEventHandler",
+  "src/runtime/types.ts#RunningSession",
+  "src/runtime/types.ts#HandleCompactCommandOptions",
+  "src/runtime/types.ts#HandleNewCommandOptions",
+  "src/runtime/types.ts#RunnerCacheControl",
+  "src/runtime/types.ts#GlobalRunnerCacheControl",
+  "src/runtime/conversation-input.ts#createConversationEvent",
+  "src/runtime/conversation-input.ts#createConversationMessage",
+  "src/sessions/session-key.ts#deriveSessionKey",
+  "src/sessions/session-key.ts#resolveChatSessionKey",
+  "src/sessions/session-key.ts#makeThreadSessionKey",
+  "src/sessions/session-key.ts#isThreadSessionKey",
+  "src/sessions/session-key.ts#threadSuffixOf",
+  "src/sessions/session-key.ts#conversationIdOf",
+  "src/sessions/session-key.ts#assertSessionKeyBelongsToConversation",
+  "src/sessions/session-key.ts#withScheduledEventSession",
+  "src/sessions/chat-history-sync.ts#registerThreadSession",
+]
+planned = [
+  "submit(address, cause, input, replyPort) -> acceptance",
+  "control(sessionRef, action)",
+  "inspectSession(sessionRef, range) -> view",
+]
+consumers = ["edge"]
+tests = [
+  "src/test/adapters-intake.test.ts",
+  "src/test/session-runtime.test.ts",
+  "src/test/session-key.test.ts",
+]
+
+[[concepts]]
+id = "schedule"
+name = "Schedule"
+owner = "run"
+meaning = "Scheduled events of one office, edited by an authorized Edge caller"
+contract = [
+  "src/events/types.ts#EventStore",
+  "src/events/types.ts#EventScheduleSink",
+  "src/events/index.ts#parseEventPayload",
+  "src/events/index.ts#validateEventFilename",
+]
+planned = ["schedule(office, command)"]
+consumers = ["edge"]
+tests = ["src/test/event-format.test.ts", "src/test/events.test.ts"]
+
+[[concepts]]
+id = "turn-driver"
+name = "Turn driver"
+owner = "pi"
+meaning = "Executing and compacting one accepted turn; the runner interface Run calls and the run-event sink it emits to. The turn carries input, binding, and model choice, never a store, model catalog, vault, or engine"
+contract = [
+  "src/harness/types.ts#PiAgentWrapper",
+  "src/harness/types.ts#CompactOutcome",
+  "src/harness/types.ts#RunEventPublisher",
+]
+planned = [
+  "execute(turn, boundTools, emit, abortSignal) -> result",
+  "compact(binding, options) -> outcome",
+]
+consumers = ["run"]
+tests = ["src/test/harness-runner.test.ts", "src/test/runner-rollback.test.ts"]
+
+[[concepts]]
+id = "transcript"
+name = "Transcript"
+owner = "pi"
+meaning = "Pi's transcript entries, read by Run; Pi owns their format"
+contract = ["src/sessions/types.ts#SessionEntry"]
+planned = ["inspect(binding, range) -> transcript"]
+consumers = ["run"]
+tests = ["src/test/office-sessions.test.ts"]
+
+[[concepts]]
+id = "enrollment"
+name = "Enrollment"
+owner = "vault"
+meaning = "A person's own credentials, described, replaced, or forgotten by the DM owner the call is bound to"
+contract = []
+planned = [
+  "enroll(boundDMOwner, describe | replace(family, freshInput)) -> status/receipt",
+  "forget(boundDMOwner, familyOrKey) -> removed/absent",
+]
+consumers = ["edge"]
+tests = ["src/test/vault.test.ts"]
+
+[[concepts]]
+id = "selection"
+name = "Selection"
+owner = "vault"
+meaning = "The verified credentials a run's cause permits; empty for an invalid or absent proof"
+contract = []
+planned = ["select(cause) -> {labels, env, files}"]
+consumers = ["run"]
+tests = ["src/test/vault.test.ts"]
+
+[[concepts]]
+id = "leases"
+name = "Execution leases"
+owner = "sandbox"
+meaning = "Foreground and unattended execution in a container Sandbox chooses, with staging, cleanup, and job handles; unattended takes no credential material"
+contract = []
+planned = [
+  "foreground(projection, subject?, verifiedMaterial?) -> lease",
+  "unattended(projection) -> officeLease",
+  "officeLease.startJob(command) -> handle",
+  "signalJob(handle, action) -> result",
+]
+consumers = ["run"]
+tests = ["src/test/provisioner.test.ts"]
+
+[[concepts]]
+id = "deployment-config"
+name = "Deployment config"
+owner = "infrastructure"
+meaning = "Typed configuration read from the environment once, by the config reader, and handed out by the composition root"
+contract = []
+planned = ["loadDeploymentConfig() -> typedConfig (composition root only)"]
+consumers = []
+tests = ["src/test/env-manifest.test.ts"]
+
+[[concepts]]
+id = "env-helpers"
+name = "Env manifest helpers"
+owner = "infrastructure"
+meaning = "The manifest of variables and helpers that take their lookup as input; a call that leaves an ambient default in place is an environment read"
+contract = [
+  "src/env-manifest.ts#ENV_MANIFEST",
+  "src/env-manifest.ts#envSummaryLines",
+  "src/env-manifest.ts#noPlatformsMessage",
+  "src/env-manifest.ts#platformIsActive",
+  "src/env-manifest.ts#envReport",
+  "src/env-manifest.ts#envSetReport",
+  "src/env-manifest.ts#resolveLinkListenHost",
+  "src/env-manifest.ts#retiredEnvWarnings",
+]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+tests = ["src/test/env-manifest.test.ts"]
 
 [[concepts]]
 id = "safe-file-io"
@@ -131,27 +431,6 @@ contract = [
 ]
 consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
 tests = ["src/test/file-guards.test.ts"]
-
-[[concepts]]
-id = "deployment-env"
-name = "Deployment environment"
-owner = "infrastructure"
-meaning = "The manifest of environment variables mikan reads and the only reader of them"
-contract = [
-  "src/env-manifest.ts#ENV_MANIFEST",
-  "src/env-manifest.ts#envReport",
-  "src/env-manifest.ts#envSetReport",
-  "src/env-manifest.ts#envSummaryLines",
-  "src/env-manifest.ts#noPlatformsMessage",
-  "src/env-manifest.ts#platformIsActive",
-  "src/env-manifest.ts#readEnv",
-  "src/env-manifest.ts#readStandardEnv",
-  "src/env-manifest.ts#resolveLinkBaseUrl",
-  "src/env-manifest.ts#resolveLinkListenHost",
-  "src/env-manifest.ts#retiredEnvWarnings",
-]
-consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
-tests = ["src/test/env-manifest.test.ts"]
 
 [[concepts]]
 id = "diagnostics"
@@ -207,193 +486,6 @@ contract = [
 ]
 consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
 tests = ["src/test/value-guards.test.ts"]
-
-[[concepts]]
-id = "conversation-address"
-name = "Conversation address"
-owner = "office"
-meaning = "A platform and its raw conversation ID, the office key hashed from them, and the conversation kind"
-contract = [
-  "src/office/types.ts#OfficeAddress",
-  "src/office/types.ts#OfficeKey",
-  "src/office/types.ts#PlatformName",
-  "src/office/types.ts#ConversationKind",
-  "src/office/index.ts#createOfficeAddress",
-  "src/office/index.ts#officeKey",
-  "src/office/index.ts#sameOffice",
-  "src/office/index.ts#assertPlatformName",
-  "src/office/index.ts#isOfficeKey",
-]
-consumers = ["edge", "run"]
-tests = ["src/test/office-address.test.ts"]
-
-[[concepts]]
-id = "office-workspace"
-name = "Office and workspace projection"
-owner = "office"
-meaning = "Where a conversation's files live, the registry of offices, and the view of them a run's sandbox gets"
-contract = [
-  "src/office/types.ts#Workspace",
-  "src/office/types.ts#Office",
-  "src/office/types.ts#WorkspaceProjection",
-  "src/office/index.ts#createWorkspace",
-  "src/office/index.ts#listRegisteredOffices",
-  "src/office/projection.ts#resolveWorkspaceProjection",
-]
-consumers = ["edge", "run"]
-tests = [
-  "src/test/office-layout.test.ts",
-  "src/test/office-registry.test.ts",
-  "src/test/office-visibility.test.ts",
-]
-
-[[concepts]]
-id = "conversation-log"
-name = "Conversation log"
-owner = "office"
-meaning = "The office's log of platform messages and bot responses, appended and read through Office"
-contract = [
-  "src/office/types.ts#ConversationLogMessage",
-  "src/office/types.ts#LoggedAttachment",
-  "src/office/types.ts#Attachment",
-  "src/office/types.ts#RunAnswer",
-  "src/office/log.ts#appendOfficeLog",
-  "src/office/log.ts#appendBotResponseLog",
-  "src/office/log.ts#appendMatchingBotChunk",
-  "src/office/log.ts#readOfficeLog",
-]
-consumers = ["edge", "run"]
-tests = ["src/test/office-log.test.ts"]
-
-[[concepts]]
-id = "host-settings"
-name = "Host settings"
-owner = "office"
-meaning = "Global and per-conversation settings on the host: read as typed values, changed through apply and update calls"
-contract = [
-  "src/settings/types.ts#SandboxSettings",
-  "src/settings/types.ts#SlackAutoReplyMode",
-  "src/settings/types.ts#OnboardLlmChoice",
-  "src/settings/index.ts#GithubSettings",
-  "src/settings/index.ts#MissingGlobalSettingsError",
-  "src/settings/index.ts#loadGlobalSettings",
-  "src/settings/index.ts#resolveConversationSettings",
-  "src/settings/index.ts#loadGithubSettings",
-  "src/settings/index.ts#createGlobalSettingsFile",
-  "src/settings/index.ts#findUnusedSettings",
-  "src/settings/index.ts#loadOfficeVisibilityOverride",
-  "src/settings/index.ts#setSlackConversationAutoReply",
-  "src/settings/index.ts#slackConversationAutoReplyMode",
-  "src/settings/index.ts#loadSkillPatterns",
-  "src/settings/index.ts#updateSkillPatterns",
-  "src/settings/index.ts#loadScopeMcpServers",
-  "src/settings/apply.ts#applyConversationSettings",
-  "src/settings/apply.ts#applyGlobalSettings",
-  "src/settings/apply.ts#applyOfficeVisibility",
-]
-consumers = ["edge", "run"]
-tests = ["src/test/settings.test.ts", "src/test/settings-apply.test.ts"]
-
-[[concepts]]
-id = "conversation-submission"
-name = "Conversation submission and reply port"
-owner = "run"
-meaning = "What Edge submits to Run (events and messages for an office) and the ports Run answers through (responder, messaging bot, platform info)"
-contract = [
-  "src/runtime/types.ts#ConversationEvent",
-  "src/runtime/types.ts#ConversationMessage",
-  "src/runtime/types.ts#ConversationContext",
-  "src/runtime/types.ts#ConversationResponder",
-  "src/runtime/types.ts#ReplaceResponseOptions",
-  "src/runtime/types.ts#MessagingBot",
-  "src/runtime/types.ts#MessagingInfo",
-  "src/runtime/types.ts#MessagingEventHandler",
-  "src/runtime/types.ts#RunningSession",
-  "src/runtime/types.ts#HandleCompactCommandOptions",
-  "src/runtime/types.ts#HandleNewCommandOptions",
-  "src/runtime/types.ts#RunnerCacheControl",
-  "src/runtime/types.ts#GlobalRunnerCacheControl",
-  "src/runtime/conversation-input.ts#createConversationEvent",
-  "src/runtime/conversation-input.ts#createConversationMessage",
-]
-consumers = ["edge"]
-tests = ["src/test/adapters-intake.test.ts", "src/test/session-runtime.test.ts"]
-
-[[concepts]]
-id = "session-routing"
-name = "Session routing"
-owner = "run"
-meaning = "Which session of an office a platform message belongs to: session keys, thread suffixes, and thread registration"
-contract = [
-  "src/sessions/session-key.ts#deriveSessionKey",
-  "src/sessions/session-key.ts#resolveChatSessionKey",
-  "src/sessions/session-key.ts#makeThreadSessionKey",
-  "src/sessions/session-key.ts#isThreadSessionKey",
-  "src/sessions/session-key.ts#threadSuffixOf",
-  "src/sessions/session-key.ts#conversationIdOf",
-  "src/sessions/session-key.ts#assertSessionKeyBelongsToConversation",
-  "src/sessions/session-key.ts#withScheduledEventSession",
-  "src/sessions/chat-history-sync.ts#registerThreadSession",
-]
-consumers = ["edge"]
-tests = ["src/test/session-key.test.ts", "src/test/chat-history-sync.test.ts"]
-
-[[concepts]]
-id = "scheduled-events"
-name = "Scheduled event records"
-owner = "run"
-meaning = "The record format of scheduled events and the store interface Edge edits them through"
-contract = [
-  "src/events/types.ts#EventStore",
-  "src/events/types.ts#EventScheduleSink",
-  "src/events/index.ts#parseEventPayload",
-  "src/events/index.ts#validateEventFilename",
-]
-consumers = ["edge"]
-tests = ["src/test/event-format.test.ts", "src/test/events.test.ts"]
-
-[[concepts]]
-id = "turn-driver"
-name = "Turn driver"
-owner = "pi"
-meaning = "Executing one accepted turn with Pi: the runner interface Run calls, its options, compaction, models, MCP server shape, and run events"
-contract = [
-  "src/harness/types.ts#PiAgentWrapper",
-  "src/harness/types.ts#CompactOutcome",
-  "src/harness/types.ts#CreateRunnerOptions",
-  "src/harness/types.ts#RunEventPublisher",
-  "src/harness/types.ts#McpServerConfig",
-  "src/harness/models.ts#MikanModels",
-]
-consumers = ["run"]
-tests = ["src/test/harness-runner.test.ts", "src/test/runner-rollback.test.ts"]
-
-[[concepts]]
-id = "session-transcript"
-name = "Session transcript"
-owner = "pi"
-meaning = "Pi's transcript entries, which Run reads but whose format Pi owns"
-contract = ["src/sessions/types.ts#SessionEntry", "src/sessions/types.ts#ImportedSessionEntry"]
-consumers = ["run"]
-tests = ["src/test/office-sessions.test.ts"]
-
-[[concepts]]
-id = "execution-plan"
-name = "Execution plan"
-owner = "sandbox"
-meaning = "The container, its mounts, and its resource key that Run hands to the sandbox"
-contract = ["src/sandbox/types.ts#ExecutionPlan", "src/sandbox/types.ts#ContainerMount"]
-consumers = ["run"]
-tests = ["src/test/execution-resolver.test.ts", "src/test/provisioner.test.ts"]
-
-[[concepts]]
-id = "credential-store"
-name = "Credential store"
-owner = "vault"
-meaning = "The vault interface through which credentials are stored and resolved"
-contract = ["src/vault/types.ts#VaultManager"]
-consumers = ["edge", "run"]
-tests = ["src/test/vault.test.ts"]
 
 # The Identity block has no files until credentials commit B1 adds its owner.
 [[allowances]]
