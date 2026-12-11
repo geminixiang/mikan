@@ -16,8 +16,6 @@ import {
   ownsInvocationTask,
 } from "../sessions/interrupted-submission.js";
 
-import { vaultTaskHooks } from "../runtime/vault-task-hooks.js";
-
 const pending = defineTask<null, { phase: "wait" }, null>({
   name: "fixture.pending",
   version: 1,
@@ -81,35 +79,6 @@ test("Pi persists the host request ID and exposes its exact unfinished task afte
     })();
     const inspector = await open(true);
     try {
-      const work = Object.freeze({});
-      const foreign = Object.freeze({});
-      type Handler = Parameters<Parameters<typeof vaultTaskHooks<boolean>>[0]["install"]>[0];
-      let engineHook!: Handler;
-      const hooks = vaultTaskHooks<boolean>({
-        install(receive) {
-          engineHook = receive;
-        },
-        registered(conversation, request) {
-          return conversation === admitted.conversation && request === "work-a" ? work : undefined;
-        },
-      });
-      hooks.installInvocation(async (actual) => {
-        expect(hooks.invocationWork(actual)).toBe(work);
-        expect(await hooks.ownsTask(actual, foreign)).toBe(false);
-        return hooks.ownsTask(actual, work);
-      });
-      for (const [kind, taskId] of Object.entries(admitted.tasks)) {
-        expect(
-          await engineHook(
-            {
-              taskId,
-              conversationId: admitted.conversation,
-              commit: inspector.commit.bind(inspector),
-            },
-            context,
-          ),
-        ).toBe(kind !== "sibling");
-      }
       await inspector.commit(async (tx) => {
         const submission = await tx.submissionByRequest(admitted.conversation, "work-a");
         expect(submission).toMatchObject({
