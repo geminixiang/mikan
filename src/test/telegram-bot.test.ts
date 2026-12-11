@@ -1,3 +1,4 @@
+import { replayProbe } from "./native-replay-probe.js";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,9 +160,14 @@ class FakeTelegramClient implements TelegramClient {
     return handler({ message, callbackQuery: undefined });
   }
 
-  deliverMessage(message: Message | undefined): Promise<void> {
+  deliverMessage(message: Message | undefined, update_id?: number): Promise<void> {
     if (!this.messageHandler) throw new Error("message handler not installed");
-    return this.messageHandler({ message, callbackQuery: undefined });
+    const ctx = {
+      message,
+      callbackQuery: undefined,
+      update: update_id === undefined ? undefined : { update_id },
+    };
+    return this.messageHandler(ctx);
   }
 }
 
@@ -309,6 +315,30 @@ describe("TelegramMessagingBot message context", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test("native restart replay of a Telegram update", async () => {
+    const handler = makeHandler();
+    for (const update_id of [15, 15, undefined]) {
+      const probe = replayProbe(workingDir, handler),
+        client = new FakeTelegramClient({});
+      const bot = new TelegramMessagingBot(handler, {
+        workspace,
+        client,
+        token: "test",
+        connectPublic: probe.connectPublic,
+      });
+      try {
+        await bot.start();
+        await client.deliverMessage(
+          makeMessage({ message_id: update_id === undefined ? 101 : 100 }),
+          update_id,
+        );
+      } finally {
+        await bot.stop();
+        probe.close();
+      }
+      expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+    }
+  });
   test("ignores updates without a message", async () => {
     const handler = makeHandler();
     const { bot, client } = await startBot(handler, workspace);

@@ -1,3 +1,5 @@
+import { MessagingEventQueue } from "../adapters/shared.js";
+import { replayProbe } from "./native-replay-probe.js";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -464,6 +466,87 @@ describe("DiscordMessagingBot message routing", () => {
     expect(bot.getMessagingInfo().diagnostics?.showUsageSummary).toBe(false);
   });
 
+  test.each(["forged", "foreign", "session", "retained"] as const)(
+    "native queue substitution: %s",
+    async (attack) => {
+      const handler = makeHandler(),
+        probe = replayProbe(workingDir, handler),
+        client = new FakeDiscordClient();
+      const bot = new DiscordMessagingBot(handler, {
+        workspace,
+        client,
+        token: "test",
+        connectPublic: probe.connectPublic,
+      });
+      const pending: (() => Promise<void>)[] = [];
+      const spy = vi.spyOn(MessagingEventQueue.prototype, "admit").mockImplementation((fn) => {
+        pending.push(fn);
+        return "started";
+      });
+      try {
+        await bot.start();
+        for (const channelId of ["C1", "C2"])
+          client.deliverMessage(
+            makeDiscordMessage({
+              id: channelId + "-9",
+              channelId,
+              content: channelId,
+              reference: { messageId: "root" },
+            }),
+          );
+        await vi.waitFor(() => expect(pending).toHaveLength(2));
+        if (attack === "retained") {
+          await pending[0]!();
+          await pending[0]!();
+          expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+        } else {
+          await Reflect.apply(pending[0]!, undefined, [
+            attack === "foreign"
+              ? pending[1]
+              : attack === "session"
+                ? { sessionKey: "C2:root" }
+                : {},
+          ]);
+          expect(handler.handleEvent).not.toHaveBeenCalled();
+          await pending[0]!();
+          expect(firstHandledEvent(handler).address.conversationId).toBe("C1");
+        }
+      } finally {
+        spy.mockRestore();
+        await bot.stop();
+        probe.close();
+      }
+    },
+  );
+  test("native restart replay of a Discord interaction", async () => {
+    const handler = makeHandler();
+    for (const id of ["I1", "I1", ""]) {
+      const probe = replayProbe(workingDir, handler),
+        client = new FakeDiscordClient();
+      const bot = new DiscordMessagingBot(handler, {
+        workspace,
+        client,
+        token: "test",
+        connectPublic: probe.connectPublic,
+      });
+      try {
+        await bot.start();
+        client.deliverInteraction(
+          new FakeCommandInteraction({
+            id,
+            commandName: "session",
+            channelId: "C1",
+            inGuild: true,
+            channel: guildTextChannel,
+          }),
+        );
+      } finally {
+        await bot.stop();
+        probe.close();
+      }
+      expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+    }
+  });
   test("/session slash command in shared channels replies ephemerally", async () => {
     const handler = makeHandler();
     handler.handleEvent = vi.fn(async (_event, _bot, context) => {
