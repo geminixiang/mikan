@@ -97,10 +97,10 @@ describe("resolveBoot", () => {
     expect(() => resolveBoot(["--worker-token"])).toThrow(/unknown option '--worker-token'/);
   });
 
-  test("migrate subcommand short-circuits with its own argv", () => {
-    const plan = resolveBoot(["migrate", "--dry-run", "--owner", "C123=slack"]);
-    expect(plan.mode).toBe("migrate");
-    expect(plan.migrateArgs).toEqual(["--dry-run", "--owner", "C123=slack"]);
+  test("2.0 has no migrate subcommand: the word is an ordinary working directory", () => {
+    const plan = resolveBoot(["migrate"]);
+    expect(plan.mode).toBe("run");
+    expect(plan.workingDir).toBe(resolve("migrate"));
   });
 
   test("env subcommand selects env mode", () => {

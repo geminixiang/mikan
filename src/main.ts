@@ -62,16 +62,17 @@ import { helpText, resolveBoot } from "./cli/boot.js";
 import type { BootPlan } from "./cli/types.js";
 import { runOnboardCommand } from "./cli/onboard.js";
 import {
+  assertStateMigrated,
+  claimFreshStateDir,
   envReport,
   noPlatformsMessage,
+  recordFreshBaseline,
   platformIsActive,
   retiredEnvWarnings,
 } from "./env-manifest.js";
 import { FileVaultManager } from "./vault/index.js";
-import { runMigrateCommand } from "./cli/migrate.js";
 import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
-import { formatPendingMigrations, pendingMigrations } from "./migrations/index.js";
 import {
   createOfficeAddress,
   createWorkspace,
@@ -177,10 +178,6 @@ if (plan.mode === "office") {
   process.exit(runOfficeCommand(plan.officeArgs ?? []));
 }
 
-if (plan.mode === "migrate") {
-  process.exit(await runMigrateCommand(plan.migrateArgs ?? []));
-}
-
 const httpIdleTimeoutMs = configureHttpDispatcher();
 
 if (plan.mode === "help") {
@@ -200,9 +197,12 @@ if (plan.mode === "version") {
 
 if (plan.mode === "onboard") {
   const stateDir = plan.stateDir;
+  const fresh = claimFreshStateDir(stateDir);
   ensureSecureStateDir(stateDir);
   try {
-    process.exit(await runOnboardCommand(stateDir));
+    const code = await runOnboardCommand(stateDir);
+    if (code === 0 && fresh) recordFreshBaseline(fresh);
+    process.exit(code);
   } catch (err) {
     console.error(errorMessage(err));
     process.exit(1);
@@ -212,6 +212,11 @@ if (plan.mode === "onboard") {
 const sandbox = plan.sandbox;
 const stateDir = plan.stateDir;
 const workingDir = plan.workingDir;
+try {
+  assertStateMigrated(stateDir);
+} catch (error) {
+  handleStartupError(error);
+}
 ensureSecureStateDir(stateDir);
 if (!plan.workingDirExplicit) {
   ensureDirExists(workingDir);
@@ -240,12 +245,6 @@ try {
   }
 } catch (error) {
   handleStartupError(error);
-}
-
-const pending = pendingMigrations(stateDir);
-if (pending.length > 0) {
-  console.error(formatPendingMigrations({ pending, workspaceRoot: workingDir }));
-  process.exit(1);
 }
 
 try {

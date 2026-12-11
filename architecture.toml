@@ -13,7 +13,7 @@ id = "edge"
 name = "Edge"
 owns = "transport evidence, UI, boot, offline upgrade orchestration"
 consumes = ["run", "identity", "vault", "office"]
-files = ["src/adapters/", "src/cli/", "src/main.ts", "src/migrations/", "src/content.config.ts"]
+files = ["src/adapters/", "src/cli/", "src/main.ts", "src/content.config.ts"]
 
 [[blocks]]
 id = "identity"
@@ -124,8 +124,8 @@ meaning = "One authenticated CLI invocation, including offline migration; no cal
 contract = []
 planned = ["runOperatorCommand(approvedInvocation) → result"]
 consumers = ["src/main.ts"]
-witness = "`cli/migrate.ts`; `migrate-session-usage.test.ts`"
-tests = ["src/test/migrate-session-usage.test.ts"]
+witness = "`cli/migrate.ts` and its tests removed in 2.0 (S13): pre-2.0 migrations are gone"
+tests = []
 
 [[concepts]]
 id = "identity-person-of"

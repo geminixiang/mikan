@@ -34,7 +34,7 @@ flowchart LR
 
 | Block | Sole owner of | Files |
 | --- | --- | --- |
-| Edge | transport evidence, UI, boot, offline upgrade orchestration | `src/adapters/`<br>`src/cli/`<br>`src/main.ts`<br>`src/migrations/`<br>`src/content.config.ts` |
+| Edge | transport evidence, UI, boot, offline upgrade orchestration | `src/adapters/`<br>`src/cli/`<br>`src/main.ts`<br>`src/content.config.ts` |
 | Identity | Person(platform, installation, user), sender authority, persisted cause codec | `src/identity/` |
 | Office | conversation address, workspace projection, conversation log, host settings | `src/office/`<br>`src/settings/` |
 | Run | turn admission, session binding, schedule/event and job records, deadlines and delivery | `src/runtime/`<br>`src/events/`<br>`src/sessions/session-key.ts`<br>`src/sessions/chat-history-sync.ts`<br>`src/sessions/history-line.ts`<br>`src/harness/execution-resolver.ts` |
@@ -48,7 +48,7 @@ flowchart LR
 | Concept | Owner | Bound scope | Consumers | Contract | Planned, not importable | Witness |
 | --- | --- | --- | --- | --- | --- | --- |
 | startIntake | Edge | One configured transport/server; verifies native input. Stop closes this intake only. No bot client or command registry is exported to Run. | `src/main.ts` (composition root) | none yet | `startIntake(configSlice, ingressPorts) → stop` | `main.ts`; `platform-stop.test.ts` |
-| runOperatorCommand | Edge | One authenticated CLI invocation, including offline migration; no callable live migration/registry interface. Offline conversion owns historical formats, not live grants. | `src/main.ts` (composition root) | none yet | `runOperatorCommand(approvedInvocation) → result` | `cli/migrate.ts`; `migrate-session-usage.test.ts` |
+| runOperatorCommand | Edge | One authenticated CLI invocation, including offline migration; no callable live migration/registry interface. Offline conversion owns historical formats, not live grants. | `src/main.ts` (composition root) | none yet | `runOperatorCommand(approvedInvocation) → result` | `cli/migrate.ts` and its tests removed in 2.0 (S13): pre-2.0 migrations are gone |
 | personOf | Identity | One platform + native sender; canonical identity only. Neither a DM address nor authority to run. No join across platforms. | Edge | none yet | `personOf(authenticatedSender) → Person` | `runtime/types.ts`; credential parent `8ffea48f:adapters/commands/login.ts:49–72` |
 | attestDM | Identity | Bind the one-to-one private office to its authenticated peer. An owner message or verified owner action/button in that same DM may initiate personal work. Validate action origin, audience and replay before use. A channel, forged/cross-DM action, unknown kind, app/history item or bearer link cannot establish that binding. No DM lookup. | Edge | none yet | `attestDM(verifiedInteraction) → Cause` | `runtime/conversation-input.ts`; replace channel-positive cases from `8ffea48f:runtime/sender.ts:5–15` |
 | encodeCause | Identity | Two records. Restore the same DM owner/office and original turn or registered work item from host state; check the binding again at dispatch. A persisted DM job/schedule can act without the owner's live message. An unrelated submission cannot borrow its authority. No identity from writable payloads/transcripts. | Run | none yet | `encodeCause(cause) → stored` | `sessions/session-store.ts`; `session-runtime.test.ts`, `session-view-live-runs.test.ts` |

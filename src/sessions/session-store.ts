@@ -716,28 +716,6 @@ async function recordImportedUsage(
   }, context);
 }
 
-export async function readImportedContexts(path: string): Promise<Map<string, Message[]>> {
-  const harness = await Harness.open(
-    await openNodeSqliteStorage(path),
-    { models: noModels, registry: createRegistry(), settings: { extensions: [] } },
-    context,
-  );
-  try {
-    const index = (await harness.snapshot(SessionIndexDoc, context))?.sessions ?? {};
-    const contexts = new Map<string, Message[]>();
-    for (const [key, record] of Object.entries(index)) {
-      const conversation = await harness.conversation(
-        record.conversationId as ConversationId,
-        context,
-      );
-      if (conversation) contexts.set(key, (await readContext(conversation)).messages);
-    }
-    return contexts;
-  } finally {
-    await harness.close(context);
-  }
-}
-
 class CachedSessionInspection implements SessionInspection {
   constructor(
     private readonly header: SessionHeader,

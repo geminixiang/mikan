@@ -519,9 +519,8 @@ const guards: FactOwnerGuard[] = [
   },
   {
     id: "settings-filename",
-    owner:
-      "globalSettingsPath or conversationSettingsPath in src/settings/index.ts (src/migrations/conversation-settings.ts names the 0.5.3 in-workspace file it moves)",
-    ownerFiles: ["src/settings/index.ts", "src/migrations/conversation-settings.ts"],
+    owner: "globalSettingsPath or conversationSettingsPath in src/settings/index.ts",
+    ownerFiles: ["src/settings/index.ts"],
     find: literalsMatching(/^(?:\S*\/)?settings\.json$/, literalEndings),
     copies: [
       'const path = join(stateDir, "settings.json");',

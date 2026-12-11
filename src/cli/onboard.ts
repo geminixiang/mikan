@@ -3,7 +3,6 @@ import { join } from "node:path";
 import * as prompts from "@clack/prompts";
 import { ENV_MANIFEST, envSetReport, readEnv } from "../env-manifest.js";
 import { createGlobalSettingsFile, globalSettingsPath } from "../settings/index.js";
-import { recordAllMigrations } from "../migrations/index.js";
 import type { OnboardLlmChoice } from "../settings/types.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import {
@@ -315,7 +314,6 @@ async function finishOnboarding(
   }
 
   createGlobalSettingsFile(stateDir, { llm, githubRepos });
-  recordAllMigrations(stateDir);
   io.print(`\nWrote ${settingsPath}`);
 
   if (slackApp) {
@@ -358,7 +356,6 @@ async function finishOnboarding(
 export async function runOnboardCommand(stateDir: string): Promise<number> {
   if (!process.stdin.isTTY) {
     const settingsPath = createGlobalSettingsFile(stateDir);
-    recordAllMigrations(stateDir);
     console.log(`Created global settings at ${settingsPath}`);
     console.log(
       `Review the file, then start mikan (workspace defaults to ${join(stateDir, "workspace")}).`,
