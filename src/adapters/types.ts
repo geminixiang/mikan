@@ -172,6 +172,7 @@ export interface MessageIntakeOptions<TEvent extends ConversationEvent> {
   handler: MessagingEventHandler;
   bot: MessagingBot;
   createContext: (event: TEvent) => ConversationContext;
+  commitPublic?: () => Promise<void>;
   deferAttachmentsUntilRun?: boolean;
 }
 

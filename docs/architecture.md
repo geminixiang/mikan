@@ -18,7 +18,7 @@ flowchart LR
   pi[Pi driver]
   vault[Vault]
   sandbox[Sandbox]
-  edge -->|Session codecs, Event codecs, submit (planned), reply (planned), control (planned), inspectSession (planned), schedule (planned), deliver (planned)| run
+  edge -->|Public occurrence facts, Session codecs, Event codecs, submit (planned), reply (planned), control (planned), inspectSession (planned), schedule (planned), deliver (planned)| run
   edge -->|personOf (planned), VerifiedInteraction, EdgeFacts, attestDM (planned), Person| identity
   edge -->|enroll (planned), forget (planned)| vault
   edge -->|Address data, Address codec, GitHub address codec, DTO, Channel metadata, setting value, IncomingAttachment, PublishedAttachment, channelKind.read (planned), channelKind.record (planned), settings.read (planned), settings.apply (planned), chat.append (planned), chat.read (planned), RunAnswer| office
@@ -84,6 +84,7 @@ flowchart LR
 | settings.apply | Office | Bound office and allowed setting fields; separate installation-admin binding for global settings. No scope switch, raw file or runtime control returned. | Edge | none yet | `settings.apply(validatedPatch)` | `settings/apply.ts:20–50`; `settings-apply.test.ts` |
 | chat.append | Office | One admitted office log. No caller-chosen reply destination, host attachment path, registry, or `logPath`; range cannot change office. | Edge, Run | none yet | `chat.append(entry)` | `office/log.ts:38–60`; `office-log.test.ts` |
 | chat.read | Office | One admitted office log. No caller-chosen reply destination, host attachment path, registry, or `logPath`; range cannot change office. | Edge, Run | none yet | `chat.read(range)` | `office/log.ts:38–60`; `office-log.test.ts` |
+| Public occurrence facts | Run | Read-only facts and delivery resolved at authenticated listener registration; no supplied session or execution authority. | Edge | `src/runtime/public-occurrence.ts#PublicInput` | none | runtime/public-occurrence.ts |
 | Session codecs | Run | Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission. | Edge | `src/sessions/session-key.ts#makeThreadSessionKey` | none | `sessions/session-key.ts:43–98`; `session-key.test.ts` |
 | Session codecs | Run | Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission. | Edge | `src/sessions/session-key.ts#isThreadSessionKey` | none | `sessions/session-key.ts:43–98`; `session-key.test.ts` |
 | Session codecs | Run | Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission. | Edge | `src/sessions/session-key.ts#threadSuffixOf` | none | `sessions/session-key.ts:43–98`; `session-key.test.ts` |

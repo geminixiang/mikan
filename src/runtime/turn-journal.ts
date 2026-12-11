@@ -45,6 +45,7 @@ function openPrivate(path: string) {
 }
 
 const schema = `
+  CREATE TABLE IF NOT EXISTS public_occurrences(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS sessions(route TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL);
   CREATE TABLE IF NOT EXISTS inputs(ref TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS receipts(occurrence TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, route TEXT NOT NULL, instance TEXT NOT NULL, original TEXT NOT NULL);
@@ -334,6 +335,12 @@ function journalOperations({
   return Object.freeze({
     connectOutbox,
     facts,
+    claimPublic(id: string) {
+      return (
+        !isClosed() &&
+        db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1
+      );
+    },
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() &&

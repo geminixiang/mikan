@@ -1,3 +1,4 @@
+import type { PublicConnection } from "../public-occurrence.js";
 import type { ConnectNativeSource } from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
 import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../../office/types.js";
@@ -27,6 +28,7 @@ export interface SlackSocketConnection {
 }
 
 export interface SlackMessagingBotOptions {
+  connectPublic?: PublicConnection;
   appToken: string;
   botToken: string;
   workspace: Workspace;

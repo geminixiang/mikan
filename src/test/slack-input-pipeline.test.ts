@@ -1,3 +1,4 @@
+import { bindPublicRun } from "../runtime/public-occurrence.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,6 +154,13 @@ async function boot(handler = makeHandler(), connectLive?: ConnectNativeSource) 
     webApi: web,
     socket,
     connectLive,
+    connectPublic: ({ lookup }) =>
+      bindPublicRun(
+        lookup,
+        async ({ event, bot: transport, context }) =>
+          handler.handleEvent(event, transport, context),
+        () => true,
+      ),
   });
   bots.push(bot);
   await bot.start();
@@ -199,6 +207,13 @@ test("a channel mention runs once under its occurrence ID, however Slack deliver
     requestId: `slack:${CHANNEL}:${message.ts}`,
   });
   expect(logged().filter((entry) => entry.ts === message.ts)).toHaveLength(1);
+});
+
+test("a cross-installation app mention never enters public Run", async () => {
+  const { handler, socket } = await boot();
+  const event = { ...mention("foreign"), channel: CHANNEL };
+  await socket.deliver("app_mention", { body: { team_id: "other" }, event }).done;
+  expect(handler.handleEvent).not.toHaveBeenCalled();
 });
 
 test("a mention in a group DM, which Slack sends only as app_mention, runs once", async () => {
@@ -259,6 +274,7 @@ test("Slack is acknowledged before the auto-reply judgement, which is asked once
 test("a redelivered button tap runs once and is named by Slack's action time", async () => {
   const { handler, socket } = await boot();
   const body = {
+    team: { id: "T1" },
     actions: [{ action_id: "pick", value: "a", action_ts: "1700000000.000200" }],
     container: { channel_id: CHANNEL, message_ts: "1699999999.000100" },
     user: { id: "U1", username: "ann" },

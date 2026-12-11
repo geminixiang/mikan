@@ -1,3 +1,4 @@
+import { connectPublicListener } from "../public-occurrence.js";
 import { connectNativeReceipts } from "../native-receipts.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
@@ -87,7 +88,11 @@ export class TelegramMessagingBot implements MessagingBot {
   private startupTime: number = 0;
   private readonly onPollingFailure: (error: Error) => void;
 
+  readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
+    this.#publicReceipt = options.connectPublic
+      ? connectPublicListener("telegram", options.connectPublic, () => this.botUserId)
+      : undefined;
     this.handler = handler;
     this.botToken = options.token;
     this.#connect = options.connectLive;
@@ -409,7 +414,7 @@ export class TelegramMessagingBot implements MessagingBot {
     return text.replace(new RegExp(`@${this.botUsername}`, "gi"), "").trim();
   }
 
-  private async handleCallbackQuery(query: CallbackQuery): Promise<void> {
+  async #handleCallbackQuery(query: CallbackQuery): Promise<void> {
     await this.client.api.answerCallbackQuery(query.id);
     const tapped = tappedSuggestedReplyOf(query);
     const tappedMessage = query.message;
@@ -421,6 +426,11 @@ export class TelegramMessagingBot implements MessagingBot {
     const userName = query.from.username ?? query.from.first_name;
     const ts = `${TELEGRAM_TAP_TS_PREFIX}${query.id}`;
     const threadTs = conversationKind === "shared" ? String(tappedMessage.message_id) : undefined;
+    const original =
+      "reply_to_message" in tappedMessage ? tappedMessage.reply_to_message?.message_id : undefined;
+    const nativeThread = original === undefined ? threadTs : String(original);
+    if (this.#publicReceipt && tapped.sessionSuffix && tapped.sessionSuffix !== nativeThread)
+      return;
     const sessionKey = tapped.sessionSuffix
       ? makeThreadSessionKey(chatId, tapped.sessionSuffix)
       : chatId;
@@ -440,6 +450,19 @@ export class TelegramMessagingBot implements MessagingBot {
 
     await processMessageIntake({
       eventBase,
+      commitPublic: this.#publicReceipt?.({
+        conversation: chatId,
+        thread: nativeThread,
+        kind: conversationKind,
+        type: eventBase.type,
+        occurrence: ts,
+        actor: userId,
+        actorName: userName,
+        text: tapped.text,
+        materialize: async () => [],
+        responder: createTelegramAdapters(eventBase, this).responder,
+        bot: this,
+      }),
       addressed: true,
       magicWord: { addressed: true, scopeFallback: "always" },
       busyPolicy: "reject",
@@ -474,10 +497,53 @@ export class TelegramMessagingBot implements MessagingBot {
     }
   }
 
+  async #dispatchCommand(mc: MessageContext) {
+    const commandText = this.cleanText(mc.text);
+    const event = createConversationEvent({
+      platform: "telegram",
+      type: "command",
+      conversationId: mc.chatId,
+      conversationKind: mc.conversationKind,
+      ts: mc.msgId,
+      thread_ts: mc.threadTs,
+      sessionKey: mc.sessionKey,
+      user: mc.userId,
+      userName: mc.userName,
+      text: commandText,
+      attachments: [],
+    }) as TelegramEvent;
+    this.logToFile(mc.chatId, {
+      date: new Date(mc.msg.date * 1000).toISOString(),
+      ts: mc.msgId,
+      threadTs: mc.conversationKind === "shared" && mc.threadTs ? mc.threadTs : undefined,
+      user: mc.userId,
+      userName: mc.userName,
+      text: commandText,
+      attachments: [],
+      isMessagingBot: false,
+    });
+    const context = createTelegramAdapters(event, this);
+    const commit = this.#publicReceipt?.({
+      conversation: mc.chatId,
+      thread: mc.threadTs,
+      kind: mc.conversationKind,
+      type: "command",
+      occurrence: mc.msgId,
+      actor: mc.userId,
+      actorName: mc.userName,
+      text: commandText,
+      materialize: async () => [],
+      responder: context.responder,
+      bot: this,
+    });
+    if (commit) await commit();
+    else await this.handler.handleEvent(event, this, context);
+  }
+
   private setupEventHandlers(): void {
     this.client.on("callback_query:data", (ctx) =>
       this.intake.run(async () => {
-        if (ctx.callbackQuery) await this.handleCallbackQuery(ctx.callbackQuery);
+        if (ctx.callbackQuery) await this.#handleCallbackQuery(ctx.callbackQuery);
       }),
     );
 
@@ -487,31 +553,7 @@ export class TelegramMessagingBot implements MessagingBot {
         this.intake.run(async () => {
           const mc = ctx.message ? this.extractMessageContext(ctx.message) : null;
           if (!mc || (await this.#submitDirect(mc))) return;
-          const commandText = this.cleanText(mc.text);
-          const event = createConversationEvent({
-            platform: "telegram",
-            type: "command",
-            conversationId: mc.chatId,
-            conversationKind: mc.conversationKind,
-            ts: mc.msgId,
-            thread_ts: mc.threadTs,
-            sessionKey: mc.sessionKey,
-            user: mc.userId,
-            userName: mc.userName,
-            text: commandText,
-            attachments: [],
-          }) as TelegramEvent;
-          this.logToFile(mc.chatId, {
-            date: new Date(mc.msg.date * 1000).toISOString(),
-            ts: mc.msgId,
-            threadTs: mc.conversationKind === "shared" && mc.threadTs ? mc.threadTs : undefined,
-            user: mc.userId,
-            userName: mc.userName,
-            text: commandText,
-            attachments: [],
-            isMessagingBot: false,
-          });
-          await this.handler.handleEvent(event, this, createTelegramAdapters(event, this));
+          await this.#dispatchCommand(mc);
         }),
       );
     }
@@ -538,8 +580,23 @@ export class TelegramMessagingBot implements MessagingBot {
           text: cleanedText,
         }) as TelegramEvent;
 
+        let files: ReturnType<typeof this.processAttachments> | undefined;
+        const materialize = () => (files ??= this.processAttachments(mc.chatId, mc.msg));
         await processMessageIntake({
           eventBase,
+          commitPublic: this.#publicReceipt?.({
+            conversation: mc.chatId,
+            thread: mc.threadTs,
+            kind: mc.conversationKind,
+            type: eventBase.type,
+            occurrence: mc.msgId,
+            actor: mc.userId,
+            actorName: mc.userName,
+            text: cleanedText,
+            materialize,
+            responder: createTelegramAdapters(eventBase, this).responder,
+            bot: this,
+          }),
           addressed,
           magicWord: {
             addressed: addressedToMessagingBot || mc.chatType === "private",
@@ -556,7 +613,7 @@ export class TelegramMessagingBot implements MessagingBot {
             isMessagingBot: false,
           },
           log: (entry) => this.logToFile(mc.chatId, entry),
-          processAttachments: () => this.processAttachments(mc.chatId, mc.msg),
+          processAttachments: materialize,
           queueKey: mc.sessionKey,
           enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
           handler: this.handler,

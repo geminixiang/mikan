@@ -12,7 +12,11 @@ import type { MessagingBot } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
 import { parseGithubPolicy } from "./adapters/github/policy.js";
-import type { GithubPolicy, PlatformGithubOps } from "./adapters/github/types.js";
+import type {
+  GithubPolicy,
+  GithubWebhookDelivery,
+  PlatformGithubOps,
+} from "./adapters/github/types.js";
 import { TelegramMessagingBot } from "./adapters/telegram/bot.js";
 import { SlackMessagingBot as SlackMessagingBotClass } from "./adapters/slack/bot.js";
 import {
@@ -80,6 +84,7 @@ import {
   listRegisteredOffices,
   officesNotOwnedBy,
 } from "./office/index.js";
+import type { PublicConnection } from "./adapters/public-occurrence.js";
 import { createConversationRuntime } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";
@@ -426,6 +431,7 @@ const identity = createIdentity({
 
 let eventScheduler: EventScheduler | undefined;
 process.once("exit", () => journal.close());
+let connectPublic!: PublicConnection;
 let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
@@ -462,6 +468,9 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
       });
     };
   },
+  (install) => {
+    connectPublic = (source) => install(source.lookup, journal.claimPublic);
+  },
 );
 
 log.logStartup(workingDir, `oci:${sandbox.image}`);
@@ -492,6 +501,7 @@ if (hasSlack) {
     throw new Error("Slack startup requires both SLACK_APP_TOKEN and SLACK_BOT_TOKEN");
   }
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
+    connectPublic,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
     workspace,
@@ -516,6 +526,7 @@ if (hasTelegram) {
     throw new Error("Telegram startup requires TELEGRAM_BOT_TOKEN");
   }
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
+    connectPublic,
     token: telegramToken,
     workspace,
     connectLive,
@@ -537,6 +548,7 @@ if (hasDiscord) {
   }
   const { DiscordMessagingBot } = await import("./adapters/discord/bot.js");
   const discordMessagingBot = new DiscordMessagingBot(handler, {
+    connectPublic,
     token: discordToken,
     workspace,
     connectLive,
@@ -544,16 +556,19 @@ if (hasDiscord) {
   botsByPlatform.discord = discordMessagingBot;
   log.logInfo("Platform: Discord");
 }
+let receiveGithub: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
 if (githubPolicy && GITHUB_AGENT_TOKEN) {
   botsByPlatform.github = new GithubMessagingBot(handler, {
+    connectPublic,
     token: GITHUB_AGENT_TOKEN,
+    installWebhook: (receive) => {
+      receiveGithub = receive;
+    },
     policy: githubPolicy,
     workspace,
   });
   log.logInfo("Platform: GitHub");
 }
-
-const githubBot = botsByPlatform.github as GithubMessagingBot | undefined;
 
 const webServer = LINK_PORT
   ? startWebServer({
@@ -566,7 +581,7 @@ const webServer = LINK_PORT
         if (bot) await bot.postMessage(conversationId, message);
       },
       sessionViewTokenStore,
-      sessionViewInteractive: { handler, botsByPlatform, runEvents },
+      sessionViewInteractive: { connectPublic, handler, botsByPlatform, runEvents },
       desktop: desktop ? { tokenStore: desktopTokenStore, desktop } : undefined,
       adminOptions: {
         adminTokenStore,
@@ -576,10 +591,10 @@ const webServer = LINK_PORT
         eventScheduler: () => eventScheduler,
       },
       githubWebhook:
-        GITHUB_WEBHOOK_SECRET && githubBot
+        GITHUB_WEBHOOK_SECRET && receiveGithub
           ? {
               secret: GITHUB_WEBHOOK_SECRET,
-              onDelivery: (delivery) => void githubBot.receive(delivery),
+              onDelivery: receiveGithub,
             }
           : undefined,
     })

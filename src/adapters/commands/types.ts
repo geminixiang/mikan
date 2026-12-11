@@ -76,6 +76,7 @@ export interface CommandServices {
 }
 
 export interface CommandContext {
+  resetCurrentSession?: () => Promise<void>;
   bot: MessagingBot;
   responder: ConversationContext["responder"];
   platform: PlatformName;
