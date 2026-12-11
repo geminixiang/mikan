@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { guestHomePath } from "../sandbox/layout.js";
 import { globalSettingsPath, loadGlobalSettings } from "../settings/index.js";
-import { withoutGithubEnv } from "./github-login.js";
+import { withoutPersonalCredentials } from "./personal-credentials.js";
 import type { OfficeAddress } from "../types.js";
 import {
   atomicCopyPrivateFile,
@@ -377,7 +377,9 @@ function copyVaultEntry(sourceDir: string, targetDir: string, entry: Dirent): Va
 }
 
 function mergeVaultEnvFile(sourcePath: string, targetPath: string): number {
-  const sourceEnv = withoutGithubEnv(parseEnvFile(readTextFileIfExists(sourcePath) ?? ""));
+  const sourceEnv = withoutPersonalCredentials(
+    parseEnvFile(readTextFileIfExists(sourcePath) ?? ""),
+  );
   const targetEnv = parseEnvFile(readTextFileIfExists(targetPath) ?? "");
   const merged = { ...targetEnv, ...sourceEnv };
   const content =

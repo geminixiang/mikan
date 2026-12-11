@@ -25,7 +25,9 @@ import type {
 import { SessionStore } from "../sessions/session-store.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { VaultManager } from "../vault/types.js";
-import { GITHUB_ENV_KEYS, githubLoginEnv, githubLoginKey } from "../vault/github-login.js";
+import { loginEnv, loginKey, personalCredential } from "../vault/personal-credentials.js";
+
+const GITHUB = personalCredential((entry) => entry.id === "github")!;
 
 interface RecordingResponseCtx extends ConversationResponder {
   responses: string[];
@@ -397,7 +399,10 @@ describe("LoginCommandHandler", () => {
       action: "copy_shared",
       name: "team-tools",
     });
-    expect(parseLoginCommand("/pi-login forget github")).toEqual({ action: "forget_github" });
+    expect(parseLoginCommand("/pi-login forget github")).toEqual({
+      action: "forget",
+      credential: "github",
+    });
     expect(parseLoginCommand("/pi-login forget")).toBeNull();
     expect(parseLoginCommand("help")).toBeNull();
   });
@@ -441,7 +446,7 @@ describe("LoginCommandHandler", () => {
         GH_TOKEN: "personal-token",
         GITHUB_OAUTH_ACCESS_TOKEN: "personal-token",
         JINA_API_KEY: "kept",
-        ...githubLoginEnv(githubLoginKey("oauth-client-secret")!, {
+        ...loginEnv(GITHUB, loginKey(GITHUB, "oauth-client-secret")!, {
           owner: "slack/U123",
           vaultKey: dmKey,
           token: "personal-token",
@@ -463,7 +468,7 @@ describe("LoginCommandHandler", () => {
       vi.unstubAllEnvs();
     }
     expect(upsertEnv).toHaveBeenCalledTimes(1);
-    expect(upsertEnv).toHaveBeenCalledWith(dmKey, {}, GITHUB_ENV_KEYS);
+    expect(upsertEnv).toHaveBeenCalledWith(dmKey, {}, GITHUB.envKeys);
     expect(ctx.responder.responses[0]).toContain("no longer acts as you");
   });
 

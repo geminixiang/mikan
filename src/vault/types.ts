@@ -8,7 +8,19 @@ export interface ResolvedVault {
   env: Record<string, string>;
 }
 
-export type GithubIdentity = "sender" | "shared" | "none";
+export type CredentialIdentity = "sender" | "shared" | "none";
+
+export interface PersonalCredential {
+  id: string;
+  label: string;
+  tools: string;
+  oauthServiceId: string;
+  secretEnv: string;
+  tokenEnv: string;
+  loginEnv: string;
+  runEnv: readonly string[];
+  envKeys: readonly string[];
+}
 
 export interface VaultInjection {
   env?: Record<string, string>;

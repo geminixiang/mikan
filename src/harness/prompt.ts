@@ -1,7 +1,9 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync, lstatSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { ConversationMessage, PinnedDirectory } from "../types.js";
+import type { ConversationMessage, PinnedDirectory, SenderAuthority } from "../types.js";
+import { PERSONAL_CREDENTIALS } from "../vault/personal-credentials.js";
+import type { CredentialIdentity, PersonalCredential } from "../vault/types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";
@@ -360,26 +362,37 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 `;
 }
 
-function githubIdentityLine(input: BuildSystemPromptOptions): string | undefined {
-  const { github } = input;
-  if (!github) return undefined;
-  if (github.identity === "sender") {
-    return "GitHub: `GH_TOKEN` in this run is the token the sender linked through mikan's GitHub login with `/login`, so `gh` and `git` act as that GitHub account and what you write on GitHub appears under it.";
+function credentialLine(
+  credential: PersonalCredential,
+  identity: CredentialIdentity | undefined,
+  authority: SenderAuthority | undefined,
+): string {
+  const { label, tools } = credential;
+  if (identity === "sender") {
+    return `${label}: ${tools} use the token the sender linked through mikan's ${label} login with \`/login\`, so they act as that ${label} account and what you change there appears under it.`;
   }
   const available =
-    github.identity === "none"
-      ? "no GitHub token is available"
-      : "`GH_TOKEN` is the deployment's shared GitHub token, which may be read-only";
-  if (github.authority !== "own_message") {
-    return `GitHub: this run was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command), so it never acts as a person; ${available}.`;
+    identity === "shared"
+      ? `${tools} use the deployment's shared ${label} token, which may be read-only`
+      : `no ${label} token is available`;
+  if (authority !== "own_message") {
+    return `${label}: this run was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command), so it never acts as a person; ${available}.`;
   }
-  return `GitHub: this run does not act as the sender; ${available}. When the sender needs a GitHub write (a comment, review, issue, push, or pull request) or GitHub refuses one, tell them to send \`/login\` to the bot in a direct message and link their GitHub account, then ask again so it runs as them.`;
+  return `${label}: this run does not act as the sender; ${available}. When the sender needs a change in ${label} made as themselves, or ${label} refuses one, tell them to send \`/login\` to the bot in a direct message and link their ${label} account, then ask again so it runs as them.`;
 }
 
-function buildCredentialsPrompt(input: BuildSystemPromptOptions): string {
-  const github = githubIdentityLine(input);
-  return `## Credentials
-GitHub tokens reach you only as environment variables of this run; other credentials may also be mounted as files. Never copy a token, an environment value, or a mounted credential file into another file (\`gh auth login\`, \`.git-credentials\`, \`.netrc\`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.${github ? `\n${github}` : ""}`;
+function buildCredentialsPrompt({ credentials }: BuildSystemPromptOptions): string {
+  const labels = PERSONAL_CREDENTIALS.map((credential) => credential.label).join(", ");
+  const lines = credentials
+    ? PERSONAL_CREDENTIALS.map((credential) =>
+        credentialLine(credential, credentials.identities[credential.id], credentials.authority),
+      )
+    : [];
+  return [
+    "## Credentials",
+    `${labels} tokens reach you only as environment variables of this run; other credentials may also be mounted as files. Never copy a token, an environment value, or a mounted credential file into another file (\`gh auth login\`, \`.git-credentials\`, \`.netrc\`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.`,
+    ...lines,
+  ].join("\n");
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {

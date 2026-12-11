@@ -1,11 +1,11 @@
 import * as log from "../../log.js";
 import { DEFAULT_SHARED_PROFILE_READ_ONLY, sharedVaultKey } from "../../vault/index.js";
 import {
-  GITHUB_ENV_KEYS,
-  GITHUB_SIGN_IN_ONLY,
-  githubLoginKeyFromEnv,
-  githubLoginOwner,
-} from "../../vault/github-login.js";
+  PERSONAL_CREDENTIALS,
+  loginKeyFromEnv,
+  loginOwner,
+  personalCredential,
+} from "../../vault/personal-credentials.js";
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler, ParsedLoginCommand } from "./types.js";
 import { portalNotConfiguredLines, replySummary } from "./utils.js";
@@ -26,7 +26,8 @@ export function parseLoginCommand(text: string): ParsedLoginCommand | null {
 
   const verb = subcommand.toLowerCase();
   if (verb === "forget") {
-    return operation?.toLowerCase() === "github" && !name ? { action: "forget_github" } : null;
+    const credential = personalCredential((entry) => entry.id === operation?.toLowerCase());
+    return credential && !name ? { action: "forget", credential: credential.id } : null;
   }
   if (verb === "shared") return parseSharedLogin(operation?.toLowerCase(), name);
   if (verb === "copy" && operation && !name) return { action: "copy_shared", name: operation };
@@ -88,7 +89,7 @@ export class LoginCommandHandler implements CommandHandler {
       return true;
     }
 
-    if (parsed.action === "forget_github") await forgetGithubLogin(context);
+    if (parsed.action === "forget") await forgetLogin(context, parsed.credential);
     else if (parsed.action === "shared_list") await listSharedProfiles(context);
     else if (parsed.action === "shared_delete") await deleteSharedProfile(context, parsed.name);
     else if (parsed.action === "copy_shared") await copySharedProfile(context, parsed.name);
@@ -134,7 +135,7 @@ async function copySharedProfile(context: CommandContext, name: string): Promise
       `Copied shared login profile \`${name}\` into this conversation.`,
       "Shared values overwrite matching conversation values; conversation-only values are kept.",
       `Copied: ${result.envKeysCopied} env key(s), ${result.filesCopied} file(s).`,
-      `GitHub keys are not copied. ${GITHUB_SIGN_IN_ONLY}`,
+      `${PERSONAL_CREDENTIALS.map((entry) => entry.label).join(", ")} keys are not copied; link your own account with /login in a direct message to the bot.`,
       ...(refreshNote ? [refreshNote] : []),
     ]);
   } catch (error) {
@@ -201,18 +202,22 @@ function loginVaultLabel(parsed: ParsedLoginCommand): string {
   return isSharedSetup(parsed) ? `shared login profile (${parsed.name})` : "your vault";
 }
 
-async function forgetGithubLogin(context: CommandContext): Promise<void> {
+async function forgetLogin(context: CommandContext, credentialId: string): Promise<void> {
+  const credential = personalCredential((entry) => entry.id === credentialId)!;
   const vaultId = ensureLoginVault(context);
   const { vaultManager } = context.services;
   const env = vaultManager.resolve(vaultId)?.env ?? {};
-  const owner = githubLoginOwner(githubLoginKeyFromEnv(), env, vaultId);
-  if (owner !== `${context.platform}/${context.platformUserId}`) {
-    await replySummary(context, "Vault", ["No GitHub account is linked to you here."]);
+  const key = loginKeyFromEnv(credential);
+  if (
+    loginOwner({ credential, key, env, vaultKey: vaultId }) !==
+    `${context.platform}/${context.platformUserId}`
+  ) {
+    await replySummary(context, "Vault", [`No ${credential.label} account is linked to you here.`]);
     return;
   }
-  vaultManager.upsertEnv(vaultId, {}, GITHUB_ENV_KEYS);
+  vaultManager.upsertEnv(vaultId, {}, credential.envKeys);
   await replySummary(context, "Vault", [
-    "Your GitHub account is removed from mikan; it no longer acts as you on GitHub.",
-    "To revoke the token itself, remove mikan under GitHub Settings → Applications.",
+    `Your ${credential.label} account is removed from mikan; it no longer acts as you on ${credential.label}.`,
+    `To revoke the token itself, remove mikan from the authorized apps of your ${credential.label} account.`,
   ]);
 }

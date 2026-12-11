@@ -26,12 +26,12 @@ import { reportUserFacingError } from "../../../observability/index.js";
 import { PRODUCT_NAME } from "../../messages.js";
 import { DEFAULT_SHARED_PROFILE_READ_ONLY, defaultVaultTargetPath } from "../../../vault/index.js";
 import {
-  GITHUB_ENV_KEYS,
-  GITHUB_SIGN_IN_ONLY,
-  githubLoginEnv,
-  githubLoginKey,
-  isGithubEnvKey,
-} from "../../../vault/github-login.js";
+  credentialOfKey,
+  loginEnv,
+  loginKey,
+  personalCredential,
+  signInOnly,
+} from "../../../vault/personal-credentials.js";
 import type { VaultManager } from "../../../vault/types.js";
 
 const TTL_MS = 15 * 60 * 1000;
@@ -1117,7 +1117,8 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
       const envKey = rawKey.trim();
       const credential = typeof rawValue === "string" ? rawValue.trim() : "";
       if (!isValidEnvKey(envKey)) return { error: `Invalid envKey format: ${rawKey}` };
-      if (isGithubEnvKey(envKey)) return { error: GITHUB_SIGN_IN_ONLY };
+      const personal = credentialOfKey(envKey);
+      if (personal) return { error: signInOnly(personal) };
       if (!credential) return { error: `Missing value for envKey: ${envKey}` };
       updates[envKey] = credential;
     }
@@ -1128,7 +1129,8 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
   const envKey = data.envKey?.trim() ?? "";
   const credential = data.credential?.trim() ?? "";
   if (!isValidEnvKey(envKey)) return { error: "Invalid envKey format" };
-  if (isGithubEnvKey(envKey)) return { error: GITHUB_SIGN_IN_ONLY };
+  const personal = credentialOfKey(envKey);
+  if (personal) return { error: signInOnly(personal) };
   if (!credential) return { error: "Missing required field: credential" };
   return { updates: { [envKey]: credential } };
 }
@@ -1277,8 +1279,9 @@ async function handleOAuthStart(
     jsonResponse(res, 400, { error: `Unsupported OAuth service: ${data.serviceId}` });
     return;
   }
-  if (service.id === "github" && !linkToken.ownVault) {
-    jsonResponse(res, 400, { error: GITHUB_SIGN_IN_ONLY });
+  const credential = personalCredential((entry) => entry.oauthServiceId === service.id);
+  if (credential && !linkToken.ownVault) {
+    jsonResponse(res, 400, { error: signInOnly(credential) });
     return;
   }
 
@@ -1388,17 +1391,23 @@ function resolveOAuthCallback(options: OAuthCallbackOptions): ResolvedOAuthCallb
   return { code, codeVerifier: pending.codeVerifier, service, clientId, clientSecret, linkToken };
 }
 
-function githubLoginUpdate(
+function personalLoginUpdate(
   service: OAuthService,
   linkToken: LinkToken,
   clientSecret: string,
   accessToken: string,
 ): { set: Record<string, string>; remove: readonly string[] } {
-  const key = githubLoginKey(clientSecret);
-  if (service.id !== "github" || !linkToken.ownVault || !key) return { set: {}, remove: [] };
+  const credential = personalCredential((entry) => entry.oauthServiceId === service.id);
+  const key = credential && loginKey(credential, clientSecret);
+  if (!credential || !key || !linkToken.ownVault) return { set: {}, remove: [] };
   const owner = `${linkToken.platform}/${linkToken.platformUserId}`;
-  const marker = githubLoginEnv(key, { owner, vaultKey: linkToken.vaultId, token: accessToken });
-  return { set: { GITHUB_TOKEN: accessToken, ...marker }, remove: GITHUB_ENV_KEYS };
+  const marker = loginEnv(credential, key, {
+    owner,
+    vaultKey: linkToken.vaultId,
+    token: accessToken,
+  });
+  const run = Object.fromEntries(credential.runEnv.map((envKey) => [envKey, accessToken]));
+  return { set: { ...run, ...marker }, remove: credential.envKeys };
 }
 
 interface StoreOAuthCredentialsOptions {
@@ -1451,7 +1460,7 @@ function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] 
   const storedTargets: string[] = [];
   try {
     if (Object.keys(updates).length > 0) {
-      const login = githubLoginUpdate(service, linkToken, clientSecret, accessToken);
+      const login = personalLoginUpdate(service, linkToken, clientSecret, accessToken);
       vaultManager.upsertEnv(linkToken.vaultId, { ...login.set, ...updates }, login.remove);
       storedTargets.push(...Object.keys(updates).toSorted());
     }

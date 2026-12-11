@@ -12,8 +12,8 @@ import {
   resolveVaultInjection,
   sharedVaultKey,
 } from "../vault/index.js";
-import { githubEnvForRun, githubLoginKeyFromEnv, githubLoginToken } from "../vault/github-login.js";
-import type { GithubIdentity, VaultManager } from "../vault/types.js";
+import { credentialEnvForRun, loginKeyFromEnv, loginToken } from "../vault/personal-credentials.js";
+import type { CredentialIdentity, PersonalCredential, VaultManager } from "../vault/types.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
 import type { WorkspaceProjection, Workspace } from "../office/types.js";
@@ -26,7 +26,7 @@ export class ActorExecutionResolver {
   ) {}
 
   async resolve(context: ActorContext) {
-    const { plan, projection, githubIdentity } = this.resolvePlan(context);
+    const { plan, projection, credentialIdentities } = this.resolvePlan(context);
     const pathContext = getSandboxPathContext(this.workspace.root);
     const env = createContainerExecutionEnv({
       container: plan.container,
@@ -35,7 +35,7 @@ export class ActorExecutionResolver {
       ensureReady: this.buildEnsureReadyCallback(plan, context.address.conversationId),
       markUsed: () => this.provisioner?.markUsed(plan.resourceKey),
     });
-    return { env, pathContext, projection, githubIdentity };
+    return { env, pathContext, projection, credentialIdentities };
   }
 
   async prepare(context: ActorContext): Promise<string> {
@@ -47,23 +47,24 @@ export class ActorExecutionResolver {
   private resolvePlan(context: ActorContext): {
     plan: ExecutionPlan;
     projection: WorkspaceProjection;
-    githubIdentity: GithubIdentity;
+    credentialIdentities: Record<string, CredentialIdentity>;
   } {
     const credentialKey = officeKey(context.address);
     const resourceKey = credentialKey;
     this.ensureDefaultSharedVault(credentialKey, context.trustModel);
 
     const vault = this.vaultManager.resolve(credentialKey);
-    const github = githubEnvForRun({
+    const senderEnv = this.senderVault(context);
+    const credentials = credentialEnvForRun({
       officeEnv: vault?.env ?? {},
-      senderToken: this.senderGithubToken(context),
+      senderToken: (credential) => this.senderToken(context, credential, senderEnv),
       sharedEnv: () =>
         allowsAmbientDefaultSharedVault(context.trustModel) ? this.sharedProfileEnv() : undefined,
     });
     const office = this.workspace.office(context.address);
     const projection = resolveWorkspaceProjection(office);
     const injection = resolveVaultInjection(
-      { env: github.env, mounts: vault?.mounts ?? [] },
+      { env: credentials.env, mounts: vault?.mounts ?? [] },
       office.address,
     );
     const mounts = this.resolveMounts(injection.mounts, projection);
@@ -76,21 +77,27 @@ export class ActorExecutionResolver {
         mounts,
       },
       projection,
-      githubIdentity: github.identity,
+      credentialIdentities: credentials.identities,
     };
   }
 
-  private senderGithubToken(context: ActorContext): string | undefined {
+  private senderVault(context: ActorContext) {
     if (!context.senderDirectConversationId) return undefined;
     const vaultKey = officeKey(
       createOfficeAddress(context.address.platform, context.senderDirectConversationId),
     );
     const env = this.vaultManager.resolve(vaultKey)?.env;
-    if (!env) return undefined;
-    return githubLoginToken(githubLoginKeyFromEnv(), env, {
-      owner: `${context.address.platform}/${context.userId}`,
-      vaultKey,
-    });
+    return env ? { vaultKey, env } : undefined;
+  }
+
+  private senderToken(
+    context: ActorContext,
+    credential: PersonalCredential,
+    sender: ReturnType<ActorExecutionResolver["senderVault"]>,
+  ): string | undefined {
+    if (!sender) return undefined;
+    const lookup = { credential, key: loginKeyFromEnv(credential), ...sender };
+    return loginToken(lookup, `${context.address.platform}/${context.userId}`);
   }
 
   private sharedProfileEnv(): Record<string, string> | undefined {

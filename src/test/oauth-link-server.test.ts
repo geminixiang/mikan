@@ -7,7 +7,7 @@ import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import type { NotifyFn } from "../adapters/web/login/types.js";
 import { FileVaultManager } from "../vault/index.js";
-import { githubLoginKey, githubLoginOwner } from "../vault/github-login.js";
+import { loginKey, loginOwner, personalCredential } from "../vault/personal-credentials.js";
 
 const originalFetch = globalThis.fetch;
 const originalEnv = {
@@ -410,16 +410,17 @@ describe("OAuth link server flows", () => {
       body: JSON.stringify({ token: shared.token, serviceId: "github" }),
     });
 
-    const key = githubLoginKey("github-client-secret");
-    const ownEnv = own.vaultManager.resolve("vault-u260")?.env ?? {};
-    expect(githubLoginOwner(key, ownEnv, "vault-u260")).toBe("telegram/U260");
-    expect(ownEnv).toMatchObject({
+    const credential = personalCredential((entry) => entry.id === "github")!;
+    const key = loginKey(credential, "github-client-secret");
+    const env = own.vaultManager.resolve("vault-u260")?.env ?? {};
+    expect(loginOwner({ credential, key, env, vaultKey: "vault-u260" })).toBe("telegram/U260");
+    expect(env).toMatchObject({
       GH_TOKEN: "gho_personal",
       GITHUB_TOKEN: "gho_personal",
       GITHUB_OAUTH_ACCESS_TOKEN: "gho_personal",
       JINA_API_KEY: "kept",
     });
-    expect(ownEnv).not.toHaveProperty("GITHUB_OAUTH_REFRESH_TOKEN");
+    expect(env).not.toHaveProperty("GITHUB_OAUTH_REFRESH_TOKEN");
     expect(refused.status).toBe(400);
     expect(shared.vaultManager.resolve("vault-u261")).toBeUndefined();
   });

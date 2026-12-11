@@ -111,7 +111,7 @@ export interface ParsedModelCommand {
 
 export type ParsedLoginCommand =
   | { action: "setup" }
-  | { action: "forget_github" }
+  | { action: "forget"; credential: string }
   | { action: "shared_create" | "shared_update" | "shared_delete"; name: string }
   | { action: "shared_list" }
   | { action: "copy_shared"; name: string };

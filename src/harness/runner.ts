@@ -75,7 +75,7 @@ function createRunnerExecutionContext(
       return {
         pathContext: decision.pathContext,
         projection: decision.projection,
-        githubIdentity: decision.githubIdentity,
+        credentialIdentities: decision.credentialIdentities,
       };
     },
   };
@@ -166,10 +166,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     projection,
     skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
-    github: {
-      identity: decision.githubIdentity,
-      authority: message.authority,
-    },
+    credentials: { identities: decision.credentialIdentities, authority: message.authority },
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);

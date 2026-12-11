@@ -1,5 +1,5 @@
 import type { ActorContext, OfficeAddress, SenderAuthority } from "../types.js";
-import type { GithubIdentity } from "../vault/types.js";
+import type { CredentialIdentity } from "../vault/types.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -42,11 +42,11 @@ export interface BuildSystemPromptOptions {
   projection: WorkspaceProjection;
   skippedSkillLinks?: string[];
   scratch: ScratchListing;
-  github?: GithubRunIdentity;
+  credentials?: RunCredentials;
 }
 
-interface GithubRunIdentity {
-  identity: GithubIdentity;
+interface RunCredentials {
+  identities: Record<string, CredentialIdentity>;
   authority?: SenderAuthority;
 }
 
@@ -104,7 +104,7 @@ export interface RunnerExecutionContext {
   resolveForRun(context: ActorContext): Promise<{
     pathContext: RuntimePathContext;
     projection: WorkspaceProjection;
-    githubIdentity: GithubIdentity;
+    credentialIdentities: Record<string, CredentialIdentity>;
   }>;
 }
 

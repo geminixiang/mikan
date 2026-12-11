@@ -17,7 +17,7 @@ export function localExecution(workspace: Workspace): RunnerExecutionContext {
       return {
         pathContext,
         projection: resolveWorkspaceProjection(office),
-        githubIdentity: "none",
+        credentialIdentities: {},
       };
     },
   };

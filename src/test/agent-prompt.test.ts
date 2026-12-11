@@ -243,10 +243,7 @@ describe("sandbox environment description", () => {
   test("tells the agent whose GitHub account a run has and how a sender links their own", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const build = (github: {
-      identity: "sender" | "shared" | "none";
-      authority?: SenderAuthority;
-    }) =>
+    const build = (identity: "sender" | "shared" | "none", authority?: SenderAuthority) =>
       buildSystemPrompt({
         workspacePath: workspaceDir,
         office,
@@ -255,23 +252,21 @@ describe("sandbox environment description", () => {
         skills: [],
         projection: resolveWorkspaceProjection(office),
         scratch: NO_SCRATCH,
-        github,
+        credentials: { identities: { github: identity }, authority },
       });
 
-    const own = build({ identity: "sender", authority: "own_message" });
-    expect(own).toContain("the token the sender linked through mikan's GitHub login");
+    const own = build("sender", "own_message");
+    expect(own).toContain("use the token the sender linked through mikan's GitHub login");
     expect(own).not.toContain("direct message");
 
-    const shared = build({ identity: "shared", authority: "own_message" });
+    const shared = build("shared", "own_message");
     expect(shared).toContain("may be read-only");
     expect(shared).toContain("send `/login` to the bot in a direct message");
 
-    expect(build({ identity: "none", authority: "own_message" })).toContain(
-      "no GitHub token is available",
-    );
-    expect(build({ identity: "shared", authority: "platform_action" })).not.toContain("/login");
+    expect(build("none", "own_message")).toContain("no GitHub token is available");
+    expect(build("shared", "platform_action")).not.toContain("/login");
 
-    const unattended = build({ identity: "shared", authority: undefined });
+    const unattended = build("shared", undefined);
     expect(unattended).toContain("not started by the sender's own chat message");
     expect(unattended).not.toContain("/login");
   });

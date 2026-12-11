@@ -14,14 +14,15 @@ vi.mock("../sandbox/container.js", () => ({
 const { ActorExecutionResolver } = await import("../harness/execution-resolver.js");
 const { createGlobalSettingsFile } = await import("../settings/index.js");
 const { FileVaultManager, sharedVaultKey } = await import("../vault/index.js");
-const { githubLoginEnv, githubLoginKey } = await import("../vault/github-login.js");
+const { loginEnv, loginKey, personalCredential } = await import("../vault/personal-credentials.js");
+const GITHUB = personalCredential((entry) => entry.id === "github")!;
 const { createOfficeAddress, createWorkspace, officeKey } = await import("../office/index.js");
 
 const SECRET = "oauth-client-secret";
 const DM = createOfficeAddress("slack", "D1");
 const CHANNEL = createOfficeAddress("slack", "C1");
 
-describe("ActorExecutionResolver GitHub credentials", () => {
+describe("ActorExecutionResolver personal credentials", () => {
   let stateDir: string;
   const previousSecret = process.env.GITHUB_OAUTH_CLIENT_SECRET;
 
@@ -49,7 +50,7 @@ describe("ActorExecutionResolver GitHub credentials", () => {
     new FileVaultManager(stateDir).upsertEnv(vaultKey, {
       GH_TOKEN: token,
       GITHUB_OAUTH_ACCESS_TOKEN: token,
-      ...githubLoginEnv(githubLoginKey(SECRET)!, { owner, vaultKey, token }),
+      ...loginEnv(GITHUB, loginKey(GITHUB, SECRET)!, { owner, vaultKey, token }),
     });
   }
 
@@ -72,7 +73,7 @@ describe("ActorExecutionResolver GitHub credentials", () => {
       senderDirectConversationId: "D1",
     });
 
-    expect(decision.githubIdentity).toBe("sender");
+    expect(decision.credentialIdentities).toEqual({ github: "sender" });
     expect(executionEnvs.at(-1)).toEqual({
       GH_TOKEN: "personal-token",
       GITHUB_TOKEN: "personal-token",
@@ -89,7 +90,7 @@ describe("ActorExecutionResolver GitHub credentials", () => {
       senderDirectConversationId: "D1",
     });
 
-    expect(decision.githubIdentity).toBe("shared");
+    expect(decision.credentialIdentities).toEqual({ github: "shared" });
     expect(executionEnvs.at(-1)).toEqual({
       GH_TOKEN: "shared-read-only",
       GITHUB_TOKEN: "shared-read-only",
@@ -102,7 +103,7 @@ describe("ActorExecutionResolver GitHub credentials", () => {
 
     const decision = await resolver().resolve({ userId: "U1", address: DM });
 
-    expect(decision.githubIdentity).toBe("shared");
+    expect(decision.credentialIdentities).toEqual({ github: "shared" });
     expect(JSON.stringify(executionEnvs.at(-1))).not.toContain("personal-token");
   });
 
@@ -115,7 +116,7 @@ describe("ActorExecutionResolver GitHub credentials", () => {
       trustModel: "open-trigger",
     });
 
-    expect(decision.githubIdentity).toBe("none");
+    expect(decision.credentialIdentities).toEqual({ github: "none" });
     expect(executionEnvs.at(-1)).toBeUndefined();
   });
 });
