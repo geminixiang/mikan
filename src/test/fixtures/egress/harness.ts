@@ -28,9 +28,13 @@ import type {
   MatchedGitHubFacts,
   MatchedGitHubRequest,
   SidecarProcess,
+  WorkChannel,
   WorkEgress,
-  WorkEgressBinding,
 } from "../../../sandbox/egress/types.js";
+
+export function pkt(line: string): string {
+  return (Buffer.byteLength(line) + 4).toString(16).padStart(4, "0") + line;
+}
 
 export const ALICE_TOKEN = "gho_aliceSyntheticToken0123456789abcdefABCDEF";
 export const BOB_TOKEN = "gho_bobSyntheticToken0123456789abcdefABCDEF00";
@@ -95,8 +99,24 @@ export async function startFakeUpstream(hosts: string[]): Promise<FakeUpstream> 
             handler(request, response, Buffer.concat(chunks));
             return;
           }
-          response.writeHead(200, { "content-type": "application/json" });
-          response.end(JSON.stringify({ principal: principalOf(authorization) ?? null }));
+          const principal = principalOf(authorization) ?? null;
+          const path = request.url ?? "";
+          if (host !== "github.com") {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ principal }));
+            return;
+          }
+          const service = /service=(git-[a-z-]+)/.exec(path)?.[1];
+          if (service) {
+            response.writeHead(200, { "content-type": `application/x-${service}-advertisement` });
+            response.end(pkt(`# service=${service}\n`) + "0000" + pkt(`principal ${principal}\n`));
+          } else if (path.endsWith("/git-receive-pack")) {
+            response.writeHead(200, { "content-type": "application/x-git-receive-pack-result" });
+            response.end(pkt("unpack ok\n") + pkt("ok refs/heads/main\n") + "0000");
+          } else {
+            response.writeHead(200, { "content-type": "application/x-git-upload-pack-result" });
+            response.end(pkt("NAK\n"));
+          }
         });
       },
     );
@@ -121,6 +141,7 @@ export async function startFakeUpstream(hosts: string[]): Promise<FakeUpstream> 
 
 export interface TestEffect {
   kind: "read" | "mutation";
+  request: MatchedGitHubRequest;
 }
 
 export interface Grant {
@@ -134,11 +155,17 @@ function authorizationFor(facts: MatchedGitHubFacts, token: string): string {
     : `Bearer ${token}`;
 }
 
+export interface OpenedWork {
+  channel: WorkChannel<TestEffect>;
+  egress: WorkEgress;
+}
+
 export class TestWork {
   current = true;
   grant: Grant | undefined;
   liveVersion: string | undefined;
   allowMutations = true;
+  resources: string[] | undefined;
   claims: MatchedGitHubFacts[] = [];
   outcomes: GitHubResponse["outcome"][] = [];
   dispatches = 0;
@@ -154,21 +181,22 @@ export class TestWork {
     this.liveVersion = undefined;
   }
 
-  binding(host: EgressHost<TestEffect>, container: string): WorkEgressBinding<TestEffect> {
-    const forwarder: GitHubForwarder<TestEffect> = host.forwarder;
-    const transport: PinnedGitHubTransport = host.transport;
+  open(host: EgressHost<TestEffect>, container: string): OpenedWork {
     const workStatus: WorkStatus = () => (this.current ? "active" : "closed");
-    const issueReadEffect: IssueReadEffect<TestEffect> = () => ({ kind: "read" });
+    const channel = host.workChannel(container, workStatus);
+    const forwarder: GitHubForwarder<TestEffect> = channel.forwarder;
+    const transport: PinnedGitHubTransport = channel.transport;
+    const issueReadEffect: IssueReadEffect<TestEffect> = (request) => ({ kind: "read", request });
     const authorizeMutation: AuthorizeGitHubMutation = async (
       request: MatchedGitHubRequest,
     ): Promise<GitHubMutationReceipt> => {
-      const facts = host.describe(request);
+      const facts = channel.describe(request);
       if (facts.effectClass !== "mutation") throw new Error("a read has no mutation receipt");
       this.claims.push(facts);
       if (!this.allowMutations) throw new Error("no receipt");
       return {
         dispatchOnce: async () => {
-          const response = await forwarder.forward(request, { kind: "mutation" });
+          const response = await forwarder.forward(request, { kind: "mutation", request });
           this.outcomes.push(response.outcome);
           return response;
         },
@@ -177,18 +205,22 @@ export class TestWork {
     const dispatch: DispatchVerifiedGitHub<TestEffect> = async (request, effect) => {
       this.dispatches += 1;
       this.lastRequest = request;
-      const facts = host.describe(request);
-      if (effect.kind !== facts.effectClass) throw new Error("effect does not match request");
+      const facts = channel.describe(request);
+      if (effect.request !== request || effect.kind !== facts.effectClass) {
+        throw new Error("effect does not match request");
+      }
+      if (this.resources && !this.resources.includes(facts.resource)) {
+        throw new Error("resource is not enrolled");
+      }
       const snapshot = this.grant;
       if (!snapshot || snapshot.version !== this.liveVersion) throw new Error("no current grant");
       return transport(request, authorizationFor(facts, snapshot.token));
     };
-    return { container, workStatus, issueReadEffect, authorizeMutation, dispatch };
+    return { channel, egress: channel.open({ issueReadEffect, authorizeMutation, dispatch }) };
   }
 }
 
-export interface Lease {
-  egress: WorkEgress;
+export interface Lease extends OpenedWork {
   spec: LaunchSpec;
 }
 
@@ -196,7 +228,9 @@ export interface InProcessBroker {
   host: EgressHost<TestEffect>;
   lease(work: TestWork, container?: string): Promise<Lease>;
   attribute(localPort: number, uid: number): void;
+  holders: Map<string, number[] | undefined>;
   liveUids: number[];
+  candidates: number[];
   diagnostics: string[];
   sidecarTraffic: string[];
   launches: number;
@@ -212,12 +246,18 @@ export function inProcessBroker(
   const diagnostics: string[] = [];
   const sidecarTraffic: string[] = [];
   const directory = mkdtempSync(join(tmpdir(), "mikan-egress-spool-"));
+  const ownerOf = (port: number): Promise<number> => {
+    const known = owners.get(port);
+    if (known !== undefined) return Promise.resolve(known);
+    return new Promise((resolve) => waiters.set(port, resolve));
+  };
   const host = createEgressHost<TestEffect>({
     engine: "test-engine",
     image: "test-image",
     upstreamCa: upstream.ca,
-    diagnostics: (message) => diagnostics.push(message),
+    diagnostics: (code) => diagnostics.push(code),
     processUids: async () => state.liveUids,
+    candidateUid: () => state.candidates.shift() ?? 100_000 + Math.floor(Math.random() * 1e8),
     inspectContainer: async (container) => ({
       id: `id-${container}`,
       capDrop,
@@ -238,16 +278,17 @@ export function inProcessBroker(
         input,
         output,
         spool: { directory, pushBytes: 64 * 1024, concurrentPushes: 1, ...spool },
-        diagnostics: (message) => diagnostics.push(message),
         dial: (origin: ApprovedOrigin) => ({
           host: "127.0.0.1",
           port: upstream.ports[origin] ?? 1,
         }),
-        peerUid: (socket) => {
-          const port = socket.remotePort ?? 0;
-          const known = owners.get(port);
-          if (known !== undefined) return Promise.resolve(known);
-          return new Promise((resolve) => waiters.set(port, resolve));
+        attribution: {
+          peer: async (socket) => {
+            const port = socket.remotePort ?? 0;
+            return { uid: await ownerOf(port), inode: String(port) };
+          },
+          holders: async (inode) =>
+            state.holders.has(inode) ? state.holders.get(inode) : [owners.get(Number(inode)) ?? -1],
         },
       });
       return { input, output, exited, stop: () => input.end() };
@@ -256,16 +297,18 @@ export function inProcessBroker(
   const state: InProcessBroker = {
     host,
     async lease(work: TestWork, container = "dm-alice"): Promise<Lease> {
-      const egress = host.workEgress(work.binding(host, container));
-      const route = await egress.attach();
-      return { egress, spec: host.launchSpec(route) };
+      const opened = work.open(host, container);
+      const route = await opened.egress.attach();
+      return { ...opened, spec: host.launchSpec(route) };
     },
     attribute(localPort: number, uid: number): void {
       owners.set(localPort, uid);
       waiters.get(localPort)?.(uid);
       waiters.delete(localPort);
     },
+    holders: new Map(),
     liveUids: [],
+    candidates: [],
     diagnostics,
     sidecarTraffic,
     launches: 0,
@@ -359,6 +402,7 @@ async function readLine(
 
 export interface Tunnel {
   status: number;
+  localPort: number;
   send(request: GuestRequest): Promise<RawResponse>;
   close(): void;
 }
@@ -388,13 +432,20 @@ export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
     raw.once("close", () => resolve());
   });
   if (!raw.localPort || raw.destroyed)
-    return { status: 0, send: () => Promise.reject(new Error("refused")), close: () => undefined };
+    return {
+      status: 0,
+      localPort: 0,
+      send: () => Promise.reject(new Error("refused")),
+      close: () => undefined,
+    };
   options.harness.attribute(raw.localPort, options.uid);
   raw.write(`CONNECT ${options.target} HTTP/1.1\r\nHost: ${options.target}\r\n\r\n`);
   const head = await readHead(raw, { data: Buffer.alloc(0) });
   const status = Number(head?.split(" ")[1] ?? 0);
+  const localPort = raw.localPort;
   const failed: Tunnel = {
     status,
+    localPort,
     send: () => Promise.reject(new Error("tunnel was not established")),
     close: () => raw.destroy(),
   };
@@ -414,6 +465,7 @@ export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
   const buffered = { data: Buffer.alloc(0) };
   return {
     status,
+    localPort,
     async send(request: GuestRequest): Promise<RawResponse> {
       const body = request.body ?? "";
       const headers = {

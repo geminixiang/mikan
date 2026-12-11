@@ -1,4 +1,5 @@
 import net from "node:net";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   EGRESS_PLACEHOLDER,
@@ -7,13 +8,22 @@ import {
   processUidsOf,
   scopeEnforcementGap,
 } from "../sandbox/egress/host.js";
-import { approvedRedirect, classifyRequest, socketOwner } from "../sandbox/egress/proxy.js";
+import {
+  approvedRedirect,
+  classifyRequest,
+  graphqlOutcome,
+  projectJson,
+  receivePackOutcome,
+  socketOwner,
+  statusUids,
+} from "../sandbox/egress/proxy.js";
 import {
   ALICE_TOKEN,
   BOB_TOKEN,
   TestWork,
   inProcessBroker,
   openTunnel,
+  pkt,
   startFakeUpstream,
   type FakeUpstream,
   type InProcessBroker,
@@ -23,6 +33,7 @@ import {
 
 const HOSTS = ["github.com", "api.github.com", "evil.example.com"];
 const EMPTY = Buffer.alloc(0);
+const SEPARATE_TOKEN = "ghs_installationTokenIssuedElsewhere0123456789";
 
 let upstream: FakeUpstream;
 let harness: InProcessBroker;
@@ -63,22 +74,43 @@ async function connect(
   return opened;
 }
 
+function json(status: number, body: unknown, headers: Record<string, string> = {}) {
+  return (_request: unknown, response: import("node:http").ServerResponse) => {
+    response.writeHead(status, { "content-type": "application/json", ...headers });
+    response.end(JSON.stringify(body));
+  };
+}
+
 const FETCH = { method: "GET", path: "/acme/repo.git/info/refs?service=git-upload-pack" };
 const PUSH = { method: "POST", path: "/acme/repo.git/git-receive-pack", body: "0000" };
-const graphql = (query: string) => Buffer.from(JSON.stringify({ query }));
+const graphql = (query: string) => JSON.stringify({ query });
 
 describe("egress request matching", () => {
   test.each([
-    ["github.com", "GET", "/acme/repo.git/info/refs?service=git-upload-pack", "git", "read"],
-    ["github.com", "POST", "/acme/repo.git/git-upload-pack", "git", "read"],
-    ["github.com", "GET", "/acme/repo/info/refs?service=git-receive-pack", "git", "read"],
-    ["github.com", "POST", "/acme/repo.git/git-receive-pack", "git", "mutation"],
-    ["api.github.com", "GET", "/user", "rest", "read"],
-    ["api.github.com", "GET", "/repos/acme/repo/pulls?state=open", "rest", "read"],
-    ["api.github.com", "POST", "/repos/acme/repo/issues", "rest", "mutation"],
-    ["api.github.com", "POST", "/user/repos", "rest", "mutation"],
-  ])("%s %s %s is %s %s", (origin, method, path, kind, effectClass) => {
-    expect(classifyRequest(origin, method, path, EMPTY)).toMatchObject({ kind, effectClass });
+    [
+      "github.com",
+      "GET",
+      "/acme/repo.git/info/refs?service=git-upload-pack",
+      "read",
+      "repo:acme/repo",
+    ],
+    ["github.com", "POST", "/acme/repo.git/git-upload-pack", "read", "repo:acme/repo"],
+    [
+      "github.com",
+      "GET",
+      "/acme/repo/info/refs?service=git-receive-pack",
+      "read",
+      "repo:acme/repo",
+    ],
+    ["github.com", "POST", "/acme/repo.git/git-receive-pack", "mutation", "repo:acme/repo"],
+    ["api.github.com", "GET", "/user", "read", "viewer"],
+    ["api.github.com", "GET", "/repos/acme/repo/pulls?state=open", "read", "repo:acme/repo"],
+    ["api.github.com", "GET", "/repos/acme/repo/contents/src/main.ts", "read", "repo:acme/repo"],
+    ["api.github.com", "POST", "/repos/acme/repo/issues", "mutation", "repo:acme/repo"],
+    ["api.github.com", "PUT", "/repos/Acme/Repo/pulls/7/merge", "mutation", "repo:acme/repo"],
+    ["api.github.com", "POST", "/user/repos", "mutation", "viewer"],
+  ])("%s %s %s is a %s on %s", (origin, method, path, effectClass, resource) => {
+    expect(classifyRequest(origin, method, path, EMPTY)).toMatchObject({ effectClass, resource });
   });
 
   test.each([
@@ -92,94 +124,135 @@ describe("egress request matching", () => {
     ["api.github.com", "POST", "/authorizations"],
     ["api.github.com", "POST", "/applications/abc/token"],
     ["api.github.com", "POST", "/app/installations/1/access_tokens"],
+    ["api.github.com", "POST", "/installation/token"],
+    ["api.github.com", "GET", "/app"],
     ["api.github.com", "GET", "/repos/acme/repo/actions/secrets"],
+    ["api.github.com", "GET", "/repos/acme/repo/actions/artifacts/1/zip"],
+    ["api.github.com", "GET", "/repos/acme/repo/some-new-route"],
+    ["api.github.com", "GET", "/repos/acme/repo/issues/7/unknown"],
+    ["api.github.com", "POST", "/repos/acme/repo/transfer"],
     ["api.github.com", "POST", "/repos/acme/repo/actions/runners/registration-token"],
-    ["api.github.com", "POST", "/user/keys"],
     ["api.github.com", "POST", "/repos/acme/repo/keys"],
     ["api.github.com", "POST", "/repos/acme/repo/hooks"],
     ["api.github.com", "PUT", "/repos/acme/repo/collaborators/mallory"],
+    ["api.github.com", "DELETE", "/repos/acme/repo"],
+    ["api.github.com", "POST", "/user/keys"],
     ["api.github.com", "PATCH", "/user"],
+    ["api.github.com", "GET", "/repos/acme/repo/pulls?access_token=x"],
+    ["api.github.com", "POST", "/repos/acme/repo/issues?x=1"],
     ["api.github.com", "GET", "/graphql"],
-    ["api.github.com", "GET", "/enterprises/acme"],
+    ["api.github.com", "POST", "/graphql?x=1"],
   ])("denies %s %s %s", (origin, method, path) => {
     expect(classifyRequest(origin, method, path, EMPTY)).toHaveProperty("deny");
   });
 
-  test("a read with a body is not a read", () => {
-    expect(classifyRequest("api.github.com", "GET", "/user", Buffer.from("x"))).toHaveProperty(
-      "deny",
-    );
-  });
-
-  test("GraphQL admits one classified operation and supported mutations only", () => {
-    const classify = (body: Buffer) => classifyRequest("api.github.com", "POST", "/graphql", body);
-    expect(classify(graphql("{ viewer { login } }"))).toMatchObject({ effectClass: "read" });
-    expect(classify(graphql('query Q { a(note: "mutation { x }") { b } }'))).toMatchObject({
-      effectClass: "read",
-    });
-    expect(
-      classify(
-        graphql("mutation M($i: AddCommentInput!) { addComment(input: $i) { clientMutationId } }"),
+  test("every GraphQL document takes the receipt path; batches and persisted queries are denied", () => {
+    const classify = (body: string) =>
+      classifyRequest("api.github.com", "POST", "/graphql", Buffer.from(body));
+    for (const document of [
+      graphql("{ viewer { login } }"),
+      graphql(
+        "query A { viewer { login } }\r# hidden\rmutation B { addComment(input: {}) { id } }",
       ),
-    ).toMatchObject({ kind: "graphql", effectClass: "mutation" });
-    expect(classify(graphql("mutation { a: addComment(input: {}) { id } }"))).toMatchObject({
-      effectClass: "mutation",
-    });
-    for (const denied of [
-      graphql("mutation { createDeployKey(input: {}) { id } }"),
-      graphql("mutation { addComment(input: {}) { id } addSshKey(input: {}) { id } }"),
-      graphql("mutation { ...F } fragment F on Mutation { addComment(input: {}) { id } }"),
-      graphql("query A { viewer { login } } mutation B { addComment(input: {}) { id } }"),
-      graphql("query A { viewer { login } } query B { viewer { id } }"),
+      JSON.stringify({ query: "query A { a } mutation B { b }", operationName: "B" }),
       graphql("subscription { x }"),
       graphql("{ unbalanced "),
-      Buffer.from(JSON.stringify([{ query: "{ viewer { login } }" }])),
-      Buffer.from("not json"),
     ]) {
-      expect(classify(denied)).toHaveProperty("deny");
+      expect(classify(document)).toMatchObject({ kind: "graphql", effectClass: "mutation" });
     }
+    expect(classify(JSON.stringify([{ query: "{ a }" }]))).toHaveProperty("deny");
     expect(
-      classifyRequest("api.github.com", "POST", "/graphql?x=1", graphql("{ a }")),
+      classify(JSON.stringify({ extensions: { persistedQuery: { sha256Hash: "a" } } })),
     ).toHaveProperty("deny");
+    expect(classify("not json")).toHaveProperty("deny");
   });
 
-  test("a redirect is approved only to a brokered HTTPS origin", () => {
+  test("a redirect is approved only to a brokered HTTPS origin without signed parameters", () => {
     expect(approvedRedirect("api.github.com", "/repositories/1")).toBe(true);
     expect(approvedRedirect("api.github.com", "https://api.github.com/repositories/1")).toBe(true);
     expect(approvedRedirect("api.github.com", "https://evil.example.com/x")).toBe(false);
     expect(approvedRedirect("api.github.com", "http://api.github.com/x")).toBe(false);
     expect(approvedRedirect("api.github.com", "https://api.github.com:8443/x")).toBe(false);
     expect(approvedRedirect("api.github.com", "https://user:pw@api.github.com/x")).toBe(false);
+    expect(approvedRedirect("api.github.com", "https://api.github.com/x?token=abc")).toBe(false);
     expect(approvedRedirect("github.com", "//evil.example.com/x")).toBe(false);
   });
 
-  test("the socket owner is the one established kernel row of the client end", () => {
+  test("the socket peer is the one established kernel row, with its inode", () => {
     const header =
       "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
-    const listen = "   0: 0100007F:9C40 00000000:0000 0A 0:0 00:0 0 65534 0 1";
-    const client = "   1: 0100007F:D431 0100007F:9C40 01 0:0 00:0 0 123456 0 2";
-    const server = "   2: 0100007F:9C40 0100007F:D431 01 0:0 00:0 0 65534 0 3";
-    const closing = "   3: 0100007F:D431 0100007F:9C40 06 0:0 00:0 0 654321 0 4";
+    const row = (
+      sl: number,
+      local: string,
+      remote: string,
+      state: string,
+      uid: number,
+      inode: number,
+    ) => `   ${sl}: ${local} ${remote} ${state} 0:0 00:0 0 ${uid} 0 ${inode}`;
+    const client = row(1, "0100007F:D431", "0100007F:9C40", "01", 123456, 777);
+    const closing = row(3, "0100007F:D431", "0100007F:9C40", "06", 654321, 778);
     const accepted = {
       remoteAddress: "127.0.0.1",
       remotePort: 0xd431,
       localAddress: "127.0.0.1",
       localPort: 0x9c40,
     };
-    expect(socketOwner([header, listen, client, server].join("\n"), accepted)).toBe(123456);
-    expect(socketOwner([header, listen, client, server, closing].join("\n"), accepted)).toBe(
-      123456,
-    );
+    expect(socketOwner([header, client, closing].join("\n"), accepted)).toEqual({
+      uid: 123456,
+      inode: "777",
+    });
     expect(socketOwner([header, client, client].join("\n"), accepted)).toBeUndefined();
     expect(socketOwner([header, closing].join("\n"), accepted)).toBeUndefined();
-    expect(
-      socketOwner([header, client].join("\n"), { ...accepted, remotePort: 0xd432 }),
-    ).toBeUndefined();
   });
 
-  test("the live process list must be readable to pick a uid", () => {
+  test("process uids come from all four Uid fields or not at all", () => {
+    expect(statusUids("Name:\tx\nUid:\t1\t2\t3\t4\nGid:\t0\t0\t0\t0\n")).toEqual([1, 2, 3, 4]);
+    expect(statusUids("Name:\tx\n")).toBeUndefined();
     expect(processUidsOf("UID PID\n0 1\n123456 9\n")).toEqual([0, 123456]);
     expect(() => processUidsOf("UID PID\nroot 1\n")).toThrow(/uid/);
+  });
+
+  test("response projection withholds credentials and signed URLs", () => {
+    const needles = ["sekret-token-value"];
+    expect(
+      projectJson({ download_url: "https://raw.example.com/a?token=abc", name: "a" }, needles),
+    ).toEqual({
+      value: { download_url: "[withheld by mikan egress]", name: "a" },
+      credential: false,
+    });
+    expect(projectJson({ token: "x" }, needles).value).toEqual({
+      token: "[withheld by mikan egress]",
+    });
+    expect(projectJson({ nested: [{ a: SEPARATE_TOKEN }] }, needles).credential).toBe(true);
+    expect(projectJson({ a: "prefix sekret-token-value" }, needles).credential).toBe(true);
+    expect(projectJson({ [SEPARATE_TOKEN]: 1 }, needles).credential).toBe(true);
+  });
+
+  test("mutation outcomes come from the provider's semantic result", () => {
+    expect(graphqlOutcome(200, { data: { addComment: { id: 1 } } })).toBe("acknowledged");
+    expect(graphqlOutcome(200, { data: null, errors: [{ message: "no" }] })).toBe("refused");
+    expect(graphqlOutcome(200, { data: { a: null }, errors: [{ message: "partial" }] })).toBe(
+      "unknown",
+    );
+    expect(graphqlOutcome(502, {})).toBe("unknown");
+    const ok = Buffer.from(pkt("unpack ok\n") + pkt("ok refs/heads/main\n") + "0000");
+    const ng = Buffer.from(
+      pkt("unpack ok\n") + pkt("ng refs/heads/main non-fast-forward\n") + "0000",
+    );
+    const mixed = Buffer.from(
+      pkt("unpack ok\n") + pkt("ok refs/heads/a\n") + pkt("ng refs/heads/b x\n") + "0000",
+    );
+    const banded = Buffer.from(
+      pkt(`\u0001${pkt("unpack ok\n")}${pkt("ok refs/heads/main\n")}0000`) + "0000",
+    );
+    expect(receivePackOutcome(ok)).toBe("acknowledged");
+    expect(receivePackOutcome(ng)).toBe("refused");
+    expect(receivePackOutcome(mixed)).toBe("unknown");
+    expect(receivePackOutcome(banded)).toBe("acknowledged");
+    expect(receivePackOutcome(Buffer.from(pkt("unpack index-pack failed\n") + "0000"))).toBe(
+      "refused",
+    );
+    expect(receivePackOutcome(Buffer.from("garbage"))).toBe("unknown");
   });
 });
 
@@ -195,7 +268,7 @@ describe("egress engine scope", () => {
       });
     expect(scopeEnforcementGap(facts({}))).toBeUndefined();
     expect(scopeEnforcementGap(facts({ CapDrop: [] }))).toMatch(/capabilities/);
-    expect(scopeEnforcementGap(facts({ CapAdd: ["SETUID"] }))).toMatch(/adds/);
+    expect(scopeEnforcementGap(facts({ CapAdd: ["SYS_PTRACE"] }))).toMatch(/adds/);
     expect(scopeEnforcementGap(facts({ SecurityOpt: [] }))).toMatch(/escalation/);
     expect(scopeEnforcementGap(facts({ Privileged: true }))).toMatch(/privileged/);
     expect(scopeEnforcementGap(facts({ NetworkMode: "host" }))).toMatch(/network/);
@@ -219,14 +292,16 @@ describe("egress engine scope", () => {
     await expect(granted.egress.attach()).rejects.toThrow(/closed/);
   });
 
-  test("a uid still held by a live process is never issued", async () => {
+  test("a uid held by a live process or issued before is never reissued, even when forced", async () => {
     const first = await startLease(new TestWork(ALICE_TOKEN));
-    harness.liveUids.push(first.spec.runAsUid);
     await first.egress.close();
-    for (let index = 0; index < 20; index += 1) {
-      const next = await startLease(new TestWork(ALICE_TOKEN));
-      expect(next.spec.runAsUid).not.toBe(first.spec.runAsUid);
-    }
+    harness.candidates.push(...Array.from({ length: 64 }, () => first.spec.runAsUid));
+    await expect(harness.lease(new TestWork(ALICE_TOKEN))).rejects.toThrow(/no unused work uid/);
+    harness.liveUids.push(200_001);
+    harness.candidates.push(...Array.from({ length: 64 }, () => 200_001));
+    await expect(harness.lease(new TestWork(ALICE_TOKEN))).rejects.toThrow(/no unused work uid/);
+    harness.candidates.push(0, 99, 200_002);
+    expect((await startLease(new TestWork(ALICE_TOKEN))).spec.runAsUid).toBe(200_002);
   });
 
   test("the guest profile carries a placeholder and public CA only", async () => {
@@ -247,20 +322,29 @@ describe("egress engine scope", () => {
 });
 
 describe("egress broker", () => {
-  test("git fetch gets the owner's Basic credential and never the guest's", async () => {
+  test("git fetch gets the owner's Basic credential, no guest auth and no unreviewed headers", async () => {
     const work = new TestWork(ALICE_TOKEN);
     const granted = await startLease(work);
     const opened = await connect(granted, "github.com:443");
     const placeholder = Buffer.from(`x:${EGRESS_PLACEHOLDER}`).toString("base64");
     const response = await opened.send({
       ...FETCH,
-      headers: { authorization: `Basic ${placeholder}`, cookie: "a=b" },
+      headers: {
+        authorization: `Basic ${placeholder}`,
+        cookie: "a=b",
+        "x-github-otp": "1",
+        forwarded: "x",
+      },
     });
     expect(response.status).toBe(200);
     expect(upstream.calls).toEqual([
       expect.objectContaining({ host: "github.com", principal: "alice", sawPlaceholder: false }),
     ]);
-    expect(upstream.calls[0]?.headers).not.toContain("cookie");
+    expect(
+      upstream.calls[0]?.headers.filter((name) =>
+        ["cookie", "x-github-otp", "forwarded"].includes(name),
+      ),
+    ).toEqual([]);
     expect(work.claims).toEqual([]);
   });
 
@@ -292,18 +376,36 @@ describe("egress broker", () => {
     expect(upstream.calls).toEqual([]);
   });
 
-  test("a denied route on an approved host never reaches upstream", async () => {
+  test("token-issuing, unknown and cross-host routes never reach upstream", async () => {
     const granted = await startLease(new TestWork(ALICE_TOKEN));
     const git = await connect(granted, "github.com:443");
     expect((await git.send({ method: "POST", path: "/login/oauth/access_token" })).status).toBe(
       403,
     );
     const api = await connect(granted, "api.github.com:443");
-    expect((await api.send({ method: "POST", path: "/authorizations" })).status).toBe(403);
+    for (const [method, path] of [
+      ["POST", "/authorizations"],
+      ["POST", "/app/installations/1/access_tokens"],
+      ["POST", "/installation/token"],
+      ["GET", "/repos/acme/repo/some-new-route"],
+      ["POST", "/repos/acme/repo/transfer"],
+    ]) {
+      expect((await api.send({ method: method ?? "", path: path ?? "" })).status).toBe(403);
+    }
     expect(
       (await api.send({ method: "GET", path: "/user", host: "evil.example.com" })).status,
     ).toBe(421);
     expect(upstream.calls).toEqual([]);
+  });
+
+  test("a resource outside the enrolled set makes no upstream call", async () => {
+    const work = new TestWork(ALICE_TOKEN);
+    work.resources = ["repo:acme/repo"];
+    const granted = await startLease(work);
+    const api = await connect(granted, "api.github.com:443");
+    expect((await api.send({ method: "GET", path: "/repos/other/secret" })).status).toBe(403);
+    expect((await api.send({ method: "GET", path: "/repos/acme/repo" })).status).toBe(200);
+    expect(upstream.calls.map((call) => call.path)).toEqual(["/repos/acme/repo"]);
   });
 
   test("a TLS name that does not match the tunnel is refused", async () => {
@@ -317,8 +419,9 @@ describe("egress broker", () => {
       servername: "api.github.com",
     });
     tunnels.push(opened);
-    const response = await opened.send({ method: "GET", path: "/user", host: "api.github.com" });
-    expect(response.status).toBe(421);
+    expect(
+      (await opened.send({ method: "GET", path: "/user", host: "api.github.com" })).status,
+    ).toBe(421);
     expect(upstream.calls).toEqual([]);
   });
 
@@ -334,18 +437,12 @@ describe("egress broker", () => {
     const granted = await startLease(new TestWork(ALICE_TOKEN));
     const blocked = await (
       await connect(granted, "api.github.com:443")
-    ).send({
-      method: "GET",
-      path: "/repos/acme/moved",
-    });
+    ).send({ method: "GET", path: "/repos/acme/moved" });
     expect(blocked.status).toBe(502);
     expect(blocked.headers.location).toBeUndefined();
     const passed = await (
       await connect(granted, "api.github.com:443")
-    ).send({
-      method: "GET",
-      path: "/repos/acme/renamed",
-    });
+    ).send({ method: "GET", path: "/repos/acme/renamed" });
     expect(passed.status).toBe(301);
     expect(upstream.calls.filter((call) => call.host === "evil.example.com")).toEqual([]);
   });
@@ -387,11 +484,27 @@ describe("egress broker", () => {
     expect(upstream.calls).toEqual([]);
   });
 
-  test("a sibling uid or root in the same computer cannot use the route", async () => {
+  test("a sibling uid or root in the same computer cannot open the route", async () => {
     const granted = await startLease(new TestWork(ALICE_TOKEN));
     expect((await connect(granted, "github.com:443", granted.spec.runAsUid + 1)).status).toBe(0);
     expect((await connect(granted, "github.com:443", 0)).status).toBe(0);
     expect(upstream.calls).toEqual([]);
+  });
+
+  test.each([
+    ["passed to another uid", (uid: number) => [uid + 1]],
+    ["shared with another uid", (uid: number) => [uid, uid + 1]],
+    ["in flight with no holder", () => []],
+    ["unreadable", () => undefined],
+  ])("an authorized socket %s is cut before any upstream call", async (_name, holders) => {
+    const granted = await startLease(new TestWork(ALICE_TOKEN));
+    const opened = await connect(granted, "github.com:443");
+    expect((await opened.send(FETCH)).status).toBe(200);
+    harness.holders.set(String(opened.localPort), holders(granted.spec.runAsUid));
+    const after = await opened.send(FETCH).catch(() => undefined);
+    expect(after === undefined || after.status === 0).toBe(true);
+    expect(upstream.calls).toHaveLength(1);
+    expect(harness.diagnostics).toContain("holder-mismatch");
   });
 
   test("another DM's route cannot be borrowed and acts only as its owner", async () => {
@@ -411,12 +524,60 @@ describe("egress broker", () => {
     const job = await startLease(new TestWork(ALICE_TOKEN));
     expect(job.spec.runAsUid).not.toBe(foreground.spec.runAsUid);
     await foreground.egress.close();
-    expect((await connect(foreground, "github.com:443", foreground.spec.runAsUid)).status).toBe(0);
+    expect((await connect(foreground, "github.com:443")).status).toBe(0);
     expect((await (await connect(job, "github.com:443")).send(FETCH)).status).toBe(200);
     expect(harness.launches).toBe(1);
   });
 
-  test("a push claims its receipt before upstream contact and is never retried", async () => {
+  test("a request handle from one work is refused by another work's transport", async () => {
+    const aliceWork = new TestWork(ALICE_TOKEN);
+    const bobWork = new TestWork(BOB_TOKEN);
+    const alice = await startLease(aliceWork);
+    const bob = await startLease(bobWork);
+    expect((await (await connect(alice, "github.com:443")).send(FETCH)).status).toBe(200);
+    const foreign = aliceWork.lastRequest;
+    expect(foreign).toBeDefined();
+    if (!foreign) return;
+    await expect(bob.channel.transport(foreign, "Bearer abcdefgh12345678")).rejects.toThrow(
+      /another work/,
+    );
+    await expect(
+      bob.channel.forwarder.forward(foreign, { kind: "read", request: foreign }),
+    ).rejects.toThrow(/another work/);
+    expect(() => bob.channel.describe(foreign)).toThrow(/another work/);
+    await expect(alice.channel.transport(foreign, "Bearer abcdefgh12345678")).rejects.toThrow(
+      /already/,
+    );
+    const forged = Object.freeze(Object.create(null));
+    await expect(alice.channel.transport(forged, "Bearer abcdefgh12345678")).rejects.toThrow(
+      /not a matched/,
+    );
+    expect(upstream.calls).toHaveLength(1);
+  });
+
+  test("a dispatcher wired to the wrong work's transport makes no upstream call", async () => {
+    const victim = await startLease(new TestWork(BOB_TOKEN), "dm-alice");
+    const crossed = harness.host.workChannel("dm-alice", () => "active");
+    const egress = crossed.open({
+      issueReadEffect: (request) => ({ kind: "read", request }),
+      authorizeMutation: () => Promise.reject(new Error("no")),
+      dispatch: (request) => victim.channel.transport(request, `Bearer ${BOB_TOKEN}`),
+    });
+    const spec = harness.host.launchSpec(await egress.attach());
+    leases.push({ channel: crossed, egress, spec });
+    const tunnel = await openTunnel({
+      harness,
+      port: spec.loopbackProxyPort,
+      uid: spec.runAsUid,
+      target: "api.github.com:443",
+      ca: spec.caCertificatePem,
+    });
+    tunnels.push(tunnel);
+    expect((await tunnel.send({ method: "GET", path: "/user" })).status).toBe(403);
+    expect(upstream.calls).toEqual([]);
+  });
+
+  test("a push claims its receipt before upstream contact and its outcome is the report status", async () => {
     const work = new TestWork(ALICE_TOKEN);
     const granted = await startLease(work);
     const opened = await connect(granted, "github.com:443");
@@ -424,13 +585,71 @@ describe("egress broker", () => {
     expect(work.claims).toEqual([
       expect.objectContaining({ kind: "git", effectClass: "mutation", bodySize: 4 }),
     ]);
-    expect(work.outcomes).toEqual(["acknowledged"]);
+    upstream.handlers.set(
+      "POST github.com/acme/repo.git/git-receive-pack",
+      (_request, response) => {
+        response.writeHead(200, { "content-type": "application/x-git-receive-pack-result" });
+        response.end(pkt("unpack ok\n") + pkt("ng refs/heads/main non-fast-forward\n") + "0000");
+      },
+    );
+    expect((await opened.send(PUSH)).status).toBe(200);
     upstream.handlers.set("POST github.com/acme/repo.git/git-receive-pack", (request) =>
       request.socket.destroy(),
     );
     expect((await opened.send(PUSH)).status).toBe(502);
-    expect(work.outcomes).toEqual(["acknowledged", "unknown"]);
-    expect(upstream.calls.filter((call) => call.method === "POST")).toHaveLength(2);
+    expect(work.outcomes).toEqual(["acknowledged", "refused", "unknown"]);
+    expect(upstream.calls.filter((call) => call.method === "POST")).toHaveLength(3);
+  });
+
+  test("GraphQL goes through a receipt and errors in a 200 are not success", async () => {
+    upstream.handlers.set(
+      "POST api.github.com/graphql",
+      json(200, { data: null, errors: [{ message: "denied" }] }),
+    );
+    const work = new TestWork(ALICE_TOKEN);
+    const granted = await startLease(work);
+    const api = await connect(granted, "api.github.com:443");
+    const response = await api.send({
+      method: "POST",
+      path: "/graphql",
+      body: graphql("{ viewer { login } }"),
+    });
+    expect(response.status).toBe(200);
+    expect(work.claims).toEqual([
+      expect.objectContaining({ kind: "graphql", effectClass: "mutation" }),
+    ]);
+    expect(work.outcomes).toEqual(["refused"]);
+  });
+
+  test("a GraphQL document without a receipt makes no upstream call", async () => {
+    const work = new TestWork(ALICE_TOKEN);
+    work.allowMutations = false;
+    const granted = await startLease(work);
+    const api = await connect(granted, "api.github.com:443");
+    for (const body of [
+      graphql("{ viewer { login } }"),
+      graphql("query A { viewer { login } }\r# x\rmutation { addComment(input: {}) { id } }"),
+    ]) {
+      expect((await api.send({ method: "POST", path: "/graphql", body })).status).toBe(403);
+    }
+    expect(upstream.calls).toEqual([]);
+  });
+
+  test("a redirected or refused REST mutation is not reported as success", async () => {
+    upstream.handlers.set("POST api.github.com/repos/acme/repo/issues", (_request, response) => {
+      response.writeHead(307, { location: "https://api.github.com/repos/acme/other/issues" });
+      response.end();
+    });
+    upstream.handlers.set(
+      "PATCH api.github.com/repos/acme/repo/issues/1",
+      json(422, { message: "Validation Failed" }),
+    );
+    const work = new TestWork(ALICE_TOKEN);
+    const granted = await startLease(work);
+    const api = await connect(granted, "api.github.com:443");
+    await api.send({ method: "POST", path: "/repos/acme/repo/issues", body: "{}" });
+    await api.send({ method: "PATCH", path: "/repos/acme/repo/issues/1", body: "{}" });
+    expect(work.outcomes).toEqual(["unknown", "refused"]);
   });
 
   test("the receipt binds the exact body digest", async () => {
@@ -444,43 +663,12 @@ describe("egress broker", () => {
     expect(first?.bodyDigest).not.toBe(second?.bodyDigest);
   });
 
-  test("a mutation without a receipt is not dispatched", async () => {
-    const work = new TestWork(ALICE_TOKEN);
-    work.allowMutations = false;
-    const granted = await startLease(work);
-    const api = await connect(granted, "api.github.com:443");
-    const response = await api.send({
-      method: "POST",
-      path: "/repos/acme/repo/issues",
-      body: "{}",
-    });
-    expect(response.status).toBe(403);
-    expect(upstream.calls).toEqual([]);
-  });
-
-  test("a matched request dispatches once; a replay or foreign handle is refused", async () => {
-    const work = new TestWork(ALICE_TOKEN);
-    const granted = await startLease(work);
-    expect((await (await connect(granted, "github.com:443")).send(FETCH)).status).toBe(200);
-    const host = harness.host;
-    const used = work.lastRequest;
-    expect(used).toBeDefined();
-    if (!used) return;
-    await expect(host.transport(used, "Bearer abcdefgh12345678")).rejects.toThrow(/already/);
-    await expect(host.forwarder.forward(used, { kind: "read" })).rejects.toThrow(/already/);
-    const forged = Object.freeze(Object.create(null));
-    await expect(host.transport(forged, "Bearer abcdefgh12345678")).rejects.toThrow(
-      /not a matched/,
-    );
-    expect(() => host.describe(forged)).toThrow(/not a matched/);
-    expect(upstream.calls).toHaveLength(1);
-  });
-
-  test("a push over the spool limit or beyond capacity never reaches upstream", async () => {
+  test("a push over the spool limit never reaches upstream", async () => {
     const granted = await startLease(new TestWork(ALICE_TOKEN));
     const big = "x".repeat(64 * 1024 + 1);
-    const declared = await (await connect(granted, "github.com:443")).send({ ...PUSH, body: big });
-    expect(declared.status).toBe(413);
+    expect(
+      (await (await connect(granted, "github.com:443")).send({ ...PUSH, body: big })).status,
+    ).toBe(413);
     const chunked = await (
       await connect(granted, "github.com:443")
     ).send({
@@ -492,75 +680,170 @@ describe("egress broker", () => {
     expect(upstream.calls).toEqual([]);
   });
 
-  test("a second concurrent push waits for no spool and is refused", async () => {
+  test("a second concurrent push is refused without upstream contact", async () => {
     let release: () => void = () => undefined;
     upstream.handlers.set(
       "POST github.com/acme/repo.git/git-receive-pack",
       (_request, response) => {
-        release = () => response.end("ok");
+        release = () => {
+          response.writeHead(200, { "content-type": "application/x-git-receive-pack-result" });
+          response.end(pkt("unpack ok\n") + pkt("ok refs/heads/main\n") + "0000");
+        };
       },
     );
     const granted = await startLease(new TestWork(ALICE_TOKEN));
     const first = (await connect(granted, "github.com:443")).send(PUSH);
     await expect.poll(() => upstream.calls.length).toBe(1);
-    const second = await (await connect(granted, "github.com:443")).send(PUSH);
-    expect(second.status).toBe(503);
+    expect((await (await connect(granted, "github.com:443")).send(PUSH)).status).toBe(503);
     release();
     expect((await first).status).toBe(200);
     expect(upstream.calls).toHaveLength(1);
   });
 
-  test("an upstream that echoes the credential does not deliver it to the guest", async () => {
-    upstream.handlers.set("GET api.github.com/repos/acme/echo", (request, response) => {
-      const echoed = `${"x".repeat(70_000)}${request.headers.authorization ?? ""}${"y".repeat(10)}`;
-      response.writeHead(200, { "content-length": Buffer.byteLength(echoed) });
-      response.end(echoed);
-    });
-    upstream.handlers.set("GET api.github.com/repos/acme/header", (request, response) => {
-      response.writeHead(200, { "x-echo": request.headers.authorization ?? "" });
-      response.end("{}");
-    });
-    upstream.handlers.set("GET github.com/acme/repo.git/info/refs", (request, response) => {
-      response.end(`basic=${(request.headers.authorization ?? "").split(" ")[1] ?? ""}`);
+  test.each([
+    [
+      "a compressed echo",
+      "GET api.github.com/repos/acme/a",
+      (auth: string) => [
+        200,
+        { "content-type": "application/json", "content-encoding": "gzip" },
+        gzipSync(JSON.stringify({ a: auth })),
+      ],
+    ],
+    [
+      "a separately issued token in JSON",
+      "GET api.github.com/repos/acme/b",
+      () => [
+        200,
+        { "content-type": "application/json" },
+        JSON.stringify({ token: { value: SEPARATE_TOKEN } }),
+      ],
+    ],
+    [
+      "a base64 echo in JSON",
+      "GET api.github.com/repos/acme/c",
+      (auth: string) => [
+        200,
+        { "content-type": "application/json" },
+        JSON.stringify({ a: Buffer.from(auth.split(" ")[1] ?? "").toString("base64") }),
+      ],
+    ],
+    [
+      "a credential in a header value",
+      "GET api.github.com/repos/acme/d",
+      (auth: string) => [200, { "content-type": "application/json", link: auth }, "{}"],
+    ],
+    [
+      "an HTML diagnostic body",
+      "GET api.github.com/repos/acme/e",
+      () => [500, { "content-type": "text/html" }, "<html>trace</html>"],
+    ],
+    [
+      "a Git response with the wrong media type",
+      "GET github.com/acme/repo.git/info/refs",
+      () => [200, { "content-type": "text/plain" }, "plain"],
+    ],
+  ])("%s is withheld from the guest", async (_name, key, reply) => {
+    upstream.handlers.set(key, (request, response) => {
+      const [status, headers, body] = reply(request.headers.authorization ?? "") as [
+        number,
+        Record<string, string>,
+        string | Buffer,
+      ];
+      response.writeHead(status, headers);
+      response.end(body);
     });
     const granted = await startLease(new TestWork(ALICE_TOKEN));
-    const body = await (
-      await connect(granted, "api.github.com:443")
-    ).send({
-      method: "GET",
-      path: "/repos/acme/echo",
-    });
-    expect(body.complete).toBe(false);
-    expect(body.body).not.toContain(ALICE_TOKEN);
-    const header = await (
-      await connect(granted, "api.github.com:443")
-    ).send({
-      method: "GET",
-      path: "/repos/acme/header",
-    });
-    expect(header.status).toBe(502);
-    expect(JSON.stringify(header)).not.toContain(ALICE_TOKEN);
-    const git = await (await connect(granted, "github.com:443")).send(FETCH);
-    expect(git.body).not.toContain(Buffer.from(`x-access-token:${ALICE_TOKEN}`).toString("base64"));
+    const [, hostAndPath = ""] = key.split(" ");
+    const origin = hostAndPath.startsWith("github.com") ? "github.com" : "api.github.com";
+    const path =
+      hostAndPath.slice(origin.length) +
+      (origin === "github.com" ? "?service=git-upload-pack" : "");
+    const response = await (await connect(granted, `${origin}:443`)).send({ method: "GET", path });
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(response.body).toMatch(/withheld/);
+    expect(JSON.stringify(response)).not.toContain(ALICE_TOKEN);
+    expect(JSON.stringify(response)).not.toContain(SEPARATE_TOKEN);
+    expect(JSON.stringify(response)).not.toContain("trace");
   });
 
-  test("the token is absent from diagnostics and denial bodies", async () => {
+  test("signed URLs and unreviewed headers are projected out of an allowed response", async () => {
+    upstream.handlers.set(
+      "GET api.github.com/repos/acme/repo/contents/a.txt",
+      json(
+        200,
+        { name: "a.txt", download_url: "https://raw.example.com/a.txt?token=SIGNED" },
+        {
+          "x-oauth-scopes": "repo",
+          "github-authentication-token-expiration": "soon",
+          "x-ratelimit-remaining": "10",
+        },
+      ),
+    );
+    const granted = await startLease(new TestWork(ALICE_TOKEN));
+    const response = await (
+      await connect(granted, "api.github.com:443")
+    ).send({
+      method: "GET",
+      path: "/repos/acme/repo/contents/a.txt",
+    });
+    expect(JSON.parse(response.body)).toEqual({
+      name: "a.txt",
+      download_url: "[withheld by mikan egress]",
+    });
+    expect(response.headers["x-oauth-scopes"]).toBeUndefined();
+    expect(response.headers["github-authentication-token-expiration"]).toBeUndefined();
+    expect(response.headers["x-ratelimit-remaining"]).toBe("10");
+  });
+
+  test("an allowed Git pack response streams through unchanged", async () => {
+    const pack = pkt("NAK\n") + "PACK" + "x".repeat(100_000);
+    upstream.handlers.set("POST github.com/acme/repo.git/git-upload-pack", (_request, response) => {
+      response.writeHead(200, { "content-type": "application/x-git-upload-pack-result" });
+      response.end(pack);
+    });
+    const granted = await startLease(new TestWork(ALICE_TOKEN));
+    const response = await (
+      await connect(granted, "github.com:443")
+    ).send({
+      method: "POST",
+      path: "/acme/repo.git/git-upload-pack",
+      body: "0000",
+    });
+    expect(response).toMatchObject({ status: 200, body: pack, complete: true });
+  });
+
+  test("an upstream that echoes the credential in a Git stream is cut", async () => {
+    upstream.handlers.set("GET github.com/acme/repo.git/info/refs", (request, response) => {
+      response.writeHead(200, { "content-type": "application/x-git-upload-pack-advertisement" });
+      response.end(`${"x".repeat(70_000)}${request.headers.authorization ?? ""}`);
+    });
+    const granted = await startLease(new TestWork(ALICE_TOKEN));
+    const response = await (await connect(granted, "github.com:443")).send(FETCH);
+    expect(response.complete).toBe(false);
+    expect(response.body).not.toContain(
+      Buffer.from(`x-access-token:${ALICE_TOKEN}`).toString("base64"),
+    );
+  });
+
+  test("diagnostics are fixed codes even when dispatch fails with a secret", async () => {
     const work = new TestWork(ALICE_TOKEN);
     const granted = await startLease(work);
-    const opened = await connect(granted, "github.com:443");
-    await opened.send(FETCH);
-    work.revoke();
-    const denied = await opened.send(FETCH);
+    work.liveVersion = `leak-${ALICE_TOKEN}`;
+    await (await connect(granted, "github.com:443")).send(FETCH);
+    upstream.close();
+    work.liveVersion = "v1";
+    await (await connect(granted, "github.com:443")).send(FETCH);
+    expect(harness.diagnostics.length).toBeGreaterThan(0);
+    expect(harness.diagnostics.every((code) => /^[a-z][a-z-]*$/.test(code))).toBe(true);
     expect(harness.diagnostics.join("\n")).not.toContain(ALICE_TOKEN);
-    expect(JSON.stringify(denied)).not.toContain(ALICE_TOKEN);
   });
 
   test("an unreachable upstream fails closed and is not retried", async () => {
     upstream.close();
     const work = new TestWork(ALICE_TOKEN);
     const granted = await startLease(work);
-    const push = await (await connect(granted, "github.com:443")).send(PUSH);
-    expect(push.status).toBe(502);
+    expect((await (await connect(granted, "github.com:443")).send(PUSH)).status).toBe(502);
     expect(work.outcomes).toEqual(["refused"]);
   });
 });

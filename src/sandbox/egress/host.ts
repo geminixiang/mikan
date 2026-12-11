@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createInterface, type Interface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { errorMessage, isRecord } from "../../unknown-values.js";
+import { isRecord } from "../../unknown-values.js";
 import { PUSH_SPOOL_BYTES, type Decision, type HostMessage } from "./proxy.js";
 import type {
   ContainerFacts,
@@ -17,9 +17,11 @@ import type {
   MatchedGitHubRequest,
   SidecarLaunch,
   SidecarProcess,
+  WorkChannel,
   WorkEgress,
   WorkEgressBinding,
   WorkRoute,
+  WorkStatus,
 } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -28,47 +30,7 @@ export const EGRESS_PLACEHOLDER = "mikan-egress-placeholder";
 const GUEST_ROOT = "/run/mikan-egress";
 const UID_MIN = 100_000;
 const UID_MAX = 1_000_000_000;
-const SIDECAR_USER = "65534:65534";
 const SPOOL_TMPFS_BYTES = PUSH_SPOOL_BYTES + 1024 * 1024;
-
-interface Route<Effect> {
-  routeId: string;
-  uid: number;
-  port: number;
-  sidecar: Sidecar<Effect>;
-  binding: WorkEgressBinding<Effect>;
-  closed: boolean;
-}
-
-interface Pending<Effect> {
-  id: number;
-  route: Route<Effect>;
-  facts: MatchedFacts;
-  state: "pending" | "dispatched" | "finished";
-}
-
-interface Sidecar<Effect> {
-  containerId: string;
-  child: SidecarProcess;
-  ca: string;
-  routes: Map<string, Route<Effect>>;
-  results: Map<number, (response: GitHubResponse) => void>;
-  opened: Map<number, (port: number) => void>;
-  nextId: number;
-  closed: boolean;
-}
-
-interface HostState<Effect> {
-  options: EgressHostOptions;
-  inspect: (container: string) => Promise<ContainerFacts>;
-  processUids: (container: string) => Promise<number[]>;
-  launch: (launch: SidecarLaunch) => Promise<SidecarProcess>;
-  diagnostics: (message: string) => void;
-  sidecars: Map<string, Promise<Sidecar<Effect>>>;
-  issuedUids: Set<number>;
-  routes: WeakMap<WorkRoute, Route<Effect>>;
-  requests: WeakMap<MatchedGitHubRequest, Pending<Effect>>;
-}
 
 function strings(value: unknown): string[] {
   return Array.isArray(value)
@@ -167,15 +129,21 @@ function sidecarRunArgs(image: string, launch: SidecarLaunch): string[] {
     sidecarName(launch.container),
     "--network",
     `container:${launch.containerId}`,
+    "--pid",
+    `container:${launch.containerId}`,
     "--cap-drop",
     "ALL",
+    "--cap-add",
+    "SYS_PTRACE",
+    "--cap-add",
+    "DAC_READ_SEARCH",
     "--security-opt",
     "no-new-privileges",
     "--read-only",
     "--tmpfs",
-    `/spool:rw,noexec,nosuid,nodev,size=${SPOOL_TMPFS_BYTES},uid=65534,gid=65534,mode=0700`,
+    `/spool:rw,noexec,nosuid,nodev,size=${SPOOL_TMPFS_BYTES},mode=0700`,
     "--user",
-    SIDECAR_USER,
+    "0:0",
     "--pids-limit",
     "64",
     "--label",
@@ -191,23 +159,21 @@ function sidecarRunArgs(image: string, launch: SidecarLaunch): string[] {
   ];
 }
 
-function launchWithEngine(engine: string, image: string, diagnostics: (message: string) => void) {
+function launchWithEngine(engine: string, image: string, diagnostics: (code: string) => void) {
   return async (launch: SidecarLaunch): Promise<SidecarProcess> => {
     await execFileAsync(engine, ["rm", "-f", sidecarName(launch.container)]).catch(() => undefined);
     const child = spawn(engine, sidecarRunArgs(image, launch), {
       stdio: ["pipe", "pipe", "pipe"],
     });
     const exited = new Promise<void>((resolve) => {
-      child.once("error", (error) => {
-        diagnostics(`egress sidecar for ${launch.container} failed to start: ${error.message}`);
+      child.once("error", () => {
+        diagnostics("sidecar-start-failed");
         resolve();
       });
       child.once("exit", () => resolve());
     });
     child.stdin.on("error", () => undefined);
-    createInterface({ input: child.stderr }).on("line", (line) =>
-      diagnostics(`egress sidecar ${launch.container}: ${line}`),
-    );
+    child.stderr.resume();
     return {
       input: child.stdin,
       output: child.stdout,
@@ -271,17 +237,79 @@ function sidecarMessage(line: string): Record<string, unknown> | undefined {
 
 function factsOf(value: unknown): MatchedFacts | undefined {
   if (!isRecord(value)) return undefined;
-  const { kind, effectClass, origin, method, target, bodyDigest, bodySize } = value;
+  const { kind, effectClass, origin, method, target, resource, profile, bodyDigest, bodySize } =
+    value;
   if (kind !== "git" && kind !== "rest" && kind !== "graphql") return undefined;
   if (effectClass !== "read" && effectClass !== "mutation") return undefined;
   if (origin !== "github.com" && origin !== "api.github.com") return undefined;
-  if (typeof method !== "string" || typeof target !== "string") return undefined;
+  if (
+    profile !== "json" &&
+    profile !== "git-upload-advertisement" &&
+    profile !== "git-receive-advertisement" &&
+    profile !== "git-upload-result" &&
+    profile !== "git-receive-result"
+  ) {
+    return undefined;
+  }
+  if (typeof method !== "string" || typeof target !== "string" || typeof resource !== "string") {
+    return undefined;
+  }
   if (typeof bodyDigest !== "string" || typeof bodySize !== "number") return undefined;
-  return { kind, effectClass, origin, method, target, bodyDigest, bodySize };
+  return { kind, effectClass, origin, method, target, resource, profile, bodyDigest, bodySize };
 }
 
 function outcomeOf(value: unknown): GitHubResponse["outcome"] {
   return value === "acknowledged" || value === "refused" ? value : "unknown";
+}
+
+const DIAGNOSTIC_CODE = /^[a-z][a-z-]{0,40}$/;
+
+interface Channel<Effect> {
+  container: string;
+  workStatus: WorkStatus;
+  binding: WorkEgressBinding<Effect> | undefined;
+  route: Promise<Route<Effect>> | undefined;
+  closed: boolean;
+}
+
+interface Route<Effect> {
+  routeId: string;
+  uid: number;
+  port: number;
+  sidecar: Sidecar<Effect>;
+  channel: Channel<Effect>;
+  closed: boolean;
+}
+
+interface Pending<Effect> {
+  id: number;
+  route: Route<Effect>;
+  facts: MatchedFacts;
+  state: "pending" | "dispatched" | "finished";
+}
+
+interface Sidecar<Effect> {
+  containerId: string;
+  child: SidecarProcess;
+  ca: string;
+  routes: Map<string, Route<Effect>>;
+  results: Map<number, (response: GitHubResponse) => void>;
+  opened: Map<number, (port: number) => void>;
+  nextId: number;
+  closed: boolean;
+}
+
+interface HostState<Effect> {
+  options: EgressHostOptions;
+  inspect: (container: string) => Promise<ContainerFacts>;
+  processUids: (container: string) => Promise<number[]>;
+  candidateUid: () => number;
+  launch: (launch: SidecarLaunch) => Promise<SidecarProcess>;
+  diagnostics: (code: string) => void;
+  sidecars: Map<string, Promise<Sidecar<Effect>>>;
+  issuedUids: Set<number>;
+  routes: WeakMap<WorkRoute, Route<Effect>>;
+  requests: WeakMap<MatchedGitHubRequest, Pending<Effect>>;
 }
 
 function send<Effect>(sidecar: Sidecar<Effect>, message: HostMessage): void {
@@ -295,9 +323,10 @@ function decide<Effect>(sidecar: Sidecar<Effect>, id: number, decision: Decision
 function routeIsLive<Effect>(route: Route<Effect>): boolean {
   return (
     !route.closed &&
+    !route.channel.closed &&
     !route.sidecar.closed &&
     route.sidecar.routes.get(route.routeId) === route &&
-    route.binding.workStatus() === "active"
+    route.channel.workStatus() === "active"
   );
 }
 
@@ -319,7 +348,8 @@ async function submitted<Effect>(
   const facts = factsOf(body.facts);
   if (typeof id !== "number") return;
   const route = typeof routeId === "string" ? sidecar.routes.get(routeId) : undefined;
-  if (!facts || !route || route.uid !== uid || !routeIsLive(route)) {
+  const binding = route?.channel.binding;
+  if (!facts || !route || !binding || route.uid !== uid || !routeIsLive(route)) {
     decide(sidecar, id, { allow: false, status: 403, message: "this process has no live route" });
     return;
   }
@@ -328,13 +358,13 @@ async function submitted<Effect>(
   state.requests.set(request, pending);
   try {
     if (facts.effectClass === "mutation") {
-      const receipt = await route.binding.authorizeMutation(request);
+      const receipt = await binding.authorizeMutation(request);
       await receipt.dispatchOnce();
     } else {
-      await forward(state, request, route.binding.issueReadEffect(request));
+      await forward(state, route.channel, request, binding.issueReadEffect(request));
     }
-  } catch (error) {
-    state.diagnostics(`egress request was not dispatched: ${errorMessage(error)}`);
+  } catch {
+    state.diagnostics("dispatch-refused");
   } finally {
     if (pending.state === "pending") {
       decide(sidecar, id, { allow: false, status: 403, message: "this request is not authorized" });
@@ -363,14 +393,14 @@ function receive<Effect>(
       outcome: outcomeOf(outcome),
     });
     sidecar.results.delete(id);
+  } else if (type === "diagnostic" && typeof message.code === "string") {
+    state.diagnostics(DIAGNOSTIC_CODE.test(message.code) ? message.code : "sidecar-diagnostic");
   }
 }
 
-function sidecarReady(container: string, lines: Interface): Promise<string> {
+function sidecarReady(lines: Interface): Promise<string> {
   return new Promise<string>((resolve, reject) => {
-    lines.once("close", () =>
-      reject(new Error(`egress sidecar for ${container} exited before it was ready`)),
-    );
+    lines.once("close", () => reject(new Error("egress sidecar exited before it was ready")));
     lines.on("line", function first(line) {
       const message = sidecarMessage(line);
       if (message?.type !== "ready" || typeof message.ca !== "string") return;
@@ -387,7 +417,7 @@ async function startSidecar<Effect>(
 ): Promise<Sidecar<Effect>> {
   const child = await state.launch({ container, containerId });
   const lines = createInterface({ input: child.output, crlfDelay: Infinity });
-  const ready = sidecarReady(container, lines);
+  const ready = sidecarReady(lines);
   const start: HostMessage = { type: "start", upstreamCa: state.options.upstreamCa };
   child.input.write(`${JSON.stringify(start)}\n`);
   const ca = await ready.catch((error: unknown) => {
@@ -435,14 +465,18 @@ async function sidecarFor<Effect>(
   return started;
 }
 
+const UID_ATTEMPTS = 64;
+
 async function allocateUid<Effect>(state: HostState<Effect>, container: string): Promise<number> {
   const live = new Set(await state.processUids(container));
-  for (;;) {
-    const uid = randomInt(UID_MIN, UID_MAX);
+  for (let attempt = 0; attempt < UID_ATTEMPTS; attempt += 1) {
+    const uid = state.candidateUid();
+    if (!Number.isInteger(uid) || uid < UID_MIN || uid >= UID_MAX) continue;
     if (state.issuedUids.has(uid) || live.has(uid)) continue;
     state.issuedUids.add(uid);
     return uid;
   }
+  throw new Error("egress refused: no unused work uid");
 }
 
 function openRoute<Effect>(
@@ -461,18 +495,19 @@ function openRoute<Effect>(
 
 async function attach<Effect>(
   state: HostState<Effect>,
-  binding: WorkEgressBinding<Effect>,
+  channel: Channel<Effect>,
 ): Promise<Route<Effect>> {
-  if (binding.workStatus() !== "active") throw new Error("egress refused: the work has ended");
-  const facts = await state.inspect(binding.container);
+  if (channel.workStatus() !== "active") throw new Error("egress refused: the work has ended");
+  const facts = await state.inspect(channel.container);
   const gap = scopeEnforcementGap(facts);
-  if (gap) throw new Error(`egress refused for ${binding.container}: ${gap}`);
-  const uid = await allocateUid(state, binding.container);
-  const sidecar = await sidecarFor(state, binding.container, facts.id);
+  if (gap) throw new Error(`egress refused: ${gap}`);
+  const uid = await allocateUid(state, channel.container);
+  const sidecar = await sidecarFor(state, channel.container, facts.id);
   const routeId = randomBytes(12).toString("hex");
   const port = await openRoute(sidecar, routeId, uid);
-  const route: Route<Effect> = { routeId, uid, port, sidecar, binding, closed: false };
+  const route: Route<Effect> = { routeId, uid, port, sidecar, channel, closed: false };
   sidecar.routes.set(routeId, route);
+  if (channel.closed) closeRoute(route);
   return route;
 }
 
@@ -483,25 +518,24 @@ function closeRoute<Effect>(route: Route<Effect>): void {
   send(route.sidecar, { type: "close", routeId: route.routeId });
 }
 
-function workEgress<Effect>(
-  state: HostState<Effect>,
-  binding: WorkEgressBinding<Effect>,
-): WorkEgress {
-  let attached: Promise<Route<Effect>> | undefined;
-  let closed = false;
+function workEgress<Effect>(state: HostState<Effect>, channel: Channel<Effect>): WorkEgress {
   return Object.freeze({
     attach: async (): Promise<WorkRoute> => {
-      if (closed) throw new Error("egress refused: this work egress is closed");
-      attached ??= attach(state, binding);
-      const route = await attached;
-      if (closed || route.closed) throw new Error("egress refused: this work egress is closed");
+      if (channel.closed) throw new Error("egress refused: this work egress is closed");
+      channel.route ??= attach(state, channel);
+      const route = await channel.route;
+      const instance = await state.inspect(channel.container).catch(() => undefined);
+      if (instance?.id !== route.sidecar.containerId) closeRoute(route);
+      if (channel.closed || route.closed || !routeIsLive(route)) {
+        throw new Error("egress refused: this work egress is closed");
+      }
       const handle: WorkRoute = Object.freeze(Object.create(null));
       state.routes.set(handle, route);
       return handle;
     },
     close: async (): Promise<void> => {
-      closed = true;
-      const route = await attached?.catch(() => undefined);
+      channel.closed = true;
+      const route = await channel.route?.catch(() => undefined);
       if (route) closeRoute(route);
     },
   });
@@ -509,30 +543,36 @@ function workEgress<Effect>(
 
 function pendingFor<Effect>(
   state: HostState<Effect>,
+  channel: Channel<Effect>,
   request: MatchedGitHubRequest,
 ): Pending<Effect> {
   const pending = state.requests.get(request);
   if (!pending) throw new Error("not a matched GitHub request");
+  if (pending.route.channel !== channel) throw new Error("this request belongs to another work");
   return pending;
 }
 
 async function forward<Effect>(
   state: HostState<Effect>,
+  channel: Channel<Effect>,
   request: MatchedGitHubRequest,
   effect: Effect,
 ): Promise<GitHubResponse> {
-  const pending = pendingFor(state, request);
+  const pending = pendingFor(state, channel, request);
+  const binding = channel.binding;
   if (pending.state !== "pending") throw new Error("this request was already dispatched");
-  if (!routeIsLive(pending.route)) throw new Error("the route for this request is closed");
-  return pending.route.binding.dispatch(request, effect);
+  if (!binding || !routeIsLive(pending.route))
+    throw new Error("the route for this request is closed");
+  return binding.dispatch(request, effect);
 }
 
 async function transport<Effect>(
   state: HostState<Effect>,
+  channel: Channel<Effect>,
   request: MatchedGitHubRequest,
   authorization: string,
 ): Promise<GitHubResponse> {
-  const pending = pendingFor(state, request);
+  const pending = pendingFor(state, channel, request);
   const { route } = pending;
   if (pending.state !== "pending") throw new Error("this request was already dispatched");
   if (!routeIsLive(route)) throw new Error("the route for this request is closed");
@@ -542,6 +582,35 @@ async function transport<Effect>(
   });
   decide(route.sidecar, pending.id, { allow: true, authorization });
   return await response;
+}
+
+function workChannel<Effect>(
+  state: HostState<Effect>,
+  container: string,
+  workStatus: WorkStatus,
+): WorkChannel<Effect> {
+  const channel: Channel<Effect> = {
+    container,
+    workStatus,
+    binding: undefined,
+    route: undefined,
+    closed: false,
+  };
+  return Object.freeze({
+    describe: (request: MatchedGitHubRequest) =>
+      Object.freeze({ ...pendingFor(state, channel, request).facts }),
+    forwarder: Object.freeze({
+      forward: (request: MatchedGitHubRequest, effect: Effect) =>
+        forward(state, channel, request, effect),
+    }),
+    transport: (request: MatchedGitHubRequest, authorization: string) =>
+      transport(state, channel, request, authorization),
+    open: (binding: WorkEgressBinding<Effect>): WorkEgress => {
+      if (channel.binding) throw new Error("this work egress is already open");
+      channel.binding = binding;
+      return workEgress(state, channel);
+    },
+  });
 }
 
 async function stopHost<Effect>(state: HostState<Effect>): Promise<void> {
@@ -566,6 +635,7 @@ export function createEgressHost<Effect>(options: EgressHostOptions): EgressHost
     processUids:
       options.processUids ??
       ((container: string) => processUidsWithEngine(options.engine, container)),
+    candidateUid: options.candidateUid ?? (() => randomInt(UID_MIN, UID_MAX)),
     launch: options.launchSidecar ?? launchWithEngine(options.engine, options.image, diagnostics),
     sidecars: new Map(),
     issuedUids: new Set(),
@@ -573,7 +643,8 @@ export function createEgressHost<Effect>(options: EgressHostOptions): EgressHost
     requests: new WeakMap(),
   };
   return Object.freeze({
-    workEgress: (binding: WorkEgressBinding<Effect>) => workEgress(state, binding),
+    workChannel: (container: string, workStatus: WorkStatus) =>
+      workChannel(state, container, workStatus),
     launchSpec: (handle: WorkRoute): LaunchSpec => {
       const route = state.routes.get(handle);
       if (!route || !routeIsLive(route)) throw new Error("egress route is not live");
@@ -584,13 +655,6 @@ export function createEgressHost<Effect>(options: EgressHostOptions): EgressHost
         profile: "github-cli-v1",
       });
     },
-    describe: (request: MatchedGitHubRequest) =>
-      Object.freeze({ ...pendingFor(state, request).facts }),
-    forwarder: Object.freeze({
-      forward: (request: MatchedGitHubRequest, effect: Effect) => forward(state, request, effect),
-    }),
-    transport: (request: MatchedGitHubRequest, authorization: string) =>
-      transport(state, request, authorization),
     stop: () => stopHost(state),
   });
 }

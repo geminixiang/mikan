@@ -44,19 +44,21 @@ export type LaunchSpec = Readonly<{
 }>;
 
 export interface WorkEgressBinding<Effect> {
-  container: string;
-  workStatus: WorkStatus;
   authorizeMutation: AuthorizeGitHubMutation;
   issueReadEffect: IssueReadEffect<Effect>;
   dispatch: DispatchVerifiedGitHub<Effect>;
 }
 
-export interface EgressHost<Effect> {
-  workEgress(binding: WorkEgressBinding<Effect>): WorkEgress;
-  launchSpec(route: WorkRoute): LaunchSpec;
+export type WorkChannel<Effect> = Readonly<{
   describe(request: MatchedGitHubRequest): MatchedGitHubFacts;
   forwarder: GitHubForwarder<Effect>;
   transport: PinnedGitHubTransport;
+  open(binding: WorkEgressBinding<Effect>): WorkEgress;
+}>;
+
+export interface EgressHost<Effect> {
+  workChannel(container: string, workStatus: WorkStatus): WorkChannel<Effect>;
+  launchSpec(route: WorkRoute): LaunchSpec;
   stop(): Promise<void>;
 }
 
@@ -101,6 +103,7 @@ export interface EgressHostOptions {
   upstreamCa: string | undefined;
   inspectContainer?: (container: string) => Promise<ContainerFacts>;
   processUids?: (container: string) => Promise<number[]>;
+  candidateUid?: () => number;
   launchSidecar?: (launch: SidecarLaunch) => Promise<SidecarProcess>;
-  diagnostics?: (message: string) => void;
+  diagnostics?: (code: string) => void;
 }
