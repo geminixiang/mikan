@@ -1,6 +1,6 @@
 ---
 title: Vault
-description: How mikan stores credentials and gives each run the shared profile overlaid by the sender's own credentials.
+description: How mikan stores credentials and gives each run only the sender's own logins.
 ---
 
 ## State directory and vault location
@@ -21,7 +21,6 @@ Important contents include:
 │       └── settings.json
 └── vaults/
     ├── <office-key>/          # a person's credentials, in their DM office
-    ├── shared/<name>/         # shared profiles, edited only on the host
     └── extensions/           # legacy reserved namespace; never loaded or mounted
 ```
 
@@ -31,19 +30,15 @@ At startup, mikan refuses a `~/.mikan` that is world-writable or not owned by th
 
 ## One rule for every credential
 
-Credentials follow the sender ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)). mikan groups keys by service in one table: GitHub, Google Workspace CLI, Google Cloud SDK, Sentry, OpenAI, Anthropic, Gemini, OpenRouter, Vercel, and Cloudflare. Any other key is a service of its own. For every service, a run gets exactly one source:
+Credentials follow the sender ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)). mikan groups keys by service in one table: GitHub, Google Workspace CLI, Google Cloud SDK, Sentry, OpenAI, Anthropic, Gemini, OpenRouter, Vercel, and Cloudflare. Any other key is a service of its own. A run gets **your own credential** for a service when your own message started the run and you linked that service with `/login` in a direct message to the bot; otherwise it gets **nothing** for that service, and the agent asks you to DM the bot `/login <service>`. Your login is stored in your DM's vault with a signed marker, and it applies in DMs, channels, and threads once the bot has a DM with you.
 
-1. **Your own credential**, when your own message started the run and you linked that service with `/login` in a direct message to the bot. It is stored in your DM's vault with a signed marker, and it applies in DMs, channels, and threads once the bot has a DM with you.
-2. **The shared profile**, otherwise: the profile named by `sandbox.defaultSharedVault` under `vaults/shared/`. Operators edit it on the host and keep it least-privilege. Open-trigger surfaces never get it.
-3. **Nothing**, otherwise.
+There are no shared or deployment-wide credentials. Session links, buttons, slash commands, schedules, events, background jobs, app-posted Slack messages, and messages answered from history get no credentials at all. A conversation's own vault supplies nothing. Integrations that the whole team uses belong in MCP servers or OpenConnector, not in vault keys.
 
-Session links, buttons, slash commands, schedules, job notices, app-posted Slack messages, and messages answered from history use only the shared profile. A conversation's own vault supplies nothing.
+A vault holds an `env` file (`KEY=value`) and, for file credentials, their files (`gws.json`, `gcloud-adc.json`). For a run, mikan passes your env values and copies your files under `/run/mikan/credentials/<run>/`, pointing the service's env keys (for example `GOOGLE_APPLICATION_CREDENTIALS`) at them. The files are removed when the run ends. Vault directories are never mounted.
 
-A vault holds an `env` file (`KEY=value`) and, for file credentials, their files (`gws.json`, `gcloud-adc.json`). For a run, mikan passes the selected env values and copies the selected files into the sandbox, pointing the service's env keys (for example `GOOGLE_APPLICATION_CREDENTIALS`) at them: your own files under `/run/mikan/credentials/<run>/`, removed when the run ends, and shared files under `/run/mikan/credentials/shared/`, kept in step with the shared profile. Vault directories are never mounted.
+A run that uses your own credentials runs in a sandbox container for you and this conversation, so other people's processes, including background jobs, cannot read them. That container still works in the conversation's shared workspace: a script, build file, or skill that someone else here wrote can run in it with your credentials. Use your own credentials in a conversation only with people you would trust with them; in your DM with the bot, only you write the workspace. Background jobs run in the conversation's container without credentials, so work that must act as you belongs in a normal run. Stop a job with `touch <job dir>/stop`.
 
-A run that uses your own credentials runs in a sandbox container for you and this conversation, so other people's processes, including their background jobs, cannot read them. That container still works in the conversation's shared workspace: a script, build file, or skill that someone else here wrote can run in it with your credentials. Use your own credentials in a conversation only with people you would trust with them; in your DM with the bot, only you write the workspace. Background jobs always run in the conversation's container with the shared credentials, read when the job starts, so work that must act as you belongs in a normal run. Stop a job with `touch <job dir>/stop`.
-
-Platform bot tokens and other daemon secrets never reach the sandbox. A conversation's sandbox is shared by everyone who talks there, so a credential in a run's environment is visible to that run's tools: keep shared credentials least-privilege, and remove your own with `/login forget <service>` plus revoking mikan's access at the source.
+Platform bot tokens and other daemon secrets never reach the sandbox. Remove your own credential with `/login forget <service>`, and revoke mikan's access at the source.
 
 The office key is derived by hashing the platform name together with the platform's raw conversation id, so two platforms that share a raw id cannot resolve each other's credentials.
 

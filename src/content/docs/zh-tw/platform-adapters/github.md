@@ -93,9 +93,9 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 與 repo 都轉�
 | `triage` | `github_issue` tool：label、assignee、關閉與重開。       |
 | `push`   | `github_pr` tool 以及推 branch、開 pull request 的說明。 |
 
-沒開的能力，對應的 tool 和說明會完全不給 agent，但不會拿走憑證：agent 能從 sandbox 推什麼，取決於 sandbox 的 GitHub token、帳號在 repo 的角色，以及 branch protection。請保護預設 branch，讓 agent 的變更只能經由 review 過的 pull request 進入。
+沒開的能力，對應的 tool 和說明會完全不給 agent。由 GitHub 觸發的 run 在 sandbox 中拿不到任何憑證（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)），所以 agent 無法在那裡 clone 私有 repo 或 push；它透過 adapter 回覆，adapter 的 token 只留在 host。請保護預設 branch，讓變更只能經由 review 過的 pull request 進入。
 
-只有至少具 write 權限的協作者能觸發 mikan，所以 GitHub 回報 `trustModel: "membership"`。GitHub 對話因此會像 Slack 對話一樣拿到 `sandbox.defaultSharedVault`、settings 宣告的 MCP servers，以及預設的 OpenConnector token。見 [Vault](/zh-tw/sandbox/vault/)。
+只有至少具 write 權限的協作者能觸發 mikan，所以 GitHub 回報 `trustModel: "membership"`。GitHub 對話因此會像 Slack 對話一樣拿到 settings 宣告的 MCP server 與預設的 OpenConnector token。見 [Vault](/zh-tw/sandbox/vault/)。
 
 ## Sessions 與回覆
 

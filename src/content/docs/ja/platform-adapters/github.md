@@ -91,9 +91,9 @@ conversation id は `GH_<owner>_<repo>_<number>` で、owner と repo は小文�
 | `triage`       | `github_issue` tool：label、assignee、close と reopen。          |
 | `push`         | `github_pr` tool と、branch の push と pull request 作成の説明。 |
 
-無効なケイパビリティの tool と説明は agent に一切渡されませんが、認証情報は取り上げません。agent が sandbox から何を push できるかは、sandbox の GitHub token、アカウントの repository ロール、branch protection で決まります。default branch を保護し、agent の変更がレビュー済みの pull request 経由でしか入らないようにしてください。
+無効なケイパビリティの tool と説明は agent に一切渡されません。GitHub からトリガーされた run は sandbox で credentials を一切受け取らないため（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）、agent はそこで private repository を clone したり push したりできません。応答は adapter を通じて行い、adapter の token は host に留まります。default branch を保護し、変更がレビュー済みの pull request からだけ入るようにしてください。
 
-write 権限以上を持つ collaborator だけが mikan をトリガーできるため、GitHub は `trustModel: "membership"` を報告します。そのため GitHub conversation も Slack と同様に `sandbox.defaultSharedVault`、settings で宣言した MCP servers、default の OpenConnector token を受け取ります。[Vault](/ja/sandbox/vault/) を参照してください。
+write 権限以上を持つ collaborator だけが mikan をトリガーできるため、GitHub は `trustModel: "membership"` を報告します。そのため GitHub の会話は Slack の会話と同様に、settings で宣言した MCP サーバーと既定の OpenConnector token を受け取ります。[Vault](/ja/sandbox/vault/) を参照してください。
 
 ## Session と返信
 

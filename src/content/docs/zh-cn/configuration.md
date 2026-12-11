@@ -47,8 +47,7 @@ office key 无法反推回原始平台 id，因此主机会在 `~/.mikan/office-
   },
   "sandbox": {
     "cpus": "0.5",
-    "memory": "1g",
-    "defaultSharedVault": ""
+    "memory": "1g"
   }
 }
 ```
@@ -57,15 +56,14 @@ office key 无法反推回原始平台 id，因此主机会在 `~/.mikan/office-
 
 以下值由初始化生成。解析后的全局配置中必须包含 `llm.provider`、`llm.model` 和 `llm.thinkingLevel`；其他字段可以省略。
 
-| 字段                         | 初始化值                   | 说明                                                                                      |
-| ---------------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
-| `llm.provider`               | `anthropic`                | 主 AI 提供商                                                                              |
-| `llm.model`                  | `claude-sonnet-4-6`        | 主模型名称                                                                                |
-| `llm.thinkingLevel`          | `off`                      | `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`                               |
-| `office.visibility`          | 未设置                     | 仅限对话的覆盖：`private` 将 Slack 公开频道收窄为 private office；不能放宽                |
-| `sandbox.defaultSharedVault` | 空                         | `vaults/shared/` 下的共享 profile，每个基于成员身份信任的 run 都会读取；仅在主机上编辑    |
-| `github.*`                   | 选择 GitHub 时写入 `repos` | GitHub adapter 要回应哪里、谁可以触发；见 [GitHub](/zh-cn/platform-adapters/github/#配置) |
-| `slack.replyMode`            | `top-level`                | Slack 回复模式：`top-level` 或 `thread`                                                   |
+| 字段                | 初始化值                   | 说明                                                                                      |
+| ------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
+| `llm.provider`      | `anthropic`                | 主 AI 提供商                                                                              |
+| `llm.model`         | `claude-sonnet-4-6`        | 主模型名称                                                                                |
+| `llm.thinkingLevel` | `off`                      | `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`                               |
+| `office.visibility` | 未设置                     | 仅限对话的覆盖：`private` 将 Slack 公开频道收窄为 private office；不能放宽                |
+| `github.*`          | 选择 GitHub 时写入 `repos` | GitHub adapter 要回应哪里、谁可以触发；见 [GitHub](/zh-cn/platform-adapters/github/#配置) |
+| `slack.replyMode`   | `top-level`                | Slack 回复模式：`top-level` 或 `thread`                                                   |
 
 `/pi-model` 写入部分对话覆盖，admin portal 中每个办公室的开关写入该对话的 `office.visibility` 覆盖。
 

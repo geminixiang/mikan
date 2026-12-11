@@ -57,7 +57,7 @@ Both are DM-only:
 | `/login`                         | Open a link to store your own credentials: API keys or sign-in with GitHub or Google.      |
 | `/login forget <service or KEY>` | Remove one of your own credentials, for example `github`, `sentry`, or `METABASE_API_KEY`. |
 
-Shared credentials live in the `sandbox.defaultSharedVault` profile, which operators edit on the host. See [Vault](/sandbox/vault/) and [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md).
+Nobody shares credentials: a run gets only the sender's own logins. Integrations for the whole team belong in MCP servers or OpenConnector. See [Vault](/sandbox/vault/) and [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md).
 
 ## Web portals
 

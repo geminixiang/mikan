@@ -9,10 +9,10 @@ GitHub adapter: one issue or PR = one conversation. mikan acts as a bound GitHub
 - Delivery is best effort: nothing about deliveries is persisted, repeated GUIDs are dropped in memory, and events sent while mikan is down are lost.
 - mikan takes part in an issue or pull request once its office is in the office registry, which `Office.ensure()` writes in the State dir before the first message is logged.
 - There is no streaming: the finished response is posted as one comment, because per-delta edits would churn the API and mark every reply "edited".
-- GitHub sets `MessagingInfo.trustModel: "membership"`: only collaborators with at least write access trigger it (`github.minPermission` accepts nothing lower), so `sandbox.defaultSharedVault`, settings-declared MCP servers, and the default OpenConnector token apply as on Slack.
+- GitHub sets `MessagingInfo.trustModel: "membership"`: only collaborators with at least write access trigger it (`github.minPermission` accepts nothing lower), so settings-declared MCP servers and the default OpenConnector token apply as on Slack.
 
 ## Repo access and pull requests
 
-The host never runs git (ADR 0016; guard `github-adapter-runs-no-host-processes`). The agent clones, commits, and pushes inside its sandbox with the sandbox's GitHub credentials (the Vault, usually through `sandbox.defaultSharedVault`). What it can push is decided by that token, the account's repository role, and branch protection, not by mikan. The prompt gives the agent account as the commit identity (`<id>+<login>@users.noreply.github.com`).
+The host never runs git (ADR 0016; guard `github-adapter-runs-no-host-processes`). A GitHub sender has no DM with the bot, so runs triggered from GitHub get no sandbox credentials (ADR 0037): the agent reads public repositories and answers through the adapter, whose tokens stay on the host. Pushing from the sandbox needs credentials it does not have. The prompt gives the agent account as the commit identity (`<id>+<login>@users.noreply.github.com`).
 
 - `github_checks`: fine-grained PATs have no Checks permission, so check runs from third-party CI apps are not visible.

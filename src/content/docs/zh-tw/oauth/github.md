@@ -71,7 +71,7 @@ mikan 會在後續工具執行時注入這些 env。
 
 這些是登入者本人的憑證，而且它們本來就該進到 sandbox——agent 是以那個人的身分執行 `gh` 與 `git`。請注意這與 [GitHub 接入](/zh-tw/platform-adapters/github/)所使用的 mikan 自身 GitHub App 身分是分開的；後者的 token 只留在 host 端，絕不會進入 runtime。
 
-你的 GitHub 登入和其他所有憑證遵守同一條規則（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）：當你自己的訊息啟動 run，不論在私訊、頻道或討論串，`gh` 與 `git` 都用你的 token，前提是 bot 已有和你的私訊（Discord 上指它上次啟動後看過的私訊；頻道裡退回共享時，再私訊 bot 一次）。Session 連結、按鈕、slash command，以及不是由你自己訊息啟動的 run，拿到共享 profile 的 GitHub 項目（由 operator 維持最小權限）或什麼都沒有。在登入頁貼上 GitHub token 也一樣。要取消連結，在私訊中送出 `/login forget github`，再到 GitHub Settings → Applications 撤銷 mikan。此版本之前的登入要重新執行 `/login` 才會生效。
+你的 GitHub 登入和其他所有憑證遵守同一條規則（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）：當你自己的訊息啟動 run，不論在私訊、頻道或討論串，`gh` 和 `git` 都用你的 token，前提是機器人已經和你有私訊（Discord 上須是它上次啟動後看過的私訊；若頻道 run 沒有 token，請再私訊它一次）。Session 連結、按鈕、slash command、排程、背景工作，以及不是由你自己訊息啟動的 run，都拿不到 GitHub token。在登入頁貼上的 GitHub token 也一樣。要解除連結，請在私訊中送出 `/login forget github`，再到 GitHub Settings → Applications 撤銷 mikan。本版之前的登入在你重新執行 `/login` 前都不會生效。
 
 ## Scopes
 

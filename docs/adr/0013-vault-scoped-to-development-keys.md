@@ -4,7 +4,7 @@ status: accepted
 
 # Vault is scoped to development keys
 
-Amended by [ADR 0037](0037-credentials-follow-the-sender.md): credentials follow the sender, and shared profiles are managed only on the host.
+Amended by [ADR 0037](0037-credentials-follow-the-sender.md): a run gets only the sender's own credentials, and there are no shared profiles.
 
 OpenConnector is the primary path for retrieving information from and acting on third-party services. The Vault holds only development credentials that programs inside a conversation's sandbox must read directly, such as environment variables, private package registry tokens, or Git credentials used by sandbox-side `git` commands. Shared and personal provider integrations belong in OpenConnector.
 

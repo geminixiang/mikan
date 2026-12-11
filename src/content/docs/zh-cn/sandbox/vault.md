@@ -1,6 +1,6 @@
 ---
 title: Vault
-description: mikan 如何存储凭证，并让每次 run 获得共享 profile，再叠加发送者自己的凭证。
+description: mikan 如何存储凭证，并只让每次 run 获得发送者自己的登录。
 ---
 
 ## State directory 和 vault 位置
@@ -21,7 +21,6 @@ state directory 为：
 │       └── settings.json
 └── vaults/
     ├── <office-key>/          # 一个人的凭证，放在他的私信 office
-    ├── shared/<name>/         # 共享 profiles，仅在主机上编辑
     └── extensions/            # 旧版保留 namespace；不会加载或挂载
 ```
 
@@ -31,21 +30,17 @@ state directory 为：
 
 ## 所有凭证遵守同一条规则
 
-凭证跟随发送者（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。mikan 用一张表按服务分组 key：GitHub、Google Workspace CLI、Google Cloud SDK、Sentry、OpenAI、Anthropic、Gemini、OpenRouter、Vercel、Cloudflare。其他任何 key 自成一个服务。对每个服务，一次 run 只有一个来源：
+凭证跟随发送者（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。mikan 用一张表按服务对 key 分组：GitHub、Google Workspace CLI、Google Cloud SDK、Sentry、OpenAI、Anthropic、Gemini、OpenRouter、Vercel 和 Cloudflare。其他 key 各自算一个服务。当 run 由你自己的消息启动，且你已在与机器人的私信中用 `/login` 关联该服务时，run 会获得**你自己的凭证**；否则该服务**什么都得不到**，agent 会请你私信机器人 `/login <service>`。你的登录存放在你私信的 vault 中并带有签名标记，机器人与你有私信之后，它在私信、频道和话题中都适用。
 
-1. **你自己的凭证**：当这次 run 由你自己的消息启动，且你已在与 bot 的私信中用 `/login` 关联该服务。它存放在你私信的 vault 中，附带签名标记；只要 bot 已有与你的私信，在私信、频道和话题中都适用。
-2. **共享 profile**：否则使用 `sandbox.defaultSharedVault` 指定、位于 `vaults/shared/` 的 profile。由运维人员在主机上编辑，并保持最小权限。开放触发界面永远得不到它。
-3. **没有**：其他情况。
+没有共享或部署级的凭证。Session 链接、按钮、slash command、定时任务、事件、后台任务、app 发出的 Slack 消息，以及从历史记录回答的消息，都完全得不到凭证。对话自己的 vault 不提供任何内容。全团队共用的集成应放在 MCP 服务器或 OpenConnector 中，而不是 vault key。
 
-Session 链接、按钮、slash command、定时任务、后台任务通知、通过 app 发出的 Slack 消息，以及从历史补答的消息，只使用共享 profile。对话自己的 vault 不提供任何凭证。
+Vault 包含一个 `env` 文件（`KEY=value`），文件型凭证另有文件（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 传入你的环境变量值，并把你的文件复制到 `/run/mikan/credentials/<run>/`，让该服务的环境变量（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它们。run 结束时这些文件被删除。Vault 目录永远不会被挂载。
 
-Vault 包含一个 `env` 文件（`KEY=value`），文件型凭证另有文件（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 传入选定的环境变量值，把选定的文件复制进沙箱，并让该服务的环境变量（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它们：你自己的文件放在 `/run/mikan/credentials/<run>/`，run 结束时删除；共享文件放在 `/run/mikan/credentials/shared/`，与共享配置保持一致。Vault 目录永远不会被挂载。
+使用你自己凭证的 run 会在专属于你和这个对话的沙箱容器中执行，其他人的进程（包括后台任务）读不到这些凭证。但这个容器仍在对话共用的 workspace 中工作：这里其他人写的脚本、构建文件或 skill 可能会带着你的凭证在其中执行。只在你愿意把凭证托付给成员的对话中使用自己的凭证；在你与机器人的私信里，只有你会写入 workspace。后台任务在对话的容器中、不带任何凭证执行，因此必须以你身份进行的操作请在普通 run 中完成。要停止任务，请执行 `touch <job dir>/stop`。
 
-使用你自己凭证的 run 会在专属于你和这个对话的沙箱容器中执行，其他人的进程（包括他们的后台任务）读不到这些凭证。但这个容器仍在对话共用的 workspace 中工作：这里其他人写的脚本、构建文件或 skill 可能会带着你的凭证在其中执行。只在你愿意把凭证托付给成员的对话中使用自己的凭证；在你与机器人的私信里，只有你会写入 workspace。后台任务始终在对话的容器中、使用任务启动时读取的共享凭证执行，因此必须以你身份进行的操作请在普通 run 中完成。要停止任务，请执行 `touch <job dir>/stop`。
+平台 bot token 和其他 daemon 秘密永远不会进入沙箱。要移除自己的凭证，使用 `/login forget <service>`，并在来源处撤销 mikan 的访问权限。
 
-平台 bot token 和其他 daemon 秘密永远不会进入沙箱。对话的沙箱由所有在其中发言的人共用，因此 run 环境中的凭证对该 run 的工具可见：共享凭证请保持最小权限；要移除自己的凭证，使用 `/login forget <service>`，并在来源端撤销 mikan 的访问权限。
-
-Office key 由平台名称和平台原始 conversation id 一起哈希得出，因此两个平台即使原始 id 相同也无法读取彼此的凭证。
+office key 由平台名称和平台原始对话 id 一起哈希生成，因此两个平台即使原始 id 相同，也无法解析到彼此的凭证。
 
 ## `/pi-login`
 

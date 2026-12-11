@@ -58,7 +58,7 @@ visibility は Slack の conversation type に従います（ADR 0008）。publi
 | `/login`                             | 自分の credentials を保存するリンクを開きます（API キー、または GitHub・Google でのサインイン）。 |
 | `/login forget <service または KEY>` | 自分の credential を 1 つ削除します（例：`github`、`sentry`、`METABASE_API_KEY`）。               |
 
-共有 credentials は `sandbox.defaultSharedVault` profile にあり、operator が host 上で編集します。[Vault](/ja/sandbox/vault/) と [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md) を参照してください。
+credentials を共有する人はいません。run には送信者本人のログインだけが渡ります。チーム全体で使う連携は MCP サーバーか OpenConnector に置いてください。[Vault](/ja/sandbox/vault/) と [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md) を参照してください。
 
 ## Web portals
 

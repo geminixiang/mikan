@@ -71,7 +71,7 @@ GITHUB_TOKEN
 
 これらはログインした本人の認証情報であり、sandbox に届くことが意図されています。エージェントはその人物として `gh` と `git` を実行します。これは [GitHub アダプター](/ja/platform-adapters/github/) が使う mikan 自身の GitHub App identity とは別物であり、そちらのトークンは host 側に留まり、ランタイムに入ることはありません。
 
-GitHub のログインは他のすべての credentials と同じルールに従います（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。あなた自身のメッセージで run が始まると、DM・チャンネル・スレッドのいずれでも `gh` と `git` はあなたのトークンを使います。ただし bot があなたとの DM を把握している場合に限ります（Discord では前回の起動以降に見た DM。チャンネルで共有に戻ったら、もう一度 DM してください）。セッションリンク、ボタン、スラッシュコマンド、あなた自身のメッセージで始まっていない run は、共有 profile の GitHub エントリ（operator が最小権限に保つもの）を使うか、何も使いません。ログインページで GitHub トークンを貼り付けた場合も同じです。リンクを解除するには DM で `/login forget github` を送り、GitHub Settings → Applications で mikan を取り消してください。このリリースより前のログインは `/login` をやり直すまで使われません。
+GitHub のログインは他のすべての credentials と同じルールに従います（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。自分のメッセージで run が始まると、DM、チャンネル、スレッドのどこでも `gh` と `git` があなたの token を使います。ただしボットとすでに DM があることが条件です（Discord では前回の起動後にボットが見た DM。チャンネルの run に token がない場合は、もう一度 DM してください）。session リンク、ボタン、スラッシュコマンド、スケジュール、ジョブ、自分のメッセージ以外で始まった run には GitHub token が渡りません。ログインページに貼り付けた GitHub token も同じです。連携を解除するには DM で `/login forget github` を送り、GitHub Settings → Applications で mikan を取り消してください。このリリースより前のログインは、もう一度 `/login` を実行するまで使われません。
 
 ## スコープ
 

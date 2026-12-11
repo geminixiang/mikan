@@ -11,29 +11,28 @@ change in a minor release.
 
 ## [Unreleased]
 
+This is a breaking release: 2.0.0. After deploying it, remove the credentials from `vaults/shared/` and from conversation vaults on the host (back them up first), then revoke the shared account's tokens at their source.
+
 ### Added
 
 - `/login forget <service or KEY>` removes one of your own credentials from your DM vault.
 
 ### Changed
 
-- **Breaking:** credentials follow the sender ([ADR 0037](docs/adr/0037-credentials-follow-the-sender.md)). One rule covers every service (GitHub, Google Workspace CLI, Google Cloud SDK, Sentry, OpenAI, Anthropic, Gemini, OpenRouter, Vercel, Cloudflare) and every other key.
-  - A run gets the `sandbox.defaultSharedVault` profile's entries.
-  - Each service is overlaid by the sender's own credential when the sender's own message started the run and the sender linked that service with `/login` in a DM.
-  - Session links, buttons, slash commands, interactions, schedules, job notices, app-posted Slack messages, and Slack messages answered from history use only the shared profile.
-  - Conversation vaults no longer supply credentials. Link your own with `/login` in a DM, and ask the operator to put shared ones in the shared profile on the host.
+- **Breaking:** credentials follow the sender, and only the sender ([ADR 0037](docs/adr/0037-credentials-follow-the-sender.md)). One rule covers every service (GitHub, Google Workspace CLI, Google Cloud SDK, Sentry, OpenAI, Anthropic, Gemini, OpenRouter, Vercel, Cloudflare) and every other key.
+  - A run gets a service's credential only when the sender's own message started it and the sender linked that service with `/login` in a DM. Otherwise it gets none, and the agent asks the sender to DM `/login <service>`.
+  - Session links, buttons, slash commands, interactions, schedules, events, background jobs, app-posted Slack messages, Slack messages answered from history, and GitHub-triggered runs get no credentials.
+  - Conversation vaults no longer supply credentials.
   - Personal logins are signed with a key derived from the platform's bot token. Rotating a platform's token ends that platform's logins.
   - A login replaces the whole credential of that service; anything it did not supply is removed.
-  - A run that uses someone's own credentials runs in a container for that conversation and person. Shared-only runs and every background job run in the conversation's container with shared credentials only, so writes that need your own account belong in a foreground run. A job reads the shared credentials when it starts.
-  - Your own sandbox still shares the conversation's workspace, so code someone else there wrote can run with your credentials. Use your own credentials in conversations whose members you trust, or in your DM.
+  - A run with your credentials runs in a container for that conversation and you. Every other run and every background job runs in the conversation's container without credentials, so writes as yourself belong in a normal run.
+  - That container still shares the conversation's workspace, so code someone else there wrote can run with your credentials. Use your own credentials in conversations whose members you trust, or in your DM.
   - Stop a background job with `touch <job dir>/stop`; its process may be in another sandbox than your shell.
   - A new ad-hoc key spelled like a service id (`github`) is refused; forget an older one with `/login forget env:<KEY>`.
-- **Breaking:** mikan never writes shared profiles.
-  - `/login shared …` and `/login copy` are removed, along with admin-portal setup links and the copy of the shared profile into new conversations.
-  - Edit `vaults/shared/<name>/` on the host.
+- **Breaking:** shared credentials are removed. `sandbox.defaultSharedVault` and the profiles under `vaults/shared/` no longer supply anything; a leftover setting is reported as unused. `/login shared …`, `/login copy`, admin-portal setup links, and the copy of the shared profile into new conversations are removed. Team-wide integrations go through MCP servers or OpenConnector.
 - **Breaking:** vault files are no longer mounted. Credential files of a service (`gws.json`, `gcloud-adc.json`) are copied per run under `/run/mikan/credentials`, and the service's env keys (`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`) point to them. `.ssh`, `.kube`, `.config/gh`, and `.sentryclirc` mounts are gone; Sentry uses its env keys.
 - **Breaking:** `OAUTH_SERVICES_JSON` is removed; `/login` offers the services in the credential table.
-- The system prompt lists which services use the sender's own accounts and which use shared ones, says how to link one, and forbids copying credentials into files.
+- The system prompt lists the sender's linked services, tells the agent to ask for `/login <service>` when one is missing, and forbids copying credentials into files.
 - Slack, Telegram, and Discord bots can look up a user's existing direct conversation without creating one.
 
 ## [1.8.0] - 2026-12-05

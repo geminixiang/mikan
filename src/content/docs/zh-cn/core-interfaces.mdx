@@ -65,7 +65,7 @@ flowchart TD
 | Run output                | Harness/tools → Platform entry                                                          | 框架发出的是**响应源**：平台中立的 Markdown/GFM，用户 mention 写作 `<@userName>`。把它转换成原生呈现完全是适配器的职责——Slack 在每条出站路径上把 `<@userName>` 解析为 `<@U…>`，且任何适配器都不得引导模型产出平台原生标记。可选的 responder 能力需特性检测。对于单次运行，响应操作保持调用顺序；适配器可以缓冲或流式输出，但不得向框架暴露框架持久化或 SDK 对象。 |
 | Runtime ↔ sandbox path    | Runtime/session → Sandbox/workspace → Harness/tools                                     | 运行时提供主机工作区和一个 `<runtime workspace root>/<officeKey>` 形式的 runtime cwd；office key 在两侧命名同一个路径段，因此路径在边界处不会改变含义。沙箱注册表提供路径上下文（`getSandboxPathContext`）。提示词和工具输出使用 runtime 路径，而主机侧附件转换使用已声明的上下文。映射根之外的路径不会被转换。这是路径契约，而非文件系统隔离的声明。             |
 | Sandbox file transport    | Sandbox/workspace → Harness/tools                                                       | 工具使用 `ExecutionEnv` 的文件操作，绝不使用 shell 引用协议。容器环境以分帧字节把它们送到容器内 Pi 的 `pi-env` daemon，失败以 Pi 的 `FileError` 代码返回。                                                                                                                                                                                                        |
-| Trust and vault           | Platform entry → Runtime/session → Vault/web/security → Sandbox/workspace               | `MessagingInfo.trustModel` 被传入 actor 解析；vault 策略按该值标识，而非按平台名称字符串。省略信任时默认为 `membership`；`open-trigger` 绝不接收环境共享 vault 副本，且只有 `oci` 使用该环境路径。显式 vault 配置仍是独立的管理决策。                                                                                                                             |
+| Trust and vault           | Platform entry → Runtime/session → Vault/web/security → Sandbox/workspace               | `MessagingInfo.trustModel` 被传入 actor 解析，按该值而非平台名称字符串判断。省略时默认为 `membership`；`open-trigger` 不会获得 settings 声明的 MCP 服务器，也不会获得默认 OpenConnector。凭证与它无关：run 只获得发送者本人已验证的登录。                                                                                                                         |
 | Settings and live runners | Config/CLI（命令和 admin 是适配器）→ 配置磁盘与 Runtime/session                         | `applyConversationSettings` 在写入 LLM 更改**之前**清除缓存的 runner，并在忙碌时拒绝这两项操作。`applyOfficeVisibility` 对 visibility 更改采取同样做法，因为 mount 集合被固化在 runner 的环境中。全局 LLM 设置先写入，然后清除空闲 runner，忙碌的 runner 在其运行结束后清除，并报告为过期。沙箱资源限制和 Slack 回复设置在使用时重新读取，不会清除 runner。       |
 | Web capability bridge     | Vault/web/security → Runtime/session 与命令                                             | 运行时总是收到 portal 的 token store。portal 没有 base URL 时，对应的命令会回复该功能未配置。路由 payload 是捆绑 UI 的契约，而非通用 REST API。                                                                                                                                                                                                                   |
 | Scheduled events          | Harness/tools 与 Admin → 经 `OfficeEventStore` 到 Runtime/session                       | 记录存放在办公室仅主机可见的 State dir；任何沙箱都不会 mount 它。`event` 工具和 Admin 只能通过绑定该办公室的 store 访问其事件，payload 也必须指向 store 自己的办公室。写入方使用 `buildEventPayload`；读取方使用 `parseEventPayload`。secret 不属于事件文本。                                                                                                     |
@@ -126,7 +126,7 @@ interface ConversationContext {
 - 接收调度：`enqueueEvent`；
 - 发现/策略：`getMessagingInfo()`。
 
-`MessagingInfo.trustModel` 是安全敏感的。当沙箱类型是 `oci` 时，`membership` 允许环境共享 vault。任何人都能触发 agent 的触发面必须返回 `open-trigger`。
+`MessagingInfo.trustModel` 是安全敏感的。`membership` 允许 settings 声明的 MCP 服务器和默认 OpenConnector。任何人都能触发 agent 的触发面必须返回 `open-trigger`。
 
 `MessagingBot` 是唯一面向 host 的 adapter 接口；生命周期与 messaging capability 不再拆分到另一个浅接口。
 
@@ -215,9 +215,9 @@ interface ConversationContext {
 
 ## 8. Vault 与执行解析接口
 
-来源：`src/vault/types.ts`；注入与环境复制策略在 `src/vault/index.ts` 中。
+来源：`src/vault/types.ts`；存储在 `src/vault/index.ts` 中，选取规则在 `src/vault/credentials.ts` 中。
 
-`VaultManager` 按规范的 actor key 解析凭证 env 和 mount 文件，列出并修改私有/共享 vault，并报告存储是否启用。Secret 存放在仅主机的 state directory 下。
+`VaultManager` 按个人私信的 office key 解析其凭证 env 和文件，只写入顶层的个人 vault，并报告存储是否启用。Secret 存放在仅 host 可访问的 state 目录下。
 
 凭证流程为：
 
@@ -227,7 +227,7 @@ interface ConversationContext {
 4. 单个 execution decision 返回 projection、runtime path context，以及只带本次 run 所需凭证的执行环境。
 5. 提示词 memory/skills 与文件系统执行使用同一份 decision，不再分别重算 authorization。
 
-开放触发平台绝不接收环境共享 vault。这是安全不变式，而非便利默认值。
+run 只获得发送者本人已验证登录的凭证，并且只在发送者自己的消息启动 run 时。没有共享或环境式的凭证。这是安全不变式，而非便利默认值。
 
 ## 9. 办公室、会话、聊天与身份接口
 
@@ -331,7 +331,7 @@ Admin 端点涵盖对话清单/状态/用量、全局与对话设置、模型、
 
 - `attach` 采用 fail-closed：路径必须留在运行时工作区内，通过本次 run 的 `ExecutionEnv` 读取，再暂存到主机私有文件后才交给平台上传器。主机路径绝不会从模型输入直接透传，远程沙箱也使用同一个环境，不会回退到主机路径。
 - 对话范围的缓存 runner 更改会在写入前清除空闲 runner，并在忙碌时拒绝写入。全局 LLM 更改先持久化，把忙碌的对话标记为待失效，等进行中的运行结束后才丢弃它们的 runner。
-- 每个 vault key 都是一个安全的路径段。读取采用 fail-closed；写入或共享 vault 复制会在访问文件系统前拒绝无效的 key。
+- 每个 vault key 都是一个安全的路径段。读取采用 fail-closed；写入会在访问文件系统前拒绝无效或嵌套的 key。
 
 ## 契约测试矩阵
 
@@ -345,7 +345,7 @@ Admin 端点涵盖对话清单/状态/用量、全局与对话设置、模型、
 | 会话身份与运行时顺序         | `src/test/session-key.test.ts`、`src/test/session-lifecycle.test.ts`、`src/test/session-runtime.test.ts`、`src/test/chat-history-sync.test.ts`、`src/test/session-store.test.ts`                                      | 会话所有权/路径校验、runner lease 与 settlement、按密钥串行化、父话题引导、聊天/会话分离，以及会话存储 |
 | 框架、工具与 skill           | `src/test/harness-runner.test.ts`、`src/test/harness-skills.test.ts`、`src/test/agent-runner.test.ts`                                                                                                                 | 运行生命周期、持久化、skill 发现，以及 runner 到工具的缝隙                                             |
 | 运行时、工作区投影与沙箱传输 | `src/test/execution-resolver.test.ts`、`src/test/sandbox-path-context.test.ts`、`src/test/container-execution-env.test.ts`、`src/test/agent-prompt.test.ts`、`src/test/agent-attachments.test.ts`                     | 主机/运行时路径映射、mount 组合与冲突失败、凭证能力错误，以及对 shell 不友好的文件往返                 |
-| 信任、vault 与 portal 安全   | `src/test/vault-policy.test.ts`、`src/test/vault.test.ts`、`src/test/login.test.ts`、`src/test/oauth-link-server.test.ts`、`src/test/token-store.test.ts`                                                             | `trustModel` 策略、身份密钥查找、显式的凭证配置、login/OAuth token 边界，以及禁用时的 portal 行为      |
+| 信任、vault 与 portal 安全   | `src/test/vault.test.ts`、`src/test/login.test.ts`、`src/test/oauth-link-server.test.ts`、`src/test/token-store.test.ts`                                                                                              | 身份密钥查找、显式的凭证配置、login/OAuth token 边界，以及禁用时的 portal 行为                         |
 | 设置与 live runner 缓存      | `src/test/settings-apply.test.ts`、`src/test/settings.test.ts`、`src/test/model-command.test.ts`、`src/test/admin-portal.test.ts`                                                                                     | 写入缝隙的顺序、叶级设置合并、busy/stale 结果，以及命令/admin 与磁盘、缓存 runner 的一致               |
 | 事件文件调度 wire 格式       | `src/test/event-format.test.ts`、`src/test/event-tool.test.ts`、`src/test/events.test.ts`                                                                                                                             | 构建器/解析器兼容性、旧版读取、队列满时的行为、路由，以及删除/保留的顺序                               |
 | 公开包边界                   | `src/test/source-guards.boundaries.test.ts`、`src/test/boot.test.ts`                                                                                                                                                  | `package.json` 没有模块入口点，以及 CLI 启动/flag 语法                                                 |

@@ -93,9 +93,9 @@ Without `github.capabilities`, mikan comments, reacts, reads the repository and 
 | `triage`   | The `github_issue` tool: labels, assignees, close and reopen.                  |
 | `push`     | The `github_pr` tool and instructions to push branches and open pull requests. |
 
-A capability that is off removes its tool and its instructions from the agent entirely. It does not take credentials away: what the agent can push from its sandbox is decided by the sandbox's GitHub token, the account's repository role, and branch protection. Protect the default branch so that changes land only through reviewed pull requests.
+A capability that is off removes its tool and its instructions from the agent entirely. Runs triggered from GitHub get no credentials in the sandbox ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)), so the agent cannot clone private repositories or push from there; it answers through the adapter, whose tokens stay on the host. Protect the default branch so that changes land only through reviewed pull requests.
 
-Only collaborators with at least write access trigger mikan, so GitHub reports `trustModel: "membership"`. GitHub conversations therefore receive `sandbox.defaultSharedVault`, settings-declared MCP servers, and the default OpenConnector token like Slack conversations. See [Vault](/sandbox/vault/).
+Only collaborators with at least write access trigger mikan, so GitHub reports `trustModel: "membership"`. GitHub conversations therefore receive settings-declared MCP servers and the default OpenConnector token like Slack conversations. See [Vault](/sandbox/vault/).
 
 ## Sessions and replies
 

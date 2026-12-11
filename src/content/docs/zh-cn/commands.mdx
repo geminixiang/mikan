@@ -53,7 +53,7 @@ Visibility 跟随 Slack 对话类型（ADR 0008）：公开频道是 public offi
 | `/login`                         | 打开存储你自己凭证的链接：API key，或用 GitHub、Google 登录。         |
 | `/login forget <service 或 KEY>` | 移除你自己的一项凭证，例如 `github`、`sentry` 或 `METABASE_API_KEY`。 |
 
-共享凭证存放在 `sandbox.defaultSharedVault` profile 中，由运维人员在主机上编辑。参阅 [Vault](/zh-cn/sandbox/vault/) 和 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)。
+没有人共用凭证：run 只会获得发送者自己的登录。全团队使用的集成请放在 MCP 服务器或 OpenConnector 中。参阅 [Vault](/zh-cn/sandbox/vault/) 和 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)。
 
 ## Web portals
 

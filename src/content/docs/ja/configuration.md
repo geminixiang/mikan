@@ -47,8 +47,7 @@ conversation を生のプラットフォーム id 配下に保存していたリ
   },
   "sandbox": {
     "cpus": "0.5",
-    "memory": "1g",
-    "defaultSharedVault": ""
+    "memory": "1g"
   }
 }
 ```
@@ -57,15 +56,14 @@ conversation を生のプラットフォーム id 配下に保存していたリ
 
 以下の値は onboarding によって生成されます。解決後のグローバル設定では `llm.provider`、`llm.model`、`llm.thinkingLevel` が必須で、その他のフィールドは省略できます。
 
-| フィールド                   | Onboarding の値         | 説明                                                                                                              |
-| ---------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `llm.provider`               | `anthropic`             | メイン AI provider                                                                                                |
-| `llm.model`                  | `claude-sonnet-4-6`     | メイン model 名                                                                                                   |
-| `llm.thinkingLevel`          | `off`                   | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか                                              |
-| `office.visibility`          | 未設定                  | conversation 限定の上書き。`private` は Slack public channel を private office に狭めます。広げることはできません |
-| `sandbox.defaultSharedVault` | 空                      | `vaults/shared/` の共有 profile。membership-trust の run がすべて読み取り、host 上でのみ編集                      |
-| `github.*`                   | GitHub を選ぶと `repos` | GitHub adapter が応答する場所とトリガーできる人。[GitHub](/ja/platform-adapters/github/#設定) を参照              |
-| `slack.replyMode`            | `top-level`             | Slack 応答モード：`top-level` または `thread`                                                                     |
+| フィールド          | Onboarding の値         | 説明                                                                                                              |
+| ------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `llm.provider`      | `anthropic`             | メイン AI provider                                                                                                |
+| `llm.model`         | `claude-sonnet-4-6`     | メイン model 名                                                                                                   |
+| `llm.thinkingLevel` | `off`                   | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか                                              |
+| `office.visibility` | 未設定                  | conversation 限定の上書き。`private` は Slack public channel を private office に狭めます。広げることはできません |
+| `github.*`          | GitHub を選ぶと `repos` | GitHub adapter が応答する場所とトリガーできる人。[GitHub](/ja/platform-adapters/github/#設定) を参照              |
+| `slack.replyMode`   | `top-level`             | Slack 応答モード：`top-level` または `thread`                                                                     |
 
 `/pi-model` は conversation の部分的な上書きを書き込み、admin portal の office ごとのスイッチは conversation の `office.visibility` の上書きを書き込みます。
 
