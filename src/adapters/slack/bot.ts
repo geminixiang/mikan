@@ -1350,22 +1350,41 @@ export class SlackMessagingBot implements MessagingBot {
     const action = body.actions?.[0];
     const channelId = body.container?.channel_id;
     const userId = body.user?.id;
-    if (!action || !channelId || !userId) {
+    const nativeTs = action?.action_ts;
+    const trigger = body.trigger_id;
+    const messageTs = body.container?.message_ts;
+    const anchor =
+      typeof trigger === "string" && trigger.trim()
+        ? ["trigger", trigger]
+        : typeof messageTs === "string" && messageTs.trim()
+          ? ["message", messageTs, userId]
+          : undefined;
+    const occurrence =
+      typeof nativeTs === "string" && /^\d+\.\d+$/.test(nativeTs)
+        ? nativeTs
+        : anchor && typeof action?.action_id === "string" && action.action_id.trim()
+          ? JSON.stringify([...anchor, action.action_id])
+          : undefined;
+    if (!action || !channelId || !userId || !occurrence) {
       ack();
       return;
     }
-    const actionTs = action.action_ts ?? (Date.now() / 1000).toFixed(6);
-    const id = slackActionInputId(channelId, actionTs);
+    const id = slackActionInputId(channelId, occurrence);
+    const receivedAt = Date.now();
     const claim = this.receipts(channelId).claim(
-      { id, ts: actionTs, thread: body.container?.thread_ts },
-      Date.now(),
+      {
+        id,
+        ts: occurrence === nativeTs ? nativeTs : String(receivedAt / 1000),
+        thread: body.container?.thread_ts,
+      },
+      receivedAt,
     );
     ack();
     if (!claim) {
-      log.logInfo(`[${channelId}] Ignoring redelivered action ${actionTs}`);
+      log.logInfo(`[${channelId}] Ignoring redelivered action ${occurrence}`);
       return;
     }
-    await this.#handleSlackInteraction(body, action, { channelId, userId, id, actionTs, claim });
+    await this.#handleSlackInteraction(body, action, { channelId, userId, id, occurrence, claim });
   }
 
   async #handleSlackInteraction(
@@ -1375,7 +1394,7 @@ export class SlackMessagingBot implements MessagingBot {
       channelId: string;
       userId: string;
       id: string;
-      actionTs: string;
+      occurrence: string;
       claim: SlackReceiptClaim;
     },
   ): Promise<void> {
@@ -1397,7 +1416,7 @@ export class SlackMessagingBot implements MessagingBot {
       : (selectedText ?? action.value ?? action.action_id);
     const suggestedReply = suggestedReplyOf(action);
     const text = suggestedReply ?? `[Slack action] ${action.action_id}: ${valueText}`;
-    const ts = `${SLACK_ACTION_TS_PREFIX}${tap.actionTs}`;
+    const ts = `${SLACK_ACTION_TS_PREFIX}${tap.occurrence}`;
 
     receipts.decide(tap.id, "run", sessionKey);
     if (tap.claim === "new") {

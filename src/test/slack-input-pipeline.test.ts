@@ -293,6 +293,45 @@ test("a redelivered button tap runs once and is named by Slack's action time", a
   expect(logged().map((entry) => entry.ts)).toEqual(["action:1700000000.000200"]);
 });
 
+test.each(["trigger", "container"] as const)(
+  "a timestamp-less Slack %s action redelivered after restart runs once",
+  async (source) => {
+    const first = await boot();
+    const body = {
+      team: { id: "T1" },
+      trigger_id: source === "trigger" ? "stable-trigger" : undefined,
+      actions: [{ action_id: "pick" }],
+      container: { channel_id: CHANNEL, message_ts: source === "container" ? ago(5) : undefined },
+      user: { id: "U1" },
+    };
+    await first.socket.deliver("block_actions", { body }).done;
+    await vi.waitFor(() => expect(first.handler.handleEvent).toHaveBeenCalledTimes(1));
+    await first.bot.stop();
+    const next = await boot();
+    await next.socket.deliver("block_actions", { body }).done;
+    const different = { ...body, actions: [{ action_id: "different" }] };
+    await next.socket.deliver("block_actions", { body: different }).done;
+    await vi.waitFor(() => expect(next.handler.handleEvent).toHaveBeenCalled());
+    expect(runs(next.handler).map((event) => event.text)).toEqual([
+      "[Slack action] different: different",
+    ]);
+  },
+);
+test("a Slack action without stable occurrence evidence is acknowledged without a run or receipt", async () => {
+  const { handler, socket } = await boot();
+  const body = {
+    team: { id: "T1" },
+    container: { channel_id: CHANNEL },
+    actions: [{ action_id: "pick" }],
+    user: { id: "U1" },
+  };
+  const rejected = socket.deliver("block_actions", { body });
+  await rejected.done;
+  expect(rejected.ack).toHaveBeenCalled();
+  expect(handler.handleEvent).not.toHaveBeenCalled();
+  expect(logged()).toEqual([]);
+});
+
 test("a redelivered stop does not stop a run that started after it", async () => {
   const handler = makeHandler();
   vi.mocked(handler.isRunning).mockReturnValue(true);
