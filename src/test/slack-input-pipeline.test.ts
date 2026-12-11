@@ -293,40 +293,44 @@ test("a redelivered button tap runs once and is named by Slack's action time", a
   expect(logged().map((entry) => entry.ts)).toEqual(["action:1700000000.000200"]);
 });
 
-test.each(["trigger", "container"] as const)(
-  "a timestamp-less Slack %s action redelivered after restart runs once",
-  async (source) => {
+test.each(["action_ts", "trigger_id"] as const)(
+  "two clicks on one button with distinct %s run twice, but redelivery after restart does not",
+  async (field) => {
     const first = await boot();
-    const body = {
+    const container = { channel_id: CHANNEL, message_ts: ago(5) };
+    const click = (n: number) => ({
       team: { id: "T1" },
-      trigger_id: source === "trigger" ? "stable-trigger" : undefined,
-      actions: [{ action_id: "pick" }],
-      container: { channel_id: CHANNEL, message_ts: source === "container" ? ago(5) : undefined },
+      container,
       user: { id: "U1" },
-    };
-    await first.socket.deliver("block_actions", { body }).done;
-    await vi.waitFor(() => expect(first.handler.handleEvent).toHaveBeenCalledTimes(1));
+      actions: [
+        {
+          action_id: "pick",
+          action_ts: field === "action_ts" ? String(1700000000 + n) + ".000200" : undefined,
+        },
+      ],
+      trigger_id: field === "trigger_id" ? "trigger-" + n : undefined,
+    });
+    await first.socket.deliver("block_actions", { body: click(1) }).done;
     await first.bot.stop();
+    expect(first.handler.handleEvent).toHaveBeenCalledTimes(1);
     const next = await boot();
-    await next.socket.deliver("block_actions", { body }).done;
-    const different = { ...body, actions: [{ action_id: "different" }] };
-    await next.socket.deliver("block_actions", { body: different }).done;
-    await vi.waitFor(() => expect(next.handler.handleEvent).toHaveBeenCalled());
-    expect(runs(next.handler).map((event) => event.text)).toEqual([
-      "[Slack action] different: different",
-    ]);
+    for (const n of [1, 2, 2]) await next.socket.deliver("block_actions", { body: click(n) }).done;
+    await next.bot.stop();
+    expect(next.handler.handleEvent).toHaveBeenCalledTimes(1);
+    expect(runs(next.handler)[0]?.requestId).not.toBe(runs(first.handler)[0]?.requestId);
   },
 );
-test("a Slack action without stable occurrence evidence is acknowledged without a run or receipt", async () => {
-  const { handler, socket } = await boot();
+test("a control without a per-click ID is acknowledged without a run or receipt", async () => {
+  const { handler, socket, bot } = await boot();
   const body = {
     team: { id: "T1" },
-    container: { channel_id: CHANNEL },
+    container: { channel_id: CHANNEL, message_ts: ago(5) },
     actions: [{ action_id: "pick" }],
     user: { id: "U1" },
   };
   const rejected = socket.deliver("block_actions", { body });
   await rejected.done;
+  await bot.stop();
   expect(rejected.ack).toHaveBeenCalled();
   expect(handler.handleEvent).not.toHaveBeenCalled();
   expect(logged()).toEqual([]);

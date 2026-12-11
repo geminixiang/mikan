@@ -1353,18 +1353,11 @@ export class SlackMessagingBot implements MessagingBot {
     const userId = body.user?.id;
     const nativeTs = action?.action_ts;
     const trigger = body.trigger_id;
-    const messageTs = body.container?.message_ts;
-    const anchor =
-      typeof trigger === "string" && trigger.trim()
-        ? ["trigger", trigger]
-        : typeof messageTs === "string" && messageTs.trim()
-          ? ["message", messageTs, userId]
-          : undefined;
     const occurrence =
       typeof nativeTs === "string" && /^\d+\.\d+$/.test(nativeTs)
         ? nativeTs
-        : anchor && typeof action?.action_id === "string" && action.action_id.trim()
-          ? JSON.stringify([...anchor, action.action_id])
+        : typeof trigger === "string" && trigger.trim()
+          ? "trigger:" + trigger
           : undefined;
     if (!action || !channelId || !userId || !occurrence) {
       ack();
