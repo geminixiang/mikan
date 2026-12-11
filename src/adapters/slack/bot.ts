@@ -256,7 +256,7 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly queues = new MessagingQueueMap("Slack", () => this.stopped);
   private intake = new MessagingIntakeTracker("Slack");
   private readonly receiptsByChannel = new Map<string, SlackReceipts>();
-  private readonly directConversations = new Map<string, Promise<string>>();
+  private readonly directConversations = new Map<string, string>();
   private readonly joinReads = new Map<string, Promise<void>>();
   private eventScheduler: EventScheduler | null = null;
 
@@ -479,13 +479,15 @@ export class SlackMessagingBot implements MessagingBot {
     await this.postEphemeralBlocks(conversationId, userId, text, [buildMrkdwnContextBlock(text)]);
   }
 
-  directConversationIdOf(userId: string): Promise<string> {
+  async directConversationIdOf(userId: string): Promise<string | undefined> {
     const cached = this.directConversations.get(userId);
     if (cached) return cached;
-    const opened = this.openDirectConversation(userId);
-    this.directConversations.set(userId, opened);
-    opened.catch(() => this.directConversations.delete(userId));
-    return opened;
+    const result = await slackRetry(() =>
+      this.webClient.conversations.open({ users: userId, prevent_creation: true }),
+    );
+    const channelId = result.channel?.id;
+    if (channelId) this.directConversations.set(userId, channelId);
+    return channelId;
   }
 
   private async openDirectConversation(userId: string): Promise<string> {
@@ -789,15 +791,16 @@ export class SlackMessagingBot implements MessagingBot {
       for (const sessionKey of sessionKeys) {
         const ref = parseSlackSessionKey(sessionKey);
         const threadTs = ref.kind === "thread" ? ref.threadTs : undefined;
-        const user = (await SessionStore.lastRunUser(office, sessionKey)) ?? "";
+        const cause = await SessionStore.lastRunCause(office, sessionKey);
         const direct = this.channelKindFor(channelId) === "im";
         this.enqueueContinuation({
           type: direct ? "dm" : "mention",
           conversationKind: direct ? "direct" : "shared",
           address: createOfficeAddress("slack", channelId),
           channel: channelId,
-          user,
+          user: cause?.userId ?? "",
           ts: continuedRunId(sessionKey),
+          continuedTrigger: cause?.trigger ?? "unattended",
           thread_ts: threadTs,
           sessionKey,
           text: formatContinuingRun(this),

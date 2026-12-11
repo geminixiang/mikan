@@ -2,6 +2,7 @@ import { readEnv } from "../../../env-manifest.js";
 import { parseJsonValue } from "../../../file-guards.js";
 import * as log from "../../../log.js";
 import { GOOGLE_VAULT_CREDENTIAL_FILES } from "../../../vault/index.js";
+import { GITHUB_LOGIN_SECRET_ENV } from "../../../vault/github-login.js";
 
 import type { OAuthService } from "./types.js";
 import { errorMessage, isRecord } from "../../../unknown-values.js";
@@ -44,7 +45,7 @@ function getBuiltinOAuthServices(): OAuthService[] {
       tokenUrl: "https://github.com/login/oauth/access_token",
       scopes: resolveScopesFromEnv("GITHUB_OAUTH_SCOPES", DEFAULT_GITHUB_OAUTH_SCOPES),
       clientIdEnvKey: "GITHUB_OAUTH_CLIENT_ID",
-      clientSecretEnvKey: "GITHUB_OAUTH_CLIENT_SECRET",
+      clientSecretEnvKey: GITHUB_LOGIN_SECRET_ENV,
       accessTokenEnvKeys: ["GITHUB_OAUTH_ACCESS_TOKEN", "GH_TOKEN"],
       refreshTokenEnvKey: "GITHUB_OAUTH_REFRESH_TOKEN",
     },

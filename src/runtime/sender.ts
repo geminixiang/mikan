@@ -1,22 +1,32 @@
 import { isUnattendedRunId } from "../events/jobs.js";
+import { isContinuedRunId } from "../harness/continued-run.js";
 import * as log from "../log.js";
-import type { ConversationEvent, MessagingBot } from "../types.js";
+import type { ConversationEvent, MessagingBot, RunSender, RunTrigger } from "../types.js";
 import { errorMessage } from "../unknown-values.js";
 
-export async function senderDirectConversationId(
+function triggerOf(event: ConversationEvent): RunTrigger {
+  if (isContinuedRunId(event.ts)) return event.continuedTrigger ?? "unattended";
+  return isUnattendedRunId(event.ts) ? "unattended" : "person";
+}
+
+export async function resolveRunSender(
   event: ConversationEvent,
   bot: Pick<MessagingBot, "directConversationIdOf">,
-): Promise<string | undefined> {
-  if (isUnattendedRunId(event.ts)) return undefined;
-  if (event.conversationKind === "direct") return event.address.conversationId;
-  if (!bot.directConversationIdOf) return undefined;
+): Promise<RunSender> {
+  if (triggerOf(event) === "unattended") return { trigger: "unattended" };
+  if (event.conversationKind === "direct") {
+    return { trigger: "person", directConversationId: event.address.conversationId };
+  }
   try {
-    return await bot.directConversationIdOf(event.user);
+    return {
+      trigger: "person",
+      directConversationId: await bot.directConversationIdOf?.(event.user),
+    };
   } catch (error) {
     log.logWarning(
       `[${event.address.conversationId}] Could not find the sender's direct conversation`,
       errorMessage(error),
     );
-    return undefined;
+    return { trigger: "person" };
   }
 }

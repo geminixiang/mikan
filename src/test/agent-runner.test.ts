@@ -208,7 +208,11 @@ describe("PiAgentWrapper.run", () => {
   test("records the message and the user that started each run", async () => {
     const { runner, faux, office, sessionKey } = await createTestRunner();
     faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
-    await runner.run(makeMessage({ id: "1000.1" }), makeResponder(), platform);
+    await runner.run(
+      makeMessage({ id: "1000.1", sender: { trigger: "person" } }),
+      makeResponder(),
+      platform,
+    );
     await runner.run(makeMessage({ id: "1000.2", userId: "U2" }), makeResponder(), platform);
     await runner.dispose();
 
@@ -217,11 +221,14 @@ describe("PiAgentWrapper.run", () => {
       entry.type === "custom" && entry.customType === RUN_CAUSE_CUSTOM_TYPE ? [entry.data] : [],
     );
     expect(causes).toEqual([
-      { messageId: "1000.1", userId: "U1" },
-      { messageId: "1000.2", userId: "U2" },
+      { messageId: "1000.1", userId: "U1", trigger: "person" },
+      { messageId: "1000.2", userId: "U2", trigger: "unattended" },
     ]);
-    expect(await SessionStore.lastRunUser(office, sessionKey)).toBe("U2");
-    expect(await SessionStore.lastRunUser(office, "C1:9.9")).toBeUndefined();
+    expect(await SessionStore.lastRunCause(office, sessionKey)).toEqual({
+      userId: "U2",
+      trigger: "unattended",
+    });
+    expect(await SessionStore.lastRunCause(office, "C1:9.9")).toBeUndefined();
   });
 
   test("names a thread session after the first line of its root message", async () => {

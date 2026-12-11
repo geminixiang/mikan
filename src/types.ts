@@ -54,7 +54,14 @@ export interface ConversationMessage {
   attachments?: { name: string; localPath: string }[];
   threadTs?: string;
   requestId?: string;
-  senderDirectConversationId?: string;
+  sender?: RunSender;
+}
+
+export type RunTrigger = "person" | "unattended";
+
+export interface RunSender {
+  trigger: RunTrigger;
+  directConversationId?: string;
 }
 
 export interface ReplaceResponseOptions {
@@ -102,6 +109,7 @@ export interface ConversationEvent {
   attachments?: { name: string; localPath: string }[];
   sessionKey?: string;
   requestId?: string;
+  continuedTrigger?: RunTrigger;
 }
 
 export interface MessagingBot {
@@ -119,7 +127,7 @@ export interface MessagingBot {
   ): void;
   enqueueEvent(event: ConversationEvent): boolean;
   conversationKindOf(conversationId: string): ConversationKind;
-  directConversationIdOf?(userId: string): Promise<string>;
+  directConversationIdOf?(userId: string): Promise<string | undefined>;
   getMessagingInfo(): MessagingInfo;
   postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;
   postPrivateDiagnostic?(

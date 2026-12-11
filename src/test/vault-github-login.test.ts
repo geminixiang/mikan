@@ -1,109 +1,123 @@
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import {
+  GITHUB_ENV_KEYS,
   GITHUB_LOGIN_ENV,
   githubEnvForRun,
   githubLoginEnv,
+  githubLoginKey,
   githubLoginOwner,
-} from "../vault/index.js";
+  githubLoginToken,
+} from "../vault/github-login.js";
 
-const SHARED = { GH_TOKEN: "shared-read-only", GITHUB_OAUTH_ACCESS_TOKEN: "shared-read-only" };
+const KEY = githubLoginKey("oauth-client-secret")!;
+const DM = "v1-slack-d1-0000000000000000";
+const SHARED = { GH_TOKEN: "shared-read-only" };
 
-function personalVault(owner: string, token: string, extra: Record<string, string> = {}) {
+function linkedVault(owner: string, token: string, vaultKey = DM): Record<string, string> {
   return {
     GH_TOKEN: token,
+    GITHUB_TOKEN: token,
     GITHUB_OAUTH_ACCESS_TOKEN: token,
-    ...githubLoginEnv(owner, token),
-    ...extra,
+    ...githubLoginEnv(KEY, { owner, vaultKey, token }),
   };
 }
 
-describe("GitHub login marker", () => {
-  test("names its owner only while it still describes the stored token", () => {
-    const env = personalVault("slack/U1", "personal-token");
+function githubValues(env: Record<string, string>): string[] {
+  return GITHUB_ENV_KEYS.flatMap((key) => (env[key] === undefined ? [] : [env[key]]));
+}
 
-    expect(githubLoginOwner(env)).toBe("slack/U1");
-    expect(githubLoginOwner({ ...env, GH_TOKEN: "copied-shared-token" })).toBeUndefined();
-    expect(githubLoginOwner(SHARED)).toBeUndefined();
+describe("GitHub login marker", () => {
+  test("names its owner only for the vault, token, and daemon key it was issued with", () => {
+    const env = linkedVault("slack/U1", "personal-token");
+
+    expect(githubLoginOwner(KEY, env, DM)).toBe("slack/U1");
+    expect(githubLoginOwner(KEY, env, "v1-slack-d2-0000000000000000")).toBeUndefined();
+    expect(
+      githubLoginOwner(KEY, { ...env, GITHUB_OAUTH_ACCESS_TOKEN: "copied" }, DM),
+    ).toBeUndefined();
+    expect(githubLoginOwner(githubLoginKey("rotated-secret"), env, DM)).toBeUndefined();
+    expect(githubLoginOwner(undefined, env, DM)).toBeUndefined();
   });
 
-  test("does not reveal the token it fingerprints", () => {
-    const marker = githubLoginEnv("slack/U1", "personal-token")[GITHUB_LOGIN_ENV];
+  test("an edited owner or a marker computed from the token alone is not a login", () => {
+    const env = linkedVault("slack/U1", "personal-token");
+    const mac = env[GITHUB_LOGIN_ENV]!.split("#")[1];
+    const digest = createHash("sha256").update("personal-token").digest("hex").slice(0, 16);
 
-    expect(marker).not.toContain("personal-token");
+    expect(githubLoginOwner(KEY, { ...env, [GITHUB_LOGIN_ENV]: `slack/U2#${mac}` }, DM)).toBe(
+      undefined,
+    );
+    expect(
+      githubLoginOwner(KEY, { ...env, [GITHUB_LOGIN_ENV]: `slack/U1#${digest}` }, DM),
+    ).toBeUndefined();
+  });
+
+  test("gives the token only to the owner the marker names", () => {
+    const env = linkedVault("slack/U1", "personal-token");
+
+    expect(githubLoginToken(KEY, env, { owner: "slack/U1", vaultKey: DM })).toBe("personal-token");
+    expect(githubLoginToken(KEY, env, { owner: "slack/U2", vaultKey: DM })).toBeUndefined();
   });
 });
 
 describe("githubEnvForRun", () => {
-  test("layers only the sender's GitHub token over a channel's vault", () => {
+  test("a verified sender token replaces every GitHub key of the conversation", () => {
     const result = githubEnvForRun({
-      officeEnv: { ...SHARED, DATABASE_URL: "postgres://example.com/db" },
-      senderEnv: personalVault("slack/U1", "personal-token", { JINA_API_KEY: "dm-only" }),
-      sender: "slack/U1",
+      officeEnv: {
+        GH_TOKEN: "channel-token",
+        GITHUB_OAUTH_ACCESS_TOKEN: "channel-oauth",
+        GITHUB_OAUTH_REFRESH_TOKEN: "channel-refresh",
+        DATABASE_URL: "postgres://example.com/db",
+      },
+      senderToken: "personal-token",
       sharedEnv: () => SHARED,
     });
 
-    expect(result.identity).toBe("sender");
-    expect(result.env).toEqual({
-      DATABASE_URL: "postgres://example.com/db",
-      GH_TOKEN: "personal-token",
-      GITHUB_TOKEN: "personal-token",
+    expect(result).toEqual({
+      env: {
+        DATABASE_URL: "postgres://example.com/db",
+        GH_TOKEN: "personal-token",
+        GITHUB_TOKEN: "personal-token",
+      },
+      identity: "sender",
     });
   });
 
-  test("keeps the conversation's GitHub keys when the sender never linked GitHub", () => {
-    const result = githubEnvForRun({
-      officeEnv: SHARED,
-      senderEnv: SHARED,
-      sender: "slack/U1",
-      sharedEnv: () => SHARED,
-    });
+  test.each([
+    ["a legacy unmarked personal login", linkedVaultWithoutMarker()],
+    ["another person's verified login", linkedVault("slack/U1", "first-person-token")],
+    [
+      "a partial copy over a login",
+      {
+        ...linkedVault("slack/U1", "first-person-token"),
+        GH_TOKEN: "copied-profile-token",
+        GITHUB_OAUTH_REFRESH_TOKEN: "first-person-refresh",
+      },
+    ],
+  ])("no provable sender gets only the shared token, never %s", (_case, officeEnv) => {
+    const result = githubEnvForRun({ officeEnv, senderToken: undefined, sharedEnv: () => SHARED });
 
-    expect(result).toEqual({ env: SHARED, identity: "conversation" });
+    expect(result.identity).toBe("shared");
+    expect(githubValues(result.env).toSorted()).toEqual(["shared-read-only", "shared-read-only"]);
+    expect(result.env).toEqual({ GH_TOKEN: "shared-read-only", GITHUB_TOKEN: "shared-read-only" });
   });
 
-  test("never lends one person's login to another sender", () => {
+  test("without a shared profile no GitHub key reaches the run", () => {
     const result = githubEnvForRun({
-      officeEnv: personalVault("slack/U1", "first-person-token"),
-      senderEnv: undefined,
-      sender: "slack/U2",
-      sharedEnv: () => SHARED,
-    });
-
-    expect(result).toEqual({ env: SHARED, identity: "conversation" });
-  });
-
-  test("a run without a human sender falls back to the shared profile in a linked DM", () => {
-    const result = githubEnvForRun({
-      officeEnv: personalVault("slack/U1", "personal-token", { JINA_API_KEY: "kept" }),
-      senderEnv: undefined,
-      sender: "slack/EVENT",
+      officeEnv: { ...linkedVaultWithoutMarker(), JINA_API_KEY: "kept" },
+      senderToken: undefined,
       sharedEnv: () => undefined,
     });
 
     expect(result).toEqual({ env: { JINA_API_KEY: "kept" }, identity: "none" });
   });
-
-  test("never injects the login marker into the sandbox", () => {
-    const own = personalVault("slack/U1", "personal-token");
-    const result = githubEnvForRun({
-      officeEnv: own,
-      senderEnv: own,
-      sender: "slack/U1",
-      sharedEnv: () => SHARED,
-    });
-
-    expect(result.identity).toBe("sender");
-    expect(result.env).not.toHaveProperty(GITHUB_LOGIN_ENV);
-  });
-
-  test("reports no GitHub identity when no GitHub key is present", () => {
-    expect(
-      githubEnvForRun({
-        officeEnv: { FOO: "bar" },
-        senderEnv: undefined,
-        sender: "slack/U1",
-        sharedEnv: () => SHARED,
-      }),
-    ).toEqual({ env: { FOO: "bar" }, identity: "none" });
-  });
 });
+
+function linkedVaultWithoutMarker() {
+  return {
+    GH_TOKEN: "personal-token",
+    GITHUB_OAUTH_ACCESS_TOKEN: "personal-token",
+    GITHUB_OAUTH_REFRESH_TOKEN: "personal-refresh",
+  };
+}

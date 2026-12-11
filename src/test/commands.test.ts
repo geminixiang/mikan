@@ -25,7 +25,7 @@ import type {
 import { SessionStore } from "../sessions/session-store.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { VaultManager } from "../vault/types.js";
-import { githubLoginEnv } from "../vault/index.js";
+import { GITHUB_ENV_KEYS, githubLoginEnv, githubLoginKey } from "../vault/github-login.js";
 
 interface RecordingResponseCtx extends ConversationResponder {
   responses: string[];
@@ -386,25 +386,25 @@ describe("LoginCommandHandler", () => {
     expect(parseLoginCommand("help")).toBeNull();
   });
 
-  test("forget github removes only the sender's own GitHub login from their DM vault", async () => {
+  test("forget github removes the sender's whole GitHub login from their DM vault in one write", async () => {
+    vi.stubEnv("GITHUB_OAUTH_CLIENT_SECRET", "oauth-client-secret");
     const vaultManager = fakeVaultManager();
     const dmKey = officeKey(createOfficeAddress("slack", "D123"));
     vaultManager.resolve = vi.fn(() => ({
       mounts: [],
       env: {
         GH_TOKEN: "personal-token",
-        GITHUB_TOKEN: "personal-token",
         GITHUB_OAUTH_ACCESS_TOKEN: "personal-token",
         JINA_API_KEY: "kept",
-        ...githubLoginEnv("slack/U123", "personal-token"),
+        ...githubLoginEnv(githubLoginKey("oauth-client-secret")!, {
+          owner: "slack/U123",
+          vaultKey: dmKey,
+          token: "personal-token",
+        }),
       },
     }));
-    const deleted: string[] = [];
-    vaultManager.deleteEnvKey = vi.fn((key: string, envKey: string) => {
-      expect(key).toBe(dmKey);
-      deleted.push(envKey);
-      return true;
-    });
+    const upsertEnv = vi.fn();
+    vaultManager.upsertEnv = upsertEnv;
     const ctx = buildContext({
       commandText: "/pi-login forget github",
       privateConversation: true,
@@ -412,21 +412,21 @@ describe("LoginCommandHandler", () => {
       services: { vaultManager },
     });
 
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(deleted.toSorted()).toEqual([
-      "GH_TOKEN",
-      "GITHUB_LOGIN",
-      "GITHUB_OAUTH_ACCESS_TOKEN",
-      "GITHUB_OAUTH_REFRESH_TOKEN",
-      "GITHUB_TOKEN",
-    ]);
+    try {
+      expect(await handler.tryHandle(ctx)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(upsertEnv).toHaveBeenCalledTimes(1);
+    expect(upsertEnv).toHaveBeenCalledWith(dmKey, {}, GITHUB_ENV_KEYS);
     expect(ctx.responder.responses[0]).toContain("no longer acts as you");
   });
 
-  test("forget github leaves a vault alone when it holds no login of the sender", async () => {
+  test("forget github leaves a vault alone when it holds no verified login of the sender", async () => {
     const vaultManager = fakeVaultManager();
     vaultManager.resolve = vi.fn(() => ({ mounts: [], env: { GH_TOKEN: "shared-read-only" } }));
-    vaultManager.deleteEnvKey = vi.fn(() => true);
+    const upsertEnv = vi.fn();
+    vaultManager.upsertEnv = upsertEnv;
     const ctx = buildContext({
       commandText: "/pi-login forget github",
       privateConversation: true,
@@ -435,7 +435,7 @@ describe("LoginCommandHandler", () => {
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(vaultManager.deleteEnvKey).not.toHaveBeenCalled();
+    expect(upsertEnv).not.toHaveBeenCalled();
     expect(ctx.responder.responses[0]).toContain("No GitHub account is linked");
   });
 

@@ -50,6 +50,9 @@ import type {
   ResponseUsage,
 } from "./types.js";
 import { RUN_CAUSE_CUSTOM_TYPE } from "./types.js";
+import type { RunTrigger } from "../types.js";
+import { isUnattendedRunId } from "../events/jobs.js";
+import { isContinuedRunId } from "../harness/continued-run.js";
 import { loadMcpTools } from "../harness/mcp.js";
 import { addUsage, createEmptyUsage, sumUsageState } from "../harness/session.js";
 import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harness/types.js";
@@ -546,6 +549,18 @@ async function parentSessionId(
   return records.find((record) => record.conversationId === parent.conversationId)?.id;
 }
 
+export interface RunCause {
+  userId: string;
+  trigger: RunTrigger;
+}
+
+function recordedTrigger(data: Record<string, unknown>): RunTrigger {
+  if (data.trigger === "person" || data.trigger === "unattended") return data.trigger;
+  const messageId = typeof data.messageId === "string" ? data.messageId : "";
+  const human = messageId && !isUnattendedRunId(messageId) && !isContinuedRunId(messageId);
+  return human ? "person" : "unattended";
+}
+
 function isRunCause(record: EntryRecord, messageId?: string): boolean {
   if (!CustomSessionEntry.is(record) || record.data.customType !== RUN_CAUSE_CUSTOM_TYPE) {
     return false;
@@ -963,7 +978,7 @@ export class SessionStore implements SessionInspection {
     }
   }
 
-  static async lastRunUser(office: Office, key: string): Promise<string | undefined> {
+  static async lastRunCause(office: Office, key: string): Promise<RunCause | undefined> {
     if (!existsSync(office.sessionsPath)) return undefined;
     return withOfficeStorage(office, async (storage) => {
       const session = await lookupSession(storage, key);
@@ -972,7 +987,8 @@ export class SessionStore implements SessionInspection {
         isRunCause(record),
       );
       const data = cause && CustomSessionEntry.is(cause) ? cause.data.data : undefined;
-      return isRecord(data) && typeof data.userId === "string" ? data.userId : undefined;
+      if (!isRecord(data) || typeof data.userId !== "string") return undefined;
+      return { userId: data.userId, trigger: recordedTrigger(data) };
     });
   }
 

@@ -1,5 +1,10 @@
 import * as log from "../../log.js";
-import { GITHUB_ENV_KEYS, githubLoginOwner, sharedVaultKey } from "../../vault/index.js";
+import { sharedVaultKey } from "../../vault/index.js";
+import {
+  GITHUB_ENV_KEYS,
+  githubLoginKeyFromEnv,
+  githubLoginOwner,
+} from "../../vault/github-login.js";
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler, ParsedLoginCommand } from "./types.js";
 import { portalNotConfiguredLines, replySummary } from "./utils.js";
@@ -186,13 +191,14 @@ async function forgetGithubLogin(context: CommandContext): Promise<void> {
   const vaultId = ensureLoginVault(context);
   const { vaultManager } = context.services;
   const env = vaultManager.resolve(vaultId)?.env ?? {};
-  if (githubLoginOwner(env) !== `${context.platform}/${context.platformUserId}`) {
+  const owner = githubLoginOwner(githubLoginKeyFromEnv(), env, vaultId);
+  if (owner !== `${context.platform}/${context.platformUserId}`) {
     await replySummary(context, "Vault", ["No GitHub account is linked to you here."]);
     return;
   }
-  for (const key of GITHUB_ENV_KEYS) vaultManager.deleteEnvKey(vaultId, key);
+  vaultManager.upsertEnv(vaultId, {}, GITHUB_ENV_KEYS);
   await replySummary(context, "Vault", [
     "Your GitHub account is removed from mikan; it no longer acts as you on GitHub.",
-    "To revoke the token itself, remove mikan under GitHub Settings → Applications, or delete a pasted token under Developer settings.",
+    "To revoke the token itself, remove mikan under GitHub Settings → Applications.",
   ]);
 }

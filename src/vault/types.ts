@@ -8,7 +8,7 @@ export interface ResolvedVault {
   env: Record<string, string>;
 }
 
-export type GithubIdentity = "sender" | "conversation" | "none";
+export type GithubIdentity = "sender" | "shared" | "none";
 
 export interface VaultInjection {
   env?: Record<string, string>;
@@ -19,7 +19,7 @@ export interface VaultManager {
   hasEntry(key: string): boolean;
   resolve(userId: string): ResolvedVault | undefined;
   isEnabled(): boolean;
-  upsertEnv(key: string, env: Record<string, string>): void;
+  upsertEnv(key: string, env: Record<string, string>, remove?: readonly string[]): void;
   deleteEnvKey(key: string, envKey: string): boolean;
   upsertFile(key: string, relativePath: string, content: string, targetPath?: string): void;
   listSharedVaults(): string[];

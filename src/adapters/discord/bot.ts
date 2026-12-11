@@ -257,9 +257,9 @@ export class DiscordMessagingBot implements MessagingBot {
     });
   }
 
-  async directConversationIdOf(userId: string): Promise<string> {
+  async directConversationIdOf(userId: string): Promise<string | undefined> {
     const user = await this.client.users.fetch(userId);
-    return (await user.createDM()).id;
+    return user.dmChannel?.id;
   }
 
   async sendDirectMessage(userId: string, text: string): Promise<string> {

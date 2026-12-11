@@ -175,14 +175,17 @@ function makeDiscordMessage(
 }
 
 describe("DiscordMessagingBot sender DMs", () => {
-  test("a user's DM channel id comes from the DM the bot opens with them", async () => {
+  test("a user's DM channel id comes only from a DM that already exists", async () => {
     const workingDir = join(tmpdir(), `mikan-discord-dm-${Date.now()}`);
     mkdirSync(workingDir, { recursive: true });
     try {
       const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
       const client = new FakeDiscordClient();
-      const createDM = vi.fn(async () => ({ id: "DM-CHANNEL-1" }));
-      const fetchUser = vi.fn(async () => ({ createDM }));
+      const createDM = vi.fn();
+      const fetchUser = vi
+        .fn()
+        .mockResolvedValueOnce({ dmChannel: { id: "DM-CHANNEL-1" }, createDM })
+        .mockResolvedValueOnce({ dmChannel: null, createDM });
       Object.assign(client.users, { fetch: fetchUser });
       const bot = new DiscordMessagingBot(makeHandler(), {
         token: "TEST_TOKEN",
@@ -191,7 +194,9 @@ describe("DiscordMessagingBot sender DMs", () => {
       });
 
       await expect(bot.directConversationIdOf("U1")).resolves.toBe("DM-CHANNEL-1");
+      await expect(bot.directConversationIdOf("U1")).resolves.toBeUndefined();
       expect(fetchUser).toHaveBeenCalledWith("U1");
+      expect(createDM).not.toHaveBeenCalled();
       expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
     } finally {
       rmSync(workingDir, { recursive: true, force: true });

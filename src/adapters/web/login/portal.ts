@@ -24,7 +24,13 @@ import { getOAuthServices, resolveOAuthService } from "./oauth.js";
 import * as log from "../../../log.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { PRODUCT_NAME } from "../../messages.js";
-import { defaultVaultTargetPath, githubLoginEnv } from "../../../vault/index.js";
+import { defaultVaultTargetPath } from "../../../vault/index.js";
+import {
+  GITHUB_ENV_KEYS,
+  GITHUB_LOGIN_ENV,
+  githubLoginEnv,
+  githubLoginKey,
+} from "../../../vault/github-login.js";
 import type { VaultManager } from "../../../vault/types.js";
 
 const TTL_MS = 15 * 60 * 1000;
@@ -1126,6 +1132,7 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
       const envKey = rawKey.trim();
       const credential = typeof rawValue === "string" ? rawValue.trim() : "";
       if (!isValidEnvKey(envKey)) return { error: `Invalid envKey format: ${rawKey}` };
+      if (envKey === GITHUB_LOGIN_ENV) return { error: `Reserved envKey: ${envKey}` };
       if (!credential) return { error: `Missing value for envKey: ${envKey}` };
       updates[envKey] = credential;
     }
@@ -1136,6 +1143,7 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
   const envKey = data.envKey?.trim() ?? "";
   const credential = data.credential?.trim() ?? "";
   if (!isValidEnvKey(envKey)) return { error: "Invalid envKey format" };
+  if (envKey === GITHUB_LOGIN_ENV) return { error: `Reserved envKey: ${envKey}` };
   if (!credential) return { error: "Missing required field: credential" };
   return { updates: { [envKey]: credential } };
 }
@@ -1195,7 +1203,7 @@ async function handleLinkComplete(
   const sentryCliConfig = renderSentryCliConfig(updates);
 
   try {
-    vaultManager.upsertEnv(linkToken.vaultId, withGithubLogin(updates, linkToken));
+    vaultManager.upsertEnv(linkToken.vaultId, updates);
     if (sentryCliConfig) {
       const target = defaultVaultTargetPath(".sentryclirc");
       vaultManager.upsertFile(linkToken.vaultId, ".sentryclirc", sentryCliConfig, target);
@@ -1387,14 +1395,22 @@ function resolveOAuthCallback(options: OAuthCallbackOptions): ResolvedOAuthCallb
   return { code, codeVerifier: pending.codeVerifier, service, clientId, clientSecret, linkToken };
 }
 
-function withGithubLogin(
-  updates: Record<string, string>,
+function githubLoginUpdate(
+  service: OAuthService,
   linkToken: LinkToken,
-): Record<string, string> {
-  const token = updates.GH_TOKEN || updates.GITHUB_TOKEN;
-  if (!linkToken.ownVault || !token) return updates;
-  const owner = `${linkToken.platform}/${linkToken.platformUserId}`;
-  return { ...updates, ...githubLoginEnv(owner, token) };
+  clientSecret: string,
+  accessToken: string,
+): { set: Record<string, string>; remove: readonly string[] } {
+  if (service.id !== "github") return { set: {}, remove: [] };
+  const key = linkToken.ownVault ? githubLoginKey(clientSecret) : undefined;
+  const set = key
+    ? githubLoginEnv(key, {
+        owner: `${linkToken.platform}/${linkToken.platformUserId}`,
+        vaultKey: linkToken.vaultId,
+        token: accessToken,
+      })
+    : {};
+  return { set: { GITHUB_TOKEN: accessToken, ...set }, remove: GITHUB_ENV_KEYS };
 }
 
 interface StoreOAuthCredentialsOptions {
@@ -1443,7 +1459,8 @@ function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] 
   const storedTargets: string[] = [];
   try {
     if (Object.keys(updates).length > 0) {
-      vaultManager.upsertEnv(linkToken.vaultId, withGithubLogin(updates, linkToken));
+      const login = githubLoginUpdate(service, linkToken, clientSecret, accessToken);
+      vaultManager.upsertEnv(linkToken.vaultId, { ...login.set, ...updates }, login.remove);
       storedTargets.push(...Object.keys(updates).toSorted());
     }
     if (fileOutput?.type === "authorized_user" && refreshToken) {

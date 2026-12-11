@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import { ActorExecutionResolver } from "../harness/execution-resolver.js";
-import { FileVaultManager, githubLoginEnv } from "../vault/index.js";
+import { FileVaultManager } from "../vault/index.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { recordPlatformChannelKind } from "../office/projection.js";
 
@@ -208,43 +208,6 @@ describe("ActorExecutionResolver", () => {
     );
 
     await expect(resolver.resolve({ userId: "U123", address })).resolves.toBeDefined();
-  });
-
-  test("a channel run uses the GitHub login from the sender's DM vault", async () => {
-    createGlobalSettingsFile(stateDir);
-    const vaultManager = new FileVaultManager(stateDir);
-    vaultManager.upsertEnv(C123_OFFICE, { GH_TOKEN: "shared-read-only" });
-    vaultManager.upsertEnv(officeKey(createOfficeAddress("slack", "D1")), {
-      GH_TOKEN: "personal-token",
-      ...githubLoginEnv("slack/U1", "personal-token"),
-    });
-    const resolver = new ActorExecutionResolver(vaultManager, undefined, workspace());
-    const address = createOfficeAddress("slack", "C123");
-
-    const linked = await resolver.resolve({
-      userId: "U1",
-      address,
-      senderDirectConversationId: "D1",
-    });
-    const unlinked = await resolver.resolve({ userId: "U2", address });
-
-    expect(linked.githubIdentity).toBe("sender");
-    expect(unlinked.githubIdentity).toBe("conversation");
-  });
-
-  test("a run without a human sender does not act as the DM owner", async () => {
-    createGlobalSettingsFile(stateDir);
-    const vaultManager = new FileVaultManager(stateDir);
-    const dm = createOfficeAddress("slack", "D1");
-    vaultManager.upsertEnv(officeKey(dm), {
-      GH_TOKEN: "personal-token",
-      ...githubLoginEnv("slack/U1", "personal-token"),
-    });
-    const resolver = new ActorExecutionResolver(vaultManager, undefined, workspace());
-
-    const decision = await resolver.resolve({ userId: "U1", address: dm });
-
-    expect(decision.githubIdentity).toBe("none");
   });
 
   test("fails closed when vault file mounts overlap each other", async () => {

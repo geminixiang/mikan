@@ -6,7 +6,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import type { NotifyFn } from "../adapters/web/login/types.js";
-import { FileVaultManager, GITHUB_LOGIN_ENV, githubLoginOwner } from "../vault/index.js";
+import { FileVaultManager } from "../vault/index.js";
+import { GITHUB_LOGIN_ENV, githubLoginKey, githubLoginOwner } from "../vault/github-login.js";
 
 const originalFetch = globalThis.fetch;
 const originalEnv = {
@@ -387,11 +388,17 @@ describe("OAuth link server flows", () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  test("GitHub OAuth into the requester's own vault records them as the login's owner", async () => {
+  test("GitHub OAuth into the requester's own vault binds the login to them, that vault, and the token", async () => {
     const stateDir = createStateDir(dirs);
     configureGitHubOAuth();
 
     const own = await createFlow(servers, stateDir, "U260", async () => {}, true);
+    own.vaultManager.upsertEnv("vault-u260", {
+      GITHUB_TOKEN: "old-pasted-token",
+      GITHUB_OAUTH_REFRESH_TOKEN: "stale-refresh",
+      GITHUB_LOGIN: "stale-marker",
+      JINA_API_KEY: "kept",
+    });
     mockTokenExchange({ body: JSON.stringify({ access_token: "gho_personal" }) });
     const ownState = (await startOAuth(own.url, own.token, "github")).searchParams.get("state");
     await originalFetch(`${own.url}/oauth/callback?state=${ownState}&code=own`);
@@ -402,9 +409,16 @@ describe("OAuth link server flows", () => {
     );
     await originalFetch(`${shared.url}/oauth/callback?state=${sharedState}&code=shared`);
 
-    expect(githubLoginOwner(own.vaultManager.resolve("vault-u260")?.env ?? {})).toBe(
-      "telegram/U260",
-    );
+    const key = githubLoginKey("github-client-secret");
+    const ownEnv = own.vaultManager.resolve("vault-u260")?.env ?? {};
+    expect(githubLoginOwner(key, ownEnv, "vault-u260")).toBe("telegram/U260");
+    expect(ownEnv).toMatchObject({
+      GH_TOKEN: "gho_personal",
+      GITHUB_TOKEN: "gho_personal",
+      GITHUB_OAUTH_ACCESS_TOKEN: "gho_personal",
+      JINA_API_KEY: "kept",
+    });
+    expect(ownEnv).not.toHaveProperty("GITHUB_OAUTH_REFRESH_TOKEN");
     expect(shared.vaultManager.resolve("vault-u261")?.env).not.toHaveProperty(GITHUB_LOGIN_ENV);
   });
 

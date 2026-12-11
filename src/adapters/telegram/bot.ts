@@ -167,7 +167,7 @@ export class TelegramMessagingBot implements MessagingBot {
     return conversationId.startsWith("-") ? "shared" : "direct";
   }
 
-  async directConversationIdOf(userId: string): Promise<string> {
+  async directConversationIdOf(userId: string): Promise<string | undefined> {
     return userId;
   }
 

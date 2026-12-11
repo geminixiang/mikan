@@ -8,11 +8,11 @@ import { getSandboxPathContext } from "../sandbox/registry.js";
 import { reportUserFacingError } from "../observability/index.js";
 import {
   allowsAmbientDefaultSharedVault,
-  githubEnvForRun,
   normalizeSharedVaultName,
   resolveVaultInjection,
   sharedVaultKey,
 } from "../vault/index.js";
+import { githubEnvForRun, githubLoginKeyFromEnv, githubLoginToken } from "../vault/github-login.js";
 import type { GithubIdentity, VaultManager } from "../vault/types.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
@@ -56,13 +56,16 @@ export class ActorExecutionResolver {
     const vault = this.vaultManager.resolve(credentialKey);
     const github = githubEnvForRun({
       officeEnv: vault?.env ?? {},
-      senderEnv: this.senderVaultEnv(context, credentialKey, vault?.env),
-      sender: `${context.address.platform}/${context.userId}`,
-      sharedEnv: () => this.sharedProfileEnv(),
+      senderToken: this.senderGithubToken(context),
+      sharedEnv: () =>
+        allowsAmbientDefaultSharedVault(context.trustModel) ? this.sharedProfileEnv() : undefined,
     });
     const office = this.workspace.office(context.address);
     const projection = resolveWorkspaceProjection(office);
-    const injection = resolveVaultInjection(vault && { ...vault, env: github.env }, office.address);
+    const injection = resolveVaultInjection(
+      { env: github.env, mounts: vault?.mounts ?? [] },
+      office.address,
+    );
     const mounts = this.resolveMounts(injection.mounts, projection);
     return {
       plan: {
@@ -77,17 +80,17 @@ export class ActorExecutionResolver {
     };
   }
 
-  private senderVaultEnv(
-    context: ActorContext,
-    credentialKey: string,
-    officeEnv: Record<string, string> | undefined,
-  ): Record<string, string> | undefined {
+  private senderGithubToken(context: ActorContext): string | undefined {
     if (!context.senderDirectConversationId) return undefined;
-    const senderKey = officeKey(
+    const vaultKey = officeKey(
       createOfficeAddress(context.address.platform, context.senderDirectConversationId),
     );
-    if (senderKey === credentialKey) return officeEnv;
-    return this.vaultManager.resolve(senderKey)?.env;
+    const env = this.vaultManager.resolve(vaultKey)?.env;
+    if (!env) return undefined;
+    return githubLoginToken(githubLoginKeyFromEnv(), env, {
+      owner: `${context.address.platform}/${context.userId}`,
+      vaultKey,
+    });
   }
 
   private sharedProfileEnv(): Record<string, string> | undefined {

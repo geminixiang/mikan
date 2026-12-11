@@ -244,7 +244,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const build = (
-      github: { identity: "sender" | "conversation" | "none"; humanSender: boolean },
+      github: { identity: "sender" | "shared" | "none"; humanSender: boolean },
       platform: MessagingInfo = { ...PLATFORM, linksPersonalLogin: true },
     ) =>
       buildSystemPrompt({
@@ -259,21 +259,19 @@ describe("sandbox environment description", () => {
       });
 
     const own = build({ identity: "sender", humanSender: true });
-    expect(own).toContain("act as the sender's own GitHub account");
+    expect(own).toContain("the token the sender linked through mikan's GitHub login");
     expect(own).not.toContain("direct message");
 
-    const shared = build({ identity: "conversation", humanSender: true });
+    const shared = build({ identity: "shared", humanSender: true });
     expect(shared).toContain("may be read-only");
     expect(shared).toContain("send `/login` to the bot in a direct message");
 
     expect(build({ identity: "none", humanSender: true })).toContain(
-      "no GitHub credentials are available",
+      "no GitHub token is available",
     );
-    expect(build({ identity: "conversation", humanSender: true }, PLATFORM)).not.toContain(
-      "/login",
-    );
+    expect(build({ identity: "shared", humanSender: true }, PLATFORM)).not.toContain("/login");
 
-    const unattended = build({ identity: "conversation", humanSender: false });
+    const unattended = build({ identity: "shared", humanSender: false });
     expect(unattended).toContain("no human sender");
     expect(unattended).not.toContain("/login");
   });
@@ -291,7 +289,11 @@ describe("sandbox environment description", () => {
       scratch: NO_SCRATCH,
     });
 
-    expect(prompt).toContain("Never write a token or other credential to a file");
+    expect(prompt).toContain("GitHub tokens reach you only as environment variables");
+    expect(prompt).toContain("other credentials may also be mounted as files");
+    expect(prompt).toContain(
+      "Never copy a token, an environment value, or a mounted credential file",
+    );
     expect(prompt).toContain(".git-credentials");
   });
 

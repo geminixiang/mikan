@@ -52,7 +52,7 @@ import type {
 import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { isContinuedRunId } from "../harness/continued-run.js";
-import { senderDirectConversationId } from "./sender.js";
+import { resolveRunSender } from "./sender.js";
 
 type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
 
@@ -305,7 +305,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           try {
             const message = {
               ...context.message,
-              senderDirectConversationId: await senderDirectConversationId(event, bot),
+              sender: await resolveRunSender(event, bot),
             };
             return await state.runner.run(message, context.responder, context.platform);
           } finally {

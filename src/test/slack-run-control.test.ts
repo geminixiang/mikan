@@ -394,7 +394,10 @@ test("long work asked at the top level runs in that conversation, and the next m
 
 const dmOffice = () => workspace.office(createOfficeAddress("slack", "D123"));
 
-async function interruptRun(sessionKey: string): Promise<void> {
+async function interruptRun(
+  sessionKey: string,
+  cause: Record<string, string> = { messageId: "1.000001", userId: "U1" },
+): Promise<void> {
   const office = dmOffice();
   office.ensure();
   appendFileSync(
@@ -402,7 +405,7 @@ async function interruptRun(sessionKey: string): Promise<void> {
     `${JSON.stringify({ date: new Date().toISOString(), ts: "1.000001", user: "U1", userName: "u1", text: "investigate", isMessagingBot: false, sessionKey })}\n`,
   );
   const store = await SessionStore.open(office, sessionKey);
-  await store.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, { messageId: "1.000001", userId: "U1" });
+  await store.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, cause);
   let toolStarted!: () => void;
   const toolRunning = new Promise<void>((resolve) => (toolStarted = resolve));
   const slow: ToolRegistration = {
@@ -447,6 +450,35 @@ test("a continued run acts as the user who started it, whatever the log says", a
   try {
     await vi.waitFor(() => expect(handled).toHaveBeenCalled());
     expect(handled.mock.calls[0]?.[0]).toMatchObject({ sessionKey, user: "U1" });
+  } finally {
+    await restarted.stop();
+  }
+});
+
+test.each([
+  ["a person's message", { messageId: "1.000001", userId: "U1", trigger: "person" }, "person"],
+  ["a legacy cause of a person's message", { messageId: "1.000001", userId: "U1" }, "person"],
+  [
+    "a scheduled event",
+    { messageId: "event:daily", userId: "U1", trigger: "unattended" },
+    "unattended",
+  ],
+  ["a legacy cause of a scheduled event", { messageId: "event:daily", userId: "U1" }, "unattended"],
+  ["a legacy cause of a job notice", { messageId: "job:abc123", userId: "U1" }, "unattended"],
+  ["a legacy cause of a continuation", { messageId: "continue:D123", userId: "U1" }, "unattended"],
+])("a run resumed after a restart keeps the trigger of %s", async (_case, cause, trigger) => {
+  const sessionKey = "D123:1700000000.000001";
+  await interruptRun(sessionKey, cause);
+  faux.setResponses([fauxAssistantMessage("continued result")]);
+  const handled = vi.spyOn(runtime, "handleEvent");
+  const restarted = await restartSlack();
+  try {
+    await vi.waitFor(() => expect(handled).toHaveBeenCalled());
+    expect(handled.mock.calls[0]?.[0]).toMatchObject({
+      sessionKey,
+      user: "U1",
+      continuedTrigger: trigger,
+    });
   } finally {
     await restarted.stop();
   }

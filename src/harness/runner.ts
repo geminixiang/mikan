@@ -35,7 +35,6 @@ import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
 import { ensureDefaultOpenConnector } from "./open-connector.js";
 import { OfficeEventStore, eventRunName, isEventRunId } from "../events/index.js";
-import { isUnattendedRunId } from "../events/jobs.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
 import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import { conversationIdOf, isThreadSessionKey } from "../sessions/session-key.js";
@@ -147,7 +146,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     address: message.address,
     userId: message.userId,
     trustModel: platform.trustModel,
-    senderDirectConversationId: message.senderDirectConversationId,
+    senderDirectConversationId: message.sender?.directConversationId,
   });
   const { pathContext, projection } = decision;
   const memory = getMemory(projection);
@@ -167,7 +166,10 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     projection,
     skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
-    github: { identity: decision.githubIdentity, humanSender: !isUnattendedRunId(message.id) },
+    github: {
+      identity: decision.githubIdentity,
+      humanSender: message.sender?.trigger === "person",
+    },
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);
@@ -342,6 +344,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
   await session.sessionStore.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, {
     messageId: message.id,
     userId: message.userId,
+    trigger: message.sender?.trigger ?? "unattended",
   });
   await driveSession(session, message, prepared);
   await presentation.wait();

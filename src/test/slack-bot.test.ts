@@ -442,18 +442,26 @@ describe("Slack status transport", () => {
 });
 
 describe("SlackMessagingBot sender DMs", () => {
-  test("finds a sender's DM once and reuses it, and links personal logins", async () => {
+  test("finds only a DM that already exists, caches it, and links personal logins", async () => {
     const workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-dm-"));
     try {
       createGlobalSettingsFile(workingDir);
       const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
       const { bot, web } = createSlackHarness({ handler: makeHandler(), workspace });
+      vi.mocked(web.conversations.open)
+        .mockResolvedValueOnce({ ok: true, no_op: true })
+        .mockRejectedValueOnce(new Error("channel_not_found"))
+        .mockResolvedValue({ ok: true, channel: { id: "D123" } });
 
+      await expect(bot.directConversationIdOf("U123")).resolves.toBeUndefined();
+      await expect(bot.directConversationIdOf("U123")).rejects.toThrow("channel_not_found");
       await expect(bot.directConversationIdOf("U123")).resolves.toBe("D123");
       await expect(bot.directConversationIdOf("U123")).resolves.toBe("D123");
 
-      expect(web.conversations.open).toHaveBeenCalledTimes(1);
-      expect(web.conversations.open).toHaveBeenCalledWith({ users: "U123" });
+      expect(web.conversations.open).toHaveBeenCalledTimes(3);
+      for (const [args] of vi.mocked(web.conversations.open).mock.calls) {
+        expect(args).toEqual({ users: "U123", prevent_creation: true });
+      }
       expect(bot.getMessagingInfo().linksPersonalLogin).toBe(true);
     } finally {
       rmSync(workingDir, { recursive: true, force: true });

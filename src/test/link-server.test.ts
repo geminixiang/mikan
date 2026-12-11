@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -375,6 +376,35 @@ describe("link server", () => {
       "889",
       expect.stringContaining("/root/.sentryclirc"),
     );
+  });
+
+  test("a link cannot write the GitHub login marker itself", async () => {
+    const stateDir = join(tmpdir(), `mikan-link-server-${Date.now()}-${Math.random()}`);
+    dirs.push(stateDir);
+    const vaultManager = new FileVaultManager(stateDir);
+    vaultManager.upsertEnv("vault-u890", { GH_TOKEN: "shared-read-only" });
+    const tokenStore = new InMemoryLinkTokenStore();
+    const token = tokenStore.create({
+      platform: "telegram",
+      platformUserId: "U890",
+      conversationId: "890",
+      vaultId: "vault-u890",
+      providerId: "",
+      ownVault: true,
+    });
+    const server = startTestWebServer(0, tokenStore, vaultManager, async () => {});
+    servers.push(server);
+    await waitForListening(server);
+    const forged = `telegram/U890#${createHash("sha256").update("shared-read-only").digest("hex").slice(0, 16)}`;
+
+    const response = await originalFetch(`${baseUrl(server)}/api/link/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl(server) },
+      body: JSON.stringify({ token: token.token, mode: "api_key", env: { GITHUB_LOGIN: forged } }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(vaultManager.resolve("vault-u890")?.env).not.toHaveProperty("GITHUB_LOGIN");
   });
 
   test("/api/link/complete stores multiple environment values from a preset payload", async () => {

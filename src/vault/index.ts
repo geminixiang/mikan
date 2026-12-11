@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
@@ -123,7 +122,7 @@ export class FileVaultManager implements VaultManager {
     return this.buildResolved(userId);
   }
 
-  upsertEnv(key: string, env: Record<string, string>): void {
+  upsertEnv(key: string, env: Record<string, string>, remove: readonly string[] = []): void {
     if (!isSafeVaultKey(key)) throw new Error(`vault: invalid vault key: ${key}`);
     const dir = join(this.vaultsDir, key);
     const envPath = join(dir, "env");
@@ -131,7 +130,11 @@ export class FileVaultManager implements VaultManager {
     ensurePrivateDir(dir);
     const existingContent = readTextFileIfExists(envPath);
     const existing = existingContent ? parseEnvFile(existingContent) : {};
-    const merged = { ...existing, ...env };
+    const removed = new Set(remove);
+    const kept = Object.fromEntries(
+      Object.entries(existing).filter(([name]) => !removed.has(name)),
+    );
+    const merged = { ...kept, ...env };
     const content =
       Object.entries(merged)
         .toSorted(([left], [right]) => left.localeCompare(right))
@@ -426,84 +429,13 @@ function inferredVaultTargetPath(relativePath: string): string | undefined {
   return defaultVaultTargetPath(normalized);
 }
 
-export const GITHUB_LOGIN_ENV = "GITHUB_LOGIN";
-const GITHUB_TOKEN_ENV_KEYS = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
-export const GITHUB_ENV_KEYS = [
-  ...GITHUB_TOKEN_ENV_KEYS,
-  "GITHUB_OAUTH_ACCESS_TOKEN",
-  "GITHUB_OAUTH_REFRESH_TOKEN",
-  GITHUB_LOGIN_ENV,
-] as const;
-
-function githubTokenOf(env: Record<string, string>): string | undefined {
-  return env.GH_TOKEN || env.GITHUB_TOKEN || undefined;
-}
-
-function tokenFingerprint(token: string): string {
-  return createHash("sha256").update(token).digest("hex").slice(0, 16);
-}
-
-export function githubLoginEnv(owner: string, token: string): Record<string, string> {
-  return { [GITHUB_LOGIN_ENV]: `${owner}#${tokenFingerprint(token)}` };
-}
-
-export function githubLoginOwner(env: Record<string, string>): string | undefined {
-  const marker = env[GITHUB_LOGIN_ENV];
-  const token = githubTokenOf(env);
-  if (!marker || !token) return undefined;
-  const separator = marker.lastIndexOf("#");
-  if (separator <= 0 || marker.slice(separator + 1) !== tokenFingerprint(token)) return undefined;
-  return marker.slice(0, separator);
-}
-
-const GITHUB_ENV_KEY_SET = new Set<string>(GITHUB_ENV_KEYS);
-
-function partitionGithubEnv(env: Record<string, string>): {
-  github: Record<string, string>;
-  rest: Record<string, string>;
-} {
-  const github: Record<string, string> = {};
-  const rest: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (key === GITHUB_LOGIN_ENV) continue;
-    (GITHUB_ENV_KEY_SET.has(key) ? github : rest)[key] = value;
-  }
-  return { github, rest };
-}
-
-export interface GithubEnvForRunOptions {
-  officeEnv: Record<string, string>;
-  senderEnv: Record<string, string> | undefined;
-  sender: string;
-  sharedEnv: () => Record<string, string> | undefined;
-}
-
-export function githubEnvForRun(options: GithubEnvForRunOptions): {
-  env: Record<string, string>;
-  identity: GithubIdentity;
-} {
-  const { officeEnv, senderEnv, sender } = options;
-  const { rest } = partitionGithubEnv(officeEnv);
-  const ownToken = senderEnv && githubLoginOwner(senderEnv) === sender && githubTokenOf(senderEnv);
-  if (ownToken) {
-    return { env: { ...rest, GH_TOKEN: ownToken, GITHUB_TOKEN: ownToken }, identity: "sender" };
-  }
-  const source =
-    githubLoginOwner(officeEnv) === undefined ? officeEnv : (options.sharedEnv() ?? {});
-  const { github } = partitionGithubEnv(source);
-  return {
-    env: { ...rest, ...github },
-    identity: githubTokenOf(github) ? "conversation" : "none",
-  };
-}
-
 export function allowsAmbientDefaultSharedVault(
   trustModel: PlatformTrustModel = "membership",
 ): boolean {
   return trustModel !== "open-trigger";
 }
 
-import type { GithubIdentity, VaultInjection } from "./types.js";
+import type { VaultInjection } from "./types.js";
 import { isRecord } from "../unknown-values.js";
 
 function resolveExistingMounts(

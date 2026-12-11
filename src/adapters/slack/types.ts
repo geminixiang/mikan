@@ -1,5 +1,5 @@
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
-import type { Attachment, ConversationKind, OfficeAddress } from "../../types.js";
+import type { Attachment, ConversationKind, OfficeAddress, RunTrigger } from "../../types.js";
 import type { Workspace } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 
@@ -66,6 +66,7 @@ export interface SlackEvent {
   attachments?: Attachment[];
   sessionKey?: string;
   requestId?: string;
+  continuedTrigger?: RunTrigger;
 }
 
 export interface SlackRawMessage {

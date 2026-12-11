@@ -1,0 +1,121 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+const executionEnvs = vi.hoisted(() => [] as Array<Record<string, string> | undefined>);
+vi.mock("../sandbox/container.js", () => ({
+  createContainerExecutionEnv: (options: { env?: Record<string, string> }) => {
+    executionEnvs.push(options.env);
+    return {};
+  },
+}));
+
+const { ActorExecutionResolver } = await import("../harness/execution-resolver.js");
+const { createGlobalSettingsFile } = await import("../settings/index.js");
+const { FileVaultManager, sharedVaultKey } = await import("../vault/index.js");
+const { githubLoginEnv, githubLoginKey } = await import("../vault/github-login.js");
+const { createOfficeAddress, createWorkspace, officeKey } = await import("../office/index.js");
+
+const SECRET = "oauth-client-secret";
+const DM = createOfficeAddress("slack", "D1");
+const CHANNEL = createOfficeAddress("slack", "C1");
+
+describe("ActorExecutionResolver GitHub credentials", () => {
+  let stateDir: string;
+  const previousSecret = process.env.GITHUB_OAUTH_CLIENT_SECRET;
+
+  beforeEach(() => {
+    stateDir = mkdtempSync(join(tmpdir(), "mikan-resolver-github-"));
+    mkdirSync(join(stateDir, "workspace"), { recursive: true });
+    createGlobalSettingsFile(stateDir);
+    process.env.GITHUB_OAUTH_CLIENT_SECRET = SECRET;
+    executionEnvs.length = 0;
+  });
+
+  afterEach(() => {
+    if (previousSecret === undefined) delete process.env.GITHUB_OAUTH_CLIENT_SECRET;
+    else process.env.GITHUB_OAUTH_CLIENT_SECRET = previousSecret;
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  function resolver() {
+    const workspace = createWorkspace({ root: join(stateDir, "workspace"), stateDir });
+    return new ActorExecutionResolver(new FileVaultManager(stateDir), undefined, workspace);
+  }
+
+  function linkDm(owner: string, token: string): void {
+    const vaultKey = officeKey(DM);
+    new FileVaultManager(stateDir).upsertEnv(vaultKey, {
+      GH_TOKEN: token,
+      GITHUB_OAUTH_ACCESS_TOKEN: token,
+      ...githubLoginEnv(githubLoginKey(SECRET)!, { owner, vaultKey, token }),
+    });
+  }
+
+  function useSharedProfile(env: Record<string, string>): void {
+    new FileVaultManager(stateDir).upsertEnv(sharedVaultKey("team")!, env);
+    const path = join(stateDir, "settings.json");
+    const settings = JSON.parse(readFileSync(path, "utf-8")) as { sandbox: object };
+    writeFileSync(
+      path,
+      JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, defaultSharedVault: "team" } }),
+    );
+  }
+
+  test("a linked sender's token reaches a channel that has no vault of its own", async () => {
+    linkDm("slack/U1", "personal-token");
+
+    const decision = await resolver().resolve({
+      userId: "U1",
+      address: CHANNEL,
+      senderDirectConversationId: "D1",
+    });
+
+    expect(decision.githubIdentity).toBe("sender");
+    expect(executionEnvs.at(-1)).toEqual({
+      GH_TOKEN: "personal-token",
+      GITHUB_TOKEN: "personal-token",
+    });
+  });
+
+  test("another sender in the channel gets the shared token, not the linked person's", async () => {
+    linkDm("slack/U1", "personal-token");
+    useSharedProfile({ GH_TOKEN: "shared-read-only" });
+
+    const decision = await resolver().resolve({
+      userId: "U2",
+      address: CHANNEL,
+      senderDirectConversationId: "D1",
+    });
+
+    expect(decision.githubIdentity).toBe("shared");
+    expect(executionEnvs.at(-1)).toEqual({
+      GH_TOKEN: "shared-read-only",
+      GITHUB_TOKEN: "shared-read-only",
+    });
+  });
+
+  test("a run without a human sender in a linked DM gets the shared token", async () => {
+    linkDm("slack/U1", "personal-token");
+    useSharedProfile({ GH_TOKEN: "shared-read-only" });
+
+    const decision = await resolver().resolve({ userId: "U1", address: DM });
+
+    expect(decision.githubIdentity).toBe("shared");
+    expect(JSON.stringify(executionEnvs.at(-1))).not.toContain("personal-token");
+  });
+
+  test("an open-trigger conversation gets no shared token", async () => {
+    useSharedProfile({ GH_TOKEN: "shared-read-only" });
+
+    const decision = await resolver().resolve({
+      userId: "U2",
+      address: CHANNEL,
+      trustModel: "open-trigger",
+    });
+
+    expect(decision.githubIdentity).toBe("none");
+    expect(executionEnvs.at(-1)).toBeUndefined();
+  });
+});
