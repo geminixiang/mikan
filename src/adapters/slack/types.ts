@@ -167,6 +167,7 @@ export interface SlackBlockAction {
 }
 
 export interface SlackBlockActionBody {
+  trigger_id?: string;
   actions?: SlackBlockAction[];
   container?: { channel_id?: string; thread_ts?: string; message_ts?: string };
   message?: { ts?: string; text?: string; blocks?: object[] };
