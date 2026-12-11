@@ -88,10 +88,10 @@ Delivery is best effort. mikan answers GitHub immediately, ignores a repeated de
 
 Without `github.capabilities`, mikan comments, reacts, reads the repository and CI results, and replies in review threads. It cannot change labels, assignees, or code.
 
-| Capability | Adds                                                                           |
-| ---------- | ------------------------------------------------------------------------------ |
-| `triage`   | The `github_issue` tool: labels, assignees, close and reopen.                  |
-| `push`     | The `github_pr` tool and instructions to push branches and open pull requests. |
+| Capability | Adds                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `triage`   | The `github_issue` tool: labels, assignees, close and reopen.                                 |
+| `push`     | The `github_pr` tool, which opens a pull request from a branch that already exists on GitHub. |
 
 A capability that is off removes its tool and its instructions from the agent entirely. Runs triggered from GitHub get no credentials in the sandbox ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)), so the agent cannot clone private repositories or push from there; it answers through the adapter, whose tokens stay on the host. Protect the default branch so that changes land only through reviewed pull requests.
 
@@ -103,9 +103,9 @@ The whole issue/PR is one persistent session (`sessionKey === conversationId`), 
 
 ## Repository access and pull requests
 
-mikan never runs git on the host. The agent clones the repository into its scratch directory, checks out a pull request with `gh pr checkout`, commits as the agent account, and pushes, all inside its sandbox with the sandbox's GitHub credentials. Without credentials only public repositories are reachable.
+mikan never runs git on the host. Runs triggered from GitHub get no credentials in the sandbox, and the agent is told so: it clones public repositories anonymously into its scratch directory, fetches a pull request with `git fetch origin pull/<n>/head`, and proposes changes in its reply as a diff or suggestion block instead of pushing. Private repositories are not reachable from the sandbox.
 
-- `github_pr` (capability `push`) opens a pull request (draft supported) for a branch the agent already pushed; if the branch already has an open PR, it returns that PR. It never pushes and cannot merge.
+- `github_pr` (capability `push`) opens a pull request (draft supported) for a branch that already exists on GitHub, for example one a person pushed; if the branch already has an open PR, it returns that PR. It never pushes and cannot merge.
 - `github_checks` reads GitHub Actions jobs and commit statuses for a pushed branch or the PR head, and fetches an Actions job's log tail by `job_id`. Fine-grained tokens have no Checks permission, so check runs published by third-party CI apps are not visible.
 - `github_review_reply` posts a reply inside one inline review thread.
 - `github_read` reads PR state and diff stats, changed files, reviews, issue metadata, comments, and a filtered issue/PR listing of the conversation's repository.

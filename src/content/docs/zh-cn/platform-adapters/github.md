@@ -86,10 +86,10 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 与 repo 都转�
 
 未设置 `github.capabilities` 时，mikan 可以评论、添加 reaction、读取仓库与 CI 结果、在 review thread 回复，但不能修改 label、assignee 或代码。
 
-| 能力     | 开放                                                         |
-| -------- | ------------------------------------------------------------ |
-| `triage` | `github_issue` tool：label、assignee、关闭与重新打开。       |
-| `push`   | `github_pr` tool 以及推送 branch、创建 pull request 的说明。 |
+| 能力     | 开放                                                              |
+| -------- | ----------------------------------------------------------------- |
+| `triage` | `github_issue` tool：label、assignee、关闭与重新打开。            |
+| `push`   | `github_pr` tool，为 GitHub 上已存在的 branch 创建 pull request。 |
 
 未开启的能力，对应的 tool 和说明完全不会提供给 agent。由 GitHub 触发的 run 在 sandbox 中得不到任何凭证（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)），因此 agent 无法在那里 clone 私有仓库或推送；它通过 adapter 回复，adapter 的 token 只留在 host 上。请保护默认 branch，让改动只能经由 review 过的 pull request 进入。
 
@@ -101,9 +101,9 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 与 repo 都转�
 
 ## 仓库访问与 pull request
 
-mikan 从不在 host 上运行 git。agent 在自己的 sandbox 内，用 sandbox 的 GitHub 凭证把仓库 clone 到 scratch 目录、用 `gh pr checkout` 切到 pull request、以 agent 账号 commit 并 push。没有凭证时只能访问公开仓库。
+mikan 从不在 host 上运行 git。由 GitHub 触发的 run 在 sandbox 中没有任何凭证，agent 也会被告知这一点：它以匿名方式把公开仓库 clone 到 scratch 目录、用 `git fetch origin pull/<n>/head` 获取 pull request，并在回复中以 diff 或 suggestion block 提出改动，而不是推送。私有仓库无法从 sandbox 访问。
 
-- `github_pr`（能力 `push`）为 agent 已经推送的 branch 创建 pull request（支持 draft）；该 branch 已有开启中的 PR 时直接返回那个 PR。它不会推送，也不能 merge。
+- `github_pr`（能力 `push`）为 GitHub 上已存在的 branch（例如有人推送的）创建 pull request（支持 draft）；该 branch 已有开启中的 PR 时直接返回那个 PR。它不会推送，也不能 merge。
 - `github_checks` 读取已推送 branch 或 PR head 的 GitHub Actions job 与 commit status，并可按 `job_id` 获取 Actions job 的日志末尾。Fine-grained token 没有 Checks 权限，所以第三方 CI app 发布的 check run 不可见。
 - `github_review_reply` 在单个 inline review thread 中回复。
 - `github_read` 读取对话所属仓库的 PR 状态、变更文件、review、issue 与评论。

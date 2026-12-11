@@ -13,6 +13,6 @@ GitHub adapter: one issue or PR = one conversation. mikan acts as a bound GitHub
 
 ## Repo access and pull requests
 
-The host never runs git (ADR 0016; guard `github-adapter-runs-no-host-processes`). A GitHub sender has no DM with the bot, so runs triggered from GitHub get no sandbox credentials (ADR 0037): the agent reads public repositories and answers through the adapter, whose tokens stay on the host. Pushing from the sandbox needs credentials it does not have. The prompt gives the agent account as the commit identity (`<id>+<login>@users.noreply.github.com`).
+The host never runs git (ADR 0016; guard `github-adapter-runs-no-host-processes`). A GitHub sender has no DM with the bot, so runs triggered from GitHub get no sandbox credentials (ADR 0037): the agent reads public repositories and answers through the adapter, whose tokens stay on the host. The prompt tells the agent so: it reads public code anonymously and proposes changes in its reply instead of pushing.
 
 - `github_checks`: fine-grained PATs have no Checks permission, so check runs from third-party CI apps are not visible.

@@ -88,10 +88,10 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 與 repo 都轉�
 
 沒有設定 `github.capabilities` 時，mikan 可以留言、按 reaction、讀取 repo 與 CI 結果、在 review thread 回覆，但不能改 label、assignee 或程式碼。
 
-| 能力     | 開放                                                     |
-| -------- | -------------------------------------------------------- |
-| `triage` | `github_issue` tool：label、assignee、關閉與重開。       |
-| `push`   | `github_pr` tool 以及推 branch、開 pull request 的說明。 |
+| 能力     | 開放                                                            |
+| -------- | --------------------------------------------------------------- |
+| `triage` | `github_issue` tool：label、assignee、關閉與重開。              |
+| `push`   | `github_pr` tool，替 GitHub 上已存在的 branch 開 pull request。 |
 
 沒開的能力，對應的 tool 和說明會完全不給 agent。由 GitHub 觸發的 run 在 sandbox 中拿不到任何憑證（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)），所以 agent 無法在那裡 clone 私有 repo 或 push；它透過 adapter 回覆，adapter 的 token 只留在 host。請保護預設 branch，讓變更只能經由 review 過的 pull request 進入。
 
@@ -103,9 +103,9 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 與 repo 都轉�
 
 ## Repository 存取與 pull requests
 
-mikan 從不在 host 上執行 git。agent 在自己的 sandbox 內，用 sandbox 的 GitHub credentials 把 repo clone 到 scratch 目錄、用 `gh pr checkout` 切到 pull request、以 agent 帳號 commit 並 push。沒有 credentials 時只能存取公開 repo。
+mikan 從不在 host 上執行 git。由 GitHub 觸發的 run 在 sandbox 中沒有任何憑證，agent 也會被告知這點：它以匿名方式把公開 repo clone 到 scratch 目錄、用 `git fetch origin pull/<n>/head` 取得 pull request，並在回覆中以 diff 或 suggestion block 提出變更，而不是 push。私有 repo 無法從 sandbox 存取。
 
-- `github_pr`（能力 `push`）替 agent 已經 push 的 branch 開 pull request（支援 draft）；該 branch 已有開啟中的 PR 時直接回傳那個 PR。它不會 push，也不能 merge。
+- `github_pr`（能力 `push`）替 GitHub 上已存在的 branch（例如有人推上去的）開 pull request（支援 draft）；該 branch 已有開啟中的 PR 時直接回傳那個 PR。它不會 push，也不能 merge。
 - `github_checks` 讀取已 push branch 或 PR head 的 GitHub Actions jobs 與 commit statuses，並可依 `job_id` 取得 Actions job 的 log 尾端。Fine-grained token 沒有 Checks 權限，所以第三方 CI app 發布的 check runs 看不到。
 - `github_review_reply` 在單一 inline review thread 中回覆。
 - `github_read` 讀取對話所屬 repo 的 PR 狀態與 diff stats、變更檔案、reviews、issue metadata、comments，以及篩選後的 issue/PR 清單。

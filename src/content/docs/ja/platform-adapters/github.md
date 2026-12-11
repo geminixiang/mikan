@@ -86,10 +86,10 @@ conversation id は `GH_<owner>_<repo>_<number>` で、owner と repo は小文�
 
 `github.capabilities` がなければ、mikan はコメント、リアクション、repository と CI 結果の読み取り、review thread への返信ができますが、label、assignee、コードは変更できません。
 
-| ケイパビリティ | 追加されるもの                                                   |
-| -------------- | ---------------------------------------------------------------- |
-| `triage`       | `github_issue` tool：label、assignee、close と reopen。          |
-| `push`         | `github_pr` tool と、branch の push と pull request 作成の説明。 |
+| ケイパビリティ | 追加されるもの                                                                  |
+| -------------- | ------------------------------------------------------------------------------- |
+| `triage`       | `github_issue` tool：label、assignee、close と reopen。                         |
+| `push`         | `github_pr` tool。GitHub 上にすでにある branch から pull request を作成します。 |
 
 無効なケイパビリティの tool と説明は agent に一切渡されません。GitHub からトリガーされた run は sandbox で credentials を一切受け取らないため（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）、agent はそこで private repository を clone したり push したりできません。応答は adapter を通じて行い、adapter の token は host に留まります。default branch を保護し、変更がレビュー済みの pull request からだけ入るようにしてください。
 
@@ -101,9 +101,9 @@ issue/PR 全体が 1 つの永続 session（`sessionKey === conversationId`）�
 
 ## Repository アクセスと pull request
 
-mikan は host で git を実行しません。agent は自分の sandbox 内で、sandbox の GitHub 認証情報を使って repository を scratch ディレクトリに clone し、`gh pr checkout` で pull request に切り替え、agent アカウントとして commit して push します。認証情報がなければ public repository にしかアクセスできません。
+mikan は host で git を実行しません。GitHub からトリガーされた run は sandbox で認証情報を一切受け取らず、agent にもそう伝えられます。public repository を匿名で scratch ディレクトリに clone し、`git fetch origin pull/<n>/head` で pull request を取得し、push する代わりに diff や suggestion block で変更を返信に書きます。private repository には sandbox からアクセスできません。
 
-- `github_pr`（ケイパビリティ `push`）は agent がすでに push した branch の pull request（draft 可）を作成します。その branch に open な PR があればその PR を返します。push はせず、merge もできません。
+- `github_pr`（ケイパビリティ `push`）は GitHub 上にすでにある branch（たとえば人が push したもの）の pull request（draft 可）を作成します。その branch に open な PR があればその PR を返します。push はせず、merge もできません。
 - `github_checks` は push した branch または PR head の GitHub Actions job と commit status を読み、`job_id` で Actions job のログ末尾を取得します。fine-grained token には Checks 権限がないため、サードパーティ CI app の check run は見えません。
 - `github_review_reply` は 1 つの inline review thread に返信します。
 - `github_read` は conversation の repository の PR 状態、変更ファイル、review、issue、comment を読みます。
