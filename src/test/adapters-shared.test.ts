@@ -27,13 +27,8 @@ import {
 } from "../adapters/shared.js";
 import { appendOfficeLog } from "../office/log.js";
 import { formatToolArgs } from "../harness/tool-args.js";
-import {
-  createConversationEvent,
-  createOfficeAddress,
-  createWorkspace,
-  officeKey,
-  sameOffice,
-} from "../office/index.js";
+import { createOfficeAddress, createWorkspace, officeKey, sameOffice } from "../office/index.js";
+import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Office } from "../office/types.js";
 
 const slack = createOfficeAddress("slack", "C123");

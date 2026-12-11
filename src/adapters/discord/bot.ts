@@ -34,11 +34,11 @@ import type {
   DiscordMessagingBotOptions,
 } from "./types.js";
 import * as log from "../../log.js";
+import { createOfficeAddress } from "../../office/index.js";
 import {
   createConversationEvent,
   createConversationMessage,
-  createOfficeAddress,
-} from "../../office/index.js";
+} from "../../runtime/conversation-input.js";
 import type { Workspace } from "../../office/types.js";
 import { resolveChatSessionKey, withScheduledEventSession } from "../../sessions/session-key.js";
 import { formatNothingRunning } from "../messages.js";

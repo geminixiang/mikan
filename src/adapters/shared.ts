@@ -10,7 +10,8 @@ import type {
 } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
 import type { PinnedDirectory } from "../infrastructure/types.js";
-import { createConversationMessage, sameOffice } from "../office/index.js";
+import { sameOffice } from "../office/index.js";
+import { createConversationMessage } from "../runtime/conversation-input.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import type { Office } from "../office/types.js";
 import { pinDirectoryNoFollow } from "../file-guards.js";

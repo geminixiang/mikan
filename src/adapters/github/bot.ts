@@ -17,12 +17,12 @@ import { GithubOps } from "./github-ops.js";
 import { permissionMeets, repoIsAllowed, userIsAllowed } from "./policy.js";
 import {
   buildGithubConversationId,
-  createConversationEvent,
   createOfficeAddress,
   listRegisteredOffices,
   parseGithubConversationId,
   sameOffice,
 } from "../../office/index.js";
+import { createConversationEvent } from "../../runtime/conversation-input.js";
 import type { Office, GithubConversationRef } from "../../office/types.js";
 import { GITHUB_ISSUE_BODY_TS, githubReviewCommentTs, parseReviewCommentTs } from "./ids.js";
 import type {

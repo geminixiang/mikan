@@ -2,7 +2,6 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
 import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { ConversationEvent, ConversationMessage } from "../runtime/types.js";
 import type {
   OfficeAddress,
   OfficeKey,
@@ -100,50 +99,6 @@ export function sameOffice(left: OfficeAddress, right: OfficeAddress): boolean {
     leftAddress.platform === rightAddress.platform &&
     leftAddress.conversationId === rightAddress.conversationId
   );
-}
-
-interface ConversationIdentityInput {
-  platform: PlatformName;
-  conversationId: string;
-  address?: OfficeAddress;
-}
-
-function resolveConversationAddress(input: ConversationIdentityInput): OfficeAddress {
-  const address = createOfficeAddress(input.platform, input.conversationId);
-  if (input.address && !sameOffice(address, input.address)) {
-    throw new Error(
-      `Conversation address mismatch for ${JSON.stringify(input.conversationId)} on ${input.platform}`,
-    );
-  }
-  return address;
-}
-
-type CanonicalConversation<T, Shape> = Omit<T, keyof ConversationIdentityInput> & Shape;
-
-export function createConversationEvent<T extends Omit<ConversationEvent, "address">>(
-  input: T & ConversationIdentityInput,
-): CanonicalConversation<T, ConversationEvent> {
-  const address = resolveConversationAddress(input);
-  const {
-    platform: _platform,
-    conversationId: _conversationId,
-    address: _suppliedAddress,
-    ...event
-  } = input;
-  return { ...event, address } as CanonicalConversation<T, ConversationEvent>;
-}
-
-export function createConversationMessage<T extends Omit<ConversationMessage, "address">>(
-  input: T & ConversationIdentityInput,
-): CanonicalConversation<T, ConversationMessage> {
-  const address = resolveConversationAddress(input);
-  const {
-    platform: _platform,
-    conversationId: _conversationId,
-    address: _suppliedAddress,
-    ...message
-  } = input;
-  return { ...message, address } as CanonicalConversation<T, ConversationMessage>;
 }
 
 export function buildGithubConversationId(ref: GithubConversationRef): string {

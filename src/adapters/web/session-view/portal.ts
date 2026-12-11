@@ -17,11 +17,11 @@ import { InMemoryTokenStore } from "../token-store.js";
 import MarkdownIt from "markdown-it";
 import type { ConversationResponder, ConversationContext } from "../../../runtime/types.js";
 import type { SessionViewTokenCreateOptions } from "../../../harness/types.js";
+import { createOfficeAddress } from "../../../office/index.js";
 import {
   createConversationEvent,
   createConversationMessage,
-  createOfficeAddress,
-} from "../../../office/index.js";
+} from "../../../runtime/conversation-input.js";
 import * as log from "../../../log.js";
 import {
   escapeHtml,
