@@ -232,7 +232,7 @@ function mountReceipts({
     return row(scope, family.family, "pending")?.version === version ? link : undefined;
   });
 }
-function pollEnrollments({ store: { db, row, marker, current }, intents }: Kernel) {
+function pollEnrollments({ store: { db, row, marker, current }, intents, options }: Kernel) {
   return async function poll() {
     if (!current()) return;
     for (const entry of db
@@ -248,12 +248,18 @@ function pollEnrollments({ store: { db, row, marker, current }, intents }: Kerne
       if (!Value.Check(intentSchema, intent)) continue;
       const app = await intents.bind(intent).poll();
       if (!app) continue;
-      const alias = await intents.connection(app, intent.service);
+      const alias = await intents.connection(app.id, intent.service);
       if (!alias || row(scope, family, "pending")?.version !== expected.version) continue;
-      const body = JSON.stringify([app, alias]);
+      const body = JSON.stringify([app.id, alias]);
       db.prepare(
-        "UPDATE families SET phase='linked',body=?,marker=? WHERE version=? AND phase='pending'",
-      ).run(body, marker(scope, family, expected.version, "linked", body), expected.version);
+        "UPDATE families SET phase='linked',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
+      ).run(
+        body,
+        marker(scope, family, expected.version, "linked", body),
+        expected.version,
+        options.clock(),
+        Math.min(intent.expiresAt, app.expiresAt),
+      );
     }
   };
 }

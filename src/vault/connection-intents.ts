@@ -196,7 +196,7 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
         "UPDATE requests SET phase=?,next=?,poll=NULL WHERE nonce=? AND binding=? AND poll=? AND until>?",
       )
       .run(phase, clock() + delay, nonce, binding, ticket, clock());
-    return used.changes ? app : undefined;
+    return used.changes && app ? { id: app, expiresAt: row.until } : undefined;
   };
 }
 export function openConnectionIntents(options: Options) {
