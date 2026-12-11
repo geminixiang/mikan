@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  type Stats,
   closeSync,
   constants,
   existsSync,
@@ -9,6 +10,7 @@ import {
   fstatSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   openSync,
   readSync,
   unlinkSync,
@@ -18,7 +20,7 @@ import { join } from "node:path";
 
 const KEY_FILENAME = "installation-signing.key";
 const KEY_SIGNED_STORES = ["personal-vault.sqlite", "connection-intents.sqlite"];
-const QUARANTINE_DIRNAME = "quarantine";
+const QUARANTINE_PREFIX = "quarantine-";
 const KEY_BYTES = 32;
 
 function readKey(path: string): Uint8Array {
@@ -68,23 +70,85 @@ function isKeySigned(name: string): boolean {
   return KEY_SIGNED_STORES.some((store) => name === store || name.startsWith(`${store}-`));
 }
 
-function quarantineKeySignedStores(root: string): string | undefined {
-  const signed = readdirSync(root).filter(isKeySigned);
+interface PinnedRoot {
+  readonly path: string;
+  readonly base: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly fd: number;
+}
+
+function assertOwnedPrivate(stat: Stats, what: string): void {
+  if (stat.uid !== process.getuid?.() || stat.mode & 0o077) {
+    throw new Error(`${what} is not owned by this user and private`);
+  }
+}
+
+function pinRoot(root: string): PinnedRoot {
+  let fd: number;
+  try {
+    fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch (error) {
+    throw new Error(`The vault root must be a directory, not a symbolic link: ${root}`, {
+      cause: error,
+    });
+  }
+  const stat = fstatSync(fd);
+  try {
+    assertOwnedPrivate(stat, "The vault root");
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  const base = process.platform === "linux" ? `/proc/self/fd/${fd}` : root;
+  return { path: root, base, dev: stat.dev, ino: stat.ino, fd };
+}
+
+function assertUnmoved(root: PinnedRoot): void {
+  const stat = lstatSync(root.path);
+  if (stat.isSymbolicLink() || stat.dev !== root.dev || stat.ino !== root.ino) {
+    throw new Error(`The vault root was replaced: ${root.path}`);
+  }
+}
+
+function quarantineKeySignedStores(root: PinnedRoot): string | undefined {
+  const signed = readdirSync(root.base).filter(isKeySigned);
   if (signed.length === 0) return undefined;
-  mkdirSync(join(root, QUARANTINE_DIRNAME), { mode: 0o700, recursive: true });
-  const destination = join(root, QUARANTINE_DIRNAME, `${Date.now()}-${randomUUID()}`);
-  mkdirSync(destination, { mode: 0o700 });
-  for (const name of signed) renameSync(join(root, name), join(destination, name));
-  return destination;
+  for (const name of signed) {
+    const stat = lstatSync(join(root.base, name));
+    if (stat.isSymbolicLink()) {
+      throw new Error(`A key-signed vault store is a symbolic link: ${join(root.path, name)}`);
+    }
+    if (!stat.isFile()) throw new Error(`A key-signed vault store is not a regular file: ${name}`);
+  }
+  assertUnmoved(root);
+  const name = `${QUARANTINE_PREFIX}${Date.now()}-${randomUUID()}`;
+  mkdirSync(join(root.base, name), { mode: 0o700 });
+  const created = lstatSync(join(root.base, name));
+  if (created.isSymbolicLink() || !created.isDirectory()) {
+    throw new Error(`The quarantine directory is not a real directory: ${name}`);
+  }
+  assertOwnedPrivate(created, "The quarantine directory");
+  for (const store of signed) {
+    renameSync(join(root.base, store), join(root.base, name, store));
+  }
+  assertUnmoved(root);
+  return join(root.path, name);
 }
 
 export function openInstallationSigningKey(root: string): Readonly<{
   key: Uint8Array;
   quarantined?: string;
 }> {
-  const path = join(root, KEY_FILENAME);
-  if (existsSync(path)) return Object.freeze({ key: readKey(path) });
-  const quarantined = quarantineKeySignedStores(root);
-  createKey(root, path);
-  return Object.freeze({ key: readKey(path), quarantined });
+  const pinned = pinRoot(root);
+  try {
+    const path = join(pinned.base, KEY_FILENAME);
+    if (existsSync(path)) return Object.freeze({ key: readKey(path) });
+    const quarantined = quarantineKeySignedStores(pinned);
+    createKey(pinned.base, path);
+    assertUnmoved(pinned);
+    return Object.freeze({ key: readKey(path), quarantined });
+  } finally {
+    closeSync(pinned.fd);
+  }
 }

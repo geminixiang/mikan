@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -75,8 +76,11 @@ describe("the installation signing key", () => {
 
     expect(Buffer.from(opened.key).equals(Buffer.from(old))).toBe(false);
     expect(opened.quarantined).toBeDefined();
+    const quarantine = readdirSync(root).filter((name) => name.startsWith("quarantine-"));
+    expect(quarantine).toHaveLength(1);
+    expect(join(root, quarantine[0]!)).toBe(opened.quarantined);
     expect(readdirSync(root).toSorted()).toEqual(
-      [KEY, "open-connector-mint-intents.json", "quarantine"].toSorted(),
+      [KEY, "open-connector-mint-intents.json", quarantine[0]!].toSorted(),
     );
     expect(readdirSync(opened.quarantined!).toSorted()).toEqual(
       [
@@ -112,5 +116,41 @@ describe("the installation signing key", () => {
 
     expect(() => openInstallationSigningKey(root)).toThrow(/32 bytes/);
     expect(readFileSync(join(root, KEY))).toHaveLength(16);
+  });
+
+  test("a pre-planted quarantine symlink cannot redirect the grant stores out of the vault", () => {
+    const root = vaultRoot();
+    const outside = join(vaultRoot(), "..", "outside");
+    mkdirSync(outside, { mode: 0o700 });
+    symlinkSync(outside, join(root, "quarantine"));
+    writeFileSync(join(root, "personal-vault.sqlite"), "grants");
+
+    const opened = openInstallationSigningKey(root);
+
+    expect(readdirSync(outside)).toEqual([]);
+    expect(opened.quarantined?.startsWith(join(root, "quarantine-"))).toBe(true);
+    expect(lstatSync(opened.quarantined!).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(opened.quarantined!, "personal-vault.sqlite"), "utf8")).toBe("grants");
+  });
+
+  test("a key-signed store that is a symlink is refused: nothing moves and no key is made", () => {
+    const root = vaultRoot();
+    const elsewhere = join(vaultRoot(), "grants.sqlite");
+    writeFileSync(elsewhere, "elsewhere");
+    symlinkSync(elsewhere, join(root, "personal-vault.sqlite"));
+
+    expect(() => openInstallationSigningKey(root)).toThrow(/symbolic link/);
+    expect(readdirSync(root)).toEqual(["personal-vault.sqlite"]);
+    expect(readFileSync(elsewhere, "utf8")).toBe("elsewhere");
+  });
+
+  test("a vault root that is a symlink is refused", () => {
+    const real = vaultRoot();
+    const link = join(vaultRoot(), "..", "linked-vault");
+    symlinkSync(real, link);
+    writeFileSync(join(real, "personal-vault.sqlite"), "grants");
+
+    expect(() => openInstallationSigningKey(link)).toThrow(/symbolic link/);
+    expect(readdirSync(real)).toEqual(["personal-vault.sqlite"]);
   });
 });
