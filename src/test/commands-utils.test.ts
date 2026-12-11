@@ -41,16 +41,12 @@ function fakeBot(overrides: Partial<MessagingBot> = {}): MessagingBot {
 
 function fakeVaultManager(): VaultManager {
   return {
-    hasEntry: () => false,
-    canWrite: () => true,
-    resolve: () => undefined,
     isEnabled: () => false,
+    resolve: () => undefined,
+    readFile: () => undefined,
     upsertEnv: () => {},
-    deleteEnvKey: () => false,
     upsertFile: () => {},
-    listSharedVaults: () => [],
-    deleteSharedVault: () => false,
-    copySharedVaultTo: () => ({ filesCopied: 0, envKeysCopied: 0 }),
+    deleteFile: () => {},
   };
 }
 

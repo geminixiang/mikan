@@ -6,7 +6,6 @@ import type {
   RunningSession,
 } from "../../../types.js";
 import type { Office, Workspace } from "../../../office/types.js";
-import type { LinkTokenStoreLike } from "../../commands/types.js";
 import type { EventStore } from "../../../events/types.js";
 import type { InMemorySessionViewTokenStore } from "../session-view/portal.js";
 import type { TokenRecord } from "../types.js";
@@ -17,7 +16,6 @@ export interface AdminRuntimeBridge extends RunnerCacheControl, GlobalRunnerCach
 }
 
 export interface AdminServices {
-  linkTokenStore: LinkTokenStoreLike;
   sessionViewTokenStore?: InMemorySessionViewTokenStore;
   adminTokenStore: InMemoryAdminTokenStore;
   portalBaseUrl?: string;

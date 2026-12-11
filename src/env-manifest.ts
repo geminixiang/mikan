@@ -111,11 +111,6 @@ export const ENV_MANIFEST: readonly EnvGroup[] = [
         name: "GITHUB_OAUTH_SCOPES",
         doc: "Scopes /login requests from GitHub (default repo read:user user:email read:org gist)",
       },
-      {
-        name: "OAUTH_SERVICES_JSON",
-        secret: true,
-        doc: "JSON array of extra OAuth services offered by /login",
-      },
     ],
   },
   {
@@ -220,6 +215,10 @@ const RETIRED_ENV: readonly { name: string; note: string }[] = [
   { name: "GITHUB_APP_ID", note: NO_GITHUB_APP },
   { name: "GITHUB_APP_PRIVATE_KEY_PATH", note: NO_GITHUB_APP },
   { name: "GITHUB_INSTALLATION_ID", note: NO_GITHUB_APP },
+  {
+    name: "OAUTH_SERVICES_JSON",
+    note: "removed; /login offers the services in src/vault/credentials.ts",
+  },
   {
     name: "HTTP_IDLE_TIMEOUT",
     note: "removed; outbound HTTP streams time out after 5 minutes",

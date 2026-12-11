@@ -534,9 +534,9 @@ const guards: FactOwnerGuard[] = [
     ],
   },
   {
-    id: "google-vault-credential-files",
-    owner: "GOOGLE_VAULT_CREDENTIAL_FILES in src/vault/index.ts",
-    ownerFiles: ["src/vault/index.ts"],
+    id: "credential-family-files",
+    owner: "CREDENTIAL_FAMILIES in src/vault/credentials.ts",
+    ownerFiles: ["src/vault/credentials.ts"],
     find: literalsMatching(
       /^(?:\S*[/=~])?(?:gws\.json|gcloud-adc\.json|\.config\/gws\/credentials\.json|\.config\/gcloud\/application_default_credentials\.json)$/,
       literalEndings,

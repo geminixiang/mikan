@@ -60,6 +60,8 @@ import {
 import * as log from "../log.js";
 import { errorMessage } from "../unknown-values.js";
 
+function noRelease(): void {}
+
 function createRunnerExecutionContext(
   vaultManager: VaultManager,
   provisioner: DockerContainerManager | undefined,
@@ -67,17 +69,21 @@ function createRunnerExecutionContext(
 ): RunnerExecutionContext {
   const resolver = new ActorExecutionResolver(vaultManager, provisioner, workspace);
   let env: ExecutionEnv | undefined;
+  let release = noRelease;
   return {
     env: () => env,
     async resolveForRun(context) {
+      release();
       const decision = await resolver.resolve(context);
       env = decision.env;
+      release = decision.release;
       return {
         pathContext: decision.pathContext,
         projection: decision.projection,
-        credentialIdentities: decision.credentialIdentities,
+        credentialSources: decision.credentialSources,
       };
     },
+    endRun: () => release(),
   };
 }
 
@@ -166,7 +172,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     projection,
     skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
-    credentials: { identities: decision.credentialIdentities, authority: message.authority },
+    credentials: { sources: decision.credentialSources, authority: message.authority },
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);
@@ -500,6 +506,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
           });
         } finally {
           presentation?.dispose();
+          execution.endRun();
         }
       });
     },

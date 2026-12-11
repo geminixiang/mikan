@@ -24,15 +24,13 @@ import { getOAuthServices, resolveOAuthService } from "./oauth.js";
 import * as log from "../../../log.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { PRODUCT_NAME } from "../../messages.js";
-import { DEFAULT_SHARED_PROFILE_READ_ONLY, defaultVaultTargetPath } from "../../../vault/index.js";
 import {
-  credentialOfKey,
-  loginEnv,
-  loginKey,
-  personalCredential,
-  signInOnly,
-} from "../../../vault/personal-credentials.js";
-import type { VaultManager } from "../../../vault/types.js";
+  CREDENTIAL_FAMILIES,
+  familyOfKey,
+  isReservedKey,
+  writePersonalCredentials,
+} from "../../../vault/credentials.js";
+import type { CredentialFamily, VaultManager } from "../../../vault/types.js";
 
 const TTL_MS = 15 * 60 * 1000;
 
@@ -693,16 +691,15 @@ interface ExistingSecretsSummary {
 }
 
 function describeVaultSecrets(vaultManager: VaultManager, vaultId: string): ExistingSecretsSummary {
-  const vault = vaultManager.resolve(vaultId);
-  if (!vault) {
-    return { envKeys: [], mountTargets: [] };
-  }
-
+  const env = vaultManager.resolve(vaultId)?.env ?? {};
+  const files = CREDENTIAL_FAMILIES.flatMap((family) => family.files ?? []).filter((file) =>
+    vaultManager.readFile(vaultId, file.relativePath),
+  );
   return {
-    envKeys: Object.keys(vault.env).toSorted((left, right) => left.localeCompare(right)),
-    mountTargets: [...new Set(vault.mounts.map((mount) => mount.target))].toSorted((left, right) =>
-      left.localeCompare(right),
-    ),
+    envKeys: Object.keys(env)
+      .filter((key) => !isReservedKey(key))
+      .toSorted((left, right) => left.localeCompare(right)),
+    mountTargets: files.map((file) => file.relativePath),
   };
 }
 
@@ -723,9 +720,9 @@ function renderSecretsSummary(summary: ExistingSecretsSummary): string {
   return `
   <section class="secrets-summary">
     <h2>Currently stored</h2>
-    <p>Only secret names and mounted paths are shown here. Secret values are never displayed.</p>
+    <p>Only secret names and file names are shown here. Secret values are never displayed.</p>
     ${summary.envKeys.length > 0 ? `<p><strong>Environment keys</strong></p><ul>${envItems}</ul>` : ""}
-    ${summary.mountTargets.length > 0 ? `<p><strong>Mounted secret files</strong></p><ul>${mountItems}</ul>` : ""}
+    ${summary.mountTargets.length > 0 ? `<p><strong>Credential files</strong></p><ul>${mountItems}</ul>` : ""}
   </section>`;
 }
 
@@ -1117,8 +1114,7 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
       const envKey = rawKey.trim();
       const credential = typeof rawValue === "string" ? rawValue.trim() : "";
       if (!isValidEnvKey(envKey)) return { error: `Invalid envKey format: ${rawKey}` };
-      const personal = credentialOfKey(envKey);
-      if (personal) return { error: signInOnly(personal) };
+      if (isReservedKey(envKey)) return { error: `Reserved envKey: ${envKey}` };
       if (!credential) return { error: `Missing value for envKey: ${envKey}` };
       updates[envKey] = credential;
     }
@@ -1129,35 +1125,41 @@ function extractEnvUpdates(data: Partial<LinkCompleteBody>): {
   const envKey = data.envKey?.trim() ?? "";
   const credential = data.credential?.trim() ?? "";
   if (!isValidEnvKey(envKey)) return { error: "Invalid envKey format" };
-  const personal = credentialOfKey(envKey);
-  if (personal) return { error: signInOnly(personal) };
+  if (isReservedKey(envKey)) return { error: `Reserved envKey: ${envKey}` };
   if (!credential) return { error: "Missing required field: credential" };
   return { updates: { [envKey]: credential } };
 }
 
-function renderStoredEnvMessage(envKeys: string[], fileTargets: string[] = []): string {
-  const fileSuffix = fileTargets.length > 0 ? ` Mounted file(s): ${fileTargets.join(", ")}.` : "";
-  if (envKeys.length === 1) {
-    return `${envKeys[0]} stored successfully in vault.${fileSuffix}`;
-  }
-
-  return `${envKeys.length} secrets stored successfully in vault: ${envKeys.join(", ")}.${fileSuffix}`;
+function renderStoredEnvMessage(envKeys: string[]): string {
+  if (envKeys.length === 1) return `${envKeys[0]} stored successfully in vault.`;
+  return `${envKeys.length} secrets stored successfully in vault: ${envKeys.join(", ")}.`;
 }
 
-function renderSentryCliConfig(updates: Record<string, string>): string | undefined {
-  const token = updates.SENTRY_AUTH_TOKEN?.trim();
-  if (!token) return undefined;
+function linkOwner(linkToken: LinkToken): string {
+  return `${linkToken.platform}/${linkToken.platformUserId}`;
+}
 
-  const lines = ["[auth]", `token=${token}`, ""];
-  const defaults: string[] = [];
-  const org = updates.SENTRY_ORG?.trim();
-  const project = updates.SENTRY_PROJECT?.trim();
-  if (org) defaults.push(`org = ${org}`);
-  if (project) defaults.push(`project = ${project}`);
-  if (defaults.length > 0) {
-    lines.push("[defaults]", ...defaults, "");
+function storeTypedCredentials(
+  vaultManager: VaultManager,
+  linkToken: LinkToken,
+  env: Record<string, string>,
+): void {
+  const byFamily = new Map<string, { family: CredentialFamily; env: Record<string, string> }>();
+  for (const [key, value] of Object.entries(env)) {
+    const family = familyOfKey(key);
+    const group = byFamily.get(family.id) ?? { family, env: {} };
+    group.env[key] = value;
+    byFamily.set(family.id, group);
   }
-  return lines.join("\n");
+  for (const group of byFamily.values()) {
+    const owner = linkOwner(linkToken);
+    writePersonalCredentials(vaultManager, {
+      vaultKey: linkToken.vaultId,
+      owner,
+      ...group,
+      files: {},
+    });
+  }
 }
 
 async function handleLinkComplete(
@@ -1185,21 +1187,8 @@ async function handleLinkComplete(
     jsonResponse(res, 400, { error: "Invalid or expired token" });
     return;
   }
-  if (!vaultManager.canWrite(linkToken.vaultId)) {
-    jsonResponse(res, 403, { error: DEFAULT_SHARED_PROFILE_READ_ONLY });
-    return;
-  }
-
-  const fileTargets: string[] = [];
-  const sentryCliConfig = renderSentryCliConfig(updates);
-
   try {
-    vaultManager.upsertEnv(linkToken.vaultId, updates);
-    if (sentryCliConfig) {
-      const target = defaultVaultTargetPath(".sentryclirc");
-      vaultManager.upsertFile(linkToken.vaultId, ".sentryclirc", sentryCliConfig, target);
-      fileTargets.push(target);
-    }
+    storeTypedCredentials(vaultManager, linkToken, updates);
   } catch (persistError) {
     log.logWarning(
       `Failed to persist [${envKeys.join(", ")}] for ${linkToken.platform}/${linkToken.platformUserId}`,
@@ -1216,7 +1205,6 @@ async function handleLinkComplete(
         vaultId: linkToken.vaultId,
         credentialMode: data.mode ?? "manual",
         envKeyCount: envKeys.length,
-        fileTargetCount: fileTargets.length,
       },
     });
     jsonResponse(res, 500, {
@@ -1230,7 +1218,7 @@ async function handleLinkComplete(
     `Stored [${envKeys.join(", ")}] for ${linkToken.platform}/${linkToken.platformUserId} in vault:${linkToken.vaultId}`,
   );
 
-  const message = renderStoredEnvMessage(envKeys, fileTargets);
+  const message = renderStoredEnvMessage(envKeys);
   jsonResponse(res, 200, { ok: true, message });
 
   notify(
@@ -1250,7 +1238,6 @@ async function handleLinkComplete(
         vaultId: linkToken.vaultId,
         credentialMode: data.mode ?? "manual",
         envKeyCount: envKeys.length,
-        fileTargetCount: fileTargets.length,
       },
     });
   });
@@ -1277,11 +1264,6 @@ async function handleOAuthStart(
   const service = resolveOAuthService(data.serviceId);
   if (!service) {
     jsonResponse(res, 400, { error: `Unsupported OAuth service: ${data.serviceId}` });
-    return;
-  }
-  const credential = personalCredential((entry) => entry.oauthServiceId === service.id);
-  if (credential && !linkToken.ownVault) {
-    jsonResponse(res, 400, { error: signInOnly(credential) });
     return;
   }
 
@@ -1391,25 +1373,6 @@ function resolveOAuthCallback(options: OAuthCallbackOptions): ResolvedOAuthCallb
   return { code, codeVerifier: pending.codeVerifier, service, clientId, clientSecret, linkToken };
 }
 
-function personalLoginUpdate(
-  service: OAuthService,
-  linkToken: LinkToken,
-  clientSecret: string,
-  accessToken: string,
-): { set: Record<string, string>; remove: readonly string[] } {
-  const credential = personalCredential((entry) => entry.oauthServiceId === service.id);
-  const key = credential && loginKey(credential, clientSecret);
-  if (!credential || !key || !linkToken.ownVault) return { set: {}, remove: [] };
-  const owner = `${linkToken.platform}/${linkToken.platformUserId}`;
-  const marker = loginEnv(credential, key, {
-    owner,
-    vaultKey: linkToken.vaultId,
-    token: accessToken,
-  });
-  const run = Object.fromEntries(credential.runEnv.map((envKey) => [envKey, accessToken]));
-  return { set: { ...run, ...marker }, remove: credential.envKeys };
-}
-
 interface StoreOAuthCredentialsOptions {
   tokenResponse: Record<string, string>;
   service: OAuthService;
@@ -1422,57 +1385,44 @@ interface StoreOAuthCredentialsOptions {
 
 function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] | undefined {
   const { tokenResponse, service, clientId, clientSecret, linkToken, vaultManager, res } = options;
-  if (!vaultManager.canWrite(linkToken.vaultId)) {
-    htmlResponse(res, 403, renderErrorPage(DEFAULT_SHARED_PROFILE_READ_ONLY));
-    return undefined;
-  }
   const accessToken = tokenResponse.access_token?.trim();
   const refreshToken = tokenResponse.refresh_token?.trim();
-  if (!accessToken) {
+  const family = CREDENTIAL_FAMILIES.find((entry) => entry.oauthServiceId === service.id);
+  if (!accessToken || !family) {
     htmlResponse(res, 400, renderErrorPage("OAuth token exchange did not return an access_token."));
     return undefined;
   }
-
-  const updates: Record<string, string> = {};
-  for (const key of service.accessTokenEnvKeys ?? []) updates[key] = accessToken;
-  if (refreshToken && service.refreshTokenEnvKey)
-    updates[service.refreshTokenEnvKey] = refreshToken;
-
-  const fileOutput = service.fileOutput;
-  let mountedPath: string | undefined;
-  if (fileOutput?.type === "authorized_user") {
-    if (!refreshToken) {
-      htmlResponse(
-        res,
-        400,
-        renderErrorPage(
-          "OAuth token exchange did not return a refresh_token. " +
-            "Retry after revoking prior consent or ensure prompt=consent is applied.",
-        ),
-      );
-      return undefined;
-    }
-    mountedPath = fileOutput.targetPath ?? defaultVaultTargetPath(fileOutput.relativePath);
-    if (fileOutput.envKey) updates[fileOutput.envKey] = mountedPath;
-    for (const key of fileOutput.additionalEnvKeys ?? []) updates[key] = mountedPath;
+  if (family.files?.length && !refreshToken) {
+    htmlResponse(
+      res,
+      400,
+      renderErrorPage(
+        "OAuth token exchange did not return a refresh_token. " +
+          "Retry after revoking prior consent or ensure prompt=consent is applied.",
+      ),
+    );
+    return undefined;
   }
 
-  const storedTargets: string[] = [];
+  const env: Record<string, string> = {};
+  for (const key of service.accessTokenEnvKeys ?? []) env[key] = accessToken;
+  if (refreshToken && service.refreshTokenEnvKey) env[service.refreshTokenEnvKey] = refreshToken;
+  const files = Object.fromEntries(
+    (family.files ?? []).map((file) => [
+      file.relativePath,
+      renderAuthorizedUserCredential(clientId, clientSecret, refreshToken ?? ""),
+    ]),
+  );
+  const stored = [...Object.keys(env), ...Object.keys(files)].toSorted();
   try {
-    if (Object.keys(updates).length > 0) {
-      const login = personalLoginUpdate(service, linkToken, clientSecret, accessToken);
-      vaultManager.upsertEnv(linkToken.vaultId, { ...login.set, ...updates }, login.remove);
-      storedTargets.push(...Object.keys(updates).toSorted());
-    }
-    if (fileOutput?.type === "authorized_user" && refreshToken) {
-      vaultManager.upsertFile(
-        linkToken.vaultId,
-        fileOutput.relativePath,
-        renderAuthorizedUserCredential(clientId, clientSecret, refreshToken),
-        fileOutput.targetPath,
-      );
-      if (mountedPath) storedTargets.push(mountedPath);
-    }
+    const owner = linkOwner(linkToken);
+    writePersonalCredentials(vaultManager, {
+      vaultKey: linkToken.vaultId,
+      owner,
+      family,
+      env,
+      files,
+    });
   } catch (persistError) {
     log.logWarning(
       `Failed to persist OAuth credentials for ${linkToken.platform}/${linkToken.platformUserId}`,
@@ -1489,7 +1439,7 @@ function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] 
         vaultId: linkToken.vaultId,
         serviceId: service.id,
         credentialMode: "oauth",
-        storedTargetCount: storedTargets.length,
+        storedTargetCount: stored.length,
       },
     });
     htmlResponse(
@@ -1501,7 +1451,7 @@ function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] 
     );
     return undefined;
   }
-  return storedTargets;
+  return stored;
 }
 
 async function handleOAuthCallback(options: OAuthCallbackOptions): Promise<void> {

@@ -18,7 +18,7 @@ import type {
   DesktopTokenStoreLike,
   OpenDesktop,
 } from "../../types.js";
-import type { VaultManager } from "../../vault/types.js";
+import type { CredentialFamily, VaultManager } from "../../vault/types.js";
 import type { AdminTokenCreateOptions } from "../web/admin/types.js";
 import type { LinkTokenInput } from "../web/login/types.js";
 
@@ -48,7 +48,7 @@ export interface CommandManifestEntry {
   telegramCommand?: boolean;
 }
 
-export interface LinkTokenStoreLike {
+interface LinkTokenStoreLike {
   create(input: LinkTokenInput): { token: string };
 }
 
@@ -82,7 +82,6 @@ export interface CommandContext {
   platformUserId: string;
   platformUserName?: string;
   conversationId: string;
-  vaultConversationId?: string;
   sessionKey: string;
   commandText: string;
   privateConversation: boolean;
@@ -111,7 +110,4 @@ export interface ParsedModelCommand {
 
 export type ParsedLoginCommand =
   | { action: "setup" }
-  | { action: "forget"; credential: string }
-  | { action: "shared_create" | "shared_update" | "shared_delete"; name: string }
-  | { action: "shared_list" }
-  | { action: "copy_shared"; name: string };
+  | { action: "forget"; family: CredentialFamily };

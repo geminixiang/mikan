@@ -115,7 +115,6 @@ beforeEach(async () => {
     conversationId: CONVERSATION_ID,
   }).token;
   const started = await startServer({
-    linkTokenStore: { create: () => ({ token: "x" }) },
     adminTokenStore,
     workspace,
   });

@@ -3,14 +3,6 @@ import type { TokenRecord } from "../types.js";
 
 export type LoginCredentialKind = "api_key" | "oauth";
 
-interface OAuthAuthorizedUserFileOutput {
-  type: "authorized_user";
-  relativePath: string;
-  targetPath?: string;
-  envKey?: string;
-  additionalEnvKeys?: string[];
-}
-
 export interface OAuthService {
   id: string;
   label: string;
@@ -23,7 +15,6 @@ export interface OAuthService {
   accessTokenEnvKeys?: string[];
   refreshTokenEnvKey?: string;
   authorizationParams?: Record<string, string>;
-  fileOutput?: OAuthAuthorizedUserFileOutput;
 }
 
 export interface LinkTokenInput {
@@ -32,7 +23,6 @@ export interface LinkTokenInput {
   vaultId: string;
   providerId: string;
   conversationId: string;
-  ownVault: boolean;
 }
 
 export interface LinkToken extends TokenRecord, LinkTokenInput {}

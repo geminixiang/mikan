@@ -77,7 +77,6 @@ export function startWebServer(options: StartWebServerOptions): Server {
       if (
         adminOptions?.adminTokenStore &&
         (await handleAdminRequest(req, res, url, {
-          linkTokenStore: options.linkTokenStore,
           sessionViewTokenStore: options.sessionViewTokenStore,
           adminTokenStore: adminOptions.adminTokenStore,
           portalBaseUrl: resolveLinkBaseUrl() ?? undefined,

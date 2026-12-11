@@ -13,23 +13,23 @@ change in a minor release.
 
 ### Added
 
-- `/login forget github` removes your own linked GitHub account from your DM vault.
+- `/login forget <service or KEY>` removes one of your own credentials from your DM vault.
 
 ### Changed
 
-- GitHub credentials follow the sender ([ADR 0037](docs/adr/0037-github-credentials-follow-the-sender.md)).
-  - A GitHub account linked through GitHub OAuth `/login` in a DM applies to runs started by its owner's own message, in DMs, channels, and threads, when mikan can find their DM with the bot. On Discord after a restart, that is a DM the bot has seen since. Session links, buttons, slash commands, interactions, app-posted Slack messages, and Slack messages answered from history never use it.
-  - Every other run gets only the `sandbox.defaultSharedVault` profile's GitHub token, or none. Scheduled events, job notices, and resumed runs without a recorded own-message authority never use a personal login.
-  - The system prompt tells the agent whose GitHub token a run has, how a sender links their own, and never to copy credentials into files.
-- **Breaking:** `GH_TOKEN`, `GITHUB_TOKEN`, and the other GitHub keys stored in a conversation's own vault no longer reach the sandbox. This covers admin links, `/login copy`, pasted tokens, and GitHub logins made before this release. The login portal now refuses to store GitHub keys, GitHub sign-in works only for your own DM, the GitHub token preset is removed, and `/login copy` and the default-profile copy into new conversations leave GitHub keys behind.
-  - Link again with GitHub OAuth `/login` in a DM, or move a deployment-wide token into the `defaultSharedVault` profile.
-  - Personal logins need `GITHUB_OAUTH_CLIENT_SECRET`, which also authenticates them. Rotating it ends every login.
-- **Breaking:** the `sandbox.defaultSharedVault` profile is read-only from chat and the portals.
-  - `/login shared create|update|delete` and setup links for it are refused, and so are admin-portal links.
-  - Change it on the host. Names are compared case-insensitively.
-  - Without readable settings, every shared profile is read-only.
-- `/login` and `/admin` sent through a session link are refused.
-- Slack, Telegram, and Discord bots can look up a user's existing direct conversation (`directConversationIdOf`) without creating one. On Slack this is `conversations.open` with `prevent_creation`.
+- **Breaking:** credentials follow the sender ([ADR 0037](docs/adr/0037-credentials-follow-the-sender.md)). One rule covers every service (GitHub, Google Workspace CLI, Google Cloud SDK, Sentry, OpenAI, Anthropic, Gemini, OpenRouter, Vercel, Cloudflare) and every other key.
+  - A run gets the `sandbox.defaultSharedVault` profile's entries.
+  - Each service is overlaid by the sender's own credential when the sender's own message started the run and the sender linked that service with `/login` in a DM.
+  - Session links, buttons, slash commands, interactions, schedules, job notices, app-posted Slack messages, and Slack messages answered from history use only the shared profile.
+  - Conversation vaults no longer supply credentials. Link your own with `/login` in a DM, and ask the operator to put shared ones in the shared profile on the host.
+  - Personal logins are signed with a key derived from the platform bot token. Rotating it ends them.
+- **Breaking:** mikan never writes shared profiles.
+  - `/login shared …` and `/login copy` are removed, along with admin-portal setup links and the copy of the shared profile into new conversations.
+  - Edit `vaults/shared/<name>/` on the host.
+- **Breaking:** vault files are no longer mounted. Credential files of a service (`gws.json`, `gcloud-adc.json`) are copied per run under `/run/mikan/credentials`, and the service's env keys (`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`) point to them. `.ssh`, `.kube`, `.config/gh`, and `.sentryclirc` mounts are gone; Sentry uses its env keys.
+- **Breaking:** `OAUTH_SERVICES_JSON` is removed; `/login` offers the services in the credential table.
+- The system prompt lists which services use the sender's own accounts and which use shared ones, says how to link one, and forbids copying credentials into files.
+- Slack, Telegram, and Discord bots can look up a user's existing direct conversation without creating one.
 
 ## [1.8.0] - 2026-12-05
 

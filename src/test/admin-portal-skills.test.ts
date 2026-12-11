@@ -93,7 +93,6 @@ beforeEach(async () => {
     conversationId: CONVERSATION_ID,
   }).token;
   const started = await startServer({
-    linkTokenStore: { create: () => ({ token: "x" }) },
     adminTokenStore,
     workspace,
   });
@@ -126,7 +125,6 @@ describe("Admin conversation scope", () => {
         conversationId: "../escape",
         visibility: "private",
       }),
-      post("/admin/api/conversations/login-link", { conversationId: "../escape" }),
       post("/admin/api/skills/mutate", {
         conversationId: "../escape",
         action: "delete",

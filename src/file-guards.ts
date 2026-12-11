@@ -192,22 +192,6 @@ export function atomicWritePrivateFile(targetPath: string, content: string): voi
   replacePrivateFile(targetPath, (fd) => writeFileSync(fd, content));
 }
 
-export function atomicCopyPrivateFile(sourcePath: string, targetPath: string): void {
-  const source = openRegularFileNoFollow(sourcePath, fsConstants.O_RDONLY);
-  try {
-    replacePrivateFile(targetPath, (fd) => {
-      const buffer = Buffer.alloc(64 * 1024);
-      for (;;) {
-        const count = readSync(source, buffer);
-        if (count === 0) return;
-        writeFileSync(fd, buffer.subarray(0, count));
-      }
-    });
-  } finally {
-    closeSync(source);
-  }
-}
-
 function replacePrivateFile(targetPath: string, write: (fd: number) => void): void {
   const dir = dirname(targetPath);
   const tmpPath = join(

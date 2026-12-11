@@ -2,12 +2,14 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import type { NotifyFn } from "../adapters/web/login/types.js";
 import { FileVaultManager } from "../vault/index.js";
-import { loginKey, loginOwner, personalCredential } from "../vault/personal-credentials.js";
+import { CREDENTIAL_FAMILIES, verifiedOwner } from "../vault/credentials.js";
+
+const family = (id: string) => CREDENTIAL_FAMILIES.find((entry) => entry.id === id)!;
 
 const originalFetch = globalThis.fetch;
 const originalEnv = {
@@ -59,7 +61,6 @@ async function createFlow(
   stateDir: string,
   userId: string,
   notify: NotifyFn = async () => {},
-  ownVault = true,
 ): Promise<{
   server: Server;
   url: string;
@@ -76,7 +77,6 @@ async function createFlow(
     conversationId: userId.replace(/^U/, ""),
     vaultId,
     providerId: "",
-    ownVault,
   });
   const server = startWebServer({
     port: 0,
@@ -116,10 +116,12 @@ function mockTokenExchange(options: { ok?: boolean; contentType?: string; body: 
 }
 
 describe("OAuth link server flows", () => {
+  beforeEach(() => vi.stubEnv("TELEGRAM_BOT_TOKEN", "telegram-host-only"));
   const servers: Server[] = [];
   const dirs: string[] = [];
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
 
@@ -388,44 +390,24 @@ describe("OAuth link server flows", () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  test("GitHub OAuth into the requester's own vault binds the login to them, that vault, and the token", async () => {
+  test("GitHub OAuth stores the requester's own credential, bound to them and their vault", async () => {
     const stateDir = createStateDir(dirs);
     configureGitHubOAuth();
 
-    const own = await createFlow(servers, stateDir, "U260", async () => {}, true);
-    own.vaultManager.upsertEnv("vault-u260", {
-      GITHUB_TOKEN: "old-pasted-token",
-      GITHUB_OAUTH_REFRESH_TOKEN: "stale-refresh",
-      GITHUB_LOGIN: "stale-marker",
-      JINA_API_KEY: "kept",
-    });
+    const own = await createFlow(servers, stateDir, "U260", async () => {});
     mockTokenExchange({ body: JSON.stringify({ access_token: "gho_personal" }) });
     const ownState = (await startOAuth(own.url, own.token, "github")).searchParams.get("state");
     await originalFetch(`${own.url}/oauth/callback?state=${ownState}&code=own`);
 
-    const shared = await createFlow(servers, stateDir, "U261", async () => {}, false);
-    const refused = await originalFetch(`${shared.url}/api/oauth/start`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: shared.url },
-      body: JSON.stringify({ token: shared.token, serviceId: "github" }),
-    });
-
-    const credential = personalCredential((entry) => entry.id === "github")!;
-    const key = loginKey(credential, "github-client-secret");
-    const env = own.vaultManager.resolve("vault-u260")?.env ?? {};
-    expect(loginOwner({ credential, key, env, vaultKey: "vault-u260" })).toBe("telegram/U260");
-    expect(env).toMatchObject({
+    expect(verifiedOwner(own.vaultManager, "vault-u260", family("github"))).toBe("telegram/U260");
+    expect(own.vaultManager.resolve("vault-u260")?.env).toMatchObject({
       GH_TOKEN: "gho_personal",
       GITHUB_TOKEN: "gho_personal",
       GITHUB_OAUTH_ACCESS_TOKEN: "gho_personal",
-      JINA_API_KEY: "kept",
     });
-    expect(env).not.toHaveProperty("GITHUB_OAUTH_REFRESH_TOKEN");
-    expect(refused.status).toBe(400);
-    expect(shared.vaultManager.resolve("vault-u261")).toBeUndefined();
   });
 
-  test("Google Workspace OAuth stores an authorized_user file mount", async () => {
+  test("Google Workspace OAuth stores the requester's own authorized_user file", async () => {
     const stateDir = createStateDir(dirs);
     configureGoogleOAuth();
 
@@ -449,14 +431,9 @@ describe("OAuth link server flows", () => {
     expect(response.status).toBe(200);
     expect(html).toContain("Google Workspace CLI OAuth connected successfully.");
 
-    const vault = vaultManager.resolve("vault-u300");
-    expect(vault?.env).toEqual({});
-    expect(vault?.mounts).toEqual([
-      {
-        source: join(stateDir, "vaults", "vault-u300", "gws.json"),
-        target: "/root/.config/gws/credentials.json",
-      },
-    ]);
+    expect(verifiedOwner(vaultManager, "vault-u300", family("google_workspace_cli"))).toBe(
+      "telegram/U300",
+    );
 
     const credentialFile = join(stateDir, "vaults", "vault-u300", "gws.json");
     expect(readFileSync(credentialFile, "utf-8")).toContain('"refresh_token": "1//refresh-token"');
@@ -468,7 +445,7 @@ describe("OAuth link server flows", () => {
     );
   });
 
-  test("Google Cloud SDK OAuth stores an ADC file and gcloud env overrides", async () => {
+  test("Google Cloud SDK OAuth stores the requester's own ADC file", async () => {
     const stateDir = createStateDir(dirs);
     configureGcloudOAuth();
 
@@ -494,18 +471,9 @@ describe("OAuth link server flows", () => {
     expect(response.status).toBe(200);
     expect(html).toContain("Google Cloud SDK (gcloud) OAuth connected successfully.");
 
-    const target = "/root/.config/gcloud/application_default_credentials.json";
-    const vault = vaultManager.resolve("vault-u350");
-    expect(vault?.env).toMatchObject({
-      GOOGLE_APPLICATION_CREDENTIALS: target,
-      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: target,
-    });
-    expect(vault?.mounts).toEqual([
-      {
-        source: join(stateDir, "vaults", "vault-u350", "gcloud-adc.json"),
-        target,
-      },
-    ]);
+    expect(verifiedOwner(vaultManager, "vault-u350", family("google_cloud_sdk"))).toBe(
+      "telegram/U350",
+    );
 
     const credentialFile = join(stateDir, "vaults", "vault-u350", "gcloud-adc.json");
     expect(readFileSync(credentialFile, "utf-8")).toContain(
@@ -517,7 +485,7 @@ describe("OAuth link server flows", () => {
     const stateDir = createStateDir(dirs);
     configureGoogleOAuth();
 
-    const { url, token, vaultManager } = await createFlow(servers, stateDir, "U400");
+    const { url, token } = await createFlow(servers, stateDir, "U400");
     const redirectUrl = await startOAuth(url, token, "google_workspace_cli");
     const state = redirectUrl.searchParams.get("state");
 
@@ -530,7 +498,6 @@ describe("OAuth link server flows", () => {
 
     expect(response.status).toBe(400);
     expect(html).toContain("did not return a refresh_token");
-    expect(vaultManager.resolve("vault-u400")?.mounts ?? []).toEqual([]);
     expect(existsSync(join(stateDir, "vaults", "vault-u400", "gws.json"))).toBe(false);
   });
 });

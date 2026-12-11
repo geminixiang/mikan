@@ -240,10 +240,10 @@ describe("sandbox environment description", () => {
     expect(prompt).toContain("its log.jsonl holds that channel's messages and thread replies");
   });
 
-  test("tells the agent whose GitHub account a run has and how a sender links their own", () => {
+  test("tells the agent which services use the sender's own accounts and how to link one", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const build = (identity: "sender" | "shared" | "none", authority?: SenderAuthority) =>
+    const build = (authority?: SenderAuthority, withCredentials = true) =>
       buildSystemPrompt({
         workspacePath: workspaceDir,
         office,
@@ -252,44 +252,23 @@ describe("sandbox environment description", () => {
         skills: [],
         projection: resolveWorkspaceProjection(office),
         scratch: NO_SCRATCH,
-        credentials: { identities: { github: identity }, authority },
+        credentials: withCredentials
+          ? { sources: { GitHub: "sender", Sentry: "shared", "Google Cloud": "shared" }, authority }
+          : undefined,
       });
 
-    const own = build("sender", "own_message");
-    expect(own).toContain("use the token the sender linked through mikan's GitHub login");
-    expect(own).not.toContain("direct message");
+    const own = build("own_message");
+    expect(own).toContain("The sender's own accounts, linked with `/login`: GitHub.");
+    expect(own).toContain("shared accounts, which may be least-privilege: Google Cloud, Sentry.");
+    expect(own).toContain("send `/login` to the bot in a direct message");
+    expect(build("platform_action")).toContain("not started by the sender's own chat message");
+    expect(build("platform_action")).not.toContain("send `/login`");
 
-    const shared = build("shared", "own_message");
-    expect(shared).toContain("may be read-only");
-    expect(shared).toContain("send `/login` to the bot in a direct message");
-
-    expect(build("none", "own_message")).toContain("no GitHub token is available");
-    expect(build("shared", "platform_action")).not.toContain("/login");
-
-    const unattended = build("shared", undefined);
-    expect(unattended).toContain("not started by the sender's own chat message");
-    expect(unattended).not.toContain("/login");
-  });
-
-  test("keeps credentials out of files in every run", () => {
-    const workspace = createWorkspace({ root: workspaceDir, stateDir });
-    const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
-      memory: "(no memory)",
-      platform: PLATFORM,
-      skills: [],
-      projection: resolveWorkspaceProjection(office),
-      scratch: NO_SCRATCH,
-    });
-
-    expect(prompt).toContain("GitHub tokens reach you only as environment variables");
-    expect(prompt).toContain("other credentials may also be mounted as files");
-    expect(prompt).toContain(
-      "Never copy a token, an environment value, or a mounted credential file",
-    );
-    expect(prompt).toContain(".git-credentials");
+    const plain = build(undefined, false);
+    expect(plain).toContain("only as environment variables of this run");
+    expect(plain).toContain("/run/mikan/credentials/");
+    expect(plain).toContain("Never copy a token, an environment value, or a credential file");
+    expect(plain).toContain(".git-credentials");
   });
 
   test("offers no way to answer a run without replying", () => {

@@ -25,9 +25,10 @@ import type {
 import { SessionStore } from "../sessions/session-store.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { VaultManager } from "../vault/types.js";
-import { loginEnv, loginKey, personalCredential } from "../vault/personal-credentials.js";
+import { FileVaultManager } from "../vault/index.js";
+import { CREDENTIAL_FAMILIES, writePersonalCredentials } from "../vault/credentials.js";
 
-const GITHUB = personalCredential((entry) => entry.id === "github")!;
+const GITHUB = CREDENTIAL_FAMILIES.find((entry) => entry.id === "github")!;
 
 interface RecordingResponseCtx extends ConversationResponder {
   responses: string[];
@@ -69,24 +70,14 @@ function fakeMessagingBot(overrides: Partial<MessagingBot> = {}): MessagingBot {
   };
 }
 
-function fakeVaultManager(): VaultManager & { entries: Set<string> } {
-  const entries = new Set<string>();
+function fakeVaultManager(): VaultManager {
   return {
-    entries,
-    hasEntry: (key) => entries.has(key),
-    canWrite: () => true,
-    resolve: () => undefined,
     isEnabled: () => true,
-    upsertEnv: (key) => {
-      entries.add(key);
-    },
-    deleteEnvKey: () => false,
-    upsertFile: (key) => {
-      entries.add(key);
-    },
-    listSharedVaults: () => [],
-    deleteSharedVault: () => false,
-    copySharedVaultTo: () => ({ filesCopied: 0, envKeysCopied: 0 }),
+    resolve: () => undefined,
+    readFile: () => undefined,
+    upsertEnv: () => {},
+    upsertFile: () => {},
+    deleteFile: () => {},
   };
 }
 
@@ -96,7 +87,6 @@ interface RecordedLinkToken {
   conversationId: string;
   vaultId: string;
   providerId: string;
-  ownVault: boolean;
 }
 
 function fakeLinkTokenStore() {
@@ -121,12 +111,6 @@ function fakeSessionViewTokenStore() {
   };
 }
 
-function fakeProvisioner() {
-  const provisioner = new DockerContainerManager("ubuntu:24.04");
-  const remove = vi.spyOn(provisioner, "remove").mockResolvedValue();
-  return { provisioner, remove };
-}
-
 function testWorkspace(root: string) {
   return createWorkspace({ root, stateDir: join(root, "state") });
 }
@@ -137,7 +121,6 @@ interface BuildContextArgs {
   directConversation?: boolean;
   authority?: SenderAuthority;
   conversationId?: string;
-  vaultConversationId?: string;
   bot?: MessagingBot;
   services?: Partial<CommandServices>;
   platform?: "slack" | "discord" | "telegram";
@@ -168,7 +151,6 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     address: createOfficeAddress(args.platform ?? "slack", args.conversationId ?? "C123"),
     platformUserId: "U123",
     conversationId: args.conversationId ?? "C123",
-    vaultConversationId: args.vaultConversationId,
     sessionKey: args.conversationId ?? "C123",
     commandText: args.commandText,
     privateConversation: args.privateConversation ?? false,
@@ -377,148 +359,42 @@ describe("AdminCommandHandler", () => {
 describe("LoginCommandHandler", () => {
   const handler = new LoginCommandHandler();
 
-  test("parses login commands only", () => {
+  test("parses /login and /login forget <service or key> only", () => {
     expect(parseLoginCommand("/login")).toEqual({ action: "setup" });
     expect(parseLoginCommand("login")).toBeNull();
-    expect(parseLoginCommand("/login github_oauth")).toEqual({ action: "setup" });
     expect(parseLoginCommand("/pi-login github")).toEqual({ action: "setup" });
-    expect(parseLoginCommand("/pi-login shared create team-tools")).toEqual({
-      action: "shared_create",
-      name: "team-tools",
-    });
-    expect(parseLoginCommand("/pi-login shared update team-tools")).toEqual({
-      action: "shared_update",
-      name: "team-tools",
-    });
-    expect(parseLoginCommand("/pi-login shared delete team-tools")).toEqual({
-      action: "shared_delete",
-      name: "team-tools",
-    });
-    expect(parseLoginCommand("/pi-login shared list")).toEqual({ action: "shared_list" });
-    expect(parseLoginCommand("/pi-login copy team-tools")).toEqual({
-      action: "copy_shared",
-      name: "team-tools",
-    });
     expect(parseLoginCommand("/pi-login forget github")).toEqual({
       action: "forget",
-      credential: "github",
+      family: GITHUB,
+    });
+    expect(parseLoginCommand("/pi-login forget METABASE_API_KEY")).toMatchObject({
+      action: "forget",
+      family: { envKeys: ["METABASE_API_KEY"] },
     });
     expect(parseLoginCommand("/pi-login forget")).toBeNull();
+    expect(parseLoginCommand("/pi-login shared create team")).toBeNull();
     expect(parseLoginCommand("help")).toBeNull();
   });
 
-  test("refuses a login sent through a link or button, which is not the person's own message", async () => {
-    const linkTokenStore = fakeLinkTokenStore();
-    const ctx = buildContext({
-      commandText: "/login",
-      privateConversation: true,
-      authority: undefined,
-      services: { linkTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created).toHaveLength(0);
-    expect(ctx.responder.responses[0]).toContain("only works when you send it in the chat app");
-  });
-
-  test("issues no setup link for the default shared profile", async () => {
-    const linkTokenStore = fakeLinkTokenStore();
-    const vaultManager = fakeVaultManager();
-    vaultManager.canWrite = (key) => key !== "shared/team";
-    const ctx = buildContext({
-      commandText: "/pi-login shared update team",
-      privateConversation: true,
-      services: { linkTokenStore, vaultManager },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created).toHaveLength(0);
-    expect(ctx.responder.responses[0]).toContain("read-only");
-  });
-
-  test("forget github removes the sender's whole GitHub login from their DM vault in one write", async () => {
-    vi.stubEnv("GITHUB_OAUTH_CLIENT_SECRET", "oauth-client-secret");
-    const vaultManager = fakeVaultManager();
-    const dmKey = officeKey(createOfficeAddress("slack", "D123"));
-    vaultManager.resolve = vi.fn(() => ({
-      mounts: [],
-      env: {
-        GH_TOKEN: "personal-token",
-        GITHUB_OAUTH_ACCESS_TOKEN: "personal-token",
-        JINA_API_KEY: "kept",
-        ...loginEnv(GITHUB, loginKey(GITHUB, "oauth-client-secret")!, {
-          owner: "slack/U123",
-          vaultKey: dmKey,
-          token: "personal-token",
-        }),
-      },
-    }));
-    const upsertEnv = vi.fn();
-    vaultManager.upsertEnv = upsertEnv;
-    const ctx = buildContext({
-      commandText: "/pi-login forget github",
-      privateConversation: true,
-      conversationId: "D123",
-      services: { vaultManager },
-    });
-
-    try {
-      expect(await handler.tryHandle(ctx)).toBe(true);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-    expect(upsertEnv).toHaveBeenCalledTimes(1);
-    expect(upsertEnv).toHaveBeenCalledWith(dmKey, {}, GITHUB.envKeys);
-    expect(ctx.responder.responses[0]).toContain("no longer acts as you");
-  });
-
-  test("forget github leaves a vault alone when it holds no verified login of the sender", async () => {
-    const vaultManager = fakeVaultManager();
-    vaultManager.resolve = vi.fn(() => ({ mounts: [], env: { GH_TOKEN: "shared-read-only" } }));
-    const upsertEnv = vi.fn();
-    vaultManager.upsertEnv = upsertEnv;
-    const ctx = buildContext({
-      commandText: "/pi-login forget github",
-      privateConversation: true,
-      conversationId: "D123",
-      services: { vaultManager },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(upsertEnv).not.toHaveBeenCalled();
-    expect(ctx.responder.responses[0]).toContain("No GitHub account is linked");
-  });
-
   test("declines unrelated commands", async () => {
-    const ctx = buildContext({ commandText: "hello" });
-    expect(await handler.tryHandle(ctx)).toBe(false);
+    expect(await handler.tryHandle(buildContext({ commandText: "hello" }))).toBe(false);
   });
 
-  test("rejects in non-private conversations without creating a token", async () => {
+  test.each([
+    ["a link or button", { authority: undefined }, "only works when you send it in the chat app"],
+    ["a channel", { directConversation: false }, "私訊"],
+  ])("refuses a login from %s without creating a link", async (_case, overrides, reply) => {
     const linkTokenStore = fakeLinkTokenStore();
     const ctx = buildContext({
       commandText: "/login",
-      privateConversation: false,
-      services: { linkTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created).toHaveLength(0);
-    expect(ctx.responder.responses[0]).toContain("私訊");
-  });
-
-  test("refuses a slash command in a channel, whose reply is private but whose vault is the channel's", async () => {
-    const linkTokenStore = fakeLinkTokenStore();
-    const ctx = buildContext({
-      commandText: "/pi-login",
       privateConversation: true,
-      directConversation: false,
+      ...overrides,
       services: { linkTokenStore },
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
     expect(linkTokenStore.created).toHaveLength(0);
-    expect(ctx.responder.responses[0]).toContain("私訊");
+    expect(ctx.responder.responses[0]).toContain(reply);
   });
 
   test("reports missing portalBaseUrl", async () => {
@@ -534,138 +410,13 @@ describe("LoginCommandHandler", () => {
     expect(ctx.responder.responses[0]).toContain("MIKAN_LINK_URL");
   });
 
-  test("creates a link token and replies with the portal URL", async () => {
+  test("creates a link to the requester's own DM vault", async () => {
     const linkTokenStore = fakeLinkTokenStore();
-    const ctx = buildContext({
-      commandText: "/login",
-      privateConversation: true,
-      services: { linkTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created).toEqual([
-      {
-        platform: "slack",
-        platformUserId: "U123",
-        conversationId: "C123",
-        vaultId: officeKey(createOfficeAddress("slack", "C123")),
-        providerId: "",
-        ownVault: true,
-      },
-    ]);
-    expect(ctx.responder.responses[0]).toContain("https://portal.example/link?token=tok-link");
-  });
-
-  test("creates a link token for shared profile setup", async () => {
-    const linkTokenStore = fakeLinkTokenStore();
-    const ctx = buildContext({
-      commandText: "/pi-login shared create team-tools",
-      privateConversation: true,
-      services: { linkTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created).toEqual([
-      {
-        platform: "slack",
-        platformUserId: "U123",
-        conversationId: "C123",
-        vaultId: "shared/team-tools",
-        providerId: "",
-        ownVault: false,
-      },
-    ]);
-    expect(ctx.responder.responses[0]).toContain("shared login profile (team-tools)");
-  });
-
-  test("lists and deletes shared login profiles", async () => {
-    const vaultManager = fakeVaultManager();
-    vaultManager.listSharedVaults = vi.fn(() => ["team-tools"]);
-    vaultManager.deleteSharedVault = vi.fn(() => true);
-
-    const listCtx = buildContext({
-      commandText: "/pi-login shared list",
-      privateConversation: true,
-      services: { vaultManager },
-    });
-    expect(await handler.tryHandle(listCtx)).toBe(true);
-    expect(listCtx.responder.responses[0]).toContain("team-tools");
-
-    const deleteCtx = buildContext({
-      commandText: "/pi-login shared delete team-tools",
-      privateConversation: true,
-      services: { vaultManager },
-    });
-    expect(await handler.tryHandle(deleteCtx)).toBe(true);
-    expect(vaultManager.deleteSharedVault).toHaveBeenCalledWith("team-tools");
-  });
-
-  test("copies shared login profile into the conversation vault", async () => {
-    const vaultManager = fakeVaultManager();
-    vaultManager.copySharedVaultTo = vi.fn(() => ({ envKeysCopied: 2, filesCopied: 1 }));
-    const { provisioner, remove } = fakeProvisioner();
-    const ctx = buildContext({
-      commandText: "/pi-login copy team-tools",
-      privateConversation: true,
-      services: {
-        vaultManager,
-        provisioner,
-      },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(vaultManager.copySharedVaultTo).toHaveBeenCalledWith(
-      "team-tools",
-      officeKey(createOfficeAddress("slack", "C123")),
-    );
-    expect(ctx.services.runtime?.refreshConversation).toHaveBeenCalledWith(
-      createOfficeAddress("slack", "C123"),
-    );
-    expect(remove).toHaveBeenCalledWith(officeKey(createOfficeAddress("slack", "C123")));
-    expect(ctx.responder.responses[0]).toContain("Copied shared login profile `team-tools`");
-    expect(ctx.responder.responses[0]).toContain("GitHub keys are not copied");
-    expect(ctx.responder.responses[0]).toContain("/login in a direct message");
-    expect(ctx.responder.responses[0]).toContain("will be recreated with the copied env");
-  });
-
-  test("does not restart an image sandbox while the target conversation is running", async () => {
-    const vaultManager = fakeVaultManager();
-    vaultManager.copySharedVaultTo = vi.fn(() => ({ envKeysCopied: 2, filesCopied: 1 }));
-    const { provisioner, remove } = fakeProvisioner();
-    const ctx = buildContext({
-      commandText: "/pi-login copy team-tools",
-      privateConversation: true,
-      services: {
-        vaultManager,
-        provisioner,
-        runtime: {
-          handleNewCommand: vi.fn(),
-          handleCompactCommand: vi.fn().mockResolvedValue({ compacted: false }),
-          refreshConversation: vi.fn().mockReturnValue(false),
-        },
-      },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(remove).not.toHaveBeenCalled();
-    expect(ctx.services.runtime?.refreshConversation).toHaveBeenCalledWith(
-      createOfficeAddress("slack", "C123"),
-    );
-    expect(ctx.responder.responses[0]).toContain("currently running");
-  });
-
-  test("uses vaultConversationId for vault routing when reply channel differs", async () => {
-    const linkTokenStore = fakeLinkTokenStore();
-    const vaultManager = fakeVaultManager();
     const ctx = buildContext({
       commandText: "/login",
       privateConversation: true,
       conversationId: "D123",
-      vaultConversationId: "C123",
-      services: {
-        linkTokenStore,
-        vaultManager,
-      },
+      services: { linkTokenStore },
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
@@ -674,12 +425,45 @@ describe("LoginCommandHandler", () => {
         platform: "slack",
         platformUserId: "U123",
         conversationId: "D123",
-        vaultId: officeKey(createOfficeAddress("slack", "C123")),
+        vaultId: officeKey(createOfficeAddress("slack", "D123")),
         providerId: "",
-        ownVault: false,
       },
     ]);
-    expect(vaultManager.entries.size).toBe(0);
+    expect(ctx.responder.responses[0]).toContain("https://portal.example/link?token=tok-link");
+  });
+
+  test("forget removes only the sender's own credential of that service", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "mikan-login-forget-"));
+    vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-host-only");
+    try {
+      const vaultManager = new FileVaultManager(stateDir);
+      const dmKey = officeKey(createOfficeAddress("slack", "D123"));
+      writePersonalCredentials(vaultManager, {
+        vaultKey: dmKey,
+        owner: "slack/U123",
+        family: GITHUB,
+        env: { GH_TOKEN: "personal-token" },
+        files: {},
+      });
+      vaultManager.upsertEnv(dmKey, { JINA_API_KEY: "kept" });
+      const forget = (platformUserId: string) => {
+        const ctx = buildContext({
+          commandText: "/pi-login forget github",
+          privateConversation: true,
+          conversationId: "D123",
+          services: { vaultManager },
+        });
+        return handler.tryHandle({ ...ctx, platformUserId }).then(() => ctx.responder.responses[0]);
+      };
+
+      expect(await forget("U999")).toContain("No GitHub credential of yours");
+      expect(vaultManager.resolve(dmKey)?.env.GH_TOKEN).toBe("personal-token");
+      expect(await forget("U123")).toContain("runs no longer use it");
+      expect(vaultManager.resolve(dmKey)?.env).toEqual({ JINA_API_KEY: "kept" });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });
 

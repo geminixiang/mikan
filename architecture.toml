@@ -466,7 +466,7 @@ docs = "src/sandbox/README.md#workspace-mounts"
 id = "credential-least-authority"
 owners = ["harness", "vault"]
 applies_to = ["vault-store", "sandbox"]
-docs = "src/vault/README.md#identity-model-which-credentials-a-conversation-gets"
+docs = "src/vault/README.md#one-rule-for-every-credential"
 
 [[invariants]]
 id = "mcp-conversation-authority"

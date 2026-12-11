@@ -17,9 +17,10 @@ export function localExecution(workspace: Workspace): RunnerExecutionContext {
       return {
         pathContext,
         projection: resolveWorkspaceProjection(office),
-        credentialIdentities: {},
+        credentialSources: {},
       };
     },
+    endRun: () => {},
   };
 }
 

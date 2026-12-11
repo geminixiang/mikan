@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -9,17 +9,6 @@ import { createOfficeAddress, createWorkspace, officeKey } from "../office/index
 import { recordPlatformChannelKind } from "../office/projection.js";
 
 const C123_OFFICE = officeKey(createOfficeAddress("slack", "C123"));
-
-type ResolverVault = ConstructorParameters<typeof ActorExecutionResolver>[0];
-
-function fakeVault(lookup: Pick<ResolverVault, "hasEntry" | "resolve">): ResolverVault {
-  return {
-    ...lookup,
-    copySharedVaultTo: () => {
-      throw new Error("unexpected shared vault copy");
-    },
-  };
-}
 
 describe("ActorExecutionResolver", () => {
   let stateDir: string;
@@ -141,61 +130,6 @@ describe("ActorExecutionResolver", () => {
     expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(true);
   });
 
-  test("fails closed when a vault file mount overlaps the Workspace projection", async () => {
-    createGlobalSettingsFile(stateDir);
-    const settingsPath = join(stateDir, "settings.json");
-    const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as {
-      sandbox: Record<string, unknown>;
-    };
-    writeFileSync(
-      settingsPath,
-      JSON.stringify({
-        ...settings,
-        sandbox: {
-          ...settings.sandbox,
-          workspace: { doorPolicy: "trusted", layout: "shared-support" },
-        },
-      }),
-    );
-    const source = join(stateDir, "secret");
-    writeFileSync(source, "value");
-    const vault = fakeVault({
-      hasEntry: () => true,
-      resolve: () => ({
-        userId: "key",
-        displayName: "key",
-        dir: stateDir,
-        env: {},
-        mounts: [{ source, target: "/workspace/MEMORY.md/../skills/secret" }],
-      }),
-    });
-    const resolver = new ActorExecutionResolver(vault, undefined, workspace());
-
-    await expect(
-      resolver.resolve({ userId: "U123", address: createOfficeAddress("slack", "C123") }),
-    ).rejects.toThrow(/overlaps protected workspace target/);
-  });
-
-  test("does not resolve ambiguous legacy credential keys", async () => {
-    createGlobalSettingsFile(stateDir);
-    const resolvedKeys: string[] = [];
-    const vault = fakeVault({
-      hasEntry: () => false,
-      resolve: (key: string) => {
-        resolvedKeys.push(key);
-        return undefined;
-      },
-    });
-    const resolver = new ActorExecutionResolver(vault, undefined, workspace());
-
-    await resolver.resolve({ userId: "U123", address: createOfficeAddress("slack", "A_B") });
-    await resolver.resolve({ userId: "U123", address: createOfficeAddress("slack", "A-B") });
-
-    expect(resolvedKeys).toHaveLength(2);
-    expect(resolvedKeys[0]).not.toBe(resolvedKeys[1]);
-    expect(resolvedKeys).not.toContain("a-b");
-  });
-
   test("allows image mode for a platform-derived private channel", async () => {
     createGlobalSettingsFile(stateDir);
     const currentWorkspace = workspace();
@@ -208,31 +142,5 @@ describe("ActorExecutionResolver", () => {
     );
 
     await expect(resolver.resolve({ userId: "U123", address })).resolves.toBeDefined();
-  });
-
-  test("fails closed when vault file mounts overlap each other", async () => {
-    createGlobalSettingsFile(stateDir);
-    const firstSource = join(stateDir, "first-secret");
-    const secondSource = join(stateDir, "second-secret");
-    writeFileSync(firstSource, "first");
-    writeFileSync(secondSource, "second");
-    const vault = fakeVault({
-      hasEntry: () => true,
-      resolve: () => ({
-        userId: "key",
-        displayName: "key",
-        dir: stateDir,
-        env: {},
-        mounts: [
-          { source: firstSource, target: "/root/.config" },
-          { source: secondSource, target: "/root/.config/gh" },
-        ],
-      }),
-    });
-    const resolver = new ActorExecutionResolver(vault, undefined, workspace());
-
-    await expect(
-      resolver.resolve({ userId: "U123", address: createOfficeAddress("slack", "C123") }),
-    ).rejects.toThrow(/overlaps vault target/);
   });
 });

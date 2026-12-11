@@ -2,7 +2,9 @@
 
 import "./observability/instrument.js";
 
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { RUN_CREDENTIALS_DIR } from "./harness/execution-resolver.js";
 import type { MessagingBot } from "./types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
@@ -253,6 +255,7 @@ try {
 const workspace = createWorkspace({ root: workingDir, stateDir });
 
 const vaultManager = new FileVaultManager(stateDir);
+rmSync(join(stateDir, RUN_CREDENTIALS_DIR), { recursive: true, force: true });
 if (vaultManager.isEnabled()) {
   console.log("  Vault system enabled. Conversation-scoped credential routing active.");
 }

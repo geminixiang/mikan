@@ -77,11 +77,6 @@ import {
 } from "../portal-shell.js";
 import { PRODUCT_NAME } from "../../messages.js";
 import { resolveWorkspaceProjection } from "../../../office/projection.js";
-import {
-  DEFAULT_SHARED_PROFILE_READ_ONLY,
-  canWriteVault,
-  sharedVaultKey,
-} from "../../../vault/index.js";
 import { modelKey, resolveAdminModelAccessStatuses } from "./provider-models.js";
 
 import type { AdminServices, EventSummary } from "./types.js";
@@ -212,8 +207,6 @@ async function routePostApiRequest(
       return serveConversationSlackUpdate(res, body, services, token);
     case "/admin/api/conversations/session-link":
       return serveConversationSessionLink(res, body, services, token);
-    case "/admin/api/conversations/login-link":
-      return serveConversationLoginLink(res, body, services, token);
     case "/admin/api/conversations/events/delete":
       return serveConversationEventDelete(res, body, services, token);
     case "/admin/api/mcp-servers/mutate":
@@ -744,50 +737,6 @@ async function serveConversationSessionLink(
     });
     const url = `${services.portalBaseUrl}/session?token=${encodeURIComponent(viewToken)}`;
     jsonRes(res, 200, { ok: true, url });
-  } catch (err) {
-    jsonRes(res, 500, { error: errorMessage(err) });
-  }
-}
-
-function serveConversationLoginLink(
-  res: ServerResponse,
-  body: Record<string, unknown>,
-  services: AdminServices,
-  token: AdminToken,
-): void {
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
-  if (!services.portalBaseUrl) {
-    jsonRes(res, 503, { error: "Portal URL not configured." });
-    return;
-  }
-  const sharedName = typeof body.sharedVault === "string" ? body.sharedVault.trim() : "";
-  let vaultId: string;
-  if (sharedName) {
-    const key = sharedVaultKey(sharedName);
-    if (!key) {
-      jsonRes(res, 400, { error: "Invalid shared vault name" });
-      return;
-    }
-    if (!canWriteVault(services.workspace.stateDir, key)) {
-      jsonRes(res, 403, { error: DEFAULT_SHARED_PROFILE_READ_ONLY });
-      return;
-    }
-    vaultId = key;
-  } else {
-    vaultId = office.key;
-  }
-  try {
-    const { token: linkToken } = services.linkTokenStore.create({
-      platform: token.platform,
-      platformUserId: token.platformUserId,
-      conversationId: office.address.conversationId,
-      vaultId,
-      providerId: "",
-      ownVault: false,
-    });
-    const url = `${services.portalBaseUrl}/link?token=${encodeURIComponent(linkToken)}`;
-    jsonRes(res, 200, { ok: true, url, vaultId });
   } catch (err) {
     jsonRes(res, 500, { error: errorMessage(err) });
   }

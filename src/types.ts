@@ -95,7 +95,6 @@ export interface MessagingInfo {
 export interface ConversationEvent {
   type: string;
   address: OfficeAddress;
-  vaultConversationId?: string;
   conversationKind: ConversationKind;
   ts: string;
   thread_ts?: string;

@@ -136,7 +136,6 @@ describe("InMemoryLinkTokenStore", () => {
       conversationId: "D1",
       vaultId: "vault1",
       providerId: "github",
-      ownVault: false,
     });
     const second = store.create({
       platform: "slack",
@@ -144,7 +143,6 @@ describe("InMemoryLinkTokenStore", () => {
       conversationId: "D1",
       vaultId: "vault1",
       providerId: "github",
-      ownVault: false,
     });
 
     expect(store.peek(first.token)).toBeUndefined();
@@ -159,7 +157,6 @@ describe("InMemoryLinkTokenStore", () => {
       conversationId: "D1",
       vaultId: "vault1",
       providerId: "",
-      ownVault: false,
     });
     expect(store.consume(t.token)).toMatchObject({ vaultId: "vault1" });
     expect(store.consume(t.token)).toBeUndefined();
@@ -175,7 +172,6 @@ describe("InMemoryLinkTokenStore", () => {
       conversationId: "D1",
       vaultId: "vault1",
       providerId: "",
-      ownVault: false,
     });
 
     vi.setSystemTime(new Date("2026-01-01T00:16:00Z"));

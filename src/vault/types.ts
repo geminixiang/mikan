@@ -1,44 +1,27 @@
-export interface ResolvedVaultMount {
-  source: string;
-  target: string;
-}
-
 export interface ResolvedVault {
-  mounts: ResolvedVaultMount[];
   env: Record<string, string>;
 }
 
-export type CredentialIdentity = "sender" | "shared" | "none";
+export type CredentialSource = "sender" | "shared";
 
-export interface PersonalCredential {
-  id: string;
-  label: string;
-  tools: string;
-  oauthServiceId: string;
-  secretEnv: string;
-  tokenEnv: string;
-  loginEnv: string;
-  runEnv: readonly string[];
+interface CredentialFile {
+  relativePath: string;
   envKeys: readonly string[];
 }
 
-export interface VaultInjection {
-  env?: Record<string, string>;
-  mounts: ResolvedVaultMount[];
+export interface CredentialFamily {
+  id: string;
+  label: string;
+  envKeys: readonly string[];
+  files?: readonly CredentialFile[];
+  oauthServiceId?: string;
 }
 
 export interface VaultManager {
-  hasEntry(key: string): boolean;
-  canWrite(key: string): boolean;
-  resolve(userId: string): ResolvedVault | undefined;
   isEnabled(): boolean;
+  resolve(key: string): ResolvedVault | undefined;
+  readFile(key: string, relativePath: string): string | undefined;
   upsertEnv(key: string, env: Record<string, string>, remove?: readonly string[]): void;
-  deleteEnvKey(key: string, envKey: string): boolean;
-  upsertFile(key: string, relativePath: string, content: string, targetPath?: string): void;
-  listSharedVaults(): string[];
-  deleteSharedVault(name: string): boolean;
-  copySharedVaultTo(
-    name: string,
-    targetKey: string,
-  ): { filesCopied: number; envKeysCopied: number };
+  upsertFile(key: string, relativePath: string, content: string): void;
+  deleteFile(key: string, relativePath: string): void;
 }

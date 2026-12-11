@@ -351,7 +351,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       platformUserId: event.user,
       platformUserName: context.message.userName,
       conversationId: event.address.conversationId,
-      vaultConversationId: event.vaultConversationId,
       sessionKey,
       commandText: event.text,
       privateConversation: isPrivateConversation(event),

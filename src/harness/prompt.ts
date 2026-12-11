@@ -1,9 +1,8 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync, lstatSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { ConversationMessage, PinnedDirectory, SenderAuthority } from "../types.js";
-import { PERSONAL_CREDENTIALS } from "../vault/personal-credentials.js";
-import type { CredentialIdentity, PersonalCredential } from "../vault/types.js";
+import type { ConversationMessage, PinnedDirectory } from "../types.js";
+import type { CredentialSource } from "../vault/types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";
@@ -362,37 +361,26 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 `;
 }
 
-function credentialLine(
-  credential: PersonalCredential,
-  identity: CredentialIdentity | undefined,
-  authority: SenderAuthority | undefined,
-): string {
-  const { label, tools } = credential;
-  if (identity === "sender") {
-    return `${label}: ${tools} use the token the sender linked through mikan's ${label} login with \`/login\`, so they act as that ${label} account and what you change there appears under it.`;
-  }
-  const available =
-    identity === "shared"
-      ? `${tools} use the deployment's shared ${label} token, which may be read-only`
-      : `no ${label} token is available`;
-  if (authority !== "own_message") {
-    return `${label}: this run was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command), so it never acts as a person; ${available}.`;
-  }
-  return `${label}: this run does not act as the sender; ${available}. When the sender needs a change in ${label} made as themselves, or ${label} refuses one, tell them to send \`/login\` to the bot in a direct message and link their ${label} account, then ask again so it runs as them.`;
+function labelsFrom(sources: Record<string, CredentialSource>, source: CredentialSource): string {
+  const labels = Object.keys(sources).filter((label) => sources[label] === source);
+  return labels.toSorted().join(", ") || "none";
 }
 
 function buildCredentialsPrompt({ credentials }: BuildSystemPromptOptions): string {
-  const labels = PERSONAL_CREDENTIALS.map((credential) => credential.label).join(", ");
-  const lines = credentials
-    ? PERSONAL_CREDENTIALS.map((credential) =>
-        credentialLine(credential, credentials.identities[credential.id], credentials.authority),
-      )
-    : [];
-  return [
+  const lines = [
     "## Credentials",
-    `${labels} tokens reach you only as environment variables of this run; other credentials may also be mounted as files. Never copy a token, an environment value, or a mounted credential file into another file (\`gh auth login\`, \`.git-credentials\`, \`.netrc\`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.`,
-    ...lines,
-  ].join("\n");
+    "Service credentials reach you only as environment variables of this run, and credential files under `/run/mikan/credentials/` that exist only during the run. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md): this conversation's sandbox and files outlive the run and are shared by everyone who talks here.",
+  ];
+  if (!credentials) return lines.join("\n");
+  lines.push(
+    `The sender's own accounts, linked with \`/login\`: ${labelsFrom(credentials.sources, "sender")}. The deployment's shared accounts, which may be least-privilege: ${labelsFrom(credentials.sources, "shared")}. Other services have no credentials in this run.`,
+  );
+  lines.push(
+    credentials.authority === "own_message"
+      ? "When the sender needs something done as themselves in a service listed as shared or missing, or the service refuses it, tell them to send `/login` to the bot in a direct message and link that account, then ask again."
+      : "This run was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command), so it never uses a person's own accounts.",
+  );
+  return lines.join("\n");
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {
