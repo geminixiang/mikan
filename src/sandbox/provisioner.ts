@@ -37,6 +37,9 @@ import { errorMessage, isRecord } from "../unknown-values.js";
 import type { DockerExecFile } from "./types.js";
 import { containerEngine } from "./engine.js";
 
+const ENGINE_QUERY_TIMEOUT_MS = 30_000;
+const QUICK_ENGINE_COMMANDS = new Set(["ps", "inspect", "kill", "rm", "network"]);
+
 interface ReconcileRetry {
   attempts: number;
   delayMs: number;
@@ -61,6 +64,7 @@ export class DockerContainerManager {
   private readonly execFileImpl: DockerExecFile;
   private readonly configuredEngine: string | undefined;
   private readonly timeZone: string;
+  private readonly engineTimeoutMs: number;
   private imagePull?: Promise<void>;
 
   constructor(
@@ -71,14 +75,34 @@ export class DockerContainerManager {
     this.execFileImpl = options.execFileImpl ?? execFileAsync;
     this.configuredEngine = options.engine;
     this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    this.engineTimeoutMs = options.engineTimeoutMs ?? ENGINE_QUERY_TIMEOUT_MS;
   }
 
   get engine(): string {
     return this.configuredEngine ?? containerEngine();
   }
 
-  private run(args: string[]): Promise<{ stdout: string }> {
-    return this.execFileImpl(this.engine, args);
+  private async run(args: string[]): Promise<{ stdout: string }> {
+    if (!QUICK_ENGINE_COMMANDS.has(args[0] ?? "")) return this.execFileImpl(this.engine, args);
+    const controller = new AbortController();
+    const timedOut = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(controller.signal.reason));
+    });
+    const timer = setTimeout(
+      () =>
+        controller.abort(
+          new Error(`${this.engine} ${args[0]} timed out after ${this.engineTimeoutMs} ms`),
+        ),
+      this.engineTimeoutMs,
+    );
+    try {
+      return await Promise.race([
+        this.execFileImpl(this.engine, args, { signal: controller.signal }),
+        timedOut,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   static containerName(containerKey: string): string {

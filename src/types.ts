@@ -303,6 +303,7 @@ export interface DockerContainerManagerOptions {
   limits?: ResourceLimits;
   execFileImpl?: DockerExecFile;
   timeZone?: string;
+  engineTimeoutMs?: number;
 }
 
 export interface ExecutionPlan {

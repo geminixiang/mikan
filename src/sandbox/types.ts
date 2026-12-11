@@ -22,7 +22,11 @@ export interface RuntimePathContext {
   runtimeToHostPath?: (runtimePath: string) => string;
 }
 
-export type DockerExecFile = (file: string, args: string[]) => Promise<{ stdout: string }>;
+export type DockerExecFile = (
+  file: string,
+  args: string[],
+  options?: { signal?: AbortSignal },
+) => Promise<{ stdout: string }>;
 
 export type DesktopStart = "ready" | "outdated-image" | "stopped";
 

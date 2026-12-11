@@ -209,7 +209,7 @@ function lines(values: string[]): string {
   return values.map((value) => `${value}\n`).join("");
 }
 
-function manager(engine: FakeEngine, options: { limits?: object } = {}) {
+function manager(engine: FakeEngine, options: { limits?: object; engineTimeoutMs?: number } = {}) {
   return new DockerContainerManager(IMAGE, {
     ...options,
     engine: "docker",
@@ -818,6 +818,28 @@ describe("DockerContainerManager", () => {
       );
       expect(engine.callsOf("ps").length).toBeGreaterThanOrEqual(3);
     });
+
+    test.each(["ps", "inspect", "rm"])(
+      "an engine that hangs on %s is killed at the per-call timeout and counts as a failure",
+      async (command) => {
+        const engine = new FakeEngine();
+        legacy(engine);
+        engine.holds.set(command, new Promise(() => {}));
+
+        await expect(
+          manager(engine, { engineTimeoutMs: 5 }).reconcile("/srv/a/workspace", fast),
+        ).rejects.toThrow(
+          command === "rm"
+            ? /Failed to remove container mikan-sandbox-slack-old\) after 3 attempts/
+            : new RegExp(`docker ${command} timed out after 5 ms\\) after 3 attempts`),
+        );
+        const signals = engine.exec.mock.calls
+          .filter(([, args]) => args[0] === command)
+          .map(([, , options]) => options?.signal);
+        expect(signals.length).toBeGreaterThanOrEqual(1);
+        expect(signals.every((signal) => signal?.aborted)).toBe(true);
+      },
+    );
 
     test("a removal the engine does not carry out is not taken as done", async () => {
       const engine = new FakeEngine();
