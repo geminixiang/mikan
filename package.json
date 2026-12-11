@@ -121,6 +121,7 @@
   "knip": {
     "entry": [
       "src/main.ts!",
+      "src/infrastructure/owned-file-io.ts!",
       "src/observability/instrument.ts!"
     ],
     "ignore": [

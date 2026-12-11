@@ -4,7 +4,7 @@ import { prepareOpenConnector } from "../vault/connector-binding/transport.js";
 import {
   adminToken,
   endpoint,
-  fixtureStateDir,
+  fixtureJournalFiles,
   openConnectorFixture,
   ownerA,
 } from "./fixtures/open-connector/dispatch.js";
@@ -16,7 +16,7 @@ async function admittedWork() {
     endpoint,
     adminToken,
     fetch,
-    stateDir: fixtureStateDir(),
+    journalFiles: fixtureJournalFiles(),
   });
   fetch.mockClear();
   const work = Object.freeze({});

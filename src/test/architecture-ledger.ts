@@ -145,17 +145,6 @@ export const LEDGER: LedgerCause[] = [
     ],
   },
   {
-    id: "vault-files",
-    milestone: "M1-c3",
-    lead: "170 · Vault",
-    reason: "The pinned mint journal chooses its own filesystem targets.",
-    exit: "Vault storage is bound through ownedFiles before use.",
-    keys: [
-      "import src/vault/connector-binding/journal.ts -> src/file-guards.ts#atomicWritePrivateFile",
-      "import src/vault/connector-binding/journal.ts -> src/file-guards.ts#readSmallTextFileNoFollowIfExists",
-    ],
-  },
-  {
     id: "office-files",
     milestone: "M1-c2",
     lead: "8 · Office",

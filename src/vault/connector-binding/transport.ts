@@ -25,7 +25,7 @@ interface ConnectorEndpoint {
 }
 
 interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
-  stateDir: string;
+  journalFiles: Parameters<typeof mintJournal>[0];
 }
 
 interface BindOpenConnectorOptions {
@@ -345,7 +345,7 @@ async function mintScopedToken(endpoint: Endpoint, journal: Journal, action: Gra
 
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
-  const journal = mintJournal(options.stateDir, endpoint.url);
+  const journal = mintJournal(options.journalFiles, endpoint.url);
   await reconcileMints(endpoint, journal);
   if ((await tokenInventory(endpoint)).length) {
     throw new Error(

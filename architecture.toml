@@ -897,33 +897,30 @@ id = "infrastructure-owned-files-read"
 name = "ownedFiles.read"
 owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
-contract = []
-planned = ["ownedFiles.read(relativeRef)"]
-consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
-witness = "`file-guards.ts:54–111,191–206`; `file-guards.test.ts`"
-tests = ["src/test/file-guards.test.ts"]
+contract = ["src/infrastructure/types.ts#OwnedFileRead"]
+consumers = ["vault"]
+witness = "Vault's pinned file policy; no raw path, root or mode selection"
+tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
 id = "infrastructure-owned-files-write-atomic"
 name = "ownedFiles.writeAtomic"
 owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
-contract = []
-planned = ["ownedFiles.writeAtomic(relativeRef, bytes)"]
-consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
-witness = "`file-guards.ts:54–111,191–206`; `file-guards.test.ts`"
-tests = ["src/test/file-guards.test.ts"]
+contract = ["src/infrastructure/types.ts#OwnedFileWrite"]
+consumers = ["vault"]
+witness = "Vault's pinned file policy; no raw path, root or mode selection"
+tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
 id = "infrastructure-owned-files-append"
 name = "ownedFiles.append"
 owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
-contract = []
-planned = ["ownedFiles.append(relativeRef, bytes)"]
-consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
-witness = "`file-guards.ts:54–111,191–206`; `file-guards.test.ts`"
-tests = ["src/test/file-guards.test.ts"]
+contract = ["src/infrastructure/types.ts#OwnedFileAppend"]
+consumers = ["vault"]
+witness = "Vault's pinned file policy; no raw path, root or mode selection"
+tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
 id = "infrastructure-log-info"

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { bindOwnedFiles } from "../../../../dist/infrastructure/owned-files.js";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -72,7 +73,14 @@ const providerLoader = {
   },
 };
 const db = new SqliteRuntimeDatabase(":memory:");
-const stateDir = mkdtempSync(join(tmpdir(), "mikan-oc-pinned-"));
+const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-oc-pinned-"));
+const journal = bindOwnedFiles(stateDir, [
+  {
+    ref: "open-connector-mint-intents.json",
+    modes: ["read", "writeAtomic"],
+    maxBytes: 4 * 1024 * 1024,
+  },
+]);
 try {
   const credential = (apiKey) => ({
     authType: "api_key",
@@ -112,7 +120,7 @@ try {
       bearer = request.headers.get("authorization");
     return app.fetch(request);
   };
-  const config = { endpoint, adminToken, fetch, stateDir };
+  const config = { endpoint, adminToken, fetch, journalFiles: journal.files };
   await assert.rejects(prepareOpenConnector(config), /runtime authentication is not enforced/);
   app = makeApp("separate-bootstrap-not-issued-to-Mikan");
   const deployment = await prepareOpenConnector(config);
@@ -170,5 +178,6 @@ try {
   );
 } finally {
   db.close();
+  journal.close();
   rmSync(stateDir, { recursive: true, force: true });
 }

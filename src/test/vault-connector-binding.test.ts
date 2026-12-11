@@ -8,7 +8,7 @@ import {
 import {
   adminToken,
   endpoint,
-  fixtureStateDir,
+  fixtureJournalFiles,
   openConnectorFixture,
   ownerA,
   ownerB,
@@ -50,7 +50,7 @@ async function setup() {
     }
     return oc.fetch(request);
   });
-  const config = { endpoint, adminToken, fetch, stateDir: fixtureStateDir() };
+  const config = { endpoint, adminToken, fetch, journalFiles: fixtureJournalFiles() };
   const deployment = await prepareOpenConnector(config);
   fetch.mockClear();
   return { oc, config, options: { deployment }, fetch, bearer: () => lastBearer };

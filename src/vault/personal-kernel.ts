@@ -50,6 +50,7 @@ interface Family {
   }>[];
 }
 interface Options extends ParametersOfJournal {
+  journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
   catalog: readonly Family[];
   onWorkClose(work: object, cleanup: () => Promise<void>): void;

@@ -1,13 +1,26 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { bindOwnedFiles } from "../../../infrastructure/owned-files.js";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
 
-export function fixtureStateDir(): string {
+function fixtureStateDir(): string {
   const path = mkdtempSync(join(tmpdir(), "mikan-oc-"));
   onTestFinished(() => rmSync(path, { recursive: true, force: true }));
   return path;
+}
+
+export function fixtureJournalFiles(dir = fixtureStateDir()) {
+  const pin = bindOwnedFiles(realpathSync(dir), [
+    {
+      ref: "open-connector-mint-intents.json",
+      modes: ["read", "writeAtomic"],
+      maxBytes: 4 * 1024 * 1024,
+    },
+  ]);
+  onTestFinished(pin.close);
+  return pin.files;
 }
 
 export const adminToken = "test-admin-canary";
