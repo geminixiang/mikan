@@ -104,12 +104,55 @@ test("refuses open MCP and an unproven deployment with pre-existing runtime reco
   expect(oc.dispatches).toEqual([]);
 });
 
+test("a 401 from an administrative path cannot prove that the actual MCP handler is protected", async () => {
+  const { config, fetch, oc } = setup(false);
+  await expect(
+    prepareOpenConnector({ ...config, endpoint: new URL("/api/runtime-policy", endpoint).href }),
+  ).rejects.toThrow(/must target \/mcp/);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(oc.dispatches).toEqual([]);
+});
+
+test("startup requires rejection of an invalid bearer, not just a missing Authorization header", async () => {
+  const { config, oc, fetch, issued } = setup(false);
+  const probes: (string | null)[] = [];
+  fetch.mockImplementation(async (url, init) => {
+    if (String(url) !== endpoint) return oc.fetch(url, init);
+    const auth = new Headers(init?.headers).get("authorization");
+    probes.push(auth);
+    return auth ? oc.fetch(url, init) : new Response(null, { status: 401 });
+  });
+  await expect(prepareOpenConnector(config)).rejects.toThrow(/runtime authentication/i);
+  expect(probes).toEqual([null, expect.stringMatching(/^Bearer oct_invalid-/)]);
+  expect(issued.size).toBe(0);
+});
+
+test("a lost mint reply revokes the bearer before the bind rejects when the issuer is reachable", async () => {
+  const { bind, oc, switches, issued } = setup();
+  const { work, port } = await bind();
+  switches.loseMintResponse = true;
+  await expect(port.select(work)).rejects.toThrow(/token administration failed/);
+  const token = [...issued.values()][0]!;
+  expect(token).toBeDefined();
+  expect(await rawAction(oc.fetch, token, rawRead)).toBe(401);
+});
+
 test("bind refuses MCP that becomes open after the zero-token startup check", async () => {
   const { bind, oc, issued } = setup();
   const { work, port } = await bind();
   oc.settings.independentAuth = false;
   await expect(port.select(work)).rejects.toThrow(/runtime authentication/i);
   expect(issued.size).toBe(0);
+});
+
+test("restart rechecks independent auth after removing records that masked configuration drift", async () => {
+  const { bind, config, oc, issued } = setup();
+  const { work, port } = await bind();
+  await port.select(work);
+  oc.settings.independentAuth = false;
+  await expect(prepareOpenConnector(config)).rejects.toThrow(/runtime authentication/i);
+  expect(issued.size).toBe(2);
+  expect(oc.dispatches).toEqual([]);
 });
 
 test("a missing inventory record does not erase an intent for a delayed commit", async () => {
