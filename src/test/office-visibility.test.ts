@@ -90,6 +90,16 @@ describe("resolveOfficeVisibility", () => {
 });
 
 describe("resolveWorkspaceProjection", () => {
+  test("a persisted public label alone never exposes another office's files", () => {
+    const viewer = office("D-viewer", "im");
+    const other = office("C-legacy", "public_channel");
+    const projection = resolveWorkspaceProjection(viewer);
+
+    expect(projection.mounts.map((mount) => mount.source)).toContain(viewer.dir);
+    expect(projection.mounts.map((mount) => mount.source)).not.toContain(other.dir);
+    expect(projection.readableConversationIds).not.toContain("C-legacy");
+  });
+
   test("a public office: own dir rw, other public offices ro, global knowledge rw", () => {
     const own = office("C1", "public_channel");
     const otherPublic = office("C2", "public_channel");

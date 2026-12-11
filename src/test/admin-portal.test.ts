@@ -131,15 +131,15 @@ describe("admin conversation scope", () => {
     );
   });
 
-  test("a requested id stays on the token's platform unless one is named", () => {
+  test("a valid foreign office cannot replace the token's office", () => {
     const { workspace, res } = scopeHarness();
     expect(
       officeFromQuery(res, workspace, queryUrl({ conversationId: " 900100 " }), token)?.address,
-    ).toEqual(createOfficeAddress("slack", "900100"));
+    ).toBeUndefined();
     expect(
       officeFromBody(res, workspace, { conversationId: "900100", platform: "discord" }, token)
         ?.address,
-    ).toEqual(createOfficeAddress("discord", "900100"));
+    ).toBeUndefined();
   });
 
   test("rejects invalid ids and platforms with 403 and no office", () => {

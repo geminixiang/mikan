@@ -250,7 +250,7 @@ describe("Admin skills mutation API", () => {
     );
   });
 
-  test("creates a global skill", async () => {
+  test("an office admin cannot widen a skill write to the installation", async () => {
     const created = await post("/admin/api/skills/mutate", {
       action: "save",
       scope: "global",
@@ -261,11 +261,9 @@ describe("Admin skills mutation API", () => {
       content: "Follow the team style guide.",
       conversationId: CONVERSATION_ID,
     });
-    expect(created.status).toBe(200);
-
     const path = join(workspaceDir, "skills", "team-norms", "SKILL.md");
-    expect(existsSync(path)).toBe(true);
-    expect(readFileSync(path, "utf-8")).toContain("Use when discussing team conventions");
+    expect(existsSync(path)).toBe(false);
+    expect(created.status).toBe(403);
   });
 
   test("edits an existing skill in place", async () => {
