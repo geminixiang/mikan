@@ -34,6 +34,7 @@ import {
   assertSessionKeyBelongsToConversation,
   deriveSessionKey,
   threadSuffixOf,
+  makeThreadSessionKey,
 } from "../sessions/session-key.js";
 import {
   formatNothingRunning,
@@ -43,6 +44,12 @@ import {
 } from "../adapters/messages.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
+import {
+  mountLiveReceipts,
+  type LiveReceiptOptions,
+  type ReceiptInput,
+  type ReceiptRun,
+} from "./live-receipts.js";
 
 type ConversationState = ConversationRuntimeState;
 
@@ -87,10 +94,14 @@ async function postAbortNotice(
   bot.logBotResponse?.(conversationId, text, ts, thread);
 }
 
-export function createConversationRuntime(
+export function createConversationRuntime<H, C>(
   options: ConversationRuntimeOptions,
+  intake?: Omit<LiveReceiptOptions<H, C>, "consume">,
 ): ConversationRuntime {
-  return new ConversationRuntimeImpl(options);
+  return new ConversationRuntimeImpl(
+    options,
+    intake ? (consume) => mountLiveReceipts({ ...intake, consume }) : undefined,
+  );
 }
 
 class ConversationRuntimeImpl implements ConversationRuntime {
@@ -100,9 +111,67 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   private readonly commandHandlers: readonly CommandHandler[];
   private isShuttingDown = false;
 
-  constructor(private readonly options: ConversationRuntimeOptions) {
+  constructor(
+    private readonly options: ConversationRuntimeOptions,
+    mount?: (consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<string>) => void,
+  ) {
     this.commandServices = { ...options, runtime: this };
     this.commandHandlers = defaultCommandHandlers(options.models);
+    mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
+  }
+
+  private async consumeLiveReceipt(input: ReceiptInput, actual: ReceiptRun): Promise<string> {
+    const { platform, conversationId, thread, workId, userId } = actual;
+    if (platform !== "slack" && platform !== "discord" && platform !== "telegram")
+      throw new Error("Unsupported private receipt");
+    const address = { platform, conversationId } satisfies OfficeAddress;
+    const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
+    let response = "";
+    await this.sessions.enqueue(address, sessionKey, async () => {
+      if (this.isShuttingDown || !actual.current())
+        throw new Error("Private work is no longer current");
+      const lease = await this.acquireState({ address, sessionKey, trustModel: "membership" });
+      try {
+        if (!actual.current()) throw new Error("Private work is no longer current");
+        const message: ConversationMessage = {
+          id: actual.occurrence,
+          requestId: workId,
+          address,
+          sessionKey,
+          conversationKind: "direct",
+          threadTs: thread ?? undefined,
+          userId,
+          text: input.text,
+          attachments: [...input.attachments],
+        };
+        await this.sessions.settle(lease.state, async () => {
+          await lease.state.runner.run(
+            message,
+            {
+              respond: async (text) => {
+                response += text;
+              },
+              replaceResponse: async (text) => {
+                response = text;
+              },
+              deleteResponse: async () => {
+                response = "";
+              },
+              setTyping: async () => {},
+              setWorking: async () => {},
+              respondDiagnostic: async () => {},
+              uploadFile: async () => {
+                throw new Error("No receipt-bound attachment upload");
+              },
+            },
+            { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
+          );
+        });
+      } finally {
+        lease.release();
+      }
+    });
+    return response;
   }
 
   isRunning(address: OfficeAddress, sessionKey: string): boolean {

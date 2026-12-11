@@ -209,6 +209,14 @@ function journalOperations({
   bind,
 }: JournalOperations) {
   return Object.freeze({
+    recorded(platform: string, installation: string, office: string, occurrence: string) {
+      return (
+        !isClosed() &&
+        !!db
+          .prepare("SELECT 1 FROM receipts WHERE occurrence=?")
+          .get(JSON.stringify([platform, installation, office, occurrence]))
+      );
+    },
     start(
       receipt: Receipt,
       input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }> = {

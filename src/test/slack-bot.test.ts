@@ -2189,11 +2189,13 @@ describe("SlackMessagingBot attachments", () => {
     download.resolve(new Response("clip"));
 
     await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-    const localPath = `${C123_OFFICE}/attachments/1001000_clip.mov`;
-    expect(vi.mocked(handler.handleEvent).mock.calls[0]?.[0]).toMatchObject({
-      attachments: [{ original: "clip.mov", localPath }],
-    });
-    expect(readFileSync(join(workingDir, localPath), "utf-8")).toBe("clip");
+    const files = vi.mocked(handler.handleEvent).mock.calls[0]?.[0].attachments;
+    expect(files).toEqual([
+      { name: "clip.mov", workspaceFile: expect.stringMatching(/^attachment-[\w-]+-clip\.mov$/) },
+    ]);
+    expect(readFileSync(join(workingDir, C123_OFFICE, files![0]!.workspaceFile), "utf-8")).toBe(
+      "clip",
+    );
   });
 
   test("never sends the bot token to a host outside Slack", async () => {

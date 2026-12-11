@@ -3,7 +3,6 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { saveIncomingAttachments } from "../adapters/shared.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
 
@@ -28,10 +27,10 @@ afterEach(() => {
 });
 
 describe("saveIncomingAttachments", () => {
-  test("owns the attachment convention: sanitized timestamped names, office-relative paths", async () => {
+  test("owns the attachment convention: sanitized receipt-specific names, office-relative paths", async () => {
     const { office } = makeOffice();
 
-    const { saved, failed } = await saveIncomingAttachments(office, [
+    const { saved, failed } = await office.receiveFiles([
       {
         name: "my report (final).pdf",
         timestampMs: 1234567890123,
@@ -42,18 +41,18 @@ describe("saveIncomingAttachments", () => {
     expect(failed).toEqual([]);
     expect(saved).toEqual([
       {
-        original: "my report (final).pdf",
-        localPath: `${office.key}/attachments/1234567890123_my_report__final_.pdf`,
+        name: "my report (final).pdf",
+        workspaceFile: expect.stringMatching(/^attachment-.*-my_report__final_\.pdf$/),
       },
     ]);
-    const onDisk = join(office.attachmentsDir, "1234567890123_my_report__final_.pdf");
+    const onDisk = join(office.dir, saved[0]!.workspaceFile);
     expect(readFileSync(onDisk, "utf-8")).toBe("content");
   });
 
   test("partitions failures without losing successful downloads", async () => {
     const { office } = makeOffice();
 
-    const { saved, failed } = await saveIncomingAttachments(office, [
+    const { saved, failed } = await office.receiveFiles([
       { name: "good.txt", download: (destPath) => writeFile(destPath, "ok") },
       {
         name: "bad.txt",
@@ -62,7 +61,7 @@ describe("saveIncomingAttachments", () => {
     ]);
 
     expect(saved).toEqual([
-      { original: "good.txt", localPath: expect.stringMatching(/\/attachments\/\d+_good\.txt$/) },
+      { name: "good.txt", workspaceFile: expect.stringMatching(/^attachment-.*-good\.txt$/) },
     ]);
     expect(failed).toEqual([{ name: "bad.txt", error: expect.any(Error) }]);
   });
@@ -71,18 +70,18 @@ describe("saveIncomingAttachments", () => {
     const { office } = makeOffice();
     expect(existsSync(office.dir)).toBe(false);
 
-    await saveIncomingAttachments(office, [
+    await office.receiveFiles([
       { name: "first.txt", download: (destPath) => writeFile(destPath, "x") },
     ]);
 
     expect(lstatSync(office.dir).isDirectory()).toBe(true);
-    expect(lstatSync(office.attachmentsDir).isDirectory()).toBe(true);
+    expect(existsSync(office.stateDir)).toBe(true);
   });
 
   test("no items: no office materialization, no directories", async () => {
     const { office } = makeOffice();
 
-    const outcome = await saveIncomingAttachments(office, []);
+    const outcome = await office.receiveFiles([]);
 
     expect(outcome).toEqual({ saved: [], failed: [] });
     expect(existsSync(office.dir)).toBe(false);

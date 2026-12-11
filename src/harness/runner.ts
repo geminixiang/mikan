@@ -5,7 +5,6 @@ import { SessionStore } from "../sessions/session-store.js";
 import type { ThreadRootMessage } from "../runtime/types.js";
 import { MikanAgentSession, DEFAULT_EVENT_BUDGET } from "./session.js";
 import { createMikanTools } from "./tools/index.js";
-import { readRuntimeFile } from "./tools/attach.js";
 import { createHistoryTool } from "./tools/history.js";
 import { withSecretRedaction } from "./tools/secret-redaction.js";
 import { mkdir } from "node:fs/promises";
@@ -189,7 +188,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
 }
 
 async function prepareRunContext(params: PrepareRunParams): Promise<PreparedRunContext> {
-  const { message, platform, office, execution } = params;
+  const { message, platform, office } = params;
   const sessionConversation = conversationIdOf(message.sessionKey);
   await mkdir(join(office.dir, "scratch"), { recursive: true });
   const { pathContext, memory, systemPrompt, triggerAttribution } =
@@ -206,13 +205,7 @@ async function prepareRunContext(params: PrepareRunParams): Promise<PreparedRunC
   );
   log.logInfo(`Channels: ${platform.channels.length}, Users: ${platform.users.length}`);
 
-  const { userMessage, imageAttachments } = await buildPromptPayload(
-    message,
-    pathContext.runtimeWorkspaceRoot,
-    pathContext,
-    async (runtimePath) =>
-      Buffer.from(await readRuntimeFile(execution.env(), runtimePath)).toString("base64"),
-  );
+  const { userMessage, imageAttachments } = await buildPromptPayload(message);
   const turnInstructions = buildTurnInstructions(eventRunName(message.id));
   const finalUserMessage = turnInstructions ? `${turnInstructions}\n\n${userMessage}` : userMessage;
   return {

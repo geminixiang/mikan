@@ -1,6 +1,6 @@
 import type { IngressIdentity } from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
-import type { Attachment, ConversationKind, OfficeAddress } from "../../office/types.js";
+import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../../office/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 
@@ -65,7 +65,7 @@ export interface SlackEvent {
   user: string;
   text: string;
   files?: Array<{ name?: string; url_private_download?: string; url_private?: string }>;
-  attachments?: Attachment[];
+  attachments?: PublishedAttachment[];
   sessionKey?: string;
   requestId?: string;
 }

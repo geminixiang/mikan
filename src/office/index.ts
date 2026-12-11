@@ -177,6 +177,8 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         logPath: join(dir, OFFICE_LOG_FILENAME),
         stateDir: conversationStateDir,
         workspace,
+        receiveFiles: (items: readonly IncomingAttachment[]) =>
+          saveIncomingAttachments(office, items),
         ensure(): string {
           if (!recorded.has(key)) {
             registry ??= new OfficeRegistry(stateDir);
@@ -207,6 +209,9 @@ function ensureRegularOfficeDirectory(dir: string): void {
     throw new Error(`Office directory must be a regular non-symlink directory: ${dir}`);
   }
 }
+
+import { saveIncomingAttachments } from "./receipt-files.js";
+import type { IncomingAttachment } from "./types.js";
 
 const REGISTRY_VERSION = 1;
 const REGISTRY_FILENAME = "office-registry.json";

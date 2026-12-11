@@ -490,7 +490,7 @@ describe("message fields", () => {
   });
 
   test("attachments are populated from event", () => {
-    const attachments = [{ name: "file.txt", localPath: "/tmp/file.txt" }];
+    const attachments = [{ name: "file.txt", workspaceFile: "attachment-office-file.txt" }];
     const event = makeEvent({ attachments });
     const { message } = createTelegramAdapters(event, makeTelegramMessagingBot());
     expect(message.attachments).toEqual(attachments);

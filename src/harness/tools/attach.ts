@@ -83,7 +83,7 @@ export function normalizeAttachRuntimePath(
   return runtimePath;
 }
 
-export async function readRuntimeFile(
+async function readRuntimeFile(
   env: ExecutionEnv | undefined,
   runtimePath: string,
 ): Promise<Uint8Array> {

@@ -1,8 +1,7 @@
 import type { AdmissionBinding, Cause, Identity } from "../identity/types.js";
 import type {
-  Attachment,
+  PublishedAttachment,
   ConversationLogMessage,
-  LoggedAttachment,
   OfficeAddress,
   PlatformName,
 } from "../office/types.js";
@@ -136,17 +135,6 @@ export interface MagicWordIntakeOptions {
   scopeFallback: "top-level" | "always" | "never";
 }
 
-export interface IncomingAttachment {
-  name: string;
-  timestampMs?: number;
-  download(destPath: string): Promise<void>;
-}
-
-export interface SavedAttachments {
-  saved: Attachment[];
-  failed: { name: string; error: unknown }[];
-}
-
 export interface MessageIntakeOptions<TEvent extends ConversationEvent> {
   eventBase: TEvent;
   addressed: boolean;
@@ -154,7 +142,7 @@ export interface MessageIntakeOptions<TEvent extends ConversationEvent> {
   busyPolicy: "queue" | "reject";
   logEntryBase: ConversationLogMessage;
   log?: (entry: ConversationLogMessage) => void;
-  processAttachments: () => Promise<LoggedAttachment[]>;
+  processAttachments: () => Promise<PublishedAttachment[]>;
   queueKey: string;
   enqueue: (queueKey: string, work: () => Promise<void>) => QueueAdmission;
   react?: (emoji: string) => Promise<void>;

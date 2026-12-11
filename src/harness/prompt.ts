@@ -1,12 +1,10 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { existsSync, lstatSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { ConversationMessage } from "../runtime/types.js";
 import type { PinnedDirectory } from "../infrastructure/types.js";
-import type { RuntimePathContext } from "../sandbox/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";
-import { officeKey } from "../office/index.js";
 import type { WorkspaceProjection, Office } from "../office/types.js";
 import { formatHistoryLine, stripTriggerSignature } from "../sessions/history-line.js";
 import type { BuildSystemPromptOptions, ScratchListing } from "./types.js";
@@ -14,52 +12,6 @@ import type { BuildSystemPromptOptions, ScratchListing } from "./types.js";
 import { pinDirectoryNoFollow, readTextFileNoFollowIfExists } from "../file-guards.js";
 import * as log from "../log.js";
 import { eventRunName } from "../events/index.js";
-
-const IMAGE_MIME_TYPES: Record<string, string> = {
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  png: "image/png",
-  gif: "image/gif",
-  webp: "image/webp",
-};
-
-async function collectMessageAttachments(
-  message: ConversationMessage,
-  workspacePath: string,
-  pathContext?: RuntimePathContext,
-  readAttachment?: (runtimePath: string) => Promise<string>,
-): Promise<{ imageAttachments: ImageContent[]; nonImagePaths: string[] }> {
-  const imageAttachments: ImageContent[] = [];
-  const nonImagePaths: string[] = [];
-
-  for (const attachment of message.attachments || []) {
-    const runtimePath = `${workspacePath}/${attachment.localPath}`;
-    const hostPath = pathContext?.runtimeToHostPath?.(runtimePath) ?? runtimePath;
-    const mimeType = IMAGE_MIME_TYPES[attachment.localPath.toLowerCase().split(".").pop() || ""];
-
-    if (mimeType && existsSync(hostPath) && readAttachment) {
-      try {
-        imageAttachments.push({
-          type: "image",
-          mimeType,
-          data: await readAttachment(runtimePath),
-        });
-      } catch {
-        nonImagePaths.push(runtimePath);
-      }
-    } else {
-      nonImagePaths.push(runtimePath);
-    }
-  }
-
-  const conversationPath = posix.join(workspacePath, officeKey(message.address));
-  return {
-    imageAttachments,
-    nonImagePaths: nonImagePaths.map((path) =>
-      path.startsWith(`${conversationPath}/`) ? path.slice(conversationPath.length + 1) : path,
-    ),
-  };
-}
 
 const SCRATCH_LISTING_LIMIT = 30;
 const UNSAFE_FOLDER_NAME = /\p{Cc}/u;
@@ -108,12 +60,7 @@ function buildRuntimePaths(runtimeWorkspaceRoot: string, office: Office) {
   };
 }
 
-export async function buildPromptPayload(
-  message: ConversationMessage,
-  workspacePath: string,
-  pathContext?: RuntimePathContext,
-  readAttachment?: (runtimePath: string) => Promise<string>,
-): Promise<{
+export async function buildPromptPayload(message: ConversationMessage): Promise<{
   userMessage: string;
   imageAttachments: ImageContent[];
 }> {
@@ -123,18 +70,9 @@ export async function buildPromptPayload(
     threadTs: message.threadTs,
     text: message.text,
   });
-  const { imageAttachments, nonImagePaths } = await collectMessageAttachments(
-    message,
-    workspacePath,
-    pathContext,
-    readAttachment,
-  );
-
-  if (nonImagePaths.length > 0) {
-    userMessage += `\n\n<attachments>\n${nonImagePaths.join("\n")}\n</attachments>`;
-  }
-
-  return { userMessage, imageAttachments };
+  const paths = message.attachments?.map((file) => file.workspaceFile) ?? [];
+  if (paths.length) userMessage += `\n\n<attachments>\n${paths.join("\n")}\n</attachments>`;
+  return { userMessage, imageAttachments: [] };
 }
 
 function memorySection(

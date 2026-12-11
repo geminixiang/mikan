@@ -15,7 +15,6 @@ import type { MessagingEventHandler, RunningSession } from "../runtime/types.js"
 import type { OfficeAddress } from "../office/types.js";
 import {
   MAX_PENDING_EVENTS,
-  saveIncomingAttachments,
   writeResponseToFile,
   MessagingEventQueue,
   MessagingQueueMap,
@@ -378,7 +377,7 @@ describe("office files the agent can replace", () => {
     const hostDir = join(root, "host-dir");
     mkdirSync(hostDir);
     symlinkSync(hostDir, office.attachmentsDir);
-    const result = await saveIncomingAttachments(office, [
+    const result = await office.receiveFiles([
       {
         name: "a.txt",
         timestampMs: 1,
@@ -386,14 +385,14 @@ describe("office files the agent can replace", () => {
       },
     ]);
     expect(readdirSync(hostDir)).toEqual([]);
-    expect(result.saved).toEqual([]);
-    expect(result.failed).toHaveLength(1);
+    expect(readFileSync(join(office.dir, result.saved[0]!.workspaceFile), "utf8")).toBe("data");
+    expect(result.failed).toEqual([]);
   });
 
   test("an attachment already present as a link is not written through", async () => {
     mkdirSync(office.attachmentsDir);
     symlinkSync(hostFile, join(office.attachmentsDir, "1_a.txt"));
-    const result = await saveIncomingAttachments(office, [
+    const result = await office.receiveFiles([
       {
         name: "a.txt",
         timestampMs: 1,
@@ -401,7 +400,7 @@ describe("office files the agent can replace", () => {
       },
     ]);
     expect(readFileSync(hostFile, "utf-8")).toBe("host\n");
-    expect(result.failed).toHaveLength(1);
+    expect(readFileSync(join(office.dir, result.saved[0]!.workspaceFile), "utf8")).toBe("data");
   });
 
   test.runIf(process.platform === "linux")(
@@ -409,7 +408,8 @@ describe("office files the agent can replace", () => {
     async () => {
       const hostDir = join(root, "host-dir");
       mkdirSync(hostDir);
-      const result = await saveIncomingAttachments(office, [
+      mkdirSync(office.attachmentsDir);
+      const result = await office.receiveFiles([
         {
           name: "a.txt",
           timestampMs: 1,
@@ -421,7 +421,8 @@ describe("office files the agent can replace", () => {
         },
       ]);
       expect(readdirSync(hostDir)).toEqual([]);
-      expect(readdirSync(join(office.dir, "moved"))).toEqual(["1_a.txt"]);
+      expect(readdirSync(join(office.dir, "moved"))).toEqual([]);
+      expect(readFileSync(join(office.dir, result.saved[0]!.workspaceFile), "utf8")).toBe("data");
       expect(result.saved).toHaveLength(1);
     },
   );

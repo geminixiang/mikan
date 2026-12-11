@@ -82,7 +82,7 @@ export interface ConversationMessage {
   userId: string;
   userName?: string;
   text: string;
-  attachments?: { name: string; localPath: string }[];
+  attachments?: { name: string; workspaceFile: string }[];
   threadTs?: string;
   requestId?: string;
   personal?: PersonalRun;
@@ -144,7 +144,7 @@ export interface ConversationEvent {
   thread_ts?: string;
   user: string;
   text: string;
-  attachments?: { name: string; localPath: string }[];
+  attachments?: { name: string; workspaceFile: string }[];
   sessionKey?: string;
   requestId?: string;
 }

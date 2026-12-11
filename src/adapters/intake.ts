@@ -1,6 +1,5 @@
 import { assertSessionKeyBelongsToConversation } from "../sessions/session-key.js";
 import type { ConversationEvent } from "../runtime/types.js";
-import type { LoggedAttachment } from "../office/types.js";
 import { formatAlreadyWorking, formatNothingRunning } from "./messages.js";
 import { resolveOnlyScopedStopTarget, resolveStopTarget } from "./shared.js";
 import * as log from "../log.js";
@@ -31,7 +30,7 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
     return "not-triggered";
   }
 
-  function prepareEvent(attachments: LoggedAttachment[]): TEvent {
+  function prepareEvent(attachments: NonNullable<ConversationEvent["attachments"]>): TEvent {
     const event = { ...options.eventBase, attachments } as TEvent;
     options.carryAdmission?.(options.eventBase, event);
     options.log?.({ ...options.logEntryBase, attachments });

@@ -616,15 +616,15 @@ describe("TelegramMessagingBot attachments", () => {
     expect(attachments).toEqual([
       {
         name: "photo_42.jpg",
-        localPath: expect.stringMatching(new RegExp(`^${key}/attachments/\\d+_photo_42\\.jpg$`)),
+        workspaceFile: expect.stringMatching(/^attachment-.*-photo_42\.jpg$/),
       },
       {
         name: "report.pdf",
-        localPath: expect.stringMatching(new RegExp(`^${key}/attachments/\\d+_report\\.pdf$`)),
+        workspaceFile: expect.stringMatching(/^attachment-.*-report\.pdf$/),
       },
     ]);
     for (const attachment of attachments) {
-      expect(existsSync(join(workingDir, attachment.localPath))).toBe(true);
+      expect(existsSync(join(workingDir, key, attachment.workspaceFile))).toBe(true);
     }
   });
 
@@ -654,15 +654,15 @@ describe("TelegramMessagingBot attachments", () => {
     );
     expect(attachment).toMatchObject({
       name: "photo.jpg",
-      localPath: expect.stringMatching(
-        new RegExp(
-          `^${officeKey(createOfficeAddress("telegram", "456"))}/attachments/\\d+_photo\\.jpg$`,
-        ),
-      ),
+      workspaceFile: expect.stringMatching(/^attachment-.*-photo\.jpg$/),
     });
 
     if (!attachment) throw new Error("expected one downloaded attachment");
-    const savedFile = join(workingDir, attachment.localPath);
+    const savedFile = join(
+      workingDir,
+      officeKey(createOfficeAddress("telegram", "456")),
+      attachment.workspaceFile,
+    );
     expect(existsSync(savedFile)).toBe(true);
     expect(readFileSync(savedFile)).toEqual(Buffer.from([1, 2, 3, 4]));
   });

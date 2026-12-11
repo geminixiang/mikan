@@ -51,11 +51,10 @@ import {
   downloadUrlToFile,
   resolveOnlyScopedStopTarget,
   resolveStopTarget,
-  saveIncomingAttachments,
   shortNameToUnicodeEmoji,
   withRetry,
 } from "../shared.js";
-import type { IncomingAttachment } from "../types.js";
+import type { IncomingAttachment } from "../../office/types.js";
 import { COMMAND_MANIFEST } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createDiscordAdapters } from "./context.js";
@@ -311,25 +310,26 @@ export class DiscordMessagingBot implements MessagingBot {
   async processAttachments(
     channelId: string,
     attachments: ReadonlyMap<string, DiscordAttachmentSource>,
-  ): Promise<{ name: string; localPath: string }[]> {
+  ): Promise<{ name: string; workspaceFile: string }[]> {
     const items: IncomingAttachment[] = [];
-    for (const attachment of attachments.values()) {
+    for (const [nativeId, attachment] of attachments) {
       if (!attachment.name) {
         log.logWarning("Discord attachment missing name, skipping", attachment.url);
         continue;
       }
       items.push({
         name: attachment.name,
+        nativeId,
         download: (destPath) => downloadUrlToFile(attachment.url, destPath),
       });
     }
 
     const office = this.workspace.office(createOfficeAddress("discord", channelId));
-    const { saved, failed } = await saveIncomingAttachments(office, items);
+    const { saved, failed } = await office.receiveFiles(items);
     for (const failure of failed) {
       log.logWarning(`Failed to download Discord attachment`, `${failure.name}: ${failure.error}`);
     }
-    return saved.map((item) => ({ name: item.original, localPath: item.localPath }));
+    return saved;
   }
 
   private resolveStopTarget(channelId: string, sessionKey: string): string | null {

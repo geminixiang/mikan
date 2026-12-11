@@ -354,6 +354,26 @@ witness = "`office/types.ts:32`; `settings/types.ts`; `office-visibility.test.ts
 tests = ["src/test/office-visibility.test.ts"]
 
 [[concepts]]
+id = "office-incoming-attachment"
+name = "IncomingAttachment"
+owner = "office"
+meaning = "Transport download of one native file on the received message. Office chooses the private staging location and final workspace name."
+contract = ["src/office/types.ts#IncomingAttachment"]
+consumers = ["edge"]
+witness = "`office/receipt-files.ts`; `incoming-attachments.test.ts`"
+tests = ["src/test/incoming-attachments.test.ts"]
+
+[[concepts]]
+id = "office-published-attachment"
+name = "PublishedAttachment"
+owner = "office"
+meaning = "Inert display name and office-relative path of an already-published workspace copy. Not a host path or a read capability."
+contract = ["src/office/types.ts#PublishedAttachment"]
+consumers = ["edge", "run"]
+witness = "`office/receipt-files.ts`; `office-file-publication.test.ts`"
+tests = ["src/test/office-file-publication.test.ts"]
+
+[[concepts]]
 id = "office-channel-kind-read"
 name = "channelKind.read"
 owner = "office"

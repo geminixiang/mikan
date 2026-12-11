@@ -26,6 +26,7 @@ export interface Office {
   readonly logPath: string;
   readonly stateDir: string;
   readonly workspace: Workspace;
+  receiveFiles(items: readonly IncomingAttachment[]): Promise<SavedAttachments>;
   ensure(): string;
 }
 
@@ -76,7 +77,7 @@ export interface RunAnswer {
   sessionKey: string;
 }
 
-export type LoggedAttachment = Attachment | { name: string; localPath: string };
+type LoggedAttachment = Readonly<{ name: string; workspaceFile?: string }>;
 
 export interface ConversationLogMessage {
   date?: string;
@@ -99,7 +100,19 @@ export interface ConversationLogMessage {
   subtype?: string;
 }
 
-export interface Attachment {
-  original: string;
-  localPath: string;
+export interface IncomingAttachment {
+  name: string;
+  nativeId?: string;
+  timestampMs?: number;
+  download(destPath: string): Promise<void>;
+}
+
+export interface SavedAttachments {
+  saved: PublishedAttachment[];
+  failed: { name: string; error: unknown }[];
+}
+
+export interface PublishedAttachment {
+  readonly name: string;
+  readonly workspaceFile: string;
 }

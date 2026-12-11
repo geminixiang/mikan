@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
@@ -9,22 +9,17 @@ import type {
   MessagingEventHandler,
 } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
-import type { PinnedDirectory } from "../infrastructure/types.js";
 import { sameOffice } from "../office/index.js";
 import { createConversationMessage } from "../runtime/conversation-input.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
-import type { Office } from "../office/types.js";
-import { pinDirectoryNoFollow } from "../file-guards.js";
 import * as log from "../log.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type {
   ChatResponseErrorContext,
   ChatResponseErrorReporter,
   EventMessageInput,
-  IncomingAttachment,
   RetryOptions,
   ResolveStopTargetInput,
-  SavedAttachments,
   QueueAdmission,
 } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
@@ -247,44 +242,6 @@ export function splitText(
     partNum++;
   }
   return parts;
-}
-
-export async function saveIncomingAttachments(
-  office: Office,
-  items: readonly IncomingAttachment[],
-): Promise<SavedAttachments> {
-  if (items.length === 0) return { saved: [], failed: [] };
-  office.ensure();
-  await mkdir(office.attachmentsDir, { recursive: true });
-  let directory: PinnedDirectory;
-  try {
-    directory = pinDirectoryNoFollow(office.attachmentsDir);
-  } catch (error) {
-    return { saved: [], failed: items.map((item) => ({ name: item.name, error })) };
-  }
-
-  try {
-    const results = await Promise.all(
-      items.map(async (item) => {
-        const sanitized = item.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const filename = `${item.timestampMs ?? Date.now()}_${sanitized}`;
-        try {
-          await item.download(directory.pathOf(filename));
-          return {
-            saved: { original: item.name, localPath: `${office.key}/attachments/${filename}` },
-          };
-        } catch (error) {
-          return { failed: { name: item.name, error } };
-        }
-      }),
-    );
-    return {
-      saved: results.flatMap((result) => (result.saved ? [result.saved] : [])),
-      failed: results.flatMap((result) => (result.failed ? [result.failed] : [])),
-    };
-  } finally {
-    directory.close();
-  }
 }
 
 export function resolveStopTarget(input: ResolveStopTargetInput): string | null {

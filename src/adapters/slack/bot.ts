@@ -18,7 +18,7 @@ import type {
   ConversationResponder,
   MessagingInfo,
 } from "../../runtime/types.js";
-import type { ConversationKind, OfficeAddress, Attachment } from "../../office/types.js";
+import type { ConversationKind, OfficeAddress, PublishedAttachment } from "../../office/types.js";
 import { createOfficeAddress, listRegisteredOffices } from "../../office/index.js";
 import {
   createConversationEvent,
@@ -57,7 +57,6 @@ import {
   MessagingQueueMap,
   MessagingIntakeTracker,
   AttachmentRejectedError,
-  saveIncomingAttachments,
   writeResponseToFile,
   withRetry,
 } from "../shared.js";
@@ -900,7 +899,7 @@ export class SlackMessagingBot implements MessagingBot {
 
   private processSlackMessageIntake(options: {
     event: SlackEvent;
-    attachmentsPromise: Promise<Attachment[]>;
+    attachmentsPromise: Promise<PublishedAttachment[]>;
     queueKey: string;
     addressed: boolean;
     magicWordAddressed: boolean;
@@ -1489,9 +1488,14 @@ export class SlackMessagingBot implements MessagingBot {
 
   private async processAttachments(
     channelId: string,
-    files: Array<{ name?: string; url_private_download?: string; url_private?: string }>,
+    files: Array<{
+      id?: string;
+      name?: string;
+      url_private_download?: string;
+      url_private?: string;
+    }>,
     timestamp: string,
-  ): Promise<Attachment[]> {
+  ): Promise<PublishedAttachment[]> {
     const items = [];
     for (const file of files) {
       const url = file.url_private_download || file.url_private;
@@ -1501,13 +1505,14 @@ export class SlackMessagingBot implements MessagingBot {
       }
       items.push({
         name: file.name,
+        nativeId: file.id ?? url,
         timestampMs: Math.floor(parseFloat(timestamp) * 1000),
         download: (destPath: string) => this.downloadSlackFile(url, destPath),
       });
     }
 
     const office = this.workspace.office(createOfficeAddress("slack", channelId));
-    const { saved, failed } = await saveIncomingAttachments(office, items);
+    const { saved, failed } = await office.receiveFiles(items);
     const firstFailure = failed[0];
     if (firstFailure) {
       const { name, error } = firstFailure;
@@ -1536,9 +1541,12 @@ export class SlackMessagingBot implements MessagingBot {
     );
   }
 
-  private async logUserMessage(event: SlackEvent, alreadyLogged = false): Promise<Attachment[]> {
+  private async logUserMessage(
+    event: SlackEvent,
+    alreadyLogged = false,
+  ): Promise<PublishedAttachment[]> {
     const user = this.users.get(event.user);
-    let attachments: Attachment[] = [];
+    let attachments: PublishedAttachment[] = [];
     let attachmentError: unknown;
     if (event.files) {
       try {
@@ -1602,7 +1610,7 @@ export class SlackMessagingBot implements MessagingBot {
     blocks?: unknown[];
     attachments?: unknown[];
     files?: Array<{ name: string; url_private_download?: string; url_private?: string }>;
-  }): Promise<Attachment[]> {
+  }): Promise<PublishedAttachment[]> {
     const attachments = event.files
       ? await this.processAttachments(event.channel, event.files, event.ts)
       : [];

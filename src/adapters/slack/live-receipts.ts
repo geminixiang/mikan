@@ -4,6 +4,10 @@ import type { SlackSocketConnection, SlackWebApi } from "./types.js";
 import { isRecord } from "../../unknown-values.js";
 
 interface SlackReceiptTransport {
+  publishFiles(
+    channel: string,
+    files: readonly { id: string; name: string; url: string }[],
+  ): Promise<readonly { name: string; workspaceFile: string }[]>;
   socket: Pick<SlackSocketConnection, "on">;
   web: {
     auth: SlackWebApi["auth"];
@@ -13,7 +17,31 @@ interface SlackReceiptTransport {
   };
 }
 
-export async function listenSlackReceipts({ socket, web }: SlackReceiptTransport) {
+interface PeerCheck {
+  web: SlackReceiptTransport["web"];
+  installation: string;
+  channel: string;
+  user: string;
+}
+async function verifiedPeer({ web, installation, channel, user }: PeerCheck) {
+  const [info, actor] = await Promise.all([
+    web.conversations.info({ channel }),
+    web.users.info({ user }),
+  ]);
+  if (
+    !actor.ok ||
+    actor.user?.id !== user ||
+    actor.user.team_id !== installation ||
+    actor.user.is_bot !== false ||
+    actor.user.is_app_user !== false ||
+    actor.user.deleted
+  )
+    return undefined;
+  const nativePeer = isRecord(info.channel) ? info.channel.user : undefined;
+  return info.ok && info.channel?.is_im === true && nativePeer === user ? user : undefined;
+}
+
+export async function listenSlackReceipts({ socket, web, publishFiles }: SlackReceiptTransport) {
   const auth = await web.auth.test();
   const installation = auth.team_id;
   const botUser = auth.user_id;
@@ -23,7 +51,7 @@ export async function listenSlackReceipts({ socket, web }: SlackReceiptTransport
   type Delivery = Readonly<{
     thread: string | null;
     text: string;
-    attachments: readonly Readonly<{ name: string }>[];
+    materialize(): Promise<readonly Readonly<{ name: string; workspaceFile: string }>[]>;
     reply(text: string): Promise<void>;
   }>;
   const deliveries = new WeakMap<VerifiedInteraction, Delivery>();
@@ -65,30 +93,15 @@ export async function listenSlackReceipts({ socket, web }: SlackReceiptTransport
           event.app_id || event.bot_id || event.bot_profile || event.subtype
             ? "app"
             : "own_message";
-        const attachments = Object.freeze(
-          (Array.isArray(event.files) ? event.files : []).flatMap((file: unknown) =>
-            isRecord(file) && typeof file.name === "string"
-              ? [Object.freeze({ name: file.name })]
-              : [],
-          ),
-        );
-        const [info, actor] = await Promise.all([
-          web.conversations.info({ channel }),
-          web.users.info({ user }),
-        ]);
-        if (
-          !actor.ok ||
-          actor.user?.id !== user ||
-          actor.user.team_id !== installation ||
-          actor.user.is_bot !== false ||
-          actor.user.is_app_user !== false ||
-          actor.user.deleted
-        ) {
-          await ack();
-          return;
-        }
-        const privatePeer = isRecord(info.channel) ? info.channel.user : undefined;
-        if (!info.ok || info.channel?.is_im !== true || !privatePeer || privatePeer !== user) {
+        const files = (Array.isArray(event.files) ? event.files : []).map((file: unknown) => {
+          if (!isRecord(file) || typeof file.id !== "string" || typeof file.name !== "string")
+            throw new Error("Missing native file identity");
+          const url = file.url_private_download ?? file.url_private;
+          if (typeof url !== "string") throw new Error("Missing native file URL");
+          return Object.freeze({ id: file.id, name: file.name, url });
+        });
+        const privatePeer = await verifiedPeer({ web, installation, channel, user });
+        if (!privatePeer) {
           await ack();
           return;
         }
@@ -110,7 +123,7 @@ export async function listenSlackReceipts({ socket, web }: SlackReceiptTransport
           Object.freeze({
             thread,
             text,
-            attachments,
+            materialize: async () => (files.length ? publishFiles(channel, files) : []),
             reply: async (result: string) => {
               await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text: result });
             },

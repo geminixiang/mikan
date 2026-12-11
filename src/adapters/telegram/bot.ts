@@ -26,10 +26,9 @@ import {
   MessagingIntakeTracker,
   downloadUrlToFile,
   withRetry,
-  saveIncomingAttachments,
   shortNameToUnicodeEmoji,
 } from "../shared.js";
-import type { IncomingAttachment } from "../types.js";
+import type { IncomingAttachment } from "../../office/types.js";
 import { COMMAND_MANIFEST, telegramCommandMenu } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createTelegramAdapters } from "./context.js";
@@ -291,7 +290,7 @@ export class TelegramMessagingBot implements MessagingBot {
   async processAttachments(
     chatId: string,
     message: Message,
-  ): Promise<{ name: string; localPath: string }[]> {
+  ): Promise<{ name: string; workspaceFile: string }[]> {
     const items: IncomingAttachment[] = [];
 
     const photo = message.photo?.[message.photo.length - 1];
@@ -306,15 +305,16 @@ export class TelegramMessagingBot implements MessagingBot {
     }
 
     const office = this.workspace.office(createOfficeAddress("telegram", chatId));
-    const { saved, failed } = await saveIncomingAttachments(office, items);
+    const { saved, failed } = await office.receiveFiles(items);
     for (const failure of failed) {
       log.logWarning(`Failed to process Telegram file`, `${failure.name}: ${failure.error}`);
     }
-    return saved.map((item) => ({ name: item.original, localPath: item.localPath }));
+    return saved;
   }
 
   private telegramFileItem(fileId: string, name: string): IncomingAttachment {
     return {
+      nativeId: fileId,
       name,
       download: async (destPath) => {
         const file = await this.client.api.getFile(fileId);

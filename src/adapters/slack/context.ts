@@ -24,10 +24,7 @@ export function createSlackAdapters(
     userId: event.user,
     userName: user?.userName,
     text: event.text,
-    attachments: (event.attachments || []).map((a) => ({
-      name: a.original,
-      localPath: a.localPath,
-    })),
+    attachments: event.attachments,
     threadTs: event.thread_ts,
     requestId: event.requestId,
   });

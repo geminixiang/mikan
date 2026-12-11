@@ -226,16 +226,20 @@ describe("DiscordMessagingBot attachments", () => {
     expect(result).toEqual([
       {
         name: "clip.mov",
-        localPath: expect.stringMatching(
-          new RegExp(
-            `^${officeKey(createOfficeAddress("discord", "C123"))}/attachments/\\d+_clip\\.mov$`,
-          ),
-        ),
+        workspaceFile: expect.stringMatching(/^attachment-.*-clip\.mov$/),
       },
     ]);
     const [downloaded] = result;
     if (!downloaded) throw new Error("expected one downloaded attachment");
-    expect(existsSync(join(workingDir, downloaded.localPath))).toBe(true);
+    expect(
+      existsSync(
+        join(
+          workingDir,
+          officeKey(createOfficeAddress("discord", "C123")),
+          downloaded.workspaceFile,
+        ),
+      ),
+    ).toBe(true);
   });
 });
 
