@@ -62,7 +62,7 @@ visibility は Slack の conversation type に従います（ADR 0008）。publi
 | `/login copy <name>`          | 共有 profile を現在の conversation vault にコピーします。一致する値は上書きされます。                           |
 | `/login forget github`        | DM vault から自分がリンクした GitHub アカウントを削除します。mikan はあなたとして GitHub を操作しなくなります。 |
 
-共有 profiles は operator が管理する credentials です。`sandbox.defaultSharedVault` による自動継承は、対象となる membership-trust image conversations に限定されます。open-trigger surfaces は継承しません。
+共有 profiles は operator が管理する credentials です。`sandbox.defaultSharedVault` が指す profile はチャットとポータルからは読み取り専用です。host 上で変更してください。`sandbox.defaultSharedVault` による自動継承は、対象となる membership-trust image conversations に限定されます。open-trigger surfaces は継承しません。
 
 ## Web portals
 

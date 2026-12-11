@@ -70,7 +70,7 @@ GH_TOKEN
 
 これらはログインした本人の認証情報であり、sandbox に届くことが意図されています。エージェントはその人物として `gh` と `git` を実行します。これは [GitHub アダプター](/ja/platform-adapters/github/) が使う mikan 自身の GitHub App identity とは別物であり、そちらのトークンは host 側に留まり、ランタイムに入ることはありません。
 
-DM で GitHub OAuth によりリンクした GitHub アカウントは、mikan に頼むどこでもあなたのものです。あなたが送った run では、DM・チャンネル・スレッドのいずれでも、`gh` と `git` はあなたのトークンを使います。それ以外の run が受け取るのは、デプロイメントの共有 GitHub トークン（`sandbox.defaultSharedVault` profile、通常は読み取り専用）だけか、何もありません。ほかの方法で保存された GitHub トークン（貼り付け、共有 profile からのコピー、管理者が会話に追加したもの）は `gh` や `git` に届きません。DM vault のほかのキーは持ち出されません。人間の送信者がいない run（スケジュールされたイベントやバックグラウンドジョブの通知など）があなたのログインを使うことはありません。リンクを解除するには DM で `/login forget github` を送り、GitHub Settings → Applications で mikan を取り消してください。この動作より前のログインは、もう一度 `/login` を実行するまで機能しません。[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md) を参照してください。
+DM で GitHub OAuth によりリンクした GitHub アカウントは、あなた自身のメッセージに従います。DM・チャンネル・スレッドでメッセージを送って mikan に頼むと、`gh` と `git` はあなたのトークンを使います。ただし bot があなたとの DM をすでに把握している場合に限ります（Discord では前回の起動以降に見た DM です。チャンネルで共有トークンに戻った場合は、もう一度 bot に DM してください）。セッションリンク、ボタン、スラッシュコマンドでは使われません。それ以外の run が受け取るのは、デプロイメントの共有 GitHub トークン（`sandbox.defaultSharedVault` profile、通常は読み取り専用）だけか、何もありません。ほかの方法で保存された GitHub トークン（貼り付け、共有 profile からのコピー、管理者が会話に追加したもの）は `gh` や `git` に届きません。DM vault のほかのキーは持ち出されません。人間の送信者がいない run（スケジュールされたイベントやバックグラウンドジョブの通知など）があなたのログインを使うことはありません。リンクを解除するには DM で `/login forget github` を送り、GitHub Settings → Applications で mikan を取り消してください。この動作より前のログインは、もう一度 `/login` を実行するまで機能しません。[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md) を参照してください。
 
 ## スコープ
 

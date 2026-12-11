@@ -57,7 +57,7 @@ Visibility 跟随 Slack 对话类型（ADR 0008）：公开频道是 public offi
 | `/login copy <name>`          | 将共享配置文件复制到当前对话 vault。匹配的值会被覆盖。                       |
 | `/login forget github`        | 从你的私信 vault 移除你关联的 GitHub 账号；mikan 不再以你的身份操作 GitHub。 |
 
-共享配置文件是由运维人员管理的凭证。通过 `sandbox.defaultSharedVault` 自动继承仅限符合条件、基于成员身份信任的 image 对话；开放触发表面不会继承它。
+共享配置文件是由运维人员管理的凭证。`sandbox.defaultSharedVault` 指定的配置文件在聊天和 portal 中是只读的，请在主机上修改。通过 `sandbox.defaultSharedVault` 自动继承仅限符合条件、基于成员身份信任的 image 对话；开放触发表面不会继承它。
 
 ## Web portals
 

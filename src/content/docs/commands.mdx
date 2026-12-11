@@ -61,7 +61,7 @@ All vault commands are DM-only:
 | `/login copy <name>`          | Copy a shared profile into the current conversation vault. Matching values are overwritten.    |
 | `/login forget github`        | Remove your own linked GitHub account from your DM vault; mikan stops acting as you on GitHub. |
 
-Shared profiles are operator-managed credentials. Automatic inheritance through `sandbox.defaultSharedVault` is restricted to eligible membership-trust image conversations; open-trigger surfaces do not inherit it.
+Shared profiles are operator-managed credentials. The profile named by `sandbox.defaultSharedVault` is read-only from chat and the portals; change it on the host. Automatic inheritance through `sandbox.defaultSharedVault` is restricted to eligible membership-trust image conversations; open-trigger surfaces do not inherit it.
 
 ## Web portals
 
