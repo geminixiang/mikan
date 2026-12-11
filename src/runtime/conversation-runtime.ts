@@ -1,3 +1,4 @@
+import { executeTurnOutput } from "./pi-turn-output.js";
 import type {
   LiveReceiptOptions,
   ReceiptInput,
@@ -218,27 +219,23 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
-          await lease.state.runner.run(
-            message,
-            {
-              respond: async (text) => {
-                response = (response ?? "") + text;
+          response = await executeTurnOutput(actual.current, async (emit) => {
+            await lease.state.runner.run(
+              message,
+              {
+                respond: (text) => emit({ kind: "partial", text }),
+                replaceResponse: (text) => emit({ kind: "answer", text }),
+                deleteResponse: () => emit({ kind: "answer", text: "" }),
+                setTyping: async () => {},
+                setWorking: async () => {},
+                respondDiagnostic: async () => {},
+                uploadFile: async () => {
+                  throw new Error("No receipt-bound attachment upload");
+                },
               },
-              replaceResponse: async (text) => {
-                response = text;
-              },
-              deleteResponse: async () => {
-                response = "";
-              },
-              setTyping: async () => {},
-              setWorking: async () => {},
-              respondDiagnostic: async () => {},
-              uploadFile: async () => {
-                throw new Error("No receipt-bound attachment upload");
-              },
-            },
-            { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
-          );
+              { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
+            );
+          });
         });
       } finally {
         lease.state.retireActiveWork = undefined;
