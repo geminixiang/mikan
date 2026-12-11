@@ -1,3 +1,4 @@
+import { replayProbe } from "./native-replay-probe.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -364,6 +365,39 @@ describe("GithubMessagingBot", () => {
     await settleQueues();
   }
 
+  test.each([assignedDelivery, reviewRequestedDelivery])(
+    "native restart replay of %s",
+    async (make) => {
+      const delivery = { ...make("acme-agent"), guid: "delivery-a" };
+      for (let i = 0; i < 3; i++) {
+        const probe = replayProbe(workingDir, handler);
+        let receive: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
+        const bot = new GithubMessagingBot(
+          handler,
+          {
+            workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+            token: AGENT_TOKEN,
+            policy: makePolicy(),
+            connectPublic: probe.connectPublic,
+            installWebhook: (fn) => {
+              receive = fn;
+            },
+          },
+          client,
+        );
+        try {
+          await bot.start();
+          const actual = i === 2 ? make("acme-agent") : delivery;
+          await (receive ? receive(actual) : bot.receive(actual));
+          await settleQueues();
+        } finally {
+          await bot.stop();
+          probe.close();
+        }
+        expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
   function participate(): void {
     createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") })
       .office(createOfficeAddress("github", CONVERSATION_ID))

@@ -1,0 +1,15 @@
+import { join } from "node:path";
+import type { PublicConnection } from "../adapters/types.js";
+import type { MessagingEventHandler } from "../runtime/types.js";
+import { bindPublicRun } from "../runtime/public-occurrence.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+export function replayProbe(dir: string, handler: MessagingEventHandler) {
+  const journal = startTurnJournal(join(dir, "replay.sqlite"));
+  const connectPublic: PublicConnection = (source) =>
+    bindPublicRun(
+      source.lookup,
+      ({ event, bot, context }) => handler.handleEvent(event, bot, context),
+      journal.claimPublic,
+    );
+  return { connectPublic, close: journal.close };
+}
