@@ -1,4 +1,3 @@
-import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type {
   Person,
   VerifiedInteraction,
@@ -9,6 +8,9 @@ import type {
   IdentityDeps,
   Identity,
 } from "./types.js";
+
+type OfficeAddress = EdgeFacts["office"];
+type PlatformName = OfficeAddress["platform"];
 
 interface CauseState {
   personal: boolean;

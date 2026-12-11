@@ -72,8 +72,8 @@ test("reset invalidates the old generation; a fork retains its own current gener
     boot()
       .recover()
       .map((work) => work.anchor.workId)
-      .sort(),
-  ).toEqual([fork.anchor.workId, current.anchor.workId].sort());
+      .toSorted(),
+  ).toEqual([fork.anchor.workId, current.anchor.workId].toSorted());
 });
 
 test.each(["work-only", "missing"])("%s interruption cannot dispatch personally", (fault) => {

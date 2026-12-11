@@ -1,0 +1,270 @@
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+
+const nonempty = Type.String({ minLength: 1 });
+const anchorSchema = Type.Object(
+  {
+    platform: nonempty,
+    installation: nonempty,
+    privateOfficeId: nonempty,
+    privatePeerId: nonempty,
+    ownerUserId: nonempty,
+    occurrenceId: nonempty,
+    replyThreadId: Type.Union([nonempty, Type.Null()]),
+    inputRef: nonempty,
+    encodedCause: nonempty,
+    version: Type.Literal(1),
+    sessionInstanceId: nonempty,
+    workId: nonempty,
+  },
+  { additionalProperties: false },
+);
+type Anchor = Readonly<Static<typeof anchorSchema>>;
+type Receipt = Omit<Anchor, "version" | "sessionInstanceId" | "workId">;
+
+function openPrivate(path: string) {
+  const fd = openSync(
+    path,
+    constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    0o600,
+  );
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0)
+      throw new Error("Expected a private Run journal");
+    return new DatabaseSync(path, { timeout: 0 });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS sessions(route TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL);
+  CREATE TABLE IF NOT EXISTS receipts(occurrence TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, route TEXT NOT NULL, instance TEXT NOT NULL, original TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS turns(work TEXT PRIMARY KEY, anchor TEXT NOT NULL, holder TEXT NOT NULL, fence INTEGER NOT NULL, settled INTEGER);
+  CREATE TABLE IF NOT EXISTS effects(work TEXT NOT NULL, step INTEGER NOT NULL, ordinal INTEGER NOT NULL, digest TEXT NOT NULL, upstreamKey TEXT UNIQUE NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(work,step,ordinal));`;
+
+const currentRows = `FROM turns t JOIN receipts r ON r.work=t.work AND t.anchor=r.original
+  JOIN sessions s ON s.route=r.route AND s.instance=r.instance
+  WHERE t.settled IS NULL AND json_extract(t.anchor,'$.workId')=t.work
+  AND json_extract(t.anchor,'$.sessionInstanceId')=s.instance`;
+
+export function startTurnJournal(path: string) {
+  const lease = openPrivate(`${path}.lease`);
+  let db: DatabaseSync;
+  try {
+    lease.exec("BEGIN EXCLUSIVE");
+    db = openPrivate(path);
+  } catch (error) {
+    lease.close();
+    throw error;
+  }
+  try {
+    db.exec(schema);
+  } catch (error) {
+    db.close();
+    lease.close();
+    throw error;
+  }
+  const epoch = randomUUID();
+  let closed = false;
+  function transaction<T>(body: () => T): T {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const value = body();
+      db.exec("COMMIT");
+      return value;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  const bind = bindTurn({ db, epoch, isClosed: () => closed, transaction });
+  return journalOperations({
+    db,
+    epoch,
+    lease,
+    isClosed: () => closed,
+    markClosed: () => {
+      closed = true;
+    },
+    transaction,
+    bind,
+  });
+}
+
+interface JournalContext {
+  db: DatabaseSync;
+  epoch: string;
+  isClosed(): boolean;
+  transaction<T>(body: () => T): T;
+}
+
+function bindTurn({ db, epoch, isClosed, transaction }: JournalContext) {
+  return (anchor: Anchor, fence: number) => {
+    const work = anchor.workId;
+    const current = () =>
+      !isClosed() &&
+      !!db
+        .prepare(`SELECT 1 ${currentRows} AND t.work=? AND t.holder=? AND t.fence=?`)
+        .get(work, epoch, fence);
+    return Object.freeze({
+      anchor: Object.freeze(anchor),
+      current,
+      resetSession() {
+        return (
+          !isClosed() &&
+          transaction(
+            () =>
+              current() &&
+              db
+                .prepare("UPDATE sessions SET instance=? WHERE instance=?")
+                .run(randomUUID(), anchor.sessionInstanceId).changes === 1,
+          )
+        );
+      },
+      settle() {
+        return (
+          !isClosed() &&
+          transaction(
+            () =>
+              current() &&
+              db
+                .prepare(
+                  "UPDATE turns SET settled=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
+                )
+                .run(Date.now(), work, epoch, fence).changes === 1,
+          )
+        );
+      },
+      claimMutation(step: number, ordinal: number, digest: string) {
+        if (
+          isClosed() ||
+          !Number.isSafeInteger(step) ||
+          step < 0 ||
+          !Number.isSafeInteger(ordinal) ||
+          ordinal < 0 ||
+          !digest
+        )
+          return "refused";
+        return transaction(() => {
+          if (!current()) return "refused";
+          const row = db
+            .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=?")
+            .get(work, step, ordinal);
+          if (row) {
+            if (row.digest !== digest) return "refused";
+            if (row.outcome === "acknowledged") return "acknowledged";
+            db.prepare(
+              "UPDATE effects SET outcome='unknown' WHERE work=? AND step=? AND ordinal=? AND outcome='claimed'",
+            ).run(work, step, ordinal);
+            return "unknown";
+          }
+          db.prepare("INSERT INTO effects VALUES(?,?,?,?,?,'claimed')").run(
+            work,
+            step,
+            ordinal,
+            digest,
+            randomUUID(),
+          );
+          return "claimed";
+        });
+      },
+      acknowledge(step: number, ordinal: number, digest: string) {
+        return (
+          !isClosed() &&
+          transaction(
+            () =>
+              current() &&
+              db
+                .prepare(
+                  "UPDATE effects SET outcome='acknowledged' WHERE work=? AND step=? AND ordinal=? AND digest=? AND outcome='claimed'",
+                )
+                .run(work, step, ordinal, digest).changes === 1,
+          )
+        );
+      },
+    });
+  };
+}
+
+interface JournalOperations extends JournalContext {
+  lease: DatabaseSync;
+  markClosed(): void;
+  bind: ReturnType<typeof bindTurn>;
+}
+
+function journalOperations({
+  db,
+  epoch,
+  lease,
+  isClosed,
+  markClosed,
+  transaction,
+  bind,
+}: JournalOperations) {
+  return Object.freeze({
+    start(receipt: Receipt) {
+      if (isClosed()) return undefined;
+      return transaction(() => {
+        const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
+        const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
+        const occurrence = JSON.stringify([...dm, receipt.occurrenceId]);
+        if (db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence))
+          return undefined;
+        db.prepare("INSERT OR IGNORE INTO sessions VALUES(?,?)").run(route, randomUUID());
+        const instance = db
+          .prepare("SELECT instance FROM sessions WHERE route=?")
+          .get(route)?.instance;
+        if (typeof instance !== "string") throw new Error("No Run session registration");
+        const workId = randomUUID();
+        const anchor = { ...receipt, version: 1 as const, sessionInstanceId: instance, workId };
+        if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
+          throw new Error("Invalid Run receipt");
+        const original = JSON.stringify(anchor);
+        db.prepare("INSERT INTO receipts VALUES(?,?,?,?,?)").run(
+          occurrence,
+          workId,
+          route,
+          instance,
+          original,
+        );
+        db.prepare("INSERT INTO turns VALUES(?,?,?,0,NULL)").run(workId, original, epoch);
+        return bind(anchor, 0);
+      });
+    },
+    recover() {
+      if (isClosed()) return [];
+      return transaction(() =>
+        db
+          .prepare(`SELECT t.work,t.anchor,t.fence,t.holder ${currentRows} AND t.holder<>?`)
+          .all(epoch)
+          .flatMap((row) => {
+            if (typeof row.anchor !== "string" || typeof row.fence !== "number") return [];
+            const anchor: unknown = JSON.parse(row.anchor);
+            if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
+              return [];
+            const fence = row.fence + 1;
+            const changed = db
+              .prepare(
+                "UPDATE turns SET holder=?, fence=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
+              )
+              .run(epoch, fence, row.work!, row.holder!, row.fence);
+            return changed.changes === 1 ? [bind(anchor, fence)] : [];
+          }),
+      );
+    },
+    close() {
+      if (isClosed()) return;
+      markClosed();
+      try {
+        db.close();
+      } finally {
+        lease.close();
+      }
+    },
+  });
+}

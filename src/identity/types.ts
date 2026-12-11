@@ -1,4 +1,6 @@
-import type { ConversationKind, OfficeAddress, PlatformName } from "../office/types.js";
+type PlatformName = "slack" | "discord" | "telegram" | "github";
+type ConversationKind = "direct" | "shared";
+type OfficeAddress = Readonly<{ platform: PlatformName; conversationId: string }>;
 
 declare const personBrand: unique symbol;
 declare const ingressBrand: unique symbol;
