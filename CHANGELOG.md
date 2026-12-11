@@ -11,7 +11,14 @@ change in a minor release.
 
 ## [Unreleased]
 
-This is a breaking release: 2.0.0. After deploying it, remove the credentials from `vaults/shared/` and from conversation vaults on the host (back them up first), then revoke the shared account's tokens at their source.
+### Upgrade
+
+2.0.0 is a major release: credentials follow the sender, and only the sender ([ADR 0037](docs/adr/0037-credentials-follow-the-sender.md)). mikan ships no compatibility code for the old shared credentials; upgrade in one step:
+
+1. Stop mikan (`pm2 stop mikan`).
+2. Remove every mikan sandbox, because one from before 2.0.0 may still hold shared credentials in its processes, home directory, or CLI caches: `docker rm -f $(docker ps -aq --filter label=mikan.managed=true)` (use `podman` if that is your engine). Background jobs running at upgrade time end with their sandbox; mikan reports them when they reach their time limit.
+3. Back up, then remove the credentials in `vaults/shared/` and in conversation vaults on the host, remove `sandbox.defaultSharedVault` from `settings.json`, and revoke the shared account's tokens at their source.
+4. Install and start 2.0.0. Tell everyone to send `/login` to the bot in a direct message and link their own accounts; logins made before 2.0.0 do not apply. Move integrations the whole team uses to MCP servers or OpenConnector.
 
 ### Added
 
@@ -28,10 +35,9 @@ This is a breaking release: 2.0.0. After deploying it, remove the credentials fr
   - A run with your credentials runs in a container for that conversation and you. Every other run and every background job runs in the conversation's container without credentials, so writes as yourself belong in a normal run.
   - That container still shares the conversation's workspace, so code someone else there wrote can run with your credentials. Use your own credentials in conversations whose members you trust, or in your DM.
   - Stop a background job with `touch <job dir>/stop`; its process may be in another sandbox than your shell. A stop that fails to signal is retried until the job exits.
-  - At the first start, mikan removes every sandbox created before 2.0.0, because its processes and files may still hold shared credentials, and reports the background jobs that ran there as ended, keeping the exit status of a job that had already finished. If it cannot confirm that none is left, it does not start.
   - Runs triggered from GitHub are told they have no credentials: they read public code anonymously and propose changes in their reply instead of pushing.
-  - A new ad-hoc key spelled like a service id (`github`) is refused; forget an older one with `/login forget env:<KEY>`.
-- **Breaking:** shared credentials are removed. `sandbox.defaultSharedVault` and the profiles under `vaults/shared/` no longer supply anything; a leftover setting is reported as unused. `/login shared …`, `/login copy`, admin-portal setup links, and the copy of the shared profile into new conversations are removed. Team-wide integrations go through MCP servers or OpenConnector.
+  - A new ad-hoc key spelled like a service id (`github`) is refused, so `/login forget <name>` always means one service.
+- **Breaking:** shared credentials are removed. `sandbox.defaultSharedVault` and the profiles under `vaults/shared/` no longer supply anything. `/login shared …`, `/login copy`, admin-portal setup links, and the copy of the shared profile into new conversations are removed. Team-wide integrations go through MCP servers or OpenConnector.
 - **Breaking:** vault files are no longer mounted. Credential files of a service (`gws.json`, `gcloud-adc.json`) are copied per run under `/run/mikan/credentials`, and the service's env keys (`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`) point to them. `.ssh`, `.kube`, `.config/gh`, and `.sentryclirc` mounts are gone; Sentry uses its env keys.
 - **Breaking:** `OAUTH_SERVICES_JSON` is removed; `/login` offers the services in the credential table.
 - The system prompt lists the sender's linked services, tells the agent to ask for `/login <service>` when one is missing, and forbids copying credentials into files.

@@ -1,11 +1,13 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative } from "node:path";
+import { promisify } from "node:util";
 import * as log from "../log.js";
 import { isPublishedSandboxImage } from "./published-image.js";
 import { reportUserFacingError } from "../observability/index.js";
 
-import { execEngine } from "./engine-exec.js";
+const execFileAsync = promisify(execFile);
 
 type ContainerStatus = "running" | "stopped";
 type DriftReason = "binds" | "mount-content" | "network" | "image";
@@ -35,14 +37,6 @@ import { errorMessage, isRecord } from "../unknown-values.js";
 import type { DockerExecFile } from "./types.js";
 import { containerEngine } from "./engine.js";
 
-const ENGINE_QUERY_TIMEOUT_MS = 30_000;
-const QUICK_ENGINE_COMMANDS = new Set(["ps", "inspect", "kill", "rm", "network"]);
-
-interface ReconcileRetry {
-  attempts: number;
-  delayMs: number;
-}
-
 export class DockerContainerManager {
   private state = new Map<string, ContainerState>();
   private inflight = new Map<string, Promise<string>>();
@@ -54,7 +48,6 @@ export class DockerContainerManager {
   private static readonly MOUNT_SIGNATURE_LABEL_KEY = "mikan.mount-signature";
   private static readonly NETWORK_LABEL_KEY = "mikan.network";
   private static readonly IMAGE_ID_LABEL_KEY = "mikan.image-id";
-  private static readonly CREDENTIALS_LABEL = "mikan.credentials=sender-only";
 
   private readonly limits?: ResourceLimits;
   private readonly retained = new Map<string, number>();
@@ -62,7 +55,6 @@ export class DockerContainerManager {
   private readonly execFileImpl: DockerExecFile;
   private readonly configuredEngine: string | undefined;
   private readonly timeZone: string;
-  private readonly engineTimeoutMs: number;
   private imagePull?: Promise<void>;
 
   constructor(
@@ -70,10 +62,9 @@ export class DockerContainerManager {
     options: DockerContainerManagerOptions = {},
   ) {
     this.limits = options.limits;
-    this.execFileImpl = options.execFileImpl ?? execEngine;
+    this.execFileImpl = options.execFileImpl ?? execFileAsync;
     this.configuredEngine = options.engine;
     this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-    this.engineTimeoutMs = options.engineTimeoutMs ?? ENGINE_QUERY_TIMEOUT_MS;
   }
 
   get engine(): string {
@@ -81,12 +72,7 @@ export class DockerContainerManager {
   }
 
   private run(args: string[]): Promise<{ stdout: string }> {
-    const quick = QUICK_ENGINE_COMMANDS.has(args[0] ?? "");
-    return this.execFileImpl(
-      this.engine,
-      args,
-      quick ? { timeoutMs: this.engineTimeoutMs } : undefined,
-    );
+    return this.execFileImpl(this.engine, args);
   }
 
   static containerName(containerKey: string): string {
@@ -246,28 +232,7 @@ export class DockerContainerManager {
     await Promise.all(toStop.map((containerKey) => this.stop(containerKey)));
   }
 
-  async reconcile(
-    workspaceRoot: string,
-    retry: ReconcileRetry = { attempts: 5, delayMs: 1000 },
-  ): Promise<string[]> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.reconcileOnce(workspaceRoot);
-      } catch (error) {
-        if (attempt >= retry.attempts) {
-          throw new Error(
-            `Sandbox engine: could not confirm that no sandbox from before 2.0 is running ` +
-              `(${errorMessage(error)}) after ${attempt} attempts; not starting`,
-            { cause: error },
-          );
-        }
-        log.logWarning(`Sandbox reconcile failed, retrying (${attempt})`, errorMessage(error));
-        await new Promise((resolve) => setTimeout(resolve, retry.delayMs * 2 ** (attempt - 1)));
-      }
-    }
-  }
-
-  private async reconcileOnce(workspaceRoot: string): Promise<string[]> {
+  async reconcile(workspaceRoot: string): Promise<void> {
     const names = await this.listContainerNamesByLabel();
     this.state.clear();
 
@@ -279,23 +244,10 @@ export class DockerContainerManager {
     );
 
     for (const { containerName, details } of inspected) {
-      if (!mountsWithin(details.bindSources, workspaceRoot)) continue;
+      if (!details || !mountsWithin(details.bindSources, workspaceRoot)) continue;
       const containerKey = this.containerKeyFromContainerName(containerName);
-      if (!containerKey && !details.credentialsLabel) {
-        throw new Error(`${containerName} predates 2.0 and has no container key; remove it`);
-      }
       if (!containerKey) {
         log.logWarning(`Skipping unmanaged-style container without container key`, containerName);
-        continue;
-      }
-      if (!details.credentialsLabel) {
-        log.logInfo(
-          `Removing ${containerName}: created before 2.0, it may hold shared credentials`,
-        );
-        await this.remove(containerKey);
-        if (await this.containerExists(containerName)) {
-          throw new Error(`${containerName} is still present after removal`);
-        }
         continue;
       }
       const status: ContainerStatus = details.running ? "running" : "stopped";
@@ -308,7 +260,6 @@ export class DockerContainerManager {
     log.logInfo(
       `Reconciled ${this.state.size} managed containers (running=${running}, stopped=${stopped})`,
     );
-    return [...this.state.keys()];
   }
 
   private setState(containerKey: string, status: ContainerStatus): void {
@@ -338,8 +289,6 @@ export class DockerContainerManager {
       DockerContainerManager.IMAGE_MODE_LABEL,
       "--label",
       `${DockerContainerManager.VAULT_ID_LABEL_KEY}=${containerKey}`,
-      "--label",
-      DockerContainerManager.CREDENTIALS_LABEL,
     ];
     if (options.conversationId) {
       labels.push(
@@ -664,17 +613,22 @@ export class DockerContainerManager {
   }
 
   private async listContainerNamesByLabel(): Promise<string[]> {
-    const { stdout } = await this.run([
-      "ps",
-      "-a",
-      "--filter",
-      `label=${DockerContainerManager.MANAGED_LABEL}`,
-      "--filter",
-      `label=${DockerContainerManager.IMAGE_MODE_LABEL}`,
-      "--format",
-      "{{.Names}}",
-    ]);
-    return this.parseNameLines(stdout);
+    try {
+      const { stdout } = await this.run([
+        "ps",
+        "-a",
+        "--filter",
+        `label=${DockerContainerManager.MANAGED_LABEL}`,
+        "--filter",
+        `label=${DockerContainerManager.IMAGE_MODE_LABEL}`,
+        "--format",
+        "{{.Names}}",
+      ]);
+      return this.parseNameLines(stdout);
+    } catch (err) {
+      log.logWarning("Failed to list labeled managed containers", errorMessage(err));
+      return [];
+    }
   }
 
   private parseNameLines(stdout: string): string[] {
@@ -684,24 +638,30 @@ export class DockerContainerManager {
       .filter((line) => line.length > 0);
   }
 
-  private async inspectContainerDetails(containerName: string) {
-    const credentials = DockerContainerManager.CREDENTIALS_LABEL.split("=");
-    const { stdout } = await this.run([
-      "inspect",
-      "-f",
-      `{{.State.Running}}\t{{.State.StartedAt}}\t${labelField(credentials[0]!)}\t{{json .Mounts}}`,
-      containerName,
-    ]);
-    const [runningRaw, startedAtRaw, credentialsRaw, mountsRaw] = stdout.trim().split("\t");
-    const bindSources = parseBindMounts(mountsRaw ?? "", containerName).map(
-      (mount) => mount.source,
-    );
-    return {
-      running: runningRaw === "true",
-      startedAtMs: parseEngineTimestamp(this.normalizeDockerValue(startedAtRaw)),
-      bindSources,
-      credentialsLabel: this.normalizeDockerValue(credentialsRaw) === credentials[1],
-    };
+  private async inspectContainerDetails(
+    containerName: string,
+  ): Promise<{ running: boolean; startedAtMs?: number; bindSources: string[] } | undefined> {
+    try {
+      const { stdout } = await this.run([
+        "inspect",
+        "-f",
+        `{{.State.Running}}\t{{.State.StartedAt}}\t{{json .Mounts}}`,
+        containerName,
+      ]);
+      const [runningRaw, startedAtRaw, mountsRaw] = stdout.trim().split("\t");
+      const running = runningRaw === "true";
+      const startedAtMs = parseEngineTimestamp(this.normalizeDockerValue(startedAtRaw));
+      const bindSources = parseBindMounts(mountsRaw ?? "", containerName).map(
+        (mount) => mount.source,
+      );
+      return { running, startedAtMs, bindSources };
+    } catch (err) {
+      log.logWarning(
+        `Failed to inspect container ${containerName} during reconcile`,
+        errorMessage(err),
+      );
+      return undefined;
+    }
   }
 
   private normalizeDockerValue(value?: string): string | undefined {

@@ -60,21 +60,9 @@ class FakeEngine {
   readonly images = new Map<string, string>([[IMAGE, "sha256:current"]]);
   readonly calls: string[][] = [];
   readonly failures = new Map<string, Error>();
-  readonly alwaysFailing = new Set<string>();
-  readonly unremovable = new Set<string>();
   readonly holds = new Map<string, Promise<unknown>>();
   readonly removedImageIds: string[] = [];
-  readonly exec = vi.fn<DockerExecFile>(async (_file, args, options) => {
-    if (!options?.timeoutMs) return this.handle(args);
-    let timer: NodeJS.Timeout | undefined;
-    const bound = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`docker ${args[0]} timed out after ${options.timeoutMs} ms`)),
-        options.timeoutMs,
-      );
-    });
-    return Promise.race([this.handle(args), bound]).finally(() => clearTimeout(timer));
-  });
+  readonly exec = vi.fn<DockerExecFile>(async (_file, args) => this.handle(args));
 
   seed(name: string, key: string, overrides: Partial<FakeContainer> = {}): FakeContainer {
     const container: FakeContainer = {
@@ -87,7 +75,6 @@ class FakeEngine {
         "mikan.sandbox": "image",
         "mikan.network": DockerContainerManager.networkName(key),
         "mikan.image-id": "sha256:current",
-        "mikan.credentials": "sender-only",
         ...overrides.labels,
       },
     };
@@ -102,7 +89,6 @@ class FakeEngine {
 
   private async handle(args: string[]): Promise<{ stdout: string }> {
     this.calls.push(args);
-    if (this.alwaysFailing.has(args[0] ?? "")) throw new Error(`${args[0]}: engine unavailable`);
     const failure = this.failures.get(args[0] ?? "");
     if (failure) {
       this.failures.delete(args[0] ?? "");
@@ -147,7 +133,7 @@ class FakeEngine {
         this.mustGet(name).running = false;
         return { stdout: `${name}\n` };
       case "rm":
-        if (!this.unremovable.has(name)) this.containers.delete(name);
+        this.containers.delete(name);
         return { stdout: `${name}\n` };
       default:
         return { stdout: "" };
@@ -219,7 +205,7 @@ function lines(values: string[]): string {
   return values.map((value) => `${value}\n`).join("");
 }
 
-function manager(engine: FakeEngine, options: { limits?: object; engineTimeoutMs?: number } = {}) {
+function manager(engine: FakeEngine, options: { limits?: object } = {}) {
   return new DockerContainerManager(IMAGE, {
     ...options,
     engine: "docker",
@@ -309,8 +295,6 @@ describe("DockerContainerManager", () => {
         "--label",
         "mikan.vault-id=slack-u123",
         "--label",
-        "mikan.credentials=sender-only",
-        "--label",
         "mikan.network=mikan-sandbox-net-slack-u123",
         "--label",
         "mikan.image-id=sha256:current",
@@ -365,8 +349,6 @@ describe("DockerContainerManager", () => {
       "mikan.sandbox=image",
       "--label",
       "mikan.vault-id=alice",
-      "--label",
-      "mikan.credentials=sender-only",
       "--label",
       "mikan.conversation-id=D123",
       "--label",
@@ -784,91 +766,6 @@ describe("DockerContainerManager", () => {
 
     await sandbox.stopIdle(999);
     expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-slack-u123-d123"]]);
-  });
-
-  test("reconcile removes pre-2.0 sandboxes, which may still hold shared credentials, and names the verified survivors", async () => {
-    const engine = new FakeEngine();
-    engine.seed("mikan-sandbox-slack-old", "slack-old", {
-      mounts: mountedAt("/srv/a/workspace"),
-      labels: { "mikan.credentials": "<no value>" },
-    });
-    engine.seed("mikan-sandbox-slack-new", "slack-new", { mounts: mountedAt("/srv/a/workspace") });
-    const sandbox = manager(engine);
-
-    const survivors = await sandbox.reconcile("/srv/a/workspace");
-    await sandbox.provision("slack-fresh");
-
-    expect(survivors).toEqual(["slack-new"]);
-    expect(engine.containers.has("mikan-sandbox-slack-old")).toBe(false);
-    expect(engine.containers.has("mikan-sandbox-slack-new")).toBe(true);
-    expect(engine.containers.get("mikan-sandbox-slack-fresh")!.labels["mikan.credentials"]).toBe(
-      "sender-only",
-    );
-  });
-
-  describe("reconcile fails closed, so no pre-2.0 sandbox survives a start", () => {
-    const legacy = (engine: FakeEngine) =>
-      engine.seed("mikan-sandbox-slack-old", "slack-old", {
-        mounts: mountedAt("/srv/a/workspace"),
-        labels: { "mikan.credentials": "<no value>" },
-      });
-    const fast = { attempts: 3, delayMs: 0 };
-
-    test.each([
-      ["listing containers", "ps"],
-      ["inspecting a container", "inspect"],
-      ["removing a container", "rm"],
-    ])("a failure %s that persists rejects after bounded retries", async (_case, command) => {
-      const engine = new FakeEngine();
-      legacy(engine);
-      engine.alwaysFailing.add(command);
-
-      await expect(manager(engine).reconcile("/srv/a/workspace", fast)).rejects.toThrow(
-        /could not confirm that no sandbox from before 2\.0 is running .* after 3 attempts/,
-      );
-      expect(engine.callsOf("ps").length).toBeGreaterThanOrEqual(3);
-    });
-
-    test.each(["ps", "inspect", "rm"])(
-      "an engine that hangs on %s is killed at the per-call timeout and counts as a failure",
-      async (command) => {
-        const engine = new FakeEngine();
-        legacy(engine);
-        engine.holds.set(command, new Promise(() => {}));
-
-        await expect(
-          manager(engine, { engineTimeoutMs: 5 }).reconcile("/srv/a/workspace", fast),
-        ).rejects.toThrow(
-          command === "rm"
-            ? /Failed to remove container mikan-sandbox-slack-old\) after 3 attempts/
-            : new RegExp(`docker ${command} timed out after 5 ms\\) after 3 attempts`),
-        );
-        const bounds = engine.exec.mock.calls
-          .filter(([, args]) => args[0] === command)
-          .map(([, , options]) => options?.timeoutMs);
-        expect(bounds.length).toBeGreaterThanOrEqual(1);
-        expect(bounds.every((timeoutMs) => timeoutMs === 5)).toBe(true);
-      },
-    );
-
-    test("a removal the engine does not carry out is not taken as done", async () => {
-      const engine = new FakeEngine();
-      legacy(engine);
-      engine.unremovable.add("mikan-sandbox-slack-old");
-
-      await expect(manager(engine).reconcile("/srv/a/workspace", fast)).rejects.toThrow(
-        /could not confirm/,
-      );
-    });
-
-    test("a transient failure is retried and then succeeds", async () => {
-      const engine = new FakeEngine();
-      legacy(engine);
-      engine.failures.set("ps", new Error("engine restarting"));
-
-      expect(await manager(engine).reconcile("/srv/a/workspace", fast)).toEqual([]);
-      expect(engine.containers.has("mikan-sandbox-slack-old")).toBe(false);
-    });
   });
 
   test("reconcile leaves containers of another workspace alone", async () => {
