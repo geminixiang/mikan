@@ -39,7 +39,9 @@ state directory 是：
 
 Session 連結、按鈕、slash command、排程、背景工作通知、透過 app 發的 Slack 訊息，以及從歷史補答的訊息，只會使用共享 profile。對話自己的 vault 不提供任何憑證。
 
-Vault 含一個 `env` 檔（`KEY=value`），檔案型憑證則另有檔案（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 傳入選定的 env 值，並把選定的檔案複製到 `/run/mikan/credentials/<run>/`，讓該服務的 env key（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它們。run 結束時這些檔案會被刪除。Vault 目錄永遠不會被掛載。使用你自己憑證的 run 會在專屬於你與這個對話的 sandbox container 裡執行，其他人的程序看不到它們；背景工作一律在對話的 container 中、只用共享憑證執行，所以要以你自己身分寫入的工作請在一般 run 中進行。
+Vault 含一個 `env` 檔（`KEY=value`），檔案型憑證則另有檔案（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 傳入選定的 env 值，把選定的檔案複製進 sandbox，並讓該服務的 env key（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它們：你自己的檔案放在 `/run/mikan/credentials/<run>/`，run 結束時刪除；共享檔案放在 `/run/mikan/credentials/shared/`，與共享設定檔保持一致。Vault 目錄永遠不會被掛載。
+
+使用你自己憑證的 run 會在專屬於你與這個對話的 sandbox container 裡執行，其他人的程序（包括他們的背景工作）讀不到這些憑證。但這個 container 仍在對話共用的 workspace 中工作：這裡其他人寫的 script、build 檔或 skill 可能會帶著你的憑證在其中執行。只在你願意把憑證託付給成員的對話中使用自己的憑證；在你與機器人的私訊裡，只有你會寫入 workspace。背景工作一律在對話的 container 中、用工作啟動時讀到的共享憑證執行，所以必須以你身分進行的工作請在一般 run 中完成。要停止工作，請執行 `touch <job dir>/stop`。
 
 平台 bot token 與其他 daemon 秘密永遠不會進到 sandbox。對話的 sandbox 由所有在那裡說話的人共用，所以 run 環境裡的憑證對該 run 的工具可見：共享憑證請維持最小權限；要移除自己的憑證，使用 `/login forget <service>`，並到來源端撤銷 mikan 的存取權。
 

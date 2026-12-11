@@ -24,7 +24,10 @@ change in a minor release.
   - Conversation vaults no longer supply credentials. Link your own with `/login` in a DM, and ask the operator to put shared ones in the shared profile on the host.
   - Personal logins are signed with a key derived from the platform's bot token. Rotating a platform's token ends that platform's logins.
   - A login replaces the whole credential of that service; anything it did not supply is removed.
-  - A run that uses someone's own credentials runs in a container for that conversation and person. Shared-only runs and every background job run in the conversation's container with shared credentials only, so writes that need your own account belong in a foreground run.
+  - A run that uses someone's own credentials runs in a container for that conversation and person. Shared-only runs and every background job run in the conversation's container with shared credentials only, so writes that need your own account belong in a foreground run. A job reads the shared credentials when it starts.
+  - Your own sandbox still shares the conversation's workspace, so code someone else there wrote can run with your credentials. Use your own credentials in conversations whose members you trust, or in your DM.
+  - Stop a background job with `touch <job dir>/stop`; its process may be in another sandbox than your shell.
+  - A new ad-hoc key spelled like a service id (`github`) is refused; forget an older one with `/login forget env:<KEY>`.
 - **Breaking:** mikan never writes shared profiles.
   - `/login shared …` and `/login copy` are removed, along with admin-portal setup links and the copy of the shared profile into new conversations.
   - Edit `vaults/shared/<name>/` on the host.

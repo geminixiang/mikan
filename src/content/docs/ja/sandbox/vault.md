@@ -39,7 +39,9 @@ credentials は送信者に従います（[ADR 0037](https://github.com/geminixi
 
 セッションリンク、ボタン、スラッシュコマンド、スケジュール、バックグラウンドジョブの通知、app 経由で投稿された Slack メッセージ、履歴から応答したメッセージは共有 profile だけを使います。会話自身の vault は何も供給しません。
 
-vault には `env` ファイル（`KEY=value`）と、ファイル型の credentials のファイル（`gws.json`、`gcloud-adc.json`）があります。run ごとに mikan は選ばれた env 値を渡し、選ばれたファイルを `/run/mikan/credentials/<run>/` にコピーして、そのサービスの env キー（例：`GOOGLE_APPLICATION_CREDENTIALS`）をそこに向けます。ファイルは run の終了時に削除されます。vault ディレクトリはマウントされません。自分の credentials を使う run は、あなたとこの会話専用の sandbox コンテナで実行されるため、他の人のプロセスからは見えません。バックグラウンドジョブは常に会話のコンテナで共有 credentials だけを使って実行されるので、自分として書き込む作業は通常の run で行ってください。
+vault には `env` ファイル（`KEY=value`）と、ファイル型の credentials のファイル（`gws.json`、`gcloud-adc.json`）があります。run ごとに mikan は選ばれた env 値を渡し、選ばれたファイルを sandbox にコピーして、そのサービスの env キー（例：`GOOGLE_APPLICATION_CREDENTIALS`）をそこに向けます。自分のファイルは `/run/mikan/credentials/<run>/` に置かれ run の終了時に削除され、共有ファイルは `/run/mikan/credentials/shared/` に置かれ共有プロファイルと同期されます。vault ディレクトリはマウントされません。
+
+自分の credentials を使う run は、あなたとこの会話専用の sandbox コンテナで実行されるため、他の人のプロセス（バックグラウンドジョブを含む）からは読めません。ただしこのコンテナも会話の共有 workspace で動きます。ここで他の人が書いたスクリプト、ビルドファイル、skill が、あなたの credentials を持ったままそこで実行されることがあります。自分の credentials は、それを預けてもよいメンバーのいる会話でだけ使ってください。ボットとの DM では workspace に書き込むのはあなただけです。バックグラウンドジョブは常に会話のコンテナで、ジョブ開始時に読んだ共有 credentials で実行されるので、自分として行う作業は通常の run で行ってください。ジョブを止めるには `touch <job dir>/stop` を実行します。
 
 プラットフォームの bot token などの daemon の秘密は sandbox に入りません。会話の sandbox はそこで話す全員で共有されるため、run の環境にある credential はその run のツールから見えます。共有 credentials は最小権限に保ち、自分の credential は `/login forget <service>` と提供元でのアクセス取り消しで削除してください。
 
