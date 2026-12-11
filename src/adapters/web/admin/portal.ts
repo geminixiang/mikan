@@ -77,7 +77,11 @@ import {
 } from "../portal-shell.js";
 import { PRODUCT_NAME } from "../../messages.js";
 import { resolveWorkspaceProjection } from "../../../office/projection.js";
-import { sharedVaultKey } from "../../../vault/index.js";
+import {
+  DEFAULT_SHARED_PROFILE_READ_ONLY,
+  canWriteVault,
+  sharedVaultKey,
+} from "../../../vault/index.js";
 import { modelKey, resolveAdminModelAccessStatuses } from "./provider-models.js";
 
 import type { AdminServices, EventSummary } from "./types.js";
@@ -763,6 +767,10 @@ function serveConversationLoginLink(
     const key = sharedVaultKey(sharedName);
     if (!key) {
       jsonRes(res, 400, { error: "Invalid shared vault name" });
+      return;
+    }
+    if (!canWriteVault(services.workspace.stateDir, key)) {
+      jsonRes(res, 403, { error: DEFAULT_SHARED_PROFILE_READ_ONLY });
       return;
     }
     vaultId = key;

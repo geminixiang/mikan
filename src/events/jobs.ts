@@ -8,7 +8,6 @@ import {
   readJsonSchemaFileIfExists,
 } from "../file-guards.js";
 import type { PinnedDirectory, MessagingBot } from "../types.js";
-import { isEventRunId } from "./index.js";
 import * as log from "../log.js";
 import { createConversationEvent, listRegisteredOffices } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
@@ -43,10 +42,6 @@ export function jobRunId(id: string): string {
 
 export function isJobRunId(id: string): boolean {
   return id.startsWith(JOB_RUN_ID_PREFIX);
-}
-
-export function isUnattendedRunId(id: string): boolean {
-  return isEventRunId(id) || isJobRunId(id);
 }
 
 const JobRecordSchema = Type.Object({

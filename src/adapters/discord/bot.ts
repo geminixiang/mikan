@@ -528,6 +528,7 @@ export class DiscordMessagingBot implements MessagingBot {
         user: interaction.user.id,
         text: commandText,
         attachments: [],
+        origin: "platform_action",
       });
 
       await this.handler.handleEvent(event, this, context);
@@ -598,6 +599,7 @@ export class DiscordMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: cleanedText,
+      origin: "message",
     }) as DiscordEvent;
 
     await processMessageIntake({

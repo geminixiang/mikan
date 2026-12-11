@@ -800,7 +800,7 @@ export class SlackMessagingBot implements MessagingBot {
           channel: channelId,
           user: cause?.userId ?? "",
           ts: continuedRunId(sessionKey),
-          continuedTrigger: cause?.trigger ?? "unattended",
+          continuedTrigger: cause?.trigger ?? "other",
           thread_ts: threadTs,
           sessionKey,
           text: formatContinuingRun(this),
@@ -1023,6 +1023,7 @@ export class SlackMessagingBot implements MessagingBot {
       attachments: [],
       thread_ts: threadTs || undefined,
       sessionKey,
+      origin: "platform_action",
     });
 
     const context = this.createCommandAdapters({
@@ -1199,6 +1200,7 @@ export class SlackMessagingBot implements MessagingBot {
       channel: input.channel,
       files: input.message.files,
       requestId: input.id,
+      origin: "message",
     }) as SlackEvent & { sessionKey: string };
 
     const resumedRun =
@@ -1359,6 +1361,7 @@ export class SlackMessagingBot implements MessagingBot {
       thread_ts: threadTs || undefined,
       sessionKey,
       requestId: tap.id,
+      origin: "platform_action",
     });
 
     this.queues.get(await this.resolveQueueKey(channelId, sessionKey)).enqueue(async () => {
@@ -1375,6 +1378,7 @@ export class SlackMessagingBot implements MessagingBot {
           attachments: [],
           sessionKey,
           requestId: tap.id,
+          origin: "platform_action",
         }),
         channel: channelId,
         attachments: [],

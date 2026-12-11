@@ -47,7 +47,7 @@ export interface BuildSystemPromptOptions {
 
 interface GithubRunIdentity {
   identity: GithubIdentity;
-  humanSender: boolean;
+  ownMessage: boolean;
 }
 
 export interface RunnerSessionState {

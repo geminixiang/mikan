@@ -355,6 +355,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       commandText: event.text,
       privateConversation: isPrivateConversation(event),
       directConversation: event.conversationKind === "direct",
+      platformAuthenticated: event.origin !== undefined,
       messagingInfo: context.platform,
       services: this.commandServices,
     });

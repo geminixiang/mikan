@@ -288,6 +288,7 @@ describe("DiscordMessagingBot message routing", () => {
     });
     const event = firstHandledEvent(handler);
     expect(event.sessionKey).toBe("DM1");
+    expect(event.origin).toBe("message");
   });
 
   test("uses a persistent top-level session key for shared channels", async () => {
@@ -514,6 +515,7 @@ describe("DiscordMessagingBot message routing", () => {
       conversationKind: "shared",
       sessionKey: "C1",
       text: "/session",
+      origin: "platform_action",
     });
     expect(interaction.reply).toHaveBeenCalledWith({
       content: "session link",

@@ -10,6 +10,8 @@ import { closeWebServer, startWebServer } from "../adapters/web/server.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { FileVaultManager } from "../vault/index.js";
+import { resolveRunSender } from "../runtime/sender.js";
+import type { ConversationEvent, MessagingBot } from "../types.js";
 
 let root: string;
 let server: Server | undefined;
@@ -142,4 +144,66 @@ test("a Session View ignores runs of other sessions in the same conversation", a
   const users = payloads.filter((payload) => payload.type === "user");
   expect(users).toHaveLength(1);
   expect(users[0]?.html).toContain("mine");
+});
+
+test("a message sent through a shared session link never runs as the link's issuer", async () => {
+  const office = createWorkspace({ root, stateDir: join(root, "state") }).office(
+    createOfficeAddress("slack", "C1"),
+  );
+  await (await SessionStore.open(office, "C1")).close();
+  const sessionViewTokenStore = new InMemorySessionViewTokenStore();
+  const { token } = sessionViewTokenStore.create({
+    platform: "slack",
+    platformUserId: "U1",
+    conversationId: "C1",
+    sessionKey: "C1",
+    office,
+  });
+  const dispatched: ConversationEvent[] = [];
+  const bot: MessagingBot = {
+    start: async () => {},
+    stop: async () => {},
+    postMessage: async () => "1",
+    updateMessage: async () => {},
+    enqueueEvent: () => true,
+    conversationKindOf: () => "shared",
+    getMessagingInfo: () => ({ name: "slack", formattingGuide: "", channels: [], users: [] }),
+    directConversationIdOf: async () => "D1",
+  };
+  server = startWebServer({
+    port: 0,
+    host: "127.0.0.1",
+    linkTokenStore: new InMemoryLinkTokenStore(),
+    vaultManager: new FileVaultManager(join(root, "vaults")),
+    notify: async () => {},
+    sessionViewTokenStore,
+    sessionViewInteractive: {
+      handler: {
+        isRunning: () => false,
+        getRunningSessions: () => [],
+        handleEvent: async (event) => {
+          dispatched.push(event);
+        },
+        handleStop: async () => {},
+        forceStop: () => {},
+        handleNewCommand: async () => {},
+      },
+      botsByPlatform: { slack: bot },
+      runEvents: new RunEventHub(),
+    },
+  });
+  if (!server.listening) await new Promise<void>((resolve) => server!.once("listening", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("web server has no TCP address");
+  const base = `http://127.0.0.1:${address.port}`;
+
+  const response = await fetch(`${base}/session/message`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: base },
+    body: JSON.stringify({ token, text: "push my branch", sessionKey: "C1" }),
+  });
+
+  expect(response.ok).toBe(true);
+  await expect.poll(() => dispatched.length).toBe(1);
+  await expect(resolveRunSender(dispatched[0]!, bot)).resolves.toEqual({ trigger: "other" });
 });

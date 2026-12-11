@@ -42,6 +42,7 @@ function fakeBot(overrides: Partial<MessagingBot> = {}): MessagingBot {
 function fakeVaultManager(): VaultManager {
   return {
     hasEntry: () => false,
+    canWrite: () => true,
     resolve: () => undefined,
     isEnabled: () => false,
     upsertEnv: () => {},
@@ -65,6 +66,7 @@ function makeContext(overrides: ContextOverrides = {}): CommandContext {
     commandText: "",
     privateConversation: overrides.privateConversation ?? false,
     directConversation: false,
+    platformAuthenticated: true,
     messagingInfo: { name: "slack", formattingGuide: "", channels: [], users: [] },
     services: {
       workspace: createWorkspace({

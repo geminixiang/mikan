@@ -24,7 +24,7 @@ import { getOAuthServices, resolveOAuthService } from "./oauth.js";
 import * as log from "../../../log.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { PRODUCT_NAME } from "../../messages.js";
-import { defaultVaultTargetPath } from "../../../vault/index.js";
+import { DEFAULT_SHARED_PROFILE_READ_ONLY, defaultVaultTargetPath } from "../../../vault/index.js";
 import {
   GITHUB_ENV_KEYS,
   GITHUB_LOGIN_ENV,
@@ -1198,6 +1198,10 @@ async function handleLinkComplete(
     jsonResponse(res, 400, { error: "Invalid or expired token" });
     return;
   }
+  if (!vaultManager.canWrite(linkToken.vaultId)) {
+    jsonResponse(res, 403, { error: DEFAULT_SHARED_PROFILE_READ_ONLY });
+    return;
+  }
 
   const fileTargets: string[] = [];
   const sentryCliConfig = renderSentryCliConfig(updates);
@@ -1425,6 +1429,10 @@ interface StoreOAuthCredentialsOptions {
 
 function storeOAuthCredentials(options: StoreOAuthCredentialsOptions): string[] | undefined {
   const { tokenResponse, service, clientId, clientSecret, linkToken, vaultManager, res } = options;
+  if (!vaultManager.canWrite(linkToken.vaultId)) {
+    htmlResponse(res, 403, renderErrorPage(DEFAULT_SHARED_PROFILE_READ_ONLY));
+    return undefined;
+  }
   const accessToken = tokenResponse.access_token?.trim();
   const refreshToken = tokenResponse.refresh_token?.trim();
   if (!accessToken) {

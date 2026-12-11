@@ -209,7 +209,7 @@ describe("PiAgentWrapper.run", () => {
     const { runner, faux, office, sessionKey } = await createTestRunner();
     faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
     await runner.run(
-      makeMessage({ id: "1000.1", sender: { trigger: "person" } }),
+      makeMessage({ id: "1000.1", sender: { trigger: "message" } }),
       makeResponder(),
       platform,
     );
@@ -221,12 +221,12 @@ describe("PiAgentWrapper.run", () => {
       entry.type === "custom" && entry.customType === RUN_CAUSE_CUSTOM_TYPE ? [entry.data] : [],
     );
     expect(causes).toEqual([
-      { messageId: "1000.1", userId: "U1", trigger: "person" },
-      { messageId: "1000.2", userId: "U2", trigger: "unattended" },
+      { messageId: "1000.1", userId: "U1", trigger: "message" },
+      { messageId: "1000.2", userId: "U2", trigger: "other" },
     ]);
     expect(await SessionStore.lastRunCause(office, sessionKey)).toEqual({
       userId: "U2",
-      trigger: "unattended",
+      trigger: "other",
     });
     expect(await SessionStore.lastRunCause(office, "C1:9.9")).toBeUndefined();
   });

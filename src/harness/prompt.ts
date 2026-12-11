@@ -370,8 +370,8 @@ function githubIdentityLine(input: BuildSystemPromptOptions): string | undefined
     github.identity === "none"
       ? "no GitHub token is available"
       : "`GH_TOKEN` is the deployment's shared GitHub token, which may be read-only";
-  if (!github.humanSender) {
-    return `GitHub: this run has no human sender, so it never acts as a person; ${available}.`;
+  if (!github.ownMessage) {
+    return `GitHub: this run was not started by the sender's own chat message (it came from a schedule, a background job, a link, a button, or a command), so it never acts as a person; ${available}.`;
   }
   const login = platform.linksPersonalLogin
     ? " When the sender needs a GitHub write (a comment, review, issue, push, or pull request) or GitHub refuses one, tell them to send `/login` to the bot in a direct message and link their GitHub account, then ask again so it runs as them."

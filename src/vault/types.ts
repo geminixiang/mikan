@@ -17,6 +17,7 @@ export interface VaultInjection {
 
 export interface VaultManager {
   hasEntry(key: string): boolean;
+  canWrite(key: string): boolean;
   resolve(userId: string): ResolvedVault | undefined;
   isEnabled(): boolean;
   upsertEnv(key: string, env: Record<string, string>, remove?: readonly string[]): void;

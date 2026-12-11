@@ -2,6 +2,7 @@ import type { Dirent } from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { guestHomePath } from "../sandbox/layout.js";
+import { globalSettingsPath, loadGlobalSettings } from "../settings/index.js";
 import type { OfficeAddress } from "../types.js";
 import {
   atomicCopyPrivateFile,
@@ -24,6 +25,20 @@ export function normalizeSharedVaultName(name: string): string | undefined {
 export function sharedVaultKey(name: string): string | undefined {
   const normalized = normalizeSharedVaultName(name);
   return normalized ? `${SHARED_VAULT_DIR}/${normalized}` : undefined;
+}
+
+export const DEFAULT_SHARED_PROFILE_READ_ONLY =
+  "The default shared profile is read-only from chat and the portals; an operator changes it on the host.";
+
+export function canWriteVault(stateDir: string, key: string): boolean {
+  if (!key.startsWith(`${SHARED_VAULT_DIR}/`)) return true;
+  if (!existsSync(globalSettingsPath(stateDir))) return true;
+  try {
+    const profile = loadGlobalSettings(stateDir).sandbox?.defaultSharedVault;
+    return !profile || sharedVaultKey(profile) !== key;
+  } catch {
+    return false;
+  }
 }
 
 import type { ResolvedVault, ResolvedVaultMount, VaultManager } from "./types.js";
@@ -59,7 +74,7 @@ export class FileVaultManager implements VaultManager {
   private readonly vaultsDir: string;
   private readonly mountTargetsDir: string;
 
-  constructor(stateDir: string) {
+  constructor(private readonly stateDir: string) {
     this.vaultsDir = join(stateDir, "vaults");
     this.mountTargetsDir = join(stateDir, MOUNT_TARGETS_DIR);
   }
@@ -82,9 +97,19 @@ export class FileVaultManager implements VaultManager {
       .toSorted((left, right) => left.localeCompare(right));
   }
 
+  canWrite(key: string): boolean {
+    return canWriteVault(this.stateDir, key);
+  }
+
+  private assertWritable(key: string): void {
+    if (this.canWrite(key)) return;
+    throw new Error(`vault: ${DEFAULT_SHARED_PROFILE_READ_ONLY}`);
+  }
+
   deleteSharedVault(name: string): boolean {
     const key = sharedVaultKey(name);
     if (!key) throw new Error(`vault: invalid shared login name: ${name}`);
+    this.assertWritable(key);
     const dir = join(this.vaultsDir, key);
     const existed = existsSync(dir);
     rmSync(dir, { recursive: true, force: true });
@@ -97,6 +122,7 @@ export class FileVaultManager implements VaultManager {
     targetKey: string,
   ): { filesCopied: number; envKeysCopied: number } {
     if (!isSafeVaultKey(targetKey)) throw new Error(`vault: invalid vault key: ${targetKey}`);
+    this.assertWritable(targetKey);
     const sourceKey = sharedVaultKey(name);
     if (!sourceKey) throw new Error(`vault: invalid shared login name: ${name}`);
     const sourceDir = join(this.vaultsDir, sourceKey);
@@ -124,6 +150,7 @@ export class FileVaultManager implements VaultManager {
 
   upsertEnv(key: string, env: Record<string, string>, remove: readonly string[] = []): void {
     if (!isSafeVaultKey(key)) throw new Error(`vault: invalid vault key: ${key}`);
+    this.assertWritable(key);
     const dir = join(this.vaultsDir, key);
     const envPath = join(dir, "env");
     ensurePrivateDir(this.vaultsDir);
@@ -145,6 +172,7 @@ export class FileVaultManager implements VaultManager {
 
   deleteEnvKey(key: string, envKey: string): boolean {
     if (!isSafeVaultKey(key)) throw new Error(`vault: invalid vault key: ${key}`);
+    this.assertWritable(key);
     const envPath = join(this.vaultsDir, key, "env");
     const existingContent = readTextFileIfExists(envPath);
     if (existingContent === undefined) return false;
@@ -162,6 +190,7 @@ export class FileVaultManager implements VaultManager {
 
   upsertFile(key: string, relativePath: string, content: string, targetPath?: string): void {
     if (!isSafeVaultKey(key)) throw new Error(`vault: invalid vault key: ${key}`);
+    this.assertWritable(key);
     const normalizedPath = normalizeVaultRelativePath(relativePath);
     const normalizedTarget = normalizeVaultTargetPath(targetPath);
     if (!normalizedPath || (targetPath !== undefined && !normalizedTarget)) {

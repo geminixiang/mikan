@@ -1,5 +1,5 @@
 import * as log from "../../log.js";
-import { sharedVaultKey } from "../../vault/index.js";
+import { DEFAULT_SHARED_PROFILE_READ_ONLY, sharedVaultKey } from "../../vault/index.js";
 import {
   GITHUB_ENV_KEYS,
   githubLoginKeyFromEnv,
@@ -71,6 +71,13 @@ export class LoginCommandHandler implements CommandHandler {
   async tryHandle(context: CommandContext): Promise<boolean> {
     const parsed = parseLoginCommand(context.commandText);
     if (!parsed) return false;
+
+    if (!context.platformAuthenticated) {
+      await replySummary(context, "Vault", [
+        "`/login` only works when you send it in the chat app itself, not through a link or a button.",
+      ]);
+      return true;
+    }
 
     if (!context.directConversation) {
       await replySummary(context, "Vault", [
@@ -151,6 +158,11 @@ async function startLoginSetup(context: CommandContext, parsed: ParsedLoginComma
       "Login setup failed on the server.",
       "請稍後重試，或聯絡管理員檢查 vault 儲存權限。",
     ]);
+    return;
+  }
+
+  if (!context.services.vaultManager.canWrite(vaultId)) {
+    await replySummary(context, "Vault", [DEFAULT_SHARED_PROFILE_READ_ONLY]);
     return;
   }
 

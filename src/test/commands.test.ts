@@ -72,6 +72,7 @@ function fakeVaultManager(): VaultManager & { entries: Set<string> } {
   return {
     entries,
     hasEntry: (key) => entries.has(key),
+    canWrite: () => true,
     resolve: () => undefined,
     isEnabled: () => true,
     upsertEnv: (key) => {
@@ -132,6 +133,7 @@ interface BuildContextArgs {
   commandText: string;
   privateConversation?: boolean;
   directConversation?: boolean;
+  platformAuthenticated?: boolean;
   conversationId?: string;
   vaultConversationId?: string;
   bot?: MessagingBot;
@@ -169,6 +171,7 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     commandText: args.commandText,
     privateConversation: args.privateConversation ?? false,
     directConversation: args.directConversation ?? args.privateConversation ?? false,
+    platformAuthenticated: args.platformAuthenticated ?? true,
     messagingInfo: {
       name: args.platform ?? "slack",
       formattingGuide: "",
@@ -342,6 +345,19 @@ describe("AdminCommandHandler", () => {
     expect(await handler.tryHandle(ctx)).toBe(false);
   });
 
+  test("refuses /admin sent through a link or button", async () => {
+    const create = vi.fn(() => ({ token: "tok-admin" }));
+    const ctx = buildContext({
+      commandText: "/admin",
+      privateConversation: true,
+      platformAuthenticated: false,
+      services: { adminTokenStore: { create } },
+    });
+
+    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   test("does not expose an admin link in shared conversations without private replies", async () => {
     const create = vi.fn(() => ({ token: "tok-admin" }));
     const ctx = buildContext({
@@ -384,6 +400,35 @@ describe("LoginCommandHandler", () => {
     expect(parseLoginCommand("/pi-login forget github")).toEqual({ action: "forget_github" });
     expect(parseLoginCommand("/pi-login forget")).toBeNull();
     expect(parseLoginCommand("help")).toBeNull();
+  });
+
+  test("refuses a login sent through a link or button, which is not the person's own message", async () => {
+    const linkTokenStore = fakeLinkTokenStore();
+    const ctx = buildContext({
+      commandText: "/login",
+      privateConversation: true,
+      platformAuthenticated: false,
+      services: { linkTokenStore },
+    });
+
+    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(linkTokenStore.created).toHaveLength(0);
+    expect(ctx.responder.responses[0]).toContain("only works when you send it in the chat app");
+  });
+
+  test("issues no setup link for the default shared profile", async () => {
+    const linkTokenStore = fakeLinkTokenStore();
+    const vaultManager = fakeVaultManager();
+    vaultManager.canWrite = (key) => key !== "shared/team";
+    const ctx = buildContext({
+      commandText: "/pi-login shared update team",
+      privateConversation: true,
+      services: { linkTokenStore, vaultManager },
+    });
+
+    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(linkTokenStore.created).toHaveLength(0);
+    expect(ctx.responder.responses[0]).toContain("read-only");
   });
 
   test("forget github removes the sender's whole GitHub login from their DM vault in one write", async () => {

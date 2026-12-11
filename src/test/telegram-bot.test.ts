@@ -267,7 +267,7 @@ describe("TelegramMessagingBot /new routing", () => {
 
     expect(handler.handleNewCommand).not.toHaveBeenCalled();
     expect(handler.handleEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationKind, text: "/new" }),
+      expect.objectContaining({ conversationKind, text: "/new", origin: "message" }),
       bot,
       expect.any(Object),
     );
@@ -347,6 +347,7 @@ describe("TelegramMessagingBot message context", () => {
     await bot.stop();
 
     expect(handledEvent(handler).sessionKey).toBe("999:50");
+    expect(handledEvent(handler).origin).toBe("message");
   });
 
   test("group chat: reply uses threadTs in sessionKey", async () => {
@@ -831,6 +832,7 @@ describe("Telegram suggested replies", () => {
       conversationKind: "shared",
       sessionKey: "-100123:41",
       thread_ts: "500",
+      origin: "platform_action",
     });
     expect(answerCallbackQuery).toHaveBeenCalledWith("cb-1");
     expect(editMessageReplyMarkup).toHaveBeenCalledWith(-100123, 500, {

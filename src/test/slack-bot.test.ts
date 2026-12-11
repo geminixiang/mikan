@@ -516,6 +516,7 @@ describe("SlackMessagingBot slash commands", () => {
       user: "U123",
       text: "/pi-login github",
       sessionKey: "C123",
+      origin: "platform_action",
     });
     expect(calledMessagingBot).toBe(bot);
 

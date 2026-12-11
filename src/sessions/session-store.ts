@@ -51,8 +51,6 @@ import type {
 } from "./types.js";
 import { RUN_CAUSE_CUSTOM_TYPE } from "./types.js";
 import type { RunTrigger } from "../types.js";
-import { isUnattendedRunId } from "../events/jobs.js";
-import { isContinuedRunId } from "../harness/continued-run.js";
 import { loadMcpTools } from "../harness/mcp.js";
 import { addUsage, createEmptyUsage, sumUsageState } from "../harness/session.js";
 import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harness/types.js";
@@ -555,10 +553,7 @@ export interface RunCause {
 }
 
 function recordedTrigger(data: Record<string, unknown>): RunTrigger {
-  if (data.trigger === "person" || data.trigger === "unattended") return data.trigger;
-  const messageId = typeof data.messageId === "string" ? data.messageId : "";
-  const human = messageId && !isUnattendedRunId(messageId) && !isContinuedRunId(messageId);
-  return human ? "person" : "unattended";
+  return data.trigger === "message" ? "message" : "other";
 }
 
 function isRunCause(record: EntryRecord, messageId?: string): boolean {

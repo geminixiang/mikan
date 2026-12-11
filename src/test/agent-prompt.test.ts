@@ -244,7 +244,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const build = (
-      github: { identity: "sender" | "shared" | "none"; humanSender: boolean },
+      github: { identity: "sender" | "shared" | "none"; ownMessage: boolean },
       platform: MessagingInfo = { ...PLATFORM, linksPersonalLogin: true },
     ) =>
       buildSystemPrompt({
@@ -258,21 +258,19 @@ describe("sandbox environment description", () => {
         github,
       });
 
-    const own = build({ identity: "sender", humanSender: true });
+    const own = build({ identity: "sender", ownMessage: true });
     expect(own).toContain("the token the sender linked through mikan's GitHub login");
     expect(own).not.toContain("direct message");
 
-    const shared = build({ identity: "shared", humanSender: true });
+    const shared = build({ identity: "shared", ownMessage: true });
     expect(shared).toContain("may be read-only");
     expect(shared).toContain("send `/login` to the bot in a direct message");
 
-    expect(build({ identity: "none", humanSender: true })).toContain(
-      "no GitHub token is available",
-    );
-    expect(build({ identity: "shared", humanSender: true }, PLATFORM)).not.toContain("/login");
+    expect(build({ identity: "none", ownMessage: true })).toContain("no GitHub token is available");
+    expect(build({ identity: "shared", ownMessage: true }, PLATFORM)).not.toContain("/login");
 
-    const unattended = build({ identity: "shared", humanSender: false });
-    expect(unattended).toContain("no human sender");
+    const unattended = build({ identity: "shared", ownMessage: false });
+    expect(unattended).toContain("not started by the sender's own chat message");
     expect(unattended).not.toContain("/login");
   });
 

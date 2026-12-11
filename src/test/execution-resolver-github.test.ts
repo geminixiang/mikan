@@ -119,3 +119,38 @@ describe("ActorExecutionResolver GitHub credentials", () => {
     expect(executionEnvs.at(-1)).toBeUndefined();
   });
 });
+
+test("an operator's host-side change to the shared profile reaches every office's next run", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "mikan-resolver-rotation-"));
+  try {
+    mkdirSync(join(stateDir, "workspace"), { recursive: true });
+    createGlobalSettingsFile(stateDir);
+    const settingsPath = join(stateDir, "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as { sandbox: object };
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, defaultSharedVault: "team" } }),
+    );
+    const profileDir = join(stateDir, "vaults", "shared", "team");
+    mkdirSync(profileDir, { recursive: true });
+    writeFileSync(join(profileDir, "env"), "GH_TOKEN=before-rotation\n");
+    const workspace = createWorkspace({ root: join(stateDir, "workspace"), stateDir });
+    const resolver = new ActorExecutionResolver(
+      new FileVaultManager(stateDir),
+      undefined,
+      workspace,
+    );
+    await resolver.resolve({ userId: "U1", address: createOfficeAddress("slack", "C1") });
+
+    writeFileSync(join(profileDir, "env"), "GH_TOKEN=after-rotation\n");
+    await resolver.resolve({ userId: "U2", address: createOfficeAddress("slack", "C2") });
+    await resolver.resolve({ userId: "U1", address: createOfficeAddress("slack", "C1") });
+
+    expect(executionEnvs.slice(-2).map((env) => env?.GH_TOKEN)).toEqual([
+      "after-rotation",
+      "after-rotation",
+    ]);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});

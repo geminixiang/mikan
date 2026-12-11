@@ -86,6 +86,7 @@ export interface CommandContext {
   commandText: string;
   privateConversation: boolean;
   directConversation: boolean;
+  platformAuthenticated: boolean;
   messagingInfo: MessagingInfo;
   services: CommandServices;
 }

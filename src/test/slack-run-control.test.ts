@@ -456,16 +456,18 @@ test("a continued run acts as the user who started it, whatever the log says", a
 });
 
 test.each([
-  ["a person's message", { messageId: "1.000001", userId: "U1", trigger: "person" }, "person"],
-  ["a legacy cause of a person's message", { messageId: "1.000001", userId: "U1" }, "person"],
   [
-    "a scheduled event",
-    { messageId: "event:daily", userId: "U1", trigger: "unattended" },
-    "unattended",
+    "a person's own message",
+    { messageId: "1.000001", userId: "U1", trigger: "message" },
+    "message",
   ],
-  ["a legacy cause of a scheduled event", { messageId: "event:daily", userId: "U1" }, "unattended"],
-  ["a legacy cause of a job notice", { messageId: "job:abc123", userId: "U1" }, "unattended"],
-  ["a legacy cause of a continuation", { messageId: "continue:D123", userId: "U1" }, "unattended"],
+  [
+    "a session link, button, or schedule",
+    { messageId: "1.000001", userId: "U1", trigger: "other" },
+    "other",
+  ],
+  ["a cause recorded before triggers were", { messageId: "1.000001", userId: "U1" }, "other"],
+  ["an unknown trigger value", { messageId: "1.000001", userId: "U1", trigger: "person" }, "other"],
 ])("a run resumed after a restart keeps the trigger of %s", async (_case, cause, trigger) => {
   const sessionKey = "D123:1700000000.000001";
   await interruptRun(sessionKey, cause);

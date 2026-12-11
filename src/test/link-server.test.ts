@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,16 @@ import { startWebServer } from "../adapters/web/server.js";
 import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import { FileVaultManager } from "../vault/index.js";
 import { createWorkspace } from "../office/index.js";
+import { createGlobalSettingsFile } from "../settings/index.js";
+
+function useDefaultSharedVault(stateDir: string, name: string): void {
+  const path = join(stateDir, "settings.json");
+  const settings = JSON.parse(readFileSync(path, "utf-8")) as { sandbox?: object };
+  writeFileSync(
+    path,
+    JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, defaultSharedVault: name } }),
+  );
+}
 
 async function waitForListening(server: Server): Promise<void> {
   if (server.listening) return;
@@ -376,6 +386,88 @@ describe("link server", () => {
       "889",
       expect.stringContaining("/root/.sentryclirc"),
     );
+  });
+
+  test("links cannot change the default shared profile, including links issued before it became the default", async () => {
+    const stateDir = join(tmpdir(), `mikan-link-server-${Date.now()}-${Math.random()}`);
+    dirs.push(stateDir);
+    createGlobalSettingsFile(stateDir);
+    const vaultManager = new FileVaultManager(stateDir);
+    vaultManager.upsertEnv("shared/team", { GH_TOKEN: "shared-read-only" });
+    const tokenStore = new InMemoryLinkTokenStore();
+    const link = (vaultId: string) =>
+      tokenStore.create({
+        platform: "telegram",
+        platformUserId: `U-${vaultId}`,
+        conversationId: "891",
+        vaultId,
+        providerId: "",
+        ownVault: false,
+      });
+    const toDefault = link("shared/team");
+    const toOther = link("shared/other");
+    useDefaultSharedVault(stateDir, "team");
+    const adminTokenStore = new InMemoryAdminTokenStore();
+    const adminToken = adminTokenStore.create({
+      platform: "telegram",
+      platformUserId: "U-admin",
+      conversationId: "891",
+    });
+    const server = startTestWebServer(
+      0,
+      tokenStore,
+      vaultManager,
+      async () => {},
+      undefined,
+      undefined,
+      {
+        adminTokenStore,
+        workspace: createWorkspace({ root: join(stateDir, "workspace"), stateDir }),
+      },
+    );
+    servers.push(server);
+    await waitForListening(server);
+    const post = (path: string, body: object, origin = baseUrl(server)) =>
+      originalFetch(`${baseUrl(server)}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin },
+        body: JSON.stringify(body),
+      });
+
+    const redeemDefault = await post("/api/link/complete", {
+      token: toDefault.token,
+      mode: "api_key",
+      env: { GH_TOKEN: "replaced" },
+    });
+    const redeemOther = await post("/api/link/complete", {
+      token: toOther.token,
+      mode: "api_key",
+      env: { GH_TOKEN: "other-profile" },
+    });
+    process.env.MIKAN_LINK_URL = "https://portal.example.com";
+    const adminDefault = await post(
+      "/admin/api/conversations/login-link",
+      { token: adminToken.token, sharedVault: "team" },
+      "https://portal.example.com",
+    );
+    const adminOther = await post(
+      "/admin/api/conversations/login-link",
+      { token: adminToken.token, sharedVault: "other" },
+      "https://portal.example.com",
+    );
+    delete process.env.MIKAN_LINK_URL;
+
+    expect(await redeemDefault.json()).toMatchObject({
+      error: expect.stringContaining("read-only"),
+    });
+    expect(redeemDefault.status).toBe(403);
+    expect(vaultManager.resolve("shared/team")?.env).toEqual({ GH_TOKEN: "shared-read-only" });
+    expect(redeemOther.status).toBe(200);
+    expect(await adminDefault.json()).toMatchObject({
+      error: expect.stringContaining("read-only"),
+    });
+    expect(adminDefault.status).toBe(403);
+    expect(adminOther.status).toBe(200);
   });
 
   test("a link cannot write the GitHub login marker itself", async () => {

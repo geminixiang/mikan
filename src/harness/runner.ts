@@ -168,7 +168,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     scratch: listScratchFolders(office),
     github: {
       identity: decision.githubIdentity,
-      humanSender: message.sender?.trigger === "person",
+      ownMessage: message.sender?.trigger === "message",
     },
   });
   session.setSystemPrompt(systemPrompt);
@@ -344,7 +344,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
   await session.sessionStore.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, {
     messageId: message.id,
     userId: message.userId,
-    trigger: message.sender?.trigger ?? "unattended",
+    trigger: message.sender?.trigger ?? "other",
   });
   await driveSession(session, message, prepared);
   await presentation.wait();

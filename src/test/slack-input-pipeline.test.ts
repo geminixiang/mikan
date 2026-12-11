@@ -183,6 +183,7 @@ test("a channel mention runs once under its occurrence ID, however Slack deliver
     text: "check the build",
     sessionKey: CHANNEL,
     requestId: `slack:${CHANNEL}:${message.ts}`,
+    origin: "message",
   });
   expect(logged().filter((entry) => entry.ts === message.ts)).toHaveLength(1);
 });
@@ -259,6 +260,7 @@ test("a redelivered button tap runs once and is named by Slack's action time", a
   expect(runs(handler)[0]).toMatchObject({
     ts: "action:1700000000.000200",
     requestId: `slack:${CHANNEL}:action:1700000000.000200`,
+    origin: "platform_action",
   });
   expect(logged().map((entry) => entry.ts)).toEqual(["action:1700000000.000200"]);
 });

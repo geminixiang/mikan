@@ -16,6 +16,7 @@ import { ActorExecutionResolver } from "../harness/execution-resolver.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { FileVaultManager, parseEnvFile, sharedVaultKey } from "../vault/index.js";
+import { createGlobalSettingsFile } from "../settings/index.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 
 const D123_OFFICE = officeKey(createOfficeAddress("slack", "D123"));
@@ -568,5 +569,55 @@ describe("ActorExecutionResolver image mode", () => {
     });
     expect(decision.env.id).toBe(`container:mikan-sandbox-${D123_OFFICE}`);
     expect(decision.env.cwd).toBe(`/workspace/${D123_OFFICE}`);
+  });
+});
+
+describe("the default shared profile", () => {
+  let stateDir: string;
+
+  beforeEach(() => {
+    stateDir = join(tmpdir(), `mikan-vault-default-${Date.now()}-${Math.random()}`);
+    mkdirSync(stateDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  function useDefault(settings: string): FileVaultManager {
+    const vault = new FileVaultManager(stateDir);
+    vault.upsertEnv("shared/team", { GH_TOKEN: "shared-read-only" });
+    writeFileSync(join(stateDir, "settings.json"), settings);
+    return vault;
+  }
+
+  test("is read-only through every vault write path", () => {
+    createGlobalSettingsFile(stateDir);
+    const settings = JSON.parse(readFileSync(join(stateDir, "settings.json"), "utf-8")) as {
+      sandbox: object;
+    };
+    const vault = useDefault(
+      JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, defaultSharedVault: "team" } }),
+    );
+    vault.upsertEnv("shared/other", { GH_TOKEN: "other" });
+    const office = officeKey(createOfficeAddress("slack", "D123"));
+
+    expect(vault.canWrite("shared/team")).toBe(false);
+    expect(vault.canWrite("shared/other")).toBe(true);
+    expect(vault.canWrite(office)).toBe(true);
+    expect(() => vault.upsertEnv("shared/team", { GH_TOKEN: "x" })).toThrow(/read-only/);
+    expect(() => vault.upsertFile("shared/team", "gws.json", "{}")).toThrow(/read-only/);
+    expect(() => vault.deleteEnvKey("shared/team", "GH_TOKEN")).toThrow(/read-only/);
+    expect(() => vault.deleteSharedVault("team")).toThrow(/read-only/);
+    expect(() => vault.copySharedVaultTo("other", "shared/team")).toThrow(/read-only/);
+    expect(vault.resolve("shared/team")?.env).toEqual({ GH_TOKEN: "shared-read-only" });
+    expect(vault.copySharedVaultTo("team", office).envKeysCopied).toBe(1);
+  });
+
+  test("protects every shared profile while the settings cannot be read", () => {
+    const vault = useDefault("{ not json");
+
+    expect(vault.canWrite("shared/other")).toBe(false);
+    expect(vault.canWrite(officeKey(createOfficeAddress("slack", "D123")))).toBe(true);
   });
 });

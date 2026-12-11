@@ -57,7 +57,9 @@ export interface ConversationMessage {
   sender?: RunSender;
 }
 
-export type RunTrigger = "person" | "unattended";
+export type RunTrigger = "message" | "other";
+
+export type EventOrigin = "message" | "platform_action";
 
 export interface RunSender {
   trigger: RunTrigger;
@@ -109,6 +111,7 @@ export interface ConversationEvent {
   attachments?: { name: string; localPath: string }[];
   sessionKey?: string;
   requestId?: string;
+  origin?: EventOrigin;
   continuedTrigger?: RunTrigger;
 }
 

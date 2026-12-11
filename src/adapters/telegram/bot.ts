@@ -380,6 +380,7 @@ export class TelegramMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: tapped.text,
+      origin: "platform_action",
     }) as TelegramEvent;
 
     await processMessageIntake({
@@ -444,6 +445,7 @@ export class TelegramMessagingBot implements MessagingBot {
             userName: mc.userName,
             text: commandText,
             attachments: [],
+            origin: "message",
           }) as TelegramEvent;
           this.logToFile(mc.chatId, {
             date: new Date(mc.msg.date * 1000).toISOString(),
@@ -480,6 +482,7 @@ export class TelegramMessagingBot implements MessagingBot {
           user: mc.userId,
           userName: mc.userName,
           text: cleanedText,
+          origin: "message",
         }) as TelegramEvent;
 
         await processMessageIntake({

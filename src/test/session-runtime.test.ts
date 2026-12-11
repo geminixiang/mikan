@@ -851,3 +851,44 @@ describe("ChatHistorySync session scope", () => {
     expect(await sessionText("C123:2000.0001")).not.toContain("channel history should not leak");
   });
 });
+
+test.each([
+  ["/login forget github", "Vault"],
+  ["/admin", "Admin"],
+])(
+  "%s from a session link or button is refused before it can act for the link's issuer",
+  async (text) => {
+    const runtime = makeRuntime();
+    const address = createOfficeAddress("slack", "D123");
+    const responder = makeResponder();
+    const event: ConversationEvent = {
+      address,
+      type: "session_view",
+      conversationKind: "direct",
+      ts: "1700000000.000200",
+      user: "U1",
+      text,
+      sessionKey: "D123",
+    };
+
+    await runtime.handleEvent(event, bot, {
+      address,
+      message: {
+        address,
+        id: event.ts,
+        sessionKey: "D123",
+        conversationKind: "direct",
+        userId: "U1",
+        text,
+        attachments: [],
+      },
+      responder,
+      platform: testPlatform,
+    });
+
+    const replies = [responder.respond, responder.respondDiagnostic].flatMap(
+      (reply) => vi.mocked(reply).mock.calls,
+    );
+    expect(JSON.stringify(replies)).toContain("only works when you send it in the chat app itself");
+  },
+);
