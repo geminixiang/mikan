@@ -1,20 +1,5 @@
-import type { ConversationKind, PlatformName, PublishedAttachment } from "../office/types.js";
-import type { ConversationResponder, MessagingBot } from "./types.js";
-export interface PublicInput {
-  conversation: string;
-  thread?: string;
-  occurrence: string;
-  nativeId?: string;
-  actor: string;
-  actorName?: string;
-  text: string;
-  kind: ConversationKind;
-  type: string;
-  materialize(): Promise<readonly PublishedAttachment[]>;
-  responder: ConversationResponder;
-  bot: MessagingBot;
-}
-
+import type { PlatformName } from "../office/types.js";
+import type { PublicInput } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import type { RunSessionOptions } from "./types.js";

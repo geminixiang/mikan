@@ -90,7 +90,7 @@ import {
   listRegisteredOffices,
   officesNotOwnedBy,
 } from "./office/index.js";
-import type { PublicConnection } from "./adapters/public-occurrence.js";
+import type { PublicConnection } from "./adapters/types.js";
 import { createConversationRuntime } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";

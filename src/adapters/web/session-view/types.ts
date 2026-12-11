@@ -1,4 +1,4 @@
-import type { PublicConnection } from "../../public-occurrence.js";
+import type { PublicConnection } from "../../types.js";
 import type { Office } from "../../../office/types.js";
 import type { RunEventHub } from "../../../harness/run-events.js";
 import type { MessagingEventHandler, MessagingBot } from "../../../runtime/types.js";
