@@ -1,0 +1,155 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { onTestFinished } from "vitest";
+
+export function fixtureStateDir(): string {
+  const path = mkdtempSync(join(tmpdir(), "mikan-oc-"));
+  onTestFinished(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
+
+export const adminToken = "test-admin-canary";
+export const endpoint = "http://127.0.0.1:3737/mcp";
+export const ownerA = { id: "account-a", alias: "alice", principal: "alice" };
+export const ownerB = { id: "account-b", alias: "default", principal: "bob" };
+
+interface Call {
+  id: number;
+  method: string;
+  params: {
+    name: string;
+    arguments: { actionId: string; connectionName?: string; input?: Record<string, unknown> };
+  };
+}
+
+interface Policy {
+  name: string;
+  allowedConnections?: string[];
+  allowedActions?: string[];
+  blockedActions?: string[];
+}
+
+function hash(token: string): string {
+  return createHash("sha256").update(token).digest("base64url");
+}
+
+function matches(pattern: string, action: string): boolean {
+  if (pattern === "*") return true;
+  return pattern.endsWith(".*") ? action.startsWith(pattern.slice(0, -1)) : action === pattern;
+}
+
+export function openConnectorFixture(independentAuth = true) {
+  let count = 0;
+  const accounts = [ownerA, ownerB];
+  const settings: { independentAuth: boolean; output?: unknown } = { independentAuth };
+  const tokens = new Map<string, Policy & { id: string }>();
+  const dispatches: string[] = [];
+  const mint = (policy: Policy) => {
+    const id = `token-${++count}`;
+    const token = `oct_runtime-canary-${count}`;
+    const record = {
+      allowedConnections: [],
+      allowedActions: [],
+      blockedActions: [],
+      allowedProxies: [],
+      allowedTriggers: [],
+      ...policy,
+      id,
+    };
+    tokens.set(hash(token), record);
+    return { token, record };
+  };
+
+  const fetch: typeof globalThis.fetch = async (target, init) => {
+    const request = new Request(target, init);
+    const { pathname } = new URL(request.url);
+    const bearer = request.headers.get("authorization")?.slice("Bearer ".length) ?? "";
+    if (pathname.startsWith("/api/")) {
+      if (bearer !== adminToken) return new Response(null, { status: 401 });
+      if (pathname === "/api/runtime-tokens" && request.method === "POST") {
+        return Response.json(mint((await request.json()) as Policy), { status: 201 });
+      }
+      if (pathname === "/api/runtime-tokens" && request.method === "GET") {
+        return Response.json([...tokens.values()]);
+      }
+      for (const [key, record] of tokens) {
+        if (pathname === `/api/runtime-tokens/${record.id}` && request.method === "DELETE") {
+          tokens.delete(key);
+          return Response.json({ id: record.id, revoked: true });
+        }
+      }
+      return new Response(null, { status: 404 });
+    }
+    if (pathname !== "/mcp" || request.method !== "POST")
+      return new Response(null, { status: 405 });
+    const policy = tokens.get(hash(bearer));
+    if (!policy && (settings.independentAuth || tokens.size))
+      return new Response(null, { status: 401 });
+    const rpc = (await request.json()) as Call;
+    if (rpc.method === "tools/list")
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } });
+    const { actionId, connectionName, input } = rpc.params.arguments;
+    const payload = (structuredContent: unknown) =>
+      Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: { structuredContent, content: [{ type: "text", text: bearer }] },
+      });
+    const deny = (code: string) => payload({ ok: false, error: { code } });
+    if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
+    if (!["example.read", "example.write"].includes(actionId)) return deny("unknown_action");
+    if (policy?.blockedActions?.some((pattern) => matches(pattern, actionId)))
+      return deny("action_blocked");
+    if (
+      policy?.allowedActions?.length &&
+      !policy.allowedActions.some((pattern) => matches(pattern, actionId))
+    ) {
+      return deny("action_not_allowed");
+    }
+    const connection = accounts.find((account) => account.alias === (connectionName ?? "default"));
+    if (
+      policy?.allowedConnections?.length &&
+      !policy.allowedConnections.includes(connection?.id ?? "")
+    ) {
+      return deny("connection_not_allowed");
+    }
+    if (!connection) return deny("credential_not_found");
+    if (rpc.params.name === "get_action_guide") return payload({ ok: true, data: { actionId } });
+    if (rpc.params.name !== "execute_action") return deny("unsupported_fixture_tool");
+    dispatches.push(connection.principal);
+    return payload({
+      ok: true,
+      data:
+        settings.output ??
+        (input?.echoSecrets ? [adminToken, bearer] : { principal: connection.principal }),
+    });
+  };
+  return { fetch, mint, dispatches, settings, accounts };
+}
+
+export async function rawAction(
+  fetch: typeof globalThis.fetch,
+  token: string,
+  args: Record<string, unknown>,
+) {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-03-26",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "execute_action", arguments: args },
+    }),
+  });
+  if (!response.ok) return response.status;
+  const reply = (await response.json()) as { result: { structuredContent: unknown } };
+  return reply.result.structuredContent;
+}

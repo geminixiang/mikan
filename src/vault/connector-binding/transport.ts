@@ -1,0 +1,511 @@
+import { randomUUID } from "node:crypto";
+import { isRecord } from "../../unknown-values.js";
+import { isTokenId, mintJournal } from "./journal.js";
+
+type OutputField = "boolean" | "number" | readonly string[];
+type OutputShape = Readonly<Record<string, OutputField>>;
+
+interface GrantAction {
+  readonly id: string;
+  readonly connectionId: string;
+  readonly connectionName: string;
+  readonly output?: OutputShape;
+}
+
+export interface ConnectorGrant {
+  readonly version: string;
+  readonly connectionIds: readonly string[];
+  readonly actions: readonly GrantAction[];
+}
+
+interface ConnectorEndpoint {
+  endpoint: string;
+  adminToken: string;
+  fetch?: typeof globalThis.fetch;
+}
+
+interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
+  stateDir: string;
+}
+
+interface BindOpenConnectorOptions {
+  deployment: ConnectorDeployment;
+  currentGrant?: () => ConnectorGrant | undefined;
+}
+
+interface BoundOpenConnector {
+  readonly actionIds: readonly string[];
+  execute(actionId: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  revoke(): Promise<void>;
+}
+
+export class OpenConnectorDenied extends Error {}
+
+const EXACT_ACTION_ID = /^[^\s.*]+\.[^\s*]+$/;
+const LEGACY_TOKEN_NAME = /^(?:mikan:slack:[^:]+:|mikan:github:)\S/;
+const deploymentBrand = Symbol("OpenConnector deployment");
+export type ConnectorDeployment = Readonly<{ [deploymentBrand]: true }>;
+const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
+const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
+const MAX_MCP_REQUEST_BYTES = 256 * 1024;
+const MAX_REPLY_BYTES = 4 * 1024 * 1024;
+
+function connectorEndpoint(options: ConnectorEndpoint) {
+  const { endpoint, adminToken, fetch: fetchFn = globalThis.fetch } = options;
+  const url = URL.parse(endpoint);
+  if (
+    !adminToken.trim() ||
+    !url ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname)))
+  ) {
+    throw new Error("Invalid OpenConnector deployment configuration");
+  }
+
+  if (url.pathname !== "/mcp") throw new Error("OpenConnector endpoint must target /mcp");
+  const origin = url.origin;
+  const runtimeUrl = url;
+
+  async function request(target: URL, init: RequestInit, operation: string): Promise<Response> {
+    try {
+      return await fetchFn(target, { ...init, redirect: "error" });
+    } catch {
+      throw new Error(`OpenConnector ${operation} failed`);
+    }
+  }
+
+  function admin(method: string, path: string, body?: object) {
+    return request(
+      new URL(path, origin),
+      {
+        method,
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      },
+      "token administration",
+    );
+  }
+
+  function mcpRequest(body: string, signal: AbortSignal, operation: string, token?: string) {
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-03-26",
+    });
+    if (token !== undefined) headers.set("Authorization", `Bearer ${token}`);
+    return request(runtimeUrl, { method: "POST", headers, body, signal }, operation);
+  }
+
+  return {
+    url: url.href,
+    admin,
+    async checkAuthentication() {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+      for (const token of [undefined, `oct_invalid-${randomUUID()}`]) {
+        const response = await mcpRequest(
+          body,
+          AbortSignal.timeout(10_000),
+          "runtime authentication probe",
+          token,
+        );
+        if (response.body) void response.body.cancel().catch(() => undefined);
+        if (response.status !== 401)
+          throw new Error("OpenConnector runtime authentication is not enforced");
+      }
+    },
+    mcp(token: string, body: string, signal?: AbortSignal) {
+      const timeout = AbortSignal.timeout(120_000);
+      return mcpRequest(
+        body,
+        signal ? AbortSignal.any([signal, timeout]) : timeout,
+        "MCP request",
+        token,
+      );
+    },
+  };
+}
+
+async function boundedReply(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  let size = 0;
+  let text = "";
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      size += value.byteLength;
+      if (size > MAX_REPLY_BYTES) {
+        await reader.cancel();
+        throw new Error("OpenConnector response is too large");
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function json(response: Response, operation: string): Promise<unknown> {
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`OpenConnector ${operation} failed (HTTP ${response.status})`);
+  }
+  try {
+    const text = await boundedReply(response);
+    if (!response.headers.get("content-type")?.startsWith("text/event-stream"))
+      return JSON.parse(text);
+    const frames = text.split(/\r?\n\r?\n/);
+    const data = frames.flatMap((frame) => {
+      const lines = frame.split(/\r?\n/).filter((line) => line.startsWith("data:"));
+      return lines.length ? [lines.map((line) => line.slice(5).replace(/^ /, "")).join("\n")] : [];
+    });
+    if (data.length !== 1) throw new Error();
+    return JSON.parse(data[0]!);
+  } catch {
+    throw new Error(`OpenConnector ${operation} failed`);
+  }
+}
+
+function sameStrings(value: unknown, expected: readonly string[]): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length === expected.length &&
+    expected.every((item, i) => item === value[i])
+  );
+}
+
+function projectOutput(data: unknown, output: OutputShape | undefined): unknown {
+  if (!output || !Object.keys(output).length) return undefined;
+  if (!isRecord(data)) throw new Error("OpenConnector result does not match the approved output");
+  return Object.fromEntries(
+    Object.entries(output).map(([field, rule]) => {
+      const value = data[field];
+      const matches =
+        rule === "boolean"
+          ? typeof value === "boolean"
+          : rule === "number"
+            ? typeof value === "number" && Number.isFinite(value)
+            : typeof value === "string" && rule.includes(value);
+      if (!Object.hasOwn(data, field) || !matches) {
+        throw new Error("OpenConnector result does not match the approved output");
+      }
+      return [field, value];
+    }),
+  );
+}
+
+function safeMcpReply(reply: unknown, output: OutputShape | undefined): unknown {
+  if (
+    !isRecord(reply) ||
+    reply.jsonrpc !== "2.0" ||
+    reply.id !== 1 ||
+    !isRecord(reply.result) ||
+    !isRecord(reply.result.structuredContent) ||
+    typeof reply.result.structuredContent.ok !== "boolean"
+  )
+    throw new Error("OpenConnector MCP request failed");
+  const payload = reply.result.structuredContent;
+  if (payload.ok === true) return { ok: true, data: projectOutput(payload.data, output) };
+  return { ok: false, error: isRecord(payload.error) ? { code: payload.error.code } : undefined };
+}
+
+function currentSnapshot(read: () => ConnectorGrant | undefined): ConnectorGrant | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+type Endpoint = ReturnType<typeof connectorEndpoint>;
+type Journal = ReturnType<typeof mintJournal>;
+
+async function tokenInventory(endpoint: Endpoint) {
+  const tokens = await json(await endpoint.admin("GET", "/api/runtime-tokens"), "token inventory");
+  if (!Array.isArray(tokens)) throw new Error("OpenConnector returned an invalid token inventory");
+  return tokens.map((token: unknown) => {
+    if (
+      !isRecord(token) ||
+      !isTokenId(token.id) ||
+      typeof token.name !== "string" ||
+      !Array.isArray(token.allowedConnections)
+    ) {
+      throw new Error("OpenConnector returned an invalid token inventory");
+    }
+    return { id: token.id, name: token.name, broad: !token.allowedConnections.length };
+  });
+}
+
+async function revokeToken(endpoint: Endpoint, id: string): Promise<void> {
+  const response = await endpoint.admin("DELETE", `/api/runtime-tokens/${id}`);
+  if (response.status === 404) {
+    if (response.body) void response.body.cancel().catch(() => undefined);
+    if (!(await tokenInventory(endpoint)).some((token) => token.id === id)) return;
+  } else {
+    const receipt = await json(response, "token revocation");
+    if (isRecord(receipt) && receipt.id === id && receipt.revoked === true) return;
+  }
+  throw new Error("OpenConnector did not confirm token revocation");
+}
+
+interface MintRecovery {
+  endpoint: Endpoint;
+  journal: Journal;
+  tokens: Awaited<ReturnType<typeof tokenInventory>>;
+}
+
+async function reconcileMint(
+  { endpoint, journal, tokens }: MintRecovery,
+  name: string,
+  knownId: string | null,
+): Promise<boolean> {
+  const matches = tokens.filter((token) => token.id === knownId || token.name === name);
+  if (matches.length > 1)
+    throw new Error("OpenConnector mint intent matches multiple token records");
+  const match = matches[0];
+  if (!match && !knownId) return false;
+  if (match) {
+    journal.record(name, match.id);
+    await revokeToken(endpoint, match.id);
+  }
+  journal.forget(name);
+  return true;
+}
+
+async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<void> {
+  const tokens = await tokenInventory(endpoint);
+  let unresolved = false;
+  for (const [name, knownId] of journal.entries()) {
+    if (!(await reconcileMint({ endpoint, journal, tokens }, name, knownId))) unresolved = true;
+  }
+  if (unresolved) throw new Error("OpenConnector has an unresolved mint intent");
+}
+
+async function mintScopedToken(endpoint: Endpoint, journal: Journal, action: GrantAction) {
+  const name = `mikan-dm:${randomUUID()}`;
+  const policy = {
+    name,
+    allowedConnections: [action.connectionId],
+    allowedActions: [action.id],
+    blockedActions: [],
+    allowedProxies: [],
+    allowedTriggers: [],
+  };
+  journal.record(name, null);
+  let knownId: string | undefined;
+  const revoke = async (id: string) => {
+    await revokeToken(endpoint, id);
+    journal.forget(name);
+  };
+  try {
+    const created = await json(
+      await endpoint.admin("POST", "/api/runtime-tokens", policy),
+      "token creation",
+    );
+    const record = isRecord(created) && isRecord(created.record) ? created.record : undefined;
+    const id = record?.name === name && isTokenId(record.id) ? record.id : undefined;
+    const token = isRecord(created) && typeof created.token === "string" ? created.token : "";
+    knownId = id;
+    if (id) journal.record(name, id);
+    if (
+      !id ||
+      !record ||
+      !/^oct_[A-Za-z0-9_-]+$/.test(token) ||
+      !sameStrings(record.allowedConnections, policy.allowedConnections) ||
+      !sameStrings(record.allowedActions, policy.allowedActions) ||
+      !sameStrings(record.allowedProxies, []) ||
+      !sameStrings(record.allowedTriggers, [])
+    ) {
+      throw new Error("OpenConnector did not issue the requested scoped token");
+    }
+    return {
+      revoke: () => revoke(id),
+      call: (body: string, signal?: AbortSignal) => endpoint.mcp(token, body, signal),
+    };
+  } catch (error) {
+    const cleanup = knownId
+      ? revoke(knownId).then(() => true)
+      : tokenInventory(endpoint).then((tokens) =>
+          reconcileMint({ endpoint, journal, tokens }, name, null),
+        );
+    if (!(await cleanup.catch(() => false))) {
+      throw new Error("OpenConnector mint failed and issuer revocation is unconfirmed", {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
+async function startDeployment(options: PrepareOpenConnectorOptions) {
+  const endpoint = connectorEndpoint(options);
+  const journal = mintJournal(options.stateDir, endpoint.url);
+  await reconcileMints(endpoint, journal);
+  if ((await tokenInventory(endpoint)).length) {
+    throw new Error(
+      "OpenConnector startup requires zero stored runtime tokens to verify independent authentication",
+    );
+  }
+  await endpoint.checkAuthentication();
+  if ((await tokenInventory(endpoint)).length) {
+    throw new Error(
+      "OpenConnector token inventory changed during the startup authentication check",
+    );
+  }
+  let failedMint = false;
+  return {
+    checkAuthentication: endpoint.checkAuthentication,
+    async mint(action: GrantAction) {
+      if (failedMint)
+        throw new Error("OpenConnector mint recovery is required before binding more work");
+      try {
+        return await mintScopedToken(endpoint, journal, action);
+      } catch (error) {
+        failedMint = true;
+        throw error;
+      }
+    },
+  };
+}
+
+export async function prepareOpenConnector(
+  options: PrepareOpenConnectorOptions,
+): Promise<ConnectorDeployment> {
+  const runtime = await startDeployment(options);
+  const deployment: ConnectorDeployment = Object.freeze({ [deploymentBrand]: true });
+  deployments.set(deployment, runtime);
+  return deployment;
+}
+
+function verifiedActions(grant: ConnectorGrant): Map<string, GrantAction> | undefined {
+  const connectionIds = new Set(grant.connectionIds);
+  if ([...connectionIds].some((id) => !id || id !== id.trim())) return undefined;
+  const actions = new Map<string, GrantAction>();
+  for (const action of grant.actions) {
+    const { id, connectionId, connectionName, output } = action;
+    if (
+      actions.has(id) ||
+      !EXACT_ACTION_ID.test(id) ||
+      !connectionIds.has(connectionId) ||
+      !connectionName ||
+      connectionName !== connectionName.trim()
+    )
+      return undefined;
+    const fields = Object.entries(output ?? {});
+    if (
+      fields.some(
+        ([, rule]) =>
+          rule !== "boolean" &&
+          rule !== "number" &&
+          (!Array.isArray(rule) || !rule.every((choice: unknown) => typeof choice === "string")),
+      )
+    )
+      return undefined;
+    const shape = Object.fromEntries(
+      fields.map(([field, rule]) => [field, typeof rule === "string" ? rule : [...rule]]),
+    );
+    actions.set(id, { id, connectionId, connectionName, output: shape });
+  }
+  return actions;
+}
+
+export async function bindOpenConnector(
+  options: BindOpenConnectorOptions,
+): Promise<BoundOpenConnector | undefined> {
+  const readGrant = options.currentGrant ?? (() => undefined);
+  const grant = currentSnapshot(readGrant);
+  if (!grant?.version || !grant.connectionIds.length || !grant.actions.length) return undefined;
+  const actions = verifiedActions(grant);
+  if (!actions) return undefined;
+  const deployment = deployments.get(options.deployment);
+  if (!deployment) throw new Error("OpenConnector deployment was not prepared");
+  const version = grant.version;
+  const tokens = new Map<string, Awaited<ReturnType<typeof deployment.mint>>>();
+  let closed = false;
+  let revoking: Promise<void> | undefined;
+  function revoke(): Promise<void> {
+    closed = true;
+    revoking ??= Promise.allSettled([...tokens.values()].map((token) => token.revoke())).then(
+      (results) => {
+        if (results.some((result) => result.status === "rejected")) {
+          revoking = undefined;
+          throw new Error("OpenConnector token revocation failed");
+        }
+      },
+    );
+    return revoking;
+  }
+
+  await deployment.checkAuthentication();
+  try {
+    for (const action of actions.values()) {
+      if (!authorized()) break;
+      tokens.set(action.id, await deployment.mint(action));
+    }
+  } catch (error) {
+    await revoke();
+    throw error;
+  }
+  if (!authorized()) {
+    await revoke();
+    return undefined;
+  }
+
+  function authorized(): boolean {
+    return !closed && currentSnapshot(readGrant)?.version === version;
+  }
+
+  async function denyRevoked(): Promise<never> {
+    await revoke();
+    throw new OpenConnectorDenied("OpenConnector work is no longer authorized");
+  }
+
+  const call = async (
+    actionId: string,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    const action = actions.get(actionId);
+    const token = tokens.get(actionId);
+    if (!action || !token) throw new OpenConnectorDenied("OpenConnector action is not approved");
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "execute_action",
+        arguments: { actionId, connectionName: action.connectionName, input },
+      },
+    });
+    if (Buffer.byteLength(body) > MAX_MCP_REQUEST_BYTES) {
+      throw new OpenConnectorDenied("OpenConnector effect is too large");
+    }
+    if (!authorized()) return denyRevoked();
+    if (signal?.aborted) throw new OpenConnectorDenied("OpenConnector effect was cancelled");
+    const reply = await json(await token.call(body, signal), "MCP request");
+    if (authorized()) return safeMcpReply(reply, action.output);
+    await revoke();
+    throw new Error("OpenConnector work ended after submission");
+  };
+
+  return Object.freeze({
+    actionIds: Object.freeze([...actions.keys()]),
+    execute: call,
+    revoke,
+  });
+}
+
+export async function retireLegacyOpenConnectorTokens(options: ConnectorEndpoint): Promise<number> {
+  const endpoint = connectorEndpoint(options);
+  const tokens = (await tokenInventory(endpoint)).filter(
+    (token) => LEGACY_TOKEN_NAME.test(token.name) && token.broad,
+  );
+  for (const token of tokens) await revokeToken(endpoint, token.id);
+  return tokens.length;
+}
