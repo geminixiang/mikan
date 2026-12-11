@@ -1,7 +1,8 @@
 # src/adapters/commands
 
-## Contracts
+Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../../docs/architecture.md); this file covers local use only.
 
-- Adding a command means one handler file plus one manifest entry.
-- Conversation runtime injects `isCommandText` into `ChatHistorySync` so command messages stay out of replayed history.
-- Commands that change live settings (`/model`) write through `src/settings/apply.ts`, so cached runners and disk stay in step.
+## Local use
+
+- A command is one handler file plus one entry in `manifest.ts`; `registry.ts` dispatches them.
+- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/commands.test.ts src/test/command-manifest.test.ts`.

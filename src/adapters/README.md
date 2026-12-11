@@ -1,14 +1,10 @@
 # src/adapters
 
-## Contracts
+Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
 
-- `intake.ts` is the one ingress pipeline for every platform, ordered `magic word → trigger policy → attachments → log → busy policy → queue → dispatch`.
-- A message the queue admits behind earlier work gets a ⏳ reaction through the adapter's `react`; it is never removed, because it records that the message waited, and a failed reaction never affects delivery.
-- An event given to `enqueueEvent` that carries a `sessionKey` runs in that session and is answered where its `thread_ts` points; background job notices rely on this (ADR 0033). An event without one is a scheduled event and gets the platform's own treatment: an anchor thread on Slack, a new session per firing on Telegram and Discord, the conversation's one session on GitHub. An injected event's `ts` is not a platform message ID (`event:…`, `job:…`). No context replies to one, and none reacts to a job notice; Telegram and GitHub still try to react to a scheduled event's ID, which fails and is logged.
-- Slack closes a queue created after `stop()` and does not wait for its queues to drain, because its runs continue after a restart (ADR 0027); the other bots wait for every queue on `stop()`.
-- `progressive-renderer.ts` is the single writer of a run's main message: operation order, source text, working indicators and typing, response identity, long-output splitting, and buffered or native streaming. Platform contexts provide only transport and rendering policy.
-  - While work runs, writes are paced to one per `flushIntervalMs` (default 1 s) with only the latest view written, a view equal to the one shown is not written again, and pacing counts failed writes, so a platform rejecting updates is not retried in a burst.
-- Session View live streams never end on their own, so `closeWebServer` drops idle connections at once and every remaining connection after a short grace; a plain `server.close()` would hold shutdown open for as long as any viewer keeps the page open.
-- Session View's live stream renders the `RunEvent`s that the harness publishes for the viewed office session through the composition root's `RunEventHub`, so a run started from any chat platform appears live, not only runs sent from the page. A page-sent message runs with a silent responder and reaches the page through the same run events; the dispatch reports only failures that happen before a run starts.
-- The desktop portal (`web/desktop/`, ADR 0025) serves a page, the noVNC client modules from the `@novnc/novnc` package (only `core/` and `vendor/` JavaScript), a browser-control endpoint, and one WebSocket per viewer at `/desktop/ws`, which it forwards byte for byte to wayvnc in the office container after rewriting the request to `Host: 127.0.0.1` without origin, cookie, or authorization headers. Each route checks the `/desktop` token first; the token names one office and expires after 24 hours, and an open connection closes when its token expires. The upgrade socket gets an error listener before anything else, because a client reset on an unhandled socket would crash the daemon.
-- Session View walks session lineage by `parentSessionId`, not by path.
+## Local use
+
+- `intake.ts`: `processMessageIntake`, the one ingress pipeline every platform bot calls.
+- `progressive-renderer.ts`: renders a run's main message over time; platform contexts supply transport only.
+- Platforms: `slack/`, `discord/`, `telegram/`, `github/`, each a `MessagingBot` (`bot.ts`) plus a `ConversationContext` factory (`context.ts`). `commands/` holds the slash commands; `web/` the admin, login, session-view, and desktop portals.
+- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/adapters-intake.test.ts` and the `src/test/<platform>-*.test.ts` files.

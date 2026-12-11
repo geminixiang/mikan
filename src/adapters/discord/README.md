@@ -1,5 +1,8 @@
 # src/adapters/discord
 
-## Behavior notes
+Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../../docs/architecture.md); this file covers local use only.
 
-- Discord caps command and option descriptions at 100 characters and rejects the whole registration call when one is over, which fails silently until the next restart; `commands.test.ts` enforces that budget on the manifest.
+## Local use
+
+- `bot.ts`: the Discord `MessagingBot`, loaded with `await import()` only when Discord is active. `components.ts` and `format.ts` render replies.
+- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/discord-*.test.ts`.

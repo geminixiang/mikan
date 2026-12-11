@@ -1,11 +1,10 @@
 # src/settings
 
-## State directory
+Block: **Office**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
 
-Only the CLI uses `~/.mikan` (`stateDirPath` in `src/cli/arg-grammar.ts`). Pass `office.workspace.stateDir`, not `office.stateDir`, which is the office's own state directory.
+## Local use
 
-## Scope rules
-
-- Office settings override global settings key by key; `mcpServers` merges per entry, and an office entry with `disabled: true` suppresses an inherited MCP server.
-- Office settings live at `conversationSettingsPath(office)` under the state dir, never inside the office's workspace directory, so sandboxed code cannot edit its own policy.
-- Office visibility (`office.visibility`) has its own reader and writer rather than flowing through `AgentConfig`: it is a projection input (`src/office/projection.ts`), not an agent setting.
+- `index.ts` reads settings: `loadGlobalSettings` (global, required `llm.*`), `resolveConversationSettings` (global merged with the conversation's host-only file at `conversationSettingsPath`), and the narrower readers (`loadGithubSettings`, `loadSkillPatterns`, `loadScopeMcpServers`, `loadOfficeVisibilityOverride`).
+- `apply.ts` changes settings that live runners cache: `applyGlobalSettings`, `applyConversationSettings`, `applyOfficeVisibility`. Use these, not a direct file write, when a running process must see the change.
+- `findUnusedSettings` lists keys a settings file holds that the schema does not read; startup logs them.
+- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/settings.test.ts src/test/settings-apply.test.ts`.
