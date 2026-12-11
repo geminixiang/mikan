@@ -52,8 +52,8 @@ Example:
 `env` example:
 
 ```env
-GH_TOKEN=ghp_xxx
-GITHUB_OAUTH_ACCESS_TOKEN=gho_xxx
+SENTRY_AUTH_TOKEN=sntrys_xxx
+DATABASE_URL=postgres://example.com/db
 ```
 
 ## What reaches the sandbox
@@ -64,6 +64,7 @@ Vault material is not one undifferentiated class of secret:
 - **The vault directory itself is never bulk-mounted.** Only the individual credential files that a resolved vault declares are projected, one mount per file, and only for the conversation whose key resolved.
 - **Daemon tokens never reach the guest.** Platform bot tokens (`SLACK_BOT_TOKEN`, the GitHub App private key, and friends) are read by the mikan host process and are not part of any vault injection.
 - **Legacy extension secrets stay inert.** `vaults/extensions/` remains reserved so old files are not mistaken for user vaults; mikan no longer loads them and never mounts or injects them.
+- **GitHub tokens follow the sender, not the vault.** `gh` and `git` never get `GH_TOKEN`, `GITHUB_TOKEN`, or the OAuth keys from the conversation's own vault. A run gets the token its sender linked through GitHub OAuth `/login` in a DM, or the `defaultSharedVault` profile's token, or none ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)).
 
 This is a data boundary, not an execution boundary. Anything the conversation's own credentials can do, its agent can do — scope the credentials you store accordingly. Credentials reach the sandbox only because development needs them, so mikan keeps that set small: prefer short-lived or narrowly scoped tokens, and prefer a tool's own environment variable over a file in home.
 

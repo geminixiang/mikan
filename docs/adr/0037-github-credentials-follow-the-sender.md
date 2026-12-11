@@ -4,7 +4,7 @@ status: accepted
 
 # GitHub credentials follow the sender
 
-In a run that a person sends, sandbox `gh` and `git` act as that person's own GitHub account if they linked one with `/login`. Otherwise they use the conversation's credentials, which a deployment can make read-only. A personal GitHub login stays in the one Vault store: the person's direct-message office vault is their vault. A run without a human sender never acts as a person. This amends [ADR 0013](0013-vault-scoped-to-development-keys.md): personal GitHub `/login` is kept, not transitional.
+In a run that a person sends, sandbox `gh` and `git` act as that person's own GitHub account if they linked one through mikan's GitHub OAuth `/login`. Every other run gets only the deployment's designated shared GitHub token (the `sandbox.defaultSharedVault` profile), which the deployment makes read-only, or no GitHub token. A GitHub key stored in a conversation's vault is never forwarded on its own. A personal login stays in the one Vault store: the person's direct-message office vault is their vault. This amends [ADR 0013](0013-vault-scoped-to-development-keys.md): personal GitHub `/login` is kept, not transitional.
 
 ## Context
 
@@ -23,54 +23,66 @@ Two facts make per-sender credentials possible:
 
 ## Decision
 
-1. **The person's vault is their DM office vault.** `/login` in a direct message stores into that office's vault, as before. When the link was created for the requester's own vault and the stored keys include `GH_TOKEN` or `GITHUB_TOKEN`, the portal also writes `GITHUB_LOGIN=<platform>/<user>#<fingerprint>`.
-   - The fingerprint is the first 16 hex digits of the token's SHA-256.
-   - A login counts only while the fingerprint matches the vault's current token. A shared profile copied over it, or any later edit of the token, therefore ends it without extra bookkeeping.
-   - Admin login links and shared profiles never get the marker.
-2. **The runtime finds the sender's DM.** For a run a person sends, the runtime asks the platform for the sender's direct conversation:
-   - Slack: `conversations.open`, cached per process.
+1. **The person's vault is their DM office vault.** GitHub OAuth through `/login` in a direct message stores into that office's vault, as before. It replaces the whole GitHub key family there in one write and adds `GITHUB_LOGIN=<platform>/<user>#<mac>`.
+   - The MAC is an HMAC-SHA256 over the owner, the vault key, and the OAuth access token. Its key is derived with HKDF and its own label from the GitHub OAuth app's client secret (`GITHUB_OAUTH_CLIENT_SECRET`). That secret lives only in the daemon environment and never enters a vault or a sandbox. No new secret or file is added.
+   - The marker is reserved:
+     - The login portal rejects `GITHUB_LOGIN` as typed input.
+     - Admin links, shared profiles, and pasted tokens never get the marker, because only the OAuth exchange shows that the token came from GitHub for the person who followed the link.
+   - A copied, edited, or moved token or owner no longer verifies.
+   - Rotating the client secret ends every login. Without a GitHub OAuth app there are no personal logins.
+2. **The runtime finds the sender's DM without creating one.**
+   - Slack: `conversations.open` with `prevent_creation: true`; only found IDs are cached.
    - Telegram: the private chat ID is the user ID.
-   - Discord: `users.fetch(...).createDM()`.
+   - Discord: the DM channel the client already knows.
    - GitHub: has no DMs.
 
-   There is no index: the office registry records no users. A failed lookup means no sender vault.
+   There is no index: the office registry records no users. A sender without a known DM has no sender vault.
 
 3. **One rule picks a run's GitHub keys** (`githubEnvForRun`):
-   - If the sender's DM vault holds the sender's own login, the run gets `GH_TOKEN` and `GITHUB_TOKEN` set to that token. No other key from the DM vault is used.
-   - Otherwise the run keeps the conversation vault's GitHub keys, unless those are someone's login. In that case it gets the `defaultSharedVault` profile's GitHub keys, or none.
-   - `GITHUB_LOGIN` never reaches the sandbox.
-4. **No human sender, no personal token.** Scheduled events and background-job notices (`event:` and `job:` run IDs) skip the lookup. In a DM vault that holds a login, they get the shared profile's GitHub keys.
+   - Every GitHub alias of the conversation vault is removed: `GH_TOKEN`, `GITHUB_TOKEN`, `GITHUB_OAUTH_ACCESS_TOKEN`, `GITHUB_OAUTH_REFRESH_TOKEN`, and `GITHUB_LOGIN`.
+   - If the sender's DM vault holds a login whose MAC verifies for that sender and that vault, the run gets `GH_TOKEN` and `GITHUB_TOKEN` set to that token. This applies even when the conversation has no vault of its own.
+   - Otherwise the run gets the shared profile's token as `GH_TOKEN` and `GITHUB_TOKEN`, or no GitHub key. Open-trigger conversations get no shared token, as before.
+   - No other key from the DM vault, and no DM file mount, is used.
+4. **No provable human sender, no personal token.**
+   - Scheduled events and background-job notices (`event:` and `job:` run IDs) skip the lookup.
+   - Each run records its trigger (`person` or `unattended`) with its cause in the session store. A run resumed after a Slack restart takes the trigger of the run it continues. If an older cause has no trigger, it is derived from the stored message ID: a continuation counts as unattended. A resumed run with no provable human origin is unattended.
 5. **The agent is told which identity it has.** The system prompt states it for each run:
-   - the sender's own account;
-   - the conversation's credentials, which may be read-only;
-   - no credentials; or
+   - the sender's linked account;
+   - the deployment's shared token, which may be read-only;
+   - no token; or
    - a run without a human sender.
 
-   On platforms that support it, the prompt also says how a sender links their own account: `/login` in a direct message. Every prompt says that credentials reach the agent only as run environment and must never be written to files.
+   On platforms that support it, the prompt also says how a sender links their own account: `/login` in a direct message. It says that GitHub tokens arrive only as run environment, that other credentials may be mounted as files, and that no credential may be copied into a file.
 
-6. **`/login forget github`** removes the sender's own GitHub keys from their DM vault. It does nothing to a vault that holds no login of theirs.
+6. **`/login forget github`** removes the sender's whole GitHub key family from their DM vault in one write. It does nothing to a vault that holds no verified login of theirs.
 
 ## Considered Options
 
-| Option                                                                  | Why not                                                                                                                                                       |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A new person-scoped namespace in the Vault (`people/<platform>-<user>`) | A second store for credentials next to the office vaults. The owner requires the Vault to stay the single place. The DM office vault already is the person's. |
-| Personal tokens in channel vaults                                       | Every member of the channel acts as the token's owner, which breaks the Vault identity rule.                                                                  |
-| OpenConnector per-user GitHub connections                               | OpenConnector's runtime token is per office, not per sender. Its tools also do not cover sandbox `git push` or `gh`, which need a raw token.                  |
-| Keep the shared account and rely on GitHub roles                        | GitHub's Read role still allows issues, comments, and reviews, so a role change alone does not make the account read-only, and writes stay unattributed.      |
-| Decide "personal" by comparing the DM token with the shared profile's   | A shared token rotated or copied under another name would look personal. The fingerprinted marker states the owner and goes stale on its own.                 |
+| Option                                                                           | Why not                                                                                                                                                       |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A new person-scoped namespace in the Vault (`people/<platform>-<user>`)          | A second store for credentials next to the office vaults. The owner requires the Vault to stay the single place. The DM office vault already is the person's. |
+| Personal tokens in channel vaults                                                | Every member of the channel acts as the token's owner, which breaks the Vault identity rule.                                                                  |
+| OpenConnector per-user GitHub connections                                        | OpenConnector's runtime token is per office, not per sender. Its tools also do not cover sandbox `git push` or `gh`, which need a raw token.                  |
+| Keep the shared account and rely on GitHub roles                                 | GitHub's Read role still allows issues, comments, and reviews, so a role change alone does not make the account read-only, and writes stay unattributed.      |
+| An unkeyed fingerprint of the token as the marker                                | Anyone who can write vault contents can recompute it for any owner. The marker must be authenticated with a key outside the vault.                            |
+| A new dedicated secret or key file for the MAC                                   | A new storage location for a secret. The GitHub OAuth client secret already exists exactly where OAuth logins do.                                             |
+| Fall back to the conversation's own GitHub keys when there is no verified sender | This fails open: legacy personal logins, partial profile copies, and tokens an admin stored in a channel would reach other senders and unattended runs.       |
 
 ## Consequences
 
-- A person who links GitHub once in a DM writes to GitHub as themselves in every DM, channel, and thread where they ask mikan. A person who has not linked keeps whatever the conversation has.
-- Existing GitHub logins made before this change have no marker. They keep working in their DM as conversation credentials, and apply in channels only after `/login` is run again.
-- A run in a channel makes one Slack API call the first time each sender is seen in a process.
+- A person who links GitHub once in a DM writes to GitHub as themselves in every DM, channel, and thread where they ask mikan. Everyone else gets the shared token or none.
+- Breaking, by design (fail closed):
+  - A `GH_TOKEN` or `GITHUB_TOKEN` stored in a conversation vault (admin link, `/login copy`, a pasted token, or a GitHub login made before this change) no longer reaches `gh` or `git`.
+  - People must link again with GitHub OAuth `/login`.
+  - A deployment that relied on per-conversation GitHub tokens must move that token into the `defaultSharedVault` profile.
+  - A deployment without `defaultSharedVault` has no GitHub token for unlinked senders.
+- A run in a channel makes one Slack API call the first time each sender with a DM is seen in a process.
 - Residual risk:
   - A channel's sandbox container and files are shared by everyone who talks there.
   - During a person's run, their token is in that run's process environment. If the agent writes it to a file (`gh auth login`, `.git-credentials`, a script), a later run by another member can read it.
-  - Mitigation: tokens are injected only as run environment, and `git` authenticates through `gh auth git-credential` from that environment, so no file is needed. The system prompt forbids writing credentials to files. A leaked token is revoked by `/login forget github` plus revoking the OAuth grant on GitHub.
+  - Mitigation: GitHub tokens are injected only as run environment, and `git` authenticates through `gh auth git-credential` from that environment, so no file is needed. The system prompt forbids copying credentials into files. A leaked token is revoked by `/login forget github` plus revoking the OAuth grant on GitHub.
   - A background job started in a person's run keeps their environment until it exits.
 
 ## Removal condition
 
-Checked on 2027-03-31 from production vaults and logs: if fewer than 3 people have a valid `GITHUB_LOGIN` marker, remove the sender lookup and the overlay. GitHub then uses only the conversation's credentials. Keep the prompt's credential-handling line.
+Checked on 2027-03-31 from production vaults and logs: if fewer than 3 people have a `GITHUB_LOGIN` marker that verifies, remove the sender lookup and the overlay. GitHub then uses only the shared profile's token. Keep the prompt's credential-handling line.

@@ -50,8 +50,8 @@ mikan はファイル名/パスから mount target を自動推論します — 
 `env` の例：
 
 ```env
-GH_TOKEN=ghp_xxx
-GITHUB_OAUTH_ACCESS_TOKEN=gho_xxx
+SENTRY_AUTH_TOKEN=sntrys_xxx
+DATABASE_URL=postgres://example.com/db
 ```
 
 ## guest に届くもの
@@ -62,6 +62,7 @@ Vault の内容は、一様な 1 種類の secret ではありません：
 - **vault directory 自体がまとめて mount されることはありません。** 解決された vault が宣言する個々の credential file だけが、1 ファイルにつき 1 mount で、しかもその key が解決した conversation に対してのみ投影されます。
 - **Daemon の token は guest に届きません。** プラットフォームの bot token（`SLACK_BOT_TOKEN`、GitHub App の private key など）は mikan の host プロセスが読み取るもので、vault 注入の対象ではありません。
 - **Legacy extension secrets は無効のままです。** `vaults/extensions/` は古いファイルを user vault と誤認しないための予約 namespace です。mikan は load、mount、inject しません。
+- **GitHub トークンは vault ではなく送信者に従います。** `gh` と `git` は会話自身の vault の `GH_TOKEN`・`GITHUB_TOKEN`・OAuth キーを受け取りません。run が受け取るのは、送信者が DM で GitHub OAuth `/login` によりリンクしたトークン、`defaultSharedVault` profile のトークン、またはなしです（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)）。
 
 これはデータの境界であって、実行の境界ではありません。その conversation 自身の認証情報でできることは、その agent にもできます。保存する認証情報の範囲は、それを踏まえて絞ってください。認証情報が sandbox に入るのは開発に必要だからにすぎないため、mikan はその範囲をできるだけ小さく保ちます。短命またはスコープの狭い token を優先し、home 内のファイルよりもツール自身の環境変数を優先してください。
 

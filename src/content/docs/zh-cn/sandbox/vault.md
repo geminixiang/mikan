@@ -50,8 +50,8 @@ mikan 根据文件名/路径推断挂载目标——`gws.json` → `/root/.confi
 `env` 示例：
 
 ```env
-GH_TOKEN=ghp_xxx
-GITHUB_OAUTH_ACCESS_TOKEN=gho_xxx
+SENTRY_AUTH_TOKEN=sntrys_xxx
+DATABASE_URL=postgres://example.com/db
 ```
 
 ## 哪些内容会进入沙箱
@@ -62,6 +62,7 @@ Vault 中的材料并不是同一类无差别的 secret：
 - **vault 目录本身绝不会被整体挂载。** 只有已解析的 vault 所声明的单个凭证文件会被投影，每个文件一个 mount，而且只针对该 key 所解析到的那个对话。
 - **Daemon token 绝不会进入 guest。** 平台 bot token（`SLACK_BOT_TOKEN`、GitHub App private key 等）由 mikan 主机进程读取，不属于任何 vault 注入。
 - **旧版扩展 secret 保持停用。** `vaults/extensions/` 仍是保留 namespace，避免旧文件被误认为用户 vault；mikan 不再加载、挂载或注入它们。
+- **GitHub token 跟随发送者，而不是 vault。** `gh` 和 `git` 不会得到对话自己 vault 中的 `GH_TOKEN`、`GITHUB_TOKEN` 或 OAuth key。run 得到的是发送者在私信中通过 GitHub OAuth `/login` 关联的 token、`defaultSharedVault` profile 的 token，或没有（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)）。
 
 这是数据边界，而不是执行边界。凡是该对话自己的凭证能做的事，它的代理都能做——请据此限定你所存储的凭证权限范围。凭证进入 sandbox 只是因为开发需要，所以 mikan 让这个集合尽量小：优先使用短效或权限范围窄的 token，并优先使用工具自己的环境变量，而不是放在 home 里的文件。
 

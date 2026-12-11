@@ -13,9 +13,9 @@ A run authenticates as its **office key**, which is platform-scoped, so two plat
 Rule: **an agent's effective credentials must not exceed what the people able to drive that conversation should wield**, and escalation is always explicit — never ambient. Three identity tiers, narrowest first:
 
 1. **Platform bot identity** (e.g. the GitHub agent token): host-side tokens that never enter the sandbox.
-2. **Shared machine identity** (`sandbox.defaultSharedVault`): convenience credentials copied once into each new conversation's vault. A deployment should give it read-only GitHub access.
-3. **Personal identity** (`/login` in a direct message): stored in the person's DM office vault, which is the person's vault. In any run that person sends (DM, channel, or thread), the GitHub token of their DM vault replaces the conversation's for that run only. No other DM key leaves the DM. A run without a human sender, such as a scheduled event or a job notice, never acts as a person ([ADR 0037](../../docs/adr/0037-github-credentials-follow-the-sender.md)).
+2. **Shared machine identity** (`sandbox.defaultSharedVault`): convenience credentials copied once into each new conversation's vault. For GitHub it is the only token a run gets without a verified sender, and a deployment should make it read-only.
+3. **Personal identity** (GitHub OAuth through `/login` in a direct message): stored in the person's DM office vault, which is the person's vault, with a `GITHUB_LOGIN` marker authenticated by the daemon. In any run that person sends (DM, channel, or thread), that token replaces the conversation's GitHub keys for that run only. No other DM key leaves the DM. A run without a provable human sender (a scheduled event, a job notice, or a resumed run of either) never acts as a person ([ADR 0037](../../docs/adr/0037-github-credentials-follow-the-sender.md)).
 
-A personal credential applies only to runs its owner sends. It is never written into a shared conversation's vault.
+A personal credential applies only to runs its owner sends. It is never written into a shared conversation's vault, and GitHub keys stored in a conversation's own vault are never forwarded to its runs.
 
 An admin can still explicitly provision a vault for any conversation (including open-trigger ones); only the _ambient default_ is trust-gated.

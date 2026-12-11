@@ -70,7 +70,7 @@ mikan 会把这些 env 注入后续的工具执行。
 
 这些是登录者本人的 credentials，它们本就应该进入 sandbox——agent 以该身份运行 `gh` 和 `git`。请注意，这与 [GitHub 接入层](/zh-cn/platform-adapters/github/)所使用的 mikan 自身 GitHub App 身份是分开的，后者的 token 保留在主机侧，绝不进入 runtime。
 
-你在私信中关联的 GitHub 账号，在你请 mikan 做事的任何地方都属于你：只要是你发送的 run，无论在私信、频道还是话题中，`gh` 和 `git` 都使用你的 token，而不是对话的 credentials。你私信 vault 中的其他 key 不会被带出。没有真人发送者的 run（例如定时事件和后台任务通知）绝不会使用它。要取消关联，在私信中发送 `/login forget github`，然后在 GitHub Settings → Applications 撤销 mikan。此行为出现之前的登录，需要重新运行一次 `/login` 才会在频道中生效。见 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)。
+你在私信中通过 GitHub OAuth 关联的 GitHub 账号，在你请 mikan 做事的任何地方都属于你：只要是你发送的 run，无论在私信、频道还是话题中，`gh` 和 `git` 都使用你的 token。其他 run 只会得到部署的共享 GitHub token（`sandbox.defaultSharedVault` profile，通常是只读），或完全没有。用其他方式存入的 GitHub token（粘贴、从共享 profile 复制，或由管理员加到对话）不会到达 `gh` 或 `git`。你私信 vault 中的其他 key 不会被带出。没有真人发送者的 run（例如定时事件和后台任务通知）绝不会使用你的登录。要取消关联，在私信中发送 `/login forget github`，然后在 GitHub Settings → Applications 撤销 mikan。此行为出现之前的登录会失效，需要重新运行 `/login`。见 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)。
 
 ## Scopes
 

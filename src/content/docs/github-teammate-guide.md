@@ -121,7 +121,7 @@ GitHub bot started as @acme-agent, answering in acme/*
 
 An invalid token makes startup fail.
 
-mikan itself never runs git. The agent clones and pushes inside its sandbox, which gets GitHub credentials the same way Slack conversations do: through `sandbox.defaultSharedVault` or a conversation vault with `GH_TOKEN`. See [Vault](/sandbox/vault/). Without them the agent can still read public repositories and answer through the API. Protect the default branch so that the agent's changes land only through reviewed pull requests.
+mikan itself never runs git. The agent clones and pushes inside its sandbox, which gets the `sandbox.defaultSharedVault` profile's GitHub token. A GitHub sender has no direct message with the bot, so a personal `/login` does not apply here, and a `GH_TOKEN` in a conversation vault is not used ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-github-credentials-follow-the-sender.md)). See [Vault](/sandbox/vault/). Without them the agent can still read public repositories and answer through the API. Protect the default branch so that the agent's changes land only through reviewed pull requests.
 
 ## 7. Try it
 
