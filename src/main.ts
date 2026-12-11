@@ -89,6 +89,7 @@ import {
   createWorkspace,
   listRegisteredOffices,
   officesNotOwnedBy,
+  assertPlatformName,
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { noticeTransportRegistry } from "./runtime/registered-notice.js";
@@ -337,7 +338,6 @@ function portalBaseUrl(): string | undefined {
 const MANAGED_SANDBOX_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
 const botsByPlatform: Record<string, MessagingBot> = {};
-const noticeTransports = noticeTransportRegistry();
 let installNotices: ConnectNotices | undefined;
 const connectNotices: ConnectNotices = (lookup) => (actual) => {
   if (!installNotices) return async () => "closed";
@@ -424,6 +424,7 @@ useJevModels(mikanModels);
 
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
 const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"));
+const noticeTransports = noticeTransportRegistry(journal);
 const identity = createIdentity({
   evidence: (handle) => {
     for (const lookup of evidenceLookups) {
@@ -807,11 +808,14 @@ process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 await startPersonalVault();
 await Promise.all(
-  Object.values(botsByPlatform).map((bot) =>
-    bot.start().catch((err) => {
-      log.logWarning("Failed to start bot", errorMessage(err));
-      process.exit(1);
-    }),
+  Object.entries(botsByPlatform).map(([platform, bot]) =>
+    bot
+      .start()
+      .then(() => noticeTransports.ready(assertPlatformName(platform), connectNotices))
+      .catch((err) => {
+        log.logWarning("Failed to start bot", errorMessage(err));
+        process.exit(1);
+      }),
   ),
 );
 backgroundJobs.start();

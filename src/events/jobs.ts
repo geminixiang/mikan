@@ -245,6 +245,7 @@ export class BackgroundJobs implements BackgroundJobSink {
       thread: job.threadTs,
       kind: "job-completed",
       occurrence: jobRunId(job.id),
+      fireId: job.id,
     });
     const outcome = await deliver({ kind: "job-completed", text: this.notice(job) });
     if (outcome !== "accepted" || !entry.jobs.includes(job)) return;

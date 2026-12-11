@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { assertSessionKeyBelongsToConversation } from "../sessions/session-key.js";
 import type { PlatformName } from "../office/types.js";
 import type {
@@ -31,10 +30,50 @@ export function createRegistrationSource(connect: ConnectNotices) {
     }
   };
 }
-export function noticeTransportRegistry() {
+function noticeId(facts: NoticeRegistration) {
+  return JSON.stringify([
+    "notice",
+    facts.address.platform,
+    facts.address.conversationId,
+    facts.kind,
+    facts.occurrence,
+    facts.fireId,
+  ]);
+}
+interface NoticeJournal {
+  pendingNotices(platform: string): { facts: NoticeRegistration; notice: Notice }[];
+  deferNotice(id: string, facts: NoticeRegistration, notice: Notice): boolean;
+  admitNotice(id: string, offer: () => QueueOutcome): QueueOutcome;
+}
+export function noticeTransportRegistry(journal: NoticeJournal) {
+  const readyPlatforms = new Set<PlatformName>();
+  const waiting = new Map<string, Set<(outcome: QueueOutcome) => void>>();
+  function waitForTransport(
+    facts: NoticeRegistration,
+    notice: Notice,
+  ): Promise<QueueOutcome> | undefined {
+    if (readyPlatforms.has(facts.address.platform)) return;
+    const id = noticeId(facts);
+    if (!journal.deferNotice(id, facts, notice)) return Promise.resolve("accepted");
+    return new Promise((resolve) => {
+      const receivers = waiting.get(id) ?? new Set();
+      receivers.add(resolve);
+      waiting.set(id, receivers);
+    });
+  }
   const active = new WeakMap<RegisteredDestination, NoticeRoute>();
   const transports = new Map<PlatformName, ReturnType<BindNoticeTarget>>();
   return {
+    async ready(platform: PlatformName, connect: ConnectNotices) {
+      readyPlatforms.add(platform);
+      const register = createRegistrationSource(connect);
+      for (const { facts, notice } of journal.pendingNotices(platform)) {
+        const outcome = await register(facts)(notice);
+        const id = noticeId(facts);
+        for (const resolve of waiting.get(id) ?? []) resolve(outcome);
+        waiting.delete(id);
+      }
+    },
     install(platform: PlatformName, bind: BindNoticeTarget) {
       if (transports.has(platform)) throw new Error("Notice transport already installed");
       transports.set(
@@ -60,6 +99,8 @@ export function noticeTransportRegistry() {
           }
         },
         execute,
+        journal,
+        waitForTransport,
       );
     },
   };
@@ -68,6 +109,11 @@ function bindRegisteredNotice(
   lookup: NoticeLookup,
   bind: (actual: RegisteredDestination, route: NoticeRoute) => NoticeTarget | undefined,
   execute: (message: ConversationMessage) => Promise<string | undefined>,
+  journal: NoticeJournal,
+  waitForTransport: (
+    facts: NoticeRegistration,
+    notice: Notice,
+  ) => Promise<QueueOutcome> | undefined,
 ) {
   return (actual: RegisteredDestination): Deliver => {
     const facts = lookup(actual);
@@ -75,9 +121,7 @@ function bindRegisteredNotice(
     const { address, kind, occurrence, sessionKey, thread } = facts;
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
     const target = bind(actual, Object.freeze({ address, sessionKey, thread }));
-    if (!target) return async () => "closed";
-    const { offer, reply, kind: conversationKind } = target;
-    const requestId = randomUUID();
+    const requestId = noticeId(facts);
     let accepted = false;
     return async function deliver(notice: Notice) {
       if (
@@ -96,22 +140,24 @@ function bindRegisteredNotice(
         if (arguments.length || used) return;
         used = true;
         await Promise.resolve();
-        if (outcome !== "accepted") return;
+        if (outcome !== "accepted" || !target) return;
         const result = await execute({
           address,
           sessionKey,
           id: occurrence,
           requestId,
           threadTs: thread,
-          conversationKind,
+          conversationKind: target.kind,
           userId: kind === "scheduled" ? "EVENT" : "JOB",
           text,
         });
-        if (result !== undefined) await reply(result);
+        if (result !== undefined) await target.reply(result);
       }
       accepted = true;
       try {
-        outcome = offer(commit);
+        const pending = waitForTransport(facts!, { kind, text });
+        if (pending) return await pending;
+        outcome = journal.admitNotice(requestId, () => target?.offer(commit) ?? "closed");
         accepted = outcome === "accepted";
         return outcome;
       } catch (error) {

@@ -1,4 +1,8 @@
-import { expect, test } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { expect, test, onTestFinished } from "vitest";
 import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
 import type { ConversationMessage, QueueOutcome } from "../runtime/types.js";
 
@@ -7,7 +11,13 @@ function host() {
   const replies: string[] = [];
   const messages: ConversationMessage[] = [];
   let outcome: QueueOutcome = "accepted";
-  const transports = noticeTransportRegistry();
+  const dir = mkdtempSync(join(tmpdir(), "notice-"));
+  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  onTestFinished(() => {
+    journal.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const transports = noticeTransportRegistry(journal);
   transports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;
@@ -22,18 +32,20 @@ function host() {
       },
     };
   });
-  const register = createRegistrationSource((lookup) =>
+  const connect: import("../runtime/types.js").ConnectNotices = (lookup) =>
     transports.connect(lookup, async (message) => {
       messages.push(message);
       return message.text;
-    }),
-  );
+    });
+  void transports.ready("slack", connect);
+  const register = createRegistrationSource(connect);
   const occurrence = (office: string) =>
     register({
       address: { platform: "slack", conversationId: office },
       sessionKey: office,
       kind: "scheduled",
       occurrence: "event:alarm",
+      fireId: "alarm-1",
       thread: undefined,
     });
   return {

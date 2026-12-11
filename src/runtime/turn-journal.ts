@@ -1,3 +1,4 @@
+import type { NoticeRegistration, Notice, QueueOutcome } from "./types.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
@@ -45,6 +46,8 @@ function openPrivate(path: string) {
 }
 
 const schema = `
+  CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS accepted_notices(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS public_occurrences(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS sessions(route TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL);
   CREATE TABLE IF NOT EXISTS inputs(ref TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
@@ -321,6 +324,73 @@ function recoverRecords({
   };
 }
 
+const noticeKind = Type.Union([Type.Literal("scheduled"), Type.Literal("job-completed")]);
+const registrationSchema = Type.Object({
+  address: Type.Object({
+    platform: Type.Union([
+      Type.Literal("slack"),
+      Type.Literal("github"),
+      Type.Literal("discord"),
+      Type.Literal("telegram"),
+    ]),
+    conversationId: nonempty,
+  }),
+  sessionKey: nonempty,
+  thread: Type.Optional(nonempty),
+  fireId: nonempty,
+  occurrence: nonempty,
+  kind: noticeKind,
+});
+const noticeSchema = Type.Object({ kind: noticeKind, text: Type.String() });
+function noticeAdmissions({
+  db,
+  transaction,
+  isClosed,
+}: Pick<JournalOperations, "db" | "transaction" | "isClosed">) {
+  return {
+    deferNotice(id: string, facts: NoticeRegistration, notice: Notice) {
+      if (isClosed()) throw Error("Run journal closed");
+      if (db.prepare("SELECT 1 FROM accepted_notices WHERE id=?").get(id)) return false;
+      db.prepare("INSERT OR IGNORE INTO pending_notices VALUES(?,?,?,?)").run(
+        id,
+        facts.address.platform,
+        JSON.stringify(facts),
+        JSON.stringify(notice),
+      );
+      return true;
+    },
+    pendingNotices(platform: string) {
+      return db
+        .prepare("SELECT registration,notice FROM pending_notices WHERE platform=? ORDER BY rowid")
+        .all(platform)
+        .map((row) => {
+          const facts: unknown = JSON.parse(String(row.registration)),
+            notice: unknown = JSON.parse(String(row.notice));
+          if (
+            !Value.Check(registrationSchema, facts) ||
+            !Value.Check(noticeSchema, notice) ||
+            facts.kind !== notice.kind ||
+            facts.address.platform !== platform
+          )
+            throw Error("Invalid pending Run notice");
+          return { facts: { ...facts, thread: facts.thread }, notice };
+        });
+    },
+    admitNotice(id: string, offer: () => QueueOutcome): QueueOutcome {
+      if (isClosed()) return "closed";
+      return transaction(() => {
+        if (db.prepare("SELECT 1 FROM accepted_notices WHERE id=?").get(id)) return "accepted";
+        const outcome = offer();
+        if (outcome === "accepted") {
+          db.prepare("INSERT INTO accepted_notices VALUES(?)").run(id);
+          db.prepare("DELETE FROM pending_notices WHERE id=?").run(id);
+        }
+        return outcome;
+      });
+    },
+  };
+}
+
 function journalOperations({
   connectOutbox,
   facts,
@@ -335,6 +405,7 @@ function journalOperations({
   return Object.freeze({
     connectOutbox,
     facts,
+    ...noticeAdmissions({ db, transaction, isClosed }),
     claimPublic(id: string) {
       return (
         !isClosed() &&
