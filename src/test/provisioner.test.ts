@@ -60,6 +60,8 @@ class FakeEngine {
   readonly images = new Map<string, string>([[IMAGE, "sha256:current"]]);
   readonly calls: string[][] = [];
   readonly failures = new Map<string, Error>();
+  readonly alwaysFailing = new Set<string>();
+  readonly unremovable = new Set<string>();
   readonly holds = new Map<string, Promise<unknown>>();
   readonly removedImageIds: string[] = [];
   readonly exec = vi.fn<DockerExecFile>(async (_file, args) => this.handle(args));
@@ -90,6 +92,7 @@ class FakeEngine {
 
   private async handle(args: string[]): Promise<{ stdout: string }> {
     this.calls.push(args);
+    if (this.alwaysFailing.has(args[0] ?? "")) throw new Error(`${args[0]}: engine unavailable`);
     const failure = this.failures.get(args[0] ?? "");
     if (failure) {
       this.failures.delete(args[0] ?? "");
@@ -134,7 +137,7 @@ class FakeEngine {
         this.mustGet(name).running = false;
         return { stdout: `${name}\n` };
       case "rm":
-        this.containers.delete(name);
+        if (!this.unremovable.has(name)) this.containers.delete(name);
         return { stdout: `${name}\n` };
       default:
         return { stdout: "" };
@@ -773,7 +776,7 @@ describe("DockerContainerManager", () => {
     expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-slack-u123-d123"]]);
   });
 
-  test("reconcile removes pre-2.0 sandboxes, which may still hold shared credentials, and names them", async () => {
+  test("reconcile removes pre-2.0 sandboxes, which may still hold shared credentials, and names the verified survivors", async () => {
     const engine = new FakeEngine();
     engine.seed("mikan-sandbox-slack-old", "slack-old", {
       mounts: mountedAt("/srv/a/workspace"),
@@ -782,15 +785,58 @@ describe("DockerContainerManager", () => {
     engine.seed("mikan-sandbox-slack-new", "slack-new", { mounts: mountedAt("/srv/a/workspace") });
     const sandbox = manager(engine);
 
-    const removed = await sandbox.reconcile("/srv/a/workspace");
+    const survivors = await sandbox.reconcile("/srv/a/workspace");
     await sandbox.provision("slack-fresh");
 
-    expect(removed).toEqual(["slack-old"]);
+    expect(survivors).toEqual(["slack-new"]);
     expect(engine.containers.has("mikan-sandbox-slack-old")).toBe(false);
     expect(engine.containers.has("mikan-sandbox-slack-new")).toBe(true);
     expect(engine.containers.get("mikan-sandbox-slack-fresh")!.labels["mikan.credentials"]).toBe(
       "sender-only",
     );
+  });
+
+  describe("reconcile fails closed, so no pre-2.0 sandbox survives a start", () => {
+    const legacy = (engine: FakeEngine) =>
+      engine.seed("mikan-sandbox-slack-old", "slack-old", {
+        mounts: mountedAt("/srv/a/workspace"),
+        labels: { "mikan.credentials": "<no value>" },
+      });
+    const fast = { attempts: 3, delayMs: 0 };
+
+    test.each([
+      ["listing containers", "ps"],
+      ["inspecting a container", "inspect"],
+      ["removing a container", "rm"],
+    ])("a failure %s that persists rejects after bounded retries", async (_case, command) => {
+      const engine = new FakeEngine();
+      legacy(engine);
+      engine.alwaysFailing.add(command);
+
+      await expect(manager(engine).reconcile("/srv/a/workspace", fast)).rejects.toThrow(
+        /could not confirm that no sandbox from before 2\.0 is running .* after 3 attempts/,
+      );
+      expect(engine.callsOf("ps").length).toBeGreaterThanOrEqual(3);
+    });
+
+    test("a removal the engine does not carry out is not taken as done", async () => {
+      const engine = new FakeEngine();
+      legacy(engine);
+      engine.unremovable.add("mikan-sandbox-slack-old");
+
+      await expect(manager(engine).reconcile("/srv/a/workspace", fast)).rejects.toThrow(
+        /could not confirm/,
+      );
+    });
+
+    test("a transient failure is retried and then succeeds", async () => {
+      const engine = new FakeEngine();
+      legacy(engine);
+      engine.failures.set("ps", new Error("engine restarting"));
+
+      expect(await manager(engine).reconcile("/srv/a/workspace", fast)).toEqual([]);
+      expect(engine.containers.has("mikan-sandbox-slack-old")).toBe(false);
+    });
   });
 
   test("reconcile leaves containers of another workspace alone", async () => {
