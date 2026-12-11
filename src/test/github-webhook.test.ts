@@ -131,15 +131,20 @@ describe("GitHub webhook handler", () => {
       "pull_request_review_comment",
     ]) {
       const { post, onDelivery } = setup();
-      const { out } = await post(signed(event, { action: "opened" }));
+      const { out } = await post(signed(event, { action: "opened" }, "guid-1"));
       expect(out.status()).toBe(202);
-      expect(onDelivery).toHaveBeenCalledWith({ event, payload: { action: "opened" } });
+      expect(onDelivery).toHaveBeenCalledWith({
+        guid: "guid-1",
+        event,
+        payload: { action: "opened" },
+      });
     }
   });
 
   test("accepts but ignores other events and malformed bodies", async () => {
     const { post, onDelivery } = setup();
     expect((await post(signed("push"))).out.status()).toBe(202);
+    expect((await post(signed("issues"))).out.status()).toBe(202);
     const { out } = await post({ body: "not json", signature: sign("not json"), event: "issues" });
     expect(out.status()).toBe(202);
     expect(onDelivery).not.toHaveBeenCalled();

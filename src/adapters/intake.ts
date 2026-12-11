@@ -50,7 +50,15 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
   }
 
   function admit(work: () => Promise<void>): void {
-    if (options.enqueue(options.queueKey, work) !== "waiting" || !options.react) return;
+    let consumed = false;
+    const admission = options.commitPublic
+      ? async function () {
+          if (arguments.length || consumed) return;
+          consumed = true;
+          await work();
+        }
+      : work;
+    if (options.enqueue(options.queueKey, admission) !== "waiting" || !options.react) return;
     options.react(QUEUED_REACTION).catch((error: unknown) => {
       log.logWarning("Could not mark a queued message", errorMessage(error));
     });

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { connectPublicListener } from "../public-occurrence.js";
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
@@ -64,6 +63,7 @@ const GITHUB_REACTIONS: Record<string, GithubReactionContent> = {
 };
 
 interface IncomingItem {
+  guid: string | undefined;
   ref: GithubConversationRef;
   ts: string;
   user: string;
@@ -229,11 +229,11 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   async #receiveVerified(delivery: GithubWebhookDelivery): Promise<void> {
-    if (this.stopped || !this.identity) return;
+    if (this.stopped || !this.identity || !delivery.guid?.trim()) return;
     const activity = readGithubActivity(delivery);
     if (!activity) return;
     try {
-      await this.#handleActivity(activity);
+      await this.#handleActivity(activity, delivery.guid);
     } catch (err) {
       log.logWarning(
         `GitHub: failed to handle ${delivery.event} for ${activity.repo.owner}/${activity.repo.repo}#${activity.number}`,
@@ -273,7 +273,7 @@ export class GithubMessagingBot implements MessagingBot {
     return true;
   }
 
-  async #handleActivity(activity: GithubActivity): Promise<void> {
+  async #handleActivity(activity: GithubActivity, guid: string | undefined): Promise<void> {
     const { policy } = this.config;
     if (activity.sender.isBot || this.isAgent(activity.sender.login)) return;
     if (!repoIsAllowed(policy, activity.repo)) return;
@@ -296,6 +296,7 @@ export class GithubMessagingBot implements MessagingBot {
     if (activity.ts === GITHUB_ISSUE_BODY_TS && !this.claimBodyTrigger(conversationId)) return;
     const note = bodyTriggerNote(activity);
     await this.#handleIncoming({
+      guid,
       ref,
       ts: activity.ts,
       user: activity.sender.login,
@@ -390,9 +391,7 @@ export class GithubMessagingBot implements MessagingBot {
         kind: "shared",
         type: eventBase.type,
         occurrence: item.ts,
-        nativeId: createHash("sha256")
-          .update(JSON.stringify([item.ts, item.createdAt, item.user, item.text]))
-          .digest("hex"),
+        nativeId: item.guid,
         actor: item.user,
         actorName: item.user,
         text: messageText,

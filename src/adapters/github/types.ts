@@ -266,6 +266,7 @@ export interface PlatformGithubOps {
 }
 
 export interface GithubWebhookDelivery {
+  guid?: string;
   event: string;
   payload: unknown;
 }

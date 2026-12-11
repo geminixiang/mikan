@@ -42,6 +42,7 @@ function fixture(claim: (key: string) => boolean = () => true) {
       conversation: office,
       thread,
       occurrence: "9",
+      nativeId: "9",
       actor: "actor-" + office,
       text: office,
       kind: "shared",

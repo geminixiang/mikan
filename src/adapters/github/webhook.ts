@@ -118,12 +118,12 @@ async function handleGithubWebhookRequest(
   res.writeHead(202).end();
   if (typeof event !== "string" || !ACTIVITY_EVENTS.has(event)) return true;
   const guid = req.headers["x-github-delivery"];
-  if (typeof guid === "string" && !deliveries.firstSighting(guid)) return true;
+  if (typeof guid !== "string" || !guid.trim() || !deliveries.firstSighting(guid)) return true;
   const payload = parsePayload(body);
   if (payload === undefined) {
     log.logWarning(`GitHub webhook: ignoring ${event} delivery with a malformed body`);
     return true;
   }
-  options.onDelivery({ event, payload });
+  options.onDelivery({ guid, event, payload });
   return true;
 }

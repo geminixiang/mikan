@@ -361,7 +361,8 @@ describe("GithubMessagingBot", () => {
   }
 
   async function deliver(bot: GithubMessagingBot, ...deliveries: GithubWebhookDelivery[]) {
-    for (const delivery of deliveries) await bot.receive(delivery);
+    for (const delivery of deliveries)
+      await bot.receive({ ...delivery, guid: crypto.randomUUID() });
     await settleQueues();
   }
 
