@@ -83,6 +83,18 @@ export class DockerContainerManager {
     return `mikan-sandbox-net-${containerKey}`;
   }
 
+  static workKey(dmKey: string, generation: string): string {
+    return `${dmKey}-w-${generation}`;
+  }
+
+  provisionWork(dmKey: string, generation: string, options: ProvisionOptions): Promise<string> {
+    return this.provision(DockerContainerManager.workKey(dmKey, generation), options);
+  }
+
+  removeWork(dmKey: string, generation: string): Promise<void> {
+    return this.remove(DockerContainerManager.workKey(dmKey, generation));
+  }
+
   private serialize<T>(containerKey: string, task: () => Promise<T>): Promise<T> {
     const previous = this.keyQueues.get(containerKey) ?? Promise.resolve();
     const next = previous.then(task, task);
