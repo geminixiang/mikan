@@ -74,7 +74,7 @@ export interface PublicInput {
   conversation: string;
   thread?: string;
   occurrence: string;
-  nativeId?: string;
+  nativeId: string | undefined;
   actor: string;
   actorName?: string;
   text: string;

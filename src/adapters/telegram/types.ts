@@ -12,6 +12,7 @@ export interface TelegramEvent extends ConversationEvent {
 }
 
 interface TelegramUpdate {
+  update?: { update_id: number };
   message: Message | undefined;
   callbackQuery: CallbackQuery | undefined;
 }

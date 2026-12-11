@@ -22,7 +22,7 @@ export function bindPublicRun<H>(
     const facts = lookup(actual);
     let used = false;
     return async function commit() {
-      if (arguments.length || used || !facts) return;
+      if (arguments.length || used || !facts?.nativeId?.trim()) return;
       used = true;
       const {
         platform,
@@ -41,7 +41,7 @@ export function bindPublicRun<H>(
         platform,
         facts.installation,
         conversation,
-        facts.nativeId ?? occurrence,
+        facts.nativeId,
       ]);
       const address = createOfficeAddress(platform, conversation);
       const sessionKey = resolveChatSessionKey({
@@ -53,7 +53,7 @@ export function bindPublicRun<H>(
         scopeDirectThreads: type === "session_view" || platform === "slack",
       });
       const requestId =
-        platform === "slack" && !facts.nativeId
+        platform === "slack" && facts.nativeId === occurrence
           ? `slack:${conversation}:${occurrence}`
           : deliveryId;
       if (!claim(deliveryId)) return;

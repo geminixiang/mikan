@@ -32,7 +32,7 @@ import {
 } from "../portal-shell.js";
 import { PRODUCT_NAME } from "../../messages.js";
 import { reportUserFacingError } from "../../../observability/index.js";
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { connectPublicListener } from "../../public-occurrence.js";
 import { isThreadSessionKey, threadSuffixOf } from "../../../sessions/session-key.js";
 
@@ -577,6 +577,11 @@ async function handleSessionMessageRequest(
   const text = typeof body.text === "string" ? body.text.trim() : "";
   const requestedSession = typeof body.session === "string" ? body.session.trim() || null : null;
   const requestedSessionKey = typeof body.sessionKey === "string" ? body.sessionKey.trim() : "";
+  const submissionId = body.submissionId;
+  if (typeof submissionId !== "string" || !/^[0-9a-f]{32}$/.test(submissionId)) {
+    json(res, 400, { ok: false, error: "Missing or invalid submission ID." });
+    return;
+  }
   if (!token || !text) {
     json(res, 400, { ok: false, error: "Missing token or text." });
     return;
@@ -596,10 +601,18 @@ async function handleSessionMessageRequest(
     return;
   }
 
-  await dispatchSessionViewMessage({ res, interactive, text, activeSessionKey, entry });
+  await dispatchSessionViewMessage({
+    res,
+    interactive,
+    text,
+    activeSessionKey,
+    entry,
+    submissionId,
+  });
 }
 
 interface SessionViewMessageDispatch {
+  submissionId: string;
   res: ServerResponse;
   interactive: SessionViewInteractiveOptions;
   text: string;
@@ -617,7 +630,7 @@ async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Pr
 
   const streamKey = sessionStreamKey({ ...entry, sessionKey: activeSessionKey });
   const conversationKind = bot.conversationKindOf(entry.conversationId);
-  const ts = (Date.now() / 1000).toFixed(6);
+  const ts = `viewer:${createHash("sha256").update(entry.token).digest("hex")}:${input.submissionId}`;
   const platformInfo = bot.getMessagingInfo();
   const platformUserName =
     entry.platformUserName ||
@@ -668,7 +681,7 @@ async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Pr
       kind: conversationKind,
       type: "session_view",
       occurrence: ts,
-      nativeId: randomUUID(),
+      nativeId: ts,
       actor: entry.platformUserId,
       actorName: platformUserName,
       text,
@@ -951,7 +964,7 @@ const sessionViewScript = `
         const response = await fetch('/session/message', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: form.token.value, session: form.session.value, sessionKey: form.sessionKey.value, text }),
+          body: JSON.stringify({ submissionId:Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join(''), token: form.token.value, session: form.session.value, sessionKey: form.sessionKey.value, text }),
         });
         const payload = await response.json();
         if (!response.ok || !payload.ok) throw new Error(payload.error || 'Request failed');

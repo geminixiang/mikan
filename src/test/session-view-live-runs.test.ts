@@ -1,3 +1,5 @@
+import { bindPublicRun } from "../runtime/public-occurrence.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -158,6 +160,7 @@ test("a message sent through a shared session link never runs as the link's issu
     sessionKey: "C1",
     office,
   });
+  const journal = startTurnJournal(join(root, "viewer.sqlite"));
   const dispatched: ConversationEvent[] = [];
   const bot: MessagingBot = {
     start: async () => {},
@@ -186,6 +189,14 @@ test("a message sent through a shared session link never runs as the link's issu
         forceStop: () => {},
         handleNewCommand: async () => {},
       },
+      connectPublic: ({ lookup }) =>
+        bindPublicRun(
+          lookup,
+          async ({ event }) => {
+            dispatched.push(event);
+          },
+          journal.claimPublic,
+        ),
       botsByPlatform: { slack: bot },
       runEvents: new RunEventHub(),
     },
@@ -195,14 +206,22 @@ test("a message sent through a shared session link never runs as the link's issu
   if (!address || typeof address === "string") throw new Error("web server has no TCP address");
   const base = `http://127.0.0.1:${address.port}`;
 
-  const response = await fetch(`${base}/session/message`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: base },
-    body: JSON.stringify({ token, text: "push my branch", sessionKey: "C1" }),
-  });
+  const send = (submissionId?: string) =>
+    fetch(`${base}/session/message`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: base },
+      body: JSON.stringify({ token, submissionId, text: "push my branch", sessionKey: "C1" }),
+    });
 
-  expect(response.ok).toBe(true);
-  await expect.poll(() => dispatched.length).toBe(1);
+  const submissionId = "ab".repeat(16);
+  try {
+    expect((await send(submissionId)).ok).toBe(true);
+    expect((await send(submissionId)).ok).toBe(true);
+    expect((await send()).status).toBe(400);
+    await expect.poll(() => dispatched.length).toBe(1);
+  } finally {
+    journal.close();
+  }
   expect(dispatched[0]).not.toHaveProperty("authority");
   expect(dispatched[0]).not.toHaveProperty("personal");
 });

@@ -480,7 +480,7 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   async #handleInteractionCreate(interaction: DiscordIncomingInteraction): Promise<void> {
-    if (!interaction.isChatInputCommand()) return;
+    if (!interaction.isChatInputCommand() || !interaction.id?.trim()) return;
     const manifestEntry = COMMAND_MANIFEST.find(
       (entry) => entry.discord && entry.name === interaction.commandName,
     );
@@ -562,6 +562,7 @@ export class DiscordMessagingBot implements MessagingBot {
         kind: event.conversationKind,
         type: event.type,
         occurrence: interaction.id,
+        nativeId: interaction.id,
         actor: interaction.user.id,
         text: commandText,
         materialize: async () => [],
@@ -628,7 +629,7 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   async #handleMessageCreate(msg: DiscordIncomingMessage): Promise<void> {
-    if (msg.createdTimestamp < this.startupTime) return;
+    if (!msg.id?.trim() || msg.createdTimestamp < this.startupTime) return;
     if (msg.author.bot) return;
     const isDM = msg.channel.type === ChannelType.DM;
     const isInThread = msg.channel.isThread();
@@ -694,6 +695,7 @@ export class DiscordMessagingBot implements MessagingBot {
         kind: conversationKind,
         type: eventBase.type,
         occurrence: msgId,
+        nativeId: msgId,
         actor: userId,
         actorName: userName,
         text: cleanedText,

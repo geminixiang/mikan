@@ -48,7 +48,17 @@ function telegramIsRateLimited(err: Error): boolean {
 const telegramRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: telegramIsRateLimited });
 
+function telegramOccurrence(update: number | undefined, message: number) {
+  return update !== undefined &&
+    Number.isSafeInteger(update) &&
+    update >= 0 &&
+    Number.isSafeInteger(message) &&
+    message > 0
+    ? JSON.stringify([update, message])
+    : undefined;
+}
 interface MessageContext {
+  nativeId: string | undefined;
   msg: Message;
   text: string;
   chatId: string;
@@ -365,8 +375,14 @@ export class TelegramMessagingBot implements MessagingBot {
     };
   }
 
-  private extractMessageContext(msg: Message): MessageContext | null {
-    if (!msg) return null;
+  private extractMessageContext(msg: Message, update: number | undefined): MessageContext | null {
+    const nativeId = telegramOccurrence(update, msg.message_id);
+    if (
+      !Number.isSafeInteger(msg.message_id) ||
+      msg.message_id < 1 ||
+      (this.#publicReceipt && !nativeId)
+    )
+      return null;
     if (msg.date * 1000 < this.startupTime) return null;
     if (msg.from?.is_bot) return null;
 
@@ -390,6 +406,7 @@ export class TelegramMessagingBot implements MessagingBot {
     });
 
     return {
+      nativeId,
       msg,
       text,
       chatId,
@@ -414,11 +431,13 @@ export class TelegramMessagingBot implements MessagingBot {
     return text.replace(new RegExp(`@${this.botUsername}`, "gi"), "").trim();
   }
 
-  async #handleCallbackQuery(query: CallbackQuery): Promise<void> {
+  async #handleCallbackQuery(query: CallbackQuery, update: number | undefined): Promise<void> {
     await this.client.api.answerCallbackQuery(query.id);
     const tapped = tappedSuggestedReplyOf(query);
     const tappedMessage = query.message;
-    if (!tapped || !tappedMessage) return;
+    if (!tapped || !tappedMessage || !query.id?.trim()) return;
+    const nativeId = telegramOccurrence(update, tappedMessage.message_id);
+    if (this.#publicReceipt && !nativeId) return;
 
     const chatId = String(tappedMessage.chat.id);
     const conversationKind = tappedMessage.chat.type === "private" ? "direct" : "shared";
@@ -456,6 +475,7 @@ export class TelegramMessagingBot implements MessagingBot {
         kind: conversationKind,
         type: eventBase.type,
         occurrence: ts,
+        nativeId,
         actor: userId,
         actorName: userName,
         text: tapped.text,
@@ -529,6 +549,7 @@ export class TelegramMessagingBot implements MessagingBot {
       kind: mc.conversationKind,
       type: "command",
       occurrence: mc.msgId,
+      nativeId: mc.nativeId,
       actor: mc.userId,
       actorName: mc.userName,
       text: commandText,
@@ -543,7 +564,8 @@ export class TelegramMessagingBot implements MessagingBot {
   private setupEventHandlers(): void {
     this.client.on("callback_query:data", (ctx) =>
       this.intake.run(async () => {
-        if (ctx.callbackQuery) await this.#handleCallbackQuery(ctx.callbackQuery);
+        if (ctx.callbackQuery)
+          await this.#handleCallbackQuery(ctx.callbackQuery, ctx.update?.update_id);
       }),
     );
 
@@ -551,7 +573,9 @@ export class TelegramMessagingBot implements MessagingBot {
       if (!entry.telegramCommand || entry.magicWord) continue;
       this.client.command(entry.name, (ctx) =>
         this.intake.run(async () => {
-          const mc = ctx.message ? this.extractMessageContext(ctx.message) : null;
+          const mc = ctx.message
+            ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
+            : null;
           if (!mc || (await this.#submitDirect(mc))) return;
           await this.#dispatchCommand(mc);
         }),
@@ -560,7 +584,9 @@ export class TelegramMessagingBot implements MessagingBot {
 
     this.client.on("message", (ctx) =>
       this.intake.run(async () => {
-        const mc = ctx.message ? this.extractMessageContext(ctx.message) : null;
+        const mc = ctx.message
+          ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
+          : null;
         if (!mc || (await this.#submitDirect(mc))) return;
 
         const cleanedText = this.cleanText(mc.text);
@@ -590,6 +616,7 @@ export class TelegramMessagingBot implements MessagingBot {
             kind: mc.conversationKind,
             type: eventBase.type,
             occurrence: mc.msgId,
+            nativeId: mc.nativeId,
             actor: mc.userId,
             actorName: mc.userName,
             text: cleanedText,
