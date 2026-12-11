@@ -1,3 +1,4 @@
+import { openReplyOutbox } from "./reply-outbox.js";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -89,7 +90,9 @@ export function startTurnJournal(path: string) {
   }
   const records = new WeakMap<BoundHostRecord, () => HostFacts | undefined>();
   const bind = bindTurn({ db, epoch, isClosed: () => closed, transaction }, records);
+  const outbox = openReplyOutbox(db);
   return journalOperations({
+    connectOutbox: outbox.connect,
     facts: (record) => records.get(record)?.(),
     db,
     epoch,
@@ -97,6 +100,7 @@ export function startTurnJournal(path: string) {
     isClosed: () => closed,
     markClosed: () => {
       closed = true;
+      outbox.close();
     },
     transaction,
     bind,
@@ -116,6 +120,7 @@ function bindTurn(
 ) {
   return (anchor: Anchor, fence: number) => {
     const work = anchor.workId;
+    const replyId = randomUUID();
     const current = () =>
       !isClosed() &&
       !!db
@@ -175,18 +180,33 @@ function bindTurn(
           )
         );
       },
-      settle() {
+      replyId,
+      settle(text?: string) {
         return (
           !isClosed() &&
-          transaction(
-            () =>
-              current() &&
+          transaction(() => {
+            if (
+              !current() ||
               db
                 .prepare(
                   "UPDATE turns SET settled=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
                 )
-                .run(Date.now(), work, epoch, fence).changes === 1,
-          )
+                .run(Date.now(), work, epoch, fence).changes !== 1
+            )
+              return false;
+            if (text !== undefined)
+              db.prepare("INSERT INTO replies VALUES(?,?,?,?,?,?,?,?)").run(
+                replyId,
+                anchor.platform,
+                anchor.installation,
+                anchor.privateOfficeId,
+                anchor.privatePeerId,
+                anchor.replyThreadId,
+                anchor.occurrenceId,
+                text,
+              );
+            return true;
+          })
         );
       },
       ...mutationClaims({ db, transaction, isClosed, current, work }),
@@ -261,6 +281,7 @@ function mutationClaims({
 }
 
 interface JournalOperations extends JournalContext {
+  connectOutbox: ReturnType<typeof openReplyOutbox>["connect"];
   facts(record: BoundHostRecord): HostFacts | undefined;
   lease: DatabaseSync;
   markClosed(): void;
@@ -300,6 +321,7 @@ function recoverRecords({
 }
 
 function journalOperations({
+  connectOutbox,
   facts,
   db,
   epoch,
@@ -310,6 +332,7 @@ function journalOperations({
   bind,
 }: JournalOperations) {
   return Object.freeze({
+    connectOutbox,
     facts,
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (

@@ -487,6 +487,61 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
   },
 );
 
+// Parent overlay: these controls use only the original runtime and socket fixture APIs.
+test.each(["input and attachment", "reply destination"] as const)(
+  "parent-compatible substitution: %s",
+  async (substitution) => {
+    const run = runtime.handleEvent.bind(runtime);
+    const entry = vi.spyOn(runtime, "handleEvent").mockResolvedValue(undefined);
+    await dm("first");
+    await dm("second");
+    await vi.waitFor(() => expect(entry).toHaveBeenCalledTimes(2));
+    const [original] = entry.mock.calls[0]!;
+    const [other, , otherContext] = entry.mock.calls[1]!;
+    const actual = Object.freeze({}) as VerifiedInteraction;
+    testInteractions.set(actual, {
+      office: original.address,
+      installation: "T1",
+      user: "U1",
+      peer: "U1",
+      kind: "direct",
+      occurrence: original.ts,
+      origin: "own_message",
+    });
+    const pair = { cause: identity.attestDM(actual), binding: identity.bindAdmission(actual) };
+    expect(pair.binding.admits(pair.cause)).toBe(true);
+    const carrier = Object.assign(bot, { admissionOf: () => pair });
+    if (substitution === "reply destination") {
+      const responses: string[] = [];
+      await run({ ...other, text: "/admin" }, carrier, {
+        ...otherContext,
+        responder: {
+          ...otherContext.responder,
+          respondDiagnostic: async (text) => {
+            responses.push(text);
+          },
+        },
+      });
+      expect(responses.join("\n")).not.toContain("/admin?token=");
+      return;
+    }
+    faux.setResponses([fauxAssistantMessage("done")]);
+    const message = {
+      ...otherContext.message,
+      attachments: [
+        {
+          name: "report.pdf",
+          workspaceFile: "other-receipt-report.pdf",
+          localPath: "other-receipt-report.pdf",
+        },
+      ],
+    };
+    await run(original, carrier, { ...otherContext, message });
+    expect(ranMessages.at(-1)?.text).toBe(otherContext.message.text);
+    expect(ranMessages.at(-1)?.personal).toBeUndefined();
+  },
+);
+
 const THREAD = "100.1";
 async function startRun(thread_ts?: string) {
   await dm("investigate this", thread_ts);

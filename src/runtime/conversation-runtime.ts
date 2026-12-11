@@ -44,6 +44,7 @@ import {
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
 import {
+  InterruptedReceiptExecution,
   mountLiveReceipts,
   type LiveReceiptOptions,
   type ReceiptInput,
@@ -243,10 +244,31 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.release();
       }
     };
-    await this.sessions.enqueue(address, sessionKey, () =>
-      actual.recovered ? SessionStore.whileCheckingInterruption(office, dispatch) : dispatch(),
-    );
+    try {
+      await this.sessions.enqueue(address, sessionKey, () =>
+        actual.recovered ? SessionStore.whileCheckingInterruption(office, dispatch) : dispatch(),
+      );
+    } catch (error) {
+      await this.rethrowExecutionError(office, sessionKey, actual, error);
+    }
     return response;
+  }
+
+  private async rethrowExecutionError(
+    office: Office,
+    sessionKey: string,
+    actual: ReceiptRun,
+    error: unknown,
+  ): Promise<never> {
+    if (actual.current())
+      await SessionStore.whileCheckingInterruption(office, async () => {
+        const pending = await SessionStore.engineRegistration(office, sessionKey, actual.workId);
+        if (pending && actual.engineMatches(pending.instance, pending.conversation))
+          throw new InterruptedReceiptExecution("Pi submission is still unfinished", {
+            cause: error,
+          });
+      });
+    throw error;
   }
 
   isRunning(address: OfficeAddress, sessionKey: string): boolean {

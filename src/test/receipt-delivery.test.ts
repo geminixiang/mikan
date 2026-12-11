@@ -2,16 +2,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test, expect, vi,onTestFinished } from "vitest";
+import { test, expect, vi, onTestFinished } from "vitest";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { createIdentity } from "../identity/index.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 
-test.each(["live", "recovered"] as const)(
+test.each(["live", "recovered", "terminal failure"] as const)(
   "%s delivery retries without leaving execution current",
-  async mode => {
+  async (mode) => {
     const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
       path = join(root, "journal.db");
     const journals: ReturnType<typeof startTurnJournal>[] = [];
@@ -54,7 +54,11 @@ test.each(["live", "recovered"] as const)(
           conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "U" } }) },
           chat: {
             postMessage: async (msg) => {
-              sent.push({ channel: msg.channel, thread_ts: msg.thread_ts, text: msg.text });
+              sent.push({
+                channel: msg.channel,
+                thread_ts: msg.thread_ts,
+                text: "text" in msg ? msg.text : undefined,
+              });
               seen.push(isCurrent());
               if (sent.length === 1) throw new Error("delivery unavailable");
               return { ok: true };
@@ -77,6 +81,7 @@ test.each(["live", "recovered"] as const)(
         consume: async (_input, run) => {
           isCurrent = run.current;
           consume(run.recovered);
+          if (mode === "terminal failure") throw new Error("Pi execution failed");
           return "result";
         },
       });
@@ -103,18 +108,30 @@ test.each(["live", "recovered"] as const)(
     const first = await boot();
     await first.ready;
     await first.admit();
-    if (mode === "live") await first.commit().catch(() => {});
+    if (mode !== "recovered") await first.commit().catch(() => {});
     else {
       first.journal.close();
       const second = await boot();
       await second.ready.catch(() => {});
     }
     expect(unsettled()).toBe(0);
+    if (mode === "terminal failure") {
+      expect(isCurrent()).toBe(false);
+      first.journal.close();
+      await (
+        await boot()
+      ).ready;
+      expect(sent).toEqual([]);
+      expect(consume.mock.calls).toEqual([[false]]);
+      return;
+    }
     expect(seen).toEqual([false]);
     journals.at(-1)!.close();
     const retry = await boot();
     await retry.ready;
-    expect(sent).toEqual(Array(2).fill({ channel: "D", thread_ts: "1", text: "result" }));
+    expect(sent).toEqual(
+      Array.from({ length: 2 }, () => ({ channel: "D", thread_ts: "1", text: "result" })),
+    );
     expect(seen).toEqual([false, false]);
     expect(consume.mock.calls).toEqual([[mode === "recovered"]]);
     retry.journal.close();

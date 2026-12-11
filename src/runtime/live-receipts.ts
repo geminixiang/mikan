@@ -88,6 +88,26 @@ const runOf = (work: Work, owner: Person, recovered: boolean): ReceiptRun =>
     engineMatches: work.engineMatches,
   });
 
+export class InterruptedReceiptExecution extends Error {}
+
+type ConnectedOutbox = ReturnType<Journal["connectOutbox"]>;
+interface ExecutionDelivery {
+  work: Work;
+  execute(): Promise<string | undefined>;
+  outbox: ConnectedOutbox;
+  reply(text: string): Promise<void>;
+}
+async function finishExecution({ work, execute, outbox, reply }: ExecutionDelivery) {
+  let result: string | undefined;
+  try {
+    result = await execute();
+  } catch (error) {
+    if (!(error instanceof InterruptedReceiptExecution)) work.settle();
+    throw error;
+  }
+  if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
+}
+
 export function mountLiveReceipts<H, C>({
   source,
   journal,
@@ -99,6 +119,7 @@ export function mountLiveReceipts<H, C>({
   queue,
   consume,
 }: LiveReceiptOptions<H, C>) {
+  const outbox = journal.connectOutbox(source.recovery);
   const pending = new Set<string>();
   source.install(async (actual) => {
     const delivery = source.delivery(actual);
@@ -158,28 +179,35 @@ export function mountLiveReceipts<H, C>({
       queue(async function commit() {
         if (arguments.length || consumed || !work.current()) return;
         consumed = true;
-        const result = await consume(input, runOf(work, owner, false));
-        if (!work.current()) return;
-        if (result !== undefined) await reply(result);
-        work.settle();
+        await finishExecution({
+          work,
+          execute: () => consume(input, runOf(work, owner, false)),
+          outbox,
+          reply,
+        });
       });
     } finally {
       pending.delete(occurrence);
     }
   });
-  return recoverRegistered({ source, journal, recoveryFor, causeOwner, consume });
+  return outbox
+    .retry()
+    .then(() => recoverRegistered({ source, journal, recoveryFor, causeOwner, consume }, outbox));
 }
 
-function recoverRegistered<H, C>({
-  source,
-  journal,
-  recoveryFor,
-  causeOwner,
-  consume,
-}: Pick<
-  LiveReceiptOptions<H, C>,
-  "source" | "journal" | "recoveryFor" | "causeOwner" | "consume"
->) {
+function recoverRegistered<H, C>(
+  {
+    source,
+    journal,
+    recoveryFor,
+    causeOwner,
+    consume,
+  }: Pick<
+    LiveReceiptOptions<H, C>,
+    "source" | "journal" | "recoveryFor" | "causeOwner" | "consume"
+  >,
+  outbox: ConnectedOutbox,
+) {
   const native = source.recovery;
   if (!native || !recoveryFor) return Promise.resolve();
   return Promise.all(
@@ -202,10 +230,12 @@ function recoverRegistered<H, C>({
         work.settle();
         return;
       }
-      const result = await consume({ text: "", attachments: [] }, runOf(work, owner, true));
-      if (!work.current()) return;
-      if (result !== undefined) await bound.reply(result);
-      work.settle();
+      await finishExecution({
+        work,
+        execute: () => consume({ text: "", attachments: [] }, runOf(work, owner, true)),
+        outbox,
+        reply: bound.reply,
+      });
     }),
   ).then(() => {});
 }
