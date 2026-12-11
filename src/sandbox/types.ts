@@ -25,7 +25,7 @@ export interface RuntimePathContext {
 export type DockerExecFile = (
   file: string,
   args: string[],
-  options?: { signal?: AbortSignal },
+  options?: { timeoutMs?: number },
 ) => Promise<{ stdout: string }>;
 
 export type DesktopStart = "ready" | "outdated-image" | "stopped";

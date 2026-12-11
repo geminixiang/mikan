@@ -64,7 +64,17 @@ class FakeEngine {
   readonly unremovable = new Set<string>();
   readonly holds = new Map<string, Promise<unknown>>();
   readonly removedImageIds: string[] = [];
-  readonly exec = vi.fn<DockerExecFile>(async (_file, args) => this.handle(args));
+  readonly exec = vi.fn<DockerExecFile>(async (_file, args, options) => {
+    if (!options?.timeoutMs) return this.handle(args);
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`docker ${args[0]} timed out after ${options.timeoutMs} ms`)),
+        options.timeoutMs,
+      );
+    });
+    return Promise.race([this.handle(args), bound]).finally(() => clearTimeout(timer));
+  });
 
   seed(name: string, key: string, overrides: Partial<FakeContainer> = {}): FakeContainer {
     const container: FakeContainer = {
@@ -833,11 +843,11 @@ describe("DockerContainerManager", () => {
             ? /Failed to remove container mikan-sandbox-slack-old\) after 3 attempts/
             : new RegExp(`docker ${command} timed out after 5 ms\\) after 3 attempts`),
         );
-        const signals = engine.exec.mock.calls
+        const bounds = engine.exec.mock.calls
           .filter(([, args]) => args[0] === command)
-          .map(([, , options]) => options?.signal);
-        expect(signals.length).toBeGreaterThanOrEqual(1);
-        expect(signals.every((signal) => signal?.aborted)).toBe(true);
+          .map(([, , options]) => options?.timeoutMs);
+        expect(bounds.length).toBeGreaterThanOrEqual(1);
+        expect(bounds.every((timeoutMs) => timeoutMs === 5)).toBe(true);
       },
     );
 

@@ -1,13 +1,11 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative } from "node:path";
-import { promisify } from "node:util";
 import * as log from "../log.js";
 import { isPublishedSandboxImage } from "./published-image.js";
 import { reportUserFacingError } from "../observability/index.js";
 
-const execFileAsync = promisify(execFile);
+import { execEngine } from "./engine-exec.js";
 
 type ContainerStatus = "running" | "stopped";
 type DriftReason = "binds" | "mount-content" | "network" | "image";
@@ -72,7 +70,7 @@ export class DockerContainerManager {
     options: DockerContainerManagerOptions = {},
   ) {
     this.limits = options.limits;
-    this.execFileImpl = options.execFileImpl ?? execFileAsync;
+    this.execFileImpl = options.execFileImpl ?? execEngine;
     this.configuredEngine = options.engine;
     this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     this.engineTimeoutMs = options.engineTimeoutMs ?? ENGINE_QUERY_TIMEOUT_MS;
@@ -82,27 +80,13 @@ export class DockerContainerManager {
     return this.configuredEngine ?? containerEngine();
   }
 
-  private async run(args: string[]): Promise<{ stdout: string }> {
-    if (!QUICK_ENGINE_COMMANDS.has(args[0] ?? "")) return this.execFileImpl(this.engine, args);
-    const controller = new AbortController();
-    const timedOut = new Promise<never>((_, reject) => {
-      controller.signal.addEventListener("abort", () => reject(controller.signal.reason));
-    });
-    const timer = setTimeout(
-      () =>
-        controller.abort(
-          new Error(`${this.engine} ${args[0]} timed out after ${this.engineTimeoutMs} ms`),
-        ),
-      this.engineTimeoutMs,
+  private run(args: string[]): Promise<{ stdout: string }> {
+    const quick = QUICK_ENGINE_COMMANDS.has(args[0] ?? "");
+    return this.execFileImpl(
+      this.engine,
+      args,
+      quick ? { timeoutMs: this.engineTimeoutMs } : undefined,
     );
-    try {
-      return await Promise.race([
-        this.execFileImpl(this.engine, args, { signal: controller.signal }),
-        timedOut,
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   static containerName(containerKey: string): string {
