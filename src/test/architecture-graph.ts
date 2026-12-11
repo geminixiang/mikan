@@ -23,7 +23,10 @@ const ConceptSchema = Type.Object({
   meaning: Type.String(),
   contract: Type.Array(Type.String()),
   planned: Type.Optional(Type.Array(Type.String())),
+  approval: Type.Optional(Type.String()),
   consumers: Type.Array(Type.String()),
+  caller_role: Type.Optional(Type.Literal("implements")),
+  witness: Type.Optional(Type.String()),
   tests: Type.Array(Type.String()),
 });
 

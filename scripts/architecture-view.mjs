@@ -8,7 +8,10 @@ const code = (items) => items.map((item) => `\`${item}\``).join("<br>");
 
 export function renderArchitecture(tomlText) {
   const map = parse(tomlText);
-  const name = (id) => map.blocks.find((block) => block.id === id)?.name ?? id;
+  const name = (id) =>
+    id === map.composition_root
+      ? `\`${id}\` (composition root)`
+      : (map.blocks.find((block) => block.id === id)?.name ?? id);
   const lines = [
     "<!-- Generated from architecture.toml by `npm run architecture`; edit that file, not this one. -->",
     "",
@@ -19,7 +22,7 @@ export function renderArchitecture(tomlText) {
     `Only \`${map.composition_root}\` may wire concrete implementations across blocks.`,
     "Every product block may use Infrastructure's contract; Infrastructure uses no product block.",
     `Only \`${map.config_reader}\` reads the process environment; other code receives typed configuration.`,
-    "A planned operation is approved but has no symbol yet: it grants no import.",
+    "A planned operation grants no import.",
     "",
     "```mermaid",
     "flowchart LR",
@@ -34,7 +37,7 @@ export function renderArchitecture(tomlText) {
         .map((concept) =>
           concept.contract.length > 0 ? concept.name : `${concept.name} (planned)`,
         );
-      const label = concepts.length > 0 ? concepts.join(", ") : "no contract yet";
+      const label = concepts.length > 0 ? [...new Set(concepts)].join(", ") : "no contract yet";
       lines.push(`  ${block.id} -->|${label}| ${owner}`);
     }
   }
@@ -54,12 +57,15 @@ export function renderArchitecture(tomlText) {
     "",
     "## Concepts",
     "",
-    "| Concept | Owner | Meaning | Consumers | Contract | Planned, not importable | Tests |",
+    "| Concept | Owner | Bound scope | Consumers | Contract | Planned, not importable | Witness |",
     "| --- | --- | --- | --- | --- | --- | --- |",
   );
   for (const concept of map.concepts) {
+    const consumers = concept.consumers.map(name).join(", ");
+    const callerRole = concept.caller_role ? ` (${concept.caller_role})` : "";
+    const witness = concept.approval ? `${concept.witness}; ${concept.approval}` : concept.witness;
     lines.push(
-      `| ${cell(concept.name)} | ${cell(name(concept.owner))} | ${cell(concept.meaning)} | ${concept.consumers.length > 0 ? concept.consumers.map(name).join(", ") : "composition root"} | ${code(concept.contract) || "none yet"} | ${code(concept.planned ?? []) || "none"} | ${code(concept.tests)} |`,
+      `| ${cell(concept.name)} | ${cell(name(concept.owner))} | ${cell(concept.meaning)} | ${cell(consumers + callerRole)} | ${code(concept.contract) || "none yet"} | ${code(concept.planned ?? []) || "none"} | ${cell(witness)} |`,
     );
   }
   const allowances = map.allowances ?? [];

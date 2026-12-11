@@ -1,7 +1,7 @@
 # mikan architecture map (ADR 0038). The single editable record of which block owns each
 # production file and concept, and which blocks may use each concept's contract.
 # docs/architecture.md is generated from this file: npm run architecture.
-# src/test/architecture.test.ts checks it against the code.
+# src/test/architecture-index.test.ts checks it against the code.
 
 schema_version = "2"
 system = "mikan"
@@ -103,392 +103,1074 @@ files = [
   "src/unknown-values.ts",
 ]
 
-# Concepts are caller-specific operations (ADR 0038, approved contract decision). contract lists
-# the "file#Symbol" exports that already grant exactly that operation; planned lists approved
-# operations with no symbol yet, which grant no import. consumers names the blocks that may use the
-# contract (empty means the composition root only); tests hold the concept.
+# Each concept records one approved symbol or one planned operation.
 
 [[concepts]]
-id = "intake"
-name = "Intake"
+id = "edge-start-intake"
+name = "startIntake"
 owner = "edge"
-meaning = "Authenticated transport evidence, UI and OAuth, and reply callbacks, started and stopped by the composition root"
+meaning = "One configured transport/server; verifies native input. Stop closes this intake only. No bot client or command registry is exported to Run."
 contract = []
-planned = ["startIntake(configSlice, ports) -> stop (composition root only)"]
-consumers = []
-tests = ["src/test/adapters-intake.test.ts"]
+planned = ["startIntake(configSlice, ingressPorts) → stop"]
+consumers = ["src/main.ts"]
+witness = "`main.ts`; `platform-stop.test.ts`"
+tests = ["src/test/platform-stop.test.ts"]
 
 [[concepts]]
-id = "person-and-cause"
-name = "Person and run cause"
+id = "edge-run-operator-command"
+name = "runOperatorCommand"
+owner = "edge"
+meaning = "One authenticated CLI invocation, including offline migration; no callable live migration/registry interface. Offline conversion owns historical formats, not live grants."
+contract = []
+planned = ["runOperatorCommand(approvedInvocation) → result"]
+consumers = ["src/main.ts"]
+witness = "`cli/migrate.ts`; `migrate-session-usage.test.ts`"
+tests = ["src/test/migrate-session-usage.test.ts"]
+
+[[concepts]]
+id = "identity-person-of"
+name = "personOf"
 owner = "identity"
-meaning = "One platform-scoped Person constructor; the cause of a run, which permits personal selection only for the sender's own eligible message with a DM binding; the persisted cause codec"
+meaning = "One platform + native sender; canonical identity only. Neither a DM address nor authority to run. No join across platforms."
 contract = []
-planned = [
-  "person(platform, verifiedUserId) -> Person (Edge, Run)",
-  "cause(person, verifiedOrigin, existingDM?) -> Cause (Edge, Run)",
-  "encodeCause / restoreCause(trustedHostRecord) (Run)",
-]
-consumers = ["edge", "run", "vault"]
-tests = ["src/test/office-sessions.test.ts"]
+planned = ["personOf(authenticatedSender) → Person"]
+consumers = ["edge"]
+witness = "`runtime/types.ts`; credential parent `8ffea48f:adapters/commands/login.ts:49–72`"
+tests = []
 
 [[concepts]]
-id = "conversation-address"
-name = "Conversation address"
+id = "identity-attest-dm"
+name = "attestDM"
+owner = "identity"
+meaning = "Bind the one-to-one private office to its authenticated peer. An owner message or verified owner action/button in that same DM may initiate personal work. Validate action origin, audience and replay before use. A channel, forged/cross-DM action, unknown kind, app/history item or bearer link cannot establish that binding. No DM lookup."
+contract = []
+planned = ["attestDM(verifiedInteraction) → Cause"]
+consumers = ["edge"]
+witness = "`runtime/conversation-input.ts`; replace channel-positive cases from `8ffea48f:runtime/sender.ts:5–15`"
+tests = []
+
+[[concepts]]
+id = "identity-encode-cause"
+name = "encodeCause"
+owner = "identity"
+meaning = "Two records. Restore the same DM owner/office and original turn or registered work item from host state; check the binding again at dispatch. A persisted DM job/schedule can act without the owner's live message. An unrelated submission cannot borrow its authority. No identity from writable payloads/transcripts."
+contract = []
+planned = ["encodeCause(cause) → stored"]
+consumers = ["run"]
+witness = "`sessions/session-store.ts`; `session-runtime.test.ts`, `session-view-live-runs.test.ts`"
+tests = ["src/test/session-runtime.test.ts", "src/test/session-view-live-runs.test.ts"]
+
+[[concepts]]
+id = "identity-restore-cause"
+name = "restoreCause"
+owner = "identity"
+meaning = "Two records. Restore the same DM owner/office and original turn or registered work item from host state; check the binding again at dispatch. A persisted DM job/schedule can act without the owner's live message. An unrelated submission cannot borrow its authority. No identity from writable payloads/transcripts."
+contract = []
+planned = ["restoreCause(boundHostRecord) → Cause"]
+consumers = ["run"]
+witness = "`sessions/session-store.ts`; `session-runtime.test.ts`, `session-view-live-runs.test.ts`"
+tests = ["src/test/session-runtime.test.ts", "src/test/session-view-live-runs.test.ts"]
+
+[[concepts]]
+id = "identity-person"
+name = "Person"
+owner = "identity"
+meaning = "Two immutable identity-owned values. Can compare/consume; cannot mint or upgrade. Non-personal causes carry no enrollment/selection authority."
+contract = []
+planned = ["Person"]
+consumers = ["run", "vault"]
+witness = "`runtime/types.ts`; `8ffea48f:vault/credentials.ts:225–243`"
+tests = []
+
+[[concepts]]
+id = "identity-cause"
+name = "Cause"
+owner = "identity"
+meaning = "Two immutable identity-owned values. Can compare/consume; cannot mint or upgrade. Non-personal causes carry no enrollment/selection authority."
+contract = []
+planned = ["Cause"]
+consumers = ["run", "vault"]
+witness = "`runtime/types.ts`; `8ffea48f:vault/credentials.ts:225–243`"
+tests = []
+
+[[concepts]]
+id = "office-office-address"
+name = "Address data"
 owner = "office"
-meaning = "A platform and raw conversation ID, the office key hashed from them, and the conversation kind"
-contract = [
-  "src/office/types.ts#OfficeAddress",
-  "src/office/types.ts#OfficeKey",
-  "src/office/types.ts#PlatformName",
-  "src/office/types.ts#ConversationKind",
-  "src/office/index.ts#createOfficeAddress",
-  "src/office/index.ts#officeKey",
-  "src/office/index.ts#sameOffice",
-  "src/office/index.ts#assertPlatformName",
-  "src/office/index.ts#isOfficeKey",
-]
+meaning = "Coordinate or enum only; never authorizes opening the office. `direct` alone proves nothing about its peer."
+contract = ["src/office/types.ts#OfficeAddress"]
 consumers = ["edge", "run"]
+witness = "`office/types.ts:50–61`; `office-address.test.ts`"
 tests = ["src/test/office-address.test.ts"]
 
 [[concepts]]
-id = "github-address"
+id = "office-office-key"
+name = "Address data"
+owner = "office"
+meaning = "Coordinate or enum only; never authorizes opening the office. `direct` alone proves nothing about its peer."
+contract = ["src/office/types.ts#OfficeKey"]
+consumers = ["edge", "run"]
+witness = "`office/types.ts:50–61`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-platform-name"
+name = "Address data"
+owner = "office"
+meaning = "Coordinate or enum only; never authorizes opening the office. `direct` alone proves nothing about its peer."
+contract = ["src/office/types.ts#PlatformName"]
+consumers = ["edge", "run"]
+witness = "`office/types.ts:50–61`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-conversation-kind"
+name = "Address data"
+owner = "office"
+meaning = "Coordinate or enum only; never authorizes opening the office. `direct` alone proves nothing about its peer."
+contract = ["src/office/types.ts#ConversationKind"]
+consumers = ["edge", "run"]
+witness = "`office/types.ts:50–61`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-create-office-address"
+name = "Address codec"
+owner = "office"
+meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
+contract = ["src/office/index.ts#createOfficeAddress"]
+consumers = ["edge", "run"]
+witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-office-key-index"
+name = "Address codec"
+owner = "office"
+meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
+contract = ["src/office/index.ts#officeKey"]
+consumers = ["edge", "run"]
+witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-same-office"
+name = "Address codec"
+owner = "office"
+meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
+contract = ["src/office/index.ts#sameOffice"]
+consumers = ["edge", "run"]
+witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-assert-platform-name"
+name = "Address codec"
+owner = "office"
+meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
+contract = ["src/office/index.ts#assertPlatformName"]
+consumers = ["edge", "run"]
+witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-is-office-key"
+name = "Address codec"
+owner = "office"
+meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
+contract = ["src/office/index.ts#isOfficeKey"]
+consumers = ["edge", "run"]
+witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-build-github-conversation-id"
 name = "GitHub address codec"
 owner = "office"
-meaning = "The conversation ID of a GitHub issue or pull request, built and parsed"
-contract = [
-  "src/office/index.ts#buildGithubConversationId",
-  "src/office/index.ts#parseGithubConversationId",
-  "src/office/types.ts#GithubConversationRef",
-]
+meaning = "Public coordinates only. No access to GitHub or personal DM."
+contract = ["src/office/index.ts#buildGithubConversationId"]
 consumers = ["edge", "run"]
+witness = "`office/index.ts:104–124`; `office-address.test.ts`"
 tests = ["src/test/office-address.test.ts"]
 
 [[concepts]]
-id = "platform-channel-kind"
-name = "Platform channel kind"
+id = "office-parse-github-conversation-id"
+name = "GitHub address codec"
 owner = "office"
-meaning = "The channel kind an authenticated platform event reports, recorded and read for an office"
-contract = [
-  "src/office/projection.ts#readPlatformChannelKind",
-  "src/office/projection.ts#recordPlatformChannelKind",
-  "src/office/types.ts#PlatformChannelKind",
-]
-consumers = ["edge"]
+meaning = "Public coordinates only. No access to GitHub or personal DM."
+contract = ["src/office/index.ts#parseGithubConversationId"]
+consumers = ["edge", "run"]
+witness = "`office/index.ts:104–124`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-github-conversation-ref"
+name = "DTO"
+owner = "office"
+meaning = "Public coordinates only. No access to GitHub or personal DM."
+contract = ["src/office/types.ts#GithubConversationRef"]
+consumers = ["edge", "run"]
+witness = "`office/index.ts:104–124`; `office-address.test.ts`"
+tests = ["src/test/office-address.test.ts"]
+
+[[concepts]]
+id = "office-platform-channel-kind"
+name = "Channel metadata"
+owner = "office"
+meaning = "Inert classification/setting value, not a writer or credential signal."
+contract = ["src/office/types.ts#PlatformChannelKind"]
+consumers = ["edge", "run"]
+witness = "`office/types.ts:32`; `settings/types.ts`; `office-visibility.test.ts`"
 tests = ["src/test/office-visibility.test.ts"]
 
 [[concepts]]
-id = "office-handle"
-name = "Office handle"
+id = "office-slack-auto-reply-mode"
+name = "setting value"
 owner = "office"
-meaning = "The handle the Office operations take; openOffice is planned to replace direct use of Workspace.office"
-contract = ["src/office/types.ts#Office", "src/office/types.ts#Workspace"]
-planned = ["openOffice(address) -> office (Run)"]
+meaning = "Inert classification/setting value, not a writer or credential signal."
+contract = ["src/settings/types.ts#SlackAutoReplyMode"]
 consumers = ["edge", "run"]
+witness = "`office/types.ts:32`; `settings/types.ts`; `office-visibility.test.ts`"
+tests = ["src/test/office-visibility.test.ts"]
+
+[[concepts]]
+id = "office-channel-kind-read"
+name = "channelKind.read"
+owner = "office"
+meaning = "Bound office of this transport event. No raw `Office` argument; writable chat content cannot set host policy."
+contract = []
+planned = ["channelKind.read()"]
+consumers = ["edge"]
+witness = "`office/projection.ts:20–30`; `office-visibility.test.ts`"
+tests = ["src/test/office-visibility.test.ts"]
+
+[[concepts]]
+id = "office-channel-kind-record"
+name = "channelKind.record"
+owner = "office"
+meaning = "Bound office of this transport event. No raw `Office` argument; writable chat content cannot set host policy."
+contract = []
+planned = ["channelKind.record(verifiedKind)"]
+consumers = ["edge"]
+witness = "`office/projection.ts:20–30`; `office-visibility.test.ts`"
+tests = ["src/test/office-visibility.test.ts"]
+
+[[concepts]]
+id = "office-office-view"
+name = "officeView"
+owner = "office"
+meaning = "Bound at admission to one office. Return inert metadata or an owner-built projection for Sandbox, not `Workspace.office(any)`, source paths that can be edited into a mount, `stateDir` or `ensure()`."
+contract = []
+planned = ["officeView()"]
+consumers = ["run"]
+witness = "`office/types.ts:9–47`; `office/projection.ts:77`; `office-layout.test.ts`"
 tests = ["src/test/office-layout.test.ts"]
 
 [[concepts]]
-id = "workspace-projection"
-name = "Workspace projection"
+id = "office-workspace-projection"
+name = "workspaceProjection"
 owner = "office"
-meaning = "The view of the workspace a run's sandbox gets"
-contract = [
-  "src/office/projection.ts#resolveWorkspaceProjection",
-  "src/office/types.ts#WorkspaceProjection",
-]
+meaning = "Bound at admission to one office. Return inert metadata or an owner-built projection for Sandbox, not `Workspace.office(any)`, source paths that can be edited into a mount, `stateDir` or `ensure()`."
+contract = []
+planned = ["workspaceProjection()"]
 consumers = ["run"]
-tests = ["src/test/office-visibility.test.ts"]
+witness = "`office/types.ts:9–47`; `office/projection.ts:77`; `office-layout.test.ts`"
+tests = ["src/test/office-layout.test.ts"]
 
 [[concepts]]
-id = "settings-read"
-name = "Settings read"
+id = "office-settings-read"
+name = "settings.read"
 owner = "office"
-meaning = "Typed reads of global and per-conversation host settings"
-contract = [
-  "src/settings/index.ts#loadGlobalSettings",
-  "src/settings/index.ts#resolveConversationSettings",
-  "src/settings/index.ts#loadGithubSettings",
-  "src/settings/index.ts#loadSkillPatterns",
-  "src/settings/index.ts#loadScopeMcpServers",
-  "src/settings/index.ts#loadOfficeVisibilityOverride",
-  "src/settings/index.ts#slackConversationAutoReplyMode",
-  "src/settings/index.ts#findUnusedSettings",
-  "src/settings/index.ts#MissingGlobalSettingsError",
-  "src/settings/index.ts#GithubSettings",
-  "src/settings/types.ts#SandboxSettings",
-  "src/settings/types.ts#SlackAutoReplyMode",
-]
+meaning = "Bound office (or explicitly authenticated installation-admin view for E); return caller-specific settings, no secrets, filesystem location or cache controls."
+contract = []
+planned = ["settings.read()"]
 consumers = ["edge", "run"]
+witness = "`settings/index.ts:243–285`; `settings.test.ts`"
 tests = ["src/test/settings.test.ts"]
 
 [[concepts]]
-id = "settings-apply"
-name = "Settings apply"
+id = "office-settings-apply"
+name = "settings.apply"
 owner = "office"
-meaning = "Changes to host settings, made by an authorized Edge caller"
-contract = [
-  "src/settings/apply.ts#applyConversationSettings",
-  "src/settings/apply.ts#applyGlobalSettings",
-  "src/settings/apply.ts#applyOfficeVisibility",
-  "src/settings/index.ts#setSlackConversationAutoReply",
-  "src/settings/index.ts#updateSkillPatterns",
-  "src/settings/index.ts#createGlobalSettingsFile",
-  "src/settings/types.ts#OnboardLlmChoice",
-]
+meaning = "Bound office and allowed setting fields; separate installation-admin binding for global settings. No scope switch, raw file or runtime control returned."
+contract = []
+planned = ["settings.apply(validatedPatch)"]
 consumers = ["edge"]
+witness = "`settings/apply.ts:20–50`; `settings-apply.test.ts`"
 tests = ["src/test/settings-apply.test.ts"]
 
 [[concepts]]
-id = "conversation-log"
-name = "Conversation log"
+id = "office-chat-append"
+name = "chat.append"
 owner = "office"
-meaning = "The office's chat log: platform messages and bot responses appended and read"
-contract = [
-  "src/office/log.ts#appendOfficeLog",
-  "src/office/log.ts#appendBotResponseLog",
-  "src/office/log.ts#appendMatchingBotChunk",
-  "src/office/log.ts#readOfficeLog",
-  "src/office/types.ts#ConversationLogMessage",
-  "src/office/types.ts#LoggedAttachment",
-  "src/office/types.ts#Attachment",
-  "src/office/types.ts#RunAnswer",
-]
+meaning = "One admitted office log. No caller-chosen reply destination, host attachment path, registry, or `logPath`; range cannot change office."
+contract = []
+planned = ["chat.append(entry)"]
 consumers = ["edge", "run"]
+witness = "`office/log.ts:38–60`; `office-log.test.ts`"
 tests = ["src/test/office-log.test.ts"]
 
 [[concepts]]
-id = "submission"
-name = "Submission and control"
-owner = "run"
-meaning = "What an authorized Edge caller submits to Run, the reply port Run answers through, the session the input belongs to, and stop, new, and compact control"
-contract = [
-  "src/runtime/types.ts#ConversationEvent",
-  "src/runtime/types.ts#ConversationMessage",
-  "src/runtime/types.ts#ConversationContext",
-  "src/runtime/types.ts#ConversationResponder",
-  "src/runtime/types.ts#ReplaceResponseOptions",
-  "src/runtime/types.ts#MessagingBot",
-  "src/runtime/types.ts#MessagingInfo",
-  "src/runtime/types.ts#MessagingEventHandler",
-  "src/runtime/types.ts#RunningSession",
-  "src/runtime/types.ts#HandleCompactCommandOptions",
-  "src/runtime/types.ts#HandleNewCommandOptions",
-  "src/runtime/types.ts#RunnerCacheControl",
-  "src/runtime/types.ts#GlobalRunnerCacheControl",
-  "src/runtime/conversation-input.ts#createConversationEvent",
-  "src/runtime/conversation-input.ts#createConversationMessage",
-  "src/sessions/session-key.ts#deriveSessionKey",
-  "src/sessions/session-key.ts#resolveChatSessionKey",
-  "src/sessions/session-key.ts#makeThreadSessionKey",
-  "src/sessions/session-key.ts#isThreadSessionKey",
-  "src/sessions/session-key.ts#threadSuffixOf",
-  "src/sessions/session-key.ts#conversationIdOf",
-  "src/sessions/session-key.ts#assertSessionKeyBelongsToConversation",
-  "src/sessions/session-key.ts#withScheduledEventSession",
-  "src/sessions/chat-history-sync.ts#registerThreadSession",
-]
-planned = [
-  "submit(address, cause, input, replyPort) -> acceptance",
-  "control(sessionRef, action)",
-  "inspectSession(sessionRef, range) -> view",
-]
-consumers = ["edge"]
-tests = [
-  "src/test/adapters-intake.test.ts",
-  "src/test/session-runtime.test.ts",
-  "src/test/session-key.test.ts",
-]
+id = "office-chat-read"
+name = "chat.read"
+owner = "office"
+meaning = "One admitted office log. No caller-chosen reply destination, host attachment path, registry, or `logPath`; range cannot change office."
+contract = []
+planned = ["chat.read(range)"]
+consumers = ["edge", "run"]
+witness = "`office/log.ts:38–60`; `office-log.test.ts`"
+tests = ["src/test/office-log.test.ts"]
 
 [[concepts]]
-id = "schedule"
-name = "Schedule"
+id = "run-make-thread-session-key"
+name = "Session codecs"
 owner = "run"
-meaning = "Scheduled events of one office, edited by an authorized Edge caller"
-contract = [
-  "src/events/types.ts#EventStore",
-  "src/events/types.ts#EventScheduleSink",
-  "src/events/index.ts#parseEventPayload",
-  "src/events/index.ts#validateEventFilename",
-]
-planned = ["schedule(office, command)"]
+meaning = "Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission."
+contract = ["src/sessions/session-key.ts#makeThreadSessionKey"]
 consumers = ["edge"]
-tests = ["src/test/event-format.test.ts", "src/test/events.test.ts"]
+witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
+tests = ["src/test/session-key.test.ts"]
 
 [[concepts]]
-id = "turn-driver"
-name = "Turn driver"
+id = "run-is-thread-session-key"
+name = "Session codecs"
+owner = "run"
+meaning = "Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission."
+contract = ["src/sessions/session-key.ts#isThreadSessionKey"]
+consumers = ["edge"]
+witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
+tests = ["src/test/session-key.test.ts"]
+
+[[concepts]]
+id = "run-thread-suffix-of"
+name = "Session codecs"
+owner = "run"
+meaning = "Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission."
+contract = ["src/sessions/session-key.ts#threadSuffixOf"]
+consumers = ["edge"]
+witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
+tests = ["src/test/session-key.test.ts"]
+
+[[concepts]]
+id = "run-conversation-id-of"
+name = "Session codecs"
+owner = "run"
+meaning = "Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission."
+contract = ["src/sessions/session-key.ts#conversationIdOf"]
+consumers = ["edge"]
+witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
+tests = ["src/test/session-key.test.ts"]
+
+[[concepts]]
+id = "run-assert-session-key-belongs-to-conversation"
+name = "Session codecs"
+owner = "run"
+meaning = "Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission."
+contract = ["src/sessions/session-key.ts#assertSessionKeyBelongsToConversation"]
+consumers = ["edge"]
+witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
+tests = ["src/test/session-key.test.ts"]
+
+[[concepts]]
+id = "run-parse-event-payload"
+name = "Event codecs"
+owner = "run"
+meaning = "Parse data; embedded person/office/destination is **not** proof or an instruction to deliver. No file access."
+contract = ["src/events/index.ts#parseEventPayload"]
+consumers = ["edge"]
+witness = "`events/index.ts`; `event-format.test.ts`"
+tests = ["src/test/event-format.test.ts"]
+
+[[concepts]]
+id = "run-validate-event-filename"
+name = "Event codecs"
+owner = "run"
+meaning = "Parse data; embedded person/office/destination is **not** proof or an instruction to deliver. No file access."
+contract = ["src/events/index.ts#validateEventFilename"]
+consumers = ["edge"]
+witness = "`events/index.ts`; `event-format.test.ts`"
+tests = ["src/test/event-format.test.ts"]
+
+[[concepts]]
+id = "run-submit"
+name = "submit"
+owner = "run"
+meaning = "Bound ingress for this transport/office. Run validates that claimed cause, peer and destination agree with the binding, resolves the session and controls enrollment-independent authority. No caller-supplied filesystem path or privileged transport client."
+contract = []
+planned = ["submit(input, cause, reply) → acceptance"]
+consumers = ["edge"]
+witness = "`runtime/conversation-input.ts:15–47`; `adapters-intake.test.ts`"
+tests = ["src/test/adapters-intake.test.ts"]
+
+[[concepts]]
+id = "run-reply"
+name = "reply"
+owner = "run"
+meaning = "Run-owned callback shape. One triggering reply/thread only; bound attachment reference, not `uploadFile(anyHostPath)`. Run passes only a bound emitter to Pi."
+contract = []
+planned = ["reply(effect)"]
+consumers = ["edge"]
+caller_role = "implements"
+witness = "`runtime/types.ts:83–102`; `session-runtime.test.ts`"
+tests = ["src/test/session-runtime.test.ts"]
+
+[[concepts]]
+id = "run-control"
+name = "control"
+owner = "run"
+meaning = "Session and allowed controls bound by Run after authorization. A bearer view cannot upgrade into DM authorship. No global cache refresh, alternate session key or unfiltered internal metadata."
+contract = []
+planned = ["control(action) → result"]
+consumers = ["edge"]
+witness = "`runtime/types.ts:129–210`; `session-view-live-runs.test.ts`"
+tests = ["src/test/session-view-live-runs.test.ts"]
+
+[[concepts]]
+id = "run-inspect-session"
+name = "inspectSession"
+owner = "run"
+meaning = "Session and allowed controls bound by Run after authorization. A bearer view cannot upgrade into DM authorship. No global cache refresh, alternate session key or unfiltered internal metadata."
+contract = []
+planned = ["inspectSession(range) → view"]
+consumers = ["edge"]
+witness = "`runtime/types.ts:129–210`; `session-view-live-runs.test.ts`"
+tests = ["src/test/session-view-live-runs.test.ts"]
+
+[[concepts]]
+id = "run-schedule"
+name = "schedule"
+owner = "run"
+meaning = "Schedule CRUD on one bound office. The host registers DM work to its owner at creation; dispatch and notification stay in that DM, using currently linked accounts. Channel work cannot register or become personal work, including via a payload user ID. No backing store, filename/path or address-taking sink."
+contract = []
+planned = ["schedule(command) → receipt"]
+consumers = ["edge"]
+witness = "`events/types.ts:13–25`; `events/scheduler.ts`; `background-jobs.test.ts`"
+tests = ["src/test/background-jobs.test.ts"]
+
+[[concepts]]
+id = "run-deliver"
+name = "deliver"
+owner = "run"
+meaning = "Schedule CRUD on one bound office. The host registers DM work to its owner at creation; dispatch and notification stay in that DM, using currently linked accounts. Channel work cannot register or become personal work, including via a payload user ID. No backing store, filename/path or address-taking sink."
+contract = []
+planned = ["deliver(notice)"]
+consumers = ["edge"]
+caller_role = "implements"
+witness = "`events/types.ts:13–25`; `events/scheduler.ts`; `background-jobs.test.ts`"
+tests = ["src/test/background-jobs.test.ts"]
+
+[[concepts]]
+id = "pi-compact-outcome"
+name = "Compaction result"
 owner = "pi"
-meaning = "Executing and compacting one accepted turn; the runner interface Run calls and the run-event sink it emits to. The turn carries input, binding, and model choice, never a store, model catalog, vault, or engine"
-contract = [
-  "src/harness/types.ts#PiAgentWrapper",
-  "src/harness/types.ts#CompactOutcome",
-  "src/harness/types.ts#RunEventPublisher",
-]
-planned = [
-  "execute(turn, boundTools, emit, abortSignal) -> result",
-  "compact(binding, options) -> outcome",
-]
+meaning = "Data only: flag and token counts."
+contract = ["src/harness/types.ts#CompactOutcome"]
 consumers = ["run"]
-tests = ["src/test/harness-runner.test.ts", "src/test/runner-rollback.test.ts"]
+witness = "`harness/types.ts:366–369`; `harness-runner.test.ts`"
+tests = ["src/test/harness-runner.test.ts"]
 
 [[concepts]]
-id = "transcript"
-name = "Transcript"
+id = "pi-session-entry"
+name = "Transcript result"
 owner = "pi"
-meaning = "Pi's transcript entries, read by Run; Pi owns their format"
+meaning = "Entry data only; cannot open store or select session. Run filters custom/internal metadata from Edge views."
 contract = ["src/sessions/types.ts#SessionEntry"]
-planned = ["inspect(binding, range) -> transcript"]
 consumers = ["run"]
+witness = "`sessions/types.ts:32–64`; `office-sessions.test.ts`"
 tests = ["src/test/office-sessions.test.ts"]
 
 [[concepts]]
-id = "enrollment"
-name = "Enrollment"
-owner = "vault"
-meaning = "A person's own credentials, described, replaced, or forgotten by the DM owner the call is bound to"
+id = "pi-execute"
+name = "execute"
+owner = "pi"
+meaning = "One accepted binding; `emit(event)` cannot pick address/session. No message-supplied responder, direct env/secret grant, `MikanModels`, store, engine or options bag carrying any of them."
 contract = []
-planned = [
-  "enroll(boundDMOwner, describe | replace(family, freshInput)) -> status/receipt",
-  "forget(boundDMOwner, familyOrKey) -> removed/absent",
-]
+planned = ["execute(input, boundTools, emit, abortSignal) → result"]
+consumers = ["run"]
+witness = "`harness/runner.ts:424–480`; `harness/types.ts:370–403`"
+tests = []
+
+[[concepts]]
+id = "pi-inspect"
+name = "inspect"
+owner = "pi"
+meaning = "Bound Pi binding, distinct from mikan address; no arbitrary session selection or raw store."
+contract = []
+planned = ["inspect(range) → entries"]
+consumers = ["run"]
+witness = "`sessions/session-store.ts`; `office-sessions.test.ts`"
+tests = ["src/test/office-sessions.test.ts"]
+
+[[concepts]]
+id = "pi-compact"
+name = "compact"
+owner = "pi"
+meaning = "Bound Pi binding, distinct from mikan address; no arbitrary session selection or raw store."
+contract = []
+planned = ["compact(options) → outcome"]
+consumers = ["run"]
+witness = "`sessions/session-store.ts`; `office-sessions.test.ts`"
+tests = ["src/test/office-sessions.test.ts"]
+
+[[concepts]]
+id = "vault-enroll"
+name = "enroll"
+owner = "vault"
+meaning = "Bind at verified own-DM command; OAuth callback redeems that original binding. Cannot choose another person/vault, seed a channel, describe secret values or sign old family fields. No new proof class required."
+contract = []
+planned = ["enroll(describe OR replace(family, freshInput)) → status/receipt"]
 consumers = ["edge"]
-tests = ["src/test/vault.test.ts"]
+witness = "`vault/types.ts:16–23` (old, not permitted); `8ffea48f:adapters/commands/login.ts:31–55`, `vault/credentials.ts:189–222`"
+tests = []
 
 [[concepts]]
-id = "selection"
-name = "Selection"
+id = "vault-forget"
+name = "forget"
 owner = "vault"
-meaning = "The verified credentials a run's cause permits; empty for an invalid or absent proof"
+meaning = "Bind at verified own-DM command; OAuth callback redeems that original binding. Cannot choose another person/vault, seed a channel, describe secret values or sign old family fields. No new proof class required."
 contract = []
-planned = ["select(cause) -> {labels, env, files}"]
-consumers = ["run"]
-tests = ["src/test/vault.test.ts"]
+planned = ["forget(familyOrKey) → result"]
+consumers = ["edge"]
+witness = "`vault/types.ts:16–23` (old, not permitted); `8ffea48f:adapters/commands/login.ts:31–55`, `vault/credentials.ts:189–222`"
+tests = []
 
 [[concepts]]
-id = "leases"
-name = "Execution leases"
+id = "vault-select"
+name = "select"
+owner = "vault"
+meaning = "Private-office owner must match the verified grant, including dispatched jobs/schedules and owner actions. Vault/broker retains secrets; actions cannot change connection, owner, origin or destination. Check current grants at use. Public/channel binding has no personal actions. No raw material output or unrestricted HTTP proxy. See M1-DESIGN for the CLI coverage decision."
+contract = []
+planned = ["select(boundDMWork) → {labels, boundActions}"]
+consumers = ["run"]
+witness = "`8ffea48f:vault/credentials.ts:225–243`, `harness/execution-resolver.ts:60–91` (verification/forwarding witnesses, not DM-only proof)"
+tests = []
+
+[[concepts]]
+id = "sandbox-personal-space"
+name = "personalSpace"
 owner = "sandbox"
-meaning = "Foreground and unattended execution in a container Sandbox chooses, with staging, cleanup, and job handles; unattended takes no credential material"
+meaning = "One private computer and private memory for this validated DM owner. Foreground, background, scheduled and owner-action work share that space. Only its bound broker actions are reachable; clients cannot select another person. No caller-selected office, bind paths or container name."
 contract = []
-planned = [
-  "foreground(projection, subject?, verifiedMaterial?) -> lease",
-  "unattended(projection) -> officeLease",
-  "officeLease.startJob(command) -> handle",
-  "signalJob(handle, action) -> result",
-]
+planned = ["personalSpace() → dmLease"]
 consumers = ["run"]
-tests = ["src/test/provisioner.test.ts"]
+witness = "`sandbox/provisioner.ts`; `8ffea48f:harness/execution-resolver.ts:60–115`, `test/execution-resolver-credentials.test.ts`"
+tests = ["src/test/execution-resolver-credentials.test.ts"]
 
 [[concepts]]
-id = "deployment-config"
-name = "Deployment config"
-owner = "infrastructure"
-meaning = "Typed configuration read from the environment once, by the config reader, and handed out by the composition root"
+id = "sandbox-public-reads"
+name = "publicReads"
+owner = "sandbox"
+meaning = "Channel/group chat and public reads only. No personal account, private computer, private connector or autonomous work. An untrusted input or bearer link cannot enter the DM computer even as an allegedly credentialless shell. No per-sender channel container."
 contract = []
-planned = ["loadDeploymentConfig() -> typedConfig (composition root only)"]
-consumers = []
+planned = ["publicReads() → publicView"]
+consumers = ["run"]
+witness = "`harness/tools/bash-background.ts`; `container-execution-env.test.ts`, `background-jobs.test.ts`"
+tests = ["src/test/container-execution-env.test.ts", "src/test/background-jobs.test.ts"]
+
+[[concepts]]
+id = "sandbox-lease-execute"
+name = "lease.execute"
+owner = "sandbox"
+meaning = "Only own lease. Driver gets bound tools; not a lease factory, filesystem selector or host engine. Scope cannot change through command options."
+contract = []
+planned = ["lease.execute(command)"]
+consumers = ["run"]
+witness = "`sandbox/container.ts`, `sandbox/provisioner.ts`; `container-execution-env.test.ts`"
+tests = ["src/test/container-execution-env.test.ts"]
+
+[[concepts]]
+id = "sandbox-lease-release"
+name = "lease.release"
+owner = "sandbox"
+meaning = "Only own lease. Driver gets bound tools; not a lease factory, filesystem selector or host engine. Scope cannot change through command options."
+contract = []
+planned = ["lease.release()"]
+consumers = ["run"]
+witness = "`sandbox/container.ts`, `sandbox/provisioner.ts`; `container-execution-env.test.ts`"
+tests = ["src/test/container-execution-env.test.ts"]
+
+[[concepts]]
+id = "sandbox-dm-lease-start-job"
+name = "dmLease.startJob"
+owner = "sandbox"
+meaning = "Start in this owner's private space with use of its bound accounts. Handle and completion stay bound to this DM and job; signal **that job**, not a caller-selected engine, container or PID."
+contract = []
+planned = ["dmLease.startJob(command) → jobHandle"]
+consumers = ["run"]
+witness = "`events/jobs.ts:190–217`; `harness/tools/bash-background.ts:17–26`; `background-jobs.test.ts`"
+tests = ["src/test/background-jobs.test.ts"]
+
+[[concepts]]
+id = "sandbox-job-handle-signal"
+name = "jobHandle.signal"
+owner = "sandbox"
+meaning = "Start in this owner's private space with use of its bound accounts. Handle and completion stay bound to this DM and job; signal **that job**, not a caller-selected engine, container or PID."
+contract = []
+planned = ["jobHandle.signal(action) → result"]
+consumers = ["run"]
+witness = "`events/jobs.ts:190–217`; `harness/tools/bash-background.ts:17–26`; `background-jobs.test.ts`"
+tests = ["src/test/background-jobs.test.ts"]
+
+[[concepts]]
+id = "infrastructure-load-deployment-config"
+name = "loadDeploymentConfig"
+owner = "infrastructure"
+meaning = "Only Infra config internals touch ambient env. Main passes the appropriate slice at construction; no generic lookup, config singleton or all-secrets bag to product callers."
+contract = []
+planned = ["loadDeploymentConfig() → typedSlices"]
+consumers = ["src/main.ts"]
+witness = "`env-manifest.ts:1–13,243,306–315`; `env-manifest.test.ts`"
 tests = ["src/test/env-manifest.test.ts"]
 
 [[concepts]]
-id = "env-helpers"
-name = "Env manifest helpers"
+id = "infrastructure-env-summary-lines"
+name = "Config help"
 owner = "infrastructure"
-meaning = "The manifest of variables and helpers that take their lookup as input; a call that leaves an ambient default in place is an environment read"
-contract = [
-  "src/env-manifest.ts#ENV_MANIFEST",
-  "src/env-manifest.ts#envSummaryLines",
-  "src/env-manifest.ts#noPlatformsMessage",
-  "src/env-manifest.ts#platformIsActive",
-  "src/env-manifest.ts#envReport",
-  "src/env-manifest.ts#envSetReport",
-  "src/env-manifest.ts#resolveLinkListenHost",
-  "src/env-manifest.ts#retiredEnvWarnings",
-]
-consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+meaning = "Static descriptions/names only. No environment lookup. Not permission to look up listed keys."
+contract = ["src/env-manifest.ts#envSummaryLines"]
+consumers = ["edge"]
+witness = "`env-manifest.ts:13,254–263`; `env-manifest.test.ts`"
 tests = ["src/test/env-manifest.test.ts"]
 
 [[concepts]]
-id = "safe-file-io"
-name = "Safe file I/O"
+id = "infrastructure-no-platforms-message"
+name = "Config help"
 owner = "infrastructure"
-meaning = "Reads and writes that do not follow links into agent-writable paths, private atomic writes, and validated JSON reads"
-contract = [
-  "src/file-guards.ts#appendFileNoFollow",
-  "src/file-guards.ts#assertStateDirOutsideWorkspace",
-  "src/file-guards.ts#atomicWritePrivateFile",
-  "src/file-guards.ts#ensureDirExists",
-  "src/file-guards.ts#ensurePrivateDirExists",
-  "src/file-guards.ts#parseJsonSchemaValue",
-  "src/file-guards.ts#parseJsonValue",
-  "src/file-guards.ts#pinDirectoryNoFollow",
-  "src/file-guards.ts#readJsonFileIfExists",
-  "src/file-guards.ts#readJsonSchemaFileIfExists",
-  "src/file-guards.ts#readSmallTextFileNoFollowIfExists",
-  "src/file-guards.ts#readTextFileIfExists",
-  "src/file-guards.ts#readTextFileNoFollowIfExists",
-  "src/infrastructure/types.ts#PinnedDirectory",
-]
+meaning = "Static descriptions/names only. No environment lookup. Not permission to look up listed keys."
+contract = ["src/env-manifest.ts#noPlatformsMessage"]
+consumers = ["edge"]
+witness = "`env-manifest.ts:13,254–263`; `env-manifest.test.ts`"
+tests = ["src/test/env-manifest.test.ts"]
+
+[[concepts]]
+id = "infrastructure-env-manifest"
+name = "Config help"
+owner = "infrastructure"
+meaning = "Static descriptions/names only. No environment lookup. Not permission to look up listed keys."
+contract = ["src/env-manifest.ts#ENV_MANIFEST"]
+consumers = ["edge"]
+witness = "`env-manifest.ts:13,254–263`; `env-manifest.test.ts`"
+tests = ["src/test/env-manifest.test.ts"]
+
+[[concepts]]
+id = "infrastructure-format-deployment-status"
+name = "formatDeploymentStatus"
+owner = "infrastructure"
+meaning = "All inputs mandatory, no ambient defaults, output presence/status only. No ambient-default helper promoted based on the spelling of one call."
+contract = []
+planned = ["formatDeploymentStatus(redactedSnapshot)"]
+consumers = ["edge"]
+witness = "`env-manifest.ts:231–313`; `env-manifest.test.ts`"
+tests = ["src/test/env-manifest.test.ts"]
+
+[[concepts]]
+id = "infrastructure-error-message"
+name = "Pure value guards"
+owner = "infrastructure"
+meaning = "Transform supplied values only; not authorization or redaction."
+contract = ["src/unknown-values.ts#errorMessage"]
+consumers = ["edge", "identity", "office", "run", "pi", "vault", "sandbox"]
+witness = "`unknown-values.ts`; `value-guards.test.ts`"
+tests = ["src/test/value-guards.test.ts"]
+
+[[concepts]]
+id = "infrastructure-is-record"
+name = "Pure value guards"
+owner = "infrastructure"
+meaning = "Transform supplied values only; not authorization or redaction."
+contract = ["src/unknown-values.ts#isRecord"]
+consumers = ["edge", "identity", "office", "run", "pi", "vault", "sandbox"]
+witness = "`unknown-values.ts`; `value-guards.test.ts`"
+tests = ["src/test/value-guards.test.ts"]
+
+[[concepts]]
+id = "infrastructure-to-json-value"
+name = "Pure value guards"
+owner = "infrastructure"
+meaning = "Transform supplied values only; not authorization or redaction."
+contract = ["src/unknown-values.ts#toJsonValue"]
+consumers = ["edge", "identity", "office", "run", "pi", "vault", "sandbox"]
+witness = "`unknown-values.ts`; `value-guards.test.ts`"
+tests = ["src/test/value-guards.test.ts"]
+
+[[concepts]]
+id = "infrastructure-package-version"
+name = "Version"
+owner = "infrastructure"
+meaning = "Installed package metadata only; no caller-chosen file."
+contract = ["src/package-version.ts#packageVersion"]
+consumers = ["edge", "src/main.ts"]
+witness = "`package-version.ts`; `value-guards.test.ts`"
+tests = ["src/test/value-guards.test.ts"]
+
+[[concepts]]
+id = "infrastructure-parse-json-value"
+name = "JSON validation"
+owner = "infrastructure"
+meaning = "Parse supplied bytes/text against schema, not an arbitrary file."
+contract = ["src/file-guards.ts#parseJsonValue"]
 consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`file-guards.ts:161–190`; `file-guards.test.ts`"
 tests = ["src/test/file-guards.test.ts"]
 
 [[concepts]]
-id = "diagnostics"
-name = "Diagnostics"
+id = "infrastructure-parse-json-schema-value"
+name = "JSON validation"
 owner = "infrastructure"
-meaning = "Console logging, vendor-neutral errors, spans, metrics, and run attribution"
-contract = [
-  "src/log.ts#logAgentRunStart",
-  "src/log.ts#logBackfillChannel",
-  "src/log.ts#logBackfillComplete",
-  "src/log.ts#logBackfillStart",
-  "src/log.ts#logConnected",
-  "src/log.ts#logInfo",
-  "src/log.ts#logResponse",
-  "src/log.ts#logResponseStart",
-  "src/log.ts#logStartup",
-  "src/log.ts#logThinking",
-  "src/log.ts#logToolError",
-  "src/log.ts#logToolStart",
-  "src/log.ts#logToolSuccess",
-  "src/log.ts#logUsageSummary",
-  "src/log.ts#logWarning",
-  "src/observability/index.ts#ObservabilitySpan",
-  "src/observability/index.ts#addLifecycleEvent",
-  "src/observability/index.ts#captureError",
-  "src/observability/index.ts#createRunAttributionAttributes",
-  "src/observability/index.ts#metricAttributes",
-  "src/observability/index.ts#recordCounter",
-  "src/observability/index.ts#recordDiagnosticEvent",
-  "src/observability/index.ts#recordDistribution",
-  "src/observability/index.ts#recordGauge",
-  "src/observability/index.ts#recordJevOutcome",
-  "src/observability/index.ts#reportUserFacingError",
-  "src/observability/index.ts#shutdownObservability",
-  "src/observability/index.ts#startOperationSpan",
-  "src/observability/index.ts#updateActiveSpanAttribution",
-  "src/observability/index.ts#withRunSpan",
-  "src/observability/types.ts#JevCaller",
-]
+meaning = "Parse supplied bytes/text against schema, not an arbitrary file."
+contract = ["src/file-guards.ts#parseJsonSchemaValue"]
 consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
-tests = ["src/test/log.test.ts", "src/test/observability-index.test.ts"]
+witness = "`file-guards.ts:161–190`; `file-guards.test.ts`"
+tests = ["src/test/file-guards.test.ts"]
 
 [[concepts]]
-id = "value-guards"
-name = "Value guards"
+id = "infrastructure-owned-files-read"
+name = "ownedFiles.read"
 owner = "infrastructure"
-meaning = "Narrowing of unknown values, error messages, JSON values, and the package version"
-contract = [
-  "src/unknown-values.ts#errorMessage",
-  "src/unknown-values.ts#isRecord",
-  "src/unknown-values.ts#toJsonValue",
-  "src/package-version.ts#packageVersion",
-]
+meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+contract = []
+planned = ["ownedFiles.read(relativeRef)"]
 consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
-tests = ["src/test/value-guards.test.ts"]
+witness = "`file-guards.ts:54–111,191–206`; `file-guards.test.ts`"
+tests = ["src/test/file-guards.test.ts"]
 
-# The Identity block has no files until credentials commit B1 adds its owner.
+[[concepts]]
+id = "infrastructure-owned-files-write-atomic"
+name = "ownedFiles.writeAtomic"
+owner = "infrastructure"
+meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+contract = []
+planned = ["ownedFiles.writeAtomic(relativeRef, bytes)"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`file-guards.ts:54–111,191–206`; `file-guards.test.ts`"
+tests = ["src/test/file-guards.test.ts"]
+
+[[concepts]]
+id = "infrastructure-owned-files-append"
+name = "ownedFiles.append"
+owner = "infrastructure"
+meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+contract = []
+planned = ["ownedFiles.append(relativeRef, bytes)"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`file-guards.ts:54–111,191–206`; `file-guards.test.ts`"
+tests = ["src/test/file-guards.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-info"
+name = "Fixed process diagnostic sink"
+owner = "infrastructure"
+meaning = "Log diagnostic text to configured sink only; no destination argument. Never pass credential material."
+contract = ["src/log.ts#logInfo"]
+consumers = ["edge", "identity", "office", "run", "pi", "vault", "sandbox"]
+witness = "`log.ts:120–131`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-warning"
+name = "Fixed process diagnostic sink"
+owner = "infrastructure"
+meaning = "Log diagnostic text to configured sink only; no destination argument. Never pass credential material."
+contract = ["src/log.ts#logWarning"]
+consumers = ["edge", "identity", "office", "run", "pi", "vault", "sandbox"]
+witness = "`log.ts:120–131`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-agent-run-start"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logAgentRunStart"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-response-start"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logResponseStart"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-response"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logResponse"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-thinking"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logThinking"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-tool-start"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logToolStart"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-tool-success"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logToolSuccess"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-tool-error"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logToolError"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-usage-summary"
+name = "Presentation diagnostics"
+owner = "infrastructure"
+meaning = "Fixed diagnostic sink; context labels do not route bot messages or authorize data. No raw token, OAuth payload, or unredacted tool result."
+contract = ["src/log.ts#logUsageSummary"]
+consumers = ["edge", "run", "pi"]
+witness = "`log.ts:29–186`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-connected"
+name = "Connection diagnostics"
+owner = "infrastructure"
+meaning = "Fixed sink, transport health only."
+contract = ["src/log.ts#logConnected"]
+consumers = ["edge"]
+witness = "`log.ts:195–210`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-backfill-start"
+name = "Connection diagnostics"
+owner = "infrastructure"
+meaning = "Fixed sink, transport health only."
+contract = ["src/log.ts#logBackfillStart"]
+consumers = ["edge"]
+witness = "`log.ts:195–210`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-backfill-channel"
+name = "Connection diagnostics"
+owner = "infrastructure"
+meaning = "Fixed sink, transport health only."
+contract = ["src/log.ts#logBackfillChannel"]
+consumers = ["edge"]
+witness = "`log.ts:195–210`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-log-backfill-complete"
+name = "Connection diagnostics"
+owner = "infrastructure"
+meaning = "Fixed sink, transport health only."
+contract = ["src/log.ts#logBackfillComplete"]
+consumers = ["edge"]
+witness = "`log.ts:195–210`; `log.test.ts`"
+tests = ["src/test/log.test.ts"]
+
+[[concepts]]
+id = "infrastructure-metric-attributes"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#metricAttributes"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-record-counter"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#recordCounter"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-record-distribution"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#recordDistribution"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-record-gauge"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#recordGauge"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-report-user-facing-error"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#reportUserFacingError"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-capture-error"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#captureError"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-record-diagnostic-event"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#recordDiagnosticEvent"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-add-lifecycle-event"
+name = "Diagnostics"
+owner = "infrastructure"
+meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
+contract = ["src/observability/index.ts#addLifecycleEvent"]
+consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-observability-span"
+name = "Trace"
+owner = "infrastructure"
+meaning = "Own span/active context only; cannot set another run as active or shut down telemetry."
+contract = ["src/observability/index.ts#ObservabilitySpan"]
+consumers = ["edge", "run", "pi"]
+witness = "`observability/index.ts:22–26,107–158`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-start-operation-span"
+name = "Trace"
+owner = "infrastructure"
+meaning = "Own span/active context only; cannot set another run as active or shut down telemetry."
+contract = ["src/observability/index.ts#startOperationSpan"]
+consumers = ["edge", "run", "pi"]
+witness = "`observability/index.ts:22–26,107–158`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-with-run-span"
+name = "Trace"
+owner = "infrastructure"
+meaning = "Own span/active context only; cannot set another run as active or shut down telemetry."
+contract = ["src/observability/index.ts#withRunSpan"]
+consumers = ["edge", "run", "pi"]
+witness = "`observability/index.ts:22–26,107–158`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-create-run-attribution-attributes"
+name = "Trace"
+owner = "infrastructure"
+meaning = "Own span/active context only; cannot set another run as active or shut down telemetry."
+contract = ["src/observability/index.ts#createRunAttributionAttributes"]
+consumers = ["edge", "run", "pi"]
+witness = "`observability/index.ts:22–26,107–158`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-update-active-span-attribution"
+name = "Trace"
+owner = "infrastructure"
+meaning = "Own span/active context only; cannot set another run as active or shut down telemetry."
+contract = ["src/observability/index.ts#updateActiveSpanAttribution"]
+consumers = ["edge", "run", "pi"]
+witness = "`observability/index.ts:22–26,107–158`; `observability-index.test.ts`"
+tests = ["src/test/observability-index.test.ts"]
+
+[[concepts]]
+id = "infrastructure-shutdown-observability"
+name = "Stop diagnostics"
+owner = "infrastructure"
+meaning = "Shutdown of this daemon, composition lifecycle only. Never a domain operation."
+contract = ["src/observability/index.ts#shutdownObservability"]
+consumers = ["src/main.ts"]
+witness = "`observability/index.ts:208`; `platform-stop.test.ts`"
+tests = ["src/test/platform-stop.test.ts"]
+
+[[concepts]]
+id = "office-run-answer"
+name = "RunAnswer"
+owner = "office"
+meaning = "Two inert string fields (replyTo/sessionKey) for log correlation only; not permission to route, open, restore or deliver."
+contract = ["src/office/types.ts#RunAnswer"]
+consumers = ["edge", "run"]
+approval = "manager-approved 12-12, owner review pending"
+witness = "`6c61086c:src/office/types.ts:74–77`; `src/office/log.ts`; `src/runtime/types.ts`"
+tests = []
+
+[[concepts]]
+id = "infrastructure-record-jev-outcome"
+name = "Record Jev outcome"
+owner = "infrastructure"
+meaning = "Fixed metric names, configured sink and active lifecycle event; no selectable endpoint, session, logger or callback."
+contract = ["src/observability/index.ts#recordJevOutcome"]
+consumers = ["pi"]
+approval = "manager-approved 12-12, owner review pending"
+witness = "`6c61086c:src/observability/index.ts:238–260`; `src/test/harness-jev.test.ts`"
+tests = ["src/test/harness-jev.test.ts"]
+
+[[concepts]]
+id = "infrastructure-jev-caller"
+name = "JevCaller"
+owner = "infrastructure"
+meaning = "Two literal attribution labels only; not a capability."
+contract = ["src/observability/types.ts#JevCaller"]
+consumers = ["pi"]
+approval = "manager-approved 12-12, owner review pending"
+witness = "`6c61086c:src/observability/types.ts:55`; `src/harness/jev.ts:81,176,205`"
+tests = []
+
 [[allowances]]
 id = "identity-empty"
 block = "identity"
 rule = "empty-block"
-expires = "B1"
+expires = "M1-c1"

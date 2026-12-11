@@ -20,6 +20,7 @@ import { LEDGER, MILESTONES } from "./architecture-ledger.js";
 const map = readArchitectureMap();
 const files = productionFiles();
 const blockIds = new Set(map.blocks.map((block) => block.id));
+const trackedKeys = LEDGER.flatMap((cause) => cause.keys);
 
 describe("architecture.toml", () => {
   test("every block and concept has its fields, and IDs are unique", () => {
@@ -47,12 +48,15 @@ describe("architecture.toml", () => {
       if (!concept.name || !concept.meaning)
         problems.push(`${where}: name and meaning are required`);
       if (!blockIds.has(concept.owner)) problems.push(`${where}: unknown owner ${concept.owner}`);
-      if (concept.contract.length === 0 && (concept.planned ?? []).length === 0) {
-        problems.push(`${where}: lists neither a contract nor a planned operation`);
+      const actual = concept.contract.length;
+      const planned = concept.planned?.length ?? 0;
+      if (actual + planned !== 1) {
+        problems.push(`${where}: must name exactly one actual symbol or planned operation`);
       }
-      if (concept.tests.length === 0) problems.push(`${where}: names no test`);
+      if (!concept.witness?.trim()) problems.push(`${where}: names no source or test witness`);
+      if (concept.consumers.length === 0) problems.push(`${where}: names no consumer`);
       for (const consumer of concept.consumers) {
-        if (!mayConsume(map, consumer, concept.owner)) {
+        if (consumer !== map.composition_root && !mayConsume(map, consumer, concept.owner)) {
           problems.push(`${where}: ${consumer} may not consume ${concept.owner}`);
         }
       }
@@ -293,18 +297,19 @@ describe("cross-block rules on the repository", () => {
       ...(cause.keys.length > 0 ? [] : [`${cause.id}: lists no key`]),
     ]);
     const ids = LEDGER.map((cause) => cause.id);
-    const keys = LEDGER.flatMap((cause) => cause.keys);
     expect([
       ...problems,
       ...ids.filter((id, index) => ids.indexOf(id) !== index).map((id) => `duplicate cause ${id}`),
-      ...keys.filter((key, index) => keys.indexOf(key) !== index).map((key) => `duplicate ${key}`),
+      ...trackedKeys
+        .filter((key, index) => trackedKeys.indexOf(key) !== index)
+        .map((key) => `duplicate ${key}`),
     ]).toEqual([]);
   });
 
   test("no cross-block import or environment read is missing from the ledger", () => {
-    const ledger = new Set(LEDGER.flatMap((cause) => cause.keys));
+    const tracked = new Set(trackedKeys);
     expect(
-      scan.violations.filter((violation) => !ledger.has(violation)),
+      scan.violations.filter((violation) => !tracked.has(violation)),
       "use a contract symbol of a block you may consume, or ask the owner for a new contract",
     ).toEqual([]);
   });
@@ -312,7 +317,7 @@ describe("cross-block rules on the repository", () => {
   test("the ledger holds no key the code no longer needs", () => {
     const current = new Set(scan.violations);
     expect(
-      LEDGER.flatMap((cause) => cause.keys).filter((key) => !current.has(key)),
+      trackedKeys.filter((key) => !current.has(key)),
       "remove fixed keys from src/test/architecture-ledger.ts",
     ).toEqual([]);
   });
