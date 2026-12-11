@@ -29,7 +29,21 @@ export function isValidMcpServerName(name: string): boolean {
 }
 
 const CREDENTIAL_NAME = String.raw`auth|token|bearer|secret|password|credential|api[-_]?key`;
-const CREDENTIAL_KEY_RE = new RegExp(CREDENTIAL_NAME, "i");
+const CREDENTIAL_FIELD_NAMES = [
+  "token",
+  "secret",
+  "password",
+  "passwd",
+  "apikey",
+  "key",
+  "privatekey",
+  "credential",
+  "auth",
+  "authorization",
+  "bearer",
+  "cookie",
+  "session",
+];
 const CARRIER_KEY_RE = /^(headers|env)$/i;
 const TOKEN_PREFIX_RE = /\b(gh[pousr]_|github_pat_|sk-|sk_(live|test)_|xox[a-z]-|glpat-)/i;
 const KEY_VALUE_RE = new RegExp(String.raw`(${CREDENTIAL_NAME}|key)[\w-]*\s*[=:]\s*\S`, "i");
@@ -40,13 +54,18 @@ const HIGH_ENTROPY_MIN_BITS = 3.5;
 const INERT_MCP_SERVER =
   "inert in 2.0: shared credentials are not supported; use per-person OpenConnector";
 
+function isCredentialFieldName(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[_-]/g, "");
+  return CREDENTIAL_FIELD_NAMES.some((name) => normalized.includes(name));
+}
+
 function hasCredentialField(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(hasCredentialField);
   if (!isRecord(value)) return false;
   return Object.entries(value).some(([key, nested]) => {
     if (nested === undefined) return false;
     if (CARRIER_KEY_RE.test(key)) return !isRecord(nested) || Object.keys(nested).length > 0;
-    return CREDENTIAL_KEY_RE.test(key) || hasCredentialField(nested);
+    return isCredentialFieldName(key) || hasCredentialField(nested);
   });
 }
 

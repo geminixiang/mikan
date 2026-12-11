@@ -102,6 +102,15 @@ describe("an imported declaration is judged before anything is dropped", () => {
     ],
     ["a secret field", { command: "server", clientSecret: "x" }],
     ["a password field", { command: "server", password: "x" }],
+    ["a nested private_key", { url: "https://mcp.example.com/mcp", options: { private_key: "x" } }],
+    ["a nested privateKey", { command: "server", config: { tls: { privateKey: "x" } } }],
+    ["a PRIVATE-KEY variant", { command: "server", "PRIVATE-KEY": "x" }],
+    ["a passwd field", { command: "server", passwd: "x" }],
+    ["a cookie field", { url: "https://mcp.example.com/mcp", cookie: "x" }],
+    ["a Session field", { url: "https://mcp.example.com/mcp", Session: "x" }],
+    ["a credentials field", { command: "server", credentials: { a: 1 } }],
+    ["an Authorization field", { url: "https://mcp.example.com/mcp", Authorization: "x" }],
+    ["a bare key field", { url: "https://mcp.example.com/mcp", key: "x" }],
     ["an escaped key", JSON.parse('{"url":"https://mcp.example.com/mcp","\\u0061uth":"x"}')],
   ])("%s refuses the whole entry, so nothing is stored or contacted", (_case, entry) => {
     const parsed = parseStandardMcpServers(JSON.stringify({ mcpServers: { server: entry } }));
