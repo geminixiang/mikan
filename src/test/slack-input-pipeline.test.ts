@@ -313,6 +313,27 @@ test("after a restart only the newest mention of the last hour is answered, per 
   expect(logged().find((entry) => entry.text === "a new thread")?.threadTs).toBeUndefined();
 });
 
+test("a missed mention answered from history, or posted through an app, gets no personal authority", async () => {
+  const first = await boot();
+  await first.deliver(said({ ts: ago(3 * 3600), user: "U1", text: "seen before" })).done;
+  await first.bot.stop();
+  mention("missed while down", ago(300));
+
+  const second = await boot();
+  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
+  const relayed = said({ ts: ago(0), user: "U1", bot_id: "B0E2E", text: `<@${BOT}> relayed` });
+  await second.deliver(relayed).done;
+  const typed = mention("typed live");
+  await second.deliver(typed).done;
+
+  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(3));
+  expect(runs(second.handler).map((event) => [event.text, event.origin])).toEqual([
+    ["missed while down", undefined],
+    ["relayed", undefined],
+    ["typed live", "message"],
+  ]);
+});
+
 test("a mention answered before an upgrade to receipts is not answered again", async () => {
   const answered = mention("answered by the old version", ago(120));
   office().ensure();

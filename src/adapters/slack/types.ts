@@ -104,6 +104,7 @@ export interface SlackInput {
   delivery: SlackInputDelivery;
   kind: "message" | "join";
   sender: "human" | "mikan" | "bot";
+  typedByPerson: boolean;
   user: string | undefined;
   text: string;
   mentionsMe: boolean;

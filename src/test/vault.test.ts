@@ -57,6 +57,8 @@ describe("FileVaultManager", () => {
   beforeEach(() => {
     tmpDir = join(tmpdir(), `mikan-vault-test-${Date.now()}-${Math.random()}`);
     vaultsDir = join(tmpDir, "vaults");
+    mkdirSync(tmpDir, { recursive: true });
+    createGlobalSettingsFile(tmpDir);
     mkdirSync(vaultsDir, { recursive: true });
   });
 
@@ -585,6 +587,7 @@ describe("the default shared profile", () => {
   });
 
   function useDefault(settings: string): FileVaultManager {
+    if (!existsSync(join(stateDir, "settings.json"))) createGlobalSettingsFile(stateDir);
     const vault = new FileVaultManager(stateDir);
     vault.upsertEnv("shared/team", { GH_TOKEN: "shared-read-only" });
     writeFileSync(join(stateDir, "settings.json"), settings);
@@ -618,6 +621,43 @@ describe("the default shared profile", () => {
     const vault = useDefault("{ not json");
 
     expect(vault.canWrite("shared/other")).toBe(false);
+    expect(vault.canWrite(officeKey(createOfficeAddress("slack", "D123")))).toBe(true);
+  });
+});
+
+describe("the default shared profile on a case-insensitive host", () => {
+  let stateDir: string;
+
+  beforeEach(() => {
+    stateDir = join(tmpdir(), `mikan-vault-case-${Date.now()}-${Math.random()}`);
+    mkdirSync(stateDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  test("protects every spelling of the default profile's name", () => {
+    createGlobalSettingsFile(stateDir);
+    const path = join(stateDir, "settings.json");
+    const settings = JSON.parse(readFileSync(path, "utf-8")) as { sandbox: object };
+    writeFileSync(
+      path,
+      JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, defaultSharedVault: "Team" } }),
+    );
+    const vault = new FileVaultManager(stateDir);
+
+    expect(vault.canWrite("shared/team")).toBe(false);
+    expect(vault.canWrite("shared/TEAM")).toBe(false);
+    expect(vault.canWrite("shared/Team")).toBe(false);
+    expect(vault.canWrite("shared/other")).toBe(true);
+  });
+
+  test("refuses every shared profile write while there are no settings", () => {
+    const vault = new FileVaultManager(stateDir);
+
+    expect(vault.canWrite("shared/other")).toBe(false);
+    expect(() => vault.upsertEnv("shared/other", { GH_TOKEN: "x" })).toThrow(/read-only/);
     expect(vault.canWrite(officeKey(createOfficeAddress("slack", "D123")))).toBe(true);
   });
 });

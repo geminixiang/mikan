@@ -32,13 +32,18 @@ export const DEFAULT_SHARED_PROFILE_READ_ONLY =
 
 export function canWriteVault(stateDir: string, key: string): boolean {
   if (!key.startsWith(`${SHARED_VAULT_DIR}/`)) return true;
-  if (!existsSync(globalSettingsPath(stateDir))) return true;
+  if (!existsSync(globalSettingsPath(stateDir))) return false;
+  let profile: string | undefined;
   try {
-    const profile = loadGlobalSettings(stateDir).sandbox?.defaultSharedVault;
-    return !profile || sharedVaultKey(profile) !== key;
+    profile = loadGlobalSettings(stateDir).sandbox?.defaultSharedVault;
   } catch {
     return false;
   }
+  const name = profile ? normalizeSharedVaultName(profile) : undefined;
+  if (profile?.trim() && !name) return false;
+  const target = normalizeSharedVaultName(key.slice(SHARED_VAULT_DIR.length + 1));
+  if (!target) return false;
+  return !name || name.toLowerCase() !== target.toLowerCase();
 }
 
 import type { ResolvedVault, ResolvedVaultMount, VaultManager } from "./types.js";

@@ -18,7 +18,7 @@ change in a minor release.
 ### Changed
 
 - GitHub credentials follow the sender ([ADR 0037](docs/adr/0037-github-credentials-follow-the-sender.md)).
-  - A GitHub account linked through GitHub OAuth `/login` in a DM applies to runs started by its owner's own message, in DMs, channels, and threads, when mikan can find their DM with the bot. On Discord after a restart, that is a DM the bot has seen since. Session links, buttons, slash commands, and interactions never use it.
+  - A GitHub account linked through GitHub OAuth `/login` in a DM applies to runs started by its owner's own message, in DMs, channels, and threads, when mikan can find their DM with the bot. On Discord after a restart, that is a DM the bot has seen since. Session links, buttons, slash commands, interactions, app-posted Slack messages, and Slack messages answered from history never use it.
   - Every other run gets only the `sandbox.defaultSharedVault` profile's GitHub token, or none. Scheduled events, job notices, and resumed runs without a provable human origin never use a personal login.
   - The system prompt tells the agent whose GitHub token a run has, how a sender links their own, and never to copy credentials into files.
 - **Breaking:** `GH_TOKEN`, `GITHUB_TOKEN`, and the other GitHub keys stored in a conversation's own vault no longer reach the sandbox. This covers admin links, `/login copy`, pasted tokens, and GitHub logins made before this release.
@@ -26,7 +26,8 @@ change in a minor release.
   - Personal logins need `GITHUB_OAUTH_CLIENT_SECRET`, which also authenticates them. Rotating it ends every login.
 - **Breaking:** the `sandbox.defaultSharedVault` profile is read-only from chat and the portals.
   - `/login shared create|update|delete` and setup links for it are refused, and so are admin-portal links.
-  - Change it on the host.
+  - Change it on the host. Names are compared case-insensitively.
+  - Without readable settings, every shared profile is read-only.
 - `/login` and `/admin` sent through a session link are refused.
 - Slack, Telegram, and Discord bots can look up a user's existing direct conversation (`directConversationIdOf`) without creating one. On Slack this is `conversations.open` with `prevent_creation`.
 

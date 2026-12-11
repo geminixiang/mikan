@@ -1200,7 +1200,7 @@ export class SlackMessagingBot implements MessagingBot {
       channel: input.channel,
       files: input.message.files,
       requestId: input.id,
-      origin: "message",
+      origin: input.typedByPerson ? "message" : undefined,
     }) as SlackEvent & { sessionKey: string };
 
     const resumedRun =

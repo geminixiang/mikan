@@ -40,6 +40,15 @@ function senderOf(
   return human ? "human" : undefined;
 }
 
+function typedByPerson(
+  message: SlackRawMessage,
+  sender: SlackInput["sender"],
+  delivery: SlackInputDelivery,
+): boolean {
+  if (sender !== "human" || delivery !== "live" || message.subtype !== undefined) return false;
+  return !message.bot_id && !message.app_id && !message.bot_profile;
+}
+
 export interface SlackNormalizeContext {
   channel: string;
   delivery: SlackInputDelivery;
@@ -72,6 +81,7 @@ export function normalizeSlackMessage(
         ? "join"
         : "message",
     sender,
+    typedByPerson: typedByPerson(message, sender, delivery),
     user: message.user,
     text: text || (mentionsMe ? BARE_MENTION_TEXT : ""),
     mentionsMe,
