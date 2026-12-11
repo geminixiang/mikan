@@ -78,14 +78,14 @@ const ok = async () => ({ ok: true });
 
 function fakeSlackWebApi(): SlackWebApi {
   return {
-    auth: { test: async () => ({ ok: true, user_id: "BOT" }) },
+    auth: { test: async () => ({ ok: true, user_id: "BOT", team_id: "T1" }) },
     chat: { postMessage: ok, postEphemeral: ok, update: ok, delete: ok },
     conversations: {
       open: ok,
       history: async () => ({ ok: true, messages: [] }),
       replies: async () => ({ ok: true, messages: [] }),
       list: async () => ({ ok: true, channels: [] }),
-      info: async () => ({ ok: false }),
+      info: async () => ({ ok: true, channel: { is_im: true, user: "U1" } }),
     },
     users: { list: async () => ({ ok: true, members: [] }) },
     reactions: { add: ok },
@@ -117,6 +117,7 @@ let workspace: ReturnType<typeof createWorkspace>;
 let runtime: ReturnType<typeof createConversationRuntime>;
 let identity: Identity;
 let turnRecords: ReturnType<typeof createTurnRecords>;
+let services: ReturnType<typeof runtimeServices>;
 let ranMessages: ConversationMessage[];
 const testInteractions = new Map<VerifiedInteraction, EdgeFacts>();
 let bot: SlackMessagingBot;
@@ -176,14 +177,16 @@ beforeEach(async () => {
   ranMessages = [];
   turnRecords = createTurnRecords();
   identity = createIdentity({
-    evidence: (handle) => testInteractions.get(handle),
+    evidence: (handle) => testInteractions.get(handle) ?? bot?.verifiedFacts(handle),
     hostRecords: (handle) => turnRecords.facts(handle),
     clock: () => Date.now(),
   });
+  services = runtimeServices(workspace.stateDir);
   runtime = createConversationRuntime({
     workspace,
     models,
-    ...runtimeServices(workspace.stateDir),
+    ...services,
+    portalBaseUrl: "https://example.com",
     identity,
     turnRecords,
     runnerFactory: async (options) => {
@@ -203,6 +206,7 @@ beforeEach(async () => {
     botToken: "test",
     workspace,
     webApi: fakeSlackWebApi(),
+    identity,
     socket,
   });
   await startAfterEpoch(bot);
@@ -237,6 +241,24 @@ async function dm(text: string, thread_ts?: string) {
     channel_type: "im",
   });
 }
+test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
+  const dispatch = vi.spyOn(runtime, "handleEvent");
+  const issue = vi.spyOn(services.adminTokenStore, "create");
+  await dm("/admin");
+  await vi.waitFor(() => expect(issue).toHaveBeenCalledTimes(1));
+  await socket.deliver("message", {
+    text: "/admin",
+    channel: "D123",
+    channel_type: "im",
+    user: "U1",
+    app_id: "APP",
+    ts: eventTs(),
+  });
+  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+  await dispatch.mock.results[1]!.value;
+  expect(issue).toHaveBeenCalledTimes(1);
+});
+
 const THREAD = "100.1";
 async function startRun(thread_ts?: string) {
   await dm("investigate this", thread_ts);

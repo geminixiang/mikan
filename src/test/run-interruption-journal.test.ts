@@ -1,0 +1,104 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+
+let root: string;
+const receipt = Object.freeze({
+  platform: "slack",
+  installation: "install-a",
+  privateOfficeId: "dm-a",
+  privatePeerId: "peer-a",
+  ownerUserId: "peer-a",
+  occurrenceId: "event-a",
+  replyThreadId: "thread-a",
+  inputRef: "input-a",
+  encodedCause: "fixture",
+});
+const journals: ReturnType<typeof startTurnJournal>[] = [];
+const path = () => join(root, "host.sqlite");
+function boot() {
+  const journal = startTurnJournal(path());
+  journals.push(journal);
+  return journal;
+}
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "mikan-journal-"));
+});
+afterEach(() => {
+  for (const journal of journals.splice(0)) journal.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("start is durable before effects; each epoch claims once and fences earlier holders", () => {
+  const first = boot();
+  const original = first.start(receipt)!;
+  expect(first.start(receipt)).toBeUndefined();
+  expect(() => boot()).toThrow();
+  first.close();
+  const second = boot();
+  const [claim] = second.recover();
+  expect(claim!.anchor).toEqual(original.anchor);
+  expect(claim!.anchor.replyThreadId).toBe(receipt.replyThreadId);
+  expect(second.recover()).toEqual([]);
+  second.close();
+  const third = boot();
+  const [again] = third.recover();
+  expect(again!.anchor.workId).toBe(original.anchor.workId);
+  expect(claim!.claimMutation(0, 0, "late")).toBe("refused");
+  expect(original.settle()).toBe(false);
+  expect(claim!.settle()).toBe(false);
+  expect(again!.settle()).toBe(true);
+  expect(again!.claimMutation(0, 0, "late")).toBe("refused");
+  third.close();
+  const last = boot();
+  expect(last.recover()).toEqual([]);
+  expect(last.start(receipt)).toBeUndefined();
+});
+
+test("reset invalidates the old generation; a fork retains its own current generation", () => {
+  const first = boot();
+  const previous = first.start(receipt)!;
+  const fork = first.start({ ...receipt, occurrenceId: "event-b", replyThreadId: "thread-b" })!;
+  expect(fork.anchor.sessionInstanceId).not.toBe(previous.anchor.sessionInstanceId);
+  expect(previous.resetSession()).toBe(true);
+  const current = first.start({ ...receipt, occurrenceId: "event-c" })!;
+  expect(current.anchor.sessionInstanceId).not.toBe(previous.anchor.sessionInstanceId);
+  expect(previous.claimMutation(0, 0, "stale")).toBe("refused");
+  first.close();
+  expect(
+    boot()
+      .recover()
+      .map((work) => work.anchor.workId)
+      .sort(),
+  ).toEqual([fork.anchor.workId, current.anchor.workId].sort());
+});
+
+test.each(["work-only", "missing"])("%s interruption cannot dispatch personally", (fault) => {
+  const first = boot();
+  first.start(receipt);
+  first.close();
+  const disk = new DatabaseSync(path());
+  try {
+    disk.exec(fault === "missing" ? "DELETE FROM turns" : "UPDATE turns SET work = 'other-work'");
+  } finally {
+    disk.close();
+  }
+  expect(boot().recover()).toEqual([]);
+});
+
+test("crash after external commit but before acknowledgement never resends", () => {
+  const first = boot();
+  const original = first.start(receipt)!;
+  const provider = vi.fn();
+  const digest = "digest-a";
+  expect(original.claimMutation(0, 0, digest)).toBe("claimed");
+  provider();
+  first.close();
+  const [continuation] = boot().recover();
+  expect(continuation!.claimMutation(0, 0, digest)).toBe("unknown");
+  expect(original.acknowledge(0, 0, digest)).toBe(false);
+  expect(provider).toHaveBeenCalledTimes(1);
+});
