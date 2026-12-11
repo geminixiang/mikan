@@ -1,4 +1,5 @@
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
+import type { WebClient } from "@slack/web-api";
 import type { SlackSocketConnection, SlackWebApi } from "./types.js";
 import { isRecord } from "../../unknown-values.js";
 
@@ -6,6 +7,7 @@ interface SlackReceiptTransport {
   socket: Pick<SlackSocketConnection, "on">;
   web: {
     auth: SlackWebApi["auth"];
+    users: Pick<WebClient["users"], "info">;
     conversations: Pick<SlackWebApi["conversations"], "info">;
     chat: Pick<SlackWebApi["chat"], "postMessage">;
   };
@@ -70,7 +72,21 @@ export async function listenSlackReceipts({ socket, web }: SlackReceiptTransport
               : [],
           ),
         );
-        const info = await web.conversations.info({ channel });
+        const [info, actor] = await Promise.all([
+          web.conversations.info({ channel }),
+          web.users.info({ user }),
+        ]);
+        if (
+          !actor.ok ||
+          actor.user?.id !== user ||
+          actor.user.team_id !== installation ||
+          actor.user.is_bot !== false ||
+          actor.user.is_app_user !== false ||
+          actor.user.deleted
+        ) {
+          await ack();
+          return;
+        }
         const privatePeer = isRecord(info.channel) ? info.channel.user : undefined;
         if (!info.ok || info.channel?.is_im !== true || !privatePeer || privatePeer !== user) {
           await ack();

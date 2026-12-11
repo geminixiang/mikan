@@ -139,6 +139,26 @@ witness = "`runtime/types.ts`; credential parent `8ffea48f:adapters/commands/log
 tests = []
 
 [[concepts]]
+id = "identity-interaction-handle"
+name = "VerifiedInteraction"
+owner = "identity"
+meaning = "Opaque handle retained by the authenticated native intake; no construction or routing operation."
+contract = ["src/identity/types.ts#VerifiedInteraction"]
+consumers = ["edge"]
+witness = "`src/adapters/slack/live-receipts.ts` retains the actual receipt independently of submitted content."
+tests = ["src/test/live-receipt-queue.test.ts"]
+
+[[concepts]]
+id = "identity-edge-facts"
+name = "EdgeFacts"
+owner = "identity"
+meaning = "Inert lookup result for a listener-issued handle, not an authority issuer or registration API."
+contract = ["src/identity/types.ts#EdgeFacts"]
+consumers = ["edge"]
+witness = "`src/adapters/slack/live-receipts.ts` pins the installation, peer, actor and occurrence."
+tests = ["src/test/live-receipt-queue.test.ts"]
+
+[[concepts]]
 id = "identity-attest-dm"
 name = "attestDM"
 owner = "identity"
