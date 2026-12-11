@@ -5,7 +5,8 @@ import {
   handleDesktopUpgrade,
   type DesktopWebOptions,
 } from "./desktop/index.js";
-import type { MessagingBot, PlatformName } from "../../types.js";
+import type { MessagingBot } from "../../runtime/types.js";
+import type { PlatformName } from "../../office/types.js";
 import { resolveLinkBaseUrl } from "../../env-manifest.js";
 import * as log from "../../log.js";
 import { OfficeEventStore } from "../../events/index.js";

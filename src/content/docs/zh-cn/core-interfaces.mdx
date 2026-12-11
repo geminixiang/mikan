@@ -40,7 +40,7 @@ flowchart TD
 
 | 归属范围               | 主要模块                                                                 | 拥有                                                                                                  | 交付                                                                                       |
 | ---------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| **Platform entry**     | `src/adapters/`、`src/types.ts`                                          | SDK 规范化、接收顺序、平台响应传输，以及包含 `trustModel` 的 `MessagingInfo`                          | 平台中立的 `ConversationEvent`、`ConversationContext` 和能力端口                           |
+| **Platform entry**     | `src/adapters/`、`src/runtime/types.ts`                                  | SDK 规范化、接收顺序、平台响应传输，以及包含 `trustModel` 的 `MessagingInfo`                          | 平台中立的 `ConversationEvent`、`ConversationContext` 和能力端口                           |
 | **Office identity**    | `src/office/`                                                            | `OfficeAddress`/`OfficeKey` 派生、`Workspace`/`Office` 布局值、办公室物化与工作区投影，以及注册表日志 | 路径已预先计算的冻结 `Office` 值，以及按当前策略解析投影的入口；持久的原始 id ↔ 办公室映射 |
 | **Runtime/session**    | `src/runtime/`、`src/sessions/`                                          | 会话密钥语法、per-session 串行化、聊天/会话同步、runner 生命周期、stop/reset 和关闭                   | 交给 runner 的已验证事件；交给执行解析的办公室与 actor 输入                                |
 | **Harness/tools**      | `src/harness/`、`src/harness/tools/`                                     | 模型轮次、执行解析、预算、工具 schema、skill 和主机能力调用                                           | `ConversationResponder` 输出与 `ExecutionEnv` 操作；它不接收平台 SDK 对象                  |
@@ -79,7 +79,7 @@ npm 包 `@geminixiang/mikan` 安装 `mikan` 命令（`dist/main.js`），不导�
 
 ## 2. 平台接收与响应接口
 
-来源：`src/types.ts`。
+来源：`src/runtime/types.ts`。
 
 ### `ConversationEvent`
 

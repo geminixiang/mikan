@@ -11,7 +11,7 @@ import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { FileVaultManager } from "../vault/index.js";
 import { senderDirectConversationId } from "../runtime/sender.js";
-import type { ConversationEvent, MessagingBot } from "../types.js";
+import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
 
 let root: string;
 let server: Server | undefined;

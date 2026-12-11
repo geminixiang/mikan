@@ -1,4 +1,4 @@
-import type { ConversationLogMessage, RunAnswer } from "../../types.js";
+import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -7,10 +7,10 @@ import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types"
 import type {
   ConversationEvent,
   MessagingEventHandler,
-  ConversationKind,
   MessagingInfo,
   MessagingBot,
-} from "../../types.js";
+} from "../../runtime/types.js";
+import type { ConversationKind } from "../../office/types.js";
 import type { TelegramClient, TelegramEvent, TelegramMessagingBotOptions } from "./types.js";
 import * as log from "../../log.js";
 import {

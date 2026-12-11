@@ -39,3 +39,43 @@ export interface DesktopStream {
   process: Pick<DesktopProcess, "once">;
   close(): void;
 }
+
+export interface ContainerMount {
+  source: string;
+  target: string;
+  readOnly?: boolean;
+}
+
+export interface ResourceLimits {
+  cpus?: string;
+  memory?: string;
+}
+
+export interface SandboxLimitStatus {
+  limits?: ResourceLimits;
+}
+
+export interface SandboxResourceController {
+  setLimits(key: string, limits: ResourceLimits): Promise<SandboxLimitStatus>;
+  getLimitStatus(key: string): SandboxLimitStatus;
+}
+
+export interface ProvisionOptions {
+  mounts?: ContainerMount[];
+  conversationId?: string;
+}
+
+export interface DockerContainerManagerOptions {
+  engine?: string;
+  limits?: ResourceLimits;
+  execFileImpl?: DockerExecFile;
+  timeZone?: string;
+}
+
+export interface ExecutionPlan {
+  credentialKey: string;
+  resourceKey: string;
+  container: string;
+  env?: Record<string, string>;
+  mounts: ContainerMount[];
+}

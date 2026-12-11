@@ -1,5 +1,5 @@
 import { isJobRunId } from "../../events/jobs.js";
-import type { ConversationMessage, ConversationResponder } from "../../types.js";
+import type { ConversationMessage, ConversationResponder } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { splitText } from "../shared.js";

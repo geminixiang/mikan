@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 
 import { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { ActorContext, ExecutionPlan } from "../types.js";
+import type { ActorContext } from "../runtime/types.js";
+import type { ExecutionPlan } from "../sandbox/types.js";
 import { createContainerExecutionEnv } from "../sandbox/container.js";
 import { getSandboxPathContext } from "../sandbox/registry.js";
 import { reportUserFacingError } from "../observability/index.js";

@@ -9,7 +9,7 @@ import type {
   MessageReference,
   User,
 } from "discord.js";
-import type { ConversationEvent } from "../../types.js";
+import type { ConversationEvent } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { DiscordMessagingBot } from "./bot.js";
 

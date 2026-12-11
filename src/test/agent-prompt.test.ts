@@ -14,7 +14,7 @@ import { normalizeAttachRuntimePath } from "../harness/tools/attach.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
-import type { MessagingInfo, SenderAuthority } from "../types.js";
+import type { MessagingInfo, SenderAuthority } from "../runtime/types.js";
 
 const NO_SCRATCH = { folders: [], omitted: 0 };
 

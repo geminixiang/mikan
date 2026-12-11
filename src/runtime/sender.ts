@@ -1,5 +1,5 @@
 import * as log from "../log.js";
-import type { ConversationEvent, MessagingBot } from "../types.js";
+import type { ConversationEvent, MessagingBot } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
 export async function senderDirectConversationId(

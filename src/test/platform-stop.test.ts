@@ -14,7 +14,7 @@ import type { SlackSocketConnection } from "../adapters/slack/types.js";
 import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 import type { TelegramClient } from "../adapters/telegram/types.js";
 import { MessagingEventQueue, MessagingIntakeTracker } from "../adapters/shared.js";
-import type { MessagingEventHandler } from "../types.js";
+import type { MessagingEventHandler } from "../runtime/types.js";
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;

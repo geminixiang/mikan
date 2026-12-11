@@ -1,7 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { senderDirectConversationId } from "../runtime/sender.js";
 import { createConversationEvent } from "../office/index.js";
-import type { ConversationKind, MessagingBot, SenderAuthority } from "../types.js";
+import type { ConversationKind } from "../office/types.js";
+import type { MessagingBot, SenderAuthority } from "../runtime/types.js";
 
 function event(options: { conversationKind?: ConversationKind; authority?: SenderAuthority } = {}) {
   return createConversationEvent({

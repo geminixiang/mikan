@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { SessionStore } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE } from "../sessions/types.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import { formatHistoryLine } from "../sessions/history-line.js";
 import { isCommandText } from "../adapters/commands/manifest.js";

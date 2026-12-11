@@ -11,7 +11,7 @@ import type { BackgroundJobSink } from "../events/types.js";
 import { createBashBackgroundTool } from "../harness/tools/bash-background.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
-import type { ConversationEvent, MessagingBot } from "../types.js";
+import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
 import { runTestTool, TEST_CONTEXT } from "./tool-api.js";
 
 let dir: string;

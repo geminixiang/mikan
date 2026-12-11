@@ -36,7 +36,7 @@ import {
   type UsageState,
 } from "@earendil-works/pi-durable";
 import type { SessionStore } from "../sessions/session-store.js";
-import type { CompactOutcome } from "../types.js";
+import type { CompactOutcome } from "./types.js";
 import type { AttachedSessionHarness, SessionRunStatus } from "../sessions/types.js";
 import type {
   BudgetSettings,

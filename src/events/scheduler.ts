@@ -1,12 +1,13 @@
 import { Cron } from "croner";
 import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import type { ConversationKind, MessagingBot, PlatformName } from "../types.js";
+import type { ConversationKind, PlatformName } from "../office/types.js";
+import type { MessagingBot } from "../runtime/types.js";
 import * as log from "../log.js";
 import { createConversationEvent, listRegisteredOffices, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
-import type { OfficeAddress } from "../types.js";
+import type { OfficeAddress } from "../office/types.js";
 import { eventRunId, officeEventsDir, parseEventPayload } from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { errorMessage } from "../unknown-values.js";

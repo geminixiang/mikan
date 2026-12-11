@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
-import type { LogContext } from "../types.js";
+import type { LogContext } from "../log.js";
 
 const ANSI = /\x1b\[[0-9;]*m/g;
 

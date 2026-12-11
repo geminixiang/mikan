@@ -2,7 +2,7 @@ import type { Office, Workspace } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../sessions/types.js";
+import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../runtime/types.js";
 import { MikanAgentSession, DEFAULT_EVENT_BUDGET } from "./session.js";
 import { createMikanTools } from "./tools/index.js";
 import { readRuntimeFile } from "./tools/attach.js";
@@ -14,8 +14,8 @@ import type {
   ConversationMessage,
   ConversationResponder,
   MessagingInfo,
-  PlatformName,
-} from "../types.js";
+} from "../runtime/types.js";
+import type { PlatformName } from "../office/types.js";
 import { ActorExecutionResolver } from "./execution-resolver.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
@@ -30,7 +30,7 @@ import type {
   RunnerSessionState,
   MikanToolContext,
 } from "./types.js";
-import type { CreateRunnerOptions, PiAgentWrapper } from "../types.js";
+import type { CreateRunnerOptions, PiAgentWrapper } from "./types.js";
 import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
 import { ensureDefaultOpenConnector } from "./open-connector.js";

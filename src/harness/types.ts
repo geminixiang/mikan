@@ -1,4 +1,5 @@
-import type { ActorContext, OfficeAddress, SenderAuthority } from "../types.js";
+import type { ActorContext, SenderAuthority } from "../runtime/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import type { SelectedCredential } from "../vault/types.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
@@ -9,7 +10,7 @@ import type {
   ModelThinkingLevel,
   RetryPolicy,
 } from "@earendil-works/pi-ai";
-import type { ConversationResponder, MessagingInfo } from "../types.js";
+import type { ConversationResponder, MessagingInfo } from "../runtime/types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import type { WorkspaceProjection, Office } from "../office/types.js";
@@ -19,6 +20,18 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { TextContent } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import type { SessionStore } from "../sessions/session-store.js";
+import type {
+  ConversationMessage,
+  PlatformTrustModel,
+  ResolvedSessionScope,
+} from "../runtime/types.js";
+import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
+import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
+import type { VaultManager } from "../vault/types.js";
+import type { DockerContainerManager } from "../sandbox/provisioner.js";
+import type { SandboxResourceController, DesktopStart } from "../sandbox/types.js";
+import type { PlatformToolPackFactory } from "./tools/types.js";
+import type { PlatformName } from "../office/types.js";
 
 export interface EnsureDefaultOpenConnectorOptions {
   office: Office;
@@ -360,3 +373,58 @@ export interface BudgetStopReport {
   completed: readonly ToolTiming[];
   running: readonly ToolTiming[];
 }
+
+export type CompactOutcome =
+  | { compacted: false }
+  | { compacted: true; tokensBefore: number; tokensAfter: number };
+
+export interface PiAgentWrapper {
+  compact(instructions?: string): Promise<CompactOutcome>;
+  syncChatHistory(currentMessageId?: string): Promise<void>;
+  run(
+    message: ConversationMessage,
+    responder: ConversationResponder,
+    platform: MessagingInfo,
+  ): Promise<{ stopReason: string; errorMessage?: string }>;
+  abort(): void;
+  dispose(): Promise<void>;
+}
+
+export interface CreateRunnerOptions {
+  sessionKey: string;
+  office: Office;
+  trustModel: PlatformTrustModel;
+  connectorScope?: string;
+  openConnector?: McpServerConfig;
+  eventScheduler?: EventScheduleSink;
+  backgroundJobs?: BackgroundJobSink;
+  sessionScope: ResolvedSessionScope;
+  chatHistory: ChatHistorySync;
+  signal?: AbortSignal;
+  vaultManager: VaultManager;
+  provisioner?: DockerContainerManager;
+  resourceController?: SandboxResourceController;
+  execution?: RunnerExecutionContext;
+  sessionView?: {
+    tokenStore: SessionViewTokenStoreLike;
+    portalBaseUrl?: string;
+  };
+  platformToolPackFactories?: readonly PlatformToolPackFactory[];
+  models: MikanModels;
+  runEvents?: RunEventPublisher;
+}
+
+export interface SessionViewTokenCreateOptions {
+  platform: PlatformName;
+  platformUserId: string;
+  conversationId: string;
+  sessionKey: string;
+  office: Office;
+  platformUserName?: string;
+}
+
+export interface SessionViewTokenStoreLike {
+  create(options: SessionViewTokenCreateOptions): { token: string };
+}
+
+export type OpenDesktop = (actor: ActorContext) => Promise<DesktopStart>;

@@ -32,7 +32,7 @@ import type {
   ProvisionOptions,
   ResourceLimits,
   SandboxLimitStatus,
-} from "../types.js";
+} from "./types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
 import type { DockerExecFile } from "./types.js";
 import { containerEngine } from "./engine.js";

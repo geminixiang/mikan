@@ -4,8 +4,8 @@ import type {
   ConversationContext,
   ConversationEvent,
   MessagingEventHandler,
-  OfficeAddress,
-} from "../types.js";
+} from "../runtime/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import { matchMagicWord, processMessageIntake } from "../adapters/intake.js";
 import type { MagicWordIntakeOptions, MessageIntakeOptions } from "../adapters/types.js";
 import { createOfficeAddress } from "../office/index.js";

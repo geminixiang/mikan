@@ -5,19 +5,20 @@ import type { Workspace } from "../../office/types.js";
 import type { DockerContainerManager } from "../../sandbox/provisioner.js";
 import type {
   ConversationContext,
-  CompactOutcome,
   HandleCompactCommandOptions,
   HandleNewCommandOptions,
   MessagingInfo,
   MessagingBot,
-  OfficeAddress,
-  PlatformName,
   RunnerCacheControl,
   SenderAuthority,
+} from "../../runtime/types.js";
+import type {
+  CompactOutcome,
   SessionViewTokenStoreLike,
-  DesktopTokenStoreLike,
   OpenDesktop,
-} from "../../types.js";
+} from "../../harness/types.js";
+import type { OfficeAddress, PlatformName } from "../../office/types.js";
+import type { DesktopTokenStoreLike } from "../web/types.js";
 import type { CredentialFamily, VaultManager } from "../../vault/types.js";
 import type { AdminTokenCreateOptions } from "../web/admin/types.js";
 import type { LinkTokenInput } from "../web/login/types.js";

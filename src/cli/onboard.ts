@@ -4,7 +4,7 @@ import * as prompts from "@clack/prompts";
 import { ENV_MANIFEST, envSetReport, readEnv } from "../env-manifest.js";
 import { createGlobalSettingsFile, globalSettingsPath } from "../settings/index.js";
 import { recordAllMigrations } from "../migrations/index.js";
-import type { OnboardLlmChoice } from "../types.js";
+import type { OnboardLlmChoice } from "../settings/types.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import {
   MINIMAL_SANDBOX_IMAGE,

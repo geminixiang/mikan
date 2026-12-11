@@ -4,13 +4,9 @@ import {
   updateGlobalSettings,
 } from "./index.js";
 import type { Office } from "../office/types.js";
-import type {
-  AgentConfig,
-  GlobalRunnerCacheControl,
-  OfficeAddress,
-  RunnerCacheControl,
-  SettingsApplyResult,
-} from "../types.js";
+import type { AgentConfig, SettingsApplyResult } from "./types.js";
+import type { GlobalRunnerCacheControl, RunnerCacheControl } from "../runtime/types.js";
+import type { OfficeAddress } from "../office/types.js";
 
 function affectsCachedRunner(patch: Partial<AgentConfig>): boolean {
   return (

@@ -1,10 +1,10 @@
 import type {
   GlobalRunnerCacheControl,
   MessagingBot,
-  PlatformName,
   RunnerCacheControl,
   RunningSession,
-} from "../../../types.js";
+} from "../../../runtime/types.js";
+import type { PlatformName } from "../../../office/types.js";
 import type { Office, Workspace } from "../../../office/types.js";
 import type { EventStore } from "../../../events/types.js";
 import type { InMemorySessionViewTokenStore } from "../session-view/portal.js";

@@ -30,7 +30,7 @@ import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE } from "../sessions/types.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { MikanAgentSession } from "../harness/session.js";
 import * as log from "../log.js";
 import type {

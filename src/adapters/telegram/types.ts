@@ -1,6 +1,6 @@
 import type { Api, BotError } from "grammy";
 import type { CallbackQuery, Message } from "grammy/types";
-import type { ConversationEvent } from "../../types.js";
+import type { ConversationEvent } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { TelegramMessagingBot } from "./bot.js";
 

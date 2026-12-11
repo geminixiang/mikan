@@ -1,4 +1,4 @@
-import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../types.js";
+import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import {
   ApplicationCommandOptionType,
@@ -22,7 +22,7 @@ import type {
   ConversationResponder,
   MessagingBot,
   MessagingInfo,
-} from "../../types.js";
+} from "../../runtime/types.js";
 import { discordTextPayload } from "./components.js";
 import type {
   DiscordAttachmentSource,

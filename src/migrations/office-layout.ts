@@ -9,7 +9,7 @@ import {
   OfficeRegistry,
   RESERVED_WORKSPACE_NAMES,
 } from "../office/index.js";
-import type { OfficeAddress, PlatformName } from "../types.js";
+import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Migration, MigrationContext } from "./types.js";
 
 const LEGACY_ID_FORMATS: Readonly<Record<PlatformName, RegExp>> = Object.freeze({

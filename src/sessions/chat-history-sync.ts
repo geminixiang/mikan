@@ -1,7 +1,8 @@
-import { RUN_CAUSE_CUSTOM_TYPE, type ImportedSessionEntry, type SessionEntry } from "./types.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
+import { type ImportedSessionEntry, type SessionEntry } from "./types.js";
 import type { Office } from "../office/types.js";
 import { SessionStore } from "./session-store.js";
-import type { ConversationLogMessage } from "../types.js";
+import type { ConversationLogMessage } from "../office/types.js";
 import { appendMatchingBotChunk, readOfficeLog } from "../office/log.js";
 import {
   formatHistoryLine,
@@ -24,7 +25,7 @@ import type {
   LogRecord,
   ResolvedSessionScope,
   ThreadRootMessage,
-} from "./types.js";
+} from "../runtime/types.js";
 import { isRecord } from "../unknown-values.js";
 
 export async function registerThreadSession(options: RegisterThreadSessionOptions): Promise<void> {

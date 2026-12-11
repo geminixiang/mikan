@@ -12,7 +12,7 @@ import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { createContainerExecutionEnv } from "../sandbox/container.js";
 import { containerEngine } from "../sandbox/engine.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { ConversationEvent, MessagingBot } from "../types.js";
+import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
 import { runTestTool } from "./tool-api.js";
 
 const ENGINE = containerEngine();

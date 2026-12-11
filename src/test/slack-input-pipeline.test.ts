@@ -8,7 +8,7 @@ vi.mock("../harness/jev.js", async () => {
   const actual = await vi.importActual<typeof import("../harness/jev.js")>("../harness/jev.js");
   return { ...actual, evaluateWithJev: (...args: unknown[]) => evaluateWithJevMock(...args) };
 });
-import type { MessagingEventHandler } from "../types.js";
+import type { MessagingEventHandler } from "../runtime/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";

@@ -6,7 +6,7 @@ import type { EventStore } from "../events/types.js";
 import { createMikanTools } from "../harness/tools/index.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import type { ConversationResponder } from "../types.js";
+import type { ConversationResponder } from "../runtime/types.js";
 import { runTestTool } from "./tool-api.js";
 
 const address = createOfficeAddress("slack", "C1");

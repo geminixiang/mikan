@@ -1,11 +1,11 @@
-import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../types.js";
+import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import type {
   MessagingBot,
   MessagingEventHandler,
   MessagingInfo,
   ConversationEvent,
-} from "../../types.js";
+} from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { resolveChatSessionKey } from "../../sessions/session-key.js";
 import { MessagingQueueMap, splitText } from "../shared.js";

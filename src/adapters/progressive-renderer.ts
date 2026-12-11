@@ -1,4 +1,4 @@
-import type { ConversationResponder, ReplaceResponseOptions } from "../types.js";
+import type { ConversationResponder, ReplaceResponseOptions } from "../runtime/types.js";
 import * as log from "../log.js";
 import { createChatResponseErrorReporter, splitText } from "./shared.js";
 import type {

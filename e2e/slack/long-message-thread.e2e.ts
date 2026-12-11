@@ -6,7 +6,7 @@ import { SlackMessagingBot } from "../../src/adapters/slack/bot.js";
 import { createSlackAdapters } from "../../src/adapters/slack/context.js";
 import type { SlackResponderBot } from "../../src/adapters/slack/types.js";
 import { createOfficeAddress, createWorkspace } from "../../src/office/index.js";
-import type { MessagingEventHandler } from "../../src/types.js";
+import type { MessagingEventHandler } from "../../src/runtime/types.js";
 import { assertBotTokenShape } from "./helpers/env.js";
 import { loadContextOrSkip } from "./helpers/client.js";
 import { fetchThreadMessages, postMessage } from "./helpers/slack.js";

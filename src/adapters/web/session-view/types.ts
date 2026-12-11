@@ -1,6 +1,7 @@
 import type { Office } from "../../../office/types.js";
 import type { RunEventHub } from "../../../harness/run-events.js";
-import type { MessagingEventHandler, MessagingBot, PlatformName } from "../../../types.js";
+import type { MessagingEventHandler, MessagingBot } from "../../../runtime/types.js";
+import type { PlatformName } from "../../../office/types.js";
 import type { TokenRecord } from "../types.js";
 
 export interface SessionViewInteractiveOptions {

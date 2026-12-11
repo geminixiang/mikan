@@ -7,9 +7,9 @@ import type {
   ConversationEvent,
   ConversationMessage,
   MessagingEventHandler,
-  OfficeAddress,
-  PinnedDirectory,
-} from "../types.js";
+} from "../runtime/types.js";
+import type { OfficeAddress } from "../office/types.js";
+import type { PinnedDirectory } from "../infrastructure/types.js";
 import { createConversationMessage, sameOffice } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import type { Office } from "../office/types.js";

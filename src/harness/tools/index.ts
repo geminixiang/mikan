@@ -1,6 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createAttachTool, normalizeAttachRuntimePath, withStagedRuntimeFile } from "./attach.js";
-import type { SandboxResourceController } from "../../types.js";
+import type { SandboxResourceController } from "../../sandbox/types.js";
 import type { EventStore, BackgroundJobSink } from "../../events/types.js";
 import { posix } from "node:path";
 import { officeKey } from "../../office/index.js";

@@ -1,7 +1,7 @@
 import type { BlockList } from "node:net";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TSchema } from "typebox";
-import type { ConversationMessage, ConversationResponder } from "../../types.js";
+import type { ConversationMessage, ConversationResponder } from "../../runtime/types.js";
 
 interface PlatformToolRunContext {
   conversationId: string;

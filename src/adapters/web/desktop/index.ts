@@ -5,7 +5,7 @@ import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as log from "../../../log.js";
 import type { OfficeDesktop } from "../../../sandbox/desktop.js";
-import type { DesktopTokenCreateOptions } from "../../../types.js";
+import type { DesktopTokenCreateOptions } from "../types.js";
 import { errorMessage } from "../../../unknown-values.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import { renderDesktopPage } from "./page.js";

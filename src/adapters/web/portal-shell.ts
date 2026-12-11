@@ -88,7 +88,7 @@ export function readRawBody(
   });
 }
 
-import type { PortalShellOptions } from "../../types.js";
+import type { PortalShellOptions } from "./types.js";
 import type { StatusPageOptions } from "./types.js";
 
 type PortalView = "admin" | "session" | "vault";

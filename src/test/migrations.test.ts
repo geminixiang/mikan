@@ -34,7 +34,7 @@ import {
 } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { slackConversationAutoReplyMode } from "../settings/index.js";
-import type { PlatformName } from "../types.js";
+import type { PlatformName } from "../office/types.js";
 
 let root: string;
 let workspaceRoot: string;

@@ -1,18 +1,17 @@
 import type { McpServerConfig, RunEventPublisher } from "../harness/types.js";
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
-import type { CreateRunnerOptions, PiAgentWrapper, PlatformTrustModel } from "../types.js";
-import type {
-  MessagingBot,
-  ConversationContext,
-  ConversationEvent,
-  GlobalRunnerCacheControl,
-  MessagingEventHandler,
-  OfficeAddress,
-  RunnerCacheControl,
-} from "../types.js";
+import type { CreateRunnerOptions, PiAgentWrapper } from "../harness/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import type { CommandServices } from "../adapters/commands/types.js";
 import type { MikanModels } from "../harness/models.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
+import type {
+  ConversationKind,
+  RunAnswer,
+  ConversationLogMessage,
+  Office,
+} from "../office/types.js";
+import type { SessionStore } from "../sessions/session-store.js";
 
 export type RunnerFactory = (options: CreateRunnerOptions) => Promise<PiAgentWrapper>;
 
@@ -64,4 +63,219 @@ export interface ConversationRuntime
   extends MessagingEventHandler, RunnerCacheControl, GlobalRunnerCacheControl {
   runSession(options: RunSessionOptions): Promise<void>;
   shutdown(timeoutMs?: number): Promise<void>;
+}
+
+export type PlatformTrustModel = "membership" | "open-trigger";
+
+export interface ConversationMessage {
+  id: string;
+  address: OfficeAddress;
+  sessionKey: string;
+  conversationKind: ConversationKind;
+  userId: string;
+  userName?: string;
+  text: string;
+  attachments?: { name: string; localPath: string }[];
+  threadTs?: string;
+  requestId?: string;
+  authority?: SenderAuthority;
+  senderDirectConversationId?: string;
+}
+
+export type SenderAuthority = "own_message" | "platform_action";
+
+export interface ReplaceResponseOptions {
+  createOverflowLink?: () => string;
+  final?: boolean;
+  suggestions?: readonly string[];
+}
+
+export interface ConversationResponder {
+  readonly showsPartialAnswer?: boolean;
+  respond(text: string): Promise<void>;
+  replaceResponse(text: string, options?: ReplaceResponseOptions): Promise<void>;
+  respondDiagnostic(text: string, options?: { style?: "muted" | "error" }): Promise<void>;
+  setTyping(isTyping: boolean): Promise<void>;
+  setWorking(working: boolean): Promise<void>;
+  uploadFile(filePath: string, title?: string): Promise<void>;
+  react?(emoji: string): Promise<void>;
+  deleteResponse(): Promise<void>;
+}
+
+export interface MessagingInfo {
+  name: string;
+  connectorScope?: string;
+  formattingGuide: string;
+  channels: { id: string; name: string }[];
+  users: { id: string; userName: string; displayName: string }[];
+  trustModel?: PlatformTrustModel;
+  continuesInterruptedRuns?: boolean;
+  showsSuggestedReplies?: boolean;
+  diagnostics?: {
+    showUsageSummary?: boolean;
+  };
+}
+
+export interface ConversationEvent {
+  type: string;
+  address: OfficeAddress;
+  conversationKind: ConversationKind;
+  ts: string;
+  thread_ts?: string;
+  user: string;
+  text: string;
+  attachments?: { name: string; localPath: string }[];
+  sessionKey?: string;
+  requestId?: string;
+  authority?: SenderAuthority;
+}
+
+export interface MessagingBot {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  postMessage(channel: string, text: string): Promise<string>;
+  updateMessage(channel: string, ts: string, text: string): Promise<void>;
+  postInThread?(channel: string, threadTs: string, text: string): Promise<string>;
+  logBotResponse?(
+    channel: string,
+    text: string,
+    ts: string,
+    threadTs?: string,
+    extra?: { answer?: RunAnswer },
+  ): void;
+  enqueueEvent(event: ConversationEvent): boolean;
+  conversationKindOf(conversationId: string): ConversationKind;
+  directConversationIdOf?(userId: string): Promise<string | undefined>;
+  getMessagingInfo(): MessagingInfo;
+  postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;
+  postPrivateDiagnostic?(
+    conversationId: string,
+    userId: string,
+    text: string,
+    options?: { style?: "muted" | "error" },
+  ): Promise<void>;
+}
+
+export interface ConversationContext {
+  address: OfficeAddress;
+  message: ConversationMessage;
+  responder: ConversationResponder;
+  platform: MessagingInfo;
+}
+
+export interface RunningSession {
+  address: OfficeAddress;
+  sessionKey: string;
+  startedAt: number;
+  lastActivityAt?: number;
+}
+
+export interface HandleCompactCommandOptions {
+  address: OfficeAddress;
+  sessionKey: string;
+  platform: MessagingInfo;
+  instructions?: string;
+}
+
+export interface HandleNewCommandOptions {
+  bot: MessagingBot;
+  message: ConversationMessage;
+}
+
+export interface MessagingEventHandler {
+  isRunning(address: OfficeAddress, sessionKey: string): boolean;
+  getRunningSessions(): RunningSession[];
+  handleEvent(
+    event: ConversationEvent,
+    bot: MessagingBot,
+    context: ConversationContext,
+  ): Promise<void>;
+  handleStop(
+    address: OfficeAddress,
+    sessionKey: string,
+    bot: MessagingBot,
+    replyThreadTs?: string,
+  ): Promise<void>;
+  forceStop(address: OfficeAddress, sessionKey: string): void;
+  handleNewCommand(options: HandleNewCommandOptions): Promise<void>;
+}
+
+export interface ActorContext {
+  address: OfficeAddress;
+  userId: string;
+  trustModel?: PlatformTrustModel;
+  senderDirectConversationId?: string;
+}
+
+export interface RunnerCacheControl {
+  refreshConversation(address: OfficeAddress): boolean;
+}
+
+export interface GlobalRunnerCacheControl {
+  refreshAllConversations(): { busy: OfficeAddress[] };
+}
+
+export interface ResolveSessionKeyOptions {
+  conversationId: string;
+  conversationKind: ConversationKind;
+  messageId: string;
+  threadTs?: string;
+  persistentTopLevel?: boolean;
+  scopeDirectThreads?: boolean;
+}
+
+export const RUN_CAUSE_CUSTOM_TYPE = "mikan.run_cause";
+
+export interface ThreadRootMessage {
+  text?: string;
+  userName?: string;
+  user?: string;
+}
+
+export interface ResolvedSessionScope {
+  threadRootMessage: ThreadRootMessage | null;
+}
+
+export interface LogRecord {
+  message: ConversationLogMessage;
+  index: number;
+}
+
+export interface ChatHistorySyncOptions {
+  isCommandText: (text: string) => boolean;
+  recentDays?: number;
+  maxTopLevelMessages?: number;
+  now?: () => Date;
+}
+
+export interface ResolveChatSessionScopeOptions {
+  office: Office;
+  sessionKey: string;
+  currentMessageId?: string;
+}
+
+export interface SyncChatSessionOptions {
+  office: Office;
+  sessionKey: string;
+  sessionManager: SessionStore;
+  currentMessageId?: string;
+}
+
+export interface ResetChatSessionOptions {
+  office: Office;
+  sessionKey: string;
+}
+
+export interface RegisterThreadSessionOptions {
+  office: Office;
+  sessionKey: string;
+}
+
+export interface ThreadBootstrapWaitOptions {
+  parentSessionKey: string;
+  sessionKey: string;
+  hasThreadSession: () => Promise<boolean>;
+  isParentRunning: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+  pollMs?: number;
 }

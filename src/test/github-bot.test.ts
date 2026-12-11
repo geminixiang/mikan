@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
-import type { MessagingEventHandler, OfficeAddress } from "../types.js";
+import type { MessagingEventHandler } from "../runtime/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import { conversationIdOf } from "../sessions/session-key.js";
 import { GithubMessagingBot } from "../adapters/github/bot.js";
 import {

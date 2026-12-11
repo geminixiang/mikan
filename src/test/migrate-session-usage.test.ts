@@ -8,7 +8,7 @@ import type { MigrationContext } from "../migrations/types.js";
 import { OfficeRegistry, createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { RUN_CAUSE_CUSTOM_TYPE } from "../sessions/types.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 
 let stateDir: string;
 let office: Office;

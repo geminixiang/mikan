@@ -1,6 +1,6 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { type Static, Type } from "typebox";
-import type { ConversationKind } from "../../types.js";
+import type { ConversationKind } from "../../office/types.js";
 import {
   buildEventPayload,
   EventTypeSchema,

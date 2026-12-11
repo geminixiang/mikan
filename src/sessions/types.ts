@@ -1,5 +1,3 @@
-import type { Office } from "../office/types.js";
-import type { ConversationKind } from "../types.js";
 import type { Message, Models, Usage } from "@earendil-works/pi-ai";
 import type {
   Conversation,
@@ -9,17 +7,6 @@ import type {
   Registry,
 } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { ConversationLogMessage } from "../types.js";
-import type { SessionStore } from "./session-store.js";
-
-export interface ResolveSessionKeyOptions {
-  conversationId: string;
-  conversationKind: ConversationKind;
-  messageId: string;
-  threadTs?: string;
-  persistentTopLevel?: boolean;
-  scopeDirectThreads?: boolean;
-}
 
 export interface SessionHarnessBinding {
   models: Models;
@@ -85,8 +72,6 @@ export interface SessionSpend {
   updatedAt: number;
 }
 
-export const RUN_CAUSE_CUSTOM_TYPE = "mikan.run_cause";
-
 export interface SessionInspection {
   getHeader(): SessionHeader;
   getEntries(): Promise<SessionEntry[]>;
@@ -98,16 +83,6 @@ export interface SessionHeader {
   id: string;
   createdAt: number;
   parentSessionId?: string;
-}
-
-export interface ThreadRootMessage {
-  text?: string;
-  userName?: string;
-  user?: string;
-}
-
-export interface ResolvedSessionScope {
-  threadRootMessage: ThreadRootMessage | null;
 }
 
 export interface SessionListing {
@@ -131,48 +106,4 @@ export interface ImportedSession {
   root: boolean;
   name: string | undefined;
   entries: ImportedSessionEntry[];
-}
-
-export interface LogRecord {
-  message: ConversationLogMessage;
-  index: number;
-}
-
-export interface ChatHistorySyncOptions {
-  isCommandText: (text: string) => boolean;
-  recentDays?: number;
-  maxTopLevelMessages?: number;
-  now?: () => Date;
-}
-
-export interface ResolveChatSessionScopeOptions {
-  office: Office;
-  sessionKey: string;
-  currentMessageId?: string;
-}
-
-export interface SyncChatSessionOptions {
-  office: Office;
-  sessionKey: string;
-  sessionManager: SessionStore;
-  currentMessageId?: string;
-}
-
-export interface ResetChatSessionOptions {
-  office: Office;
-  sessionKey: string;
-}
-
-export interface RegisterThreadSessionOptions {
-  office: Office;
-  sessionKey: string;
-}
-
-export interface ThreadBootstrapWaitOptions {
-  parentSessionKey: string;
-  sessionKey: string;
-  hasThreadSession: () => Promise<boolean>;
-  isParentRunning: () => boolean;
-  sleep?: (ms: number) => Promise<void>;
-  pollMs?: number;
 }

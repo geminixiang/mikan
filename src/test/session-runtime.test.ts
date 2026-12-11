@@ -13,7 +13,7 @@ import type {
   ConversationEvent,
   ConversationResponder,
   MessagingInfo,
-} from "../types.js";
+} from "../runtime/types.js";
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
@@ -22,7 +22,7 @@ import { createSlackAdapters } from "../adapters/slack/context.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
 import { createRunner } from "../harness/runner.js";
 import type { RunnerFactory } from "../runtime/types.js";
-import type { PiAgentWrapper } from "../types.js";
+import type { PiAgentWrapper } from "../harness/types.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import { runtimeServices } from "./runtime-services.js";

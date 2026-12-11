@@ -1,5 +1,5 @@
 import { isJobRunId } from "../../events/jobs.js";
-import type { ConversationContext } from "../../types.js";
+import type { ConversationContext } from "../../runtime/types.js";
 import { parseGithubConversationId } from "../../office/index.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { createEventMessage, persistentTopLevelSessionKey } from "../shared.js";

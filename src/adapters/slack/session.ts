@@ -4,7 +4,7 @@ import {
   makeThreadSessionKey,
   threadSuffixOf,
 } from "../../sessions/session-key.js";
-import type { ConversationKind, OfficeAddress } from "../../types.js";
+import type { ConversationKind, OfficeAddress } from "../../office/types.js";
 import type { SlackAdapterSessionPlan, SlackEventAnchorRunPlan, SlackSessionRef } from "./types.js";
 
 interface SlackSessionEventLike {

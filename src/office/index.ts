@@ -2,15 +2,14 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
 import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { ConversationEvent, ConversationMessage } from "../runtime/types.js";
 import type {
-  ConversationEvent,
-  ConversationMessage,
   OfficeAddress,
   OfficeKey,
   OfficeRecord,
   OfficeRegistryState,
   PlatformName,
-} from "../types.js";
+} from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
 import { atomicWritePrivateFile, readTextFileIfExists } from "../file-guards.js";
 import { isRecord } from "../unknown-values.js";

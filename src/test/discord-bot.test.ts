@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChannelType, Collection, Events, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { MessagingEventHandler } from "../types.js";
+import type { MessagingEventHandler } from "../runtime/types.js";
 import {
   createConversationEvent,
   createOfficeAddress,

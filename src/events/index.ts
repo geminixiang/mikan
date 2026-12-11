@@ -1,4 +1,4 @@
-import type { OfficeAddress } from "../types.js";
+import type { OfficeAddress } from "../office/types.js";
 
 import type {
   EventPayload,

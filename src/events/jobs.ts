@@ -7,7 +7,8 @@ import {
   readSmallTextFileNoFollowIfExists,
   readJsonSchemaFileIfExists,
 } from "../file-guards.js";
-import type { PinnedDirectory, MessagingBot } from "../types.js";
+import type { PinnedDirectory } from "../infrastructure/types.js";
+import type { MessagingBot } from "../runtime/types.js";
 import * as log from "../log.js";
 import { createConversationEvent, listRegisteredOffices } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";

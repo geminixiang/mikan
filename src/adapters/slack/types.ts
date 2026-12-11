@@ -1,5 +1,6 @@
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
-import type { Attachment, ConversationKind, OfficeAddress, SenderAuthority } from "../../types.js";
+import type { Attachment, ConversationKind, OfficeAddress } from "../../office/types.js";
+import type { SenderAuthority } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 

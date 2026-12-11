@@ -1,4 +1,4 @@
-import type { ConversationLogMessage, RunAnswer } from "../../types.js";
+import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { SessionStore } from "../../sessions/session-store.js";
 import { continuedRunId } from "../../harness/continued-run.js";
@@ -13,11 +13,9 @@ import type {
   ConversationEvent,
   MessagingEventHandler,
   ConversationResponder,
-  ConversationKind,
   MessagingInfo,
-  OfficeAddress,
-  Attachment,
-} from "../../types.js";
+} from "../../runtime/types.js";
+import type { ConversationKind, OfficeAddress, Attachment } from "../../office/types.js";
 import {
   createConversationEvent,
   createConversationMessage,

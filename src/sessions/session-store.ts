@@ -49,8 +49,8 @@ import type {
   SessionSpend,
   ResponseUsage,
 } from "./types.js";
-import { RUN_CAUSE_CUSTOM_TYPE } from "./types.js";
-import type { ConversationEvent, SenderAuthority } from "../types.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
+import type { ConversationEvent, SenderAuthority } from "../runtime/types.js";
 import { loadMcpTools } from "../harness/mcp.js";
 import { addUsage, createEmptyUsage, sumUsageState } from "../harness/session.js";
 import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harness/types.js";

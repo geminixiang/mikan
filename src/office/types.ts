@@ -1,4 +1,4 @@
-import type { ContainerMount, OfficeAddress, OfficeKey, WorkspaceVisibility } from "../types.js";
+import type { ContainerMount } from "../sandbox/types.js";
 
 export interface GithubConversationRef {
   owner: string;
@@ -45,4 +45,61 @@ export interface WorkspaceProjection {
   mounts: ContainerMount[];
   readableConversationIds: string[];
   promptSources: WorkspacePromptSources;
+}
+
+export type ConversationKind = "direct" | "shared";
+
+export type PlatformName = "slack" | "discord" | "telegram" | "github";
+
+export interface OfficeAddress {
+  readonly platform: PlatformName;
+  readonly conversationId: string;
+}
+
+export type OfficeKey = string & { readonly __brand: "OfficeKey" };
+
+export interface OfficeRecord {
+  readonly platform: PlatformName;
+  readonly conversationId: string;
+  readonly recordedAt: string;
+}
+
+export interface OfficeRegistryState {
+  readonly version: 1;
+  readonly offices: readonly OfficeRecord[];
+}
+
+export type WorkspaceVisibility = "public" | "private";
+
+export interface RunAnswer {
+  replyTo: string;
+  sessionKey: string;
+}
+
+export type LoggedAttachment = Attachment | { name: string; localPath: string };
+
+export interface ConversationLogMessage {
+  date?: string;
+  ts?: string;
+  threadTs?: string;
+  replyTo?: string;
+  sessionKey?: string;
+  user?: string;
+  userName?: string;
+  displayName?: string;
+  text?: string;
+  attachments?: LoggedAttachment[];
+  isMessagingBot?: boolean;
+  platform?: PlatformName;
+  slackBlocks?: object[];
+  slackInteraction?: Record<string, unknown>;
+  suggestions?: readonly string[];
+  botId?: string;
+  appId?: string;
+  subtype?: string;
+}
+
+export interface Attachment {
+  original: string;
+  localPath: string;
 }

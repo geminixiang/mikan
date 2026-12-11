@@ -1,7 +1,8 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync, lstatSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { ConversationMessage, PinnedDirectory } from "../types.js";
+import type { ConversationMessage } from "../runtime/types.js";
+import type { PinnedDirectory } from "../infrastructure/types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";

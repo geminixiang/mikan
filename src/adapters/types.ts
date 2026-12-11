@@ -1,14 +1,16 @@
 import type {
   Attachment,
+  ConversationLogMessage,
+  LoggedAttachment,
+  OfficeAddress,
+  PlatformName,
+} from "../office/types.js";
+import type {
   MessagingBot,
   ConversationContext,
   ConversationEvent,
-  ConversationLogMessage,
-  LoggedAttachment,
   MessagingEventHandler,
-  OfficeAddress,
-  PlatformName,
-} from "../types.js";
+} from "../runtime/types.js";
 
 export type ChatResponseErrorOperation =
   | "respond"
