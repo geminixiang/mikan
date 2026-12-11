@@ -18,6 +18,8 @@ export function renderArchitecture(tomlText) {
     "An arrow points from a consumer to the owner whose contract it uses, labelled with the concepts.",
     `Only \`${map.composition_root}\` may wire concrete implementations across blocks.`,
     "Every product block may use Infrastructure's contract; Infrastructure uses no product block.",
+    `Only \`${map.config_reader}\` reads the process environment; other code receives typed configuration.`,
+    "A planned operation is approved but has no symbol yet: it grants no import.",
     "",
     "```mermaid",
     "flowchart LR",
@@ -29,7 +31,9 @@ export function renderArchitecture(tomlText) {
     for (const owner of block.consumes) {
       const concepts = map.concepts
         .filter((concept) => concept.owner === owner && concept.consumers.includes(block.id))
-        .map((concept) => concept.name);
+        .map((concept) =>
+          concept.contract.length > 0 ? concept.name : `${concept.name} (planned)`,
+        );
       const label = concepts.length > 0 ? concepts.join(", ") : "no contract yet";
       lines.push(`  ${block.id} -->|${label}| ${owner}`);
     }
@@ -50,12 +54,12 @@ export function renderArchitecture(tomlText) {
     "",
     "## Concepts",
     "",
-    "| Concept | Owner | Meaning | Consumers | Contract | Tests |",
-    "| --- | --- | --- | --- | --- | --- |",
+    "| Concept | Owner | Meaning | Consumers | Contract | Planned, not importable | Tests |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
   );
   for (const concept of map.concepts) {
     lines.push(
-      `| ${cell(concept.name)} | ${cell(name(concept.owner))} | ${cell(concept.meaning)} | ${concept.consumers.map(name).join(", ")} | ${code(concept.contract)} | ${code(concept.tests)} |`,
+      `| ${cell(concept.name)} | ${cell(name(concept.owner))} | ${cell(concept.meaning)} | ${concept.consumers.length > 0 ? concept.consumers.map(name).join(", ") : "composition root"} | ${code(concept.contract) || "none yet"} | ${code(concept.planned ?? []) || "none"} | ${code(concept.tests)} |`,
     );
   }
   const allowances = map.allowances ?? [];

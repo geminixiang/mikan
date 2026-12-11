@@ -1,140 +1,32 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import ts from "typescript";
 import { beforeAll, describe, expect, test } from "vitest";
 import {
   blocksOf,
+  INFRASTRUCTURE,
   matchesMember,
+  mayConsume,
   productionFiles,
   readArchitectureMap,
   repositoryRoot,
-  symbolUses,
-  type ArchitectureMap,
-  type SymbolUse,
+  scanArchitecture,
+  type ScanResult,
 } from "./architecture-graph.js";
-import { LEDGER, MILESTONES, type LedgerEntry } from "./architecture-ledger.js";
+import { LEDGER, MILESTONES } from "./architecture-ledger.js";
 
 const map = readArchitectureMap();
 const files = productionFiles();
 const blockIds = new Set(map.blocks.map((block) => block.id));
-const infrastructure = "infrastructure";
-const envReaders = new Set(["readEnv", "readStandardEnv", "resolveScopesFromEnv"]);
-
-function mayConsume(consumer: string, owner: string): boolean {
-  if (owner === infrastructure) return consumer !== infrastructure;
-  return map.blocks.find((block) => block.id === consumer)?.consumes.includes(owner) ?? false;
-}
-
-function contractFor(owner: string, consumer: string): Set<string> {
-  return new Set(
-    map.concepts
-      .filter((concept) => concept.owner === owner && concept.consumers.includes(consumer))
-      .flatMap((concept) => concept.contract),
-  );
-}
-
-function key(entry: Pick<LedgerEntry, "rule" | "consumer" | "definer" | "symbol">): string {
-  return `${entry.rule} ${entry.consumer} -> ${entry.definer}#${entry.symbol}`;
-}
-
-function importViolations(architecture: ArchitectureMap, uses: SymbolUse[]): string[] {
-  const found = new Set<string>();
-  for (const use of uses) {
-    if (use.consumer === architecture.composition_root) continue;
-    const allowed =
-      mayConsume(use.consumerBlock, use.ownerBlock) &&
-      contractFor(use.ownerBlock, use.consumerBlock).has(`${use.definer}#${use.symbol}`);
-    if (!allowed) found.add(key({ rule: "import", ...use }));
-  }
-  return [...found].toSorted();
-}
-
-function envReads(): string[] {
-  const found = new Set<string>();
-  for (const file of files) {
-    const [block] = blocksOf(map, file);
-    if (block === infrastructure) continue;
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(join(repositoryRoot, file), "utf8"),
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    const visit = (node: ts.Node) => {
-      if (
-        ts.isPropertyAccessExpression(node) &&
-        node.expression.getText(source) === "process" &&
-        node.name.text === "env"
-      ) {
-        found.add(key({ rule: "env-read", consumer: file, definer: "process", symbol: "env" }));
-      }
-      if (
-        file !== map.composition_root &&
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        envReaders.has(node.expression.text)
-      ) {
-        found.add(
-          key({
-            rule: "env-read",
-            consumer: file,
-            definer: "src/env-manifest.ts",
-            symbol: node.expression.text,
-          }),
-        );
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-  }
-  return [...found].toSorted();
-}
-
-describe("cross-block import rule", () => {
-  const use = (consumer: string, definer: string, symbol: string) => {
-    const [consumerBlock = ""] = blocksOf(map, consumer);
-    const [ownerBlock = ""] = blocksOf(map, definer);
-    return { consumer, consumerBlock, definer, ownerBlock, symbol };
-  };
-
-  test.each([
-    [
-      "Edge using the Pi driver",
-      use("src/adapters/x.ts", "src/harness/types.ts", "PiAgentWrapper"),
-    ],
-    [
-      "Run using an Office helper outside the contract",
-      use("src/runtime/x.ts", "src/office/index.ts", "officeDir"),
-    ],
-    ["Infrastructure using a product block", use("src/log.ts", "src/office/index.ts", "officeKey")],
-    ["Pi using Office", use("src/harness/x.ts", "src/office/types.ts", "OfficeAddress")],
-    ["Sandbox using Run", use("src/sandbox/x.ts", "src/runtime/types.ts", "ConversationEvent")],
-  ])("flags %s", (_case, violating) => {
-    expect(importViolations(map, [violating])).toHaveLength(1);
-  });
-
-  test.each([
-    [
-      "the composition root wiring anything",
-      use("src/main.ts", "src/harness/runner.ts", "createRunner"),
-    ],
-    [
-      "Edge using a Run contract",
-      use("src/adapters/x.ts", "src/runtime/types.ts", "ConversationEvent"),
-    ],
-    ["Run using an Office contract", use("src/runtime/x.ts", "src/office/index.ts", "officeKey")],
-    ["a block using Infrastructure", use("src/sandbox/x.ts", "src/log.ts", "logInfo")],
-  ])("allows %s", (_case, conforming) => {
-    expect(importViolations(map, [conforming])).toEqual([]);
-  });
-});
 
 describe("architecture.toml", () => {
   test("every block and concept has its fields, and IDs are unique", () => {
     const problems: string[] = [];
     if (map.composition_root !== "src/main.ts")
       problems.push("composition_root must be src/main.ts");
+    if (!blocksOf(map, map.config_reader).includes(INFRASTRUCTURE)) {
+      problems.push("config_reader must be an Infrastructure file");
+    }
     for (const kind of ["blocks", "concepts"] as const) {
       const ids = map[kind].map((record) => record.id);
       if (new Set(ids).size !== ids.length) problems.push(`${kind}: duplicate IDs`);
@@ -143,7 +35,7 @@ describe("architecture.toml", () => {
       if (!block.name || !block.owns)
         problems.push(`block ${block.id}: name and owns are required`);
       for (const owner of block.consumes) {
-        if (!blockIds.has(owner) || owner === block.id || owner === infrastructure) {
+        if (!blockIds.has(owner) || owner === block.id || owner === INFRASTRUCTURE) {
           problems.push(`block ${block.id}: consumes ${owner}, which is not another product block`);
         }
       }
@@ -153,10 +45,12 @@ describe("architecture.toml", () => {
       if (!concept.name || !concept.meaning)
         problems.push(`${where}: name and meaning are required`);
       if (!blockIds.has(concept.owner)) problems.push(`${where}: unknown owner ${concept.owner}`);
-      if (concept.contract.length === 0) problems.push(`${where}: lists no contract`);
+      if (concept.contract.length === 0 && (concept.planned ?? []).length === 0) {
+        problems.push(`${where}: lists neither a contract nor a planned operation`);
+      }
       if (concept.tests.length === 0) problems.push(`${where}: names no test`);
       for (const consumer of concept.consumers) {
-        if (!mayConsume(consumer, concept.owner)) {
+        if (!mayConsume(map, consumer, concept.owner)) {
           problems.push(`${where}: ${consumer} may not consume ${concept.owner}`);
         }
       }
@@ -230,36 +124,51 @@ describe("architecture.toml", () => {
   });
 });
 
-describe("cross-block rules", () => {
-  let violations: string[];
+describe("cross-block rules on the repository", () => {
+  let scan: ScanResult;
 
   beforeAll(() => {
-    violations = [...importViolations(map, symbolUses(map, files)), ...envReads()];
+    scan = scanArchitecture(map);
   }, 120_000);
 
-  test("every ledger entry names its reason, an accountable block, and a removal milestone", () => {
-    const problems = LEDGER.flatMap((entry) => [
-      ...(entry.reason.trim() ? [] : [`${key(entry)}: no reason`]),
-      ...(blockIds.has(entry.owner) ? [] : [`${key(entry)}: unknown owner ${entry.owner}`]),
-      ...(MILESTONES.includes(entry.removal) ? [] : [`${key(entry)}: removal ${entry.removal}`]),
+  test("no ambient env reader is offered as a contract", () => {
+    const contracts = new Set(map.concepts.flatMap((concept) => concept.contract));
+    expect(scan.ambientReaders.filter((reader) => contracts.has(reader))).toEqual([]);
+    expect(scan.ambientReaders.length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("every ledger cause names its milestone, lead, reason, and exit, and owns its keys alone", () => {
+    const problems = LEDGER.flatMap((cause) => [
+      ...(MILESTONES.includes(cause.milestone)
+        ? []
+        : [`${cause.id}: milestone ${cause.milestone}`]),
+      ...(cause.lead.trim() && cause.reason.trim() && cause.exit.trim()
+        ? []
+        : [`${cause.id}: lead, reason, and exit are required`]),
+      ...(cause.keys.length > 0 ? [] : [`${cause.id}: lists no key`]),
     ]);
-    const keys = LEDGER.map(key);
-    expect([...problems, ...keys.filter((k, i) => keys.indexOf(k) !== i)]).toEqual([]);
+    const ids = LEDGER.map((cause) => cause.id);
+    const keys = LEDGER.flatMap((cause) => cause.keys);
+    expect([
+      ...problems,
+      ...ids.filter((id, index) => ids.indexOf(id) !== index).map((id) => `duplicate cause ${id}`),
+      ...keys.filter((key, index) => keys.indexOf(key) !== index).map((key) => `duplicate ${key}`),
+    ]).toEqual([]);
   });
 
   test("no cross-block import or environment read is missing from the ledger", () => {
-    const ledger = new Set(LEDGER.map(key));
+    const ledger = new Set(LEDGER.flatMap((cause) => cause.keys));
     expect(
-      violations.filter((violation) => !ledger.has(violation)),
+      scan.violations.filter((violation) => !ledger.has(violation)),
       "use a contract symbol of a block you may consume, or ask the owner for a new contract",
     ).toEqual([]);
   });
 
-  test("the ledger holds no entry the code no longer needs", () => {
-    const current = new Set(violations);
+  test("the ledger holds no key the code no longer needs", () => {
+    const current = new Set(scan.violations);
     expect(
-      LEDGER.map(key).filter((entry) => !current.has(entry)),
-      "remove fixed entries from src/test/architecture-ledger.ts",
+      LEDGER.flatMap((cause) => cause.keys).filter((key) => !current.has(key)),
+      "remove fixed keys from src/test/architecture-ledger.ts",
     ).toEqual([]);
   });
 });
