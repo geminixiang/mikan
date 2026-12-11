@@ -1,0 +1,126 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, expect, vi,onTestFinished } from "vitest";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { mountLiveReceipts } from "../runtime/live-receipts.js";
+import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
+import { createIdentity } from "../identity/index.js";
+import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
+
+test.each(["live", "recovered"] as const)(
+  "%s delivery retries without leaving execution current",
+  async mode => {
+    const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
+      path = join(root, "journal.db");
+    const journals: ReturnType<typeof startTurnJournal>[] = [];
+    onTestFinished(() => {
+      for (const j of journals) j.close();
+      rmSync(root, { force: true, recursive: true });
+    });
+    const unsettled = () => {
+      const db = new DatabaseSync(path);
+      try {
+        return db.prepare("SELECT count(*) AS n FROM turns WHERE settled IS NULL").get()!.n;
+      } finally {
+        db.close();
+      }
+    };
+    let isCurrent!: () => boolean;
+    const consume = vi.fn();
+    const sent: { channel: string; thread_ts?: string; text?: string }[] = [];
+    const seen: boolean[] = [];
+    async function boot() {
+      const journal = startTurnJournal(path);
+      journals.push(journal);
+      let receive!: (args: SlackSocketEventArgs) => unknown;
+      let commit!: () => Promise<void>;
+      const source = await listenSlackReceipts({
+        socket: {
+          on: (_event, fn) => {
+            receive = fn;
+          },
+        },
+        publishFiles: async () => [],
+        web: {
+          auth: { test: async () => ({ ok: true, team_id: "T", user_id: "bot" }) },
+          users: {
+            info: async () => ({
+              ok: true,
+              user: { id: "U", team_id: "T", is_bot: false, is_app_user: false },
+            }),
+          },
+          conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "U" } }) },
+          chat: {
+            postMessage: async (msg) => {
+              sent.push({ channel: msg.channel, thread_ts: msg.thread_ts, text: msg.text });
+              seen.push(isCurrent());
+              if (sent.length === 1) throw new Error("delivery unavailable");
+              return { ok: true };
+            },
+          },
+        },
+      });
+      const identity = createIdentity({
+        evidence: source.evidence,
+        hostRecords: journal.facts,
+        clock: Date.now,
+      });
+      const ready = mountLiveReceipts({
+        source,
+        journal,
+        ...identity,
+        queue: (fn) => {
+          commit = fn;
+        },
+        consume: async (_input, run) => {
+          isCurrent = run.current;
+          consume(run.recovered);
+          return "result";
+        },
+      });
+      return {
+        journal,
+        ready,
+        commit: () => commit(),
+        admit: () =>
+          receive({
+            body: { team_id: "T" },
+            event: {
+              type: "message",
+              channel_type: "im",
+              channel: "D",
+              user: "U",
+              ts: "2",
+              thread_ts: "1",
+              text: "work",
+            },
+            ack: async () => {},
+          }),
+      };
+    }
+    const first = await boot();
+    await first.ready;
+    await first.admit();
+    if (mode === "live") await first.commit().catch(() => {});
+    else {
+      first.journal.close();
+      const second = await boot();
+      await second.ready.catch(() => {});
+    }
+    expect(unsettled()).toBe(0);
+    expect(seen).toEqual([false]);
+    journals.at(-1)!.close();
+    const retry = await boot();
+    await retry.ready;
+    expect(sent).toEqual(Array(2).fill({ channel: "D", thread_ts: "1", text: "result" }));
+    expect(seen).toEqual([false, false]);
+    expect(consume.mock.calls).toEqual([[mode === "recovered"]]);
+    retry.journal.close();
+    const last = await boot();
+    await last.ready;
+    expect(sent).toHaveLength(2);
+    expect(consume).toHaveBeenCalledTimes(1);
+  },
+);
