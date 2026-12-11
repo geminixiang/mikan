@@ -1,4 +1,4 @@
-import type { PublicConnection } from "../public-occurrence.js";
+import type { PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
 import type { Api, BotError } from "grammy";
 import type { CallbackQuery, Message } from "grammy/types";

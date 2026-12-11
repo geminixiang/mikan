@@ -12,6 +12,16 @@ import type {
 } from "../runtime/types.js";
 
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
+import type { PublicInput } from "../runtime/types.js";
+declare const occurrence: unique symbol;
+export interface PublicOccurrence {
+  readonly [occurrence]: true;
+}
+type PublicFacts = Readonly<PublicInput & { platform: PlatformName; installation: string }>;
+type PublicLookup = (actual: PublicOccurrence) => PublicFacts | undefined;
+export type PublicConnection = (source: {
+  lookup: PublicLookup;
+}) => (actual: PublicOccurrence) => () => Promise<void>;
 export interface NativeDelivery {
   text: string;
   thread: string | null;

@@ -9,6 +9,7 @@ import type { MikanModels } from "../harness/models.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type {
   ConversationKind,
+  PublishedAttachment,
   RunAnswer,
   ConversationLogMessage,
   Office,
@@ -68,6 +69,21 @@ export interface ConversationRuntime
 }
 
 export type PlatformTrustModel = "membership" | "open-trigger";
+
+export interface PublicInput {
+  conversation: string;
+  thread?: string;
+  occurrence: string;
+  nativeId?: string;
+  actor: string;
+  actorName?: string;
+  text: string;
+  kind: ConversationKind;
+  type: string;
+  materialize(): Promise<readonly PublishedAttachment[]>;
+  responder: ConversationResponder;
+  bot: MessagingBot;
+}
 
 export interface ConversationMessage {
   id: string;

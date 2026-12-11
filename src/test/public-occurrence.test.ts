@@ -5,17 +5,23 @@ import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi } from "vitest";
 import { connectPublicListener } from "../adapters/public-occurrence.js";
 import { bindPublicRun } from "../runtime/public-occurrence.js";
-import type { PublicInput } from "../runtime/public-occurrence.js";
-import type { PublicOccurrence } from "../adapters/public-occurrence.js";
+import type { PublicInput } from "../runtime/types.js";
+import type { PublicOccurrence } from "../adapters/types.js";
 import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
 
 function fixture(claim: (key: string) => boolean = () => true) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
   const handles: PublicOccurrence[] = [];
-  const bot = {
+  const bot: MessagingBot = {
+    start: async () => {},
+    stop: async () => {},
+    postMessage: async () => "1",
+    updateMessage: async () => {},
+    enqueueEvent: () => false,
+    conversationKindOf: () => "shared",
     getMessagingInfo: () => ({ name: "slack", channels: [], users: [], formattingGuide: "" }),
-  } as unknown as MessagingBot;
+  };
   const bind = connectPublicListener(
     "slack",
     (source) =>
@@ -41,7 +47,15 @@ function fixture(claim: (key: string) => boolean = () => true) {
       kind: "shared",
       type: "message",
       materialize: async () => [],
-      responder: { respond: vi.fn() } as unknown as ConversationResponder,
+      responder: {
+        respond: vi.fn(),
+        replaceResponse: vi.fn(),
+        respondDiagnostic: vi.fn(),
+        setTyping: vi.fn(),
+        setWorking: vi.fn(),
+        uploadFile: vi.fn(),
+        deleteResponse: vi.fn(),
+      } satisfies ConversationResponder,
       bot,
     };
     return bind(input);
