@@ -188,7 +188,7 @@ export function parseJsonSchemaValue<T extends TSchema>(
 
 const PRIVATE_FILE_MODE = 0o600;
 
-export function atomicWritePrivateFile(targetPath: string, content: string): void {
+export function atomicWritePrivateFile(targetPath: string, content: string | Uint8Array): void {
   replacePrivateFile(targetPath, (fd) => writeFileSync(fd, content));
 }
 
