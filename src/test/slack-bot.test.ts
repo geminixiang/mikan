@@ -228,9 +228,9 @@ class StalledSlackSocket extends FakeSlackSocket {
   }
 }
 
-describe("Slack OpenConnector scope", () => {
-  test("names the workspace Slack reported, and nothing when Slack reported none", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "slack-connector-scope-"));
+describe("Slack workspace ID", () => {
+  test("a missing workspace ID is reported, because direct messages then get no personal credentials", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "slack-workspace-id-"));
     const warnings = vi.spyOn(log, "logWarning").mockImplementation(() => {});
     try {
       const workspace = createWorkspace({ root: join(dir, "ws"), stateDir: join(dir, "state") });
@@ -239,7 +239,6 @@ describe("Slack OpenConnector scope", () => {
         workspace,
         auth: { user_id: "B123", team_id: "T0123456789" },
       });
-      expect(known.bot.getMessagingInfo().connectorScope).toBe("slack:T0123456789");
       expect(warnings).not.toHaveBeenCalledWith(
         "Slack did not return a workspace ID",
         expect.anything(),
@@ -247,10 +246,9 @@ describe("Slack OpenConnector scope", () => {
       await known.bot.stop();
 
       const unknown = await startSlackHarness({ handler: makeHandler(), workspace });
-      expect(unknown.bot.getMessagingInfo().connectorScope).toBeUndefined();
       expect(warnings).toHaveBeenCalledWith(
         "Slack did not return a workspace ID",
-        "conversations get no default OpenConnector token",
+        "direct messages get no personal credentials",
       );
       await unknown.bot.stop();
     } finally {

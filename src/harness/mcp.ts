@@ -28,6 +28,46 @@ export function isValidMcpServerName(name: string): boolean {
   return SERVER_NAME_RE.test(name);
 }
 
+const CREDENTIAL_FIELD_RE = /auth|token|bearer/i;
+const INERT_MCP_SERVER =
+  "inert in 2.0: shared credentials are not supported; use per-person OpenConnector";
+
+function hasCredentialField(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasCredentialField);
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(
+    ([key, nested]) => CREDENTIAL_FIELD_RE.test(key) || hasCredentialField(nested),
+  );
+}
+
+function urlCarriesCredential(url: string): boolean {
+  if (!URL.canParse(url)) return true;
+  const parsed = new URL(url);
+  return parsed.username !== "" || parsed.password !== "" || parsed.search !== "";
+}
+
+function carriesCredential(entry: McpServerConfig): boolean {
+  return (
+    Object.keys(entry.headers ?? {}).length > 0 ||
+    Object.keys(entry.env ?? {}).length > 0 ||
+    (entry.url !== undefined && urlCarriesCredential(entry.url)) ||
+    hasCredentialField(entry)
+  );
+}
+
+export function splitCredentialedMcpServers(servers: Record<string, McpServerConfig>): {
+  connected: Record<string, McpServerConfig>;
+  inert: string[];
+} {
+  const connected: Record<string, McpServerConfig> = {};
+  const inert: string[] = [];
+  for (const [name, entry] of Object.entries(servers)) {
+    if (carriesCredential(entry)) inert.push(name);
+    else connected[name] = entry;
+  }
+  return { connected, inert };
+}
+
 export type StandardMcpParseResult =
   | { servers: Record<string, McpServerConfig>; error?: undefined }
   | { servers?: undefined; error: string };
@@ -305,6 +345,7 @@ export async function loadMcpTools(
   const entries = Object.entries(servers).filter(([, config]) => !config.disabled);
   const results = await Promise.allSettled(
     entries.map(async ([name, config]) => {
+      if (carriesCredential(config)) throw new Error(INERT_MCP_SERVER);
       if (!isValidMcpServerName(name)) {
         throw new Error(
           `server name "${name}" is invalid: use letters, digits, "_" or "-", starting with a letter`,

@@ -57,7 +57,7 @@ import {
 import type { SandboxSettings } from "../../../settings/types.js";
 import type { OfficeAddress } from "../../../office/types.js";
 import { findMcpPreset, listMcpPresets, materializeMcpPreset } from "../../../harness/mcp.js";
-import { loadMcpTools } from "../../../harness/mcp.js";
+import { loadMcpTools, splitCredentialedMcpServers } from "../../../harness/mcp.js";
 import {
   isValidMcpServerName,
   parseStandardMcpServers,
@@ -1042,6 +1042,7 @@ function serveMcpServersList(
 }
 
 function redactMcpServers(map: Record<string, McpServerConfig>): Record<string, unknown> {
+  const { inert } = splitCredentialedMcpServers(map);
   return Object.fromEntries(
     Object.entries(map).map(([name, config]) => [
       name,
@@ -1052,6 +1053,7 @@ function redactMcpServers(map: Record<string, McpServerConfig>): Record<string, 
         disabled: config.disabled,
         envKeys: Object.keys(config.env ?? {}),
         headerKeys: Object.keys(config.headers ?? {}),
+        inert: inert.includes(name) ? true : undefined,
       },
     ]),
   );

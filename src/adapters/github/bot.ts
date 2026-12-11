@@ -182,7 +182,6 @@ export class GithubMessagingBot implements MessagingBot {
   getMessagingInfo(): MessagingInfo {
     return {
       name: "github",
-      connectorScope: "github",
       trustModel: "membership",
       formattingGuide:
         "## GitHub Formatting (GitHub Flavored Markdown)\n" +

@@ -57,7 +57,6 @@ files = [
   "src/harness/mcp-result.ts",
   "src/harness/mcp.ts",
   "src/harness/models.ts",
-  "src/harness/open-connector.ts",
   "src/harness/presenter.ts",
   "src/harness/prompt.ts",
   "src/harness/run-events.ts",

@@ -33,14 +33,6 @@ import type { SandboxResourceController, DesktopStart } from "../sandbox/types.j
 import type { PlatformToolPackFactory } from "./tools/types.js";
 import type { PlatformName } from "../office/types.js";
 
-export interface EnsureDefaultOpenConnectorOptions {
-  office: Office;
-  connectorScope?: string;
-  defaultServer?: McpServerConfig;
-  signal?: AbortSignal;
-  fetch?: typeof globalThis.fetch;
-}
-
 export interface ScratchListing {
   folders: string[];
   omitted: number;
@@ -394,8 +386,6 @@ export interface CreateRunnerOptions {
   sessionKey: string;
   office: Office;
   trustModel: PlatformTrustModel;
-  connectorScope?: string;
-  openConnector?: McpServerConfig;
   eventScheduler?: EventScheduleSink;
   backgroundJobs?: BackgroundJobSink;
   sessionScope: ResolvedSessionScope;

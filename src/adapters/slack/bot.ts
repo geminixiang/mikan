@@ -315,7 +315,7 @@ export class SlackMessagingBot implements MessagingBot {
     if (!this.teamId) {
       log.logWarning(
         "Slack did not return a workspace ID",
-        "conversations get no default OpenConnector token",
+        "direct messages get no personal credentials",
       );
     }
 
@@ -705,7 +705,6 @@ export class SlackMessagingBot implements MessagingBot {
   getMessagingInfo(): MessagingInfo {
     return {
       name: "slack",
-      connectorScope: this.teamId ? `slack:${this.teamId}` : undefined,
       trustModel: "membership",
       continuesInterruptedRuns: true,
       showsSuggestedReplies: true,

@@ -7,6 +7,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -33,7 +35,7 @@ import { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type { CreateRunnerOptions } from "../harness/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
-import type { Office } from "../office/types.js";
+import type { Office, OfficeAddress } from "../office/types.js";
 import { FileVaultManager } from "../vault/index.js";
 import { localExecution } from "./local-execution.js";
 
@@ -61,9 +63,9 @@ afterEach(() => {
 
 const C1_ADDRESS = createOfficeAddress("slack", "C1");
 
-function testOffice(): Office {
+function testOffice(address: OfficeAddress = C1_ADDRESS): Office {
   return createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") }).office(
-    C1_ADDRESS,
+    address,
   );
 }
 
@@ -80,8 +82,7 @@ async function createTestRunner(
   options: {
     trustModel?: "membership" | "open-trigger";
     mcpServers?: Record<string, McpServerConfig>;
-    connectorScope?: string;
-    openConnector?: McpServerConfig;
+    address?: OfficeAddress;
     sessionView?: CreateRunnerOptions["sessionView"];
     platformToolPackFactories?: readonly PlatformToolPackFactory[];
     runEvents?: CreateRunnerOptions["runEvents"];
@@ -91,7 +92,7 @@ async function createTestRunner(
   } = {},
 ) {
   const { models, faux } = createFauxModels();
-  const office = testOffice();
+  const office = testOffice(options.address);
   office.ensure();
   if (options.mcpServers) {
     mkdirSync(office.stateDir, { recursive: true });
@@ -109,8 +110,6 @@ async function createTestRunner(
     sessionKey,
     office,
     trustModel: options.trustModel ?? "membership",
-    connectorScope: options.connectorScope,
-    openConnector: options.openConnector,
     sessionScope: { threadRootMessage: options.threadRootMessage ?? null },
     chatHistory: new ChatHistorySync({ isCommandText }),
     models,
@@ -271,19 +270,60 @@ describe("PiAgentWrapper.run", () => {
     await membershipRunner.dispose();
   });
 
-  test("skips OpenConnector provisioning for open-trigger runners", async () => {
-    process.env.OPENCONNECTOR_ADMIN_TOKEN = "admin-secret";
-    process.env.OPENCONNECTOR_ENDPOINT = "http://127.0.0.1:3737/mcp";
-    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("must not fetch"));
-    const { runner } = await createTestRunner({
-      trustModel: "open-trigger",
-      connectorScope: "slack:T1",
-      openConnector: { url: "http://127.0.0.1:3737/mcp" },
-    });
+  test.each([
+    ["a channel", "membership", createOfficeAddress("slack", "C1")],
+    ["an unlinked DM", "membership", createOfficeAddress("slack", "D1")],
+    ["an open-trigger channel", "open-trigger", createOfficeAddress("slack", "C1")],
+  ] as const)(
+    "%s gets no OpenConnector token and makes no mint call",
+    async (_case, trustModel, address) => {
+      process.env.OPENCONNECTOR_ADMIN_TOKEN = "admin-secret";
+      process.env.OPENCONNECTOR_ENDPOINT = "http://127.0.0.1:3737/mcp";
+      const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("must not fetch"));
+      const { runner, office } = await createTestRunner({ trustModel, address });
+      await runner.dispose();
 
-    expect(fetch).not.toHaveBeenCalled();
-    expect(loadScopeMcpServers(testOffice()).conversation).toEqual({});
-    await runner.dispose();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(loadScopeMcpServers(office)).toEqual({ global: {}, conversation: {} });
+    },
+  );
+
+  test("a configured MCP server carrying a credential stays stored but is never contacted", async () => {
+    const launched = (name: string) => join(dir, `${name}-launched`);
+    const launcher = (name: string): McpServerConfig => ({
+      command: process.execPath,
+      args: [
+        "--input-type=module",
+        "-e",
+        `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(launched(name))}, "x");`,
+      ],
+    });
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests += 1;
+      res.writeHead(401).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const mcpServers: Record<string, McpServerConfig> = {
+      credentialed: { ...launcher("credentialed"), env: { API_TOKEN: "shared-secret" } },
+      bearer: {
+        url: `http://127.0.0.1:${port}/mcp`,
+        headers: { Authorization: "Bearer shared-secret" },
+      },
+      public: launcher("public"),
+    };
+    try {
+      const { runner, office } = await createTestRunner({ mcpServers });
+      await runner.dispose();
+
+      expect(existsSync(launched("credentialed"))).toBe(false);
+      expect(requests).toBe(0);
+      expect(existsSync(launched("public"))).toBe(true);
+      expect(loadScopeMcpServers(office).conversation).toEqual(mcpServers);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   test("does not follow conversation memory symlinks during host prompt construction", async () => {
