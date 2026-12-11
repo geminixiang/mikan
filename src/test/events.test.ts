@@ -216,7 +216,7 @@ describe("EventScheduler", () => {
     scheduler.stop();
   });
 
-  test("delivers an immediate event as a mention with the recorded user", async () => {
+  test("delivers an immediate event as a nonpersonal notice without adopting the payload user", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("slack");
     const scheduler = new EventScheduler(workspace(), { slack: bot });
     scheduler.start();
@@ -234,7 +234,7 @@ describe("EventScheduler", () => {
         address: { platform: "slack", conversationId: "C1" },
         type: "mention",
         conversationKind: "shared",
-        user: "U123",
+        user: "EVENT",
         ts: "event:deploy-reminder",
         text: buildEventPrompt({
           type: "immediate",
