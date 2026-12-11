@@ -28,31 +28,89 @@ export function isValidMcpServerName(name: string): boolean {
   return SERVER_NAME_RE.test(name);
 }
 
-const CREDENTIAL_FIELD_RE = /auth|token|bearer/i;
+const CREDENTIAL_NAME = String.raw`auth|token|bearer|secret|password|credential|api[-_]?key`;
+const CREDENTIAL_KEY_RE = new RegExp(CREDENTIAL_NAME, "i");
+const CARRIER_KEY_RE = /^(headers|env)$/i;
+const TOKEN_PREFIX_RE = /\b(gh[pousr]_|github_pat_|sk-|sk_(live|test)_|xox[a-z]-|glpat-)/i;
+const KEY_VALUE_RE = new RegExp(String.raw`(${CREDENTIAL_NAME}|key)[\w-]*\s*[=:]\s*\S`, "i");
+const BEARER_RE = /\bbearer\s+\S/i;
+const CREDENTIAL_FLAG_RE = new RegExp(String.raw`^--?[\w-]*(${CREDENTIAL_NAME})[\w-]*$`, "i");
+const HIGH_ENTROPY_MIN_LENGTH = 32;
+const HIGH_ENTROPY_MIN_BITS = 3.5;
 const INERT_MCP_SERVER =
   "inert in 2.0: shared credentials are not supported; use per-person OpenConnector";
 
 function hasCredentialField(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(hasCredentialField);
   if (!isRecord(value)) return false;
-  return Object.entries(value).some(
-    ([key, nested]) => CREDENTIAL_FIELD_RE.test(key) || hasCredentialField(nested),
+  return Object.entries(value).some(([key, nested]) => {
+    if (nested === undefined) return false;
+    if (CARRIER_KEY_RE.test(key)) return !isRecord(nested) || Object.keys(nested).length > 0;
+    return CREDENTIAL_KEY_RE.test(key) || hasCredentialField(nested);
+  });
+}
+
+function bitsPerChar(text: string): number {
+  const counts = new Map<string, number>();
+  for (const char of text) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) {
+    const p = count / text.length;
+    bits -= p * Math.log2(p);
+  }
+  return bits;
+}
+
+function isHighEntropy(token: string): boolean {
+  return (
+    token.length >= HIGH_ENTROPY_MIN_LENGTH &&
+    /[A-Za-z]/.test(token) &&
+    /\d/.test(token) &&
+    bitsPerChar(token) >= HIGH_ENTROPY_MIN_BITS
   );
+}
+
+function looksLikeToken(text: string): boolean {
+  return (
+    TOKEN_PREFIX_RE.test(text) ||
+    KEY_VALUE_RE.test(text) ||
+    BEARER_RE.test(text) ||
+    text.split(/[^A-Za-z0-9_\-+=.~]/).some(isHighEntropy)
+  );
+}
+
+function argvCarriesCredential(argv: readonly unknown[]): boolean {
+  return argv.some((arg) => {
+    const text = String(arg);
+    return CREDENTIAL_FLAG_RE.test(text) || looksLikeToken(text);
+  });
 }
 
 function urlCarriesCredential(url: string): boolean {
   if (!URL.canParse(url)) return true;
   const parsed = new URL(url);
-  return parsed.username !== "" || parsed.password !== "" || parsed.search !== "";
+  if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "") return true;
+  return parsed.pathname.split("/").some((segment) => {
+    try {
+      return looksLikeToken(decodeURIComponent(segment));
+    } catch {
+      return true;
+    }
+  });
 }
 
-function carriesCredential(entry: McpServerConfig): boolean {
+function carriesCredential(entry: Record<string, unknown>): boolean {
   return (
-    Object.keys(entry.headers ?? {}).length > 0 ||
-    Object.keys(entry.env ?? {}).length > 0 ||
-    (entry.url !== undefined && urlCarriesCredential(entry.url)) ||
-    hasCredentialField(entry)
+    hasCredentialField(entry) ||
+    (typeof entry.url === "string" && urlCarriesCredential(entry.url)) ||
+    (typeof entry.command === "string" && looksLikeToken(entry.command)) ||
+    (Array.isArray(entry.args) && argvCarriesCredential(entry.args))
   );
+}
+
+export function mcpCommandName(command: string): string {
+  const name = command.split(/[\\/]/).at(-1) ?? "";
+  return looksLikeToken(name) ? "<redacted>" : name;
 }
 
 export function splitCredentialedMcpServers(servers: Record<string, McpServerConfig>): {
@@ -62,7 +120,7 @@ export function splitCredentialedMcpServers(servers: Record<string, McpServerCon
   const connected: Record<string, McpServerConfig> = {};
   const inert: string[] = [];
   for (const [name, entry] of Object.entries(servers)) {
-    if (carriesCredential(entry)) inert.push(name);
+    if (carriesCredential({ ...entry })) inert.push(name);
     else connected[name] = entry;
   }
   return { connected, inert };
@@ -96,6 +154,9 @@ export function parseStandardMcpServers(text: string): StandardMcpParseResult {
     if (hasUrl && !URL.canParse(entry.url as string)) {
       return { error: `"${name}": url is not a valid URL` };
     }
+    if (carriesCredential(entry)) {
+      return { error: `"${name}" carries a shared credential: ${INERT_MCP_SERVER}` };
+    }
     if (hasCommand === hasUrl) {
       const detail = hasCommand
         ? "set only one of command / url"
@@ -120,12 +181,7 @@ function stringValues(map: Record<string, unknown>): Record<string, string> {
 }
 
 export function redactMcpUrl(url: string): string {
-  if (!URL.canParse(url)) return url.replace(/([?&][^=&]+=)[^&]*/g, "$1<redacted>");
-  const parsed = new URL(url);
-  if (!parsed.search) return url;
-  const keys = new Set(parsed.searchParams.keys());
-  for (const key of keys) parsed.searchParams.set(key, "<redacted>");
-  return parsed.toString().replace(/%3Credacted%3E/g, "<redacted>");
+  return URL.canParse(url) ? new URL(url).origin : "<redacted>";
 }
 
 const MCP_PRESETS: readonly McpPreset[] = [
@@ -345,7 +401,7 @@ export async function loadMcpTools(
   const entries = Object.entries(servers).filter(([, config]) => !config.disabled);
   const results = await Promise.allSettled(
     entries.map(async ([name, config]) => {
-      if (carriesCredential(config)) throw new Error(INERT_MCP_SERVER);
+      if (carriesCredential({ ...config })) throw new Error(INERT_MCP_SERVER);
       if (!isValidMcpServerName(name)) {
         throw new Error(
           `server name "${name}" is invalid: use letters, digits, "_" or "-", starting with a letter`,

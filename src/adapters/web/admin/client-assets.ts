@@ -469,6 +469,7 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
         '<div class="mcp-market-head"><div><h3>Explore presets</h3><p>Reviewed recipes that install into this scope.</p></div><span>' + mcpPresets.length + ' available</span></div>' +
         '<div class="mcp-preset-grid">' + presets + '</div>' +
         '<details class="mcp-installed" open><summary>Installed in this scope</summary>' +
+          '<p class="mcp-preset-meta">mikan keeps an entry inert when it carries a credential field or an obvious token shape (a known provider prefix, a bearer, token or key=value form, or a long random string) in its arguments or URL path. A secret written any other way into a command or URL is the responsibility of the operator.</p>' +
           '<div class="mcp-preset-grid">' +
             rows +
             '<button type="button" class="mcp-add-card" data-mcp-action="open-custom" data-mcp-scope="' + scope + '">' +

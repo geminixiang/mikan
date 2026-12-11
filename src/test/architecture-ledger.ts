@@ -628,6 +628,7 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/web/admin/portal.ts -> src/harness/mcp.ts#listMcpPresets",
       "import src/adapters/web/admin/portal.ts -> src/harness/mcp.ts#loadMcpTools",
       "import src/adapters/web/admin/portal.ts -> src/harness/mcp.ts#materializeMcpPreset",
+      "import src/adapters/web/admin/portal.ts -> src/harness/mcp.ts#mcpCommandName",
       "import src/adapters/web/admin/portal.ts -> src/harness/mcp.ts#parseStandardMcpServers",
       "import src/adapters/web/admin/portal.ts -> src/harness/mcp.ts#redactMcpUrl",
       "import src/adapters/web/admin/portal.ts -> src/harness/mcp.ts#splitCredentialedMcpServers",

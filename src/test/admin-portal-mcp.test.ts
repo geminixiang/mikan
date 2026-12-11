@@ -41,6 +41,7 @@ interface ErrorBody {
 }
 
 interface McpServerSummary {
+  command?: string;
   url?: string;
   envKeys: string[];
   headerKeys: string[];
@@ -200,7 +201,7 @@ describe("Admin MCP preset API", () => {
       `/admin/api/mcp-servers?conversationId=${CONVERSATION_ID}`,
     );
     expect(listed.body.global.metabase).toEqual({
-      url: "https://metabase.example.com/api/metabase-mcp",
+      url: "https://metabase.example.com",
       envKeys: [],
       headerKeys: ["x-api-key"],
       inert: true,
@@ -324,69 +325,83 @@ describe("Admin MCP import API", () => {
     }
   });
 
-  test("an entry with a bearer header is stored but inert, and the server is never contacted", async () => {
+  test.each([
+    ["a bearer header", (url: string) => ({ url, headers: { Authorization: "Bearer shared" } })],
+    ["a token in the URL query", (url: string) => ({ url: `${url}?token=wrong-secret` })],
+    ["a token in the URL path", (url: string) => ({ url: `${url}/ghp_canary123` })],
+    ["a case-variant Headers field", (url: string) => ({ url, Headers: { "X-Key": "x" } })],
+    ["a nested auth field", (url: string) => ({ url, options: { auth: { id: "x" } } })],
+  ])(
+    "an import carrying %s is refused whole: nothing stored, nothing contacted",
+    async (_case, entry) => {
+      const fake = await startFakeHttpMcpServer();
+      try {
+        const imported = await post("/admin/api/mcp-servers/mutate", {
+          action: "import",
+          scope: "global",
+          json: JSON.stringify({ mcpServers: { browser: entry(fake.url) } }),
+          conversationId: CONVERSATION_ID,
+        });
+
+        expect(imported.status).toBe(400);
+        expect(imported.body.error).toMatch(/shared credential/);
+        expect(fake.requests()).toBe(0);
+        expect(globalSettings().mcpServers).toBeUndefined();
+      } finally {
+        await new Promise<void>((resolve) => fake.server.close(() => resolve()));
+      }
+    },
+  );
+
+  test("a stored credentialed entry stays inert on test, and the server is never contacted", async () => {
     const fake = await startFakeHttpMcpServer();
     try {
-      const imported = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
-        action: "import",
-        scope: "global",
-        json: JSON.stringify({
+      writeFileSync(
+        join(stateDir, "settings.json"),
+        JSON.stringify({
+          ...globalSettings(),
           mcpServers: { browser: { url: fake.url, headers: { Authorization: "Bearer shared" } } },
         }),
-        conversationId: CONVERSATION_ID,
-      });
+      );
       const tested = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
         action: "test",
         scope: "global",
         name: "browser",
         conversationId: CONVERSATION_ID,
       });
-      const listed = await get<McpListBody>(
-        `/admin/api/mcp-servers?conversationId=${CONVERSATION_ID}`,
-      );
 
-      expect(imported.body.results).toEqual([{ error: INERT }]);
       expect(tested.body.results).toEqual([{ error: INERT }]);
       expect(fake.requests()).toBe(0);
-      expect(globalSettings().mcpServers?.browser).toEqual({
-        url: fake.url,
-        headers: { Authorization: "Bearer shared" },
-      });
-      expect(listed.body.global.browser).toMatchObject({
-        inert: true,
-        headerKeys: ["Authorization"],
-      });
     } finally {
       await new Promise<void>((resolve) => fake.server.close(() => resolve()));
     }
   });
 
-  test("a URL carrying a token is stored and redacted but inert, and never contacted", async () => {
-    const fake = await startFakeHttpMcpServer();
-    try {
-      const imported = await post<McpVerifyBody>("/admin/api/mcp-servers/mutate", {
-        action: "import",
-        scope: "global",
-        json: JSON.stringify({
-          mcpServers: { browser: { url: `${fake.url}?token=wrong-secret` } },
-        }),
-        conversationId: CONVERSATION_ID,
-      });
+  test("the listing shows only the command name and the URL origin, never a stored secret", async () => {
+    writeFileSync(
+      join(stateDir, "settings.json"),
+      JSON.stringify({
+        ...globalSettings(),
+        mcpServers: {
+          local: { command: "/usr/local/bin/mcp-server", args: ["--token", "canary-argv"] },
+          remote: {
+            url: "https://canary-user:canary-pass@mcp.example.com/canary-path/mcp?key=canary-query#canary-hash",
+          },
+        },
+      }),
+    );
 
-      expect(imported.status).toBe(200);
-      expect(imported.body.results).toEqual([{ error: INERT }]);
-      expect(fake.requests()).toBe(0);
-      expect(JSON.stringify(imported.body)).not.toContain("wrong-secret");
-      expect(globalSettings().mcpServers?.browser?.url).toBe(`${fake.url}?token=wrong-secret`);
+    const listed = await get<McpListBody>(
+      `/admin/api/mcp-servers?conversationId=${CONVERSATION_ID}`,
+    );
 
-      const listed = await get<McpListBody>(
-        `/admin/api/mcp-servers?conversationId=${CONVERSATION_ID}`,
-      );
-      expect(listed.body.global.browser?.url).toBe(`${fake.url}?token=<redacted>`);
-      expect(listed.body.global.browser?.inert).toBe(true);
-    } finally {
-      await new Promise<void>((resolve) => fake.server.close(() => resolve()));
-    }
+    expect(JSON.stringify(listed.body)).not.toMatch(/canary/);
+    expect(listed.body.global.local).toMatchObject({ command: "mcp-server", inert: true });
+    expect(listed.body.global.local).not.toHaveProperty("args");
+    expect(listed.body.global.remote).toMatchObject({
+      url: "https://mcp.example.com",
+      inert: true,
+    });
   });
 
   test("rejects legacy 'set' payloads and malformed JSON with a clear error", async () => {

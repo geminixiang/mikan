@@ -60,6 +60,7 @@ import { findMcpPreset, listMcpPresets, materializeMcpPreset } from "../../../ha
 import { loadMcpTools, splitCredentialedMcpServers } from "../../../harness/mcp.js";
 import {
   isValidMcpServerName,
+  mcpCommandName,
   parseStandardMcpServers,
   redactMcpUrl,
 } from "../../../harness/mcp.js";
@@ -1047,8 +1048,7 @@ function redactMcpServers(map: Record<string, McpServerConfig>): Record<string, 
     Object.entries(map).map(([name, config]) => [
       name,
       {
-        command: config.command,
-        args: config.args,
+        command: config.command !== undefined ? mcpCommandName(config.command) : undefined,
         url: config.url !== undefined ? redactMcpUrl(config.url) : undefined,
         disabled: config.disabled,
         envKeys: Object.keys(config.env ?? {}),
