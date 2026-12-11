@@ -29,24 +29,72 @@ export function enqueueReply(db: DatabaseSync, id: string, target: OutboundReply
     text,
   );
 }
+interface NoticePort {
+  next(): { id: string; text: string; destination: OutboundReply } | undefined;
+  ack(id: string): void;
+}
+async function originalReply(
+  native: DestinationLookup,
+  office: string,
+  thread: string | null,
+  occurrence: string,
+  peer: unknown,
+) {
+  const destination = await native.locate(office, thread, occurrence);
+  return destination?.peer === peer ? destination?.reply : undefined;
+}
 export function enrollmentNoticeDelivery(destinations: readonly DestinationLookup[]) {
-  return (db: DatabaseSync) => {
-    const outbox = openReplyOutbox(db);
-    const routes = destinations.map((native) => ({ native, delivery: outbox.connect(native) }));
+  const route = (platform: string, installation: string) =>
+    destinations.find(
+      (native) => native.platform === platform && native.installation === installation,
+    );
+  return (port: NoticePort) => {
+    let timer: NodeJS.Timeout | undefined,
+      closed = false,
+      busy = false;
+    function retryLater() {
+      if (closed || timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void retry();
+      }, 30000);
+      timer.unref();
+    }
+    async function retry() {
+      if (closed || busy) return;
+      busy = true;
+      try {
+        for (;;) {
+          if (closed) return;
+          const notice = port.next();
+          if (!notice) break;
+          const { platform, installation, office, thread, occurrence, peer } = notice.destination;
+          try {
+            const native = route(platform, installation);
+            const reply = native && (await originalReply(native, office, thread, occurrence, peer));
+            if (!reply) {
+              retryLater();
+              continue;
+            }
+            if (closed) return;
+            await reply(notice.text);
+            if (!closed) port.ack(notice.id);
+          } catch {
+            retryLater();
+          }
+        }
+      } catch {
+        retryLater();
+      } finally {
+        busy = false;
+      }
+    }
     return {
-      close: outbox.close,
-      enqueue(id: string, target: OutboundReply, text: string) {
-        if (
-          !routes.some(
-            ({ native }) =>
-              native.platform === target.platform && native.installation === target.installation,
-          )
-        )
-          throw new Error("Missing native enrollment notice route");
-        enqueueReply(db, id, target, text);
-      },
-      async retry() {
-        await Promise.all(routes.map((route) => route.delivery.retry()));
+      hasRoute: (platform: string, installation: string) => !!route(platform, installation),
+      retry,
+      close() {
+        closed = true;
+        clearTimeout(timer);
       },
     };
   };
@@ -92,12 +140,11 @@ export function openReplyOutbox(db: DatabaseSync) {
               typeof row.occurrence !== "string"
             )
               return;
-            const destination = await native.locate(row.office, row.thread, row.occurrence);
-            if (!destination || destination.peer !== row.peer) {
+            reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
+            if (!reply) {
               retryLater();
               return;
             }
-            reply = destination.reply;
           }
           if (closed) return;
           await reply(row.text);

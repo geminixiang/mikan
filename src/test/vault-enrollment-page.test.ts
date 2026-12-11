@@ -16,6 +16,7 @@ const pageOrigin = "https://mikan.example.com";
 interface DeliveryFixture {
   dir?: string;
   beforeSend?(): void;
+  inspect?(port: object): void;
 }
 async function setup(service: string, identity?: string, delivery: DeliveryFixture = {}) {
   const oc = openConnectorFixture();
@@ -70,6 +71,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   let action = "enroll";
   const opts = {
     connectNotices(store: Parameters<ReturnType<typeof outbox.enrollmentNoticeDelivery>>[0]) {
+      delivery.inspect?.(store);
       return outbox.enrollmentNoticeDelivery([
         {
           platform: "slack",
@@ -160,6 +162,19 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     poll: kernel.poll,
   };
 }
+test("delivery adapter cannot access grant state; its only operations are next and ack", async () => {
+  let bound: object | undefined;
+  const f = await setup("openai", undefined, {
+    inspect(port) {
+      bound = port;
+    },
+  });
+  expect((await f.page(await f.link(), "apiKey=fixture")).ok).toBe(true);
+  expect(f.notices).toHaveLength(1);
+  expect(bound).not.toBeInstanceOf(DatabaseSync);
+  expect(Object.getOwnPropertyNames(bound!).toSorted()).toEqual(["ack", "next"]);
+  expect("prepare" in bound! || "exec" in bound!).toBe(false);
+});
 test("crash after the grant commit before the DM send recovers just the notice", async () => {
   const childDir = process.env.MIKAN_TEST_VAULT_NOTICE_CRASH_DIR;
   if (childDir) {
