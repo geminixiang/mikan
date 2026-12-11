@@ -3,7 +3,7 @@ import { dirname, join, normalize } from "node:path";
 import { describe, expect, test } from "vitest";
 import { missingTarget, repositoryRoot } from "./doc-targets.js";
 
-const rootGuides = ["AGENTS.md", "CONTEXT.md"];
+const rootGuides = ["AGENTS.md", "CONTRIBUTING.md"];
 const repositoryPathPrefixes = [
   "src/",
   "docs/",
@@ -82,7 +82,9 @@ describe("documentation references", () => {
   test("recognizes stale paths, links, and anchors but not placeholders", () => {
     expect(brokenReferences("AGENTS.md", "see `src/no-such-module/`")).toHaveLength(1);
     expect(brokenReferences("AGENTS.md", "see [x](docs/no-such.md)")).toHaveLength(1);
-    expect(brokenReferences("AGENTS.md", "see [x](CONTEXT.md#no-such-anchor)")).toHaveLength(1);
+    expect(brokenReferences("AGENTS.md", "see [x](CONTRIBUTING.md#no-such-anchor)")).toHaveLength(
+      1,
+    );
     expect(
       brokenReferences("AGENTS.md", "see `src/test/<name>.test.ts` and `src/*/README.md`"),
     ).toEqual([]);
@@ -101,7 +103,7 @@ describe("documentation references", () => {
 
   test("skills and testing guides point at files and anchors that exist", () => {
     const files = [...instructionRoots.flatMap((root) => markdownFiles(root)), ...instructionFiles];
-    expect(files.length).toBeGreaterThanOrEqual(11);
+    expect(files.length).toBeGreaterThanOrEqual(10);
     const broken = files.flatMap((file) =>
       brokenReferences(file, readFileSync(join(repositoryRoot, file), "utf8")),
     );

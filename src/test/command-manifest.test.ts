@@ -24,7 +24,7 @@ describe("command manifest", () => {
     expect(isCommandText("/loginish")).toBe(false);
   });
 
-  test("session is the only bare command (per CONTEXT.md)", () => {
+  test("session is the only bare command", () => {
     expect(COMMAND_MANIFEST.filter((entry) => entry.bare).map((entry) => entry.name)).toEqual([
       "session",
     ]);

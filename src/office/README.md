@@ -1,10 +1,10 @@
-# office
+# src/office
 
-## Contracts
+Block: **Office**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
 
-- Storage paths use the versioned `OfficeKey` (`v1-<platform>-<readable>-<16 hex>`), whose digest is SHA-256 over both values (ADR 0005) — the readable middle is a hint, the digest is the authority. `officeStateDir(stateDir, address)` is the one path helper exported for stateDir-only surfaces that hold no Office value, such as migration and settings helpers.
-- The registry instance and recorded-office cache live on the Workspace value — there is no process-wide registry state.
+## Local use
 
-## Callers
-
-The `Office` value is the argument, not a bag of derived strings: option objects that used to carry a workspace root plus a conversation id plus a state dir now carry one `office` field, and callers read `office.dir`, `office.key`, `office.stateDir` from it.
+- `index.ts`: `createOfficeAddress` and `officeKey` for a conversation, `createWorkspace` for the deployment, then `workspace.office(address)` for an `Office` value whose `dir`, `stateDir`, `key`, and `logPath` callers read instead of building paths.
+- `log.ts` appends to and reads the office's conversation log (`appendOfficeLog`, `appendBotResponseLog`, `readOfficeLog`).
+- `projection.ts`: `resolveWorkspaceProjection(office)` gives the mounts a run's sandbox gets.
+- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/office-address.test.ts src/test/office-layout.test.ts src/test/office-log.test.ts src/test/office-registry.test.ts src/test/office-visibility.test.ts`.

@@ -1,6 +1,10 @@
 # src/cli
 
-## Contracts
+Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
 
-- `main.ts` is the composition root, not the owner of subsystem behavior: it refuses to start while a State migration is pending, and starts the event and job watchers only after the platform bots (`src/events/README.md`).
-- Graceful shutdown (`process-lifecycle.ts`) is single-flight and ordered: close platform and Web intake and stop the event watcher, give accepted adapter work up to 30 seconds to drain, close the Conversation runtime, then flush telemetry.
+## Local use
+
+- `boot.ts`: `resolveBoot` turns argv into a `BootPlan` for `src/main.ts`; `helpText` is `mikan --help`.
+- Subcommands: `migrate.ts` (`mikan migrate`), `onboard.ts` (`mikan onboard`), `office.ts`, `slack.ts`; `pm2-ecosystem.ts` renders the PM2 ecosystem file.
+- `process-lifecycle.ts`: `createProcessShutdownHandler` runs the shutdown steps once, in order.
+- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/boot.test.ts src/test/cli-commands.test.ts src/test/onboard.test.ts src/test/process-lifecycle.test.ts`.
