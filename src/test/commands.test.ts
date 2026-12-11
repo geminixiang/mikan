@@ -13,7 +13,7 @@ import { AutoReplyCommandHandler } from "../adapters/commands/auto-reply.js";
 import { conversationSettingsPath, slackConversationAutoReplyMode } from "../settings/index.js";
 import { dispatchCommand } from "../adapters/commands/registry.js";
 import { COMMAND_MANIFEST } from "../adapters/commands/manifest.js";
-import { LoginCommandHandler, parseLoginCommand } from "../adapters/commands/login.js";
+import { LoginCommandHandler } from "../adapters/commands/login.js";
 import { ModelCommandHandler } from "../adapters/commands/model.js";
 import { NewCommandHandler } from "../adapters/commands/new.js";
 import { SessionViewCommandHandler } from "../adapters/commands/session-view.js";
@@ -28,11 +28,6 @@ import type {
 } from "../adapters/commands/types.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { VaultManager } from "../vault/types.js";
-import { FileVaultManager } from "../vault/index.js";
-import { CREDENTIAL_FAMILIES, writePersonalCredentials } from "../vault/credentials.js";
-
-const GITHUB = CREDENTIAL_FAMILIES.find((entry) => entry.id === "github")!;
 
 interface RecordingResponseCtx extends ConversationResponder {
   responses: string[];
@@ -74,37 +69,6 @@ function fakeMessagingBot(overrides: Partial<MessagingBot> = {}): MessagingBot {
   };
 }
 
-function fakeVaultManager(): VaultManager {
-  return {
-    isEnabled: () => true,
-    resolve: () => undefined,
-    readFile: () => undefined,
-    upsertEnv: () => {},
-    upsertFile: () => {},
-    deleteFile: () => {},
-  };
-}
-
-interface RecordedLinkToken {
-  owner?: Person;
-  platform: string;
-  platformUserId: string;
-  conversationId: string;
-  vaultId: string;
-  providerId: string;
-}
-
-function fakeLinkTokenStore() {
-  const created: RecordedLinkToken[] = [];
-  return {
-    created,
-    create(input: RecordedLinkToken) {
-      created.push(input);
-      return { token: "tok-link" };
-    },
-  };
-}
-
 function fakeSessionViewTokenStore() {
   const created: { sessionKey: string }[] = [];
   return {
@@ -143,8 +107,6 @@ function buildContext(args: BuildContextArgs): CommandContext & {
       handleCompactCommand: vi.fn().mockResolvedValue({ compacted: false }),
       refreshConversation: vi.fn().mockReturnValue(true),
     },
-    vaultManager: fakeVaultManager(),
-    linkTokenStore: fakeLinkTokenStore(),
     sessionViewTokenStore: fakeSessionViewTokenStore(),
     adminTokenStore: { create: () => ({ token: "tok-admin" }) },
     portalBaseUrl: "https://portal.example",
@@ -368,25 +330,9 @@ describe("AdminCommandHandler", () => {
   });
 });
 
-describe("LoginCommandHandler", () => {
+describe("LoginCommandHandler on the ordinary path", () => {
   const handler = new LoginCommandHandler();
-
-  test("parses /login and /login forget <service or key> only", () => {
-    expect(parseLoginCommand("/login")).toEqual({ action: "setup" });
-    expect(parseLoginCommand("login")).toBeNull();
-    expect(parseLoginCommand("/pi-login github")).toEqual({ action: "setup" });
-    expect(parseLoginCommand("/pi-login forget github")).toEqual({
-      action: "forget",
-      family: GITHUB,
-    });
-    expect(parseLoginCommand("/pi-login forget METABASE_API_KEY")).toMatchObject({
-      action: "forget",
-      family: { id: "env:METABASE_API_KEY" },
-    });
-    expect(parseLoginCommand("/pi-login forget")).toBeNull();
-    expect(parseLoginCommand("/pi-login shared create team")).toBeNull();
-    expect(parseLoginCommand("help")).toBeNull();
-  });
+  const UNAVAILABLE = "Personal accounts are unavailable on this installation right now.";
 
   test("declines unrelated commands", async () => {
     expect(await handler.tryHandle(buildContext({ commandText: "hello" }))).toBe(false);
@@ -399,89 +345,45 @@ describe("LoginCommandHandler", () => {
       "only works when you send it in the chat app",
     ],
     ["a channel", { directConversation: false }, "私訊"],
-  ])("refuses a login from %s without creating a link", async (_case, overrides, reply) => {
-    const linkTokenStore = fakeLinkTokenStore();
+  ])("refuses a login from %s and offers no link", async (_case, overrides, reply) => {
     const ctx = buildContext({
-      commandText: "/login",
+      commandText: "/login openai",
       privateConversation: true,
       ...overrides,
-      services: { linkTokenStore },
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created).toHaveLength(0);
-    expect(ctx.responder.responses[0]).toContain(reply);
+    expect(ctx.responder.responses.join("\n")).toContain(reply);
+    expect(ctx.responder.responses.join("\n")).not.toMatch(/https?:/);
   });
 
-  test("reports missing portalBaseUrl", async () => {
-    const linkTokenStore = fakeLinkTokenStore();
-    const ctx = buildContext({
-      commandText: "/login",
-      privateConversation: true,
-      services: { linkTokenStore, portalBaseUrl: undefined },
-    });
+  test.each(["/login", "/login openai", "/pi-login forget github"])(
+    "%j reaching the ordinary path is unavailable: enrollment runs only in C1's live intake",
+    async (commandText) => {
+      const ctx = buildContext({ commandText, privateConversation: true, conversationId: "D123" });
 
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created).toHaveLength(0);
-    expect(ctx.responder.responses[0]).toContain("MIKAN_LINK_URL");
-  });
+      expect(await handler.tryHandle(ctx)).toBe(true);
+      expect(ctx.responder.responses.join("\n")).toContain(UNAVAILABLE);
+      expect(ctx.responder.responses.join("\n")).not.toMatch(/https?:/);
+    },
+  );
 
-  test("creates a link to the requester's own DM vault", async () => {
-    const linkTokenStore = fakeLinkTokenStore();
-    const ctx = buildContext({
-      commandText: "/login",
-      privateConversation: true,
-      conversationId: "D123",
-      services: { linkTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(linkTokenStore.created[0]?.owner).toBe(ctx.owner);
-    expect(linkTokenStore.created).toEqual([
-      {
-        owner: ctx.owner,
-        platform: "slack",
-        platformUserId: "U123",
-        conversationId: "D123",
-        vaultId: officeKey(createOfficeAddress("slack", "D123")),
-        providerId: "",
-      },
-    ]);
-    expect(ctx.responder.responses[0]).toContain("https://portal.example/link?token=tok-link");
-  });
-
-  test("forget removes only the sender's own credential of that service", async () => {
+  test("a legacy forget leaves stored legacy files untouched", async () => {
     const stateDir = mkdtempSync(join(tmpdir(), "mikan-login-forget-"));
-    vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-host-only");
     try {
-      const vaultManager = new FileVaultManager(stateDir);
-      const dmKey = officeKey(createOfficeAddress("slack", "D123"));
-      writePersonalCredentials(vaultManager, {
-        vaultKey: dmKey,
-        owner: people.person("slack", "U123"),
-        family: GITHUB,
-        env: { GH_TOKEN: "personal-token" },
-        files: {},
+      const env = join(stateDir, "vaults", "slack-d123", "env");
+      mkdirSync(join(stateDir, "vaults", "slack-d123"), { recursive: true });
+      writeFileSync(env, "GH_TOKEN=legacy\n");
+      const ctx = buildContext({
+        commandText: "/pi-login forget github",
+        privateConversation: true,
+        conversationId: "D123",
       });
-      vaultManager.upsertEnv(dmKey, { JINA_API_KEY: "kept" });
-      const forget = (platformUserId: string) => {
-        const ctx = buildContext({
-          commandText: "/pi-login forget github",
-          privateConversation: true,
-          conversationId: "D123",
-          services: { vaultManager },
-        });
-        return handler
-          .tryHandle({ ...ctx, platformUserId, owner: people.person("slack", platformUserId) })
-          .then(() => ctx.responder.responses[0]);
-      };
 
-      expect(await forget("U999")).toContain("No GitHub credential of yours");
-      expect(vaultManager.resolve(dmKey)?.env.GH_TOKEN).toBe("personal-token");
-      expect(await forget("U123")).toContain("runs no longer use it");
-      expect(vaultManager.resolve(dmKey)?.env).toEqual({ JINA_API_KEY: "kept" });
+      await handler.tryHandle(ctx);
+
+      expect(readFileSync(env, "utf8")).toBe("GH_TOKEN=legacy\n");
     } finally {
-      vi.unstubAllEnvs();
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
@@ -661,7 +563,6 @@ describe("DesktopCommandHandler", () => {
         workspace,
         provisioner,
         openDesktop: createDesktopOpener({
-          vaultManager: fakeVaultManager(),
           provisioner,
           workspace,
           desktop: new OfficeDesktop(

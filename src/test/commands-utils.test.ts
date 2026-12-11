@@ -7,7 +7,6 @@ import {
 } from "../adapters/commands/utils.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { ConversationEvent, ConversationResponder, MessagingBot } from "../runtime/types.js";
-import type { VaultManager } from "../vault/types.js";
 
 interface ContextOverrides {
   privateConversation?: boolean;
@@ -39,17 +38,6 @@ function fakeBot(overrides: Partial<MessagingBot> = {}): MessagingBot {
   };
 }
 
-function fakeVaultManager(): VaultManager {
-  return {
-    isEnabled: () => false,
-    resolve: () => undefined,
-    readFile: () => undefined,
-    upsertEnv: () => {},
-    upsertFile: () => {},
-    deleteFile: () => {},
-  };
-}
-
 function makeContext(overrides: ContextOverrides = {}): CommandContext {
   return {
     bot: fakeBot(overrides.bot),
@@ -69,8 +57,6 @@ function makeContext(overrides: ContextOverrides = {}): CommandContext {
         root: "/tmp/no-such-working-dir",
         stateDir: "/tmp/no-such-working-dir/state",
       }),
-      vaultManager: fakeVaultManager(),
-      linkTokenStore: { create: () => ({ token: "tok-link" }) },
       sessionViewTokenStore: { create: () => ({ token: "tok-sv" }) },
       adminTokenStore: { create: () => ({ token: "tok-admin" }) },
     },

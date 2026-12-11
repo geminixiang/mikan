@@ -91,7 +91,7 @@ description: 了解 mikan 如何连接平台适配器、对话办公室、会话
 
 - `src/sessions/session-store.ts`
 - `src/sessions/chat-history-sync.ts`
-- `src/vault/index.ts`
+- `src/vault/personal-kernel.ts`
 
 职责：
 

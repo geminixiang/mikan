@@ -11,14 +11,10 @@ import { resolveLinkBaseUrl } from "../../env-manifest.js";
 import * as log from "../../log.js";
 import { OfficeEventStore } from "../../events/index.js";
 import type { EventScheduleSink } from "../../events/types.js";
-import type { VaultManager } from "../../vault/types.js";
 import { handleAdminRequest } from "./admin/portal.js";
 import type { AdminRuntimeBridge } from "./admin/types.js";
 import type { InMemoryAdminTokenStore } from "./admin/portal.js";
-import { createLoginRequestHandler } from "./login/portal.js";
-import { requestBaseUrl } from "./portal-shell.js";
-import type { InMemoryLinkTokenStore } from "./login/portal.js";
-import type { NotifyFn } from "./login/types.js";
+import { readRawBody, requestBaseUrl } from "./portal-shell.js";
 import { handleSessionViewRequest } from "./session-view/portal.js";
 import type { SessionViewInteractiveOptions } from "./session-view/types.js";
 import type { InMemorySessionViewTokenStore } from "./session-view/portal.js";
@@ -30,9 +26,7 @@ import { errorMessage } from "../../unknown-values.js";
 interface StartWebServerOptions {
   port: number;
   host: string;
-  linkTokenStore: InMemoryLinkTokenStore;
-  vaultManager: VaultManager;
-  notify: NotifyFn;
+  enrollmentPage?: (req: Request) => Promise<Response>;
   sessionViewTokenStore?: InMemorySessionViewTokenStore;
   sessionViewInteractive?: SessionViewInteractiveOptions;
   adminOptions?: {
@@ -46,13 +40,30 @@ interface StartWebServerOptions {
   desktop?: DesktopWebOptions;
 }
 
-export function startWebServer(options: StartWebServerOptions): Server {
-  const loginHandler = createLoginRequestHandler(
-    options.linkTokenStore,
-    options.vaultManager,
-    options.notify,
-  );
+const ENROLLMENT_PATH = "/enroll/";
+const ENROLLMENT_BODY_LIMIT = 16 * 1024;
 
+async function serveEnrollmentPage(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  handlePage: (req: Request) => Promise<Response>,
+): Promise<void> {
+  const body =
+    req.method === "POST" ? await readRawBody(req, res, ENROLLMENT_BODY_LIMIT) : undefined;
+  if (body === null) return;
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+  }
+  const response = await handlePage(
+    new Request(url.href, { method: req.method, headers, body: body ?? undefined }),
+  );
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  res.end(Buffer.from(await response.arrayBuffer()));
+}
+
+export function startWebServer(options: StartWebServerOptions): Server {
   const adminEventStore = (office: Office) =>
     new OfficeEventStore(office, options.adminOptions?.eventScheduler?.());
 
@@ -104,7 +115,10 @@ export function startWebServer(options: StartWebServerOptions): Server {
 
       if (await handleDesktopRequest(req, res, url, options.desktop)) return;
 
-      if (loginHandler(req, res, url)) return;
+      if (options.enrollmentPage && url.pathname.startsWith(ENROLLMENT_PATH)) {
+        await serveEnrollmentPage(req, res, url, options.enrollmentPage);
+        return;
+      }
 
       res.writeHead(404);
       res.end();

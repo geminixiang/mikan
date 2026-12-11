@@ -19,9 +19,7 @@ import type {
 } from "../../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../../office/types.js";
 import type { DesktopTokenStoreLike } from "../web/types.js";
-import type { CredentialFamily, VaultManager } from "../../vault/types.js";
 import type { AdminTokenCreateOptions } from "../web/admin/types.js";
-import type { LinkTokenInput } from "../web/login/types.js";
 
 interface CommandArgSpec {
   name: string;
@@ -49,10 +47,6 @@ export interface CommandManifestEntry {
   telegramCommand?: boolean;
 }
 
-interface LinkTokenStoreLike {
-  create(input: LinkTokenInput): { token: string };
-}
-
 interface AdminTokenStoreLike {
   create(options: AdminTokenCreateOptions): { token: string };
 }
@@ -65,9 +59,7 @@ interface CommandRuntimeBridge extends RunnerCacheControl {
 export interface CommandServices {
   workspace: Workspace;
   runtime?: CommandRuntimeBridge;
-  vaultManager: VaultManager;
   provisioner?: DockerContainerManager;
-  linkTokenStore: LinkTokenStoreLike;
   sessionViewTokenStore: SessionViewTokenStoreLike;
   desktopTokenStore?: DesktopTokenStoreLike;
   openDesktop?: OpenDesktop;
@@ -109,7 +101,3 @@ export interface ParsedModelCommand {
   thinkingLevel?: ModelThinkingLevel;
   error?: "invalid_spec";
 }
-
-export type ParsedLoginCommand =
-  | { action: "setup" }
-  | { action: "forget"; family: CredentialFamily };

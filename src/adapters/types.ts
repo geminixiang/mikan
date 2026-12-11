@@ -27,7 +27,7 @@ export interface NativeRecovery {
     occurrence: string,
   ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
 }
-interface NativeSource {
+export interface NativeSource {
   recovery?: NativeRecovery;
   evidence(actual: VerifiedInteraction): EdgeFacts | undefined;
   delivery(actual: VerifiedInteraction): NativeDelivery | undefined;

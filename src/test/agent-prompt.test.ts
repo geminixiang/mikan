@@ -240,39 +240,24 @@ describe("sandbox environment description", () => {
     expect(prompt).toContain("its log.jsonl holds that channel's messages and thread replies");
   });
 
-  test("tells the agent which of the sender's accounts it has and how the sender links another", () => {
+  test("tells the agent a run has no credentials and how a person connects their own account", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const build = (personal: boolean, withCredentials = true) =>
-      buildSystemPrompt({
-        workspacePath: workspaceDir,
-        office,
-        memory: "(no memory)",
-        platform: PLATFORM,
-        skills: [],
-        projection: resolveWorkspaceProjection(office),
-        scratch: NO_SCRATCH,
-        credentials: withCredentials
-          ? { selected: personal ? [{ id: "github", label: "GitHub" }] : [], personal }
-          : undefined,
-      });
+    const prompt = buildSystemPrompt({
+      workspacePath: workspaceDir,
+      office,
+      memory: "(no memory)",
+      platform: PLATFORM,
+      skills: [],
+      projection: resolveWorkspaceProjection(office),
+      scratch: NO_SCRATCH,
+    });
 
-    const own = build(true);
-    expect(own).toContain("The owner's own accounts, linked with `/login`: GitHub.");
-    expect(own).toContain("Other services have no credentials in this run");
-    expect(own).toContain("Send me `/login <service>` here");
-    expect(own).not.toMatch(/shared account|least-privilege/);
-    const notPersonal = build(false);
-    expect(notPersonal).toContain("This run has no personal credentials");
-    expect(notPersonal).toContain("Channels, links, buttons, schedules, and jobs get none");
-    expect(notPersonal).not.toContain("Send me");
-
-    const plain = build(false, false);
-    expect(plain).toContain("only as environment variables of this run");
-    expect(plain).toContain("/run/mikan/credentials/");
-    expect(plain).toContain("used only in that direct conversation");
-    expect(plain).toContain("Never copy a token, an environment value, or a credential file");
-    expect(plain).toContain(".git-credentials");
+    expect(prompt).toContain("This run has no credentials");
+    expect(prompt).toContain("Send me `/login <service>` in your direct messages");
+    expect(prompt).toContain("Never ask anyone to paste a token");
+    expect(prompt).not.toContain("/run/mikan/credentials/");
+    expect(prompt).not.toContain("environment variables of this run");
   });
 
   test("offers no way to answer a run without replying", () => {

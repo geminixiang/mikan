@@ -120,7 +120,7 @@ Session view token は base session file に固定されます。`/session?sessi
 | -------------------- | -------------------------------------------------- |
 | Portal HTTP server   | `src/adapters/web/server.ts` の `startWebServer()` |
 | Admin portal         | `src/adapters/web/admin/portal.ts`                 |
-| Login / vault portal | `src/adapters/web/login/portal.ts`                 |
+| Login / vault portal | `src/vault/enrollment-pages.ts`                    |
 | Session view         | `src/adapters/web/session-view/portal.ts`          |
 | 共通 token store     | `src/adapters/web/token-store.ts`                  |
 | 共通 portal shell    | `src/adapters/web/portal-shell.ts`                 |

@@ -1,13 +1,8 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
-import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
 import * as log from "../log.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
-
-import { identityFixture } from "./identity-fixture.js";
-
-const people = identityFixture();
 
 const OFFICE = createWorkspace({
   root: "/tmp/mikan-token-test",
@@ -126,64 +121,6 @@ describe("InMemoryAdminTokenStore", () => {
 
     expect(store.peek(a.token)).toBeDefined();
     expect(store.peek(b.token)).toBeDefined();
-  });
-});
-
-describe("InMemoryLinkTokenStore", () => {
-  afterEach(() => vi.useRealTimers());
-
-  test("create invalidates existing token for same platform user", () => {
-    const store = new InMemoryLinkTokenStore();
-    const first = store.create({
-      owner: people.person("slack", "U1"),
-      platform: "slack",
-      platformUserId: "U1",
-      conversationId: "D1",
-      vaultId: "vault1",
-      providerId: "github",
-    });
-    const second = store.create({
-      owner: people.person("slack", "U1"),
-      platform: "slack",
-      platformUserId: "U1",
-      conversationId: "D1",
-      vaultId: "vault1",
-      providerId: "github",
-    });
-
-    expect(store.peek(first.token)).toBeUndefined();
-    expect(store.peek(second.token)).toBeDefined();
-  });
-
-  test("consume is one-shot", () => {
-    const store = new InMemoryLinkTokenStore();
-    const t = store.create({
-      owner: people.person("slack", "U1"),
-      platform: "slack",
-      platformUserId: "U1",
-      conversationId: "D1",
-      vaultId: "vault1",
-      providerId: "",
-    });
-    expect(store.consume(t.token)).toMatchObject({ vaultId: "vault1" });
-    expect(store.consume(t.token)).toBeUndefined();
-  });
-
-  test("expired token cannot be consumed", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    const store = new InMemoryLinkTokenStore();
-    const t = store.create({
-      owner: people.person("slack", "U1"),
-      platform: "slack",
-      platformUserId: "U1",
-      conversationId: "D1",
-      vaultId: "vault1",
-      providerId: "",
-    });
-
-    vi.setSystemTime(new Date("2026-01-01T00:16:00Z"));
-    expect(store.consume(t.token)).toBeUndefined();
   });
 });
 

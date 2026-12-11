@@ -123,7 +123,7 @@ Even if a full dashboard is added later, these boundaries should remain:
 | -------------------- | -------------------------------------------------- |
 | Portal HTTP server   | `startWebServer()` in `src/adapters/web/server.ts` |
 | Admin portal         | `src/adapters/web/admin/portal.ts`                 |
-| Login / vault portal | `src/adapters/web/login/portal.ts`                 |
+| Login / vault portal | `src/vault/enrollment-pages.ts`                    |
 | Session view         | `src/adapters/web/session-view/portal.ts`          |
 | Shared token store   | `src/adapters/web/token-store.ts`                  |
 | Shared portal shell  | `src/adapters/web/portal-shell.ts`                 |

@@ -38,14 +38,6 @@ const globalReplacementBudget: Record<string, Budget> = {
     count: 2,
     reason: "pi-ai's provider transport calls global fetch",
   },
-  "src/test/link-server.test.ts": {
-    count: 2,
-    reason: "the OAuth token exchange calls global fetch",
-  },
-  "src/test/oauth-link-server.test.ts": {
-    count: 2,
-    reason: "the OAuth token exchange calls global fetch",
-  },
 };
 
 function fixedSleepPositions(source: ts.SourceFile): number[] {

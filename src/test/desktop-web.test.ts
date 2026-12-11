@@ -6,10 +6,8 @@ import { PassThrough } from "node:stream";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { InMemoryDesktopTokenStore } from "../adapters/web/desktop/index.js";
-import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import { startWebServer } from "../adapters/web/server.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
-import type { VaultManager } from "../vault/types.js";
 
 let server: Server | undefined;
 const sockets = new Set<Socket>();
@@ -50,9 +48,6 @@ async function serveWithStore(desktop: ReturnType<typeof fakeDesktop>["desktop"]
   server = startWebServer({
     port: 0,
     host: "127.0.0.1",
-    linkTokenStore: new InMemoryLinkTokenStore(),
-    vaultManager: {} as VaultManager,
-    notify: async () => {},
     desktop: { tokenStore, desktop },
   });
   server.on("connection", (socket: Socket) => sockets.add(socket));

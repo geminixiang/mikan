@@ -292,26 +292,18 @@ A tool result saying the tool was interrupted means the service restarted during
 
 Each tool requires a "label" parameter (shown to user).
 
-${buildCredentialsPrompt(input)}
+${buildCredentialsPrompt()}
 
 ## Signatures
 mikan adds the \`_Triggered by …_\` signature to your final chat response; do not write it there yourself. When you write to GitHub (\`gh issue comment\`, \`gh issue create\`, \`gh pr comment\`, \`gh pr create\`, \`gh pr review\`, or a github_* tool that posts text), end the body with \`_Triggered by @<user>_\`, where <user> is the name in the triggering message's \`[user]\` prefix. For a scheduled event, use \`_Triggered by [event: <name>]_\`, where <name> is the event file named in the Event Trigger Mode instructions, without \`.json\`.
 `;
 }
 
-function buildCredentialsPrompt({ credentials }: BuildSystemPromptOptions): string {
-  const lines = [
+function buildCredentialsPrompt(): string {
+  return [
     "## Credentials",
-    "Service credentials are the owner's own accounts, linked with `/login` in their direct messages with mikan, and are used only in that direct conversation. They reach you only as environment variables of this run and credential files under `/run/mikan/credentials/`. Never copy a token, an environment value, or a credential file into another file (`gh auth login`, `.git-credentials`, `.netrc`, scripts, notes, or MEMORY.md).",
-  ];
-  if (!credentials) return lines.join("\n");
-  const labels = credentials.selected.map((entry) => entry.label).toSorted();
-  lines.push(
-    credentials.personal
-      ? `The owner's own accounts, linked with \`/login\`: ${labels.join(", ") || "none"}. Other services have no credentials in this run; when a task needs one, tell the owner: "Send me \`/login <service>\` here to link your account, then ask again."`
-      : "This run has no personal credentials: personal accounts are used only for the owner's own messages in their direct conversation with mikan. Channels, links, buttons, schedules, and jobs get none.",
-  );
-  return lines.join("\n");
+    'This run has no credentials: mikan never puts tokens, keys, or account logins into your environment or files. When a task needs someone\'s own account, tell them: "Send me `/login <service>` in your direct messages with mikan to connect your own account." Never ask anyone to paste a token, key, or password into chat.',
+  ].join("\n");
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {

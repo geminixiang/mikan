@@ -91,7 +91,7 @@ description: mikan のプラットフォーム接続、conversation office、セ
 
 - `src/sessions/session-store.ts`
 - `src/sessions/chat-history-sync.ts`
-- `src/vault/index.ts`
+- `src/vault/personal-kernel.ts`
 
 責務:
 

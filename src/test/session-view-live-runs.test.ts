@@ -4,12 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { RunEventHub } from "../harness/run-events.js";
-import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
 import { closeWebServer, startWebServer } from "../adapters/web/server.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { FileVaultManager } from "../vault/index.js";
 import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
 
 let root: string;
@@ -51,9 +49,6 @@ async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
   server = startWebServer({
     port: 0,
     host: "127.0.0.1",
-    linkTokenStore: new InMemoryLinkTokenStore(),
-    vaultManager: new FileVaultManager(join(root, "vaults")),
-    notify: async () => {},
     sessionViewTokenStore,
     sessionViewInteractive: {
       handler: {
@@ -171,9 +166,6 @@ test("a message sent through a shared session link never runs as the link's issu
   server = startWebServer({
     port: 0,
     host: "127.0.0.1",
-    linkTokenStore: new InMemoryLinkTokenStore(),
-    vaultManager: new FileVaultManager(join(root, "vaults")),
-    notify: async () => {},
     sessionViewTokenStore,
     sessionViewInteractive: {
       handler: {

@@ -215,7 +215,7 @@ Core tools は、runner が供給する実行環境と host services を使い�
 
 ## 8. Vault と execution-resolution のインターフェース
 
-ソース: `src/vault/types.ts`。保存は `src/vault/index.ts`、選択ルールは `src/vault/credentials.ts`。
+ソース: `src/vault/personal-kernel.ts`。
 
 `VaultManager` は、本人の DM office key によってその credential env とファイルを解決し、トップレベルの個人 vault だけに書き込み、ストレージが有効かどうかを報告します。secret は host だけがアクセスできる state ディレクトリにあります。
 
@@ -345,7 +345,7 @@ Admin endpoints は、conversation のインベントリ/状態/使用状況、�
 | Session identity と runtime の順序          | `src/test/session-key.test.ts`、`src/test/session-lifecycle.test.ts`、`src/test/session-runtime.test.ts`、`src/test/chat-history-sync.test.ts`、`src/test/session-store.test.ts`                                      | session の所有権/path 検証、runner の lease と settlement、key ごとの直列化、親 thread の bootstrap、chat/session の分離、session storage     |
 | Harness、tools、skills                      | `src/test/harness-runner.test.ts`、`src/test/harness-skills.test.ts`、`src/test/agent-runner.test.ts`                                                                                                                 | 実行の lifecycle、永続化、skill の検出、runner と tool の seam                                                                                |
 | Runtime、workspace projection、sandbox 転送 | `src/test/execution-resolver.test.ts`、`src/test/sandbox-path-context.test.ts`、`src/test/container-execution-env.test.ts`、`src/test/agent-prompt.test.ts`、`src/test/agent-attachments.test.ts`                     | host/runtime の path 対応、mount の構成と衝突時の失敗、credential 能力のエラー、shell に厳しいファイルの往復                                  |
-| Trust、vault、portal のセキュリティ         | `src/test/vault.test.ts`、`src/test/login.test.ts`、`src/test/oauth-link-server.test.ts`、`src/test/token-store.test.ts`                                                                                              | identity key の検索、明示的な credential のプロビジョニング、login/OAuth token の境界、無効時の portal の動作                                 |
+| Trust、vault、portal のセキュリティ         | `src/test/vault.test.ts`、`src/test/vault-personal-kernel.test.ts`、`src/test/enrollment-commands.test.ts`、`src/test/token-store.test.ts`                                                                            | identity key の検索、明示的な credential のプロビジョニング、login/OAuth token の境界、無効時の portal の動作                                 |
 | Settings と live runner のキャッシュ        | `src/test/settings-apply.test.ts`、`src/test/settings.test.ts`、`src/test/model-command.test.ts`、`src/test/admin-portal.test.ts`                                                                                     | 書き込み seam の順序、葉単位の settings マージ、busy/stale の結果、command/admin とディスク・cached runner の一致                             |
 | Event-file のスケジュール wire format       | `src/test/event-format.test.ts`、`src/test/event-tool.test.ts`、`src/test/events.test.ts`                                                                                                                             | builder/parser の互換性、legacy の読み取り、queue が満杯のときの動作、routing、削除/保持の順序                                                |
 | 公開パッケージの境界                        | `src/test/source-guards.boundaries.test.ts`、`src/test/boot.test.ts`                                                                                                                                                  | `package.json` に module のエントリポイントがないこと、CLI の起動/flag の文法                                                                 |

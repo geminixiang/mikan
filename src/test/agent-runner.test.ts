@@ -36,7 +36,6 @@ import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type { CreateRunnerOptions } from "../harness/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, OfficeAddress } from "../office/types.js";
-import { FileVaultManager } from "../vault/index.js";
 import { localExecution } from "./local-execution.js";
 
 let dir: string;
@@ -105,7 +104,6 @@ async function createTestRunner(
   const sessionKey = options.sessionKey ?? "C1";
 
   const runner = await createRunner({
-    vaultManager: new FileVaultManager(office.workspace.stateDir),
     execution: localExecution(office.workspace),
     sessionKey,
     office,

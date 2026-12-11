@@ -91,7 +91,7 @@ Responsibilities:
 
 - `src/sessions/session-store.ts`
 - `src/sessions/chat-history-sync.ts`
-- `src/vault/index.ts`
+- `src/vault/personal-kernel.ts`
 
 Responsibilities:
 

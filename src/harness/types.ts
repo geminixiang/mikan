@@ -1,6 +1,5 @@
 import type { ActorContext } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
-import type { SelectedCredential } from "../vault/types.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -27,7 +26,6 @@ import type {
 } from "../runtime/types.js";
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
 import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
-import type { VaultManager } from "../vault/types.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { SandboxResourceController, DesktopStart } from "../sandbox/types.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
@@ -47,12 +45,6 @@ export interface BuildSystemPromptOptions {
   projection: WorkspaceProjection;
   skippedSkillLinks?: string[];
   scratch: ScratchListing;
-  credentials?: RunCredentials;
-}
-
-interface RunCredentials {
-  selected: readonly SelectedCredential[];
-  personal: boolean;
 }
 
 export interface RunnerSessionState {
@@ -110,7 +102,6 @@ export interface RunnerExecutionContext {
   resolveForRun(context: ActorContext): Promise<{
     pathContext: RuntimePathContext;
     projection: WorkspaceProjection;
-    selectedCredentials: readonly SelectedCredential[];
   }>;
   endRun(): void;
 }
@@ -391,7 +382,6 @@ export interface CreateRunnerOptions {
   sessionScope: ResolvedSessionScope;
   chatHistory: ChatHistorySync;
   signal?: AbortSignal;
-  vaultManager: VaultManager;
   provisioner?: DockerContainerManager;
   resourceController?: SandboxResourceController;
   execution?: RunnerExecutionContext;

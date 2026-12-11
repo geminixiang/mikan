@@ -19,7 +19,6 @@ import { ActorExecutionResolver } from "./execution-resolver.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import type { VaultManager } from "../vault/types.js";
 import type {
   RunnerExecutionContext,
   PlatformToolRoles,
@@ -60,11 +59,10 @@ import * as log from "../log.js";
 function noRelease(): void {}
 
 function createRunnerExecutionContext(
-  vaultManager: VaultManager,
   provisioner: DockerContainerManager | undefined,
   workspace: Workspace,
 ): RunnerExecutionContext {
-  const resolver = new ActorExecutionResolver(vaultManager, provisioner, workspace);
+  const resolver = new ActorExecutionResolver(provisioner, workspace);
   let env: ExecutionEnv | undefined;
   let jobEnv: (() => ExecutionEnv) | undefined;
   let release = noRelease;
@@ -80,7 +78,6 @@ function createRunnerExecutionContext(
       return {
         pathContext: decision.pathContext,
         projection: decision.projection,
-        selectedCredentials: decision.selectedCredentials,
       };
     },
     endRun: () => release(),
@@ -148,10 +145,6 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     projection,
     skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
-    credentials: {
-      selected: decision.selectedCredentials,
-      personal: message.personal !== undefined,
-    },
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);
@@ -568,7 +561,6 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     office,
     trustModel,
     sessionScope,
-    vaultManager,
     provisioner,
     resourceController,
     platformToolPackFactories,
@@ -581,7 +573,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   };
 
   const execution =
-    options.execution ?? createRunnerExecutionContext(vaultManager, provisioner, office.workspace);
+    options.execution ?? createRunnerExecutionContext(provisioner, office.workspace);
   const toolContext: MikanToolContext = { env: execution.env, jobEnv: execution.jobEnv };
 
   const modelRegistry = options.models;

@@ -4,6 +4,7 @@ Block: **Vault**. Ownership, contracts, and allowed consumers are in [docs/archi
 
 ## Local use
 
-- `credentials.ts`: `CREDENTIAL_FAMILIES`, the one table of credential families; `writePersonalCredentials` and `forgetPersonalCredentials` (called from `/login`); `ownsLogin`, whether a login marker names this person; `selectRunCredentials`, a run's verified env and files for its sender.
-- `types.ts`: `VaultManager`, the store interface; `index.ts`: `FileVaultManager`, its implementation under the state directory.
-- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/credentials.test.ts src/test/vault.test.ts`.
+- `personal-kernel.ts`: `mountPersonalVault`, the personal enrollment, grant store and OpenConnector selection; main mounts it once with a private 0700 root.
+- `signing-key.ts`: `openInstallationSigningKey`, the installation's 32-byte signing key, created once in that root.
+- `personal-catalog.ts`, `enrollment-pages.ts`, `enrollment-notices.ts`, `connection-intents.ts`, `connector-binding*`: the kernel's catalog, single-use pages, DM notices, enrollment intents and broker.
+- Tests: `npx vitest --run --config .config/vitest.config.ts src/test/vault-personal-kernel.test.ts src/test/vault-enrollment-page.test.ts src/test/vault-signing-key.test.ts`.

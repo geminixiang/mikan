@@ -16,7 +16,6 @@ import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Office } from "../office/types.js";
 import { createRunner } from "../harness/runner.js";
 import type { PiAgentWrapper } from "../harness/types.js";
-import { loginReply, parseLoginCommand } from "../adapters/commands/login.js";
 import { isCommandText, matchCommand, slashForms } from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
 import type { CommandHandler, CommandServices } from "../adapters/commands/types.js";
@@ -143,12 +142,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       });
       return this.options.portalBaseUrl + "/admin?token=" + token;
     }
-    const login = parseLoginCommand(text);
-    return login
-      ? loginReply({ command: login, address, owner: actual.owner, services: this.options }).join(
-          "\n",
-        )
-      : undefined;
+    return undefined;
   }
 
   private async consumeLiveReceipt(
@@ -644,7 +638,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       sessionScope,
       chatHistory: this.chatSessionManager,
       signal,
-      vaultManager: this.options.vaultManager,
       provisioner: this.options.provisioner,
       sessionView: this.options.sessionViewTokenStore
         ? {

@@ -4,13 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { RunEventHub } from "../harness/run-events.js";
-import { InMemoryLinkTokenStore } from "../adapters/web/login/portal.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
 import type { SessionViewInteractiveOptions } from "../adapters/web/session-view/types.js";
 import { closeWebServer, startWebServer } from "../adapters/web/server.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { FileVaultManager } from "../vault/index.js";
 
 let root: string;
 
@@ -64,9 +62,6 @@ test("closing the web server ends an open session stream instead of waiting for 
   const server = startWebServer({
     port: 0,
     host: "127.0.0.1",
-    linkTokenStore: new InMemoryLinkTokenStore(),
-    vaultManager: new FileVaultManager(join(root, "vaults")),
-    notify: async () => {},
     sessionViewTokenStore,
     sessionViewInteractive: idleInteractiveOptions(),
   });
@@ -91,9 +86,6 @@ test("the web server listens only on the host it is given, even with a public LI
   const server = startWebServer({
     port: 0,
     host: "127.0.0.1",
-    linkTokenStore: new InMemoryLinkTokenStore(),
-    vaultManager: new FileVaultManager(join(root, "vaults")),
-    notify: async () => {},
   });
   await listeningPort(server);
 

@@ -567,28 +567,6 @@ const guards: FactOwnerGuard[] = [
     ],
   },
   {
-    id: "credential-family-files",
-    owner: "CREDENTIAL_FAMILIES in src/vault/credentials.ts",
-    ownerFiles: ["src/vault/credentials.ts"],
-    find: literalsMatching(
-      /^(?:\S*[/=~])?(?:gws\.json|gcloud-adc\.json|\.config\/gws\/credentials\.json|\.config\/gcloud\/application_default_credentials\.json)$/,
-      literalEndings,
-    ),
-    copies: [
-      'const file = { relativePath: "gws.json" };',
-      "const file = 'gcloud-adc.json';",
-      "const target = guestHomePath('.config/gws/credentials.json');",
-      'const target = "/root/.config/gcloud/application_default_credentials.json";',
-      "const env = `GOOGLE_APPLICATION_CREDENTIALS=${home}/.config/gcloud/application_default_credentials.json`;",
-    ],
-    legitimate: [
-      "const target = GOOGLE_VAULT_CREDENTIAL_FILES.cloudSdk.targetPath;",
-      'const text = "store the credential as gws.json in the vault";',
-      'const file = "credentials.json";',
-      'const target = guestHomePath(".config/gh");',
-    ],
-  },
-  {
     id: "suggestion-mark",
     owner: "SUGGESTION_MARK in src/harness/suggestions.ts",
     ownerFiles: ["src/harness/suggestions.ts"],

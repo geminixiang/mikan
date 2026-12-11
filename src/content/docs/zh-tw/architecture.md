@@ -91,7 +91,7 @@ description: 了解 mikan 的平台接入、conversation office、工作階段�
 
 - `src/sessions/session-store.ts`
 - `src/sessions/chat-history-sync.ts`
-- `src/vault/index.ts`
+- `src/vault/personal-kernel.ts`
 
 職責：
 

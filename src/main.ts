@@ -2,7 +2,7 @@
 
 import "./observability/instrument.js";
 
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { scrubRunCredentials } from "./harness/execution-resolver.js";
 import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
@@ -22,7 +22,7 @@ import {
   syncSlackApp,
 } from "./adapters/slack/app-config.js";
 import { createSlackToolPack } from "./adapters/slack/tool-pack.js";
-import type { ConnectNativeSource } from "./adapters/types.js";
+import type { ConnectNativeSource, NativeRecovery, NativeSource } from "./adapters/types.js";
 import type { PlatformSlackOps } from "./adapters/slack/types.js";
 import { SLACK_BLOCKKIT_TOOL } from "./adapters/slack/tools/blockkit.js";
 import { GITHUB_CHECKS_TOOL } from "./adapters/github/tools/checks.js";
@@ -37,7 +37,6 @@ import * as log from "./log.js";
 import { createProcessShutdownHandler, runShutdownSteps } from "./cli/process-lifecycle.js";
 import { closeWebServer, startWebServer } from "./adapters/web/server.js";
 import { InMemoryAdminTokenStore } from "./adapters/web/admin/portal.js";
-import { InMemoryLinkTokenStore } from "./adapters/web/login/portal.js";
 import { InMemoryDesktopTokenStore } from "./adapters/web/desktop/index.js";
 import { OfficeDesktop } from "./sandbox/desktop.js";
 import { createDesktopOpener } from "./harness/desktop.js";
@@ -71,7 +70,14 @@ import {
   platformIsActive,
   retiredEnvWarnings,
 } from "./env-manifest.js";
-import { FileVaultManager } from "./vault/index.js";
+import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
+import { bindOwnedFiles } from "./infrastructure/owned-files.js";
+import { privateReceiptSelections } from "./runtime/live-receipts.js";
+import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
+import { vaultCommandReceipts } from "./runtime/vault-command-receipts.js";
+import { personalToolInvocations } from "./sessions/session-store.js";
+import { mountPersonalVault } from "./vault/personal-kernel.js";
+import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import {
@@ -257,11 +263,7 @@ try {
 
 const workspace = createWorkspace({ root: workingDir, stateDir });
 
-const vaultManager = new FileVaultManager(stateDir);
 scrubRunCredentials(stateDir);
-if (vaultManager.isEnabled()) {
-  console.log("  Vault system enabled. Conversation-scoped credential routing active.");
-}
 
 const startupConfig = (() => {
   try {
@@ -310,17 +312,14 @@ try {
   if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
 }
 
-const linkTokenStore = new InMemoryLinkTokenStore();
 const sessionViewTokenStore = new InMemorySessionViewTokenStore();
 const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
 const openDesktop =
-  provisioner && desktop
-    ? createDesktopOpener({ vaultManager, provisioner, workspace, desktop })
-    : undefined;
+  provisioner && desktop ? createDesktopOpener({ provisioner, workspace, desktop }) : undefined;
 const runEvents = new RunEventHub();
 const adminTokenStore = new InMemoryAdminTokenStore();
-const tokenStores = [linkTokenStore, sessionViewTokenStore, desktopTokenStore, adminTokenStore];
+const tokenStores = [sessionViewTokenStore, desktopTokenStore, adminTokenStore];
 setInterval(() => tokenStores.forEach((store) => store.purge()), 5 * 60 * 1000).unref();
 
 function portalBaseUrl(): string | undefined {
@@ -424,6 +423,93 @@ const identity = createIdentity({
   clock: () => Date.now(),
 });
 
+const nativeSources: NativeSource[] = [];
+const noticeRoutes: NativeRecovery[] = [];
+let routeEnrollment: ((actual: VerifiedInteraction) => Promise<void>) | undefined;
+const nativeSourceOf = (actual: VerifiedInteraction) =>
+  nativeSources.find((source) => source.evidence(actual) !== undefined);
+const enrollmentReceipts = vaultCommandReceipts<VerifiedInteraction, Cause>({
+  install: (receive) => {
+    routeEnrollment = receive;
+  },
+  delivery: (actual) => {
+    const delivery = nativeSourceOf(actual)?.delivery(actual);
+    const command = delivery && enrollmentCommandOf(delivery.text);
+    if (!delivery || command === undefined || command === "usage") return undefined;
+    return { ...command, thread: delivery.thread, reply: delivery.reply };
+  },
+  evidence: (actual) => nativeSourceOf(actual)?.evidence(actual),
+  attestDM: identity.attestDM,
+  bindAdmission: identity.bindAdmission,
+  causeOwner: identity.causeOwner,
+  causeOffice: identity.causeOffice,
+});
+const personalSelections = privateReceiptSelections(journal, personalToolInvocations());
+let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
+let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
+let personalVaultPoll: NodeJS.Timeout | undefined;
+const PERSONAL_VAULT_POLL_MS = 5_000;
+
+async function startPersonalVault(): Promise<void> {
+  const endpoint = readEnv("OPENCONNECTOR_ENDPOINT");
+  const adminToken = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
+  const pageOrigin = portalBaseUrl();
+  if (!endpoint || !adminToken || !pageOrigin) {
+    log.logWarning(
+      "Personal accounts are unavailable",
+      "set OPENCONNECTOR_ENDPOINT, OPENCONNECTOR_ADMIN_TOKEN and a link URL to enable them",
+    );
+    return;
+  }
+  try {
+    const root = join(realpathSync(stateDir), "personal-vault");
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    personalVaultFiles = bindOwnedFiles(root, [
+      {
+        ref: "open-connector-mint-intents.json",
+        modes: ["read", "writeAtomic"],
+        maxBytes: 4194304,
+      },
+    ]);
+    personalVault = await mountPersonalVault({
+      endpoint,
+      adminToken,
+      stateDir: root,
+      journalFiles: personalVaultFiles.files,
+      signingKey: openInstallationSigningKey(root),
+      pageOrigin,
+      clock: () => Date.now(),
+      installPrivateSelection: personalSelections.installPrivateSelection,
+      connectNotices: enrollmentNoticeDelivery(noticeRoutes),
+      installReceipt: enrollmentReceipts.installReceipt,
+      readReceipt: enrollmentReceipts.readReceipt,
+      claimEffect: () => undefined,
+    });
+    personalVaultPoll = setInterval(() => {
+      void personalVault
+        ?.poll()
+        .catch((error) =>
+          log.logWarning("Personal account enrollment poll failed", errorMessage(error)),
+        );
+    }, PERSONAL_VAULT_POLL_MS);
+    personalVaultPoll.unref();
+  } catch (error) {
+    routeEnrollment = undefined;
+    personalVaultFiles?.close();
+    personalVaultFiles = undefined;
+    log.logWarning("Personal accounts are unavailable", errorMessage(error));
+  }
+}
+
+async function closePersonalVault(): Promise<void> {
+  if (personalVaultPoll) clearInterval(personalVaultPoll);
+  routeEnrollment = undefined;
+  await personalVault?.close();
+  personalVault = undefined;
+  personalVaultFiles?.close();
+  personalVaultFiles = undefined;
+}
+
 let eventScheduler: EventScheduler | undefined;
 process.once("exit", () => journal.close());
 let connectLive!: ConnectNativeSource;
@@ -434,9 +520,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     retireEngine: journal.retireEngine,
     eventScheduler: () => eventScheduler,
     backgroundJobs,
-    vaultManager,
     provisioner,
-    linkTokenStore,
     sessionViewTokenStore,
     desktopTokenStore,
     openDesktop,
@@ -448,8 +532,10 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   (install) => {
     connectLive = (source) => {
       evidenceLookups.push(source.evidence);
+      nativeSources.push(source);
+      if (source.recovery) noticeRoutes.push(source.recovery);
       return install({
-        source,
+        source: divertEnrollmentCommands(source, () => routeEnrollment),
         journal,
         attestDM: identity.attestDM,
         bindAdmission: identity.bindAdmission,
@@ -559,12 +645,10 @@ const webServer = LINK_PORT
   ? startWebServer({
       port: LINK_PORT,
       host: resolveLinkListenHost(),
-      linkTokenStore,
-      vaultManager,
-      notify: async (platform, conversationId, message) => {
-        const bot = botsByPlatform[platform];
-        if (bot) await bot.postMessage(conversationId, message);
-      },
+      enrollmentPage: (request) =>
+        personalVault
+          ? personalVault.handlePage(request)
+          : Promise.resolve(new Response(null, { status: 404 })),
       sessionViewTokenStore,
       sessionViewInteractive: { handler, botsByPlatform, runEvents },
       desktop: desktop ? { tokenStore: desktopTokenStore, desktop } : undefined,
@@ -660,6 +744,7 @@ const shutdown = createProcessShutdownHandler({
         },
       },
       { name: "conversation work", run: () => drainConversationWork(intakeStop) },
+      { name: "personal vault", run: () => closePersonalVault() },
     ]);
   },
   shutdownObservability: () => shutdownObservability(5000),
@@ -671,6 +756,7 @@ const shutdown = createProcessShutdownHandler({
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
+await startPersonalVault();
 await Promise.all(
   Object.values(botsByPlatform).map((bot) =>
     bot.start().catch((err) => {
