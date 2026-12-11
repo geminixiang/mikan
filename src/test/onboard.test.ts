@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { renderEnvFile, runOnboardWizard } from "../cli/onboard.js";
-import { pendingMigrations } from "../migrations/index.js";
 import type { OnboardIo } from "../cli/types.js";
 import { slackAppManifest } from "../adapters/slack/app-config.js";
 import type { SlackAppApi } from "../adapters/slack/types.js";
@@ -89,7 +88,7 @@ describe("runOnboardWizard", () => {
     expect(envContent).toContain("SLACK_BOT_TOKEN=xoxb-456");
     expect(envContent).toContain("ANTHROPIC_API_KEY=sk-ant-789");
     expect(statSync(envFile).mode & 0o777).toBe(0o600);
-    expect(pendingMigrations(dir)).toEqual([]);
+    expect(existsSync(join(dir, "migrations.json"))).toBe(false);
   });
 
   test("uses the provider's default model and the published image without asking", async () => {

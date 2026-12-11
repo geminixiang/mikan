@@ -10,8 +10,7 @@ export interface OnboardIo {
 }
 
 export interface BootPlan {
-  mode: "migrate" | "office" | "env" | "slack" | "help" | "version" | "onboard" | "run";
-  migrateArgs?: string[];
+  mode: "office" | "env" | "slack" | "help" | "version" | "onboard" | "run";
   officeArgs?: string[];
   slackArgs?: string[];
   stateDir: string;

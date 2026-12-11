@@ -1,3 +1,8 @@
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { atomicWritePrivateFile, readTextFileIfExists } from "./file-guards.js";
+import { isRecord } from "./unknown-values.js";
+
 export function readEnv(name: string): string | undefined {
   const raw = process.env[name]?.trim();
   if (raw) return raw;
@@ -329,4 +334,91 @@ export interface EnvGroup {
   vars: EnvVarSpec[];
   doc?: string;
   folded?: boolean;
+}
+
+const MIGRATION_RECORD_FILENAME = "migrations.json";
+const RELEASED_MIGRATION_IDS: readonly string[] = Object.freeze([
+  "0001-office-layout",
+  "0003-conversation-settings",
+  "0005-workspace-events",
+  "0006-sandbox-containers",
+  "0007-models-json",
+  "0008-office-sessions",
+  "0009-sessions-sqlite",
+  "0012-legacy-office-files",
+  "0013-session-usage",
+  "0014-office-log-repair",
+  "0015-host-owned-office-state",
+]);
+const FRESH_BASELINE_NOTE = "baseline: fresh 2.0.0";
+const UNMIGRATED_STATE_MESSAGE = "upgrade to 1.8.x, run `mikan migrate`, then follow UPGRADE-2.0.0";
+
+interface AppliedMigration {
+  id: string;
+  appliedAt: string;
+}
+
+function appliedMigrations(stateDir: string): AppliedMigration[] {
+  const path = join(stateDir, MIGRATION_RECORD_FILENAME);
+  const raw = readTextFileIfExists(path);
+  if (raw === undefined) return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid migration record JSON at ${path}`, { cause: error });
+  }
+  if (!isRecord(value) || !Array.isArray(value.applied)) {
+    throw new Error(`Invalid migration record at ${path}`);
+  }
+  return value.applied.map((entry) => {
+    if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.appliedAt !== "string") {
+      throw new Error(`Invalid migration record entry at ${path}`);
+    }
+    return { id: entry.id, appliedAt: entry.appliedAt };
+  });
+}
+
+export function assertStateMigrated(stateDir: string): void {
+  if (!existsSync(stateDir)) {
+    throw new Error(`No mikan state at ${stateDir}: run \`mikan onboard\` first`);
+  }
+  const recorded = new Set(appliedMigrations(stateDir).map((entry) => entry.id));
+  if (RELEASED_MIGRATION_IDS.some((id) => !recorded.has(id))) {
+    throw new Error(`State at ${stateDir} is not migrated: ${UNMIGRATED_STATE_MESSAGE}`);
+  }
+}
+
+declare const freshStateBrand: unique symbol;
+type FreshStateClaim = Readonly<{ [freshStateBrand]: true }>;
+const freshStateClaims = new WeakMap<FreshStateClaim, string>();
+
+export function claimFreshStateDir(stateDir: string): FreshStateClaim | undefined {
+  let entries: string[];
+  try {
+    entries = readdirSync(stateDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    entries = [];
+  }
+  if (entries.length > 0) return undefined;
+  const claim = Object.freeze({}) as FreshStateClaim;
+  freshStateClaims.set(claim, stateDir);
+  return claim;
+}
+
+export function recordFreshBaseline(claim: FreshStateClaim): void {
+  const stateDir = freshStateClaims.get(claim);
+  if (stateDir === undefined) throw new Error("Not a fresh state directory claim");
+  freshStateClaims.delete(claim);
+  const path = join(stateDir, MIGRATION_RECORD_FILENAME);
+  if (existsSync(path)) throw new Error(`A migration record already exists at ${path}`);
+  const appliedAt = new Date().toISOString();
+  const applied = RELEASED_MIGRATION_IDS.map((id) => ({
+    id,
+    appliedAt,
+    note: FRESH_BASELINE_NOTE,
+  }));
+  atomicWritePrivateFile(path, `${JSON.stringify({ applied }, null, 2)}\n`);
 }
