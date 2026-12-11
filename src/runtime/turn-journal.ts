@@ -1,4 +1,4 @@
-import { openReplyOutbox } from "./reply-outbox.js";
+import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -114,6 +114,16 @@ interface JournalContext {
   transaction<T>(body: () => T): T;
 }
 
+function replyDestination(anchor: Anchor) {
+  return {
+    platform: anchor.platform,
+    installation: anchor.installation,
+    office: anchor.privateOfficeId,
+    peer: anchor.privatePeerId,
+    thread: anchor.replyThreadId,
+    occurrence: anchor.occurrenceId,
+  };
+}
 function bindTurn(
   { db, epoch, isClosed, transaction }: JournalContext,
   records: WeakMap<BoundHostRecord, () => HostFacts | undefined>,
@@ -194,17 +204,7 @@ function bindTurn(
                 .run(Date.now(), work, epoch, fence).changes !== 1
             )
               return false;
-            if (text !== undefined)
-              db.prepare("INSERT INTO replies VALUES(?,?,?,?,?,?,?,?)").run(
-                replyId,
-                anchor.platform,
-                anchor.installation,
-                anchor.privateOfficeId,
-                anchor.privatePeerId,
-                anchor.replyThreadId,
-                anchor.occurrenceId,
-                text,
-              );
+            if (text !== undefined) enqueueReply(db, replyId, replyDestination(anchor), text);
             return true;
           })
         );

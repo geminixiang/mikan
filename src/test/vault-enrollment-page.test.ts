@@ -1,7 +1,10 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { spawnSync } from "node:child_process";
+import * as outbox from "../runtime/reply-outbox.js";
 import { mountPersonalVault } from "../vault/personal-kernel.js";
 import {
   adminToken,
@@ -10,9 +13,13 @@ import {
   openConnectorFixture,
 } from "./fixtures/open-connector/dispatch.js";
 const pageOrigin = "https://mikan.example.com";
-async function setup(service: string, identity?: string) {
+interface DeliveryFixture {
+  dir?: string;
+  beforeSend?(): void;
+}
+async function setup(service: string, identity?: string, delivery: DeliveryFixture = {}) {
   const oc = openConnectorFixture();
-  const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-page-"));
+  const stateDir = delivery.dir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-page-"));
   onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   let now = 1000;
   let active = "owner";
@@ -60,6 +67,25 @@ async function setup(service: string, identity?: string) {
   const receipt = {};
   let action = "enroll";
   const opts = {
+    connectNotices(store: Parameters<ReturnType<typeof outbox.enrollmentNoticeDelivery>>[0]) {
+      return outbox.enrollmentNoticeDelivery([
+        {
+          platform: "slack",
+          installation: "acme",
+          async locate(office, thread, occurrence) {
+            if (office !== "dm-owner" || thread !== "original-thread" || occurrence !== "1")
+              return undefined;
+            return {
+              peer: "owner",
+              reply: async (text: string) => {
+                delivery.beforeSend?.();
+                notices.push(`owner: ${text}`);
+              },
+            };
+          },
+        },
+      ])(store);
+    },
     pageOrigin,
     endpoint,
     adminToken,
@@ -83,12 +109,10 @@ async function setup(service: string, identity?: string) {
         peer: user,
         kind: "direct",
         origin: "own_message",
+        thread: "original-thread",
         occurrence: String(++seq),
         family: service,
         command: action,
-        notify: async (text: string) => {
-          notices.push(`${user}: ${text}`);
-        },
       };
     },
     installPrivateSelection() {},
@@ -137,6 +161,75 @@ async function setup(service: string, identity?: string) {
     poll: kernel.poll,
   };
 }
+test("crash after the grant commit before the DM send recovers just the notice", async () => {
+  const childDir = process.env.MIKAN_TEST_VAULT_NOTICE_CRASH_DIR;
+  if (childDir) {
+    const f = await setup("openai", undefined, {
+      dir: childDir,
+      beforeSend: () => {
+        process.kill(process.pid, "SIGKILL");
+      },
+    });
+    await f.page(await f.link(), "apiKey=fixture");
+    throw new Error("Did not reach the send boundary");
+  }
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-crash-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const child = spawnSync(
+    process.execPath,
+    [
+      "node_modules/vitest/vitest.mjs",
+      "--run",
+      "--config",
+      ".config/vitest.config.ts",
+      "src/test/vault-enrollment-page.test.ts",
+      "-t",
+      "crash after the grant commit",
+      "--maxWorkers=1",
+    ],
+    {
+      env: { ...process.env, MIKAN_TEST_VAULT_NOTICE_CRASH_DIR: dir },
+      encoding: "utf8",
+      timeout: 10000,
+    },
+  );
+  const db = new DatabaseSync(join(dir, "personal-vault.sqlite"), { readOnly: true });
+  try {
+    expect(db.prepare("SELECT count(*) n FROM families WHERE phase='linked'").get()?.n).toBe(1);
+  } finally {
+    db.close();
+  }
+  expect(child.status).not.toBe(0);
+  const restarted = await setup("openai", undefined, { dir });
+  expect(restarted.notices).toEqual([
+    "owner: Connected to OpenAI. The provider did not report an account identity.",
+  ]);
+  expect(restarted.calls).toEqual([]);
+}, 20000);
+test("failed DM send retries to the original bound DM without repeating enrollment", async () => {
+  let attempts = 0;
+  const f = await setup("github", "fixture-login", {
+    beforeSend: () => {
+      if (++attempts === 1) throw new Error("transport unavailable");
+    },
+  });
+  const url = await f.link();
+  await f.page(url, "");
+  f.switchDM();
+  f.advance(2000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await f.poll().catch(() => {});
+    expect(f.notices).toEqual([]);
+    await vi.advanceTimersByTimeAsync(30001);
+    expect(f.notices).toEqual(["owner: Connected to github as fixture-login."]);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(attempts).toBe(2);
+    expect(f.calls.filter((c) => c.path.endsWith("/connect"))).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 test.each(["openai", "gemini", "vercel"])(
   "enrolls %s once from its bound page without polling or adopting",
   async (service) => {

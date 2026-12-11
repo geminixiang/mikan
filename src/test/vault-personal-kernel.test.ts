@@ -19,6 +19,7 @@ import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
 import { createWorkspace } from "../office/index.js";
 
+import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
 interface TaskSelection {
   labels: readonly string[];
   boundActions: readonly {
@@ -111,7 +112,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
   const readReceipt = (h: object) =>
     h === actual
       ? {
-          notify: async () => {},
+          thread: null,
           person,
           office,
           peer,
@@ -145,6 +146,13 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
   );
   const k = await mountPersonalVault({
     ...config,
+    connectNotices: enrollmentNoticeDelivery([
+      {
+        platform: "slack",
+        installation: "acme",
+        locate: async () => ({ peer: "one", reply: async () => {} }),
+      },
+    ]),
     pageOrigin: "https://mikan.example.com",
     installPrivateSelection: port.installPrivateSelection,
     clock: () => now,

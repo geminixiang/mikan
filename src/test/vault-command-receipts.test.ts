@@ -20,6 +20,7 @@ test("only the actual receipt can enroll and receive the link, even for two genu
       const user = inputs.get(actual);
       return user
         ? {
+            thread: null,
             command: "enroll",
             family: "example",
             reply: async (link: string) => {
