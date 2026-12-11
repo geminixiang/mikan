@@ -1,0 +1,84 @@
+import { join } from "node:path";
+import { onTestFinished } from "vitest";
+import { listenSlackReceipts } from "../../adapters/slack/live-receipts.js";
+import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
+import { createIdentity } from "../../identity/index.js";
+import { mountLiveReceipts, type ReceiptRun } from "../../runtime/live-receipts.js";
+import { startTurnJournal } from "../../runtime/turn-journal.js";
+
+export async function privateReceiptFixture(dir: string) {
+  const journal = startTurnJournal(join(dir, "receipt.sqlite"));
+  let deliver!: (args: SlackSocketEventArgs) => unknown;
+  let commit!: () => Promise<void>;
+  let actual!: ReceiptRun;
+  let finish!: () => void;
+  const hold = new Promise<void>((r) => {
+    finish = r;
+  });
+  const source = await listenSlackReceipts({
+    socket: {
+      on(_event, listener) {
+        deliver = listener;
+      },
+    },
+    publishFiles: async () => [],
+    web: {
+      auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+      users: {
+        info: async () => ({
+          ok: true,
+          user: { id: "one", team_id: "acme", is_bot: false, is_app_user: false },
+        }),
+      },
+      conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "one" } }) },
+      chat: { postMessage: async () => ({ ok: true }) },
+    },
+  });
+  const identity = createIdentity({
+    evidence: source.evidence,
+    hostRecords: () => undefined,
+    clock: Date.now,
+  });
+  await mountLiveReceipts({
+    ...identity,
+    source,
+    journal,
+    queue(c) {
+      commit = c;
+    },
+    consume: async (_input, run) => {
+      actual = run;
+      await hold;
+      return undefined;
+    },
+  });
+  const executing: Promise<void>[] = [];
+  let sequence = 0;
+  async function another() {
+    await deliver({
+      ack: async () => {},
+      body: { team_id: "acme" },
+      event: {
+        type: "message",
+        channel_type: "im",
+        channel: "dm-one",
+        user: "one",
+        ts: `100.${++sequence}`,
+        text: "probe",
+      },
+    });
+    executing.push(commit());
+    if (!actual) throw new Error("No C1 admission");
+    return actual;
+  }
+  const first = await another();
+  async function close() {
+    finish();
+    await Promise.all(executing);
+  }
+  onTestFinished(async () => {
+    await close();
+    journal.close();
+  });
+  return { journal, actual: first, another, close };
+}

@@ -71,7 +71,6 @@ async function setup(service: string, identity?: string) {
     catalog: [
       { family: service, service, label: service === "openai" ? "OpenAI" : service, actions: [] },
     ],
-    onWorkClose() {},
     installReceipt(handler: typeof command) {
       command = handler;
     },
@@ -92,10 +91,7 @@ async function setup(service: string, identity?: string) {
         },
       };
     },
-    installInvocation() {},
-    invocationWork: () => undefined,
-    registeredWork: () => undefined,
-    ownsTask: async () => false,
+    installPrivateSelection() {},
     claimEffect: () => undefined,
   };
   const kernel = await mountPersonalVault(opts);

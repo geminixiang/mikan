@@ -4,15 +4,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, onTestFinished } from "vitest";
 
-import { BACKGROUND_CONTEXT as context, type Context } from "@earendil-works/chord/context";
-import {
-  createRegistry,
-  defineExtension,
-  defineTool,
-  Harness,
-  MemoryStorage,
-  type ToolExecutionApi,
-} from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import {
   createModels,
   fauxProvider,
@@ -21,17 +14,19 @@ import {
   fauxText,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { vaultTaskHooks } from "../runtime/vault-task-hooks.js";
+import { privateReceiptSelections } from "../runtime/live-receipts.js";
+import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
+import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
+import { createWorkspace } from "../office/index.js";
 
 interface TaskSelection {
   labels: readonly string[];
   boundActions: readonly {
-    invoke(effect: object, api: ToolExecutionApi, ctx: Context): Promise<{ outcome: string }>;
+    invoke(effect: object): Promise<{ outcome: string }>;
   }[];
 }
 interface EngineFixture {
-  work: object;
-  hooks: ReturnType<typeof vaultTaskHooks<TaskSelection>>;
+  hooks: ReturnType<typeof personalToolInvocations>;
   claims: object[];
 }
 async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: EngineFixture) {
@@ -100,14 +95,13 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
     fetch,
     journalFiles: fixtureJournalFiles(stateDir),
   };
-  const closing: (() => Promise<void>)[] = [];
+  const receipt = await privateReceiptFixture(stateDir);
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};
-  const other = {};
-  const work = engine?.work ?? {};
+  const work = receipt.actual;
   const invocation = {};
   const effect = {};
-  let live = true;
+  if (!engine) work.attachEngine("fixture-instance", 1);
   let office = "dm-one";
   let kind = "direct";
   let origin = "own_message";
@@ -133,13 +127,26 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
     boundActions: readonly { invoke(effect: object): Promise<{ outcome: string }> }[];
   }
   let receive!: (handle: object) => Promise<string | undefined>;
-  let atTask!: (actual: object) => Promise<Result>;
+  const port = privateReceiptSelections<Result>(
+    receipt.journal,
+    engine?.hooks ?? {
+      onInvocationEnd: () => {},
+      currentOccurrence: () => invocation,
+      proof: async () =>
+        matched
+          ? {
+              occurrence: invocation,
+              workId: work.workId,
+              instance: "fixture-instance",
+              conversation: 1,
+            }
+          : undefined,
+    },
+  );
   const k = await mountPersonalVault({
     ...config,
     pageOrigin: "https://mikan.example.com",
-    onWorkClose: (_work, cleanup) => {
-      closing.push(cleanup);
-    },
+    installPrivateSelection: port.installPrivateSelection,
     clock: () => now,
     signingKey: Buffer.alloc(32, 7),
     catalog: [{ family: "example", service: "example", actions: [{ id: "example.read" }] }],
@@ -147,14 +154,6 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
       receive = handler;
     },
     readReceipt,
-    installInvocation: (handler: typeof atTask) => {
-      atTask = handler;
-    },
-    invocationWork: (h: object) => (h === invocation ? work : undefined),
-    registeredWork: (w: object) =>
-      w === work && live ? { person, office: "dm-one", peer: "one" } : undefined,
-    ownsTask: async (h: object, w: object) => h === invocation && w === work && matched,
-    ...engine?.hooks,
     claimEffect: (e: object, w: object, action: string) => {
       if (engine) {
         engine.claims.push(e);
@@ -204,15 +203,16 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
       command = "forget";
       await receive(actual);
     },
-    select: () => atTask(invocation),
-    foreign: () => atTask(other),
-    fence: () => {
-      live = false;
+    work,
+    select: () => port.select(work),
+    foreign: () => port.select({ ...work }),
+    selectOther: async () => {
+      const other = await receipt.another();
+      other.attachEngine("fixture-instance", 1);
+      return port.select(other);
     },
-    closeWork: async () => {
-      live = false;
-      await Promise.all(closing.map((cleanup) => cleanup()));
-    },
+    fence: work.retire,
+    closeWork: receipt.close,
     missing: () => {
       present = false;
     },
@@ -235,22 +235,12 @@ test.each([
 );
 
 test("a retained action checks the executing task before claiming even an inert effect", async () => {
-  const work = {};
   const claims: object[] = [];
   const own = { source: "owner tool" },
     foreign = { source: "other tool" };
-  type Hook = Parameters<Parameters<typeof vaultTaskHooks<TaskSelection>>[0]["install"]>[0];
-  let select!: Hook;
   let ownerConversation: ToolExecutionApi["conversationId"] | undefined;
-  const hooks = vaultTaskHooks<TaskSelection>({
-    install(handler) {
-      select = handler;
-    },
-    registered(conversation, request) {
-      return conversation === ownerConversation && request === "registered-a" ? work : undefined;
-    },
-  });
-  const f = await fixture(undefined, undefined, { work, claims, hooks });
+  const hooks = personalToolInvocations();
+  const f = await fixture(undefined, undefined, { hooks, claims });
   await f.enroll();
   let ready!: () => void, finish!: () => void;
   const issued = new Promise<void>((r) => {
@@ -261,30 +251,24 @@ test("a retained action checks the executing task before claiming even an inert 
   });
   let retained: TaskSelection["boundActions"][number] | undefined;
   const ids: ToolExecutionApi["taskId"][] = [];
-  const registry = createRegistry();
-  registry.install(
-    defineExtension({
+  const tool = hooks.wrap(
+    defineTool({
       name: "probe",
-      tools: [
-        defineTool({
-          name: "probe",
-          description: "Observe task attribution without dispatch",
-          parameters: Type.Object({}),
-          async execute(_args, api, ctx) {
-            ids.push(api.taskId);
-            if (api.conversationId === ownerConversation) {
-              const selection = await select(api, ctx);
-              retained = selection.boundActions[0];
-              ready();
-              await release;
-              await retained?.invoke(own, api, ctx);
-            } else {
-              await retained?.invoke(foreign, api, ctx);
-            }
-            return { output: [] };
-          },
-        }),
-      ],
+      description: "Observe task attribution without dispatch",
+      parameters: Type.Object({}),
+      async execute(_args, api) {
+        ids.push(api.taskId);
+        if (api.conversationId === ownerConversation) {
+          const selection = await f.select();
+          retained = selection.boundActions[0];
+          ready();
+          await release;
+          await retained?.invoke(own);
+        } else {
+          await retained?.invoke(foreign);
+        }
+        return { output: [] };
+      },
     }),
   );
   const faux = fauxProvider();
@@ -293,17 +277,32 @@ test("a retained action checks the executing task before claiming even an inert 
   const call = () => fauxAssistantMessage([fauxToolCall("probe", {})], { stopReason: "toolUse" });
   const done = () => fauxAssistantMessage([fauxText("done")]);
   faux.setResponses([call(), call(), done(), done()]);
-  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
-  const agent = { model: { provider: "faux", modelId: "faux-1" } };
+  const office = createWorkspace({
+    root: join(f.stateDir, "workspace"),
+    stateDir: join(f.stateDir, "host"),
+  }).office({ platform: "slack", conversationId: "dm-one" });
+  const aStore = await SessionStore.open(office, "dm-one");
+  const bStore = await SessionStore.open(office, "dm-one:200");
   try {
-    const a = await harness.root(context, { agent });
+    const firstBinding = await aStore.bindHarness({ models });
+    const secondBinding = await bStore.bindHarness({ models });
+    const a = firstBinding.conversation,
+      b = secondBinding.conversation;
     ownerConversation = a.id;
-    const b = await harness.createConversation(
-      { ownership: { kind: "ownerless" }, agent },
-      context,
-    );
+    const extension = defineExtension({ name: "probe", tools: [tool] });
+    firstBinding.registry.install(extension);
+    const agent = {
+      model: { provider: "faux", modelId: "faux-1" },
+      extensions: [extension],
+      tools: [tool],
+    };
+    await a.configure(agent, context);
+    await b.configure(agent, context);
+    const registered = await SessionStore.engineRegistration(office, "dm-one");
+    expect(registered).toBeDefined();
+    expect(f.work.attachEngine(registered!.instance, registered!.conversation)).toBe(true);
     const first = await a.submit(
-      { type: "input", requestId: "registered-a", content: "probe" },
+      { type: "input", requestId: f.work.workId, content: "probe" },
       context,
     );
     await issued;
@@ -320,7 +319,8 @@ test("a retained action checks the executing task before claiming even an inert 
     expect(claims).toEqual([own]);
   } finally {
     finish();
-    await harness.close(context);
+    await bStore.close();
+    await aStore.close();
   }
 });
 
@@ -329,6 +329,8 @@ test("no grant or foreign hook selects no personal action", async () => {
   expect((await f.select()).labels).toEqual([]);
   await f.enroll();
   expect((await f.foreign()).labels).toEqual([]);
+  expect((await f.selectOther()).labels).toEqual([]);
+  expect((await f.select()).labels).toEqual(["example.read"]);
 });
 test.each([
   { kind: "channel" },

@@ -57,13 +57,18 @@ interface Options extends ParametersOfJournal {
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
   catalog: readonly Family[];
-  onWorkClose(work: object, cleanup: () => Promise<void>): void;
+  installPrivateSelection(
+    receive: (binding: {
+      work: object;
+      owner: Owner;
+      office: string;
+      current(): boolean;
+      ownsInvocation(): Promise<boolean>;
+      onClose(cleanup: () => Promise<void>): void;
+    }) => Promise<Selected>,
+  ): void;
   installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
   readReceipt(actual: object): Receipt | undefined;
-  installInvocation(receive: (actual: object) => Promise<Selected>): void;
-  invocationWork(actual: object): object | undefined;
-  registeredWork(work: object): Scope | undefined;
-  ownsTask(actual: object, work: object): Promise<boolean>;
   claimEffect(
     effect: object,
     work: object,
@@ -350,19 +355,11 @@ function mountInvocations({
   deployment,
   leases,
 }: Kernel) {
-  options.installInvocation(async (actual) => {
-    const work = options.invocationWork(actual);
-    if (!work) return empty;
-    const scope = officeKey(options.registeredWork(work));
-    if (!scope || !(await options.ownsTask(actual, work))) return empty;
-    function live() {
-      return (
-        current() &&
-        options.invocationWork(actual) === work &&
-        officeKey(options.registeredWork(work!)) === scope
-      );
-    }
-    if (!live()) return empty;
+  options.installPrivateSelection(async (binding) => {
+    const { work, owner, office } = binding;
+    const scope = officeKey({ person: owner, office, peer: owner.user });
+    const live = () => current() && binding.current();
+    if (!scope || !live() || !(await binding.ownsInvocation())) return empty;
     const actions = [];
     for (const family of catalog.values()) {
       const record = row(scope, family.family, "linked");
@@ -397,7 +394,7 @@ function mountInvocations({
         leases.set(id, set);
       }
       set.add(lease);
-      options.onWorkClose(work, async () => {
+      binding.onClose(async () => {
         await lease.revoke();
         set.delete(lease);
         if (!set.size && leases.get(id) === set) leases.delete(id);
@@ -409,7 +406,7 @@ function mountInvocations({
             Object.freeze({
               label: action.label,
               invoke: async (effect: object) =>
-                live() && (await options.ownsTask(actual, work))
+                (await binding.ownsInvocation()) && live()
                   ? action.invoke(effect)
                   : { outcome: "denied" as const, text: "Work no longer authorized" },
             }),
