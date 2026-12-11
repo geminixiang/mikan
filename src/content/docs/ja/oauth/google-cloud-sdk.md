@@ -65,10 +65,10 @@ mikan から返信されたリンクを開き、**Google Cloud SDK (gcloud)** �
 成功すると、mikan は以下の処理を行います：
 
 - vault ファイルに保存：`gcloud-adc.json`
-- sandbox 内の以下にプロジェクション：`/root/.config/gcloud/application_default_credentials.json`
+- sandbox 内の以下にプロジェクション：`/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
 - 環境変数を設定：
-  - `GOOGLE_APPLICATION_CREDENTIALS=/root/.config/gcloud/application_default_credentials.json`
-  - `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/root/.config/gcloud/application_default_credentials.json`
+  - `GOOGLE_APPLICATION_CREDENTIALS=/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
+  - `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
 
 `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` により、`gcloud` はこの認証情報ファイルを優先的に使用するようになります。
 

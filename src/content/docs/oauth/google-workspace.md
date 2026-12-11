@@ -52,7 +52,7 @@ export GOOGLE_WORKSPACE_CLI_OAUTH_SCOPES="https://www.googleapis.com/auth/drive 
 
 ## 3. Use `/login`
 
-Later runtime executions automatically project this credential file to `/root/.config/gws/credentials.json`. Start mikan:
+Later runtime executions automatically project this credential file to `/run/mikan/credentials/<run>/google_workspace_cli/gws.json` (`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`) (via `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`). Start mikan:
 
 ```bash
 mikan --sandbox=oci:mikan-sandbox:tools /path/to/workspace
@@ -80,11 +80,11 @@ After success, mikan stores the authorized user credential as a vault file, for 
 The target path inferred from the `gws.json` name is:
 
 ```text
-/root/.config/gws/credentials.json
+/run/mikan/credentials/<run>/google_workspace_cli/gws.json
 ```
 
 ## Notes
 
 - mikan uses a web OAuth callback, so the Google OAuth client must be `Web application`, not a desktop app.
 - If Google does not return a `refresh_token`, revoke the existing consent and run `/login` again. mikan requests `access_type=offline` and `prompt=consent`, but Google may still omit the refresh token because of existing authorization.
-- The sandbox projects `gws.json` to `/root/.config/gws/credentials.json` automatically.
+- The sandbox projects `gws.json` to `/run/mikan/credentials/<run>/google_workspace_cli/gws.json` (`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`) (via `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`) automatically.

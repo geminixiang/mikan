@@ -76,7 +76,7 @@ mikan --sandbox=oci:mikan-sandbox:tools /path/to/workspace
 從 `gws.json` 這個名稱推斷出的 target path 是：
 
 ```text
-/root/.config/gws/credentials.json
+/run/mikan/credentials/<run>/google_workspace_cli/gws.json
 ```
 
 ## 注意事項

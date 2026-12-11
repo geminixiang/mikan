@@ -9,8 +9,8 @@ description: mikan admin、login、session portal が使う短期 capability tok
 
 | 画面                 | ユーザーの取得方法                                                   | できること                                                                                                  | Token 有効期間 | Token は一回限りか |
 | -------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------- | ------------------ |
-| Admin portal         | `/admin` / `/pi-admin`                                               | conversations、モデル、sandbox、workspace previews、events を管理。session/login links も生成可能。         | 30 分          | いいえ             |
-| Login / vault portal | `/login` / `/pi-login`、または admin portal から生成                 | API keys を保存、または組み込み OAuth flow を完了し、credentials を vault に書き込む。                      | 15 分          | 書き込み時ははい   |
+| Admin portal         | `/admin` / `/pi-admin`                                               | conversations、モデル、sandbox、workspace previews、events を管理。session links も生成可能。               | 30 分          | いいえ             |
+| Login / vault portal | `/login` / `/pi-login`（DM 内）                                      | API keys を保存、または組み込み OAuth flow を完了し、credentials を vault に書き込む。                      | 15 分          | 書き込み時ははい   |
 | Session view         | `session` / `/session` / `/pi-session`、または admin portal から生成 | session timeline を閲覧。interactive mode が利用できる場合は、Web からその session へメッセージ送信も可能。 | 24 時間        | いいえ             |
 
 簡単に言うと：
@@ -38,11 +38,11 @@ Admin portal でできること：
 - 限定範囲の workspace files、skills、events metadata/files を閲覧し、どちらのレベルでも skill を作成・編集し、workspace 全体または 1 つの conversation に対して skill を有効・無効に切り替える。
 - session と conversation の使用状況を確認する。
 - 選択した conversation の events を削除する。
-- 対象 conversation 用の session view link または login/vault link を生成する。
+- 対象 conversation 用の session view link を生成する。
 
 Office visibility を狭められるのはここだけで、チャットからも agent 自身からも変更できません。conversation settings が host 専用の state dir 配下にあるのは、まさに conversation directory が sandbox に読み書き可能で bind mount されるからです。mount 内の settings ファイルは一度だけ移行され、その後は二度と読まれません。
 
-Admin portal は secret values を直接書き込みません。admin portal から login link を生成した場合でも、実際の secret write は Login / vault portal の one-time token flow を通ります。
+Admin portal は secret values を書き込まず、login link も生成できません。Login / vault portal を開けるのは本人の DM での `/login` だけで、書き込み先は本人の vault です。
 
 ### Login / vault portal
 

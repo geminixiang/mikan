@@ -52,7 +52,7 @@ export GOOGLE_CLOUD_SDK_OAUTH_SCOPES="openid https://www.googleapis.com/auth/use
 
 ## 3. Use `/pi-login`
 
-Later runtime executions automatically project the credential file to `/root/.config/gcloud/application_default_credentials.json`. Start mikan:
+Later runtime executions automatically project the credential file to `/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`. Start mikan:
 
 ```bash
 mikan --sandbox=oci:mikan-sandbox:tools /path/to/workspace
@@ -69,10 +69,10 @@ Open the link returned by mikan and choose **Google Cloud SDK (gcloud)**.
 After success, mikan:
 
 - stores vault file: `gcloud-adc.json`
-- projects it in the sandbox to: `/root/.config/gcloud/application_default_credentials.json`
+- projects it in the sandbox to: `/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
 - sets env:
-  - `GOOGLE_APPLICATION_CREDENTIALS=/root/.config/gcloud/application_default_credentials.json`
-  - `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/root/.config/gcloud/application_default_credentials.json`
+  - `GOOGLE_APPLICATION_CREDENTIALS=/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
+  - `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
 
 `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` makes `gcloud` prefer this credential file.
 
@@ -80,4 +80,4 @@ After success, mikan:
 
 - mikan uses a web OAuth callback, so the Google OAuth client must be `Web application`, not a desktop app.
 - If Google does not return a `refresh_token`, revoke the existing consent and run `/pi-login` again. mikan requests `access_type=offline` and `prompt=consent`, but Google may still omit the refresh token because of existing authorization.
-- The sandbox projects the credential file to `/root/.config/gcloud/application_default_credentials.json` automatically.
+- The sandbox projects the credential file to `/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json` automatically.

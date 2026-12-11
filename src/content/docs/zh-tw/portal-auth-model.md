@@ -7,11 +7,11 @@ description: mikan admin、login 與 session portal 使用的短期 capability t
 
 ## 三種 portal link
 
-| 介面                 | 使用者如何取得                                                 | 可以做什麼                                                                                    | Token 有效期 | Token 是否一次性 |
-| -------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------ | ---------------- |
-| Admin portal         | `/admin` / `/pi-admin`                                         | 管理 conversations、模型、sandbox、workspace previews、events。也能產生 session/login links。 | 30 分鐘      | 否               |
-| Login / vault portal | `/login` / `/pi-login`，或由 admin portal 產生                 | 儲存 API keys，或完成內建 OAuth flow，將 credentials 寫入 vault。                             | 15 分鐘      | 寫入時是         |
-| Session view         | `session` / `/session` / `/pi-session`，或由 admin portal 產生 | 檢視 session timeline；互動模式可用時，也能從網頁送訊息回該 session。                         | 24 小時      | 否               |
+| 介面                 | 使用者如何取得                                                 | 可以做什麼                                                                              | Token 有效期 | Token 是否一次性 |
+| -------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------ | ---------------- |
+| Admin portal         | `/admin` / `/pi-admin`                                         | 管理 conversations、模型、sandbox、workspace previews、events。也能產生 session links。 | 30 分鐘      | 否               |
+| Login / vault portal | `/login` / `/pi-login`（私訊中）                               | 儲存 API keys，或完成內建 OAuth flow，將 credentials 寫入 vault。                       | 15 分鐘      | 寫入時是         |
+| Session view         | `session` / `/session` / `/pi-session`，或由 admin portal 產生 | 檢視 session timeline；互動模式可用時，也能從網頁送訊息回該 session。                   | 24 小時      | 否               |
 
 簡化來看：
 
@@ -38,11 +38,11 @@ Admin portal 可以：
 - 檢視有限範圍的 workspace files、skills、events metadata/files，可在任一層級建立或編輯 skills，並可針對整個 workspace 或單一 conversation 開關 skills。
 - 檢視 session 與 conversation 使用量。
 - 刪除所選 conversation 的 events。
-- 為目標 conversation 產生 session view link 或 login/vault link。
+- 為目標 conversation 產生 session view link。
 
 Office visibility 只能在這裡縮窄，不能從聊天設定，也絕不會由 agent 自己設定：conversation 設定之所以放在僅限 host 的 state dir 底下，正是因為 conversation 目錄會以可讀寫的方式 bind mount 進 sandbox，而位於該 mount 內的設定檔只會被移轉一次，之後就再也不會被讀取。
 
-Admin portal 不會直接寫入 secret values。即使從 admin portal 產生 login link，真正的 secret write 仍會走 Login / vault portal 的一次性 token flow。
+Admin portal 不會寫入 secret values，也不能產生 login link。只有一個人在私訊中執行自己的 `/login` 才會開啟 Login / vault portal，並寫入那個人自己的 vault。
 
 ### Login / vault portal
 

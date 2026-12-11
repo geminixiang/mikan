@@ -65,10 +65,10 @@ mikan --sandbox=oci:mikan-sandbox:tools /path/to/workspace
 成功後，mikan 會：
 
 - 存入 vault file：`gcloud-adc.json`
-- 在 sandbox 投影到：`/root/.config/gcloud/application_default_credentials.json`
+- 在 sandbox 投影到：`/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
 - 設定 env：
-  - `GOOGLE_APPLICATION_CREDENTIALS=/root/.config/gcloud/application_default_credentials.json`
-  - `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/root/.config/gcloud/application_default_credentials.json`
+  - `GOOGLE_APPLICATION_CREDENTIALS=/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
+  - `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/run/mikan/credentials/<run>/google_cloud_sdk/gcloud-adc.json`
 
 `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` 會讓 `gcloud` 優先使用這份 credential file。
 

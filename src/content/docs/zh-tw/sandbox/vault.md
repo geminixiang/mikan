@@ -39,7 +39,7 @@ state directory 是：
 
 Session 連結、按鈕、slash command、排程、背景工作通知、透過 app 發的 Slack 訊息，以及從歷史補答的訊息，只會使用共享 profile。對話自己的 vault 不提供任何憑證。
 
-Vault 含一個 `env` 檔（`KEY=value`），檔案型憑證則另有檔案（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 傳入選定的 env 值，並把選定的檔案複製到 `/run/mikan/credentials/<run>/`，讓該服務的 env key（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它們。run 結束時這些檔案會被刪除。Vault 目錄永遠不會被掛載。
+Vault 含一個 `env` 檔（`KEY=value`），檔案型憑證則另有檔案（`gws.json`、`gcloud-adc.json`）。每次 run，mikan 傳入選定的 env 值，並把選定的檔案複製到 `/run/mikan/credentials/<run>/`，讓該服務的 env key（例如 `GOOGLE_APPLICATION_CREDENTIALS`）指向它們。run 結束時這些檔案會被刪除。Vault 目錄永遠不會被掛載。使用你自己憑證的 run 會在專屬於你與這個對話的 sandbox container 裡執行，其他人的程序看不到它們；背景工作一律在對話的 container 中、只用共享憑證執行，所以要以你自己身分寫入的工作請在一般 run 中進行。
 
 平台 bot token 與其他 daemon 秘密永遠不會進到 sandbox。對話的 sandbox 由所有在那裡說話的人共用，所以 run 環境裡的憑證對該 run 的工具可見：共享憑證請維持最小權限；要移除自己的憑證，使用 `/login forget <service>`，並到來源端撤銷 mikan 的存取權。
 

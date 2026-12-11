@@ -76,7 +76,7 @@ mikan から返されたリンクを開き、Google Workspace CLI OAuth を選�
 `gws.json` という名前から推定されるターゲットパスは以下の通りです：
 
 ```text
-/root/.config/gws/credentials.json
+/run/mikan/credentials/<run>/google_workspace_cli/gws.json
 ```
 
 ## 注意事項

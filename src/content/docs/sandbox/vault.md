@@ -39,7 +39,7 @@ Credentials follow the sender ([ADR 0037](https://github.com/geminixiang/mikan/b
 
 Session links, buttons, slash commands, schedules, job notices, app-posted Slack messages, and messages answered from history use only the shared profile. A conversation's own vault supplies nothing.
 
-A vault holds an `env` file (`KEY=value`) and, for file credentials, their files (`gws.json`, `gcloud-adc.json`). For a run, mikan passes the selected env values and copies the selected files under `/run/mikan/credentials/<run>/`, pointing the service's env keys (for example `GOOGLE_APPLICATION_CREDENTIALS`) at them. The files are removed when the run ends. Vault directories are never mounted.
+A vault holds an `env` file (`KEY=value`) and, for file credentials, their files (`gws.json`, `gcloud-adc.json`). For a run, mikan passes the selected env values and copies the selected files under `/run/mikan/credentials/<run>/`, pointing the service's env keys (for example `GOOGLE_APPLICATION_CREDENTIALS`) at them. The files are removed when the run ends. Vault directories are never mounted. A run that uses your own credentials runs in a sandbox container for you and this conversation, so other people's processes never see them; background jobs always run in the conversation's container with shared credentials only, so writes as yourself belong in a normal run.
 
 Platform bot tokens and other daemon secrets never reach the sandbox. A conversation's sandbox is shared by everyone who talks there, so a credential in a run's environment is visible to that run's tools: keep shared credentials least-privilege, and remove your own with `/login forget <service>` plus revoking mikan's access at the source.
 
