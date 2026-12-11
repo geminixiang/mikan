@@ -1,12 +1,14 @@
 import { expect, test, vi } from "vitest";
 import {
   bindOpenConnector,
+  prepareOpenConnector,
   retireLegacyOpenConnectorTokens,
   type ConnectorGrant,
 } from "../vault/connector-binding/transport.js";
 import {
   adminToken,
   endpoint,
+  fixtureStateDir,
   openConnectorFixture,
   ownerA,
   ownerB,
@@ -16,33 +18,55 @@ import {
 const alice: ConnectorGrant = {
   version: "alice-1",
   connectionIds: [ownerA.id],
-  actions: [{ id: "example.read", connectionName: ownerA.alias }],
+  actions: [
+    {
+      id: "example.read",
+      connectionId: ownerA.id,
+      connectionName: ownerA.alias,
+      output: { principal: ["alice"] },
+    },
+  ],
 };
 const bob: ConnectorGrant = {
   version: "bob-1",
   connectionIds: [ownerB.id],
-  actions: [{ id: "example.read", connectionName: ownerB.alias }],
+  actions: [
+    {
+      id: "example.read",
+      connectionId: ownerB.id,
+      connectionName: ownerB.alias,
+      output: { principal: ["bob"] },
+    },
+  ],
 };
 
-function setup() {
+async function setup() {
   const oc = openConnectorFixture();
   let lastBearer = "";
   const fetch = vi.fn<typeof globalThis.fetch>(async (target, init) => {
     const request = new Request(target, init);
-    if (request.url === endpoint) lastBearer = request.headers.get("authorization")!.slice(7);
+    if (request.url === endpoint && request.headers.has("authorization")) {
+      lastBearer = request.headers.get("authorization")!.slice(7);
+    }
     return oc.fetch(request);
   });
-  return { oc, options: { endpoint, adminToken, fetch }, fetch, bearer: () => lastBearer };
+  const config = { endpoint, adminToken, fetch, stateDir: fixtureStateDir() };
+  const deployment = await prepareOpenConnector(config);
+  fetch.mockClear();
+  return { oc, config, options: { deployment }, fetch, bearer: () => lastBearer };
 }
 
 test("channel, no enrolled connections, and no exact approved actions mint nothing", async () => {
-  const { options, fetch } = setup();
+  const { options, fetch } = await setup();
   for (const currentGrant of [
     undefined,
     () => undefined,
     () => ({ ...alice, connectionIds: [] }),
     () => ({ ...alice, actions: [] }),
-    () => ({ ...alice, actions: [{ id: "example.*", connectionName: ownerA.alias }] }),
+    () => ({
+      ...alice,
+      actions: [{ id: "example.*", connectionId: ownerA.id, connectionName: ownerA.alias }],
+    }),
   ]) {
     expect(await bindOpenConnector({ ...options, currentGrant })).toBeUndefined();
   }
@@ -50,13 +74,13 @@ test("channel, no enrolled connections, and no exact approved actions mint nothi
 });
 
 test("only the owning account and the named action reach provider dispatch", async () => {
-  const { options, oc, bearer } = setup();
+  const { options, oc, bearer } = await setup();
   const a = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   const b = (await bindOpenConnector({ ...options, currentGrant: () => bob }))!;
   expect(a.actionIds).toEqual(["example.read"]);
   await expect(a.execute("example.read", { connectionName: ownerB.alias })).resolves.toMatchObject({
     ok: true,
-    data: "alice",
+    data: { principal: "alice" },
   });
   const tokenA = bearer();
   const read = { actionId: "example.read" };
@@ -68,7 +92,9 @@ test("only the owning account and the named action reach provider dispatch", asy
   await expect(
     rawAction(oc.fetch, tokenA, { actionId: "example.write", connectionName: ownerA.alias }),
   ).resolves.toMatchObject({ error: { code: "action_not_allowed" } });
-  await expect(b.execute("example.read", {})).resolves.toMatchObject({ data: "bob" });
+  await expect(b.execute("example.read", {})).resolves.toMatchObject({
+    data: { principal: "bob" },
+  });
   await expect(
     rawAction(oc.fetch, bearer(), { ...read, connectionName: ownerA.alias }),
   ).resolves.toMatchObject({ error: { code: "connection_not_allowed" } });
@@ -76,7 +102,7 @@ test("only the owning account and the named action reach provider dispatch", asy
 });
 
 test("forget and grant replacement invalidate surviving handles before another dispatch", async () => {
-  const { options, oc, bearer } = setup();
+  const { options, oc, bearer } = await setup();
   for (const next of [undefined, { ...alice, version: "alice-2" }]) {
     let current: ConnectorGrant | undefined = alice;
     const handle = (await bindOpenConnector({ ...options, currentGrant: () => current }))!;
@@ -98,12 +124,12 @@ test("forget and grant replacement invalidate surviving handles before another d
 });
 
 test("revocation during mint yields no usable handle", async () => {
-  const { options, oc } = setup();
+  const { config, oc } = await setup();
   let current: ConnectorGrant | undefined = alice;
   let token: string | undefined;
   const fetch: typeof globalThis.fetch = async (target, init) => {
     const response = await oc.fetch(target, init);
-    if (init?.method === "POST") {
+    if (init?.method === "POST" && String(target).endsWith("/api/runtime-tokens")) {
       const created = (await response.clone().json()) as { token: string };
       token = created.token;
       current = undefined;
@@ -111,7 +137,10 @@ test("revocation during mint yields no usable handle", async () => {
     return response;
   };
   expect(
-    await bindOpenConnector({ ...options, fetch, currentGrant: () => current }),
+    await bindOpenConnector({
+      deployment: await prepareOpenConnector({ ...config, fetch }),
+      currentGrant: () => current,
+    }),
   ).toBeUndefined();
   expect(
     await rawAction(oc.fetch, token!, { actionId: "example.read", connectionName: ownerA.alias }),
@@ -120,9 +149,12 @@ test("revocation during mint yields no usable handle", async () => {
 });
 
 test("runtime/admin authorization never appears in the handle, MCP output or errors", async () => {
-  const { options, oc, bearer, fetch } = setup();
+  const { options, oc, bearer, fetch } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
-  const result = await handle.execute("example.read", { echoSecrets: true });
+  await expect(handle.execute("example.read", { echoSecrets: true })).rejects.toThrow(
+    "approved output",
+  );
+  const result = await handle.execute("example.read", {});
   const canaries = [adminToken, bearer()];
   for (const canary of canaries) expect(JSON.stringify({ handle, result })).not.toContain(canary);
   await expect(handle.execute("example.write", {})).rejects.toThrow(
@@ -143,7 +175,7 @@ test("runtime/admin authorization never appears in the handle, MCP output or err
 });
 
 test("offline cutover revokes historical broad Mikan tokens without touching other deployments' tokens", async () => {
-  const { options, oc } = setup();
+  const { config, oc } = await setup();
   const old = oc.mint({ name: "mikan:slack:T1:C2" }).token;
   const oldGithub = oc.mint({
     name: "mikan:github:GH_acme_widgets_42",
@@ -151,15 +183,19 @@ test("offline cutover revokes historical broad Mikan tokens without touching oth
   }).token;
   const other = oc.mint({ name: "unrelated:agent" }).token;
   const request = { actionId: "example.read", connectionName: ownerB.alias };
-  await expect(rawAction(oc.fetch, old, request)).resolves.toMatchObject({ data: "bob" });
-  await expect(retireLegacyOpenConnectorTokens(options)).resolves.toBe(2);
+  await expect(rawAction(oc.fetch, old, request)).resolves.toMatchObject({
+    data: { principal: "bob" },
+  });
+  await expect(retireLegacyOpenConnectorTokens(config)).resolves.toBe(2);
   await expect(rawAction(oc.fetch, old, request)).resolves.toBe(401);
   await expect(rawAction(oc.fetch, oldGithub, request)).resolves.toBe(401);
-  await expect(rawAction(oc.fetch, other, request)).resolves.toMatchObject({ data: "bob" });
+  await expect(rawAction(oc.fetch, other, request)).resolves.toMatchObject({
+    data: { principal: "bob" },
+  });
 });
 
 test("a split SSE credential canary is filtered before any model result is available", async () => {
-  const { options, bearer, fetch } = setup();
+  const { options, bearer, fetch } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await handle.execute("example.read", {});
   const token = bearer();
@@ -172,7 +208,7 @@ test("a split SSE credential canary is filtered before any model result is avail
         data: {
           headers: { "Some-custom-key": "provider-header-secret" },
           echo: token,
-          value: "safe-result",
+          principal: "alice",
         },
       },
     },
@@ -191,14 +227,16 @@ test("a split SSE credential canary is filtered before any model result is avail
   );
   await expect(handle.execute("example.read", {})).resolves.toEqual({
     ok: true,
-    data: { echo: "[redacted]", value: "safe-result" },
+    data: { principal: "alice" },
   });
 });
 
 test("an upstream token missing its requested scope is revoked instead of loaded", async () => {
-  const { options, oc } = setup();
+  const { options, oc, fetch } = await setup();
   let broadToken = "";
-  options.fetch.mockImplementationOnce(async (_url, init) => {
+  fetch.mockImplementation(async (url, init) => {
+    if (init?.method !== "POST" || !String(url).endsWith("/api/runtime-tokens"))
+      return oc.fetch(url, init);
     const { name } = JSON.parse(String(init?.body)) as { name: string };
     const broad = oc.mint({ name, allowedActions: ["example.read"] });
     broadToken = broad.token;
@@ -213,7 +251,7 @@ test("an upstream token missing its requested scope is revoked instead of loaded
 });
 
 test("oversize requests do not dispatch and oversize replies are cancelled before release", async () => {
-  const { options, oc, fetch } = setup();
+  const { options, oc, fetch } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await expect(handle.execute("example.read", { text: "a".repeat(300_000) })).rejects.toThrow(
     "effect is too large",
@@ -232,10 +270,11 @@ test("oversize requests do not dispatch and oversize replies are cancelled befor
 });
 
 test("credential-bearing requests refuse redirects", async () => {
-  const { options, fetch } = setup();
+  const { options, fetch } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  fetch.mockClear();
   fetch.mockResolvedValueOnce(Response.redirect("https://example.com/mcp", 307));
   await expect(handle.execute("example.read", {})).rejects.toThrow("HTTP 307");
   await handle.revoke();
-  expect(fetch.mock.calls.map(([, init]) => init?.redirect)).toEqual(["error", "error", "error"]);
+  expect(fetch.mock.calls.map(([, init]) => init?.redirect)).toEqual(["error", "error"]);
 });

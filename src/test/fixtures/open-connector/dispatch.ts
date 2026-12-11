@@ -1,4 +1,14 @@
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { onTestFinished } from "vitest";
+
+export function fixtureStateDir(): string {
+  const path = mkdtempSync(join(tmpdir(), "mikan-oc-"));
+  onTestFinished(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
 
 export const adminToken = "test-admin-canary";
 export const endpoint = "http://127.0.0.1:3737/mcp";
@@ -30,8 +40,10 @@ function matches(pattern: string, action: string): boolean {
   return pattern.endsWith(".*") ? action.startsWith(pattern.slice(0, -1)) : action === pattern;
 }
 
-export function openConnectorFixture() {
+export function openConnectorFixture(independentAuth = true) {
   let count = 0;
+  const accounts = [ownerA, ownerB];
+  const settings: { independentAuth: boolean; output?: unknown } = { independentAuth };
   const tokens = new Map<string, Policy & { id: string }>();
   const dispatches: string[] = [];
   const mint = (policy: Policy) => {
@@ -65,7 +77,7 @@ export function openConnectorFixture() {
       for (const [key, record] of tokens) {
         if (pathname === `/api/runtime-tokens/${record.id}` && request.method === "DELETE") {
           tokens.delete(key);
-          return Response.json({ ok: true });
+          return Response.json({ id: record.id, revoked: true });
         }
       }
       return new Response(null, { status: 404 });
@@ -73,8 +85,11 @@ export function openConnectorFixture() {
     if (pathname !== "/mcp" || request.method !== "POST")
       return new Response(null, { status: 405 });
     const policy = tokens.get(hash(bearer));
-    if (!policy) return new Response(null, { status: 401 });
+    if (!policy && (settings.independentAuth || tokens.size))
+      return new Response(null, { status: 401 });
     const rpc = (await request.json()) as Call;
+    if (rpc.method === "tools/list")
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } });
     const { actionId, connectionName, input } = rpc.params.arguments;
     const payload = (structuredContent: unknown) =>
       Response.json({
@@ -85,19 +100,17 @@ export function openConnectorFixture() {
     const deny = (code: string) => payload({ ok: false, error: { code } });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
     if (!["example.read", "example.write"].includes(actionId)) return deny("unknown_action");
-    if (policy.blockedActions?.some((pattern) => matches(pattern, actionId)))
+    if (policy?.blockedActions?.some((pattern) => matches(pattern, actionId)))
       return deny("action_blocked");
     if (
-      policy.allowedActions?.length &&
+      policy?.allowedActions?.length &&
       !policy.allowedActions.some((pattern) => matches(pattern, actionId))
     ) {
       return deny("action_not_allowed");
     }
-    const connection = [ownerA, ownerB].find(
-      (account) => account.alias === (connectionName ?? "default"),
-    );
+    const connection = accounts.find((account) => account.alias === (connectionName ?? "default"));
     if (
-      policy.allowedConnections?.length &&
+      policy?.allowedConnections?.length &&
       !policy.allowedConnections.includes(connection?.id ?? "")
     ) {
       return deny("connection_not_allowed");
@@ -108,10 +121,12 @@ export function openConnectorFixture() {
     dispatches.push(connection.principal);
     return payload({
       ok: true,
-      data: input?.echoSecrets ? [adminToken, bearer] : connection.principal,
+      data:
+        settings.output ??
+        (input?.echoSecrets ? [adminToken, bearer] : { principal: connection.principal }),
     });
   };
-  return { fetch, mint, dispatches };
+  return { fetch, mint, dispatches, settings, accounts };
 }
 
 export async function rawAction(

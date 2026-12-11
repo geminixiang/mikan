@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bindOpenConnector } from "../../../../dist/vault/connector-binding/transport.js";
+import {
+  bindOpenConnector,
+  prepareOpenConnector,
+} from "../../../../dist/vault/connector-binding/transport.js";
 
 const pin = "632042fd6c8c3669707aedfb133cd5205e929aa9";
 const checkout = resolve(process.argv[2] ?? "../open-connector");
@@ -67,6 +72,7 @@ const providerLoader = {
   },
 };
 const db = new SqliteRuntimeDatabase(":memory:");
+const stateDir = mkdtempSync(join(tmpdir(), "mikan-oc-pinned-"));
 try {
   const credential = (apiKey) => ({
     authType: "api_key",
@@ -75,45 +81,55 @@ try {
     profile: { accountId: apiKey, grantedScopes: [] },
   });
   const a = await db.connectionStore.set("example", "alice", credential("account-a-key"));
-  await db.connectionStore.set("example", "default", credential("account-b-key"));
+  const b = await db.connectionStore.set("example", "default", credential("account-b-key"));
   const runtimeTokens = new RuntimeTokenService(db.runtimeTokenStore);
   const connections = new ConnectionService({ catalog, providerLoader, store: db.connectionStore });
-  const app = new ConnectServer({
-    catalog,
-    publicOrigin: new URL(endpoint).origin,
-    providerLoader,
-    connections,
-    actions: new ActionRunner({ catalog, providerLoader, connections, runs: db.runLogStore }),
-    runtimeTokens,
-    runtimePolicyStore: db.runtimePolicyStore,
-    idempotency: db.idempotencyStore,
-    auth: {
-      adminToken,
-      runtimeToken: "separate-bootstrap-not-issued-to-Mikan",
-      hasRuntimeTokens: async () => (await runtimeTokens.listTokens()).length > 0,
-      resolveRuntimeToken: (bearer) => runtimeTokens.resolveToken(bearer),
-    },
-    compressApiResponses: false,
-    serveDocumentation: false,
-  }).createApp();
+  const makeApp = (runtimeToken) =>
+    new ConnectServer({
+      catalog,
+      publicOrigin: new URL(endpoint).origin,
+      providerLoader,
+      connections,
+      actions: new ActionRunner({ catalog, providerLoader, connections, runs: db.runLogStore }),
+      runtimeTokens,
+      runtimePolicyStore: db.runtimePolicyStore,
+      idempotency: db.idempotencyStore,
+      auth: {
+        adminToken,
+        runtimeToken,
+        hasRuntimeTokens: async () => (await runtimeTokens.listTokens()).length > 0,
+        resolveRuntimeToken: (bearer) => runtimeTokens.resolveToken(bearer),
+      },
+      compressApiResponses: false,
+      serveDocumentation: false,
+    }).createApp();
+  let app = makeApp(undefined);
   let bearer;
   const fetch = async (url, init) => {
     const request = new Request(url, init);
     assert.equal(new URL(request.url).origin, new URL(endpoint).origin);
-    if (request.url === endpoint) bearer = request.headers.get("authorization");
+    if (request.url === endpoint && request.headers.has("authorization"))
+      bearer = request.headers.get("authorization");
     return app.fetch(request);
   };
+  const config = { endpoint, adminToken, fetch, stateDir };
+  await assert.rejects(prepareOpenConnector(config), /runtime authentication is not enforced/);
+  app = makeApp("separate-bootstrap-not-issued-to-Mikan");
+  const deployment = await prepareOpenConnector(config);
   let grant = {
     version: "alice-1",
-    connectionIds: [a.id],
-    actions: [{ id: "example.read", connectionName: "alice" }],
+    connectionIds: [a.id, b.id],
+    actions: [
+      {
+        id: "example.read",
+        connectionId: a.id,
+        connectionName: "alice",
+        output: { principal: ["alice"] },
+      },
+      { id: "example.write", connectionId: b.id, connectionName: "default" },
+    ],
   };
-  const handle = await bindOpenConnector({
-    endpoint,
-    adminToken,
-    fetch,
-    currentGrant: () => grant,
-  });
+  const handle = await bindOpenConnector({ deployment, currentGrant: () => grant });
   assert(handle);
   assert.equal((await handle.execute("example.read", {})).data.principal, "alice");
   const payload = async (response) => {
@@ -125,7 +141,7 @@ try {
     app.request(endpoint, {
       method: "POST",
       headers: {
-        Authorization: bearer,
+        ...(bearer ? { Authorization: bearer } : {}),
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
         "MCP-Protocol-Version": "2025-03-26",
@@ -146,10 +162,13 @@ try {
   grant = undefined;
   await assert.rejects(handle.execute("example.read", {}), /no longer authorized/);
   assert.equal((await raw({ actionId: "example.read", connectionName: "alice" })).status, 401);
+  bearer = undefined;
+  assert.equal((await raw({ actionId: "example.read", connectionName: "alice" })).status, 401);
   assert.deepEqual(dispatches, ["account-a-key"]);
   console.log(
     `OpenConnector ${pin}: owner-only dispatch, denied default/alien/missing and unapproved action, revoked final bearer denied`,
   );
 } finally {
   db.close();
+  rmSync(stateDir, { recursive: true, force: true });
 }

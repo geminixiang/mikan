@@ -1,30 +1,39 @@
 import { expect, test, vi } from "vitest";
 import { createOpenConnectorSelection } from "../vault/connector-binding.js";
+import { prepareOpenConnector } from "../vault/connector-binding/transport.js";
 import {
   adminToken,
   endpoint,
+  fixtureStateDir,
   openConnectorFixture,
   ownerA,
 } from "./fixtures/open-connector/dispatch.js";
 
-function admittedWork() {
+async function admittedWork() {
   const oc = openConnectorFixture();
   const fetch = vi.fn(oc.fetch);
+  const deployment = await prepareOpenConnector({
+    endpoint,
+    adminToken,
+    fetch,
+    stateDir: fixtureStateDir(),
+  });
+  fetch.mockClear();
   const work = Object.freeze({});
   const effect = Object.freeze({});
   let version = "1";
   let claimed = false;
   const binding = createOpenConnectorSelection({
-    endpoint,
-    adminToken,
-    fetch,
+    deployment,
     work,
     currentGrant: () =>
       version
         ? {
             version,
             connectionIds: [ownerA.id],
-            actions: [{ id: "example.read", connectionName: ownerA.alias }],
+            actions: [
+              { id: "example.read", connectionId: ownerA.id, connectionName: ownerA.alias },
+            ],
           }
         : undefined,
     claimEffect: (candidate, actionId, grantVersion) => {
@@ -47,7 +56,7 @@ function admittedWork() {
 }
 
 test("select and invoke require the exact work and one matching Run effect", async () => {
-  const { binding, work, effect, fetch, oc } = admittedWork();
+  const { binding, work, effect, fetch, oc } = await admittedWork();
   expect(await binding.port.select({ ...work })).toEqual({ labels: [], boundActions: [] });
   expect(fetch).not.toHaveBeenCalled();
   const {
@@ -63,7 +72,7 @@ test("select and invoke require the exact work and one matching Run effect", asy
 });
 
 test("a cached invoker denies forgotten work and exposes no provider error body", async () => {
-  const { binding, work, effect, oc, forget } = admittedWork();
+  const { binding, work, effect, oc, forget } = await admittedWork();
   const {
     boundActions: [read],
   } = await binding.port.select(work);
@@ -76,10 +85,11 @@ test("a cached invoker denies forgotten work and exposes no provider error body"
 });
 
 test("a transport failure after submission reports unknown without retry or exposing secrets", async () => {
-  const { binding, work, effect, fetch } = admittedWork();
+  const { binding, work, effect, fetch } = await admittedWork();
   const {
     boundActions: [read],
   } = await binding.port.select(work);
+  fetch.mockClear();
   const response = new Response(`Authorization: Bearer ${adminToken}`, { status: 502 });
   fetch.mockResolvedValueOnce(response);
   expect(await read!.invoke(effect)).toEqual({
