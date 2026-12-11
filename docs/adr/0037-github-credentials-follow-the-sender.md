@@ -36,11 +36,19 @@ Two facts make per-sender credentials possible:
 
    There is no index: the office registry records no users. A sender without a known DM has no sender vault.
 
-3. **One rule picks a run's GitHub keys** (`githubEnvForRun`):
+3. **One rule picks a run's personal-credential keys** (`credentialEnvForRun` in `src/vault/personal-credentials.ts`). It is service-agnostic. Each service is one entry in `PERSONAL_CREDENTIALS`, which lists:
+   - its key family;
+   - the key the login binds;
+   - its marker key;
+   - the keys a run receives;
+   - its OAuth service and secret.
+
+   GitHub is the only entry. Giving another service, such as Google Cloud or Sentry, the same rule means adding an entry, not new plumbing. For GitHub the rule is:
    - Every GitHub alias of the conversation vault is removed: `GH_TOKEN`, `GITHUB_TOKEN`, `GITHUB_OAUTH_ACCESS_TOKEN`, `GITHUB_OAUTH_REFRESH_TOKEN`, and `GITHUB_LOGIN`.
    - If the sender's DM vault holds a login whose MAC verifies for that sender and that vault, the run gets `GH_TOKEN` and `GITHUB_TOKEN` set to that token. This applies even when the conversation has no vault of its own.
    - Otherwise the run gets the shared profile's token as `GH_TOKEN` and `GITHUB_TOKEN`, or no GitHub key. Open-trigger conversations get no shared token, as before.
    - No other key from the DM vault, and no DM file mount, is used.
+
 4. **Only the person's own message carries their token (an allow-list).** One value, `SenderAuthority`, travels from adapter to credential selection as `authority` on the event, the message, the stored run cause, and the command context.
    - `own_message`: a live message attributed to a user with no app, bot, or subtype fields. On Slack, a live event with a `user` and no `bot_id`, `app_id`, `bot_profile`, or `subtype`; on Discord, a message from a non-bot author; on Telegram, a message or command from a non-bot user.
    - `platform_action`: buttons, slash commands, interactions, and suggested-reply taps.
