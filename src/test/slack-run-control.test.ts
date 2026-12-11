@@ -487,7 +487,6 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
   },
 );
 
-// Parent overlay: these controls use only the original runtime and socket fixture APIs.
 test.each(["input and attachment", "reply destination"] as const)(
   "parent-compatible substitution: %s",
   async (substitution) => {
