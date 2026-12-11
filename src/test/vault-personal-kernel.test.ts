@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, onTestFinished } from "vitest";
 
-async function fixture() {
+async function fixture(detailAt?: number, issuerExpiry = 700_000) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const { endpoint, adminToken, openConnectorFixture, ownerA, fixtureJournalFiles } =
     await import("./fixtures/open-connector/dispatch.js");
@@ -28,7 +28,7 @@ async function fixture() {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     const data = (body: object) => Response.json({ success: true, data: body });
-    const expiresAt = new Date(700_000).toISOString();
+    const expiresAt = new Date(issuerExpiry).toISOString();
     if (path === "/v1/connections/example/connect")
       return data({
         connectionRequestId: `req-${++request}`,
@@ -44,7 +44,8 @@ async function fixture() {
         service: "example",
         expiresAt,
       });
-    if (path === `/v1/connections/by-id/${ownerA.id}`)
+    if (path === `/v1/connections/by-id/${ownerA.id}`) {
+      if (detailAt !== undefined) now = detailAt;
       return present
         ? data({
             id: ownerA.id,
@@ -54,6 +55,7 @@ async function fixture() {
             authType: "oauth2",
           })
         : new Response(null, { status: 404 });
+    }
     const reply = await oc.fetch(input, init);
     if (hold && path === "/mcp" && oc.dispatches.length) {
       submitted.resolve();
@@ -161,6 +163,18 @@ async function fixture() {
     },
   };
 }
+
+test.each([
+  [700_000, 900_000],
+  [200_000, 200_000],
+])(
+  "rejects commit at %d after a timely poll (issuer expiry %d)",
+  async (detailAt, issuerExpiry) => {
+    const f = await fixture(detailAt, issuerExpiry);
+    await f.enroll();
+    expect((await f.select()).labels).toEqual([]);
+  },
+);
 
 test("no grant or foreign hook selects no personal action", async () => {
   const f = await fixture();
