@@ -2,7 +2,9 @@ interface VerifiedCommandSource<Handle extends object, Cause> {
   install(receive: (actual: Handle) => Promise<void>): void;
   delivery(
     actual: Handle,
-  ): { command: string; family: string; reply(link: string): Promise<void> } | undefined;
+  ):
+    | { thread: string | null; command: string; family: string; reply(link: string): Promise<void> }
+    | undefined;
   evidence(actual: Handle):
     | {
         origin: string;
@@ -53,7 +55,7 @@ export function vaultCommandReceipts<Handle extends object, Cause>(
     return {
       reply: delivery.reply,
       receipt: Object.freeze({
-        notify: delivery.reply,
+        thread: delivery.thread,
         person,
         office: office.conversationId,
         peer: facts.peer,

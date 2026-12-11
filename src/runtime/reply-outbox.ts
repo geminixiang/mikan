@@ -9,6 +9,48 @@ interface DestinationLookup {
     occurrence: string,
   ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
 }
+interface OutboundReply {
+  platform: string;
+  installation: string;
+  office: string;
+  peer: string;
+  thread: string | null;
+  occurrence: string;
+}
+export function enqueueReply(db: DatabaseSync, id: string, target: OutboundReply, text: string) {
+  db.prepare("INSERT INTO replies VALUES(?,?,?,?,?,?,?,?)").run(
+    id,
+    target.platform,
+    target.installation,
+    target.office,
+    target.peer,
+    target.thread,
+    target.occurrence,
+    text,
+  );
+}
+export function enrollmentNoticeDelivery(destinations: readonly DestinationLookup[]) {
+  return (db: DatabaseSync) => {
+    const outbox = openReplyOutbox(db);
+    const routes = destinations.map((native) => ({ native, delivery: outbox.connect(native) }));
+    return {
+      close: outbox.close,
+      enqueue(id: string, target: OutboundReply, text: string) {
+        if (
+          !routes.some(
+            ({ native }) =>
+              native.platform === target.platform && native.installation === target.installation,
+          )
+        )
+          throw new Error("Missing native enrollment notice route");
+        enqueueReply(db, id, target, text);
+      },
+      async retry() {
+        await Promise.all(routes.map((route) => route.delivery.retry()));
+      },
+    };
+  };
+}
 export function openReplyOutbox(db: DatabaseSync) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,

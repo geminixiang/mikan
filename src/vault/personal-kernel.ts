@@ -36,7 +36,7 @@ interface Scope {
   peer: string;
 }
 interface Receipt extends Scope {
-  notify(message: string): Promise<void>;
+  thread: string | null;
   kind: string;
   origin: string;
   occurrence: string;
@@ -67,6 +67,11 @@ interface Options extends ParametersOfJournal {
       onClose(cleanup: () => Promise<void>): void;
     }) => Promise<Selected>,
   ): void;
+  connectNotices(db: ReturnType<typeof privateDatabase>["db"]): {
+    enqueue(id: string, target: NoticeDestination, text: string): void;
+    retry(): Promise<void>;
+    close(): void;
+  };
   installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
   readReceipt(actual: object): Receipt | undefined;
   claimEffect(
@@ -154,9 +159,18 @@ function grantStore(options: Options) {
     },
   };
 }
+interface NoticeDestination {
+  platform: string;
+  installation: string;
+  office: string;
+  peer: string;
+  thread: string | null;
+  occurrence: string;
+}
 interface Kernel {
+  outbox: ReturnType<Options["connectNotices"]>;
   pages: ReturnType<typeof enrollmentPages>;
-  notices: Map<string, { notify: Receipt["notify"]; expiresAt: number }>;
+  notices: Map<string, { destination: NoticeDestination; expiresAt: number }>;
   options: Options;
   intents: ReturnType<typeof openConnectionIntents>;
   store: ReturnType<typeof grantStore>;
@@ -190,25 +204,35 @@ async function commitEnrollment(
   const target = kernel.notices.get(version);
   if (!target || row(scope, family.family, "pending")?.version !== version) return false;
   const body = JSON.stringify([connection.id, connection.alias]);
-  const committed = db
-    .prepare(
-      "UPDATE families SET phase='linked',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
-    )
-    .run(
-      body,
-      marker(scope, family.family, version, "linked", body),
-      version,
-      kernel.options.clock(),
-      Math.min(expiresAt, target.expiresAt),
-    );
-  if (!committed.changes) return false;
-  kernel.notices.delete(version);
   const label = family.label ?? family.service;
-  await target.notify(
-    connection.identity
-      ? "Connected to " + label + " as " + connection.identity + "."
-      : "Connected to " + label + ". The provider did not report an account identity.",
-  );
+  const message = connection.identity
+    ? "Connected to " + label + " as " + connection.identity + "."
+    : "Connected to " + label + ". The provider did not report an account identity.";
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const committed = db
+      .prepare(
+        "UPDATE families SET phase='linked',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
+      )
+      .run(
+        body,
+        marker(scope, family.family, version, "linked", body),
+        version,
+        kernel.options.clock(),
+        Math.min(expiresAt, target.expiresAt),
+      );
+    if (!committed.changes) {
+      db.exec("ROLLBACK");
+      return false;
+    }
+    kernel.outbox.enqueue(version, target.destination, message);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  kernel.notices.delete(version);
+  await kernel.outbox.retry();
   return true;
 }
 async function issuePage(
@@ -216,7 +240,7 @@ async function issuePage(
   body: string,
   scope: string,
   family: Family,
-  notify: Receipt["notify"],
+  destination: NoticeDestination,
 ) {
   const parsed: unknown = JSON.parse(body);
   if (!Value.Check(intentSchema, parsed)) return;
@@ -233,7 +257,7 @@ async function issuePage(
     async redeem(key) {
       for (const [id, target] of kernel.notices)
         if (target.expiresAt <= kernel.options.clock()) kernel.notices.delete(id);
-      kernel.notices.set(nonce, { notify, expiresAt });
+      kernel.notices.set(nonce, { destination, expiresAt });
       if (!apiKey && link) return enrollmentResponse(303, link);
       const connection = key ? await intent.createWithKey(key) : undefined;
       if (!connection) {
@@ -312,7 +336,14 @@ function mountReceipts(kernel: Kernel) {
     }
     await invalidate(leases, scope, family.family);
     if (!enroll || row(scope, family.family, "pending")?.version !== version) return;
-    return issuePage(kernel, body, scope, family, receipt.notify);
+    return issuePage(kernel, body, scope, family, {
+      platform: receipt.person.platform,
+      installation: receipt.person.installation,
+      office: receipt.office,
+      peer: receipt.peer,
+      thread: receipt.thread,
+      occurrence: receipt.occurrence,
+    });
   });
 }
 function pollEnrollments(kernel: Kernel) {
@@ -429,7 +460,9 @@ export async function mountPersonalVault(options: Options) {
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock);
   const notices: Kernel["notices"] = new Map();
-  const kernel = { options, store, intents, deployment, leases, pages, notices };
+  const outbox = options.connectNotices(store.db);
+  const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
+  await outbox.retry();
   mountReceipts(kernel);
   mountInvocations(kernel);
   return Object.freeze({
@@ -438,6 +471,7 @@ export async function mountPersonalVault(options: Options) {
     async close() {
       pages.clear();
       notices.clear();
+      outbox.close();
       store.close();
       await Promise.all(
         [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
