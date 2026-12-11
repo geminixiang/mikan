@@ -68,8 +68,17 @@ export interface LiveReceiptOptions<H, C> {
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
 
-const runOf = (work: Work, owner: Person, recovered: boolean): ReceiptRun =>
-  Object.freeze({
+interface ActiveReceipt {journal:Journal; cleanup:Set<()=>Promise<void>>;}
+const issued=new WeakMap<object,ActiveReceipt>();
+interface CurrentEngineInvocation {currentOccurrence():object|undefined;proof():Promise<{occurrence:object;workId:string;instance:string;conversation:number}|undefined>;}
+interface VerifiedSelectionWork {work:object;owner:Person;office:string;current():boolean;ownsInvocation():Promise<boolean>;onClose(cleanup:()=>Promise<void>):void;}
+export function privateReceiptSelections<Result>(journal:Journal,engine:CurrentEngineInvocation,empty:Result){let consume:((work:VerifiedSelectionWork)=>Promise<Result>)|undefined;return Object.freeze({installPrivateSelection(receiver:(work:VerifiedSelectionWork)=>Promise<Result>){if(consume)throw new Error('Private selection already installed');consume=receiver;},async select(run:ReceiptRun){const receipt=issued.get(run);if(!consume||!receipt||receipt.journal!==journal||!run.current())return empty;
+ const proof=await engine.proof();if(!proof||!run.current()||proof.workId!==run.workId||!run.engineMatches(proof.instance,proof.conversation))return empty;
+ const current=()=>issued.get(run)===receipt&&engine.currentOccurrence()===proof.occurrence&&run.engineMatches(proof.instance,proof.conversation);
+ if(!current())return empty;return consume(Object.freeze({work:run,owner:run.owner,office:run.conversationId,current,async ownsInvocation(){const actual=await engine.proof();return !!actual&&current()&&actual.occurrence===proof.occurrence&&actual.workId===run.workId&&actual.instance===proof.instance&&actual.conversation===proof.conversation;},onClose(fn:()=>Promise<void>){receipt.cleanup.add(fn);}}));}});}
+
+async function consumeReceipt(journal:Journal,work:Work,owner:Person,recovered:boolean,input:ReceiptInput,consume:LiveReceiptOptions<unknown,unknown>['consume']){
+ const run:ReceiptRun=Object.freeze({
     platform: work.anchor.platform,
     conversationId: work.anchor.privateOfficeId,
     installation: work.anchor.installation,
@@ -87,6 +96,8 @@ const runOf = (work: Work, owner: Person, recovered: boolean): ReceiptRun =>
     attachEngine: work.attachEngine,
     engineMatches: work.engineMatches,
   });
+ const cleanup=new Set<()=>Promise<void>>();issued.set(run,{journal,cleanup});try{return await consume(input,run);}finally{issued.delete(run);await Promise.all([...cleanup].map(fn=>fn()));}}
+
 
 export class InterruptedReceiptExecution extends Error {}
 
@@ -181,7 +192,7 @@ export function mountLiveReceipts<H, C>({
         consumed = true;
         await finishExecution({
           work,
-          execute: () => consume(input, runOf(work, owner, false)),
+          execute: () => consumeReceipt(journal,work,owner,false,input,consume),
           outbox,
           reply,
         });
@@ -232,7 +243,7 @@ function recoverRegistered<H, C>(
       }
       await finishExecution({
         work,
-        execute: () => consume({ text: "", attachments: [] }, runOf(work, owner, true)),
+        execute: () => consumeReceipt(journal,work,owner,true,{text:'',attachments:[]},consume),
         outbox,
         reply: bound.reply,
       });
