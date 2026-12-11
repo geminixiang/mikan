@@ -23,7 +23,7 @@ const anchorSchema = Type.Object(
   { additionalProperties: false },
 );
 type Anchor = Readonly<Static<typeof anchorSchema>>;
-type Receipt = Omit<Anchor, "version" | "sessionInstanceId" | "workId">;
+type Receipt = Omit<Anchor, "version" | "sessionInstanceId" | "workId" | "inputRef">;
 
 function openPrivate(path: string) {
   const fd = openSync(
@@ -43,12 +43,14 @@ function openPrivate(path: string) {
 
 const schema = `
   CREATE TABLE IF NOT EXISTS sessions(route TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL);
+  CREATE TABLE IF NOT EXISTS inputs(ref TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS receipts(occurrence TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, route TEXT NOT NULL, instance TEXT NOT NULL, original TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS turns(work TEXT PRIMARY KEY, anchor TEXT NOT NULL, holder TEXT NOT NULL, fence INTEGER NOT NULL, settled INTEGER);
   CREATE TABLE IF NOT EXISTS effects(work TEXT NOT NULL, step INTEGER NOT NULL, ordinal INTEGER NOT NULL, digest TEXT NOT NULL, upstreamKey TEXT UNIQUE NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(work,step,ordinal));`;
 
 const currentRows = `FROM turns t JOIN receipts r ON r.work=t.work AND t.anchor=r.original
   JOIN sessions s ON s.route=r.route AND s.instance=r.instance
+  JOIN inputs i ON i.work=r.work AND i.ref=json_extract(r.original,'$.inputRef')
   WHERE t.settled IS NULL AND json_extract(t.anchor,'$.workId')=t.work
   AND json_extract(t.anchor,'$.sessionInstanceId')=s.instance`;
 
@@ -207,7 +209,13 @@ function journalOperations({
   bind,
 }: JournalOperations) {
   return Object.freeze({
-    start(receipt: Receipt) {
+    start(
+      receipt: Receipt,
+      input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }> = {
+        text: "",
+        attachments: [],
+      },
+    ) {
       if (isClosed()) return undefined;
       return transaction(() => {
         const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
@@ -221,7 +229,15 @@ function journalOperations({
           .get(route)?.instance;
         if (typeof instance !== "string") throw new Error("No Run session registration");
         const workId = randomUUID();
-        const anchor = { ...receipt, version: 1 as const, sessionInstanceId: instance, workId };
+        const inputRef = randomUUID();
+        db.prepare("INSERT INTO inputs VALUES(?,?,?)").run(inputRef, workId, JSON.stringify(input));
+        const anchor = {
+          ...receipt,
+          inputRef,
+          version: 1 as const,
+          sessionInstanceId: instance,
+          workId,
+        };
         if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
           throw new Error("Invalid Run receipt");
         const original = JSON.stringify(anchor);
