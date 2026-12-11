@@ -3,7 +3,8 @@ import { onTestFinished } from "vitest";
 import { listenSlackReceipts } from "../../adapters/slack/live-receipts.js";
 import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
 import { createIdentity } from "../../identity/index.js";
-import { mountLiveReceipts, type ReceiptRun } from "../../runtime/live-receipts.js";
+import type { ReceiptRun } from "../../runtime/types.js";
+import { mountLiveReceipts } from "../../runtime/live-receipts.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
 export async function privateReceiptFixture(dir: string) {

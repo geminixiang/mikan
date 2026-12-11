@@ -112,7 +112,10 @@ export function openConnectorFixture(independentAuth = true) {
       });
     const deny = (code: string) => payload({ ok: false, error: { code } });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
-    if (!["example.read", "example.write"].includes(actionId)) return deny("unknown_action");
+    if (
+      !["example.read", "example.write", "sentry.list_organization_integrations"].includes(actionId)
+    )
+      return deny("unknown_action");
     if (policy?.blockedActions?.some((pattern) => matches(pattern, actionId)))
       return deny("action_blocked");
     if (

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFileSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { bindOwnedFiles } from "../../../../dist/infrastructure/owned-files.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -33,6 +34,33 @@ const [
   load("catalog-store.ts"),
 ]);
 
+const authMetadata = {};
+const { personalCatalog } = await import("../../../../dist/vault/personal-catalog.js");
+for (const { service, actions } of personalCatalog()) {
+  const { provider } = await load("providers/" + service + "/definition.ts");
+  assert.equal(provider.service, service);
+  authMetadata[service] = provider.authTypes;
+  for (const operation of actions) {
+    const action = provider.actions.find((a) => a.id === operation.id);
+    assert.equal(action?.operationType, "read", operation.id);
+    for (const [key, rule] of Object.entries(operation.output)) {
+      const type = action.outputSchema.properties[key]?.type;
+      assert.equal(type === "integer" ? "number" : type, rule, operation.id + "." + key);
+    }
+  }
+}
+const authFile = new URL("../../../../src/vault/pinned-provider-auth.ts", import.meta.url);
+const generated =
+  "export const pinnedProviderAuth: Readonly<Record<string, readonly string[]>> = {\n" +
+  Object.entries(authMetadata)
+    .map(
+      ([service, types]) =>
+        "  " + service + ": [" + types.map((t) => JSON.stringify(t)).join(", ") + "],",
+    )
+    .join("\n") +
+  "\n};\n";
+if (process.argv.includes("--write-auth")) writeFileSync(authFile, generated);
+else assert.equal(readFileSync(authFile, "utf8"), generated);
 const dispatches = [];
 const endpoint = "http://127.0.0.1:3737/mcp";
 const adminToken = "test-admin-canary";

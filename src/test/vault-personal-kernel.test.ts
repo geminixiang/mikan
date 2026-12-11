@@ -55,7 +55,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
     const path = new URL(String(input)).pathname;
     const data = (body: object) => Response.json({ success: true, data: body });
     const expiresAt = new Date(issuerExpiry).toISOString();
-    if (path === "/v1/connections/example/connect")
+    if (path === "/v1/connections/sentry/connect")
       return data({
         connectionRequestId: `req-${++request}`,
         status: "initiated",
@@ -67,7 +67,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
         connectionRequestId: path.split("/").at(-1),
         status: "connected",
         appId: ownerA.id,
-        service: "example",
+        service: "sentry",
         expiresAt,
       });
     if (path === `/v1/connections/by-id/${ownerA.id}`) {
@@ -76,7 +76,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
         ? data({
             id: ownerA.id,
             alias: ownerA.alias,
-            service: "example",
+            service: "sentry",
             status: "active",
             authType: "oauth2",
           })
@@ -119,7 +119,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
           kind,
           origin,
           occurrence: String(seq),
-          family: "example",
+          family: "sentry",
           command,
         }
       : undefined;
@@ -157,7 +157,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
     installPrivateSelection: port.installPrivateSelection,
     clock: () => now,
     signingKey: Buffer.alloc(32, 7),
-    catalog: [{ family: "example", service: "example", actions: [{ id: "example.read" }] }],
+
     installReceipt: (handler: typeof receive) => {
       receive = handler;
     },
@@ -167,7 +167,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: Engin
         engine.claims.push(e);
         return undefined;
       }
-      return e === effect && w === work && action === "example.read"
+      return e === effect && w === work && action === "sentry.list_organization_integrations"
         ? { input: { projectId: "project-within-this-account" } }
         : undefined;
     },
@@ -338,7 +338,7 @@ test("no grant or foreign hook selects no personal action", async () => {
   await f.enroll();
   expect((await f.foreign()).labels).toEqual([]);
   expect((await f.selectOther()).labels).toEqual([]);
-  expect((await f.select()).labels).toEqual(["example.read"]);
+  expect((await f.select()).labels).toEqual(["sentry.list_organization_integrations"]);
 });
 test.each([
   { kind: "channel" },
