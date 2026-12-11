@@ -1,0 +1,57 @@
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+export function privateDatabase(dir: string, name: string) {
+  const root = realpathSync(dir);
+  const directory = lstatSync(root);
+  if (
+    root !== resolve(dir) ||
+    !directory.isDirectory() ||
+    directory.uid !== process.getuid?.() ||
+    (directory.mode & 0o077) !== 0
+  )
+    throw new Error("Expected a private Vault directory");
+  const path = join(root, name);
+  const fd = openSync(
+    path,
+    constants.O_NOFOLLOW | constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK,
+    0o600,
+  );
+  try {
+    const file = fstatSync(fd);
+    if (
+      !file.isFile() ||
+      file.uid !== directory.uid ||
+      file.nlink !== 1 ||
+      (file.mode & 0o077) !== 0
+    )
+      throw new Error("Expected a private Vault file");
+    const db = new DatabaseSync(path);
+    const current = () => {
+      try {
+        const d = lstatSync(root);
+        const f = lstatSync(path);
+        return (
+          realpathSync(root) === root &&
+          d.dev === directory.dev &&
+          d.ino === directory.ino &&
+          f.dev === file.dev &&
+          f.ino === file.ino &&
+          f.nlink === 1 &&
+          (d.mode & 0o077) === 0 &&
+          (f.mode & 0o077) === 0
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!current()) {
+      db.close();
+      throw new Error("Vault root changed");
+    }
+    return { db, current };
+  } finally {
+    closeSync(fd);
+  }
+}

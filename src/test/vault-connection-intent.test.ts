@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "mikan-enroll-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "mikan-enroll-"));
   roots.push(root);
   const calls: string[] = [];
   let now = 100_000;
@@ -50,6 +50,7 @@ function fixture() {
   const open = () => {
     if (!implementation) throw new Error("Host-bound connection request journal unavailable");
     return implementation.openConnectionIntents({
+      signingKey: Buffer.alloc(32, 7),
       stateDir: root,
       endpoint: "https://issuer.example.com/mcp",
       adminToken: "host-only",

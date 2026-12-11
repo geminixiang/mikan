@@ -1,0 +1,246 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { isRecord } from "../unknown-values.js";
+import { privateDatabase } from "./private-database.js";
+
+interface Intent {
+  nonce: string;
+  platform: string;
+  installation: string;
+  user: string;
+  office: string;
+  family: string;
+  service: string;
+  expiresAt: number;
+}
+interface Options {
+  signingKey: Uint8Array;
+  stateDir: string;
+  endpoint: string;
+  adminToken: string;
+  fetch?: typeof globalThis.fetch;
+  clock(): number;
+}
+const safeId = (s: unknown): s is string =>
+  typeof s === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(s);
+async function envelope(reply: Response) {
+  if (!reply.ok) return;
+  const json: unknown = await reply.json();
+  return isRecord(json) && json.success === true && isRecord(json.data) ? json.data : undefined;
+}
+
+function issuer(options: Options) {
+  const url = new URL(options.endpoint);
+  const { adminToken, fetch = globalThis.fetch } = options;
+  if (
+    !adminToken.trim() ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/mcp" ||
+    (url.protocol !== "https:" &&
+      !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+  )
+    throw new Error("Invalid OC issuer");
+  function admin(path: string, method: "GET" | "POST") {
+    return fetch(new URL(path, url.origin), {
+      ...(method === "POST" ? { method, body: "{}" } : { method }),
+      redirect: "error",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+    });
+  }
+  return {
+    origin: url.origin,
+    admin,
+    async connection(id: string, service: string) {
+      if (!safeId(id)) return;
+      try {
+        const d = await envelope(await admin(`/v1/connections/by-id/${id}`, "GET"));
+        if (
+          d?.id === id &&
+          d.service === service &&
+          d.status === "active" &&
+          d.authType === "oauth2" &&
+          d.marketplace === undefined &&
+          typeof d.alias === "string" &&
+          d.alias.trim() === d.alias &&
+          d.alias
+        )
+          return d.alias;
+        return undefined;
+      } catch {
+        return;
+      }
+    },
+  };
+}
+interface BoundRequest {
+  db: ReturnType<typeof privateDatabase>["db"];
+  current: () => boolean;
+  clock: () => number;
+  admin: ReturnType<typeof issuer>["admin"];
+  nonce: string;
+  service: string;
+  expiresAt: number;
+  binding: string;
+  proof: (request: string, until: number) => string;
+}
+function bindStart({
+  db,
+  current,
+  admin,
+  clock,
+  nonce,
+  service,
+  expiresAt,
+  binding,
+  proof,
+}: BoundRequest) {
+  return async function start() {
+    if (
+      arguments.length ||
+      !safeId(service) ||
+      !safeId(nonce) ||
+      !current() ||
+      expiresAt <= clock()
+    )
+      return;
+    if (
+      !db
+        .prepare("INSERT OR IGNORE INTO requests VALUES(?,?,NULL,NULL,?,0,'creating',NULL)")
+        .run(nonce, binding, expiresAt).changes
+    )
+      return;
+    try {
+      const d = await envelope(await admin(`/v1/connections/${service}/connect`, "POST"));
+      if (
+        !d ||
+        d.status !== "initiated" ||
+        !safeId(d.connectionRequestId) ||
+        typeof d.expiresAt !== "string" ||
+        typeof d.authorizationUrl !== "string" ||
+        !current()
+      )
+        return;
+      const link = new URL(d.authorizationUrl);
+      const until = Math.min(expiresAt, Date.parse(d.expiresAt));
+      if (
+        !Number.isFinite(until) ||
+        until <= clock() ||
+        link.protocol !== "https:" ||
+        link.username ||
+        link.password
+      )
+        return;
+      if (
+        db
+          .prepare(
+            "UPDATE requests SET request=?,proof=?,until=?,next=?,phase='pending' WHERE nonce=? AND binding=? AND phase='creating'",
+          )
+          .run(
+            d.connectionRequestId,
+            proof(d.connectionRequestId, until),
+            until,
+            clock() + 2000,
+            nonce,
+            binding,
+          ).changes
+      )
+        return link.href;
+      return undefined;
+    } catch {
+      return;
+    }
+  };
+}
+function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }: BoundRequest) {
+  return async function poll() {
+    if (arguments.length || !current()) return;
+    const ticket = randomUUID();
+    const row = db
+      .prepare(
+        "UPDATE requests SET poll=?,next=? WHERE nonce=? AND binding=? AND phase='pending' AND next<=? AND until>? AND poll IS NULL RETURNING request,until,proof",
+      )
+      .get(ticket, clock() + 2000, nonce, binding, clock(), clock());
+    if (
+      !row ||
+      !safeId(row.request) ||
+      typeof row.until !== "number" ||
+      row.proof !== proof(row.request, row.until)
+    )
+      return;
+    let phase = "done";
+    let delay = 2000;
+    let app: string | undefined;
+    try {
+      const reply = await admin(`/v1/connection-requests/${row.request}`, "GET");
+      const after = reply.headers.get("retry-after");
+      if (after !== null) {
+        const value = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - clock();
+        delay = Number.isFinite(value) ? Math.max(delay, value) : Number.MAX_SAFE_INTEGER - clock();
+      }
+      if (reply.status === 429 || reply.status === 503) phase = "pending";
+      else {
+        const d = await envelope(reply);
+        if (d?.connectionRequestId === row.request && d.service === service) {
+          if (d.status === "initiated") phase = "pending";
+          if (d.status === "connected" && safeId(d.appId)) app = d.appId;
+        }
+      }
+    } catch {
+      phase = "pending";
+    }
+    if (!current()) return;
+    const used = db
+      .prepare(
+        "UPDATE requests SET phase=?,next=?,poll=NULL WHERE nonce=? AND binding=? AND poll=? AND until>?",
+      )
+      .run(phase, clock() + delay, nonce, binding, ticket, clock());
+    return used.changes ? app : undefined;
+  };
+}
+export function openConnectionIntents(options: Options) {
+  const server = issuer(options);
+  const key = Buffer.from(options.signingKey);
+  if (key.length < 32) throw new Error("Missing enrollment signing key");
+  const { db, current } = privateDatabase(options.stateDir, "connection-intents.sqlite");
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS requests(nonce TEXT PRIMARY KEY,binding TEXT NOT NULL,request TEXT UNIQUE,proof TEXT,until INTEGER NOT NULL,next INTEGER NOT NULL,phase TEXT NOT NULL,poll TEXT)`,
+  );
+  return {
+    close() {
+      db.close();
+      key.fill(0);
+    },
+    connection: (id: string, service: string) =>
+      current() ? server.connection(id, service) : undefined,
+    bind(input: Intent) {
+      const { nonce, service, expiresAt } = input;
+      const binding = JSON.stringify([
+        server.origin,
+        input.platform,
+        input.installation,
+        input.user,
+        input.office,
+        input.family,
+        service,
+        expiresAt,
+      ]);
+      const request = {
+        db,
+        current,
+        clock: options.clock,
+        admin: server.admin,
+        nonce,
+        service,
+        expiresAt,
+        binding,
+        proof: (id: string, until: number) =>
+          createHmac("sha256", key)
+            .update(JSON.stringify(["oc-intent-v2", binding, nonce, id, until]))
+            .digest("base64url"),
+      };
+      return Object.freeze({ start: bindStart(request), poll: bindPoll(request) });
+    },
+  };
+}

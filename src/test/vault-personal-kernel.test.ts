@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,10 +8,19 @@ async function fixture() {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const { endpoint, adminToken, openConnectorFixture, ownerA } =
     await import("./fixtures/open-connector/dispatch.js");
-  const { prepareOpenConnector } = await import("../vault/connector-binding/transport.js");
-  const stateDir = mkdtempSync(join(tmpdir(), "mikan-kernel-"));
+  const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
   onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   const oc = openConnectorFixture();
+  function barrier() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { resolve, promise };
+  }
+  const submitted = barrier();
+  const release = barrier();
+  let hold = false;
   let present = true;
   let request = 0;
   let now = 100_000;
@@ -37,12 +46,23 @@ async function fixture() {
       });
     if (path === `/v1/connections/by-id/${ownerA.id}`)
       return present
-        ? data({ id: ownerA.id, alias: ownerA.alias, service: "example", status: "active" })
+        ? data({
+            id: ownerA.id,
+            alias: ownerA.alias,
+            service: "example",
+            status: "active",
+            authType: "oauth2",
+          })
         : new Response(null, { status: 404 });
-    return oc.fetch(input, init);
+    const reply = await oc.fetch(input, init);
+    if (hold && path === "/mcp" && oc.dispatches.length) {
+      submitted.resolve();
+      await release.promise;
+    }
+    return reply;
   };
   const config = { stateDir, endpoint, adminToken, fetch };
-  const deployment = await prepareOpenConnector(config);
+  const closing: (() => Promise<void>)[] = [];
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};
   const other = {};
@@ -60,15 +80,17 @@ async function fixture() {
     h === actual
       ? { person, office, peer, kind, origin, occurrence: String(seq), family: "example", command }
       : undefined;
-  type Result = {
+  interface Result {
     labels: readonly string[];
     boundActions: readonly { invoke(effect: object): Promise<{ outcome: string }> }[];
-  };
+  }
   let receive!: (handle: object) => Promise<string | undefined>;
   let atTask!: (actual: object) => Promise<Result>;
-  const k = mountPersonalVault({
+  const k = await mountPersonalVault({
     ...config,
-    deployment,
+    onWorkClose: (_work, cleanup) => {
+      closing.push(cleanup);
+    },
     clock: () => now,
     signingKey: Buffer.alloc(32, 7),
     catalog: [{ family: "example", service: "example", actions: [{ id: "example.read" }] }],
@@ -91,6 +113,10 @@ async function fixture() {
   onTestFinished(() => k.close());
   return {
     oc,
+    holdReply: () => {
+      hold = true;
+      return { submitted: submitted.promise, release: () => release.resolve() };
+    },
     stateDir,
     effect,
     setReceipt: (changes: { office?: string; origin?: string; kind?: string; peer?: string }) => {
@@ -116,6 +142,10 @@ async function fixture() {
     foreign: () => atTask(other),
     fence: () => {
       live = false;
+    },
+    closeWork: async () => {
+      live = false;
+      await Promise.all(closing.map((cleanup) => cleanup()));
     },
     missing: () => {
       present = false;
@@ -164,6 +194,20 @@ test("sibling task, revoked work and missing connection are denied", async () =>
   expect((await action.invoke(f.effect)).outcome).toBe("denied");
   expect(f.oc.dispatches).toEqual([]);
 });
+test("forget during an already dispatched action withholds the result and blocks the next call", async () => {
+  const f = await fixture();
+  await f.enroll();
+  const action = (await f.select()).boundActions[0]!;
+  const wait = f.holdReply();
+  const pending = action.invoke(f.effect);
+  await wait.submitted;
+  await f.forget();
+  wait.release();
+  expect((await pending).outcome).toBe("unknown");
+  expect((await action.invoke(f.effect)).outcome).toBe("denied");
+  expect(f.oc.dispatches).toEqual(["alice"]);
+});
+
 test("missing connector never substitutes a default", async () => {
   const f = await fixture();
   f.missing();
