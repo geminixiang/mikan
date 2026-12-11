@@ -78,6 +78,13 @@ docs = "src/sandbox/README.md"
 sources = ["src/sandbox/"]
 
 [[modules]]
+id = "github-egress"
+name = "GitHub egress broker"
+kind = "policy"
+docs = "src/sandbox/egress/README.md"
+sources = ["src/sandbox/egress/"]
+
+[[modules]]
 id = "sessions"
 name = "Conversation sessions"
 kind = "authority"
