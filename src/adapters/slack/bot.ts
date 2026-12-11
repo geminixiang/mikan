@@ -1,3 +1,4 @@
+import { connectPublicListener } from "../public-occurrence.js";
 import { listenSlackReceipts } from "./live-receipts.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
@@ -82,7 +83,7 @@ import {
 import { buildAutoReplyState, JEV_ADDRESSED_INSTRUCTIONS } from "./auto-reply-context.js";
 import { ownsBlockKitMessage, recordBlockKitMessage } from "./blockkit-ownership.js";
 import { StreamStartLimiter } from "./stream-limits.js";
-import { errorMessage } from "../../unknown-values.js";
+import { isRecord, errorMessage } from "../../unknown-values.js";
 import {
   addressesMikan,
   decideSlackInput,
@@ -277,7 +278,11 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
+  readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
+    this.#publicReceipt = config.connectPublic
+      ? connectPublicListener("slack", config.connectPublic, () => this.teamId)
+      : undefined;
     this.handler = handler;
     this.#connectLive = config.connectLive;
     this.workspace = config.workspace;
@@ -849,6 +854,7 @@ export class SlackMessagingBot implements MessagingBot {
   private processSlackMessageIntake(options: {
     event: SlackEvent;
     attachmentsPromise: Promise<PublishedAttachment[]>;
+    commitPublic?: () => Promise<void>;
     queueKey: string;
     addressed: boolean;
     magicWordAddressed: boolean;
@@ -868,6 +874,7 @@ export class SlackMessagingBot implements MessagingBot {
       });
     };
     return processMessageIntake({
+      commitPublic: options.commitPublic,
       eventBase: options.event as unknown as ConversationEvent,
       addressed: options.addressed,
       magicWord: {
@@ -1022,9 +1029,10 @@ export class SlackMessagingBot implements MessagingBot {
     return { event, context };
   }
 
-  private async routeSlashCommand(
+  async #routeSlashCommand(
     route: SlackSlashRoute,
     payload: {
+      trigger_id?: string;
       command: string;
       text?: string;
       channel_id: string;
@@ -1042,7 +1050,22 @@ export class SlackMessagingBot implements MessagingBot {
           : ("private_command" as const)
         : undefined,
     });
-    await this.handler.handleEvent(event, this, context);
+    const commit = this.#publicReceipt?.({
+      conversation: payload.channel_id,
+      thread: event.thread_ts,
+      kind: event.conversationKind,
+      type: event.type,
+      occurrence: event.ts,
+      nativeId: payload.trigger_id && `slash:${payload.trigger_id}`,
+      actor: payload.user_id,
+      actorName: payload.user_name,
+      text: event.text,
+      materialize: async () => [],
+      responder: context.responder,
+      bot: this,
+    });
+    if (commit) await commit();
+    else await this.handler.handleEvent(event, this, context);
   }
 
   private async setupEventHandlers(): Promise<void> {
@@ -1064,9 +1087,19 @@ export class SlackMessagingBot implements MessagingBot {
 
     const on = (event: string, handle: (args: SlackSocketEventArgs) => Promise<void> | void) =>
       this.socketClient.on(event, (payload) =>
-        this.intake.run(() => handle(withLoggedAck(event, payload))),
+        this.intake.run(async () => {
+          const { body } = payload;
+          const installation = isRecord(body)
+            ? (body.team_id ?? (isRecord(body.team) ? body.team.id : undefined))
+            : undefined;
+          if (this.#publicReceipt && (!this.teamId || installation !== this.teamId)) {
+            await payload.ack();
+            return;
+          }
+          await handle(withLoggedAck(event, payload));
+        }),
       );
-    on("app_mention", (payload) => this.handleMessageEvent(payload));
+    on("app_mention", (payload) => this.#handleMessageEvent(payload));
     if (this.#connectLive) {
       await this.#connectLive(
         await listenSlackReceipts({
@@ -1082,7 +1115,7 @@ export class SlackMessagingBot implements MessagingBot {
             conversations: this.webClient.conversations,
             chat: this.webClient.chat,
           },
-          ordinaryChannel: (payload) => this.handleMessageEvent(payload),
+          ordinaryChannel: (payload) => this.#handleMessageEvent(payload),
           publishFiles: (channel, files) =>
             this.processAttachments(
               channel,
@@ -1090,11 +1123,11 @@ export class SlackMessagingBot implements MessagingBot {
             ),
         }),
       );
-    } else on("message", (payload) => this.handleMessageEvent(payload));
-    on("slash_commands", (payload) => this.handleSlashCommand(payload));
+    } else on("message", (payload) => this.#handleMessageEvent(payload));
+    on("slash_commands", (payload) => this.#handleSlashCommand(payload));
     for (const event of UNUSED_AGENT_EVENTS) on(event, ({ ack }) => void ack());
     const blockAction = ({ body, ack }: SlackSocketEventArgs) =>
-      this.handleBlockAction({ body: body as SlackBlockActionBody, ack });
+      this.#handleBlockAction({ body: body as SlackBlockActionBody, ack });
     on("block_actions", blockAction);
     on("interactive", blockAction);
   }
@@ -1138,7 +1171,7 @@ export class SlackMessagingBot implements MessagingBot {
     }
   }
 
-  private async handleMessageEvent({ event, ack }: SlackSocketEventArgs): Promise<void> {
+  async #handleMessageEvent({ event, ack }: SlackSocketEventArgs): Promise<void> {
     const message = event as SlackRawMessage;
     const input = message.channel ? this.normalize(message, message.channel, "live") : undefined;
     const claim = input && this.receipts(input.channel).claim(input, Date.now());
@@ -1149,7 +1182,7 @@ export class SlackMessagingBot implements MessagingBot {
       return;
     }
     if (input.kind !== "join") await this.afterJoinRead(input.channel);
-    await this.handleInput(input, claim, { missed: false, logged: false });
+    await this.#handleInput(input, claim, { missed: false, logged: false });
   }
 
   private normalize(
@@ -1175,7 +1208,7 @@ export class SlackMessagingBot implements MessagingBot {
     return receipts;
   }
 
-  private async handleInput(
+  async #handleInput(
     input: SlackInput,
     claim: SlackReceiptClaim,
     history: { missed: boolean; logged: boolean },
@@ -1228,9 +1261,23 @@ export class SlackMessagingBot implements MessagingBot {
     if (input.delivery === "history") {
       log.logInfo(`[${input.channel}] Answering ${input.ts}, missed while mikan was not running`);
     }
+    const attachmentsPromise = this.logUserMessage(event, history.logged);
     await this.processSlackMessageIntake({
       event,
-      attachmentsPromise: this.logUserMessage(event, history.logged),
+      attachmentsPromise,
+      commitPublic: this.#publicReceipt?.({
+        conversation: input.channel,
+        thread: input.thread,
+        kind: event.conversationKind,
+        type: event.type,
+        occurrence: input.ts,
+        actor: input.user,
+        actorName: this.getUser(input.user)?.userName,
+        text: input.text,
+        materialize: () => attachmentsPromise,
+        bot: this,
+        responder: this.createContext(event).responder,
+      }),
       queueKey: await this.resolveQueueKey(input.channel, event.sessionKey),
       addressed: decision === "run",
       magicWordAddressed: addressesMikan(input),
@@ -1251,8 +1298,9 @@ export class SlackMessagingBot implements MessagingBot {
     return (await this.evaluateJevAddressed(event)) ? "run" : "record";
   }
 
-  private async handleSlashCommand({ body, ack }: SlackSocketEventArgs): Promise<void> {
+  async #handleSlashCommand({ body, ack }: SlackSocketEventArgs): Promise<void> {
     const payload = body as {
+      trigger_id?: string;
       command?: string;
       text?: string;
       channel_id?: string;
@@ -1263,7 +1311,12 @@ export class SlackMessagingBot implements MessagingBot {
 
     await ack();
 
-    if (!payload.command || !payload.channel_id || !payload.user_id) {
+    if (
+      (this.#publicReceipt && !payload.trigger_id) ||
+      !payload.command ||
+      !payload.channel_id ||
+      !payload.user_id
+    ) {
       return;
     }
 
@@ -1273,7 +1326,8 @@ export class SlackMessagingBot implements MessagingBot {
 
     if (!entry.slackRoute) return;
     try {
-      await this.routeSlashCommand(entry.slackRoute, {
+      await this.#routeSlashCommand(entry.slackRoute, {
+        trigger_id: payload.trigger_id,
         command,
         text,
         channel_id,
@@ -1286,7 +1340,7 @@ export class SlackMessagingBot implements MessagingBot {
     }
   }
 
-  private async handleBlockAction({
+  async #handleBlockAction({
     body,
     ack,
   }: {
@@ -1311,10 +1365,10 @@ export class SlackMessagingBot implements MessagingBot {
       log.logInfo(`[${channelId}] Ignoring redelivered action ${actionTs}`);
       return;
     }
-    await this.handleSlackInteraction(body, action, { channelId, userId, id, actionTs, claim });
+    await this.#handleSlackInteraction(body, action, { channelId, userId, id, actionTs, claim });
   }
 
-  private async handleSlackInteraction(
+  async #handleSlackInteraction(
     body: SlackBlockActionBody,
     action: SlackBlockAction,
     tap: {
@@ -1367,26 +1421,40 @@ export class SlackMessagingBot implements MessagingBot {
       requestId: tap.id,
     });
 
-    this.queues.get(await this.resolveQueueKey(channelId, sessionKey)).enqueue(async () => {
-      const slackEvent: SlackEvent = {
-        ...createConversationEvent({
-          platform: "slack",
-          conversationId: channelId,
-          type: (event.conversationKind === "direct" ? "dm" : "mention") as SlackEvent["type"],
-          conversationKind: event.conversationKind,
-          ts,
-          thread_ts: threadTs,
-          user: userId,
-          text,
-          attachments: [],
-          sessionKey,
-          requestId: tap.id,
-        }),
-        channel: channelId,
+    const slackEvent: SlackEvent = {
+      ...createConversationEvent({
+        platform: "slack",
+        conversationId: channelId,
+        type: (event.conversationKind === "direct" ? "dm" : "mention") as SlackEvent["type"],
+        conversationKind: event.conversationKind,
+        ts,
+        thread_ts: threadTs,
+        user: userId,
+        text,
         attachments: [],
-      };
+        sessionKey,
+        requestId: tap.id,
+      }),
+      channel: channelId,
+      attachments: [],
+    };
+    const context = this.createContext(slackEvent);
+    const commit = this.#publicReceipt?.({
+      conversation: channelId,
+      thread: threadTs,
+      kind: event.conversationKind,
+      type: event.type,
+      occurrence: ts,
+      actor: userId,
+      text,
+      materialize: async () => [],
+      responder: context.responder,
+      bot: this,
+    });
+    this.queues.get(await this.resolveQueueKey(channelId, sessionKey)).enqueue(async () => {
       try {
-        await this.handler.handleEvent(event, this, this.createContext(slackEvent));
+        if (commit) await commit();
+        else await this.handler.handleEvent(event, this, context);
       } finally {
         receipts.finish(tap.id);
       }
@@ -1729,7 +1797,10 @@ export class SlackMessagingBot implements MessagingBot {
     let recorded = 0;
     for (const { input, claim, logged: alreadyLogged } of inputs) {
       logged.add(input.ts);
-      await this.handleInput(input, claim, { missed: missed.has(input.id), logged: alreadyLogged });
+      await this.#handleInput(input, claim, {
+        missed: missed.has(input.id),
+        logged: alreadyLogged,
+      });
       if (!alreadyLogged) recorded += 1;
     }
     return recorded;

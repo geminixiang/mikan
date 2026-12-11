@@ -1,4 +1,3 @@
-import { createConversationMessage } from "../../runtime/conversation-input.js";
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler } from "./types.js";
 import { replySummary } from "./utils.js";
@@ -16,7 +15,7 @@ export class NewCommandHandler implements CommandHandler {
       return true;
     }
 
-    if (!context.services.runtime) {
+    if (!context.resetCurrentSession) {
       await replySummary(context, "New Session", [
         "New command is not configured correctly on the server.",
         "Please try again later.",
@@ -24,20 +23,7 @@ export class NewCommandHandler implements CommandHandler {
       return true;
     }
 
-    await context.services.runtime.handleNewCommand({
-      bot: context.bot,
-      message: createConversationMessage({
-        platform: context.address.platform,
-        conversationId: context.address.conversationId,
-        address: context.address,
-        id: `memory:${context.sessionKey}`,
-        sessionKey: context.sessionKey,
-        conversationKind: "direct",
-        userId: context.platformUserId,
-        userName: context.platformUserName,
-        text: context.commandText,
-      }),
-    });
+    await context.resetCurrentSession();
     return true;
   }
 }

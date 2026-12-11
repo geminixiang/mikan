@@ -113,6 +113,7 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     ...args.services,
   };
   return {
+    resetCurrentSession: vi.fn(async () => {}),
     bot: args.bot ?? fakeMessagingBot(),
     responder,
     platform: args.platform ?? "slack",
@@ -532,10 +533,7 @@ describe("NewCommandHandler", () => {
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(ctx.services.runtime?.handleNewCommand).toHaveBeenCalledWith({
-      bot: ctx.bot,
-      message: expect.objectContaining({ sessionKey: "D123", userId: "U123" }),
-    });
+    expect(ctx.resetCurrentSession).toHaveBeenCalledExactlyOnceWith();
   });
 });
 

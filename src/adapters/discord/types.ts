@@ -1,3 +1,4 @@
+import type { PublicConnection } from "../public-occurrence.js";
 import type { ConnectNativeSource } from "../types.js";
 import type {
   ApplicationCommandDataResolvable,
@@ -101,6 +102,7 @@ export interface DiscordClient {
 }
 
 export interface DiscordMessagingBotOptions {
+  connectPublic?: PublicConnection;
   token: string;
   workspace: Workspace;
   client?: DiscordClient;

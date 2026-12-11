@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { connectPublicListener } from "../public-occurrence.js";
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import type {
@@ -101,9 +103,14 @@ export class GithubMessagingBot implements MessagingBot {
   private bodyTriggers = new Map<string, number>();
   private stopped = true;
 
+  readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: GithubBotConfig, client?: GithubApi) {
+    this.#publicReceipt = config.connectPublic
+      ? connectPublicListener("github", config.connectPublic, () => this.identity?.login)
+      : undefined;
     this.handler = handler;
-    this.config = config;
+    config.installWebhook?.((delivery) => this.#receiveVerified(delivery));
+    this.config = { ...config, connectPublic: undefined, installWebhook: undefined };
     this.client = client ?? new GithubClient({ token: config.token });
     this.ops = new GithubOps(this.client);
   }
@@ -218,11 +225,15 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   async receive(delivery: GithubWebhookDelivery): Promise<void> {
+    if (!this.#publicReceipt) await this.#receiveVerified(delivery);
+  }
+
+  async #receiveVerified(delivery: GithubWebhookDelivery): Promise<void> {
     if (this.stopped || !this.identity) return;
     const activity = readGithubActivity(delivery);
     if (!activity) return;
     try {
-      await this.handleActivity(activity);
+      await this.#handleActivity(activity);
     } catch (err) {
       log.logWarning(
         `GitHub: failed to handle ${delivery.event} for ${activity.repo.owner}/${activity.repo.repo}#${activity.number}`,
@@ -262,7 +273,7 @@ export class GithubMessagingBot implements MessagingBot {
     return true;
   }
 
-  private async handleActivity(activity: GithubActivity): Promise<void> {
+  async #handleActivity(activity: GithubActivity): Promise<void> {
     const { policy } = this.config;
     if (activity.sender.isBot || this.isAgent(activity.sender.login)) return;
     if (!repoIsAllowed(policy, activity.repo)) return;
@@ -284,7 +295,7 @@ export class GithubMessagingBot implements MessagingBot {
     }
     if (activity.ts === GITHUB_ISSUE_BODY_TS && !this.claimBodyTrigger(conversationId)) return;
     const note = bodyTriggerNote(activity);
-    await this.handleIncoming({
+    await this.#handleIncoming({
       ref,
       ts: activity.ts,
       user: activity.sender.login,
@@ -345,7 +356,7 @@ export class GithubMessagingBot implements MessagingBot {
     return allowed;
   }
 
-  private async handleIncoming(item: IncomingItem): Promise<void> {
+  async #handleIncoming(item: IncomingItem): Promise<void> {
     const conversationId = buildGithubConversationId(item.ref);
     const participating = this.isParticipating(conversationId);
     const cleanedText = this.stripMention(item.text);
@@ -374,6 +385,21 @@ export class GithubMessagingBot implements MessagingBot {
 
     await processMessageIntake({
       eventBase,
+      commitPublic: this.#publicReceipt?.({
+        conversation: conversationId,
+        kind: "shared",
+        type: eventBase.type,
+        occurrence: item.ts,
+        nativeId: createHash("sha256")
+          .update(JSON.stringify([item.ts, item.createdAt, item.user, item.text]))
+          .digest("hex"),
+        actor: item.user,
+        actorName: item.user,
+        text: messageText,
+        materialize: async () => [],
+        bot: this,
+        responder: createGithubAdapters(eventBase, this).responder,
+      }),
       addressed: true,
       magicWord: { text: cleanedText, addressed: item.addressed, scopeFallback: "never" },
       busyPolicy: "queue",

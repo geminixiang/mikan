@@ -1,3 +1,4 @@
+import { connectPublicListener } from "../public-occurrence.js";
 import { connectNativeReceipts } from "../native-receipts.js";
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
@@ -83,7 +84,11 @@ export class DiscordMessagingBot implements MessagingBot {
   private channels = new Map<string, { id: string; name: string }>();
   private users = new Map<string, { id: string; userName: string; displayName: string }>();
 
+  readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
+    this.#publicReceipt = options.connectPublic
+      ? connectPublicListener("discord", options.connectPublic, () => this.botUserId)
+      : undefined;
     this.handler = handler;
     this.#connect = options.connectLive;
     this.token = options.token;
@@ -467,14 +472,14 @@ export class DiscordMessagingBot implements MessagingBot {
 
   private setupEventHandlers(): void {
     this.client.on(Events.InteractionCreate, (interaction) => {
-      void this.intake.run(() => this.handleInteractionCreate(interaction));
+      void this.intake.run(() => this.#handleInteractionCreate(interaction));
     });
     this.client.on(Events.MessageCreate, (message) => {
       void this.intake.run(() => this.#handleMessageCreate(message));
     });
   }
 
-  private async handleInteractionCreate(interaction: DiscordIncomingInteraction): Promise<void> {
+  async #handleInteractionCreate(interaction: DiscordIncomingInteraction): Promise<void> {
     if (!interaction.isChatInputCommand()) return;
     const manifestEntry = COMMAND_MANIFEST.find(
       (entry) => entry.discord && entry.name === interaction.commandName,
@@ -551,7 +556,20 @@ export class DiscordMessagingBot implements MessagingBot {
         attachments: [],
       });
 
-      await this.handler.handleEvent(event, this, context);
+      const commit = this.#publicReceipt?.({
+        conversation: conversationId,
+        thread: threadTs,
+        kind: event.conversationKind,
+        type: event.type,
+        occurrence: interaction.id,
+        actor: interaction.user.id,
+        text: commandText,
+        materialize: async () => [],
+        responder: context.responder,
+        bot: this,
+      });
+      if (commit) await commit();
+      else await this.handler.handleEvent(event, this, context);
     } catch (err) {
       log.logWarning("Discord slash command error", errorMessage(err));
       if (!interaction.replied && !interaction.deferred) {
@@ -667,7 +685,22 @@ export class DiscordMessagingBot implements MessagingBot {
       text: cleanedText,
     }) as DiscordEvent;
     if (isDM && (await this.#submitDirect(msg, threadTs))) return;
+    let files: ReturnType<typeof this.processAttachments> | undefined;
+    const materialize = () => (files ??= this.processAttachments(conversationId, msg.attachments));
     await processMessageIntake({
+      commitPublic: this.#publicReceipt?.({
+        conversation: conversationId,
+        thread: threadTs,
+        kind: conversationKind,
+        type: eventBase.type,
+        occurrence: msgId,
+        actor: userId,
+        actorName: userName,
+        text: cleanedText,
+        materialize,
+        responder: createDiscordAdapters(eventBase, this).responder,
+        bot: this,
+      }),
       eventBase,
       addressed,
       magicWord: { addressed, scopeFallback: "top-level" },
@@ -682,7 +715,7 @@ export class DiscordMessagingBot implements MessagingBot {
         isMessagingBot: false,
       },
       log: (entry) => this.logToFile(conversationId, entry),
-      processAttachments: () => this.processAttachments(conversationId, msg.attachments),
+      processAttachments: materialize,
       queueKey: sessionKey,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
       react: async (emoji) => {

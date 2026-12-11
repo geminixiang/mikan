@@ -32,6 +32,8 @@ import {
 } from "../portal-shell.js";
 import { PRODUCT_NAME } from "../../messages.js";
 import { reportUserFacingError } from "../../../observability/index.js";
+import { randomUUID } from "node:crypto";
+import { connectPublicListener } from "../../public-occurrence.js";
 import { isThreadSessionKey, threadSuffixOf } from "../../../sessions/session-key.js";
 
 const SESSION_VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -586,7 +588,10 @@ async function handleSessionMessageRequest(
     return;
   }
   const { activeSessionKey, entry } = target;
-  if (requestedSessionKey && requestedSessionKey !== activeSessionKey) {
+  if (
+    activeSessionKey !== entry.sessionKey ||
+    (requestedSessionKey && requestedSessionKey !== activeSessionKey)
+  ) {
     json(res, 400, { ok: false, error: "Session target mismatch." });
     return;
   }
@@ -651,7 +656,27 @@ async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Pr
     platform: { ...platformInfo, diagnostics: { showUsageSummary: false } },
   };
 
-  void interactive.handler.handleEvent(event, bot, context).catch((error) => {
+  const commit =
+    interactive.connectPublic &&
+    connectPublicListener(
+      entry.platform,
+      interactive.connectPublic,
+      () => "session-view",
+    )({
+      conversation: entry.conversationId,
+      thread: threadSuffixOf(entry.sessionKey) ?? undefined,
+      kind: conversationKind,
+      type: "session_view",
+      occurrence: ts,
+      nativeId: randomUUID(),
+      actor: entry.platformUserId,
+      actorName: platformUserName,
+      text,
+      materialize: async () => [],
+      responder,
+      bot,
+    });
+  void (commit ? commit() : interactive.handler.handleEvent(event, bot, context)).catch((error) => {
     log.logWarning(`[${entry.conversationId}] Session view message failed`, errorMessage(error));
     reportUserFacingError(error, {
       domain: "session_view",

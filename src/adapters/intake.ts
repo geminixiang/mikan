@@ -44,6 +44,7 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
   }
 
   function dispatch(event: TEvent): Promise<void> {
+    if (options.commitPublic) return options.commitPublic();
     const context = options.createContext(event);
     return options.handler.handleEvent(event, options.bot, context);
   }

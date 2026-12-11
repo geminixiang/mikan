@@ -17,7 +17,6 @@ export const LEDGER: LedgerCause[] = [
     reason: "Legacy event/message constructors accept authority labels, office and person as data.",
     exit: "Replace cross-block event construction with verified admission or explicitly nonpersonal intake.",
     keys: [
-      "import src/adapters/commands/new.ts -> src/runtime/conversation-input.ts#createConversationMessage",
       "import src/adapters/commands/utils.ts -> src/runtime/types.ts#ConversationEvent",
       "import src/adapters/discord/bot.ts -> src/runtime/conversation-input.ts#createConversationEvent",
       "import src/adapters/discord/bot.ts -> src/runtime/conversation-input.ts#createConversationMessage",

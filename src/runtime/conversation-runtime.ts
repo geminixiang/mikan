@@ -45,6 +45,7 @@ import {
 } from "../adapters/messages.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
+import { bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
 
 type ConversationState = ConversationRuntimeState;
@@ -96,8 +97,9 @@ export function createConversationRuntime<H, C>(
   intake?:
     | Omit<LiveReceiptOptions<H, C>, "consume">
     | ((install: (options: Omit<LiveReceiptOptions<H, C>, "consume">) => Promise<void>) => void),
+  publicIntake?: MountPublicRun,
 ): ConversationRuntime {
-  return new ConversationRuntimeImpl(
+  const runtime = new ConversationRuntimeImpl(
     options,
     intake
       ? (consume) => {
@@ -107,6 +109,14 @@ export function createConversationRuntime<H, C>(
         }
       : undefined,
   );
+  publicIntake?.((lookup, claim) =>
+    bindPublicRun(
+      lookup,
+      ({ event, bot, context }) => runtime.handleEvent(event, bot, context),
+      claim,
+    ),
+  );
+  return runtime;
 }
 
 class ConversationRuntimeImpl implements ConversationRuntime {
@@ -507,6 +517,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     sessionKey: string,
   ): Promise<boolean> {
     return dispatchCommand(this.commandHandlers, {
+      resetCurrentSession: () => this.handleNewCommand({ bot, message: context.message }),
       bot,
       responder: context.responder,
       platform: context.platform.name as PlatformName,

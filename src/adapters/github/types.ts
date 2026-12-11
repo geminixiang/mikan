@@ -1,3 +1,4 @@
+import type { PublicConnection } from "../public-occurrence.js";
 import type { ConversationEvent } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { GithubMessagingBot } from "./bot.js";
@@ -37,6 +38,8 @@ export interface GithubPolicy {
 }
 
 export interface GithubBotConfig {
+  installWebhook?: (receive: (delivery: GithubWebhookDelivery) => Promise<void>) => void;
+  connectPublic?: PublicConnection;
   token: string;
   policy: GithubPolicy;
   workspace: Workspace;
