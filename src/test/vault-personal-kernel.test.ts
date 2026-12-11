@@ -4,7 +4,37 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, onTestFinished } from "vitest";
 
-async function fixture(detailAt?: number, issuerExpiry = 700_000) {
+import { BACKGROUND_CONTEXT as context, type Context } from "@earendil-works/chord/context";
+import {
+  createRegistry,
+  defineExtension,
+  defineTool,
+  Harness,
+  MemoryStorage,
+  type ToolExecutionApi,
+} from "@earendil-works/pi-durable";
+import {
+  createModels,
+  fauxProvider,
+  fauxToolCall,
+  fauxAssistantMessage,
+  fauxText,
+} from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { vaultTaskHooks } from "../runtime/vault-task-hooks.js";
+
+interface TaskSelection {
+  labels: readonly string[];
+  boundActions: readonly {
+    invoke(effect: object, api: ToolExecutionApi, ctx: Context): Promise<{ outcome: string }>;
+  }[];
+}
+interface EngineFixture {
+  work: object;
+  hooks: ReturnType<typeof vaultTaskHooks<TaskSelection>>;
+  claims: object[];
+}
+async function fixture(detailAt?: number, issuerExpiry = 700_000, engine?: EngineFixture) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const { endpoint, adminToken, openConnectorFixture, ownerA, fixtureJournalFiles } =
     await import("./fixtures/open-connector/dispatch.js");
@@ -74,7 +104,7 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000) {
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};
   const other = {};
-  const work = {};
+  const work = engine?.work ?? {};
   const invocation = {};
   const effect = {};
   let live = true;
@@ -113,10 +143,16 @@ async function fixture(detailAt?: number, issuerExpiry = 700_000) {
     registeredWork: (w: object) =>
       w === work && live ? { person, office: "dm-one", peer: "one" } : undefined,
     ownsTask: async (h: object, w: object) => h === invocation && w === work && matched,
-    claimEffect: (e: object, w: object, action: string) =>
-      e === effect && w === work && action === "example.read"
+    ...engine?.hooks,
+    claimEffect: (e: object, w: object, action: string) => {
+      if (engine) {
+        engine.claims.push(e);
+        return undefined;
+      }
+      return e === effect && w === work && action === "example.read"
         ? { input: { projectId: "project-within-this-account" } }
-        : undefined,
+        : undefined;
+    },
   });
   onTestFinished(() => k.close());
   return {
@@ -175,6 +211,96 @@ test.each([
     expect((await f.select()).labels).toEqual([]);
   },
 );
+
+test("a retained action checks the executing task before claiming even an inert effect", async () => {
+  const work = {};
+  const claims: object[] = [];
+  const own = { source: "owner tool" },
+    foreign = { source: "other tool" };
+  type Hook = Parameters<Parameters<typeof vaultTaskHooks<TaskSelection>>[0]["install"]>[0];
+  let select!: Hook;
+  let ownerConversation: ToolExecutionApi["conversationId"] | undefined;
+  const hooks = vaultTaskHooks<TaskSelection>({
+    install(handler) {
+      select = handler;
+    },
+    registered(conversation, request) {
+      return conversation === ownerConversation && request === "registered-a" ? work : undefined;
+    },
+  });
+  const f = await fixture(undefined, undefined, { work, claims, hooks });
+  await f.enroll();
+  let ready!: () => void, finish!: () => void;
+  const issued = new Promise<void>((r) => {
+    ready = r;
+  });
+  const release = new Promise<void>((r) => {
+    finish = r;
+  });
+  let retained: TaskSelection["boundActions"][number] | undefined;
+  const ids: ToolExecutionApi["taskId"][] = [];
+  const registry = createRegistry();
+  registry.install(
+    defineExtension({
+      name: "probe",
+      tools: [
+        defineTool({
+          name: "probe",
+          description: "Observe task attribution without dispatch",
+          parameters: Type.Object({}),
+          async execute(_args, api, ctx) {
+            ids.push(api.taskId);
+            if (api.conversationId === ownerConversation) {
+              const selection = await select(api, ctx);
+              retained = selection.boundActions[0];
+              ready();
+              await release;
+              await retained?.invoke(own, api, ctx);
+            } else {
+              await retained?.invoke(foreign, api, ctx);
+            }
+            return { output: [] };
+          },
+        }),
+      ],
+    }),
+  );
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const call = () => fauxAssistantMessage([fauxToolCall("probe", {})], { stopReason: "toolUse" });
+  const done = () => fauxAssistantMessage([fauxText("done")]);
+  faux.setResponses([call(), call(), done(), done()]);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  const agent = { model: { provider: "faux", modelId: "faux-1" } };
+  try {
+    const a = await harness.root(context, { agent });
+    ownerConversation = a.id;
+    const b = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent },
+      context,
+    );
+    const first = await a.submit(
+      { type: "input", requestId: "registered-a", content: "probe" },
+      context,
+    );
+    await issued;
+    expect(retained).toBeDefined();
+    const second = await b.submit(
+      { type: "input", requestId: "registered-b", content: "probe" },
+      context,
+    );
+    await second.wait(context);
+    finish();
+    await first.wait(context);
+    expect(new Set(ids).size).toBe(2);
+    expect(f.oc.dispatches).toEqual([]);
+    expect(claims).toEqual([own]);
+  } finally {
+    finish();
+    await harness.close(context);
+  }
+});
 
 test("no grant or foreign hook selects no personal action", async () => {
   const f = await fixture();
