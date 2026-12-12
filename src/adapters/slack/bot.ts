@@ -766,7 +766,7 @@ export class SlackMessagingBot implements MessagingBot {
   ): ConversationResponder {
     const { conversationId, userId, ...options } = input;
 
-    const respond = async (responseText: string, blocks?: object[]) => {
+    const sendToPlatform = async (responseText: string, blocks?: object[]) => {
       if (options.ephemeralChannelId) {
         await this.postEphemeral(
           options.ephemeralChannelId,
@@ -777,12 +777,13 @@ export class SlackMessagingBot implements MessagingBot {
         );
         return;
       }
-      const messageTs = await history.post(async () =>
-        blocks
-          ? await this.postMessageBlocks(conversationId, responseText, blocks)
-          : await this.postMessage(conversationId, responseText),
-      );
-      history.finish(responseText, messageTs);
+      return blocks
+        ? this.postMessageBlocks(conversationId, responseText, blocks)
+        : this.postMessage(conversationId, responseText);
+    };
+    const respond = async (responseText: string) => {
+      const messageTs = await history.post(() => sendToPlatform(responseText));
+      if (messageTs) history.finish(responseText, messageTs);
     };
 
     const responder: ConversationResponder = {
@@ -793,10 +794,10 @@ export class SlackMessagingBot implements MessagingBot {
         responseOptions?: { style?: "muted" | "error" },
       ) => {
         if (responseOptions?.style === "muted") {
-          await respond(responseText, [buildMrkdwnContextBlock(responseText)]);
+          await sendToPlatform(responseText, [buildMrkdwnContextBlock(responseText)]);
           return;
         }
-        await respond(
+        await sendToPlatform(
           responseOptions?.style === "error" ? italicizeLines(responseText) : responseText,
         );
       },

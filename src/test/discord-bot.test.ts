@@ -22,6 +22,7 @@ import type {
   DiscordIncomingMessage,
   DiscordReadyClient,
 } from "../adapters/discord/types.js";
+import { issueCanaryCommand, bearerCanary } from "./fixtures/bearer-command.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 function makeHandler(): MessagingEventHandler {
@@ -652,6 +653,32 @@ describe("DiscordMessagingBot message routing", () => {
         probe.close();
       }
       expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+    }
+  });
+  test.each(["session", "desktop"])("%s bearer reply is platform-only in a DM", async (command) => {
+    const handler = makeHandler();
+    handler.handleEvent = issueCanaryCommand;
+    const { bot, client } = await startBot(handler, workspace);
+    const interaction = new FakeCommandInteraction({
+      id: "I1",
+      commandName: command,
+      channelId: "DM1",
+      inGuild: false,
+      channel: dmChannel,
+    });
+    try {
+      client.deliverInteraction(interaction);
+      await vi.waitFor(() =>
+        expect(JSON.stringify(interaction.reply.mock.calls)).toContain(bearerCanary),
+      );
+      const history = readFileSync(
+        workspace.office(createOfficeAddress("discord", "DM1")).logPath,
+        "utf8",
+      );
+      expect(history).toContain("/" + command);
+      expect(history).not.toContain(bearerCanary);
+    } finally {
+      await bot.stop();
     }
   });
   test("/session slash command in shared channels replies ephemerally", async () => {

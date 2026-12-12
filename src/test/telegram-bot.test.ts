@@ -32,6 +32,7 @@ import {
   tappedSuggestedReplyOf,
 } from "../adapters/telegram/suggested-replies.js";
 import type { TelegramClient, TelegramUpdateHandler } from "../adapters/telegram/types.js";
+import { issueCanaryCommand, bearerCanary } from "./fixtures/bearer-command.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 const officeOf = (sessionKey: string) =>
@@ -285,6 +286,24 @@ describe("TelegramMessagingBot verified intake", () => {
     },
   );
 
+  test.each(["session", "desktop"])("%s bearer reply is platform-only in a DM", async (command) => {
+    const handler = makeHandler();
+    handler.handleEvent = issueCanaryCommand;
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+    const sendRichMessage = vi.fn().mockResolvedValue(makeMessage());
+    const { bot, client } = await startBot(handler, workspace, { sendRichMessage });
+    try {
+      await client.deliverMessage(makeMessage({ text: "/" + command }));
+      await vi.waitFor(() =>
+        expect(JSON.stringify(sendRichMessage.mock.calls)).toContain(bearerCanary),
+      );
+      const history = readFileSync(officeLogPath(workingDir, "123"), "utf8");
+      expect(history).toContain("/" + command);
+      expect(history).not.toContain(bearerCanary);
+    } finally {
+      await bot.stop();
+    }
+  });
   test("a responder constructed without admitted intake cannot write chat history", async () => {
     const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
     const { bot } = await startBot(makeHandler(), workspace, {

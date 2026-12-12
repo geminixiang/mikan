@@ -10,6 +10,7 @@ import type {
 } from "@slack/web-api";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
+import { issueCanaryCommand, bearerCanary } from "./fixtures/bearer-command.js";
 import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
 
 const evaluateWithJevMock = vi.fn();
@@ -112,6 +113,7 @@ import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
   installVisibility?: ReturnType<typeof publicOfficeSnapshots>["installSlack"];
+  installReplyHistory?: SlackMessagingBotOptions["installReplyHistory"];
   ims?: SlackConversation[];
   handler: MessagingEventHandler;
   workspace: Workspace;
@@ -152,6 +154,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   }));
   const socket = new FakeSlackSocket();
   const bot = new SlackMessagingBot(options.handler, {
+    installReplyHistory: options.installReplyHistory,
     installPublicVisibility: options.installVisibility,
     connectPublic: publicTo(options.handler),
     appToken: "xapp-test",
@@ -707,6 +710,36 @@ describe("SlackMessagingBot slash commands", () => {
     expect(web.chat.postEphemeral).not.toHaveBeenCalled();
   });
 
+  test.each(["session", "desktop"])("%s bearer reply is platform-only in a DM", async (command) => {
+    const handler = makeHandler();
+    handler.handleEvent = (event, bot, context) =>
+      event.text === "/pi-model"
+        ? context.responder.respond("ordinary reply witness")
+        : issueCanaryCommand(event, bot, context);
+    const { web, socket } = await startSlackHarness({
+      handler,
+      workspace,
+      members: [alice],
+      installReplyHistory: publicOfficeSnapshots(workspace, installSessionStorage)
+        .installSlackReply,
+    });
+    await socket.deliver("slash_commands", {
+      body: { command: "/pi-" + command, channel_id: "D123", user_id: alice.id },
+      ack: makeAck(),
+    });
+    expect(JSON.stringify(vi.mocked(web.chat.postMessage).mock.calls)).toContain(bearerCanary);
+    await socket.deliver("slash_commands", {
+      body: { command: "/pi-model", channel_id: "D123", user_id: alice.id },
+      ack: makeAck(),
+    });
+    const history = readFileSync(
+      workspace.office(createOfficeAddress("slack", "D123")).logPath,
+      "utf8",
+    );
+    expect(history).toContain("/pi-" + command);
+    expect(history).toContain("ordinary reply witness");
+    expect(history).not.toContain(bearerCanary);
+  });
   test("/pi-session in a shared channel returns the link ephemerally", async () => {
     const handler = makeHandler();
     handler.handleEvent = vi.fn(async (_event, _bot, context) => {
