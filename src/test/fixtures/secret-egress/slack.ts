@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { SlackMessagingBot } from "../../../adapters/slack/bot.js";
 import type { SlackSocketEventArgs, SlackWebApi } from "../../../adapters/slack/types.js";
@@ -9,6 +10,10 @@ import { createWorkspace, slackReceiptJournal } from "../../workspace-fixture.js
 import { receiptProbe } from "../../native-receipt-probe.js";
 import { requireWitness, seed, type Seed } from "./oracle.js";
 export async function slackFlow(root: string, seeds: Seed[]) {
+  for (const occurrence of ["action_ts", "trigger_id"] as const)
+    await slackClickFlow(mkdtempSync(join(root, "slack-")), seeds, occurrence);
+}
+async function slackClickFlow(root: string, seeds: Seed[], occurrence: "action_ts" | "trigger_id") {
   const mark = (name: string, value: string) => {
     seeds.push(seed(name, value));
     return value;
@@ -16,7 +21,10 @@ export async function slackFlow(root: string, seeds: Seed[]) {
   const hex = () => randomUUID().replaceAll("-", "");
   const trigger = () => `123456.234567.${hex()}`;
   const slash = mark("slash-trigger", trigger()),
-    action = mark("action-trigger", trigger()),
+    action = mark(
+      occurrence === "trigger_id" ? "click-trigger-fallback" : "action-trigger",
+      trigger(),
+    ),
     response = mark("response-url", hex()),
     token = mark("payload-token", hex()),
     envelope = mark("socket-envelope", randomUUID());
@@ -124,13 +132,19 @@ export async function slackFlow(root: string, seeds: Seed[]) {
       channel: { id: "D1" },
       container: { channel_id: "D1", message_ts: "200.000001" },
       message: { ts: "200.000001" },
-      actions: [{ type: "button", ...button, action_ts: "301.000001" }],
+      actions: [
+        {
+          type: "button",
+          ...button,
+          ...(occurrence === "action_ts" ? { action_ts: "301.000001" } : {}),
+        },
+      ],
     };
     const click = handlers.get("block_actions")!;
     await click({ ack, body: { ...tap, user: { id: "U2" } } });
     requireWitness(!probe.commits.length, "foreign click denied");
     await click({ ack, body: tap });
-    requireWitness(probe.commits.length === 1, "owner click accepted");
+    requireWitness(probe.commits.length === 1, `owner click accepted via ${occurrence}`);
     postFails = true;
     try {
       await probe.commits.shift()!();
