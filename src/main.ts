@@ -692,6 +692,7 @@ if (hasTelegram) {
     throw new Error("Telegram startup requires TELEGRAM_BOT_TOKEN");
   }
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
+    installIntake: snapshots.installTelegramIntake,
     installNoticeTarget: (bind) => {
       noticeTransports.install("telegram", bind);
     },

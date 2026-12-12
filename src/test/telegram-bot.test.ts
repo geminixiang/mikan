@@ -16,6 +16,8 @@ import type {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConversationEvent, MessagingEventHandler } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
@@ -196,6 +198,7 @@ async function startBot(
 ): Promise<StartedTelegramBot> {
   const client = new FakeTelegramClient(api);
   const bot = new TelegramMessagingBot(handler, {
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
     connectLive: routing?.connect,
     connectPublic: publicTo(
       handler,
@@ -222,7 +225,7 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
     message_id: 100,
     date: Math.floor(Date.now() / 1000) + 10,
     chat: privateChat(123),
-    from: { id: 42, is_bot: false, username: "alice", first_name: "Alice" },
+    from: { id: overrides.chat ? 42 : 123, is_bot: false, username: "alice", first_name: "Alice" },
     text: "hello",
     ...overrides,
   };
@@ -264,10 +267,12 @@ describe("TelegramMessagingBot verified intake", () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
     const client = new FakeTelegramClient({});
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
     const bot = new TelegramMessagingBot(handler, {
+      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
       connectPublic: publicTo(handler),
       token: "T",
-      workspace: createWorkspace({ root: workingDir, stateDir: workingDir }),
+      workspace,
       client,
       connectLive: probe.connect,
     });
@@ -404,6 +409,8 @@ describe("TelegramMessagingBot message context", () => {
         workspace,
         client,
         token: "test",
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage)
+          .installTelegramIntake,
         connectPublic: probe.connectPublic,
       });
       try {
@@ -561,6 +568,40 @@ describe("TelegramMessagingBot message logging", () => {
   afterEach(() => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
+
+  test.each(["message", "command", "tap"])(
+    "a %s cannot write into a Telegram office bound to another bot",
+    async (kind) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+      const chat = groupChat(-987);
+      expect(
+        registry.nativeIngress(() => ({
+          platform: "telegram",
+          kind: "shared" as const,
+          installation: "old-bot",
+          conversation: String(chat.id),
+          nativeId: "prior",
+        }))({}),
+      ).toBeDefined();
+      if (kind === "command")
+        await client.deliverCommand("admin", makeMessage({ chat, text: "/admin" }));
+      else if (kind === "message")
+        await client.deliverMessage(makeMessage({ chat, text: "@mikan_bot hello" }));
+      else
+        await client.deliverCallbackQuery(
+          tapOn(chat, suggestedReplyKeyboard(["reply"], `${chat.id}:41`)!, 0, {
+            id: 8,
+            is_bot: false,
+            first_name: "Bob",
+          }),
+        );
+      await bot.stop();
+      expect(existsSync(officeLogPath(workingDir, String(chat.id)))).toBe(false);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
 
   test("logs threadTs for shared chat replies", async () => {
     const { client } = await startBot(makeHandler(), workspace);

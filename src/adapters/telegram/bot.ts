@@ -1,15 +1,20 @@
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
-import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
+import type { RunAnswer } from "../../office/types.js";
+import { appendBotResponseLog } from "../../office/log.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Bot as GrammyMessagingBot, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
 import type { MessagingEventHandler, MessagingInfo, MessagingBot } from "../../runtime/types.js";
 import type { ConversationKind } from "../../office/types.js";
-import type { TelegramClient, TelegramEvent, TelegramMessagingBotOptions } from "./types.js";
+import type {
+  TelegramClient,
+  TelegramEvent,
+  TelegramMessagingBotOptions,
+  TelegramIntakeMessage,
+} from "./types.js";
 import * as log from "../../log.js";
 import { makeThreadSessionKey, resolveChatSessionKey } from "../../sessions/session-key.js";
 import {
@@ -102,6 +107,10 @@ export class TelegramMessagingBot implements MessagingBot {
   private startupTime: number = 0;
   private readonly onPollingFailure: (error: Error) => void;
 
+  readonly #receipts = new WeakMap<object, TelegramIntakeMessage>();
+  readonly #append:
+    | ReturnType<NonNullable<TelegramMessagingBotOptions["installIntake"]>>
+    | undefined;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
     options.installNoticeTarget?.(
@@ -117,6 +126,9 @@ export class TelegramMessagingBot implements MessagingBot {
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("telegram", options.connectPublic, () => this.botUserId)
       : undefined;
+    this.#append = options.installIntake?.((actual) =>
+      this.stopped ? undefined : this.#receipts.get(actual),
+    );
     this.handler = handler;
     this.botToken = options.token;
     this.#connect = options.connectLive;
@@ -341,8 +353,32 @@ export class TelegramMessagingBot implements MessagingBot {
     });
   }
 
-  #logToFile(channel: string, entry: ConversationLogMessage): void {
-    appendOfficeLog(this.workspace.office(createOfficeAddress("telegram", channel)), entry);
+  #record(entry: Omit<TelegramIntakeMessage, "installation">) {
+    if (!this.#append || !this.botUserId || !entry.nativeId) return false;
+    const actual = Object.freeze({});
+    this.#receipts.set(actual, Object.freeze({ ...entry, installation: this.botUserId }));
+    try {
+      return this.#append(actual);
+    } finally {
+      this.#receipts.delete(actual);
+    }
+  }
+
+  #recordMessage(mc: MessageContext) {
+    if (!mc.nativeId || !mc.msg.from || (mc.chatType === "private" && !fromNativeHuman(mc.msg)))
+      return false;
+    return this.#record({
+      nativeId: mc.nativeId,
+      channel: mc.chatId,
+      direct: mc.chatType === "private",
+      ts: mc.msgId,
+      date: new Date(mc.msg.date * 1000).toISOString(),
+      thread: mc.threadTs,
+      user: mc.userId,
+      userName: mc.userName,
+      text: this.cleanText(mc.text),
+      files: Object.freeze(this.#fileItems(mc.msg).map((item) => item.name)),
+    });
   }
 
   logBotResponse(
@@ -364,6 +400,15 @@ export class TelegramMessagingBot implements MessagingBot {
     chatId: string,
     message: Message,
   ): Promise<{ name: string; workspaceFile: string }[]> {
+    const items = this.#fileItems(message);
+    const office = this.workspace.office(createOfficeAddress("telegram", chatId));
+    const { saved, failed } = await office.receiveFiles(items);
+    for (const failure of failed)
+      log.logWarning("Failed to process Telegram file", `${failure.name}: ${failure.error}`);
+    return saved;
+  }
+
+  #fileItems(message: Message) {
     const items: IncomingAttachment[] = [];
 
     const photo = message.photo?.[message.photo.length - 1];
@@ -377,12 +422,7 @@ export class TelegramMessagingBot implements MessagingBot {
       );
     }
 
-    const office = this.workspace.office(createOfficeAddress("telegram", chatId));
-    const { saved, failed } = await office.receiveFiles(items);
-    for (const failure of failed) {
-      log.logWarning(`Failed to process Telegram file`, `${failure.name}: ${failure.error}`);
-    }
-    return saved;
+    return items;
   }
 
   private telegramFileItem(fileId: string, name: string): IncomingAttachment {
@@ -505,10 +545,11 @@ export class TelegramMessagingBot implements MessagingBot {
   }
   async #handleCallbackQuery(query: CallbackQuery, update: number | undefined): Promise<void> {
     await this.client.api.answerCallbackQuery(query.id);
-    if (query.data?.startsWith(OWNER_BUTTON_PREFIX)) {
-      await this.#captureOwnerTap(query);
-      return;
-    }
+    if (query.data?.startsWith(OWNER_BUTTON_PREFIX)) return this.#captureOwnerTap(query);
+    return this.#handleSuggestedReply(query, update);
+  }
+
+  async #handleSuggestedReply(query: CallbackQuery, update: number | undefined): Promise<void> {
     const tapped = tappedSuggestedReplyOf(query);
     const tappedMessage = query.message;
     if (!tapped || !tappedMessage || !query.id?.trim()) return;
@@ -518,9 +559,7 @@ export class TelegramMessagingBot implements MessagingBot {
     )
       return;
     const nativeId = telegramOccurrence(update, tappedMessage.message_id);
-    if (this.#publicReceipt && !nativeId) return;
-
-    if (tapped.text.trim() === "/new") return;
+    if (!nativeId || tapped.text.trim() === "/new") return;
     const chatId = String(tappedMessage.chat.id);
     const conversationKind = tappedMessage.chat.type === "private" ? "direct" : "shared";
     const userId = String(query.from.id);
@@ -536,6 +575,21 @@ export class TelegramMessagingBot implements MessagingBot {
       ? makeThreadSessionKey(chatId, tapped.sessionSuffix)
       : chatId;
 
+    if (
+      !this.#record({
+        nativeId,
+        channel: chatId,
+        direct: conversationKind === "direct",
+        ts,
+        date: new Date().toISOString(),
+        thread: threadTs,
+        user: userId,
+        userName,
+        text: tapped.text,
+        files: [],
+      })
+    )
+      return;
     const eventBase: TelegramEvent = {
       type: "message",
       address: createOfficeAddress("telegram", chatId),
@@ -576,7 +630,6 @@ export class TelegramMessagingBot implements MessagingBot {
         text: tapped.text,
         isMessagingBot: false,
       },
-      log: (entry) => this.#logToFile(chatId, entry),
       processAttachments: async () => [],
       queueKey: sessionKey,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
@@ -598,7 +651,6 @@ export class TelegramMessagingBot implements MessagingBot {
   }
 
   async #dispatchCommand(mc: MessageContext) {
-    if (!this.botUserId || !mc.nativeId || !fromNativeHuman(mc.msg)) return;
     const commandText = this.cleanText(mc.text);
     const event: TelegramEvent = {
       type: "command",
@@ -612,16 +664,6 @@ export class TelegramMessagingBot implements MessagingBot {
       text: commandText,
       attachments: [],
     };
-    this.#logToFile(mc.chatId, {
-      date: new Date(mc.msg.date * 1000).toISOString(),
-      ts: mc.msgId,
-      threadTs: mc.conversationKind === "shared" && mc.threadTs ? mc.threadTs : undefined,
-      user: mc.userId,
-      userName: mc.userName,
-      text: commandText,
-      attachments: [],
-      isMessagingBot: false,
-    });
     const responder = createTelegramResponder(event, this);
     const commit = this.#publicReceipt?.({
       conversation: mc.chatId,
@@ -655,7 +697,13 @@ export class TelegramMessagingBot implements MessagingBot {
           const mc = ctx.message
             ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
             : null;
-          if (!mc || (await this.#submitDirect(mc))) return;
+          if (
+            !mc ||
+            !fromNativeHuman(mc.msg) ||
+            !this.#recordMessage(mc) ||
+            (await this.#submitDirect(mc))
+          )
+            return;
           await this.#dispatchCommand(mc);
         }),
       );
@@ -666,7 +714,7 @@ export class TelegramMessagingBot implements MessagingBot {
         const mc = ctx.message
           ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
           : null;
-        if (!mc || (await this.#submitDirect(mc))) return;
+        if (!mc || !this.#recordMessage(mc) || (await this.#submitDirect(mc))) return;
 
         const cleanedText = this.cleanText(mc.text);
         const addressedToMessagingBot = this.isAddressedToMessagingBot(mc.text, mc.chatType);
@@ -717,8 +765,7 @@ export class TelegramMessagingBot implements MessagingBot {
             text: cleanedText,
             isMessagingBot: false,
           },
-          log: (entry) => this.#logToFile(mc.chatId, entry),
-          processAttachments: materialize,
+          processAttachments: async () => [],
           queueKey: mc.sessionKey,
           enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
           handler: this.handler,

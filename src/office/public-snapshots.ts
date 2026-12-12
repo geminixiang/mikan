@@ -21,6 +21,7 @@ import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
 import { githubBindings, type GithubBinding } from "./github-bindings.js";
 import type { DatabaseSync } from "node:sqlite";
+import { telegramIntake } from "./telegram-intake.js";
 import { githubIntake } from "./github-intake.js";
 import { slackIntakeChat } from "./intake-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
@@ -372,6 +373,7 @@ export function publicOfficeSnapshots(
   return {
     ...officeHistory(workspace, registry, check),
     installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),
+    installTelegramIntake: telegramIntake(workspace, intakeInstallation(registry, check)),
     installGithubIntake: githubIntake(workspace, intakeInstallation(registry, check)),
     installSlack(verifier: Visibility) {
       verifiers.set(verifier.installation, verifier);
