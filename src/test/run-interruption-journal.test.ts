@@ -69,6 +69,34 @@ test.each(["settlement", "reset", "epoch"] as const)(
   },
 );
 
+test("a restarted daemon reports an unobserved job as unknown without creating personal work", async () => {
+  const original = boot();
+  const parent = original.start(receipt)!;
+  const job = parent.registerJob("check inventory")!;
+  parent.settle();
+  original.close();
+  const restarted = boot();
+  expect(job.complete({ status: "exited", exitCode: 0 })).toBe(false);
+  expect(restarted.acceptCompletedJobs()).toEqual([]);
+  const messages: string[] = [];
+  await restarted
+    .connectOutbox({
+      platform: receipt.platform,
+      installation: receipt.installation,
+      async locate(office, thread) {
+        expect([office, thread]).toEqual([receipt.privateOfficeId, receipt.replyThreadId]);
+        return {
+          peer: receipt.privatePeerId,
+          reply: async (text) => {
+            messages.push(text);
+          },
+        };
+      },
+    })
+    .retry();
+  expect(messages).toEqual(["Job check inventory: Interrupted; outcome unknown"]);
+});
+
 test("a job completion uses its registered parent after foreground exit and cannot substitute another DM", () => {
   const journal = boot();
   const parent = journal.start(receipt)!;

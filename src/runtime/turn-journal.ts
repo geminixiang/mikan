@@ -540,8 +540,32 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
     return bind(anchor, 0, nativeAdmission ? admittedResetKey(input.text, anchor) : undefined);
   };
 }
+function reportUnobservedJobs(db: DatabaseSync) {
+  const rows = db
+    .prepare(
+      `SELECT j.id,j.command,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work WHERE j.child IS NULL AND (j.outcome IS NULL OR json_extract(j.outcome,'$.status')='unknown')`,
+    )
+    .all();
+  for (const row of rows) {
+    const a: unknown = JSON.parse(String(row.original));
+    if (!Value.Check(anchorSchema, a)) throw new Error("Invalid job registration");
+    const notice = `job-outcome:${row.id}`;
+    enqueueReply(
+      db,
+      notice,
+      replyDestination(db, a),
+      `Job ${row.command}: Interrupted; outcome unknown`,
+    );
+    db.prepare("UPDATE personal_jobs SET outcome=?, child=? WHERE id=?").run(
+      JSON.stringify({ status: "unknown" }),
+      notice,
+      row.id!,
+    );
+  }
+}
 function reportInterruptedFires({ db, transaction }: Pick<JournalContext, "db" | "transaction">) {
   transaction(() => {
+    reportUnobservedJobs(db);
     const unfinished = db
       .prepare(
         `SELECT f.id,f.child,f.phase,f.due,s.label,r.original FROM schedule_fires f JOIN personal_schedules s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
@@ -575,7 +599,7 @@ function completedJobs({ db, isClosed, transaction, insert }: FireContext) {
       return transaction(() =>
         db
           .prepare(
-            `SELECT j.id,j.command,j.outcome,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE j.outcome IS NOT NULL AND j.child IS NULL`,
+            `SELECT j.id,j.command,j.outcome,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE j.outcome IS NOT NULL AND json_extract(j.outcome,'$.status')!='unknown' AND j.child IS NULL`,
           )
           .all()
           .flatMap((j) => {
