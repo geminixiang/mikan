@@ -58,6 +58,7 @@ interface DeliveryFixture {
   dir?: string;
   displayName?: string;
   rejectScopedBearer?: boolean;
+  selfReadUnavailable?: boolean;
   discovery?:
     | "empty tools"
     | "wrong action"
@@ -100,6 +101,8 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     const remote = delivery.remote;
+    if (delivery.selfReadUnavailable && path === "/v1/actions/github.get_current_user")
+      return new Response(null, { status: 404 });
     if (
       delivery.discovery &&
       path === "/mcp" &&
@@ -159,17 +162,17 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       new Headers(init?.headers).get("authorization")?.startsWith("Bearer oct_runtime-")
     )
       return new Response(null, { status: 401 });
-    if (remote && path === "/v1/connections")
+    if ((remote || service === "github") && path === "/v1/connections")
       return Response.json({
         success: true,
-        data: remote.completed
+        data: (remote ? remote.completed : ownerScope && pollStatus === "connected")
           ? [
               {
                 id: "verified",
                 alias: "verified-alias",
-                scope: remote.scope,
+                scope: remote?.scope ?? ownerScope,
                 service,
-                providerAccountId: identity,
+                providerAccountId: identity ?? "fixture-principal",
               },
             ]
           : [],
@@ -482,7 +485,10 @@ test.each(["fresh OAuth", "retained form", "pending callback", "in-flight callba
 test.each(["github", "sentry"])(
   "forwarded %s setup cannot activate without the original owner confirming the verified account",
   async (service) => {
-    const f = await setup(service, "external-account@example.com");
+    const f = await setup(
+      service,
+      service === "github" ? "fixture-login" : "external-account@example.com",
+    );
     const forwarded = await f.link();
     const done = await f.page(forwarded, "");
     expect(done.ok || done.status === 303).toBe(true);
@@ -490,7 +496,9 @@ test.each(["github", "sentry"])(
     await f.poll();
     expect(f.linked()).toBe(0);
     expect(f.notices).toHaveLength(1);
-    expect(f.notices[0]).toContain("external-account@example.com");
+    expect(f.notices[0]).toContain(
+      service === "github" ? "GitHub user ID 101" : "external-account@example.com",
+    );
     const code = f.notices[0]?.match(/confirm \w+ ([0-9a-f-]{36})/)?.[1];
     expect(code).toBeDefined();
     await f.confirm("other", code!);
@@ -503,6 +511,16 @@ test.each(["github", "sentry"])(
     expect(f.notices.filter((m) => m.includes("Connected to"))).toHaveLength(1);
   },
 );
+test("GitHub OAuth without a verifiable self-read sends neither confirmation nor readiness", async () => {
+  const f = await setup("github", "fixture-login", { selfReadUnavailable: true });
+  await f.page(await f.link(), "");
+  f.advance(2000);
+  await f.poll();
+  expect(f.notices).toHaveLength(1);
+  expect(f.notices[0]).toMatch(/owner: I could not verify the GitHub user ID/);
+  expect(f.notices[0]).not.toMatch(/confirm github|Connected to github as/);
+  expect(f.linked()).toBe(0);
+});
 test.each([
   ["failed", 200, /denied|cancelled/i],
   ["expired", 200, /expired/i],
@@ -841,7 +859,7 @@ test("failed DM send retries to the original bound DM without repeating enrollme
     await confirmLatest(f);
     expect(f.notices).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(30001);
-    expect(f.notices.at(-1)).toBe("owner: Connected to github as fixture-login.");
+    expect(f.notices.at(-1)).toBe("owner: Connected to github as GitHub user ID 101.");
     await vi.advanceTimersByTimeAsync(60000);
     expect(attempts).toBe(3);
     expect(f.calls.filter((c) => c.path.endsWith("/connect"))).toHaveLength(1);
@@ -864,14 +882,17 @@ test.each([
   expect((await f.page(url, "")).status).toBe(303);
   f.advance(2000);
   await f.poll();
-  expect(f.calls.map((c) => c.path)).toEqual([
-    "/v1/connections/" + service + "/connect",
+  const paths = f.calls.map((c) => c.path);
+  const initiation = `/v1/connections/${service}/connect`;
+  expect(paths.filter((path) => path === initiation)).toHaveLength(1);
+  expect(service === "github" ? [...new Set(paths)] : paths).toEqual([
+    initiation,
     "/v1/connection-requests/req-one",
     "/v1/connections/by-id/verified",
   ]);
   expect(f.notices).toHaveLength(1);
 });
-test("only a confirmed OAuth page redirects; completion notifies the original DM using validator identity", async () => {
+test("only a confirmed OAuth page redirects; completion notifies the original DM using the verified actor", async () => {
   const f = await setup("github", "fixture-login");
   const url = await f.link();
   expect(await (await f.page(url)).text()).toMatch(/only open your own link/i);
@@ -883,5 +904,5 @@ test("only a confirmed OAuth page redirects; completion notifies the original DM
   await f.poll();
   await confirmLatest(f);
   await f.poll();
-  expect(f.notices.at(-1)).toBe("owner: Connected to github as fixture-login.");
+  expect(f.notices.at(-1)).toBe("owner: Connected to github as GitHub user ID 101.");
 });

@@ -49,6 +49,10 @@ interface Call {
 }
 
 interface Policy {
+  scope?: string;
+  allowConnect?: boolean;
+  allowedProxies?: string[];
+  allowedTriggers?: string[];
   name: string;
   allowedConnections?: string[];
   allowedActions?: string[];
@@ -110,7 +114,9 @@ export function openConnectorFixture(
           ? "sentry-integration-metadata.json"
           : id === "github.get_repository"
             ? "github-repo-metadata.json"
-            : undefined;
+            : id === "github.get_current_user"
+              ? "github-self-metadata.json"
+              : undefined;
       if (!file) return new Response(null, { status: 404 });
       return Response.json({
         success: true,
@@ -209,7 +215,12 @@ export function openConnectorFixture(
       });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
     if (
-      !["example.read", "example.write", "sentry.list_organization_integrations"].includes(actionId)
+      ![
+        "example.read",
+        "example.write",
+        "github.get_current_user",
+        "sentry.list_organization_integrations",
+      ].includes(actionId)
     )
       return deny("unknown_action");
     if (policy?.blockedActions?.some((pattern) => matches(pattern, actionId)))
@@ -231,6 +242,33 @@ export function openConnectorFixture(
     if (rpc.params.name === "get_action_guide") return payload({ ok: true, data: { actionId } });
     if (rpc.params.name !== "execute_action") return deny("unsupported_fixture_tool");
     dispatches.push(connection.principal);
+    if (actionId === "github.get_current_user") {
+      if (
+        !input ||
+        Object.keys(input).length ||
+        !policy?.scope?.startsWith("p2:") ||
+        policy.allowedActions?.length !== 1 ||
+        policy.allowedConnections?.length !== 1 ||
+        policy.allowConnect !== false ||
+        policy.allowedProxies?.length !== 0 ||
+        policy.allowedTriggers?.length !== 0
+      )
+        return deny("invalid_policy");
+      return payload({
+        ok: true,
+        executionId: "self",
+        auditPersisted: true,
+        connection: {
+          id: connection.id,
+          connectionName: connection.alias,
+          authType: "oauth2",
+          service: "github",
+          profile: { accountId: connection.principal },
+          default: false,
+        },
+        data: settings.output ?? { id: 101, login: connection.principal, type: "User" },
+      });
+    }
     return payload({
       ok: true,
       data:

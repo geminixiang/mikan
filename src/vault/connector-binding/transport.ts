@@ -273,6 +273,7 @@ async function json(
   operation: string,
   limit = MAX_REPLY_BYTES,
   signal?: AbortSignal,
+  parse: (wire: string) => unknown = JSON.parse,
 ): Promise<unknown> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
@@ -280,15 +281,14 @@ async function json(
   }
   try {
     const text = (await boundedBytes(response, limit, signal)).toString();
-    if (!response.headers.get("content-type")?.startsWith("text/event-stream"))
-      return JSON.parse(text);
+    if (!response.headers.get("content-type")?.startsWith("text/event-stream")) return parse(text);
     const frames = text.split(/\r?\n\r?\n/);
     const data = frames.flatMap((frame) => {
       const lines = frame.split(/\r?\n/).filter((line) => line.startsWith("data:"));
       return lines.length ? [lines.map((line) => line.slice(5).replace(/^ /, "")).join("\n")] : [];
     });
     if (data.length !== 1) throw new Error();
-    return JSON.parse(data[0]!);
+    return parse(data[0]!);
   } catch {
     throw new Error(`OpenConnector ${operation} failed`);
   }
@@ -1056,6 +1056,122 @@ function verifiedActions(grant: ConnectorGrant): Map<string, GrantAction> | unde
     actions.set(id, { id, connectionId, connectionName, output: shape });
   }
   return actions;
+}
+
+function parseEnrollmentReply(wire: string): unknown {
+  const reply: unknown = JSON.parse(wire);
+  if (JSON.stringify(reply) !== wire.trim()) throw Error("Ambiguous enrollment reply");
+  return reply;
+}
+
+export async function readGithubEnrollmentActor(
+  deployment: ConnectorDeployment,
+  connection: { id: string; alias: string; principal: string; ownerScope: string },
+  current: () => boolean,
+  signal: AbortSignal,
+) {
+  const runtime = deployments.get(deployment);
+  if (!runtime || !current()) return;
+  const stop = AbortSignal.any([
+    signal,
+    deployment.fence,
+    AbortSignal.timeout(pilotLimits.timeoutMs),
+  ]);
+  const id = "github.get_current_user";
+  const action = { id, connectionId: connection.id, connectionName: connection.alias };
+  await runtime.checkAuthentication(stop);
+  if (!current() || stop.aborted) return;
+  const token = await runtime.mint(action, connection.ownerScope, stop);
+  try {
+    if (!matchesReadMetadata(id, await token.metadata(id, stop))) return;
+    const rows = await runtime.beforeDispatch(stop);
+    if (
+      !rows.some(
+        (r) =>
+          r.id === connection.id &&
+          r.scope === connection.ownerScope &&
+          r.service === "github" &&
+          r.alias === connection.alias &&
+          r.principal === connection.principal,
+      ) ||
+      stop.aborted ||
+      !current()
+    )
+      return;
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "execute_action",
+        arguments: { actionId: id, connectionName: connection.alias, input: {} },
+      },
+    });
+    const reply = await json(
+      await token.call(body, stop),
+      "enrollment identity",
+      pilotLimits.bytes,
+      stop,
+      parseEnrollmentReply,
+    );
+    return current() && !stop.aborted ? githubEnrollmentActor(reply, connection) : undefined;
+  } finally {
+    await token.revoke();
+  }
+}
+function githubEnrollmentActor(
+  reply: unknown,
+  connection: { id: string; alias: string; principal: string },
+) {
+  const p = validatedPayload(reply);
+  const content = rpcResult(reply).content;
+  if (
+    !Array.isArray(content) ||
+    (content[0]?.text !== "The complete result is available in structuredContent." &&
+      content[0]?.text !== JSON.stringify(p))
+  )
+    return;
+  if (
+    !p.ok ||
+    Object.keys(p).some(
+      (k) => !["ok", "data", "connection", "executionId", "auditPersisted"].includes(k),
+    ) ||
+    typeof p.executionId !== "string" ||
+    !p.executionId ||
+    typeof p.auditPersisted !== "boolean"
+  )
+    return;
+  const c = p.connection,
+    d = p.data;
+  if (
+    !isRecord(c) ||
+    c.id !== connection.id ||
+    c.service !== "github" ||
+    c.authType !== "oauth2" ||
+    !isRecord(c.profile) ||
+    c.profile.accountId !== connection.principal ||
+    c.connectionName !== connection.alias
+  )
+    return;
+  if (
+    !isRecord(d) ||
+    d.type !== "User" ||
+    d.login !== connection.principal ||
+    typeof d.login !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(d.login) ||
+    typeof d.id !== "number" ||
+    !Number.isSafeInteger(d.id) ||
+    d.id <= 0
+  )
+    return;
+  if (
+    ["avatar_url", "html_url"].some((k) => k in d && typeof d[k] !== "string") ||
+    ["name", "email", "bio", "company", "location"].some(
+      (k) => k in d && d[k] !== null && typeof d[k] !== "string",
+    )
+  )
+    return;
+  return d.id;
 }
 
 function claimedMcpRequest(action: GrantAction, claim: EffectClaim) {

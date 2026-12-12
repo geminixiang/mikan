@@ -7,6 +7,7 @@ import {
   bindPublicTopStories,
   bindOpenConnector,
   prepareOpenConnector,
+  readGithubEnrollmentActor,
 } from "./connector-binding/transport.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -14,6 +15,7 @@ import { Value } from "typebox/value";
 const intentSchema = Type.Object(
   {
     nonce: Type.String(),
+    actorProof: Type.Optional(Type.Literal("github-user-v1")),
     ownerScope: Type.String({ pattern: "^p2:[a-f0-9]{64}$" }),
     platform: Type.String(),
     installation: Type.String(),
@@ -25,7 +27,11 @@ const intentSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-const connectionSchema = Type.Tuple([Type.String(), Type.String(), Type.String(), Type.String()]);
+const connectionFields = [Type.String(), Type.String(), Type.String(), Type.String()] as const;
+const connectionSchema = Type.Union([
+  Type.Tuple([...connectionFields]),
+  Type.Tuple([...connectionFields, Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })]),
+]);
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
 import { enrollmentAuth, personalCatalog } from "./personal-catalog.js";
 import { openConnectionIntents } from "./connection-intents.js";
@@ -251,6 +257,7 @@ function grantStore(options: Options) {
   };
 }
 interface Kernel {
+  signal: AbortSignal;
   outbox: ReturnType<Options["connectNotices"]>;
   pages: ReturnType<typeof enrollmentPages>;
   notices: Map<string, { destination: NoticeDestination; expiresAt: number; lastStatus?: string }>;
@@ -285,6 +292,36 @@ interface GrantCommit {
     principal: string;
   };
 }
+async function enrollmentActor(
+  kernel: Kernel,
+  scope: string,
+  connection: GrantCommit["connection"],
+  current: () => boolean,
+) {
+  const id = JSON.stringify([scope, "github"]);
+  const set = kernel.leases.get(id) ?? new Set<Pick<Selection, "revoke">>();
+  kernel.leases.set(id, set);
+  const controller = new AbortController();
+  const result = readGithubEnrollmentActor(
+    kernel.deployment,
+    connection,
+    current,
+    AbortSignal.any([controller.signal, kernel.signal]),
+  );
+  const lease = {
+    revoke: async () => {
+      controller.abort();
+      await result.catch(() => undefined);
+    },
+  };
+  set.add(lease);
+  try {
+    return await result;
+  } finally {
+    set.delete(lease);
+    if (!set.size && kernel.leases.get(id) === set) kernel.leases.delete(id);
+  }
+}
 async function requestOwnerConfirmation(
   kernel: Kernel,
   { scope, family, version, expiresAt, connection }: GrantCommit,
@@ -299,18 +336,41 @@ async function requestOwnerConfirmation(
     return false;
   if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
     return false;
-  const binding = [connection.id, connection.alias, connection.ownerScope, connection.principal];
   const until = Math.min(expiresAt, target.expiresAt);
+  let identity = connection.identity;
+  const binding: (number | string)[] = [
+    connection.id,
+    connection.alias,
+    connection.ownerScope,
+    connection.principal,
+  ];
+  if (family.service === "github") {
+    const pending = row(scope, family.family, "pending");
+    if (!pending) return false;
+    const current = () =>
+      row(scope, family.family, "pending")?.version === version &&
+      kernel.options.clock() < until &&
+      !kernel.signal.aborted;
+    const actor =
+      JSON.parse(pending.body).actorProof === "github-user-v1"
+        ? await enrollmentActor(kernel, scope, connection, current).catch(() => undefined)
+        : undefined;
+    if (!current()) return false;
+    if (actor) binding.push(actor);
+    identity = actor ? `GitHub user ID ${actor}` : undefined;
+  }
   const body = JSON.stringify({
     binding,
     until,
-    identity: connection.identity,
+    identity,
     destination: target.destination,
   });
   const label = family.label ?? family.service;
-  const message = connection.identity
-    ? `Provider-verified account identifier: ${connection.identity}. Confirm this is your ${label} account. In this DM send /login confirm ${family.family} ${version}. If it is not yours, send /login forget ${family.family}.`
-    : `Account connected (identity not reported) for ${label}. Personal access is not active; send /login forget ${family.family} and reconnect with a verifiable account.`;
+  const message = identity
+    ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send /login confirm ${family.family} ${version}. If it is not yours, send /login forget ${family.family}.`
+    : family.service === "github"
+      ? "I could not verify the GitHub user ID. Nothing was activated. Send /login forget github and start a fresh login."
+      : `Account connected (identity not reported) for ${label}. Personal access is not active; send /login forget ${family.family} and reconnect with a verifiable account.`;
   db.exec("BEGIN IMMEDIATE");
   try {
     const committed = db
@@ -363,7 +423,9 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     !detail ||
     detail.alias !== alias ||
     detail.principal !== principal ||
-    detail.identity !== identity ||
+    (family.service === "github"
+      ? binding.length !== 5 || identity !== `GitHub user ID ${binding[4]}`
+      : detail.identity !== identity) ||
     deployment.fence.aborted ||
     store.row(scope, family.family, "confirmation")?.version !== prior.version ||
     kernel.options.clock() >= until
@@ -383,6 +445,11 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
         }
       : undefined;
   try {
+    if (
+      family.service === "github" &&
+      (await enrollmentActor(kernel, scope, detail, () => !!currentGrant())) !== binding[4]
+    )
+      return unavailable;
     const probe = await bindOpenConnector({ deployment, currentGrant });
     if (!probe) return unavailable;
     try {
@@ -533,6 +600,7 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     expiresAt = options.clock() + 600000;
   const body = JSON.stringify({
     nonce: version,
+    actorProof: family.service === "github" ? "github-user-v1" : undefined,
     ...receipt.person,
     ownerScope:
       receipt.command === "enroll"
@@ -928,6 +996,17 @@ async function resumeRetirements(store: Kernel["store"], deployment: Kernel["dep
     await retireFamily(store, deployment, String(r.scope), String(r.family));
   }
 }
+function interruptEnrollment(kernel: Kernel) {
+  kernel.pages.clear();
+  kernel.outbox.close();
+  try {
+    kernel.store.notices.interrupt(kernel.notices.values(), issuerInterrupted);
+    kernel.outbox = kernel.options.connectNotices(kernel.store.notices.delivery);
+    void kernel.outbox.retry().catch(() => {});
+  } finally {
+    kernel.notices.clear();
+  }
+}
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const controller = new AbortController();
@@ -972,21 +1051,23 @@ export async function mountPersonalVault(options: Options) {
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
-  const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
+  const kernel = {
+    options,
+    store,
+    intents,
+    deployment,
+    leases,
+    pages,
+    notices,
+    outbox,
+    signal: controller.signal,
+  };
   const computers = mountComputerBindings(kernel);
-  function interruptEnrollment() {
+  function onFence() {
     controller.abort();
-    pages.clear();
-    kernel.outbox.close();
-    try {
-      store.notices.interrupt(notices.values(), issuerInterrupted);
-      kernel.outbox = options.connectNotices(store.notices.delivery);
-      void kernel.outbox.retry().catch(() => {});
-    } finally {
-      notices.clear();
-    }
+    interruptEnrollment(kernel);
   }
-  deployment.fence.addEventListener("abort", interruptEnrollment, { once: true });
+  deployment.fence.addEventListener("abort", onFence, { once: true });
   try {
     await recoverConsents(kernel, true);
     await outbox.retry();
@@ -1007,7 +1088,7 @@ export async function mountPersonalVault(options: Options) {
     poll: pollEnrollments(kernel),
     async close() {
       controller.abort();
-      deployment.fence.removeEventListener("abort", interruptEnrollment);
+      deployment.fence.removeEventListener("abort", onFence);
       pages.clear();
       notices.clear();
       kernel.outbox.close();

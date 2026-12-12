@@ -79,11 +79,13 @@ async function fixture(
     metadataReads = 0;
   const invoked = barrier(),
     releaseMetadata = barrier();
+  let driftSelfSchema = false;
   const writes: string[] = [];
   let loseAck = false;
   let present = true;
   let request = 0,
-    failTokenDelete = false;
+    failTokenDelete = false,
+    loseMintReply = false;
   const accounts = at?.accounts ?? new Map<string, FixtureAccount>();
   let lostDelete: "before" | "after" | undefined;
   let appId = ownerA.id;
@@ -125,7 +127,8 @@ async function fixture(
           id: appId,
           alias: target.alias,
           scope: JSON.parse(String(init?.body)).scope,
-          providerAccountId: target.principal + "@example.com",
+          providerAccountId:
+            family === "github" ? target.principal : target.principal + "@example.com",
           service: family,
           status: "active",
           authType: "oauth2",
@@ -152,6 +155,14 @@ async function fixture(
     }
     const before = oc.dispatches.length;
     const reply = await oc.fetch(input, init);
+    if (driftSelfSchema && path === "/v1/actions/github.get_current_user") {
+      const wire = (await reply.text()).replace('"type":"integer"', '"type":"string"');
+      return new Response(wire, { headers: reply.headers });
+    }
+    if (loseMintReply && path === "/api/runtime-tokens" && init?.method === "POST") {
+      loseMintReply = false;
+      throw Error("lost issuer acknowledgement");
+    }
     if (holdMint && path === "/api/runtime-tokens" && init?.method === "POST") {
       submitted.resolve();
       await release.promise;
@@ -204,6 +215,7 @@ async function fixture(
   let origin = "own_message";
   let command = "enroll";
   let confirmation: string | undefined;
+  const notices: string[] = [];
   let peer = "one";
   let matched = true;
   const readReceipt = (h: object) =>
@@ -265,6 +277,7 @@ async function fixture(
         locate: async (dm) => ({
           peer: dm.slice(3),
           reply: async (text) => {
+            notices.push(text);
             confirmation = text.match(/confirm (?:sentry|github) ([0-9a-f-]{36})/)?.[1];
           },
         }),
@@ -323,6 +336,12 @@ async function fixture(
     accounts,
     rejectRevoke: () => {
       failTokenDelete = true;
+    },
+    driftSelfSchema: () => {
+      driftSelfSchema = true;
+    },
+    loseMintReply: () => {
+      loseMintReply = true;
     },
     starts: () => request,
     issuerRequests: () => issuerRequests,
@@ -402,7 +421,12 @@ async function fixture(
       }
       return link;
     },
-    confirm: async () => {
+    notices,
+    advance: (ms: number) => {
+      now += ms;
+    },
+    confirm: async (nonce?: string) => {
+      if (nonce) confirmation = nonce;
       seq++;
       command = "confirm";
       return receive(actual);
@@ -1190,6 +1214,231 @@ test("sibling task, revoked work and missing connection are denied", async () =>
   expect((await action.invoke(f.effect)).outcome).toBe("denied");
   expect(f.oc.dispatches).toEqual([]);
 });
+test("fresh GitHub confirmation refuses a different numeric actor with the same login", async () => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  await f.enroll(false);
+  f.oc.settings.output = { login: "alice", id: 202, type: "User" };
+  await f.confirm();
+  expect(await f.computer()!.grant()).toBeUndefined();
+  expect((await f.select()).labels).toEqual([]);
+});
+test.each([0, -1, 1.5, "101", Number.MAX_SAFE_INTEGER + 1, null])(
+  "GitHub never prompts or grants for invalid actor %s",
+  async (id) => {
+    const f = await fixture(undefined, undefined, undefined, undefined, "github");
+    f.oc.settings.output = { login: "alice", id, type: "User" };
+    await f.enroll();
+    expect(f.notices.join(" ")).not.toMatch(/confirm github|Connected to github as/);
+    expect(await f.computer()!.grant()).toBeUndefined();
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
+test.each([
+  "scope",
+  "expired",
+  "forged",
+  "other DM",
+  "foreign login",
+  "malformed profile",
+  "oversize",
+  "revoke",
+])("GitHub confirmation refuses %s", async (mode) => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  await f.enroll(false);
+  expect(f.notices.at(-1)).toMatch(/GitHub user ID 101/);
+  if (mode === "scope") [...f.accounts.values()][0]!.scope = "p2:" + "a".repeat(64);
+  if (mode === "expired") f.advance(600_001);
+  if (mode === "other DM") f.asOwner("two");
+  if (mode === "foreign login") f.oc.settings.output = { id: 101, type: "User", login: "bob" };
+  if (mode === "malformed profile")
+    f.oc.settings.output = { id: 101, type: "User", login: "alice", email: { id: 101 } };
+  if (mode === "oversize")
+    f.oc.settings.output = { id: 101, type: "User", login: "alice", bio: "x".repeat(32768) };
+  if (mode === "revoke") f.rejectRevoke();
+  await f.confirm(mode === "forged" ? "not-the-generation" : undefined);
+  expect(f.notices.join(" ")).not.toContain("Connected to github as");
+  expect(await f.computer()?.grant()).toBeUndefined();
+  if (mode === "revoke") await f.reopenIssuer();
+  expect(await f.tokenIds()).toEqual([]);
+});
+test.each([
+  "foreign profile",
+  "foreign connection",
+  "wrong auth",
+  "contradictory content",
+  "missing content",
+])("rejects ambiguous self response: %s", async (mode) => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  await f.enroll(false);
+  const account = [...f.accounts.values()][0]!;
+  const p = {
+    ok: true,
+    executionId: "self",
+    auditPersisted: true,
+    data: { type: "User", login: "alice", id: 101 },
+    connection: {
+      service: "github",
+      authType: mode === "wrong auth" ? "api_key" : "oauth2",
+      id: mode === "foreign connection" ? "other" : account.id,
+      connectionName: account.alias,
+      default: false,
+      profile: { accountId: mode === "foreign profile" ? "bob" : "alice" },
+    },
+  };
+  f.oc.replies.push(
+    Response.json({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        structuredContent: p,
+        content:
+          mode === "missing content"
+            ? undefined
+            : [{ type: "text", text: mode === "contradictory content" ? "{}" : JSON.stringify(p) }],
+      },
+    }),
+  );
+  await f.confirm();
+  expect(f.notices.join(" ")).not.toContain("Connected to github as");
+  expect(await f.tokenIds()).toEqual([]);
+});
+test("ambiguous actor numbers in compact JSON are never signed", async () => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  await f.enroll(false);
+  const a = [...f.accounts.values()][0]!;
+  const data = { type: "User", login: "alice", id: 101 };
+  const payload = {
+    ok: true,
+    executionId: "self",
+    auditPersisted: true,
+    connection: {
+      id: a.id,
+      service: "github",
+      connectionName: a.alias,
+      authType: "oauth2",
+      profile: { accountId: "alice" },
+    },
+    data,
+  };
+  const wire = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      structuredContent: payload,
+      content: [{ type: "text", text: "The complete result is available in structuredContent." }],
+    },
+  });
+  for (const bad of ['"id":202,"id":101', '"id":101.000000000000000000001']) {
+    f.oc.replies.push(
+      new Response(wire.replace('"id":101', bad), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await f.confirm();
+    expect(f.notices.join(" ")).not.toContain("Connected to github as");
+  }
+});
+test("closing during a GitHub identity mint waits for verified cleanup", async () => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  const hold = f.holdMint(false);
+  const enrolling = f.enroll(false);
+  await hold.entered;
+  let closed = false;
+  const closing = f.close().then(() => {
+    closed = true;
+  });
+  try {
+    await new Promise((done) => setImmediate(done));
+    expect(closed).toBe(false);
+  } finally {
+    hold.release();
+    await Promise.all([enrolling, closing]);
+  }
+  expect(await f.tokenIds()).toEqual([]);
+  expect(f.notices.join(" ")).not.toContain("confirm github");
+});
+test("GitHub self schema drift makes no upstream call and reports failure without activating", async () => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  f.driftSelfSchema();
+  await f.enroll();
+  expect(f.notices.at(-1)).toMatch(/could not verify/i);
+  expect(f.oc.dispatches).toEqual([]);
+  expect(await f.tokenIds()).toEqual([]);
+});
+test("lost enrollment mint acknowledgement is reconciled without a confirmation", async () => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  f.loseMintReply();
+  await f.enroll();
+  expect(f.notices.join(" ")).not.toContain("confirm github");
+  expect(await f.tokenIds()).toEqual([]);
+  await f.reopenIssuer();
+  expect(await f.tokenIds()).toEqual([]);
+});
+test.each(["fresh", "old confirmation", "old confirmed"])(
+  "GitHub restart does not adopt a login as actor proof: %s",
+  async (scenario) => {
+    const legacy = scenario !== "fresh";
+    const confirmed = scenario === "old confirmed";
+    const first = await fixture(undefined, undefined, undefined, undefined, "github");
+    await first.enroll(false);
+    await first.close();
+    const db = new DatabaseSync(join(first.stateDir, "personal-vault.sqlite"));
+    const g = db
+      .prepare(
+        "SELECT scope,version,body FROM generations JOIN families USING(version) WHERE phase='confirmation'",
+      )
+      .get()!;
+    const original = JSON.parse(String(g.body));
+    expect(original.binding[4]).toBe(101);
+    if (legacy) {
+      original.binding.pop();
+      original.identity = "alice";
+      const phase = confirmed ? "confirmed" : "confirmation";
+      const body = JSON.stringify(confirmed ? original.binding : original);
+      const marker =
+        "v2." +
+        createHmac("sha256", Buffer.alloc(32, 7))
+          .update(
+            JSON.stringify([
+              "v2",
+              "fixture-issuer",
+              fixtureEndpoint,
+              g.scope,
+              personalCatalog().find((f) => f.family === "github"),
+              g.version,
+              phase,
+              body,
+            ]),
+          )
+          .digest("base64url");
+      db.prepare("UPDATE families SET phase=?,body=?,marker=?").run(phase, body, marker);
+    }
+    db.close();
+    const next = await fixture(
+      undefined,
+      undefined,
+      undefined,
+      { stateDir: first.stateDir, signingKey: Buffer.alloc(32, 7), accounts: first.accounts },
+      "github",
+    );
+    await next.confirm(String(g.version));
+    await next.confirm(String(g.version));
+    expect(next.notices.filter((x) => x.startsWith("Connected to github"))).toHaveLength(
+      legacy ? 0 : 1,
+    );
+    expect(!!(await next.computer()?.grant())).toBe(confirmed || !legacy);
+    expect(next.oc.dispatches).toHaveLength(legacy ? 0 : 1);
+    expect((await next.select()).labels).toEqual(
+      confirmed || !legacy ? ["github.get_repository"] : [],
+    );
+    await next.close();
+    const saved = new DatabaseSync(join(first.stateDir, "personal-vault.sqlite"));
+    const row = saved.prepare("SELECT body FROM families WHERE phase='confirmed'").get();
+    saved.close();
+    if (confirmed) expect(JSON.parse(String(row?.body))).toEqual(original.binding);
+    else if (!legacy) expect(JSON.parse(String(row?.body))[4]).toBe(101);
+  },
+);
 test("a computer grant requires the signed confirmed GitHub account, not a pending confirmation or forgotten binding", async () => {
   const f = await fixture(undefined, undefined, undefined, undefined, "github");
   await f.enroll(false);

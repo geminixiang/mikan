@@ -31,8 +31,16 @@ const [
     "providers/provider-loader.ts",
   ].map(load),
 );
-globalThis.fetch = async () => {
-  throw Error("External requests are disabled in the consent fixture");
+const { executors } = await load("providers/github/executors.ts");
+(await load("core/guarded-fetch.ts")).setDefaultGuardedFetchDnsLookup(null);
+globalThis.fetch = async (target, init) => {
+  const req = new Request(target, init);
+  assert.equal(req.method, "GET");
+  assert.equal(req.url, "https://api.github.com/user");
+  const auth = req.headers.get("authorization");
+  const actor = auth === "Bearer two" ? 202 : auth === "Bearer one" ? 101 : null;
+  assert(actor);
+  return Response.json({ login: `user-${actor}`, id: actor, type: "User" });
 };
 for (const scenario of ["forgotten", "pending", "past-retention"]) {
   const forget = scenario === "forgotten";
@@ -53,7 +61,7 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
       service: "github",
       displayName: "Fixture",
       categories: [],
-      authTypes: ["oauth2"],
+      authTypes: ["oauth2", "api_key"],
       auth: [
         {
           type: "oauth2",
@@ -63,8 +71,8 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
           tokenEndpointAuthMethod: "client_secret_post",
         },
       ],
-      actions: (await load("providers/github/definition.ts")).provider.actions.filter(
-        (action) => action.id === "github.get_repository",
+      actions: (await load("providers/github/definition.ts")).provider.actions.filter((action) =>
+        ["github.get_repository", "github.get_current_user"].includes(action.id),
       ),
     };
     const { app } = await createConnectApp({
@@ -72,11 +80,13 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
       adminToken,
       authMode: "runtime_token",
       requireRuntimeAuth: true,
-      catalog: createCatalogStore([definition], { executableActionIds: ["github.get_repository"] }),
+      catalog: createCatalogStore([definition], {
+        executableActionIds: definition.actions.map((action) => action.id),
+      }),
       runtimeDatabase: db,
       providerLoader: new ProviderLoader({
         github: async () => ({
-          executors: {},
+          executors: { "github.get_current_user": executors["github.get_current_user"] },
           oauth: {
             exchangeCode: async ({ code }) => ({
               accessToken: code,
@@ -87,7 +97,7 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
           credentialValidators: {
             oauth2: async (input) => ({
               profile: {
-                accountId: input.accessToken + "@example.com",
+                accountId: input.accessToken === "two" ? "user-202" : "user-101",
                 displayName: "same-label@example.com",
               },
             }),
@@ -209,7 +219,7 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
     confirmation = sent.at(-1)?.text.match(/confirm github ([0-9a-f-]{36})/)?.[1];
     assert(confirmation);
     await command("confirm");
-    assert.match(sent.at(-1).text, /Connected to github as two@example.com/);
+    assert.match(sent.at(-1).text, /Connected to github as GitHub user ID 202/);
     const sibling = (await db.connectionStore.list())[0].id;
     owner = "one";
     const state = await consent();
