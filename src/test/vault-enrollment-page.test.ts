@@ -14,6 +14,31 @@ import {
   openConnectorFixture,
 } from "./fixtures/open-connector/dispatch.js";
 const pageOrigin = "https://mikan.example.com";
+test("Vault supplies a stable opaque issuer scope from the verified owner, not the enrollment or callback", async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-scopes-"));
+  const f = await setup("sentry", undefined, { dir });
+  const start = async (port: typeof f) => {
+    const n = port.calls.length;
+    await port.commandReply("enroll");
+    expect(port.calls.length).toBeGreaterThan(n);
+    return JSON.parse(
+      port.calls.slice(n).find((c) => c.path === "/v1/connections/sentry/connect")!.body,
+    ).scope;
+  };
+  const a = await start(f);
+  expect(a).toMatch(/^p2:[a-f0-9]{64}$/);
+  await f.forget();
+  expect(await start(f)).toBe(a);
+  f.switchDM();
+  const b = await start(f);
+  expect(b).toMatch(/^p2:[a-f0-9]{64}$/);
+  expect(b).not.toBe(a);
+  const reopened = await setup("sentry", undefined, { dir });
+  await reopened.forget();
+  await reopened.forget();
+  await reopened.forget();
+  expect(await start(reopened)).toBe(a);
+});
 interface DeliveryFixture {
   dir?: string;
   beforeSend?(): void;
@@ -27,6 +52,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   let now = 1000;
   let active = "owner";
   let lost = false;
+  let ownerScope: string | undefined;
   let seq = 0;
   const notices: string[] = [];
   const calls: { path: string; body: string }[] = [];
@@ -36,7 +62,9 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     calls.push({ path, body: String(init?.body ?? "") });
     expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${adminToken}`);
     const data = (v: object) => Response.json({ success: true, data: v });
+    if (init?.method === "POST") ownerScope = JSON.parse(String(init.body)).scope;
     const detail = {
+      scope: ownerScope,
       id: "verified",
       alias: "verified-alias",
       authType: ["openai", "gemini", "vercel", "anthropic", "openrouter"].includes(service)
@@ -44,7 +72,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         : "oauth2",
       service,
       status: "active",
-      providerAccountId: identity,
+      providerAccountId: identity ?? "fixture-principal",
       displayName: identity ?? "OpenAI API Key",
     };
     if (path === `/v1/connections/${service}/connect/api-key`) {
@@ -95,6 +123,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         },
       ])(store);
     },
+    issuerIdentity: "test-installation",
     pageOrigin,
     endpoint,
     adminToken,
@@ -128,7 +157,10 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const kernel = await mountPersonalVault({ ...opts, issueLinkToken: issueTestLink });
   onTestFinished(() => kernel.close());
   return {
-    commandReply: () => command(receipt),
+    commandReply: (operation = action) => {
+      action = operation;
+      return command(receipt);
+    },
     link: async () => {
       action = "enroll";
       const url = await command(receipt);
@@ -279,7 +311,7 @@ test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
     expect(f.calls).toEqual([
       {
         path: `/v1/connections/${service}/connect/api-key`,
-        body: JSON.stringify({ apiKey: "synthetic-key" }),
+        body: expect.stringMatching(/^\{"apiKey":"synthetic-key","scope":"p2:[a-f0-9]{64}"\}$/),
       },
     ]);
     expect(f.notices).toEqual([

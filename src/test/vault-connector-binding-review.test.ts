@@ -15,6 +15,7 @@ import {
 } from "./fixtures/open-connector/dispatch.js";
 
 const grant = {
+  ownerScope: "p2:" + "a".repeat(64),
   version: "1",
   connectionIds: [ownerA.id, ownerB.id],
   actions: [
@@ -35,6 +36,8 @@ function setup(independentAuth = true) {
   const issued = new Map<string, string>();
   const switches = { loseMintResponse: false, failDelete: 0 };
   const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    if (init?.method === "DELETE" && switches.failDelete === 200)
+      return Response.json({ id: new URL(String(url)).pathname.split("/").at(-1), revoked: true });
     if (init?.method === "DELETE" && switches.failDelete)
       return new Response(null, { status: switches.failDelete });
     if (!String(url).endsWith("/api/runtime-tokens") || init?.method !== "POST")
@@ -48,7 +51,13 @@ function setup(independentAuth = true) {
     if (switches.loseMintResponse) throw new Error("response lost after commit");
     return response;
   });
-  const config = { endpoint, adminToken, fetch, journalFiles: fixtureJournalFiles(stateDir) };
+  const config = {
+    issuerIdentity: "test-issuer",
+    endpoint,
+    adminToken,
+    fetch,
+    journalFiles: fixtureJournalFiles(stateDir),
+  };
   const bind = async () => {
     const deployment = await prepareOpenConnector(config);
     const work = Object.freeze({});
@@ -64,6 +73,16 @@ function setup(independentAuth = true) {
   return { bind, config, oc, switches, issued, fetch };
 }
 
+test("replacement issuer on the same URL cannot receive orphan reconciliation", async () => {
+  const { bind, config, fetch, oc } = setup();
+  const { work, port } = await bind();
+  await port.select(work);
+  fetch.mockClear();
+  const replaced = { ...config, issuerIdentity: "replacement-issuer" };
+  await expect(prepareOpenConnector(replaced)).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(oc.dispatches).toEqual([]);
+});
 const rawRead = { actionId: "example.read", connectionName: ownerA.alias };
 
 for (const failure of [
@@ -71,12 +90,20 @@ for (const failure of [
   "lost mint response",
   "failed delete",
   "false delete 404",
+  "false delete 200",
 ] as const) {
   test(`restart revokes the issued bearer after ${failure}`, async () => {
     const { bind, config, oc, switches, issued } = setup();
     const { work, port, revoke } = await bind();
     switches.loseMintResponse = failure === "lost mint response";
-    switches.failDelete = failure === "crash" ? 0 : failure === "false delete 404" ? 404 : 500;
+    switches.failDelete =
+      failure === "crash"
+        ? 0
+        : failure === "false delete 404"
+          ? 404
+          : failure === "false delete 200"
+            ? 200
+            : 500;
     if (switches.loseMintResponse) await expect(port.select(work)).rejects.toThrow();
     else {
       await port.select(work);

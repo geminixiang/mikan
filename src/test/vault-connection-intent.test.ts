@@ -59,6 +59,7 @@ function fixture() {
     });
   };
   const original = {
+    ownerScope: "p2:" + "a".repeat(64),
     nonce: "intent-one",
     platform: "slack",
     installation: "acme",

@@ -16,6 +16,7 @@ import {
 } from "./fixtures/open-connector/dispatch.js";
 
 const alice: ConnectorGrant = {
+  ownerScope: "p2:" + "a".repeat(64),
   version: "alice-1",
   connectionIds: [ownerA.id],
   actions: [
@@ -28,6 +29,7 @@ const alice: ConnectorGrant = {
   ],
 };
 const bob: ConnectorGrant = {
+  ownerScope: "p2:" + "b".repeat(64),
   version: "bob-1",
   connectionIds: [ownerB.id],
   actions: [
@@ -50,12 +52,67 @@ async function setup() {
     }
     return oc.fetch(request);
   });
-  const config = { endpoint, adminToken, fetch, journalFiles: fixtureJournalFiles() };
+  const config = {
+    issuerIdentity: "test-issuer",
+    endpoint,
+    adminToken,
+    fetch,
+    journalFiles: fixtureJournalFiles(),
+  };
   const deployment = await prepareOpenConnector(config);
   fetch.mockClear();
   return { oc, config, options: { deployment }, fetch, bearer: () => lastBearer };
 }
 
+test("the execution mint carries only its signed scope, one action and connection, and cannot connect", async () => {
+  const { options, fetch, oc } = await setup();
+  const grant = { ...alice, ownerScope: "p2:" + "a".repeat(64) };
+  const lease = await bindOpenConnector({ ...options, currentGrant: () => grant });
+  try {
+    const mint = fetch.mock.calls.find(
+      ([u, init]) => String(u).endsWith("/api/runtime-tokens") && init?.method === "POST",
+    );
+    expect(JSON.parse(String(mint?.[1]?.body))).toMatchObject({
+      scope: grant.ownerScope,
+      allowConnect: false,
+      allowedConnections: [ownerA.id],
+      allowedActions: ["example.read"],
+      allowedProxies: [],
+      allowedTriggers: [],
+    });
+    expect(oc.dispatches).toEqual([]);
+  } finally {
+    await lease?.revoke();
+  }
+});
+test.each(["scope", "alias", "connection", "action"] as const)(
+  "a same-generation %s substitution after selection cannot dispatch",
+  async (change) => {
+    const { options, oc } = await setup();
+    let current = structuredClone(alice);
+    const lease = await bindOpenConnector({ ...options, currentGrant: () => current });
+    expect(lease).toBeDefined();
+    try {
+      const a = current.actions[0]!;
+      current = {
+        ...current,
+        ownerScope: change === "scope" ? bob.ownerScope : current.ownerScope,
+        actions: [
+          {
+            ...a,
+            id: change === "action" ? "example.write" : a.id,
+            connectionId: change === "connection" ? ownerB.id : a.connectionId,
+            connectionName: change === "alias" ? ownerB.alias : a.connectionName,
+          },
+        ],
+      };
+      await expect(lease!.execute("example.read", {})).rejects.toThrow();
+      expect(oc.dispatches).toEqual([]);
+    } finally {
+      await lease?.revoke();
+    }
+  },
+);
 test("channel, no enrolled connections, and no exact approved actions mint nothing", async () => {
   const { options, fetch } = await setup();
   for (const currentGrant of [
@@ -276,5 +333,6 @@ test("credential-bearing requests refuse redirects", async () => {
   fetch.mockResolvedValueOnce(Response.redirect("https://example.com/mcp", 307));
   await expect(handle.execute("example.read", {})).rejects.toThrow("HTTP 307");
   await handle.revoke();
-  expect(fetch.mock.calls.map(([, init]) => init?.redirect)).toEqual(["error", "error"]);
+  expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(fetch.mock.calls.map(([, init]) => init?.redirect))).toEqual(new Set(["error"]));
 });

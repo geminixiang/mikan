@@ -7,6 +7,7 @@ import { Value } from "typebox/value";
 const intentSchema = Type.Object(
   {
     nonce: Type.String(),
+    ownerScope: Type.String({ pattern: "^p2:[a-f0-9]{64}$" }),
     platform: Type.String(),
     installation: Type.String(),
     user: Type.String(),
@@ -17,11 +18,12 @@ const intentSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-const connectionSchema = Type.Tuple([Type.String(), Type.String()]);
+const connectionSchema = Type.Tuple([Type.String(), Type.String(), Type.String(), Type.String()]);
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
 import { enrollmentAuth, personalCatalog } from "./personal-catalog.js";
 import { openConnectionIntents } from "./connection-intents.js";
 import { enrollmentNotices, type NoticeDestination } from "./enrollment-notices.js";
+import { ownerScopes } from "./owner-scopes.js";
 import { privateDatabase } from "./private-database.js";
 
 type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
@@ -61,6 +63,7 @@ interface Family {
   }>[];
 }
 interface Options extends ParametersOfJournal {
+  issuerIdentity: string;
   pageOrigin: string;
   issueLinkToken: () => string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
@@ -114,6 +117,7 @@ function grantStore(options: Options) {
   if (key.length < 32) throw new Error("Missing installation signing key");
   const { db, current } = privateDatabase(options.stateDir, "personal-vault.sqlite");
 
+  const scopes = ownerScopes(db, key, options.issuerIdentity);
   const catalog = new Map<string, Family>(personalCatalog().map((f) => [f.family, f]));
   db.exec(
     `CREATE TABLE IF NOT EXISTS commands(receipt TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family));CREATE TABLE IF NOT EXISTS families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL);`,
@@ -126,6 +130,7 @@ function grantStore(options: Options) {
         .update(
           JSON.stringify([
             "v2",
+            options.issuerIdentity,
             options.endpoint,
             scope,
             catalog.get(family),
@@ -156,7 +161,42 @@ function grantStore(options: Options) {
     return undefined;
   }
   return {
+    ownsStoredConnection(actual: {
+      scope: string;
+      id: string;
+      alias: string;
+      service: string;
+      principal: string;
+    }) {
+      return db
+        .prepare(
+          "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='linked'",
+        )
+        .all()
+        .some((g) => {
+          if (
+            typeof g.scope !== "string" ||
+            typeof g.family !== "string" ||
+            catalog.get(g.family)?.service !== actual.service
+          )
+            return false;
+          const linked = row(g.scope, g.family, "linked");
+          if (!linked) return false;
+          const c: unknown = JSON.parse(linked.body);
+          if (
+            !Value.Check(connectionSchema, c) ||
+            c[0] !== actual.id ||
+            c[1] !== actual.alias ||
+            c[2] !== actual.scope ||
+            c[3] !== actual.principal
+          )
+            return false;
+          const [platform, installation, user] = JSON.parse(g.scope);
+          return scopes.existing({ platform, installation, user }) === actual.scope;
+        });
+    },
     db,
+    scopes,
     row,
     catalog,
     marker,
@@ -196,7 +236,13 @@ interface GrantCommit {
   family: Family;
   version: string;
   expiresAt: number;
-  connection: { id: string; alias: string; identity?: string };
+  connection: {
+    id: string;
+    alias: string;
+    identity?: string;
+    ownerScope: string;
+    principal: string;
+  };
 }
 async function commitEnrollment(
   kernel: Kernel,
@@ -207,7 +253,12 @@ async function commitEnrollment(
   if (!target || row(scope, family.family, "pending")?.version !== version) return false;
   if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
     return false;
-  const body = JSON.stringify([connection.id, connection.alias]);
+  const body = JSON.stringify([
+    connection.id,
+    connection.alias,
+    connection.ownerScope,
+    connection.principal,
+  ]);
   const label = family.label ?? family.service;
   const message = connection.identity
     ? "Connected to " + label + " as " + connection.identity + "."
@@ -306,6 +357,10 @@ function mountReceipts(kernel: Kernel) {
     const body = JSON.stringify({
       nonce: version,
       ...receipt.person,
+      ownerScope:
+        receipt.command === "enroll"
+          ? kernel.store.scopes.enroll(receipt.person)
+          : kernel.store.scopes.existing(receipt.person),
       office: receipt.office,
       family: family.family,
       service: family.service,
@@ -374,7 +429,7 @@ function pollEnrollments(kernel: Kernel) {
       if (!Value.Check(intentSchema, intent)) continue;
       const app = await intents.bind(intent).poll();
       if (!app) continue;
-      const connection = await intents.connection(app.id, intent.service);
+      const connection = await intents.connection(app.id, intent.service, intent.ownerScope);
       const policy = catalog.get(family);
       if (connection && policy)
         await commitEnrollment(kernel, {
@@ -389,7 +444,7 @@ function pollEnrollments(kernel: Kernel) {
 }
 function mountInvocations({
   options,
-  store: { row, catalog, current },
+  store: { row, catalog, current, scopes },
   intents,
   deployment,
   leases,
@@ -399,19 +454,21 @@ function mountInvocations({
     const scope = officeKey({ person: owner, office, peer: owner.user });
     const live = () => current() && binding.current();
     if (!scope || !live() || !(await binding.ownsInvocation())) return empty;
+    const ownerScope = scopes.existing(owner);
+    if (!ownerScope) return empty;
     const actions = [];
     for (const family of catalog.values()) {
       const record = row(scope, family.family, "linked");
       if (!record) continue;
       const connection: unknown = JSON.parse(record.body);
       if (!Value.Check(connectionSchema, connection)) continue;
-      const [connectionId, connectionName] = connection;
-      if (
-        (await intents.connection(connectionId, family.service))?.alias !== connectionName ||
-        !live()
-      )
+      const [connectionId, connectionName, pinnedScope, principal] = connection;
+      if (pinnedScope !== ownerScope) continue;
+      const detail = await intents.connection(connectionId, family.service, ownerScope);
+      if (!detail || detail.alias !== connectionName || detail.principal !== principal || !live())
         continue;
       const grant = {
+        ownerScope,
         version: record.version,
         connectionIds: [connectionId],
         actions: family.actions.map((a) => ({ ...a, connectionId, connectionName })),
@@ -479,8 +536,14 @@ function mountInvocations({
   });
 }
 export async function mountPersonalVault(options: Options) {
-  const deployment = await prepareOpenConnector(options);
   const store = grantStore(options);
+  const deployment = await prepareOpenConnector({
+    ...options,
+    ownsStoredConnection: store.ownsStoredConnection,
+  }).catch((error: unknown) => {
+    store.close();
+    throw error;
+  });
   const intents = openConnectionIntents(options);
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);

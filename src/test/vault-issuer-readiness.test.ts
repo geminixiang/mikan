@@ -27,7 +27,13 @@ function issuer(tokens: number, inventory: () => unknown) {
   };
   return {
     start: () =>
-      prepareOpenConnector({ endpoint, adminToken, fetch, journalFiles: fixtureJournalFiles() }),
+      prepareOpenConnector({
+        issuerIdentity: "test-issuer",
+        endpoint,
+        adminToken,
+        fetch,
+        journalFiles: fixtureJournalFiles(),
+      }),
     posts: () => posts,
     dispatches: oc.dispatches,
   };

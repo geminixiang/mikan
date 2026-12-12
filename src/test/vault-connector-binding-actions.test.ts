@@ -16,6 +16,7 @@ async function admittedWork() {
     endpoint,
     adminToken,
     fetch,
+    issuerIdentity: "test-issuer",
     journalFiles: fixtureJournalFiles(),
   });
   fetch.mockClear();
@@ -30,6 +31,7 @@ async function admittedWork() {
       version
         ? {
             version,
+            ownerScope: "p2:" + "a".repeat(64),
             connectionIds: [ownerA.id],
             actions: [
               { id: "example.read", connectionId: ownerA.id, connectionName: ownerA.alias },

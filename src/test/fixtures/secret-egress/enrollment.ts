@@ -60,9 +60,12 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     admin,
     nextBearer: () => (bearer = secret("oc-runtime", "oct_")),
   });
+  let ownerScope: string | undefined;
   const issuer: typeof fetch = async (input, init) => {
     const req = new Request(input, init),
       path = new URL(req.url).pathname;
+    if (req.method === "POST" && path.startsWith("/v1/connections/"))
+      ownerScope = JSON.parse(await req.clone().text()).scope;
     if (path.startsWith("/v1/") || path.startsWith("/api/"))
       requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "issuer-admin");
     if (req.url === authorization && req.method === "GET") {
@@ -95,6 +98,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       status: "active",
       authType: service === "sentry" ? "oauth2" : "api_key",
       providerAccountId: "owner@example.com",
+      scope: ownerScope,
     });
     if (path === `/v1/connections/by-id/${ownerA.id}`) return data(detail("sentry"));
     if (path === "/v1/connections/openai/connect/api-key") {
@@ -139,6 +143,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
           consume: async () => undefined,
         });
         kernel = await mountPersonalVault({
+          issuerIdentity: "fixture-issuer",
           issueLinkToken: issueTestLink,
           ...actions,
           ...router,

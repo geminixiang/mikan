@@ -3,6 +3,7 @@ import { isRecord } from "../unknown-values.js";
 import { privateDatabase } from "./private-database.js";
 
 interface Intent {
+  ownerScope: string;
   nonce: string;
   platform: string;
   installation: string;
@@ -33,11 +34,14 @@ const email = (v: unknown): v is string =>
   typeof v === "string" &&
   v.length <= 254 &&
   /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v);
-function verifiedConnection(data: unknown, service: string) {
+function verifiedConnection(data: unknown, service: string, ownerScope: string) {
   if (
     !isRecord(data) ||
     !safeId(data.id) ||
     data.service !== service ||
+    data.scope !== ownerScope ||
+    typeof data.providerAccountId !== "string" ||
+    !data.providerAccountId.trim() ||
     data.status !== "active" ||
     !enrollmentAuth(service) ||
     data.authType !== enrollmentAuth(service) ||
@@ -59,7 +63,13 @@ function verifiedConnection(data: unknown, service: string) {
       : email(data.displayName)
         ? data.displayName
         : undefined;
-  return { id: data.id, alias: data.alias, identity };
+  return {
+    id: data.id,
+    alias: data.alias,
+    identity,
+    principal: data.providerAccountId,
+    ownerScope,
+  };
 }
 function issuer(options: Options) {
   const url = new URL(options.endpoint);
@@ -75,7 +85,7 @@ function issuer(options: Options) {
       !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
   )
     throw new Error("Invalid OC issuer");
-  function admin(path: string, method: "GET" | "POST", body?: { apiKey: string }) {
+  function admin(path: string, method: "GET" | "POST", body?: { apiKey?: string; scope: string }) {
     return fetch(new URL(path, url.origin), {
       ...(method === "POST" ? { method, body: JSON.stringify(body ?? {}) } : { method }),
       redirect: "error",
@@ -85,11 +95,11 @@ function issuer(options: Options) {
   return {
     origin: url.origin,
     admin,
-    async connection(id: string, service: string) {
+    async connection(id: string, service: string, ownerScope: string) {
       if (!safeId(id)) return;
       try {
         const d = await envelope(await admin(`/v1/connections/by-id/${id}`, "GET"));
-        return d?.id === id ? verifiedConnection(d, service) : undefined;
+        return d?.id === id ? verifiedConnection(d, service, ownerScope) : undefined;
       } catch {
         return;
       }
@@ -97,6 +107,7 @@ function issuer(options: Options) {
   };
 }
 interface BoundRequest {
+  ownerScope: string;
   db: ReturnType<typeof privateDatabase>["db"];
   current: () => boolean;
   clock: () => number;
@@ -108,6 +119,7 @@ interface BoundRequest {
   proof: (request: string, until: number) => string;
 }
 function bindStart({
+  ownerScope,
   db,
   current,
   admin,
@@ -135,7 +147,9 @@ function bindStart({
     )
       return;
     try {
-      const d = await envelope(await admin(`/v1/connections/${service}/connect`, "POST"));
+      const d = await envelope(
+        await admin(`/v1/connections/${service}/connect`, "POST", { scope: ownerScope }),
+      );
       if (
         !d ||
         d.status !== "initiated" ||
@@ -235,12 +249,13 @@ export function openConnectionIntents(options: Options) {
       db.close();
       key.fill(0);
     },
-    connection: (id: string, service: string) =>
-      current() ? server.connection(id, service) : undefined,
+    connection: (id: string, service: string, ownerScope: string) =>
+      current() ? server.connection(id, service, ownerScope) : undefined,
     bind(input: Intent) {
       const { nonce, service, expiresAt } = input;
       const binding = JSON.stringify([
         server.origin,
+        input.ownerScope,
         input.platform,
         input.installation,
         input.user,
@@ -250,6 +265,7 @@ export function openConnectionIntents(options: Options) {
         expiresAt,
       ]);
       const request = {
+        ownerScope: input.ownerScope,
         db,
         current,
         clock: options.clock,
@@ -282,10 +298,11 @@ export function openConnectionIntents(options: Options) {
             const data = await envelope(
               await server.admin("/v1/connections/" + service + "/connect/api-key", "POST", {
                 apiKey,
+                scope: input.ownerScope,
               }),
             );
             return current() && options.clock() < expiresAt
-              ? verifiedConnection(data, service)
+              ? verifiedConnection(data, service, input.ownerScope)
               : undefined;
           } catch {
             return;

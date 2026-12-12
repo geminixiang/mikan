@@ -79,6 +79,7 @@ export async function officialIssuer(binary: string, ca?: string) {
     throw error;
   }
   return {
+    issuerIdentity: dir,
     origin,
     endpoint: origin + "/mcp",
     adminToken,

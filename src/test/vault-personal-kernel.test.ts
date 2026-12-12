@@ -57,19 +57,22 @@ async function fixture(
   let hold = false;
   let present = true;
   let request = 0;
+  let ownerScope: string | undefined;
   let now = 100_000;
   let seq = 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     const data = (body: object) => Response.json({ success: true, data: body });
     const expiresAt = new Date(issuerExpiry).toISOString();
-    if (path === "/v1/connections/sentry/connect")
+    if (path === "/v1/connections/sentry/connect") {
+      ownerScope = JSON.parse(String(init?.body)).scope;
       return data({
         connectionRequestId: `req-${++request}`,
         status: "initiated",
         authorizationUrl: "https://example.com/authorize",
         expiresAt,
       });
+    }
     if (path.startsWith("/v1/connection-requests/"))
       return data({
         connectionRequestId: path.split("/").at(-1),
@@ -84,14 +87,17 @@ async function fixture(
         ? data({
             id: ownerA.id,
             alias: ownerA.alias,
+            scope: ownerScope,
+            providerAccountId: "fixture-principal",
             service: "sentry",
             status: "active",
             authType: "oauth2",
           })
         : new Response(null, { status: 404 });
     }
+    const before = oc.dispatches.length;
     const reply = await oc.fetch(input, init);
-    if (hold && path === "/mcp" && oc.dispatches.length) {
+    if (hold && path === "/mcp" && oc.dispatches.length > before) {
       submitted.resolve();
       await release.promise;
     }
@@ -165,6 +171,7 @@ async function fixture(
     ? personalActionKernel(receipt.journal, engine.hooks)
     : undefined;
   const k = await mountPersonalVault({
+    issuerIdentity: "fixture-issuer",
     issueLinkToken: issueTestLink,
     ...config,
     connectNotices: enrollmentNoticeDelivery([

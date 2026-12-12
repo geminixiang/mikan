@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
 import { isTokenId, mintJournal } from "./journal.js";
@@ -13,6 +14,7 @@ interface GrantAction {
 }
 
 export interface ConnectorGrant {
+  readonly ownerScope: string;
   readonly version: string;
   readonly connectionIds: readonly string[];
   readonly actions: readonly GrantAction[];
@@ -25,6 +27,14 @@ interface ConnectorEndpoint {
 }
 
 interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
+  issuerIdentity: string;
+  ownsStoredConnection?: (record: {
+    scope: string;
+    id: string;
+    alias: string;
+    service: string;
+    principal: string;
+  }) => boolean;
   journalFiles: Parameters<typeof mintJournal>[0];
 }
 
@@ -246,12 +256,15 @@ async function revokeToken(endpoint: Endpoint, id: string): Promise<void> {
   const response = await endpoint.admin("DELETE", `/api/runtime-tokens/${id}`);
   if (response.status === 404) {
     if (response.body) void response.body.cancel().catch(() => undefined);
-    if (!(await tokenInventory(endpoint)).some((token) => token.id === id)) return;
   } else {
     const receipt = await json(response, "token revocation");
-    if (isRecord(receipt) && receipt.id === id && receipt.revoked === true) return;
+    if (!isRecord(receipt) || receipt.id !== id || receipt.revoked !== true)
+      throw Error("OpenConnector did not confirm token revocation");
   }
-  throw new Error("OpenConnector did not confirm token revocation");
+  const remaining = await tokenInventory(endpoint);
+  if (remaining.some((token) => token.id === id))
+    throw Error("OpenConnector retained a revoked token");
+  if (!remaining.length) await endpoint.checkAuthentication();
 }
 
 interface MintRecovery {
@@ -269,6 +282,8 @@ async function reconcileMint(
   if (matches.length > 1)
     throw new Error("OpenConnector mint intent matches multiple token records");
   const match = matches[0];
+  if (match && (match.name !== name || (knownId !== null && match.id !== knownId)))
+    throw Error("OpenConnector mint identity changed");
   if (!match && !knownId) return false;
   if (match) {
     journal.record(name, match.id);
@@ -287,10 +302,17 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
   if (unresolved) throw new Error("OpenConnector has an unresolved mint intent");
 }
 
-async function mintScopedToken(endpoint: Endpoint, journal: Journal, action: GrantAction) {
+async function mintScopedToken(
+  endpoint: Endpoint,
+  journal: Journal,
+  action: GrantAction,
+  ownerScope: string,
+) {
   const name = `mikan-dm:${randomUUID()}`;
   const policy = {
     name,
+    scope: ownerScope,
+    allowConnect: false,
     allowedConnections: [action.connectionId],
     allowedActions: [action.id],
     blockedActions: [],
@@ -316,6 +338,9 @@ async function mintScopedToken(endpoint: Endpoint, journal: Journal, action: Gra
     if (
       !id ||
       !record ||
+      record.scope !== ownerScope ||
+      (record.allowConnect !== undefined && record.allowConnect !== false) ||
+      !sameStrings(record.blockedActions, []) ||
       !/^oct_[A-Za-z0-9_-]+$/.test(token) ||
       !sameStrings(record.allowedConnections, policy.allowedConnections) ||
       !sameStrings(record.allowedActions, policy.allowedActions) ||
@@ -343,13 +368,36 @@ async function mintScopedToken(endpoint: Endpoint, journal: Journal, action: Gra
   }
 }
 
-async function requireNoStoredConnections(endpoint: Endpoint) {
+async function checkConnectionInventory(
+  endpoint: Endpoint,
+  owns: PrepareOpenConnectorOptions["ownsStoredConnection"],
+) {
   const rows = await json(await endpoint.admin("GET", "/api/connections"), "connection inventory");
   if (
     !Array.isArray(rows) ||
-    !rows.every(
-      (r: unknown) =>
-        isRecord(r) &&
+    !rows.every((r: unknown) => {
+      if (!isRecord(r)) return false;
+      if (
+        r.virtual === false &&
+        r.configured === true &&
+        typeof r.scope === "string" &&
+        /^p2:[a-f0-9]{64}$/.test(r.scope) &&
+        typeof r.id === "string" &&
+        typeof r.service === "string" &&
+        typeof r.connectionName === "string" &&
+        isRecord(r.profile) &&
+        typeof r.profile.accountId === "string"
+      )
+        return (
+          owns?.({
+            scope: r.scope,
+            id: r.id,
+            service: r.service,
+            alias: r.connectionName,
+            principal: r.profile.accountId,
+          }) === true
+        );
+      return (
         r.virtual === true &&
         r.default === true &&
         r.configured === true &&
@@ -358,23 +406,25 @@ async function requireNoStoredConnections(endpoint: Endpoint) {
         typeof r.service === "string" &&
         r.service.length > 0 &&
         r.connectionName === "default" &&
-        r.id === r.service + ":default",
-    )
+        r.id === r.service + ":default"
+      );
+    })
   )
     throw Error("OpenConnector has unknown stored connections or invalid connection inventory");
 }
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
-  const journal = mintJournal(options.journalFiles, endpoint.url);
+  if (!options.issuerIdentity?.trim()) throw Error("Missing attested issuer identity");
+  const journal = mintJournal(options.journalFiles, endpoint.url, options.issuerIdentity);
   await reconcileMints(endpoint, journal);
   if ((await tokenInventory(endpoint)).length) {
     throw new Error(
       "OpenConnector startup requires zero stored runtime tokens to verify independent authentication",
     );
   }
-  await requireNoStoredConnections(endpoint);
+  await checkConnectionInventory(endpoint, options.ownsStoredConnection);
   await endpoint.checkAuthentication();
-  await requireNoStoredConnections(endpoint);
+  await checkConnectionInventory(endpoint, options.ownsStoredConnection);
   if ((await tokenInventory(endpoint)).length) {
     throw new Error(
       "OpenConnector token inventory changed during the startup authentication check",
@@ -383,11 +433,11 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   let failedMint = false;
   return {
     checkAuthentication: endpoint.checkAuthentication,
-    async mint(action: GrantAction) {
+    async mint(action: GrantAction, ownerScope: string) {
       if (failedMint)
         throw new Error("OpenConnector mint recovery is required before binding more work");
       try {
-        return await mintScopedToken(endpoint, journal, action);
+        return await mintScopedToken(endpoint, journal, action, ownerScope);
       } catch (error) {
         failedMint = true;
         throw error;
@@ -442,12 +492,18 @@ export async function bindOpenConnector(
 ): Promise<BoundOpenConnector | undefined> {
   const readGrant = options.currentGrant ?? (() => undefined);
   const grant = currentSnapshot(readGrant);
-  if (!grant?.version || !grant.connectionIds.length || !grant.actions.length) return undefined;
+  if (
+    !grant?.version ||
+    !/^p2:[a-f0-9]{64}$/.test(grant.ownerScope) ||
+    !grant.connectionIds.length ||
+    !grant.actions.length
+  )
+    return undefined;
   const actions = verifiedActions(grant);
   if (!actions) return undefined;
   const deployment = deployments.get(options.deployment);
   if (!deployment) throw new Error("OpenConnector deployment was not prepared");
-  const version = grant.version;
+  const pinned = structuredClone(grant);
   const tokens = new Map<string, Awaited<ReturnType<typeof deployment.mint>>>();
   let closed = false;
   let revoking: Promise<void> | undefined;
@@ -468,7 +524,7 @@ export async function bindOpenConnector(
   try {
     for (const action of actions.values()) {
       if (!authorized()) break;
-      tokens.set(action.id, await deployment.mint(action));
+      tokens.set(action.id, await deployment.mint(action, pinned.ownerScope));
     }
   } catch (error) {
     await revoke();
@@ -480,7 +536,7 @@ export async function bindOpenConnector(
   }
 
   function authorized(): boolean {
-    return !closed && currentSnapshot(readGrant)?.version === version;
+    return !closed && isDeepStrictEqual(currentSnapshot(readGrant), pinned);
   }
 
   async function denyRevoked(): Promise<never> {
