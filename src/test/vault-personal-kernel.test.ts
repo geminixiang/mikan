@@ -8,7 +8,7 @@ import { createHmac } from "node:crypto";
 import { personalCatalog } from "../vault/personal-catalog.js";
 import { endpoint as fixtureEndpoint } from "./fixtures/open-connector/dispatch.js";
 import { DatabaseSync } from "node:sqlite";
-import { expect, test, onTestFinished } from "vitest";
+import { expect, test, onTestFinished, vi } from "vitest";
 
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
@@ -70,7 +70,13 @@ async function fixture(
   const submitted = barrier();
   const release = barrier();
   const retirements: string[] = [];
-  let hold = false;
+  let hold = false,
+    holdSelection = false,
+    holdMint = false,
+    holdMetadata = false,
+    metadataReads = 0;
+  const invoked = barrier(),
+    releaseMetadata = barrier();
   const writes: string[] = [];
   let loseAck = false;
   let present = true;
@@ -83,6 +89,15 @@ async function fixture(
   let seq = at ? 1000 : 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
+    if (holdSelection && path === "/api/runtime-tokens" && init?.method === "GET") {
+      submitted.resolve();
+      await Promise.race([
+        release.promise,
+        new Promise((_, reject) =>
+          init.signal?.addEventListener("abort", () => reject(Error("cancelled")), { once: true }),
+        ),
+      ]);
+    }
     if (failTokenDelete && init?.method === "DELETE" && path.startsWith("/api/runtime-tokens/")) {
       failTokenDelete = false;
       return new Response(null, { status: 503 });
@@ -133,6 +148,14 @@ async function fixture(
     }
     const before = oc.dispatches.length;
     const reply = await oc.fetch(input, init);
+    if (holdMint && path === "/api/runtime-tokens" && init?.method === "POST") {
+      submitted.resolve();
+      await release.promise;
+    }
+    if (holdMetadata && path.includes("/v1/actions/") && ++metadataReads === 2) {
+      invoked.resolve();
+      await releaseMetadata.promise;
+    }
     if (loseAck && oc.dispatches.length > before) {
       writes.push("synthetic write");
       throw new Error("lost ACK /private/provider");
@@ -241,7 +264,12 @@ async function fixture(
     readReceipt,
     readEffectGeneration: kernel?.readEffectGeneration ?? ((e: object) => pins.get(e)),
     claimEffect:
-      kernel?.claimEffect ??
+      (kernel
+        ? (...args: Parameters<typeof kernel.claimEffect>) => {
+            claimed.push(args[0]);
+            return kernel.claimEffect(...args);
+          }
+        : undefined) ??
       ((e: object, w: object, action: string) => {
         claimed.push(e);
         if (engine) {
@@ -285,6 +313,35 @@ async function fixture(
       person.user = user;
       peer = user;
       office = "dm-" + user;
+    },
+    tokenIds: async () => {
+      const inventory = await (
+        await oc.fetch(new URL("/api/runtime-tokens", endpoint), {
+          headers: { Authorization: "Bearer " + adminToken },
+        })
+      ).json();
+      if (!Array.isArray(inventory)) throw Error("Invalid issuer inventory");
+      return inventory.map((t) => String(t.id));
+    },
+    reopenIssuer: async () =>
+      (await import("../vault/connector-binding/transport.js")).prepareOpenConnector({
+        ...config,
+        issuerIdentity: "fixture-issuer",
+        ownsStoredConnection: () => true,
+      }),
+    holdMint: (metadata: boolean) => {
+      holdMint = true;
+      holdMetadata = metadata;
+      return {
+        entered: submitted.promise,
+        release: release.resolve,
+        invoked: invoked.promise,
+        finish: releaseMetadata.resolve,
+      };
+    },
+    holdSelection: () => {
+      holdSelection = true;
+      return { entered: submitted.promise, release: release.resolve };
     },
     holdReply: () => {
       hold = true;
@@ -522,6 +579,123 @@ test("only the matching engine submission reaches OC through the pinned action r
   }
 });
 
+test("review: abort while real tool selects scoped bearer returns before held inventory releases", async () => {
+  const occurrence = {};
+  const claims: object[] = [];
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    claims,
+    hooks: {
+      currentOccurrence: () => occurrence,
+      currentTask: () => 1,
+      wrap: (t) => t,
+      onInvocationEnd() {},
+      proof: async () => ({
+        occurrence,
+        workId: f.work.workId,
+        instance: "engine",
+        conversation: 3,
+      }),
+    },
+  });
+  f.work.attachEngine("engine", 3);
+  await f.enroll();
+  const tool = f.tools().find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+  const hold = f.holdSelection(),
+    abort = new AbortController();
+  const p = runTestTool(
+    tool,
+    { organizationIdOrSlug: "acme" },
+    { taskId: 1, signal: abort.signal },
+  );
+  try {
+    await hold.entered;
+    abort.abort();
+    expect(
+      await Promise.race([
+        p.then(
+          () => true,
+          () => true,
+        ),
+        new Promise((resolve) => setImmediate(() => resolve(false))),
+      ]),
+    ).toBe(true);
+  } finally {
+    hold.release();
+    await p;
+    expect(f.oc.dispatches).toEqual([]);
+    expect(f.claimed).toEqual([]);
+  }
+});
+test.each(["late mint", "remaining budget"] as const)(
+  "entry deadline fences %s without a claim",
+  async (mode) => {
+    const occurrence = {};
+    const cleanup = new Set<() => Promise<void>>();
+    const f = await fixture(undefined, undefined, {
+      realEffects: true,
+      claims: [],
+      hooks: {
+        currentOccurrence: () => occurrence,
+        currentTask: () => 1,
+        wrap: (t) => t,
+        onInvocationEnd(close) {
+          cleanup.add(close);
+        },
+        proof: async () => ({
+          occurrence,
+          workId: f.work.workId,
+          instance: "engine",
+          conversation: 3,
+        }),
+      },
+    });
+    f.work.attachEngine("engine", 3);
+    await f.enroll();
+    const tool = f
+      .tools()
+      .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+    const clock = new AbortController(),
+      timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timer = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) => (ms === 30000 ? clock.signal : timeout(ms)));
+    const hold = f.holdMint(mode === "remaining budget");
+    const p = runTestTool(tool, { organizationIdOrSlug: "acme" }, { taskId: 1 }).finally(() =>
+      Promise.all([...cleanup].map((close) => close())),
+    );
+    try {
+      await hold.entered;
+      expect(await f.tokenIds()).toHaveLength(1);
+      expect(timer.mock.calls.filter(([ms]) => ms === 30000)).toHaveLength(1);
+      if (mode === "remaining budget") {
+        hold.release();
+        await hold.invoked;
+      }
+      clock.abort();
+      expect(
+        await Promise.race([
+          p.then(() => true),
+          new Promise((resolve) => setImmediate(() => resolve(false))),
+        ]),
+      ).toBe(true);
+      expect(timer.mock.calls.filter(([ms]) => ms === 30000)).toHaveLength(1);
+      hold.release();
+      hold.finish();
+      await vi.waitFor(async () => expect(await f.tokenIds()).toEqual([]));
+      expect(f.claimed).toEqual([]);
+      expect(f.oc.dispatches).toEqual([]);
+      await f.close();
+      await f.reopenIssuer();
+      expect(await f.tokenIds()).toEqual([]);
+    } finally {
+      hold.release();
+      hold.finish();
+      await p;
+      timer.mockRestore();
+    }
+  },
+);
 test.each(["before", "after"])("concurrent task fenced; reopen %s provider ACK", async (phase) => {
   const tasks = new AsyncLocalStorage<number>();
   const occurrence = {};

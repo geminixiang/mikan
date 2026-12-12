@@ -80,6 +80,7 @@ interface Options extends ParametersOfJournal {
       owner: Owner;
       office: string;
       current(): boolean;
+      signal?: AbortSignal;
       ownsInvocation(): Promise<boolean>;
       onClose(cleanup: () => Promise<void>): void;
     }) => Promise<Selected>,
@@ -729,7 +730,12 @@ function mountInvocations({ options, store, intents, deployment, leases }: Kerne
       if (!Value.Check(connectionSchema, connection)) continue;
       const [connectionId, connectionName, pinnedScope, principal] = connection;
       if (pinnedScope !== ownerScope) continue;
-      const detail = await intents.connection(connectionId, family.service, ownerScope);
+      const detail = await intents.connection(
+        connectionId,
+        family.service,
+        ownerScope,
+        binding.signal,
+      );
       if (!detail || detail.alias !== connectionName || detail.principal !== principal || !live())
         continue;
       const grant = {
@@ -739,6 +745,7 @@ function mountInvocations({ options, store, intents, deployment, leases }: Kerne
         actions: family.actions.map((a) => ({ ...a, connectionId, connectionName })),
       };
       const lease = createOpenConnectorSelection({
+        signal: binding.signal,
         deployment,
         work,
         currentGrant: () =>

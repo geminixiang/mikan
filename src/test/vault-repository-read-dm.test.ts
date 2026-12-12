@@ -22,6 +22,8 @@ test.each([
   "src/a.ts",
   "src/ghp_SYNTHETIC_CANARY.ts",
   "src/build_ghp_SYNTHETIC_CANARY.ts",
+  "src/build_sk-proj-SYNTHETIC_ONLY.ts",
+  "src/buildeyJSYNTHETIC.payload.signature.ts",
   ("a".repeat(247) + "/ghp_SYNTHETIC_CANARY.ts").slice(0, 256),
   "a".repeat(248) + "/ghp_SYNTHETIC_CANARY.ts",
 ])("admitted DM receives only the safe file result (%#)", async (filename) => {
@@ -75,5 +77,6 @@ test.each([
   expect(modelText).toBe(expected);
   for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true }))
     if (entry.isFile())
-      expect(readFileSync(join(entry.parentPath, entry.name)).includes("ghp_")).toBe(false);
+      for (const prefix of ["ghp_", "sk-proj-SYNTHETIC", "eyJSYNTHETIC"])
+        expect(readFileSync(join(entry.parentPath, entry.name)).includes(prefix)).toBe(false);
 });

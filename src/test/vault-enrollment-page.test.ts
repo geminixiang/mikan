@@ -58,7 +58,16 @@ interface DeliveryFixture {
   dir?: string;
   displayName?: string;
   rejectScopedBearer?: boolean;
-  discovery?: "empty tools" | "wrong action" | "unavailable";
+  discovery?:
+    | "empty tools"
+    | "wrong action"
+    | "unavailable"
+    | "conflicting text"
+    | "conflicting MCP status"
+    | "result error"
+    | "nested error"
+    | "tagged compact"
+    | "list RPC error";
   remote?: { scope?: string; completed: boolean; deletes: number };
   beforeSend?(): void;
   initiationFailure?: Response;
@@ -101,6 +110,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         return Response.json({
           jsonrpc: "2.0",
           id: rpc.id,
+          ...(delivery.discovery === "list RPC error" ? { error: { code: -1 } } : {}),
           result: {
             tools:
               delivery.discovery === "empty tools"
@@ -113,14 +123,29 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
           jsonrpc: "2.0",
           id: rpc.id,
           result: {
+            ...(delivery.discovery === "conflicting MCP status" ? { isError: true } : {}),
+            ...(delivery.discovery === "result error" ? { error: { code: "action_blocked" } } : {}),
+            content: [
+              {
+                type: "text",
+                text:
+                  delivery.discovery === "conflicting text"
+                    ? '{"ok":false}'
+                    : "The complete result is available in structuredContent.",
+              },
+            ],
             structuredContent: {
               ok: true,
+              ...(delivery.discovery === "nested error"
+                ? { error: { code: "action_blocked" } }
+                : {}),
               data: [
                 {
                   id:
                     delivery.discovery === "wrong action"
                       ? "sentry.other"
                       : "sentry.list_organization_integrations",
+                  description: "List organization integrations",
                   available: delivery.discovery !== "unavailable",
                 },
               ],
@@ -532,17 +557,42 @@ test.each(["opaque-principal-1", "opaque-principal-2"])(
     expect(f.linked()).toBe(0);
   },
 );
-test.each(["empty tools", "wrong action", "unavailable"] as const)(
-  "authenticated discovery with %s leaves enrollment inactive",
-  async (discovery) => {
-    const f = await setup("sentry", "owner@example.com", { discovery });
-    await completedOAuth(f);
-    const reply = await confirmLatest(f);
-    expect(f.linked()).toBe(0);
-    expect(reply).toMatch(/connected.*not usable here yet.*operator/i);
-    expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
-  },
-);
+test("tagged compact discovery confirms and announces enrollment", async () => {
+  const f = await setup("sentry", "owner@example.com", { discovery: "tagged compact" });
+  await completedOAuth(f);
+  await confirmLatest(f);
+  expect(f.linked()).toBe(1);
+  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(true);
+});
+test.each([
+  "empty tools",
+  "wrong action",
+  "unavailable",
+  "conflicting text",
+  "conflicting MCP status",
+  "result error",
+  "nested error",
+  "list RPC error",
+] as const)("authenticated discovery with %s leaves enrollment inactive", async (discovery) => {
+  const f = await setup("sentry", "owner@example.com", { discovery });
+  await completedOAuth(f);
+  const reply = await confirmLatest(f);
+  expect(f.linked()).toBe(0);
+  const db = new DatabaseSync(join(f.stateDir, "personal-vault.sqlite"), { readOnly: true });
+  try {
+    expect(db.prepare("SELECT id FROM enrollment_notices WHERE id LIKE 'ready:%'").all()).toEqual(
+      [],
+    );
+  } finally {
+    db.close();
+  }
+  expect(reply).toMatch(
+    discovery === "list RPC error"
+      ? /not ready.*operator/i
+      : /connected.*not usable here yet.*operator/i,
+  );
+  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
+});
 test("refused scoped bearer cannot activate or announce a ready grant", async () => {
   const f = await setup("sentry", "owner@example.com", { rejectScopedBearer: true });
   await completedOAuth(f);

@@ -33,7 +33,7 @@ export function binaryText(value: string) {
 function unsafeText(value: string) {
   return (
     binaryText(value) ||
-    /[\u202a-\u202e\u2066-\u2069]|<[/!a-z]|(?:https?|data|javascript):|(?:authorization|cookie|set-cookie)\s*:|(?:bearer|basic)\s+\S|(?:oct_|gh[pousr]_|github_pat_|xox[bpa]-|AIza|\bsk-|\beyJ)[A-Za-z0-9_./+-]+/iu.test(
+    /[\u202a-\u202e\u2066-\u2069]|<[/!a-z]|(?:https?|data|javascript):|(?:authorization|cookie|set-cookie)\s*:|(?:bearer|basic)\s+\S|(?:oct_|gh[pousr]_|github_pat_|xox[bpa]-|AIza|sk-|eyJ)[A-Za-z0-9_./+-]+/iu.test(
       value,
     )
   );

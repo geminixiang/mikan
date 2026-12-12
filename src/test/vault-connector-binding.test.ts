@@ -122,6 +122,51 @@ test.each(["inputSchema", "outputSchema", "requiredScopes", "operationType", "se
   },
 );
 
+test("cancelling a late mint invalidates its bearer but not a sibling owner", async () => {
+  const { options, fetch, oc } = await setup();
+  const sibling = (await bindOpenConnector({ ...options, currentGrant: () => bob }))!;
+  let startMint!: () => void,
+    release!: () => void,
+    bearer = "";
+  const entered = new Promise<void>((resolve) => {
+    startMint = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fetch.mockImplementation(async (url, init) => {
+    if (!String(url).endsWith("/api/runtime-tokens") || init?.method !== "POST")
+      return oc.fetch(url, init);
+    startMint();
+    await held;
+    const reply = await oc.fetch(url, init);
+    const body = await reply.clone().json();
+    if (!isRecord(body) || typeof body.token !== "string") throw Error("Missing fixture mint");
+    bearer = body.token;
+    return reply;
+  });
+  const caller = new AbortController();
+  const binding = bindOpenConnector({
+    ...options,
+    currentGrant: () => alice,
+    signal: caller.signal,
+  });
+  try {
+    await entered;
+    caller.abort();
+    const other = sibling.execute("example.read", {});
+    release();
+    await expect(binding).rejects.toThrow();
+    expect(Boolean(bearer)).toBe(true);
+    expect(await rawAction(oc.fetch, bearer, { actionId: "example.read", input: {} })).toBe(401);
+    await expect(other).resolves.toEqual({ ok: true, data: { principal: "bob" } });
+    expect(oc.dispatches).toEqual(["bob"]);
+    expect(options.deployment.fence.aborted).toBe(false);
+  } finally {
+    release();
+    await sibling.revoke();
+  }
+});
 test.each(["unknown token", "unknown connection", "unconfirmed revoke"])(
   "an existing sibling cannot dispatch after %s",
   async (change) => {

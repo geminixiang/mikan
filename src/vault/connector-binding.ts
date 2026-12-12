@@ -41,6 +41,7 @@ interface SelectionPort<Work extends object, Effect extends object> {
 
 interface SelectionOptions<Work extends object, Effect extends object> {
   readonly deployment: ConnectorDeployment;
+  readonly signal?: AbortSignal;
   readonly work: Work;
   currentGrant(): ConnectorGrant | undefined;
   claimEffect(
@@ -94,7 +95,14 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
     if (!binding) {
       if (!grant) return EMPTY_SELECTION;
       version = grant.version;
-      binding = bindOpenConnector({ deployment: options.deployment, currentGrant: readGrant });
+      binding = bindOpenConnector({
+        deployment: options.deployment,
+        signal: options.signal,
+        currentGrant: readGrant,
+      }).catch((error: unknown) => {
+        if (options.signal?.aborted && !options.deployment.fence.aborted) return undefined;
+        throw error;
+      });
     }
     if (!grant || grant.version !== version) {
       await revoke();

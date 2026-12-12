@@ -80,10 +80,15 @@ function issuer(options: Options, fence?: AbortSignal) {
       !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
   )
     throw new Error("Invalid OC issuer");
-  function admin(path: string, method: "GET" | "POST", body?: { apiKey?: string; scope: string }) {
+  function admin(
+    path: string,
+    method: "GET" | "POST",
+    body?: { apiKey?: string; scope: string },
+    signal?: AbortSignal,
+  ) {
     fence?.throwIfAborted();
     return fetch(new URL(path, url.origin), {
-      signal: fence,
+      signal: signal && fence ? AbortSignal.any([signal, fence]) : (signal ?? fence),
       ...(method === "POST" ? { method, body: JSON.stringify(body ?? {}) } : { method }),
       redirect: "error",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
@@ -92,10 +97,12 @@ function issuer(options: Options, fence?: AbortSignal) {
   return {
     origin: url.origin,
     admin,
-    async connection(id: string, service: string, ownerScope: string) {
+    async connection(id: string, service: string, ownerScope: string, signal?: AbortSignal) {
       if (!safeId(id)) return;
       try {
-        const d = await envelope(await admin(`/v1/connections/by-id/${id}`, "GET"));
+        const d = await envelope(
+          await admin(`/v1/connections/by-id/${id}`, "GET", undefined, signal),
+        );
         return d?.id === id ? verifiedConnection(d, service, ownerScope) : undefined;
       } catch {
         return;
@@ -286,8 +293,8 @@ export function openConnectionIntents(options: Options, fence?: AbortSignal) {
       db.close();
       key.fill(0);
     },
-    connection: (id: string, service: string, ownerScope: string) =>
-      current() ? server.connection(id, service, ownerScope) : undefined,
+    connection: (id: string, service: string, ownerScope: string, signal?: AbortSignal) =>
+      current() ? server.connection(id, service, ownerScope, signal) : undefined,
     bind(input: Intent) {
       const { nonce, service, expiresAt } = input;
       const binding = JSON.stringify([
