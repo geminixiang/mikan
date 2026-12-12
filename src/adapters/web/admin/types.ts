@@ -29,6 +29,7 @@ export interface AdminServices {
   workspace: Workspace;
   eventStore?: (office: Office) => EventStore;
   officeSettings: {
+    skill(bearer: string, directory: string, state: "inherit" | "load" | "unload"): void;
     model(
       bearer: string,
       provider: string,

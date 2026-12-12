@@ -3,7 +3,11 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isThinkingLevel } from "../settings/index.js";
 import { resolveOfficeVisibility } from "./projection.js";
 import type { OfficeAddress, Workspace } from "./types.js";
-import { officeSettingsOverrides, officeSkillPatterns } from "../settings/index.js";
+import {
+  officeSettingsOverrides,
+  officeSkillPatterns,
+  updateSkillPatterns,
+} from "../settings/index.js";
 
 type SkillChange = { action: "save"; content: string } | { action: "delete" };
 export function portalOfficeAccess(
@@ -34,6 +38,22 @@ export function portalOfficeAccess(
           model,
           thinkingLevel,
         });
+      },
+      skill(bearer: string, directory: string, state: "inherit" | "load" | "unload") {
+        const office = authenticatedOffice(bearer);
+        if (
+          typeof directory !== "string" ||
+          directory.includes("\\") ||
+          directory.includes("\0") ||
+          directory.split("/").some((part) => !part || part === "." || part === "..") ||
+          !["inherit", "load", "unload"].includes(state)
+        )
+          throw new Error("Invalid office skill toggle");
+        const patterns = officeSkillPatterns(office).filter(
+          (pattern) => pattern.slice(1) !== directory,
+        );
+        if (state !== "inherit") patterns.push((state === "load" ? "+" : "-") + directory);
+        updateSkillPatterns(office, "conversation", patterns);
       },
       visibility(bearer: string, value: "private" | null) {
         const office = authenticatedOffice(bearer);
