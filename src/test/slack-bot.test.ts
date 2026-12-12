@@ -9,7 +9,15 @@ import type {
   ConversationsListResponse,
   UsersListResponse,
 } from "@slack/web-api";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+  onTestFinished as cleanup,
+} from "vitest";
 import * as log from "../log.js";
 import { openHostLinkTokens } from "../infrastructure/host-link-tokens.js";
 import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
@@ -115,6 +123,7 @@ function createFakeWebApi(): SlackWebApi {
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
+  connectLive?: SlackMessagingBotOptions["connectLive"];
   connectPublic?: SlackMessagingBotOptions["connectPublic"];
   reset?: (office: string, key: string) => void;
   installVisibility?: ReturnType<typeof publicOfficeSnapshots>["installSlack"];
@@ -160,6 +169,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   const socket = new FakeSlackSocket();
   const bot = new SlackMessagingBot(options.handler, {
     installReplyHistory: options.installReplyHistory,
+    connectLive: options.connectLive,
     installPublicVisibility: options.installVisibility,
     connectPublic:
       options.connectPublic ??
@@ -2357,6 +2367,104 @@ describe("SlackMessagingBot attachments", () => {
   afterEach(() => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
+
+  test.each(["before download", "before runner acceptance"])(
+    "reopening Slack intake %s reconciles only the original attachment receipt",
+    async (phase) => {
+      const handler = makeHandler(),
+        paused = deferred(),
+        release = deferred();
+      const fetch = vi.fn(async () => new Response("clip"));
+      let journal = replayProbe(workingDir, handler);
+      cleanup(() => journal.close());
+      vi.mocked(handler.handleEvent).mockImplementationOnce(async () => {
+        paused.resolve();
+        await release.promise;
+      });
+      const { socket, bot } = await startSlackHarness({
+        handler,
+        workspace,
+        fetch,
+        connectLive: (source) => source.install(async () => {}),
+        connectPublic: ({ lookup }) =>
+          journal.connectPublic({
+            lookup: (actual) => {
+              const facts = lookup(actual);
+              if (!facts || phase !== "before download" || facts.nativeId !== "1001.0001")
+                return facts;
+              return {
+                ...facts,
+                materialize: async () => {
+                  paused.resolve();
+                  await release.promise;
+                  return undefined;
+                },
+              };
+            },
+          }),
+      });
+      const deliver = (transport: FakeSlackSocket, ts: string) =>
+        transport.deliver("message", {
+          ack: makeAck(),
+          event: {
+            type: "message",
+            channel_type: "channel",
+            channel: "C123",
+            user: "U123",
+            text: "<@B123> read",
+            ts,
+            thread_ts: "1000.0001",
+            files: [{ name: "clip.mov", url_private: "https://files.slack.com/clip.mov" }],
+          },
+        });
+      const pending = deliver(socket, "1001.0001");
+      let next!: SlackHarness;
+      await paused.promise;
+      try {
+        expect(fetch).toHaveBeenCalledTimes(phase === "before download" ? 0 : 1);
+        journal.close();
+        journal = replayProbe(workingDir, handler);
+        const recover = (installation: string) =>
+          startSlackHarness({
+            handler,
+            workspace,
+            fetch,
+            auth: { user_id: "B123", team_id: installation },
+            connectPublic: journal.connectPublic,
+            connectLive: async (source) => {
+              source.install(async () => {});
+              const outbox = journal.connectOutbox(source.recovery);
+              await outbox.retry();
+              await outbox.retry();
+            },
+          });
+        const replacement = await recover("replacement");
+        expect(replacement.web.chat.postMessage).not.toHaveBeenCalled();
+        await replacement.bot.stop();
+        next = await recover(TEAM_ID);
+        expect(next.web.chat.postMessage).toHaveBeenCalledExactlyOnceWith({
+          channel: "C123",
+          thread_ts: "1000.0001",
+          text: expect.stringContaining(
+            phase === "before download" ? "Resend the files" : "Do not repeat",
+          ),
+        });
+      } finally {
+        release.resolve();
+        await pending;
+        await bot.stop();
+      }
+      await deliver(next.socket, "1001.0001");
+      await deliver(next.socket, "1001.0002");
+      await vi.waitFor(() =>
+        expect(vi.mocked(handler.handleEvent).mock.calls.map(([e]) => e.ts)).toEqual(
+          phase === "before download" ? ["1001.0002"] : ["1001.0001", "1001.0002"],
+        ),
+      );
+      expect(fetch).toHaveBeenCalledTimes(phase === "before download" ? 1 : 2);
+      await next.bot.stop();
+    },
+  );
 
   test("waits for attachment downloads before invoking the agent", async () => {
     const handler = makeHandler();

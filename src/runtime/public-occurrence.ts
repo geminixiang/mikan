@@ -41,7 +41,7 @@ type PublicClaim = (
   id: string,
   slack?: { key: string; user: string; action: boolean },
   staging?: NonNullable<ReturnType<PublicLookup<unknown>>>,
-) => boolean | ((complete: boolean) => boolean);
+) => boolean | ((phase: "dispatching" | "accepted" | "failed") => boolean);
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
@@ -98,6 +98,7 @@ function presentation(
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
   readonly slackDelivery?: string;
+  readonly stagedAttachments: boolean;
   admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
   githubIssue?: object;
@@ -165,8 +166,9 @@ export function publicAdmission(message: Message) {
   return admissions.get(message);
 }
 interface DispatchAdmission extends ResetDelivery {
+  stagedAttachments: boolean;
   turn: RunSessionOptions;
-  dispatch: (turn: RunSessionOptions, file?: FileTarget) => Promise<void>;
+  dispatch: (turn: RunSessionOptions, file?: FileTarget) => Promise<void | boolean>;
   requestId: string;
 }
 function linkCommandAdmission(
@@ -233,6 +235,7 @@ async function dispatchAdmitted({
   turn,
   dispatch,
   requestId,
+  stagedAttachments,
 }: DispatchAdmission) {
   const { address } = turn.context;
   const { kind, type, thread } = facts;
@@ -256,7 +259,7 @@ async function dispatchAdmitted({
   );
   let live = true;
   try {
-    await enter(actual, async (scope) => {
+    return await enter(actual, async (scope) => {
       const message = {
         ...turn.context.message,
         projection: scope.workspaceProjection(),
@@ -299,6 +302,7 @@ async function dispatchAdmitted({
         ...historyOperations(scope),
       });
       admissions.set(message, {
+        stagedAttachments,
         slackDelivery: slackDelivery(facts),
         admitsLinkCommand: linkCommandAdmission(facts, turn.event),
         projection: message.projection,
@@ -308,7 +312,10 @@ async function dispatchAdmitted({
         viewer: admittedViewer(facts, address, sessionKey),
       });
       try {
-        await dispatch({ ...turn, context: { ...turn.context, message } }, fileTarget(facts));
+        return await dispatch(
+          { ...turn, context: { ...turn.context, message } },
+          fileTarget(facts),
+        );
       } finally {
         chatReaders.delete(message);
         commands.delete(message);
@@ -348,21 +355,23 @@ async function claimAndMaterialize(
     await failure?.(facts);
     return;
   }
+  if (kind === "shared" && facts.hasAttachments && typeof admitted !== "function") return;
   let files;
   try {
     files = await facts.materialize();
   } catch (error) {
-    if (typeof admitted === "function") admitted(false);
+    if (typeof admitted === "function") admitted("failed");
     throw error;
   }
-  if (typeof admitted === "function" && !admitted(files !== undefined)) return;
+  const staging = typeof admitted === "function" ? admitted : undefined;
+  if (staging && !staging(files ? "dispatching" : "failed")) return;
   if (!files && facts.nativeHumanInput)
     await failure?.(
       facts,
       typeof admitted === "function" ? undefined : incompleteAttachmentNotice,
       "native-route-only",
     );
-  return files;
+  return files && { files, staging };
 }
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
@@ -398,8 +407,10 @@ export function bindPublicRun<H>(
         platform === "slack" && facts.nativeId === occurrence
           ? `slack:${conversation}:${occurrence}`
           : deliveryId;
-      const files = await claimAndMaterialize(facts, deliveryId, sessionKey, claim, failure);
-      if (!files) return;
+      const batch = await claimAndMaterialize(facts, deliveryId, sessionKey, claim, failure);
+      if (!batch) return;
+      const { files, staging } = batch;
+      let accepted = false;
       try {
         if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
         const attachments = files.map(({ name, workspaceFile }) => ({
@@ -430,27 +441,31 @@ export function bindPublicRun<H>(
           text,
           attachments,
         };
-        await dispatchAdmitted({
-          actual,
-          facts,
-          sessionKey,
-          reset,
-          requestId,
-          dispatch,
-          turn: {
-            event,
-            bot,
-            context: {
-              address,
-              message,
-              responder,
-              platform: presentation(facts, githubCapabilities),
+        accepted =
+          (await dispatchAdmitted({
+            stagedAttachments: !!staging,
+            actual,
+            facts,
+            sessionKey,
+            reset,
+            requestId,
+            dispatch,
+            turn: {
+              event,
+              bot,
+              context: {
+                address,
+                message,
+                responder,
+                platform: presentation(facts, githubCapabilities),
+              },
             },
-          },
-        });
+          })) === true;
       } catch (error) {
-        await failure?.(facts, startFailureNotice(error));
+        if (!staging) await failure?.(facts, startFailureNotice(error));
         throw error;
+      } finally {
+        staging?.(accepted ? "accepted" : "failed");
       }
     };
   };

@@ -41,7 +41,8 @@ import { slackTestIntake } from "./fixtures/slack-intake.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
-import type { ConnectNativeSource } from "../adapters/types.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import type { PublicConnection, ConnectNativeSource } from "../adapters/types.js";
 import type { Cause } from "../identity/types.js";
 import { createIdentity } from "../identity/index.js";
 import type { EdgeFacts, Identity, VerifiedInteraction } from "../identity/types.js";
@@ -272,6 +273,80 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 const callHold = () => fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" });
+
+test("a durable Slack attachment submission retires recovery only for its own request", async () => {
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const path = join(dir, "shared.sqlite");
+  let journal = startTurnJournal(path, snapshots.officeRecords);
+  const finished = deferred();
+  let connectPublic!: PublicConnection;
+  const run = createConversationRuntime(
+    { ...services, models, runnerFactory: localRunnerFactory(workspace, models) },
+    undefined,
+    (install) => {
+      connectPublic = (source) => {
+        const bind = install(
+          snapshots.nativeIngress(source.lookup),
+          journal.claimPublic,
+          snapshots.officeRecords,
+          journal.publicFailure,
+        );
+        return (actual) => {
+          const commit = bind(actual);
+          return async () => {
+            await commit();
+            finished.resolve();
+          };
+        };
+      };
+    },
+  );
+  const transport = new FakeSlackSocket();
+  const listener = new SlackMessagingBot(run, {
+    connectPublic,
+    appToken: "fixture",
+    botToken: "fixture",
+    installIntake: slackTestIntake(workspace, run),
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
+    webApi: fakeSlackWebApi(),
+    socket: transport,
+    fetch: async () => new Response("data"),
+  });
+  try {
+    await startAfterEpoch(listener);
+    faux.setResponses([fauxAssistantMessage("done")]);
+    const ts = eventTs();
+    await transport.deliver("message", {
+      channel: "C123",
+      channel_type: "channel",
+      user: "U1",
+      text: "<@BOT> read",
+      ts,
+      files: [{ name: "a.txt", url_private: "https://files.slack.com/a.txt" }],
+    });
+    await finished.promise;
+    expect(
+      await SessionStore.hasRequest(workspace.office(address), "C123", `slack:C123:${ts}`),
+    ).toBe(true);
+    await listener.stop();
+    journal.close();
+    journal = startTurnJournal(path, snapshots.officeRecords);
+    const deliverSharedFailure = vi.fn(async () => {});
+    await journal
+      .connectOutbox({
+        platform: "slack",
+        installation: "T1",
+        locate: vi.fn(),
+        deliverSharedFailure,
+      })
+      .retry();
+    expect(deliverSharedFailure).not.toHaveBeenCalled();
+  } finally {
+    await listener.stop();
+    await run.shutdown();
+    journal.close();
+  }
+});
 
 async function dm(text: string, thread_ts?: string) {
   await socket.deliver("message", {

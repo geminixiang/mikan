@@ -169,16 +169,61 @@ function publicStaging(
       target.occurrence,
       notice,
     );
-    return (complete: boolean) => {
+    return (phase: "dispatching" | "accepted" | "failed") => {
       if (closed()) return false;
+      if (phase === "dispatching")
+        return (
+          db
+            .prepare("UPDATE public_staging SET text=? WHERE id=?")
+            .run(
+              "I couldn't verify whether this request started. Do not repeat it. Ask the operator to check what happened.",
+              id,
+            ).changes === 1
+        );
       const settled = transaction(() => {
-        if (!complete) db.prepare(rejectStaging + " WHERE id=?").run(id);
+        if (phase === "failed") db.prepare(rejectStaging + " WHERE id=?").run(id);
         return db.prepare("DELETE FROM public_staging WHERE id=?").run(id).changes === 1;
       });
-      if (settled && !complete) for (const schedule of retries) schedule();
+      if (settled && phase === "failed") for (const schedule of retries) schedule();
       return settled;
     };
   };
+}
+interface StoredReplyRoute {
+  [column: string]: unknown;
+}
+async function resolveStoredReply(
+  native: DestinationLookup | undefined,
+  id: string,
+  row: StoredReplyRoute,
+  retryLater: () => void,
+) {
+  if (
+    !native ||
+    native.platform !== row.platform ||
+    native.installation !== row.installation ||
+    typeof row.office !== "string" ||
+    (row.thread !== null && typeof row.thread !== "string") ||
+    typeof row.occurrence !== "string"
+  )
+    return;
+  if (id.startsWith("public-start:"))
+    return sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
+  const reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
+  if (!reply) retryLater();
+  return reply;
+}
+async function sendForConfirmation(reply: Reply, text: string, office: unknown) {
+  let confirmed: string | undefined,
+    seen = false;
+  await reply(text, (ref) => {
+    confirmed =
+      !seen && ref.channel === office && typeof ref.message === "string" && ref.message.trim()
+        ? ref.message
+        : undefined;
+    seen = true;
+  });
+  return confirmed;
 }
 export function openReplyOutbox(
   db: DatabaseSync,
@@ -238,45 +283,16 @@ export function openReplyOutbox(
         sending.add(id);
         try {
           const reconciliation = id.startsWith("legacy-file:");
-          if (!reply || reconciliation) {
-            if (
-              !native ||
-              native.platform !== row.platform ||
-              native.installation !== row.installation ||
-              typeof row.office !== "string" ||
-              (row.thread !== null && typeof row.thread !== "string") ||
-              typeof row.occurrence !== "string"
-            )
-              return;
-            if (id.startsWith("public-start:")) {
-              reply = sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
-              if (!reply) return;
-            } else
-              reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
-            if (!reply) {
-              retryLater();
-              return;
-            }
-          }
-          if (closed) return;
-          let confirmed: string | undefined,
-            seen = false;
+          if (!reply || reconciliation)
+            reply = await resolveStoredReply(native, id, row, retryLater);
+          if (closed || !reply) return;
           // Like an upload, a reconciliation notice must not be repeated after an ambiguous send.
           if (
             reconciliation &&
             !db.prepare("INSERT OR IGNORE INTO legacy_notice_attempts VALUES(?)").run(id).changes
           )
             return;
-          await reply(row.text, (ref) => {
-            confirmed =
-              !seen &&
-              ref.channel === row.office &&
-              typeof ref.message === "string" &&
-              ref.message.trim()
-                ? ref.message
-                : undefined;
-            seen = true;
-          });
+          const confirmed = await sendForConfirmation(reply, row.text, row.office);
           if (!closed)
             transaction(() => {
               acknowledgeReply(db, id, confirmed);

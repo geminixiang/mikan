@@ -167,6 +167,7 @@ export function createConversationRuntime<H, C>(
 }
 
 class ConversationRuntimeImpl implements ConversationRuntime {
+  private readonly stagedInstances = new WeakMap<RunSessionOptions["context"]["message"], string>();
   private readonly submissions = new WeakMap<ConversationState, SubmitSessionTurn>();
   private readonly sessions = new SessionLifecycle();
   private readonly chatSessionManager = new ChatHistorySync({ isCommandText });
@@ -200,6 +201,16 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           } finally {
             fileOrigins.delete(message);
           }
+          const instance = this.stagedInstances.get(message);
+          if (!instance || !message.requestId) return false;
+          const history = admittedSessionHistory(message, event.address, message.sessionKey);
+          if (!history) return false;
+          const submission = await SessionStore.receiptSubmission(
+            history.sessionStorage(),
+            message.sessionKey,
+            message.requestId,
+          );
+          return submission?.instance === instance && submission.admitted;
         },
         claim,
         bindOffice
@@ -626,14 +637,28 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         },
         history,
       );
-      const delivery = publicAdmission(context.message)?.slackDelivery;
-      if (history && delivery && this.options.registerSlackSubmission) {
-        const original = await SessionStore.engineRegistration(
-          history.sessionStorage(),
-          sessionKey,
-        );
-        if (!original) throw new Error("Missing original Slack session instance");
-        this.options.registerSlackSubmission(delivery, sessionKey, original.instance);
+      const admission = publicAdmission(context.message);
+      const delivery = admission?.slackDelivery;
+      if (
+        history &&
+        (admission?.stagedAttachments || (delivery && this.options.registerSlackSubmission))
+      ) {
+        const original =
+          admission?.stagedAttachments && context.message.requestId
+            ? await SessionStore.receiptSubmission(
+                history.sessionStorage(),
+                sessionKey,
+                context.message.requestId,
+              )
+            : await SessionStore.engineRegistration(history.sessionStorage(), sessionKey);
+        if (original && "admitted" in original && original.admitted)
+          throw new Error("Attachment request already submitted");
+        if (delivery && this.options.registerSlackSubmission) {
+          if (!original) throw new Error("Missing original Slack session instance");
+          this.options.registerSlackSubmission(delivery, sessionKey, original.instance);
+        }
+        if (original && admission?.stagedAttachments)
+          this.stagedInstances.set(context.message, original.instance);
       }
       const update = await this.chatSessionManager.readSessionUpdate({
         chat: history?.chat,

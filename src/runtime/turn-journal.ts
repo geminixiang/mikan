@@ -80,6 +80,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS schedule_bindings(id TEXT PRIMARY KEY,work TEXT NOT NULL,due TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE,label TEXT NOT NULL, UNIQUE(schedule,due));
+  CREATE TABLE IF NOT EXISTS personal_failures(work TEXT PRIMARY KEY, reason TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS public_jobs(id TEXT PRIMARY KEY,target TEXT NOT NULL,command TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0);
@@ -456,15 +457,31 @@ function registrations(
   };
 }
 function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
+  type Reason = "blocked" | "stale" | "absent" | "invalid" | "unknown";
+  function recordPersonalFailure(reason: Reason) {
+    if (current())
+      db.prepare(
+        `INSERT INTO personal_failures VALUES(?,?) ON CONFLICT(work) DO UPDATE SET reason=excluded.reason WHERE excluded.reason='unknown'`,
+      ).run(work, reason);
+  }
+  function personalFailure(): Reason | "confirmed" | undefined {
+    if (!current()) return;
+    const effect = (state: string) =>
+      !!db
+        .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state=? LIMIT 1")
+        .get(work, state);
+    if (effect("claimed")) return "unknown";
+    const reason = db
+      .prepare("SELECT reason FROM personal_failures WHERE work=?")
+      .get(work)?.reason;
+    if (reason === undefined) return;
+    if (reason !== "blocked" && reason !== "stale" && reason !== "absent" && reason !== "invalid")
+      return "unknown";
+    return effect("acknowledged") ? "confirmed" : reason;
+  }
   return {
-    hasUnconfirmedPersonalDispatch() {
-      return (
-        current() &&
-        !!db
-          .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state='claimed' LIMIT 1")
-          .get(work)
-      );
-    },
+    recordPersonalFailure,
+    personalFailure,
     stagePersonalOperation(task: number, action: string, generation: string, input: string) {
       if (!current() || !Number.isSafeInteger(task) || task < 0 || !generation || !action)
         return undefined;
@@ -508,8 +525,13 @@ function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
             .get(...binding)?.generation;
           return typeof stored === "string" ? stored : undefined;
         },
-        claim: () => advance("prepared", "claimed"),
+        claim: () => !personalFailure() && advance("prepared", "claimed"),
         acknowledge: () => advance("claimed", "acknowledged"),
+        refuse: (reason: Reason) =>
+          transaction(() => {
+            advance("claimed", "refused");
+            recordPersonalFailure(reason);
+          }),
       });
     },
   };
@@ -1114,31 +1136,18 @@ function publicFailureOutbox(
     });
   };
 }
-function journalOperations<H>({
-  publicFileReceipt,
-  file,
-  readNativeClick,
-  connectOutbox,
-  stagePublic,
-  schedules,
-  facts,
+function publicClaims({
   db,
-  epoch,
-  lease,
   isClosed,
-  markClosed,
   transaction,
-  bind,
-}: JournalOperations<H>) {
-  const insert = turnWriter({ db, epoch, bind });
-  const fireContext = { db, transaction, isClosed, insert, schedules };
-  reportInterruptedFires({ db, transaction, schedules });
+  stagePublic,
+}: Pick<JournalOperations, "db" | "isClosed" | "transaction" | "stagePublic">) {
   function claimPublic(id: string, slack?: SlackAdmission): boolean;
   function claimPublic(
     id: string,
     slack?: SlackAdmission,
     staging?: PublicFailureDestination,
-  ): boolean | ((complete: boolean) => boolean);
+  ): boolean | ReturnType<typeof stagePublic>;
   function claimPublic(id: string, slack?: SlackAdmission, staging?: PublicFailureDestination) {
     if (isClosed()) return false;
     if (slack) {
@@ -1159,6 +1168,27 @@ function journalOperations<H>({
         stagePublic(replyId, publicDestination(staging), incompleteAttachmentNotice),
     );
   }
+  return claimPublic;
+}
+function journalOperations<H>({
+  publicFileReceipt,
+  file,
+  readNativeClick,
+  connectOutbox,
+  stagePublic,
+  schedules,
+  facts,
+  db,
+  epoch,
+  lease,
+  isClosed,
+  markClosed,
+  transaction,
+  bind,
+}: JournalOperations<H>) {
+  const insert = turnWriter({ db, epoch, bind });
+  const fireContext = { db, transaction, isClosed, insert, schedules };
+  reportInterruptedFires({ db, transaction, schedules });
   return Object.freeze({
     connectOutbox,
     async attachBytes(
@@ -1180,7 +1210,7 @@ function journalOperations<H>({
     ...noticeAdmissions({ db, transaction, isClosed }),
     ...slackReceiptJournal(db),
     publicFailure: publicFailureOutbox(db, isClosed, connectOutbox),
-    claimPublic,
+    claimPublic: publicClaims({ db, isClosed, transaction, stagePublic }),
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() &&

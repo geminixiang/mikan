@@ -1253,6 +1253,29 @@ export class SlackMessagingBot implements MessagingBot {
       );
   }
 
+  #messageAttachments(input: SlackInput) {
+    const receipt = this.#liveMessages.get(input);
+    const enter = this.#withIntake;
+    return {
+      hasAttachments: !!receipt?.files.length,
+      materialize: async () => {
+        if (!enter || !receipt || this.stopped || this.teamId !== receipt.installation)
+          throw new Error("Inactive Slack receipt");
+        if (!receipt.files.length) return [];
+        const handle = Object.freeze({});
+        this.#liveMessages.set(handle, receipt);
+        try {
+          const staged = await enter(handle, (scope) => scope.stageFiles());
+          return staged.failed.length || staged.saved.length !== receipt.files.length
+            ? undefined
+            : staged.saved;
+        } finally {
+          this.#liveMessages.delete(handle);
+        }
+      },
+    };
+  }
+
   async #handleInput(input: SlackInput, claim: SlackReceiptClaim): Promise<void> {
     const receipts = this.receipts(input.channel);
     if (
@@ -1300,10 +1323,6 @@ export class SlackMessagingBot implements MessagingBot {
       return {
         decision: outcome,
         state: runState,
-        staged:
-          outcome !== "record" && runState === "unseen" && event.files?.length
-            ? await scope.stageFiles()
-            : undefined,
         queueKey:
           outcome !== "record" && input.thread && (await scope.threadExists())
             ? event.sessionKey
@@ -1312,7 +1331,7 @@ export class SlackMessagingBot implements MessagingBot {
         history: this.#replyHistory.forTarget(scope),
       };
     });
-    const { decision, replyMode, history, queueKey, state, staged } = admitted;
+    const { decision, replyMode, history, queueKey, state } = admitted;
     if (decision === "record") {
       receipts.finish(input.id, "record");
       return;
@@ -1325,7 +1344,6 @@ export class SlackMessagingBot implements MessagingBot {
     }
     if (input.delivery === "history")
       log.logInfo(`[${input.channel}] Answering ${input.ts}, missed while mikan was not running`);
-    const installation = this.teamId;
     await this.processSlackMessageIntake({
       event,
       commitPublic: this.#publicReceipt?.({
@@ -1336,18 +1354,11 @@ export class SlackMessagingBot implements MessagingBot {
         type: event.type,
         occurrence: input.ts,
         nativeId: input.ts,
-        hasAttachments: !!event.files?.length,
+        ...this.#messageAttachments(input),
         nativeHumanInput: input.authority === "own_message" ? true : undefined,
         actor: input.user,
         actorName: this.getUser(input.user)?.userName,
         text: input.text,
-        materialize: async () => {
-          if (this.stopped || this.teamId !== installation)
-            throw new Error("Inactive Slack receipt");
-          return staged && (staged.failed.length || staged.saved.length !== event.files?.length)
-            ? undefined
-            : (staged?.saved ?? []);
-        },
         bot: this,
         responder: createSlackResponder(event, this, { replyMode, history }),
       }),

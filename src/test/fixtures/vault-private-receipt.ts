@@ -104,5 +104,26 @@ export async function privateReceiptFixture(dir: string) {
     await close();
     journal.close();
   });
-  return { journal, actual: first, another, close, postedButtons, messages };
+  async function restart() {
+    journal.close();
+    const reopened = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
+    try {
+      await mountLiveReceipts({
+        ...createIdentity({
+          evidence: source.evidence,
+          hostRecords: reopened.facts,
+          clock: Date.now,
+        }),
+        source: { ...source, install() {} },
+        journal: reopened,
+        queue() {},
+        consume: async () => {
+          throw Error("Terminal work must not resume");
+        },
+      });
+    } finally {
+      reopened.close();
+    }
+  }
+  return { journal, actual: first, another, close, restart, postedButtons, messages };
 }

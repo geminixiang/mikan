@@ -307,7 +307,7 @@ test("reopen immediately after incomplete DM admission never runs the incomplete
   expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function));
 });
 
-test.each(["peer-a", "reassigned"])(
+test.each(["peer-a", "reassigned", "offline"])(
   "restart after a claimed personal write: only the original peer %s can receive reconciliation",
   async (peer) => {
     const initial = boot(),
@@ -324,6 +324,7 @@ test.each(["peer-a", "reassigned"])(
       encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
     })!;
     expect(work.stagePersonalOperation(1, "example.write", "generation", "{}")?.claim()).toBe(true);
+    work.recordPersonalFailure("invalid");
     initial.close();
     const journal = boot(),
       reply = vi.fn(async (_text: string) => {}),
@@ -350,7 +351,7 @@ test.each(["peer-a", "reassigned"])(
       consume,
     });
     expect(reply).not.toHaveBeenCalled();
-    available = peer;
+    available = peer === "offline" ? undefined : peer;
     const outbox = journal.connectOutbox(recovery);
     await outbox.retry();
     await outbox.retry();
@@ -359,6 +360,18 @@ test.each(["peer-a", "reassigned"])(
       peer === "peer-a"
         ? ["Check the provider state or ask the operator to reconcile the action before retrying."]
         : [],
+    );
+    journal.close();
+    const returned = boot().connectOutbox({
+      platform: "slack",
+      installation: receipt.installation,
+      locate: async () => ({ peer: "peer-a", reply }),
+    });
+    await returned.retry();
+    await returned.retry();
+    expect(reply).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("reconcile the action"),
+      expect.any(Function),
     );
   },
 );
