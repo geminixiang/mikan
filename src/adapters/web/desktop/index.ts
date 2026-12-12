@@ -5,7 +5,6 @@ import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as log from "../../../log.js";
 import type { OfficeDesktop } from "../../../sandbox/desktop.js";
-import { errorMessage } from "../../../unknown-values.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import { renderDesktopPage } from "./page.js";
 import type { DesktopToken } from "./types.js";
@@ -140,8 +139,8 @@ export async function handleDesktopUpgrade(
   let started: Awaited<ReturnType<OfficeDesktop["start"]>>;
   try {
     started = await options.desktop.start(token.containerKey);
-  } catch (error) {
-    log.logWarning("Desktop start failed", errorMessage(error));
+  } catch {
+    log.logWarning("Desktop start failed");
     refuse(socket, 503, "Service Unavailable");
     return true;
   }
