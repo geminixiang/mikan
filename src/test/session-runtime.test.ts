@@ -194,6 +194,28 @@ async function sessionText(key: string): Promise<string> {
 }
 
 describe("ConversationRuntime handleEvent", () => {
+  test("Pi receives display data without platform control policy or platform service callbacks", async () => {
+    const runner = fakeRunner(),
+      runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    const { event, context } = makeEventAndContext("1000.013");
+    const service = vi.fn();
+    Object.assign((context.platform = { ...context.platform }), {
+      trustModel: "open-trigger",
+      continuesInterruptedRuns: true,
+      service,
+      channels: [{ id: "C123", name: "here", service }],
+      users: [{ id: "U1", userName: "peer", displayName: "Peer", service }],
+    });
+    await runtime.handleEvent(event, bot, context);
+    const display = vi.mocked(runner.run).mock.calls[0]![2];
+    expect(display).not.toHaveProperty("trustModel");
+    expect(display).not.toHaveProperty("continuesInterruptedRuns");
+    expect(display).not.toHaveProperty("service");
+    expect(display.channels).toEqual([{ id: "C123", name: "here" }]);
+    expect(display.users).toEqual([{ id: "U1", userName: "peer", displayName: "Peer" }]);
+    await runtime.shutdown();
+  });
+
   test("a channel /new commit cannot take another office or sibling session", async () => {
     const { channelCommit } = await admittedRuntime();
     await createSession();

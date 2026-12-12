@@ -810,13 +810,21 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     };
     const signal = state.turnCancellation?.signal;
     if (!signal) throw new Error("No active turn");
+    const display = {
+      name: platform.name,
+      formattingGuide: platform.formattingGuide,
+      channels: platform.channels.map(({ id, name }) => ({ id, name })),
+      users: platform.users.map(({ id, userName, displayName }) => ({ id, userName, displayName })),
+      showsSuggestedReplies: platform.showsSuggestedReplies === true,
+      diagnostics: { showUsageSummary: platform.diagnostics?.showUsageSummary === true },
+    };
     const bind = this.options.withRunPublisher;
     try {
       return await (bind
         ? bind(state.address, state.sessionKey, (emit) =>
-            state.runner.run(message, sink, platform, emit, signal),
+            state.runner.run(message, sink, display, emit, signal),
           )
-        : state.runner.run(message, sink, platform, undefined, signal));
+        : state.runner.run(message, sink, display, undefined, signal));
     } finally {
       live = false;
     }
