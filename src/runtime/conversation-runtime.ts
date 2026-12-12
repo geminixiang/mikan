@@ -108,11 +108,6 @@ async function collectedReply(
       replaceResponse: async (text) => {
         response = text;
       },
-      deleteResponse: async () => {
-        response = "";
-      },
-      setTyping: async () => {},
-      setWorking: async () => {},
       respondDiagnostic: async () => {},
       uploadFile: async () => {
         throw new Error("No receipt-bound attachment upload");
@@ -732,18 +727,37 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
-  private executeRunner(
+  private async executeRunner(
     state: ConversationState,
     message: ConversationMessage,
     responder: RunSessionOptions["context"]["responder"],
     platform: RunSessionOptions["context"]["platform"],
   ) {
+    let live = true;
+    const duringTurn =
+      <A extends unknown[]>(send: (...args: A) => Promise<void>) =>
+      async (...args: A) => {
+        if (!live || state.stopRequested) throw new Error("Turn presentation retired");
+        await send.apply(responder, args);
+      };
+    const sink = {
+      showsPartialAnswer: responder.showsPartialAnswer,
+      respond: duringTurn(responder.respond),
+      replaceResponse: duringTurn(responder.replaceResponse),
+      respondDiagnostic: duringTurn(responder.respondDiagnostic),
+      uploadFile: duringTurn(responder.uploadFile),
+      react: responder.react ? duringTurn(responder.react) : undefined,
+    };
     const bind = this.options.withRunPublisher;
-    return bind
-      ? bind(state.address, state.sessionKey, (emit) =>
-          state.runner.run(message, responder, platform, emit),
-        )
-      : state.runner.run(message, responder, platform);
+    try {
+      return await (bind
+        ? bind(state.address, state.sessionKey, (emit) =>
+            state.runner.run(message, sink, platform, emit),
+          )
+        : state.runner.run(message, sink, platform));
+    } finally {
+      live = false;
+    }
   }
   private async createCurrentRunner(
     options: SessionStateOptions,

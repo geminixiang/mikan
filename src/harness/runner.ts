@@ -8,11 +8,7 @@ import { createHistoryTool } from "./tools/history.js";
 import { withSecretRedaction } from "./tools/secret-redaction.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type {
-  ConversationMessage,
-  ConversationResponder,
-  MessagingInfo,
-} from "../runtime/types.js";
+import type { ConversationMessage, MessagingInfo } from "../runtime/types.js";
 import type { PlatformName } from "../office/types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import type {
@@ -24,7 +20,7 @@ import type {
   RunnerSessionState,
   MikanToolContext,
 } from "./types.js";
-import type { CreateRunnerOptions, PiAgentWrapper } from "./types.js";
+import type { TurnResponder, CreateRunnerOptions, PiAgentWrapper } from "./types.js";
 import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
 import { eventRunName, isEventRunId } from "../events/index.js";
@@ -53,7 +49,7 @@ import * as log from "../log.js";
 
 interface PrepareRunParams {
   message: ConversationMessage;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   platform: MessagingInfo;
   office: Office;
   execution: RunnerExecutionContext;
@@ -183,7 +179,7 @@ interface PreparedTurnParams {
   prepared: PreparedRunContext;
   presentation: RunPresentation;
   message: ConversationMessage;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   platform: MessagingInfo;
   runState: RunnerSessionState;
   session: MikanAgentSession;

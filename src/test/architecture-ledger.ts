@@ -208,7 +208,6 @@ export const LEDGER: LedgerCause[] = [
       "The Pi driver rebuilds the turn, history, and office context from Run and Office types, keys, and sync helpers",
     exit: "Run supplies the accepted turn context, history view, and binding",
     keys: [
-      "import src/harness/presenter.ts -> src/runtime/types.ts#ConversationResponder",
       "import src/harness/presenter.ts -> src/settings/index.ts#resolveConversationSettings",
       "import src/harness/prompt.ts -> src/office/types.ts#Office",
       "import src/harness/prompt.ts -> src/office/types.ts#WorkspaceProjection",
@@ -219,7 +218,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/harness/runner.ts -> src/office/types.ts#Office",
       "import src/harness/runner.ts -> src/office/types.ts#PlatformName",
       "import src/harness/runner.ts -> src/runtime/types.ts#ConversationMessage",
-      "import src/harness/runner.ts -> src/runtime/types.ts#ConversationResponder",
       "import src/harness/runner.ts -> src/runtime/types.ts#MessagingInfo",
       "import src/harness/runner.ts -> src/sessions/session-key.ts#conversationIdOf",
       "import src/harness/runner.ts -> src/sessions/session-key.ts#isThreadSessionKey",
@@ -236,7 +234,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/harness/tools/history.ts -> src/sessions/session-key.ts#threadSuffixOf",
       "import src/harness/tools/index.ts -> src/office/index.ts#officeKey",
       "import src/harness/tools/types.ts -> src/runtime/types.ts#ConversationMessage",
-      "import src/harness/tools/types.ts -> src/runtime/types.ts#ConversationResponder",
       "import src/harness/types.ts -> src/office/types.ts#Office",
       "import src/harness/types.ts -> src/office/types.ts#PlatformName",
       "import src/harness/types.ts -> src/office/types.ts#WorkspaceProjection",

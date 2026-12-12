@@ -333,6 +333,20 @@ describe("ConversationRuntime handleEvent", () => {
     }
   });
 
+  test("turn presentation cannot control the adapter lifecycle or publish after settlement", async () => {
+    const runner = fakeRunner();
+    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    const { event, context } = makeEventAndContext("1000.001");
+    await runtime.runSession({ event, bot, context });
+    const [, sink] = vi.mocked(runner.run).mock.calls[0]!;
+    expect(sink).not.toHaveProperty("setWorking");
+    expect(sink).not.toHaveProperty("setTyping");
+    expect(sink).not.toHaveProperty("deleteResponse");
+    await expect(sink.replaceResponse("late")).rejects.toThrow(/retired/i);
+    expect(context.responder.replaceResponse).not.toHaveBeenCalled();
+    await runtime.shutdown();
+  });
+
   test("runner construction cannot read another office through the history service or inspect the thread root record", async () => {
     const runner = fakeRunner();
     const create = fakeRunnerFactory(runner);

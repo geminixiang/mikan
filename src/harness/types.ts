@@ -40,7 +40,7 @@ export interface BuildSystemPromptOptions {
 }
 
 export interface RunnerSessionState {
-  responder: ConversationResponder | null;
+  responder: TurnResponder | null;
   logCtx: {
     conversationId: string;
     userName?: string;
@@ -80,7 +80,7 @@ export interface RunnerSessionState {
 export interface UsageReportContext {
   session: MikanAgentSession;
   runState: RunnerSessionState;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   platform: MessagingInfo;
   model: Model<Api>;
   sessionConversation: string;
@@ -104,7 +104,7 @@ export interface RunPresentation {
 }
 
 export interface RunPresentationContext {
-  responder: ConversationResponder;
+  responder: TurnResponder;
   sessionConversation: string;
   userName: string | undefined;
   sessionUuid: string;
@@ -348,6 +348,15 @@ export type CompactOutcome =
   | { compacted: false }
   | { compacted: true; tokensBefore: number; tokensAfter: number };
 
+export type TurnResponder = Pick<
+  ConversationResponder,
+  | "respond"
+  | "replaceResponse"
+  | "respondDiagnostic"
+  | "react"
+  | "uploadFile"
+  | "showsPartialAnswer"
+>;
 export interface PiAgentWrapper {
   compact(instructions?: string): Promise<CompactOutcome>;
   syncChatHistory(
@@ -355,7 +364,7 @@ export interface PiAgentWrapper {
   ): Promise<void>;
   run(
     message: ConversationMessage,
-    responder: ConversationResponder,
+    responder: TurnResponder,
     platform: MessagingInfo,
     publishRunEvent?: RunEventListener,
   ): Promise<{ stopReason: string; errorMessage?: string }>;
