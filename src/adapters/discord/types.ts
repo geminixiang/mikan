@@ -17,6 +17,7 @@ import type { DiscordMessagingBot } from "./bot.js";
 import type { IncomingAttachment, RunAnswer } from "../../office/types.js";
 
 export interface DiscordEvent extends NativeEvent {
+  parentMessageId?: string;
   type: "mention" | "dm";
   userName?: string;
 }

@@ -320,7 +320,7 @@ export function bindPublicRun<H>(
         conversationId: conversation,
         conversationKind: kind,
         messageId: occurrence,
-        threadTs: thread,
+        threadTs: thread ?? facts.parentMessageId,
         persistentTopLevel: type === "session_view" || platform !== "telegram",
         scopeDirectThreads: type === "session_view" || platform === "slack",
       });

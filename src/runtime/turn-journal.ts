@@ -166,6 +166,7 @@ export function startTurnJournal<H>(
 }
 
 interface PublicFailureDestination {
+  parentMessageId?: string;
   kind: string;
   type: string;
   actor: string;
@@ -978,22 +979,32 @@ function admittedResetKey(text: string, anchor: Anchor) {
     : anchor.privateOfficeId;
 }
 
+function publicFailureRoute(facts: PublicFailureDestination) {
+  if (facts.platform !== "discord") return "shared";
+  if (facts.thread) return "discord-thread";
+  return facts.parentMessageId ? "discord-parent-message" : "shared";
+}
 function publicFailureOutbox(
   db: DatabaseSync,
   isClosed: () => boolean,
   connectOutbox: JournalOperations["connectOutbox"],
 ) {
   return async function (facts: PublicFailureDestination, notice?: string) {
-    const { platform, installation, conversation: office, thread, occurrence, nativeId } = facts;
+    const { platform, installation, conversation: office, occurrence, nativeId } = facts;
+    const thread = facts.thread ?? facts.parentMessageId;
     const delivery = JSON.stringify([platform, installation, office, nativeId]);
     if (isClosed() || !db.prepare("SELECT 1 FROM public_occurrences WHERE id=?").get(delivery))
       return;
     const id = "public-start:" + delivery;
     const peer =
       facts.kind === "shared" && ["message", "mention"].includes(facts.type)
-        ? "shared"
+        ? publicFailureRoute(facts)
         : JSON.stringify([facts.kind, facts.type, facts.actor]);
     if (notice === undefined) {
+      if (peer === "discord-thread" || peer === "discord-parent-message")
+        db.prepare(
+          "UPDATE replies SET peer=? WHERE id=? AND peer='shared' AND occurrence=? AND thread=?",
+        ).run(peer, id, occurrence, thread ?? null);
       if (
         !db
           .prepare("SELECT 1 FROM replies WHERE id=? AND peer=? AND occurrence=? AND thread IS ?")

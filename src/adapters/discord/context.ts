@@ -23,7 +23,8 @@ export function createDiscordResponder(
   const conversationId = event.address.conversationId;
   const channelId = conversationId;
   const threadTargetId = isDiscordMessageReference(event.thread_ts) ? event.thread_ts : undefined;
-  const replyTargetId = isDiscordMessageReference(event.ts) ? event.ts : undefined;
+  const replyTargetId =
+    event.parentMessageId ?? (isDiscordMessageReference(event.ts) ? event.ts : undefined);
 
   const sessionKey = persistentTopLevelSessionKey(event);
 
@@ -69,7 +70,9 @@ export function createDiscordResponder(
     logBotResponse: (text, id) =>
       office?.logResponse({ text, ts: id, answer: { replyTo: event.ts, sessionKey } }),
     uploadFile: (filePath, title) => bot.uploadFile(channelId, filePath, title),
-    react: replyTargetId ? (emoji) => bot.addReaction(channelId, replyTargetId, emoji) : undefined,
+    react: isDiscordMessageReference(event.ts)
+      ? (emoji) => bot.addReaction(channelId, event.ts, emoji)
+      : undefined,
   });
 
   return responder;

@@ -288,6 +288,7 @@ export type NoticeLookup = (actual: RegisteredDestination) => NoticeRegistration
 export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestination) => Deliver;
 
 export interface PublicInput {
+  parentMessageId?: string;
   nativeHumanInput?: true;
   conversation: string;
   thread?: string;
@@ -424,7 +425,7 @@ export interface MessagingEventHandler {
     address: OfficeAddress,
     sessionKey: string,
     bot: MessagingBot,
-    replyThreadTs?: string,
+    replyTarget?: string | ((text: string) => Promise<string>),
   ): Promise<void>;
   forceStop(address: OfficeAddress, sessionKey: string): void;
 }

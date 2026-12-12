@@ -202,6 +202,7 @@ export interface MessageIntakeOptions<TEvent extends NativeEvent> {
   eventBase: TEvent;
   addressed: boolean;
   magicWord: MagicWordIntakeOptions;
+  replyToParentMessage?(text: string): Promise<string>;
   busyPolicy: "queue" | "reject";
   processAttachments: () => Promise<PublishedAttachment[]>;
   queueKey: string;

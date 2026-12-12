@@ -82,13 +82,15 @@ async function handleStopMagicWord<TEvent extends NativeEvent>(
   }
 
   if (target) {
-    if (eventBase.thread_ts) {
-      await handler.handleStop(address, target, bot, eventBase.thread_ts);
+    const replyTarget = options.replyToParentMessage ?? eventBase.thread_ts;
+    if (replyTarget) {
+      await handler.handleStop(address, target, bot, replyTarget);
     } else {
       await handler.handleStop(address, target, bot);
     }
   } else if (magicWord.addressed) {
-    if (eventBase.thread_ts && bot.postInThread) {
+    if (options.replyToParentMessage) await options.replyToParentMessage(formatNothingRunning(bot));
+    else if (eventBase.thread_ts && bot.postInThread) {
       await bot.postInThread(conversationId, eventBase.thread_ts, formatNothingRunning(bot));
     } else {
       await bot.postMessage(conversationId, formatNothingRunning(bot));

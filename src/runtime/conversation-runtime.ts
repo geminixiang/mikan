@@ -436,13 +436,16 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     address: OfficeAddress,
     sessionKey: string,
     bot: MessagingBot,
-    replyThreadTs?: string,
+    replyTarget?: string | ((text: string) => Promise<string>),
   ): Promise<void> {
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-    const post = (text: string) =>
-      replyThreadTs && bot.postInThread
-        ? bot.postInThread(address.conversationId, replyThreadTs, text)
-        : bot.postMessage(address.conversationId, text);
+    const post =
+      typeof replyTarget === "function"
+        ? replyTarget
+        : (text: string) =>
+            replyTarget && bot.postInThread
+              ? bot.postInThread(address.conversationId, replyTarget, text)
+              : bot.postMessage(address.conversationId, text);
     const state = this.sessions.get(address, sessionKey);
     if (!state?.running) {
       await post(formatNothingRunning(bot));

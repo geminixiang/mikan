@@ -273,14 +273,9 @@ export class DiscordMessagingBot implements MessagingBot {
     });
   }
 
-  async postInThread(channelId: string, threadOrMessageId: string, text: string): Promise<string> {
-    const thread = await this.client.channels.fetch(threadOrMessageId).catch((err: unknown) => {
-      if (typeof err === "object" && err !== null && "code" in err && err.code === 10003)
-        return null;
-      throw err;
-    });
-    if (!thread) return this.postReply(channelId, threadOrMessageId, text);
-    if (!thread.isThread() || thread.parentId !== channelId || thread.id !== threadOrMessageId)
+  async postInThread(channelId: string, threadId: string, text: string): Promise<string> {
+    const thread = await this.client.channels.fetch(threadId);
+    if (!thread?.isThread() || thread.parentId !== channelId || thread.id !== threadId)
       throw new Error("Discord reply thread does not match its channel");
     return discordRetry(async () => {
       const sent = await thread.send(discordTextPayload(text));
@@ -772,9 +767,8 @@ export class DiscordMessagingBot implements MessagingBot {
     const isDM = msg.channel.type === ChannelType.DM;
     const isInThread = msg.channel.isThread();
     const referencedMsgId = msg.reference?.messageId;
-    const isThreadReply = isInThread || !!referencedMsgId;
     const isMentioned = msg.mentions.users.has(this.botUserId ?? "");
-    const addressed = isDM || isMentioned || isThreadReply;
+    const addressed = isDM || isMentioned || isInThread || !!referencedMsgId;
 
     const context = await this.#resolveConversationContext({
       channelId: msg.channelId,
@@ -785,8 +779,7 @@ export class DiscordMessagingBot implements MessagingBot {
     });
     if (!context) return;
     const { conversationId, threadTs } = context;
-    const userId = msg.author.id;
-    const userName = msg.author.username;
+    const { id: userId, username: userName } = msg.author;
     const msgId = msg.id;
 
     const conversationKind = isDM ? "direct" : "shared";
@@ -805,7 +798,8 @@ export class DiscordMessagingBot implements MessagingBot {
       address: createOfficeAddress("discord", conversationId),
       conversationKind,
       ts: msgId,
-      thread_ts: threadTs,
+      thread_ts: isInThread ? threadTs : undefined,
+      parentMessageId: isInThread ? undefined : referencedMsgId,
       sessionKey,
       user: userId,
       userName,
@@ -836,7 +830,8 @@ export class DiscordMessagingBot implements MessagingBot {
     await processMessageIntake({
       commitPublic: this.#publicReceipt?.({
         conversation: conversationId,
-        thread: threadTs,
+        thread: eventBase.thread_ts,
+        parentMessageId: eventBase.parentMessageId,
         kind: conversationKind,
         type: eventBase.type,
         occurrence: msgId,
@@ -855,6 +850,9 @@ export class DiscordMessagingBot implements MessagingBot {
       eventBase,
       addressed,
       magicWord: { addressed, scopeFallback: "top-level" },
+      replyToParentMessage: eventBase.parentMessageId
+        ? (text) => this.postReply(conversationId, eventBase.parentMessageId!, text)
+        : undefined,
       busyPolicy: "queue",
       processAttachments: async () => [],
       queueKey: sessionKey,

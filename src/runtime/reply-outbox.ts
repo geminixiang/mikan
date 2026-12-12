@@ -108,6 +108,21 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
     };
   };
 }
+function sharedFailureReply(
+  native: DestinationLookup,
+  peer: unknown,
+  office: string,
+  thread: string | null,
+  occurrence: string,
+): Reply | undefined {
+  const deliver = native.deliverSharedFailure;
+  if (!deliver) return;
+  if (native.platform === "discord" && thread !== null) {
+    if (peer === "discord-parent-message") return (text) => deliver(office, null, thread, text);
+    if (peer !== "discord-thread") return;
+  } else if (peer !== "shared") return;
+  return (text) => deliver(office, thread, occurrence, text);
+}
 export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => void) => void) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
@@ -152,10 +167,8 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
             )
               return;
             if (id.startsWith("public-start:")) {
-              const { office, thread, occurrence } = row;
-              const deliver = native.deliverSharedFailure;
-              if (row.peer !== "shared" || !deliver) return;
-              reply = (text) => deliver(office, thread, occurrence, text);
+              reply = sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
+              if (!reply) return;
             } else
               reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
             if (!reply) {
