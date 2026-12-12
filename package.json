@@ -137,7 +137,8 @@
     "vitest": {
       "config": [
         ".config/vitest.config.ts",
-        ".config/vitest.e2e.config.ts"
+        ".config/vitest.e2e.config.ts",
+        "src/test/fixtures/secret-egress/vitest.config.ts"
       ]
     }
   }
