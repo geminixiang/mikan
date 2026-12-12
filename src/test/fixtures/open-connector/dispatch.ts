@@ -89,6 +89,8 @@ export function openConnectorFixture(
       bearer === (credentials?.admin ?? adminToken)
     )
       return Response.json({ success: true, data: [], meta: {} });
+    if (pathname === "/v1/actions" || pathname.startsWith("/v1/git/"))
+      return new Response(null, { status: settings.independentAuth || tokens.size ? 401 : 200 });
     if (pathname.startsWith("/api/")) {
       if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
       if (pathname === "/api/connections" && request.method === "GET") return Response.json([]);

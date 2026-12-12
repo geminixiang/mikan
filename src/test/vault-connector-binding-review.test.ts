@@ -145,6 +145,9 @@ test("startup requires rejection of an invalid bearer, not just a missing Author
   const { config, oc, fetch, issued } = setup(false);
   const probes: (string | null)[] = [];
   fetch.mockImplementation(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/v1/actions" || path.startsWith("/v1/git/"))
+      return new Response(null, { status: 401 });
     if (String(url) !== endpoint) return oc.fetch(url, init);
     const auth = new Headers(init?.headers).get("authorization");
     probes.push(auth);

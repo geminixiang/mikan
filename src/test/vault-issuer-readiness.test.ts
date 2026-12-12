@@ -15,6 +15,35 @@ const virtuals = Array.from({ length: 32 }, (_, i) => ({
   virtual: true,
   default: true,
 }));
+test.each(["/v1/actions", "/v1/git/"])(
+  "one route returning a non-401 fences startup: %s",
+  async (prefix) => {
+    for (const status of [200, 302, 403, 404, 500]) {
+      const oc = openConnectorFixture();
+      let hits = 0;
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const req = new Request(input, init);
+        if (new URL(req.url).pathname.startsWith(prefix) && !req.headers.has("authorization")) {
+          hits++;
+          expect(req.redirect).toBe("error");
+          return new Response(null, { status });
+        }
+        return oc.fetch(req);
+      };
+      await expect(
+        prepareOpenConnector({
+          issuerIdentity: "fixture",
+          endpoint,
+          adminToken,
+          fetch,
+          journalFiles: fixtureJournalFiles(),
+        }),
+      ).rejects.toThrow(/authentication/);
+      expect(hits).toBe(1);
+      expect(oc.dispatches).toEqual([]);
+    }
+  },
+);
 test("a departed provider invisible in the catalog still blocks startup", async () => {
   const f = issuer(0, () => virtuals, [{ id: "leftover", service: "removed" }]);
   await expect(f.start()).rejects.toThrow();

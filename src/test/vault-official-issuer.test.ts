@@ -6,6 +6,92 @@ import { officialIssuer } from "./fixtures/open-connector/official.js";
 import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
 const binary = process.env.MIKAN_TEST_OC_1_11_BINARY;
 const ip = process.env.MIKAN_TEST_OC_PRIVATE_ADDRESS;
+const protectedPaths = [
+  "/mcp",
+  "/v1/actions",
+  "/v1/git/github/readiness/acme/demo.git/info/refs?service=git-upload-pack",
+];
+test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
+  "official standalone %s zero-token and scoped-token authentication",
+  async (mode) => {
+    const oc = await officialIssuer(binary!, undefined, mode);
+    try {
+      const paths = new Set<string>();
+      const config = {
+        ...oc,
+        journalFiles: fixtureJournalFiles(),
+        fetch: async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+          const req = new Request(input, init);
+          if (!req.headers.has("authorization")) paths.add(new URL(req.url).pathname);
+          return fetch(req);
+        },
+      };
+      const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+      for (const path of protectedPaths) {
+        const reply = await fetch(oc.origin + path, {
+          method: path === "/mcp" ? "POST" : "GET",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: path === "/mcp" ? JSON.stringify(list) : undefined,
+          redirect: "error",
+        });
+        if (mode === "runtime_token") {
+          if (path === "/mcp") expect(reply.status).not.toBe(401);
+        } else expect(reply.status).toBe(401);
+        await reply.body?.cancel();
+      }
+      if (mode === "runtime_token") await expect(prepareOpenConnector(config)).rejects.toThrow();
+      else {
+        const deployment = await prepareOpenConnector(config);
+        const bind = () =>
+          bindOpenConnector({
+            deployment,
+            currentGrant: () => ({
+              ownerScope: "p2:" + "a".repeat(64),
+              version: "mode-control",
+              connectionIds: ["fixture"],
+              actions: [
+                {
+                  id: "sentry.list_organization_integrations",
+                  connectionId: "fixture",
+                  connectionName: "fixture",
+                },
+              ],
+            }),
+          });
+        if (mode === "oauth") await expect(bind()).rejects.toThrow();
+        else {
+          const handle = await bind();
+          expect(handle).toBeDefined();
+          await handle!.revoke();
+        }
+        expect([...paths]).toContain("/v1/actions");
+        expect(
+          [...paths].some((p) => p.startsWith("/v1/git/github/") && p.endsWith("/info/refs")),
+        ).toBe(true);
+      }
+      const create = await oc.request("/api/runtime-tokens", "POST", {
+        name: "fixture-mode-control",
+        scope: "p2:" + randomBytes(32).toString("hex"),
+        allowConnect: false,
+        allowedConnections: ["fixture"],
+        allowedActions: ["sentry.list_organization_integrations"],
+        allowedProxies: [],
+        allowedTriggers: [],
+      });
+      expect(create.ok).toBe(true);
+      const { token, record } = (await create.json()) as { token: string; record: { id: string } };
+      const check = await oc.request("/mcp", "POST", list, token);
+      expect(check.status).toBe(mode === "oauth" ? 401 : 200);
+      await check.body?.cancel();
+      expect((await oc.request("/api/runtime-tokens/" + record.id, "DELETE")).ok).toBe(true);
+    } finally {
+      await oc.close();
+    }
+  },
+);
 test.skipIf(!binary || !ip)(
   "official issuer denies cross-owner, same-owner wrong account/action and unscoped selectors without an upstream call",
   async () => {

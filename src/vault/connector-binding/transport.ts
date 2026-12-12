@@ -64,8 +64,18 @@ export type ConnectorDeployment = Readonly<{
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
+const authProbe = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+const protectedReads = [
+  "/v1/actions",
+  "/v1/git/github/readiness/acme/demo.git/info/refs?service=git-upload-pack",
+];
 const MAX_MCP_REQUEST_BYTES = 256 * 1024;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
+
+const requireDenied = (response: Response) => {
+  void response.body?.cancel().catch(() => undefined);
+  if (response.status !== 401) throw Error("OpenConnector runtime authentication is not enforced");
+};
 
 function connectorEndpoint(options: ConnectorEndpoint) {
   const { endpoint, adminToken, fetch: fetchFn = globalThis.fetch } = options;
@@ -121,17 +131,27 @@ function connectorEndpoint(options: ConnectorEndpoint) {
     url: url.href,
     admin,
     async checkAuthentication() {
-      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
       for (const token of [undefined, `oct_invalid-${randomUUID()}`]) {
-        const response = await mcpRequest(
-          body,
-          AbortSignal.timeout(10_000),
-          "runtime authentication probe",
-          token,
+        requireDenied(
+          await mcpRequest(
+            authProbe,
+            AbortSignal.timeout(10000),
+            "runtime authentication probe",
+            token,
+          ),
         );
-        if (response.body) void response.body.cancel().catch(() => undefined);
-        if (response.status !== 401)
-          throw new Error("OpenConnector runtime authentication is not enforced");
+        for (const path of protectedReads)
+          requireDenied(
+            await request(
+              new URL(path, origin),
+              {
+                method: "GET",
+                headers: token ? { Authorization: "Bearer " + token } : undefined,
+                signal: AbortSignal.timeout(10000),
+              },
+              "runtime authentication probe",
+            ),
+          );
       }
     },
     mcp(token: string, body: string, signal?: AbortSignal) {
@@ -361,6 +381,17 @@ async function mintScopedToken(
     ) {
       throw new Error("OpenConnector did not issue the requested scoped token");
     }
+    const probe = await json(
+      await endpoint.mcp(token, authProbe, AbortSignal.timeout(10000)),
+      "scoped authentication probe",
+    );
+    if (
+      !isRecord(probe) ||
+      probe.id !== 1 ||
+      !isRecord(probe.result) ||
+      !Array.isArray(probe.result.tools)
+    )
+      throw Error("OpenConnector did not accept the scoped runtime token");
     return {
       record,
       revoke: () => revoke(id),

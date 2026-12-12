@@ -12,7 +12,11 @@ const digests = new Map([
   ["linux-arm64", "5d83e8aa84a9c9ef96a43568001c70f0663bd0f253f30904adb1cf6157f04444"],
   ["linux-x64", "a90507a98ccdc08be458bc0904f11397daeda339e5841cc8058d852b0175bb41"],
 ]);
-export async function officialIssuer(binary: string, ca?: string) {
+export async function officialIssuer(
+  binary: string,
+  ca?: string,
+  mode: "runtime_token" | "oauth" | "mixed" = "mixed",
+) {
   if (
     createHash("sha256").update(readFileSync(binary)).digest("hex") !==
     digests.get(`${process.platform}-${process.arch}`)
@@ -37,7 +41,7 @@ export async function officialIssuer(binary: string, ca?: string) {
       OOMOL_CONNECT_DATA_DIR: dir,
       OOMOL_CONNECT_ADMIN_TOKEN: adminToken,
       OOMOL_CONNECT_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
-      OOMOL_CONNECT_OAUTH_AUTH_MODE: "mixed",
+      OOMOL_CONNECT_OAUTH_AUTH_MODE: mode,
       OOMOL_CONNECT_OAUTH_ENABLED: "true",
       OOMOL_CONNECT_OAUTH_ALLOW_DCR: "false",
       OOMOL_CONNECT_OAUTH_ALLOW_CIMD: "false",
