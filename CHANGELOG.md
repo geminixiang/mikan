@@ -11,6 +11,25 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.3]
+
+Overnight testing only. Do not deploy this prerelease to production.
+
+### Added
+
+- Add Traditional Chinese help for personal workspaces, account setup, and recovery.
+
+### Fixed
+
+- Recover admitted DM work and attachment delivery on the original route. Report unconfirmed file delivery and personal actions without repeating an uncertain write.
+- Require the owner to confirm the provider account in the original DM after browser authorization. Direct channel login requests to the private DM flow.
+
+### Known limitations
+
+- The private receipt, attachment, and recovery work is review-accepted for overnight testing. Slice 2 still has a readiness fix pending; enrollment is not signed off as a whole. New API-key enrollment is temporarily refused.
+- §7 sandbox `git` and `gh` testing requires a patched OpenConnector (OC) with Git smart HTTP and a configured egress setup. Stock OC does not support `git push`. This is not a claim of end-to-end production support.
+- Public tools, the Claw team identity, and the full action catalog are not included. Only the limited demo catalog ships.
+
 ## [2.0.0-beta.2]
 
 The beta still ships a limited personal action catalog. Sandbox `git` and `gh` do not have linked credentials.
