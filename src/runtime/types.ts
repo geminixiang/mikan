@@ -162,7 +162,12 @@ export interface ConversationRuntimeOptions extends Omit<
     requestId: string;
     id: string;
     pin: object;
-    current(): Promise<boolean>;
+    withOffice<R>(
+      consume: (
+        scope: Pick<ReceiptRun, "officeView" | "sessionStorage" | "workspaceProjection">,
+      ) => Promise<R>,
+    ): Promise<R>;
+    current(storage: BoundSessionStorage): Promise<boolean>;
   }>;
   slackStartup?: {
     bind: BindNoticeTarget;

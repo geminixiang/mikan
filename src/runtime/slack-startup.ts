@@ -23,7 +23,15 @@ export function installSlackStartup(
     return (boot ??= scan());
   });
   async function scan() {
-    for await (const { address, sessionKey, requestId, id, pin, current } of enumerate()) {
+    for await (const {
+      address,
+      sessionKey,
+      requestId,
+      id,
+      pin,
+      current,
+      withOffice,
+    } of enumerate()) {
       assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
       const thread = threadSuffixOf(sessionKey) ?? undefined;
       const actual = Object.freeze({}) as RegisteredDestination;
@@ -38,27 +46,32 @@ export function installSlackStartup(
       if (!target) continue;
       let used = false,
         outcome: QueueOutcome = "closed";
-      const { offer, reply, kind } = target;
+      const { offer, reply } = target;
       async function commit() {
         if (arguments.length || used) return;
         used = true;
         await Promise.resolve();
         if (outcome !== "accepted") return;
-        if (!(await current())) return;
-        const text = await execute(
-          {
-            address,
-            sessionKey,
-            threadTs: thread,
-            requestId,
-            transcriptPin: pin,
-            id,
-            conversationKind: kind,
-            userId: "",
-            text: "",
-          },
-          current,
-        );
+        const text = await withOffice(async (scope) => {
+          const view = scope.officeView();
+          const check = () => current(scope.sessionStorage());
+          if (!(await check())) return;
+          return execute(
+            {
+              address: view.address,
+              projection: scope.workspaceProjection(),
+              sessionKey,
+              threadTs: thread,
+              requestId,
+              transcriptPin: pin,
+              id,
+              conversationKind: view.kind,
+              userId: "",
+              text: "",
+            },
+            check,
+          );
+        });
         if (text !== undefined) await reply(text);
       }
       outcome = port.admit(requestId, () => offer(commit));

@@ -597,7 +597,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     workspace,
     models: mikanModels,
     githubCapabilities: githubPolicy?.capabilities,
-    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
+    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts, officeRecords),
     slackStartup: hasSlack
       ? {
           bind: (inspect) => {

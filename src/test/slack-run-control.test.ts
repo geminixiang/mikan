@@ -210,7 +210,11 @@ beforeEach(async () => {
     models,
     ...services,
     portalBaseUrl: "https://example.com",
-    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
+    startupTranscripts: registeredSlackAddresses(
+      workspace,
+      interruptedTranscripts,
+      storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
+    ),
     slackStartup: {
       bind: (inspect) => {
         slackStartupInspect = inspect;

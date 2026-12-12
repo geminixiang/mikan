@@ -542,9 +542,12 @@ function sleepSync(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
-export function registeredSlackAddresses<T>(
+import type { OfficeScope, storedOfficeRecords } from "./scope.js";
+import { readPlatformChannelKind } from "./projection.js";
+export function registeredSlackAddresses<T extends { sessionKey: string }>(
   workspace: Workspace,
   connect: (lookup: (ref: object) => Office | undefined) => (ref: object) => AsyncIterable<T>,
+  officeRecords: ReturnType<typeof storedOfficeRecords>,
 ) {
   const issued = new WeakMap<object, Office>();
   const read = connect((ref) => issued.get(ref));
@@ -554,9 +557,24 @@ export function registeredSlackAddresses<T>(
     for (const record of listRegisteredOffices(stateDir)) {
       if (record.platform !== "slack") continue;
       const ref = Object.freeze({});
-      issued.set(ref, office(record));
+      const registered = office(record);
+      issued.set(ref, registered);
+      const address = registered.address;
+      const kind =
+        address.conversationId.startsWith("D") || readPlatformChannelKind(registered) === "im"
+          ? "direct"
+          : "shared";
       try {
-        yield* read(ref);
+        for await (const transcript of read(ref)) {
+          const facts = { office: address, kind, sessionKey: transcript.sessionKey } as const;
+          const enter = officeRecords((candidate) =>
+            candidate === transcript ? facts : undefined,
+          );
+          yield {
+            ...transcript,
+            withOffice: <R>(consume: (scope: OfficeScope) => R) => enter(transcript, consume),
+          };
+        }
       } finally {
         issued.delete(ref);
       }

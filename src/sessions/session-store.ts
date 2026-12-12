@@ -990,8 +990,10 @@ export function interruptedTranscripts(lookup: (ref: object) => Office | undefin
             task,
           ]),
           pin,
-          current: async () => {
-            const active = await OfficeStorage.acquire(office.sessionsPath, true);
+          current: async (handle: BoundSessionStorage) => {
+            const path = sessionDatabase(handle, undefined, sessionKey);
+            if (!path || path !== office.sessionsPath) return false;
+            const active = await OfficeStorage.acquire(path, true);
             try {
               return active === storage && (await currentPin(facts));
             } finally {
