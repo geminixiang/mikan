@@ -5,8 +5,6 @@ import { savedCardMetadata, datasetReads } from "../../../vault/data-reads.ts";
 import { mailboxReads, calendarReads, driveReads } from "../../../vault/google-reads.ts";
 import { randomUUID } from "node:crypto";
 
-// One disjoint object per actor. This exercises the tag's executors, not Mikan
-// enrollment and not a real provider ACL. All DNS and HTTP are local functions.
 const cases = [
   [
     "gmail",

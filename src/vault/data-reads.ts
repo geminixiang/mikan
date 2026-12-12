@@ -1,6 +1,5 @@
 import { fields, match, page, plan, positive, record, refused, text } from "./read-contract.js";
 
-// Host-selected catalog objects, not an API for enumerating projects, databases or cards.
 export function datasetReads(projectId: string, datasetId: string, tableId: string) {
   match(projectId, /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
   for (const s of [datasetId, tableId]) match(s, /^[a-zA-Z_][a-zA-Z0-9_]{0,127}$/);

@@ -4,8 +4,6 @@ import { sentryReads } from "./sentry-reads.js";
 import { datasetReads, savedCardMetadata } from "./data-reads.js";
 import { boundedCount } from "./bigquery-count.js";
 
-// Qualification record, not a dispatch map. None of these codecs can mint a token.
-// Moving a candidate into live selection needs an independently proven binding, not a flag.
 export const catalogFamilies = {
   gmail: { existing: "gmail.get_profile", needs: "Google subject", candidate: mailboxReads },
   googlecalendar: {

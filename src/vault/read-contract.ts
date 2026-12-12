@@ -40,15 +40,12 @@ function unsafeText(value: string) {
 }
 export function text(value: unknown, bytes = 256) {
   if (typeof value !== "string" || Buffer.byteLength(value) > bytes) return refused();
-  // Prose can be withheld. Never substitute a placeholder into a path or identifier.
   return unsafeText(value) ? "[withheld]" : value;
 }
 export function page<T>(value: unknown, project: (v: Record<string, unknown>) => T) {
   if (!Array.isArray(value) || value.length > pilotLimits.listRows) return refused();
   return value.map((v) => project(record(v)));
 }
-// A request/response codec, not a transport or grant. Validate observed issuer metadata
-// before materializing fixed provider arguments. Caller must separately prove the binding.
 export function plan(
   id: string,
   metadata: unknown,

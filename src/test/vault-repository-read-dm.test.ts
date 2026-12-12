@@ -8,7 +8,6 @@ import { personalActionKernel } from "../runtime/live-receipts.js";
 import { repositoryReads } from "../vault/repository-reads.js";
 import { runTestTool } from "./tool-api.js";
 
-// Isolated test-only schema. Do not enroll or expose this candidate in production.
 vi.mock("../runtime/pinned-action-inputs.js", () => ({
   pinnedActionInputs: {
     "github.list_pull_request_files": {

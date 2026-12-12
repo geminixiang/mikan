@@ -3,8 +3,6 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "../unknown-values.js";
 
-// Non-granting adapter. There is deliberately no stock issuer selection for it.
-// Every port below must be bound by Vault to one live grant + one admitted effect.
 interface AuthorizedCount {
   issuer: string;
   billingProject: string;
@@ -164,7 +162,6 @@ export async function boundedCount(
     BigInt(decimal(estimated.statistics.totalBytesProcessed)) > BigInt(ceiling)
   )
     return unavailable();
-  // Reserve the maximum, not the estimate. An unknown result or a restart cannot refund it.
   reserve(db, JSON.stringify([issuer, billingProject]), cumulativeBytes, effect.id);
   live();
   try {

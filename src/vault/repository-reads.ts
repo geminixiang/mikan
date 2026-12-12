@@ -24,7 +24,6 @@ function searchTerm(full: string, input: unknown) {
   if (/^(and|or|not)$/i.test(term)) return refused();
   return `${term} repo:${full}`;
 }
-// All three constructor arguments are host-bound discovery results, never search qualifiers from the model.
 export function repositoryReads(owner: string, repo: string, commit: string) {
   match(owner, /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/);
   match(repo, /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/);

@@ -1,4 +1,3 @@
-// Run with Bun and a local OC clone. Read immutable git objects, never execute its working tree.
 import assert from "node:assert/strict";
 import { witnessCodecs } from "./catalog-codecs.mjs";
 import { witnessQuery } from "./catalog-query.mjs";

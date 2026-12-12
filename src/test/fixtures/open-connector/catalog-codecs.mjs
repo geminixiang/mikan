@@ -5,8 +5,6 @@ const mail = families.gmail.candidate,
   cal = families.googlecalendar.candidate,
   drive = families.googledrive.candidate;
 
-// Validate every compiled request with the tag's own validator. Responses here are
-// projection fixtures, not substitutes for the executor/actor witnesses in catalog-resources.
 export async function witnessCodecs(load) {
   const { validateActionInput } = await load("core/validation.ts");
   const { createCatalogStore } = await load("catalog-store.ts");

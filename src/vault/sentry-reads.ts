@@ -2,8 +2,6 @@ import { fields, match, page, plan, record, refused, text } from "./read-contrac
 const id = (v: unknown) => match(v, /^[1-9][0-9]{0,18}$/);
 const date = (v: unknown) =>
   match(v, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/);
-// Issue event output has no independently usable project id. The host must
-// resolve this issue in the admitted org/project under the same grant first.
 export function sentryReads(org: string, projectId: string, issueId: string) {
   match(org, /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/);
   id(projectId);

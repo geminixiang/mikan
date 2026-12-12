@@ -25,7 +25,7 @@ export async function witnessQuery(load) {
           if (req.method === "POST") {
             const body = await req.json();
             if (u.pathname === prefix + "queries") {
-              assert.equal(body.maximumBytesBilled, undefined); // negative control for the stock simple query
+              assert.equal(body.maximumBytesBilled, undefined);
               return Response.json({ jobComplete: true });
             }
             assert.equal(u.pathname, prefix + "jobs");
@@ -120,11 +120,11 @@ export async function witnessQuery(load) {
         processedBytes: "3",
         reservedBytes: max,
       });
-      await assert.rejects(boundedCount(db, policy, effect, { value: "x'; DELETE" })); // same effect never starts twice
+      await assert.rejects(boundedCount(db, policy, effect, { value: "x'; DELETE" }));
       if (actor === 202)
         await assert.rejects(
           boundedCount(db, policy, { ...effect, id: randomUUID() }, { value: "x'; DELETE" }),
-        ); // both owners share billing budget
+        );
     }
     assert.deepEqual(
       observations.filter((x) => !x.dry).map((x) => x.actor),

@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-// Credentials exist only in this process. Attribute requests at the synthetic upstream
-// by its credential, not by connection alias, request arguments or the validator result.
 export async function witnessPrincipals(load) {
   const routes = {
     gmail: "https://openidconnect.googleapis.com/v1/userinfo",
@@ -29,7 +27,6 @@ export async function witnessPrincipals(load) {
         );
         assert.ok(actor !== undefined, "unknown upstream actor");
         observed.push(actor);
-        // Model reassignment of the same mutable email/login to a different upstream id.
         const profile = {
           sub: String(actor),
           id: actor,

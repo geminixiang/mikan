@@ -645,7 +645,6 @@ async function checkConnectionInventory(
   return rows;
 }
 function waitForInspection<T>(result: Promise<T>, signal: AbortSignal) {
-  // Leave the actual inspection on the queue until it drains. Only detach this waiter.
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(cancelled());
     if (signal.aborted) abort();
