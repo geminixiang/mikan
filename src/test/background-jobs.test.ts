@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -14,7 +15,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { BackgroundJobs, isJobRunId, jobRunId, type JobContainers } from "../events/jobs.js";
 import type { BackgroundJobStart } from "../events/types.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { bindJobRecovery, createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import type { NativeEvent } from "../adapters/types.js";
 
@@ -57,7 +58,9 @@ function world(options: { limitMs?: number } = {}) {
     exec: vi.fn(async () => ({ stdout: "" })),
   } satisfies JobContainers;
   const jobs = new BackgroundJobs(
-    createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") }),
+    bindJobRecovery(
+      createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") }),
+    ),
     observeNotices({ slack: bot }),
     { containers, limitMs: options.limitMs, now: () => now },
   );
@@ -106,6 +109,44 @@ describe("job notice IDs", () => {
 });
 
 describe("BackgroundJobs", () => {
+  test("the recovery reader returns only the registered journal and revokes it on replacement", () => {
+    const own = office();
+    const { jobs } = world();
+    jobs.register(own, start(own, "first"));
+    const recover = bindJobRecovery(own.workspace);
+    const journals = recover();
+    expect(journals).toHaveLength(1);
+    const [journal] = journals;
+    expect(journal!.address.conversationId).toBe(own.address.conversationId);
+    expect(JSON.parse(journal!.content).jobs.map((job: { id: string }) => job.id)).toEqual([
+      "first",
+    ]);
+    expect(journal!.current()).toBe(true);
+    jobs.register(own, start(own, "second"));
+    expect(journal!.current()).toBe(false);
+    expect(recover()[0]!.current()).toBe(true);
+  });
+  test("a captured journal loses authority when its office registration disappears", () => {
+    const own = office();
+    world().jobs.register(own, start(own, "first"));
+    const [journal] = bindJobRecovery(own.workspace)();
+    office("D2");
+    expect(journal!.current()).toBe(true);
+    const registry = join(own.workspace.stateDir, "office-registry.json");
+    renameSync(registry, `${registry}.retired`);
+    expect(journal!.current()).toBe(false);
+    expect(() => journal!.replace("{}")).toThrow();
+    expect(records(own)[0]?.id).toBe("first");
+  });
+  test("recovery bound before an installation replacement cannot retain the replacement's jobs", () => {
+    const original = office();
+    const recovery = world();
+    renameSync(original.workspace.stateDir, join(dir, "previous-installation"));
+    const replacement = office();
+    world().jobs.register(replacement, start(replacement, "replacement"));
+    expect(() => recovery.jobs.restore()).toThrow(/installation changed/i);
+    expect(recovery.containers.retain).not.toHaveBeenCalled();
+  });
   test("keeps its record in the office's state directory, private, and retains the container", () => {
     const own = office();
     const { jobs, containers } = world();
@@ -299,35 +340,26 @@ describe("BackgroundJobs", () => {
   });
 
   describe("after a restart", () => {
-    test("retains the containers of running jobs and reports each ended job exactly once", async () => {
+    test("a guest exit file cannot establish completion after the engine result is lost", async () => {
       const own = office();
-      const other = office("D2");
-      const before = world();
-      before.jobs.register(own, start(own, "run1"));
-      before.jobs.register(own, start(own, "done1"));
-      before.jobs.register(other, start(other, "told1", { sessionKey: "D2" }));
-      finish(other, "told1", 0);
-      await before.jobs.poll();
-      expect(before.enqueueEvent).toHaveBeenCalledTimes(1);
-      finish(own, "done1", 1, "failed while down\n");
+      world().jobs.register(own, start(own, "run1"));
+      finish(own, "run1", 37);
 
       const after = world();
       after.jobs.restore();
-      expect(after.containers.retain.mock.calls).toEqual([[own.key], [own.key]]);
-      expect(after.enqueueEvent).not.toHaveBeenCalled();
-
-      await after.jobs.poll();
       await after.jobs.poll();
       expect(after.enqueueEvent).toHaveBeenCalledTimes(1);
-      expect(after.enqueueEvent.mock.calls[0]![0]).toMatchObject({
-        ts: "job:done1",
-        sessionKey: "D1",
-      });
-      expect(after.released).toEqual([own.key]);
+      const [notice] = after.enqueueEvent.mock.calls[0]!;
+      expect(notice).toMatchObject({ ts: "job:run1", sessionKey: "D1" });
+      expect(notice.text).toMatch(/outcome unknown/i);
+      expect(notice.text).not.toContain("37");
+      expect(after.containers.exec).not.toHaveBeenCalled();
 
       finish(own, "run1", 0);
-      await after.jobs.poll();
-      expect(after.enqueueEvent).toHaveBeenCalledTimes(2);
+      const next = world();
+      next.jobs.restore();
+      await next.jobs.poll();
+      expect(next.enqueueEvent).not.toHaveBeenCalled();
     });
 
     test("unreadable records are skipped without stopping the others", async () => {

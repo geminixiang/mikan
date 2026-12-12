@@ -11,15 +11,6 @@ export interface LedgerCause {
 
 export const LEDGER: LedgerCause[] = [
   {
-    id: "c2a-raw-registry-and-layout",
-    milestone: "M1-c2",
-    lead: "C2 Edge/Office/Run",
-    reason:
-      "Edge and Run list offices from the raw registry and use Office path and layout helpers",
-    exit: "Callers list and open offices through Office operations; no raw registry or path helper outside Office",
-    keys: ["import src/events/jobs.ts -> src/office/index.ts#listRegisteredOffices"],
-  },
-  {
     id: "c2a-scoped-office-reference",
     milestone: "M1-c2",
     lead: "C2a Office",
@@ -44,7 +35,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/web/types.ts -> src/office/types.ts#Office",
       "import src/events/index.ts -> src/office/types.ts#Office",
       "import src/events/jobs.ts -> src/office/types.ts#Office",
-      "import src/events/jobs.ts -> src/office/types.ts#Workspace",
       "import src/events/types.ts -> src/office/types.ts#Office",
       "import src/runtime/conversation-runtime.ts -> src/office/types.ts#Office",
       "import src/runtime/types.ts -> src/office/types.ts#Office",
@@ -120,7 +110,6 @@ export const LEDGER: LedgerCause[] = [
     keys: [
       "import src/events/jobs.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/events/jobs.ts -> src/file-guards.ts#pinDirectoryNoFollow",
-      "import src/events/jobs.ts -> src/file-guards.ts#readJsonSchemaFileIfExists",
       "import src/events/jobs.ts -> src/file-guards.ts#readSmallTextFileNoFollowIfExists",
       "import src/events/jobs.ts -> src/infrastructure/types.ts#PinnedDirectory",
     ],

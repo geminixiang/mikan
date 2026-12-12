@@ -1,4 +1,4 @@
-import { bindScheduleRecovery } from "../office/index.js";
+import { bindJobRecovery, bindScheduleRecovery } from "../office/index.js";
 import { readOfficeSchedules } from "../events/registered-file.js";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,7 +53,7 @@ function fixture() {
         bindScheduleRecovery(workspace, readOfficeSchedules),
         connect,
       ),
-      jobs = new BackgroundJobs(workspace, connect);
+      jobs = new BackgroundJobs(bindJobRecovery(workspace), connect);
     close = () => {
       scheduler.stop();
       jobs.stop();

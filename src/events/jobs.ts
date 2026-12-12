@@ -5,14 +5,13 @@ import {
   atomicWritePrivateFile,
   pinDirectoryNoFollow,
   readSmallTextFileNoFollowIfExists,
-  readJsonSchemaFileIfExists,
+  parseJsonSchemaValue,
 } from "../file-guards.js";
 import type { PinnedDirectory } from "../infrastructure/types.js";
 import { createRegistrationSource } from "../runtime/registered-notice.js";
 import type { ConnectNotices } from "../runtime/types.js";
 import * as log from "../log.js";
-import { listRegisteredOffices } from "../office/index.js";
-import type { Office, Workspace } from "../office/types.js";
+import type { Office } from "../office/types.js";
 import { errorMessage } from "../unknown-values.js";
 
 import type { BackgroundJobSink, BackgroundJobStart } from "./types.js";
@@ -64,6 +63,12 @@ const JobFileSchema = Type.Object({ jobs: Type.Array(JobRecordSchema) });
 
 type JobRecord = Static<typeof JobRecordSchema>;
 
+interface RegisteredJobJournal {
+  readonly address: Parameters<ReturnType<typeof createRegistrationSource>>[0]["address"];
+  readonly content: string;
+  current(): boolean;
+  replace(content: string): void;
+}
 interface OfficeJobs {
   office: Office;
   jobs: JobRecord[];
@@ -105,6 +110,7 @@ function readExit(office: Office, id: string): { exitCode: number; at: number } 
 
 export class BackgroundJobs implements BackgroundJobSink {
   private readonly offices = new Map<string, OfficeJobs>();
+  private readonly recovered = new Map<RegisteredJobJournal, JobRecord[]>();
   private readonly retains = new Map<string, () => void>();
   private readonly stopped = new Set<string>();
   private readonly containers: JobContainers | undefined;
@@ -115,7 +121,7 @@ export class BackgroundJobs implements BackgroundJobSink {
   readonly #pending = new WeakMap<JobRecord, Promise<void>>();
 
   constructor(
-    private readonly workspace: Workspace,
+    private readonly recover: () => readonly RegisteredJobJournal[],
     connect: ConnectNotices,
     options: BackgroundJobsOptions = {},
   ) {
@@ -126,24 +132,17 @@ export class BackgroundJobs implements BackgroundJobSink {
   }
 
   restore(): void {
-    for (const record of listRegisteredOffices(this.workspace.stateDir)) {
-      const office = this.workspace.office(record);
-      let jobs: JobRecord[];
+    for (const journal of this.recover()) {
+      if (!journal.current()) continue;
       try {
-        jobs =
-          readJsonSchemaFileIfExists(
-            jobRecordsPath(office),
-            JobFileSchema,
-            (detail) => `Malformed job records: ${detail}`,
-          )?.jobs ?? [];
+        const { jobs } = parseJsonSchemaValue(
+          journal.content,
+          JobFileSchema,
+          (detail) => `Malformed job records: ${detail}`,
+        );
+        if (jobs.some((job) => !job.delivered)) this.recovered.set(journal, jobs);
       } catch (error) {
-        log.logWarning(`Ignoring the job records of ${office.key}`, errorMessage(error));
-        continue;
-      }
-      if (jobs.length === 0) continue;
-      this.offices.set(office.key, { office, jobs });
-      for (const job of jobs) {
-        if (!job.ended) this.retain(office, job.id);
+        log.logWarning("Ignoring unreadable registered job journal", errorMessage(error));
       }
     }
   }
@@ -188,7 +187,34 @@ export class BackgroundJobs implements BackgroundJobSink {
         }
         pending.push(task);
       }
+    for (const [journal, jobs] of this.recovered) {
+      if (!journal.current()) {
+        this.recovered.delete(journal);
+        continue;
+      }
+      for (const job of jobs) {
+        if (job.delivered) continue;
+        let task = this.#pending.get(job);
+        if (!task) {
+          task = this.resume(journal, jobs, job).finally(() => this.#pending.delete(job));
+          this.#pending.set(job, task);
+        }
+        pending.push(task);
+      }
+    }
     await Promise.all(pending);
+  }
+
+  private async resume(journal: RegisteredJobJournal, jobs: JobRecord[], job: JobRecord) {
+    if (!journal.current()) return;
+    const notice = job.ended
+      ? this.notice(job)
+      : `[job ${job.id} outcome unknown: engine result unavailable after restart]`;
+    const outcome = await this.sendNotice(journal.address, job, notice);
+    if (outcome !== "accepted" || !journal.current()) return;
+    job.delivered = true;
+    journal.replace(`${JSON.stringify({ jobs })}\n`);
+    if (jobs.every((row) => row.delivered)) this.recovered.delete(journal);
   }
 
   private async advance(entry: OfficeJobs, job: JobRecord): Promise<void> {
@@ -238,19 +264,22 @@ export class BackgroundJobs implements BackgroundJobSink {
   }
 
   private async deliver(entry: OfficeJobs, job: JobRecord): Promise<void> {
-    const { office } = entry;
+    const outcome = await this.sendNotice(entry.office.address, job, this.notice(job));
+    if (outcome !== "accepted" || !entry.jobs.includes(job)) return;
+    job.delivered = true;
+    this.save(entry);
+  }
+
+  private sendNotice(address: RegisteredJobJournal["address"], job: JobRecord, text: string) {
     const deliver = this.#register({
-      address: office.address,
+      address,
       sessionKey: job.sessionKey,
       thread: job.threadTs,
       kind: "job-completed",
       occurrence: jobRunId(job.id),
       fireId: job.id,
     });
-    const outcome = await deliver({ kind: "job-completed", text: this.notice(job) });
-    if (outcome !== "accepted" || !entry.jobs.includes(job)) return;
-    job.delivered = true;
-    this.save(entry);
+    return deliver({ kind: "job-completed", text });
   }
 
   private notice(job: JobRecord): string {

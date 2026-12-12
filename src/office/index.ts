@@ -20,6 +20,7 @@ import type {
   PlatformName,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
+import { registeredJobJournals } from "./job-recovery.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import { isRecord } from "../unknown-values.js";
 
@@ -580,6 +581,15 @@ export function registeredSlackAddresses<T extends { sessionKey: string }>(
       }
     }
   };
+}
+
+export function bindJobRecovery(workspace: Workspace) {
+  return registeredJobJournals({
+    state: workspace.stateDir,
+    recoveryRegistry: (root) => readRegistryState(join(root, REGISTRY_FILENAME)).offices,
+    officeKey,
+    replaceFile: atomicWritePrivateFile,
+  });
 }
 
 interface StoredSchedule {
