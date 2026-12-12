@@ -51,7 +51,6 @@ consumes = []
 files = [
   "src/harness/budget-stop.ts",
   "src/harness/continued-run.ts",
-  "src/harness/desktop.ts",
   "src/harness/http.ts",
   "src/harness/jev.ts",
   "src/harness/mcp-result.ts",

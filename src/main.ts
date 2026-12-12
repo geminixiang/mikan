@@ -45,7 +45,7 @@ import { closeWebServer, startWebServer } from "./adapters/web/server.js";
 import { InMemoryAdminTokenStore } from "./adapters/web/admin/portal.js";
 import { InMemoryDesktopTokenStore } from "./adapters/web/desktop/index.js";
 import { OfficeDesktop } from "./sandbox/desktop.js";
-import { createDesktopOpener } from "./harness/desktop.js";
+import { ActorExecutionResolver } from "./sandbox/workspace-launch.js";
 import { InMemorySessionViewTokenStore } from "./adapters/web/session-view/portal.js";
 import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
@@ -325,8 +325,11 @@ try {
 const sessionViewTokenStore = new InMemorySessionViewTokenStore();
 const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
-const openDesktop =
-  provisioner && desktop ? createDesktopOpener({ provisioner, workspace, desktop }) : undefined;
+const desktopLaunch = new ActorExecutionResolver(provisioner, workspace);
+const openDesktop = desktop
+  ? async (target: Parameters<typeof desktopLaunch.prepare>[0]) =>
+      desktop.start(await desktopLaunch.prepare(target))
+  : undefined;
 const runEvents = new RunEventHub();
 const adminTokenStore = new InMemoryAdminTokenStore();
 const tokenStores = [sessionViewTokenStore, desktopTokenStore, adminTokenStore];

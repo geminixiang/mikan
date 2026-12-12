@@ -30,12 +30,7 @@ export class DesktopCommandHandler implements CommandHandler {
       return true;
     }
 
-    const started = await openDesktop({
-      projection: context.projection,
-      address: context.address,
-      userId: context.platformUserId,
-      trustModel: context.messagingInfo.trustModel,
-    });
+    const started = await openDesktop();
     if (started === "outdated-image") {
       await replySummaryPrivately(context, TITLE, [
         "This conversation's sandbox is still running an older sandbox image without the desktop.",

@@ -164,7 +164,17 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           : undefined,
       ),
     );
-    this.commandServices = { ...options, runtime: this };
+    this.commandServices = {
+      workspace: options.workspace,
+      sessionViewTokenStore: options.sessionViewTokenStore,
+      desktopTokenStore: options.desktopTokenStore,
+      adminTokenStore: options.adminTokenStore,
+      portalBaseUrl: options.portalBaseUrl,
+      runtime: {
+        handleCompactCommand: this.handleCompactCommand.bind(this),
+        refreshConversation: this.refreshConversation.bind(this),
+      },
+    };
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
       const { install, connect } = options.notices;
@@ -565,12 +575,20 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     { event, bot, context }: RunSessionOptions,
     sessionKey: string,
   ): Promise<boolean> {
+    const launch = this.options.openDesktop;
+    const target = Object.freeze({
+      projection: context.message.projection,
+      address: Object.freeze({ ...event.address }),
+    });
     return dispatchCommand(this.commandHandlers, {
       bot,
-      responder: context.responder,
+      responder: {
+        setTyping: context.responder.setTyping.bind(context.responder),
+        setWorking: context.responder.setWorking.bind(context.responder),
+        respondDiagnostic: context.responder.respondDiagnostic.bind(context.responder),
+      },
       platform: context.platform.name as PlatformName,
       address: event.address,
-      projection: context.message.projection,
       platformUserId: event.user,
       platformUserName: context.message.userName,
       conversationId: event.address.conversationId,
@@ -581,7 +599,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       verifiedMessage: false,
       owner: undefined,
       messagingInfo: context.platform,
-      services: this.commandServices,
+      services: {
+        ...this.commandServices,
+        openDesktop: launch
+          ? async function () {
+              if (arguments.length) throw new Error("Desktop launch accepts no selector");
+              return launch(target);
+            }
+          : undefined,
+      },
     });
   }
 

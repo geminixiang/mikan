@@ -3,19 +3,13 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
 import type { Workspace } from "../../office/types.js";
-import type { DockerContainerManager } from "../../sandbox/provisioner.js";
 import type {
-  ConversationContext,
   HandleCompactCommandOptions,
   MessagingInfo,
   MessagingBot,
   RunnerCacheControl,
 } from "../../runtime/types.js";
-import type {
-  CompactOutcome,
-  SessionViewTokenStoreLike,
-  OpenDesktop,
-} from "../../harness/types.js";
+import type { CompactOutcome, SessionViewTokenStoreLike } from "../../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../../office/types.js";
 import type { DesktopTokenStoreLike } from "../web/types.js";
 import type { AdminTokenCreateOptions } from "../web/admin/types.js";
@@ -57,18 +51,20 @@ interface CommandRuntimeBridge extends RunnerCacheControl {
 export interface CommandServices {
   workspace: Workspace;
   runtime?: CommandRuntimeBridge;
-  provisioner?: DockerContainerManager;
   sessionViewTokenStore: SessionViewTokenStoreLike;
   desktopTokenStore?: DesktopTokenStoreLike;
-  openDesktop?: OpenDesktop;
+  openDesktop?(): Promise<"ready" | "outdated-image" | "stopped">;
   adminTokenStore: AdminTokenStoreLike;
   portalBaseUrl?: string;
 }
 
 export interface CommandContext {
-  projection?: ConversationContext["message"]["projection"];
   bot: MessagingBot;
-  responder: ConversationContext["responder"];
+  responder: {
+    setTyping(value: boolean): Promise<void>;
+    setWorking(value: boolean): Promise<void>;
+    respondDiagnostic(text: string, options?: { style?: "muted" | "error" }): Promise<void>;
+  };
   platform: PlatformName;
   address: OfficeAddress;
   platformUserId: string;

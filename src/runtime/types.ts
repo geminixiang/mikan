@@ -132,7 +132,14 @@ export interface SessionStateOptions {
   trustModel: PlatformTrustModel;
 }
 
-export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
+export interface ConversationRuntimeOptions extends Omit<
+  CommandServices,
+  "runtime" | "openDesktop"
+> {
+  provisioner?: CreateRunnerOptions["provisioner"];
+  openDesktop?(
+    target: Pick<ActorContext, "projection" | "address">,
+  ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
   notices?: {
     connect(
       lookup: NoticeLookup,
