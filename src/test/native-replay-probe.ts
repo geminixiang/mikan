@@ -12,5 +12,10 @@ export function replayProbe(dir: string, handler: MessagingEventHandler) {
       ({ event, bot, context }) => handler.handleEvent(event, bot, context),
       journal.claimPublic,
     );
-  return { connectPublic, close: journal.close };
+  return {
+    connectPublic,
+    claimInteraction: (id: string) =>
+      journal.claimPublic(JSON.stringify(["discord-interaction", id])),
+    close: journal.close,
+  };
 }

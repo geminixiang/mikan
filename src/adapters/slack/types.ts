@@ -28,6 +28,7 @@ export interface SlackWebApi {
 }
 
 export interface SlackSocketEventArgs {
+  envelope_id?: string;
   ack: () => Promise<void>;
   event?: unknown;
   body?: unknown;

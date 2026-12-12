@@ -60,6 +60,7 @@ interface DiscordReplyOptions {
 }
 
 export interface DiscordCommandInteraction extends DiscordIncomingInteraction {
+  applicationId: string;
   id: string;
   commandName: string;
   channelId: string;
@@ -128,6 +129,7 @@ export type InstallReceiptOffice = (
 ) => (actual: object) => DiscordReceiptOffice | undefined;
 
 export interface DiscordMessagingBotOptions {
+  claimInteraction?(id: string): boolean;
   installIntake?: InstallNativeChat;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;

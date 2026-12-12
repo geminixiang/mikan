@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChannelType, Collection, Events, type Guild } from "discord.js";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import type { MessagingEventHandler } from "../runtime/types.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
@@ -78,6 +78,7 @@ class FakeCommandInteraction implements DiscordCommandInteraction {
   readonly commandName: string;
   readonly channelId: string;
   readonly channel: DiscordIncomingChannel | null;
+  applicationId = READY_CLIENT.user.id;
   readonly createdTimestamp = Date.now();
   readonly user = { id: "U1", username: "alice", bot: false };
   readonly options = { getString: (_name: string): string | null => null };
@@ -120,7 +121,10 @@ async function startBot(
   },
 ): Promise<StartedDiscordBot> {
   const client = new FakeDiscordClient();
+  const replay = replayProbe(workspace.stateDir, handler);
+  onTestFinished(replay.close);
   const bot = new DiscordMessagingBot(handler, {
+    claimInteraction: replay.claimInteraction,
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
     connectLive: routing?.connect,
     connectPublic: publicTo(
@@ -767,6 +771,80 @@ describe("DiscordMessagingBot message routing", () => {
     },
   );
 
+  test.each([
+    ["login", ""],
+    ["login", "github"],
+    ["login", "forget github"],
+    ["admin", ""],
+    ["new", ""],
+  ])("Discord personal slash %s %s reaches personal admission", async (name, arg) => {
+    const handler = makeHandler();
+    const deliveries: string[] = [];
+    const { client, bot } = await startBot(handler, workspace, {
+      observed: vi.fn(),
+      connect: (s) =>
+        s.install(async (h) => {
+          deliveries.push(s.delivery(h)!.text);
+        }),
+    });
+    Reflect.set(client.channels, "fetch", async () => ({ ...dmChannel, id: "DM1" }));
+    const interaction = new FakeCommandInteraction({
+      id: "I1",
+      commandName: name,
+      channelId: "DM1",
+      inGuild: false,
+      channel: dmChannel,
+    });
+    interaction.options.getString = () => arg;
+    client.deliverInteraction(interaction);
+    await vi.waitFor(() =>
+      expect(deliveries).toEqual([["/" + name, arg].filter(Boolean).join(" ")]),
+    );
+    await bot.stop();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+  test.each([
+    "guild",
+    "foreign application",
+    "peer mismatch",
+    "bot",
+    "replay",
+    "missing id",
+    "non-DM",
+    "own app",
+  ])("Discord personal slash rejects %s", async (attack) => {
+    const handler = makeHandler();
+    const deliveries: string[] = [];
+    const { client, bot } = await startBot(handler, workspace, {
+      observed: vi.fn(),
+      connect: (s) =>
+        s.install(async (h) => {
+          deliveries.push(s.delivery(h)!.text);
+        }),
+    });
+    Reflect.set(client.channels, "fetch", async () => ({
+      ...dmChannel,
+      id: "DM1",
+      type: attack === "non-DM" ? ChannelType.GroupDM : ChannelType.DM,
+      recipientId: attack === "peer mismatch" ? "U2" : "U1",
+    }));
+    const i = new FakeCommandInteraction({
+      id: attack === "missing id" ? "" : "I1",
+      commandName: "login",
+      channelId: "DM1",
+      inGuild: attack === "guild",
+      channel: attack === "guild" ? guildTextChannel : dmChannel,
+    });
+    if (attack === "bot") i.user.bot = true;
+    if (attack === "foreign application") i.applicationId = "OTHER";
+    if (attack === "own app") i.user.id = "BOT";
+    client.deliverInteraction(i);
+    if (attack === "replay") client.deliverInteraction(i);
+    await new Promise<void>((r) => setImmediate(r));
+    await bot.stop();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(deliveries).toEqual(attack === "replay" ? ["/login"] : []);
+  });
   test("/new slash command resets the resolved session and acknowledges", async () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
@@ -782,7 +860,9 @@ describe("DiscordMessagingBot message routing", () => {
       channel: dmChannel,
     });
 
+    Reflect.set(client.channels, "fetch", async () => ({ ...dmChannel, id: "DM1" }));
     client.deliverInteraction(interaction);
+    await vi.waitFor(() => expect(probe.commits).toHaveLength(1));
     await bot.stop();
 
     expect(probe.commits).toHaveLength(1);

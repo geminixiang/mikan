@@ -208,6 +208,101 @@ async function boot(
   return { bot, web, socket, handler, deliver };
 }
 
+function personalSlash(command: string, text: string, sequence: string) {
+  return {
+    envelope_id: "envelope-" + sequence,
+    body: {
+      command,
+      text,
+      team_id: "T1",
+      channel_id: "D1",
+      user_id: "U1",
+      trigger_id: "trigger-" + sequence,
+    },
+  };
+}
+function observePersonalSlash() {
+  const deliveries: {
+    text: string;
+    actor: string;
+    peer: string | null;
+    installation: string;
+    origin: string;
+    occurrence: string;
+  }[] = [];
+  const connect: ConnectNativeSource = (source) =>
+    source.install(async (actual) => {
+      const f = source.evidence(actual);
+      const d = source.delivery(actual);
+      if (!f || !d) throw Error("unbound delivery");
+      deliveries.push({
+        text: d.text,
+        actor: f.user,
+        peer: f.peer,
+        installation: f.installation,
+        origin: f.origin,
+        occurrence: f.occurrence,
+      });
+    });
+  return { deliveries, connect };
+}
+test.each([
+  ["/pi-login", "", "/login"],
+  ["/pi-login", "github", "/login github"],
+  ["/pi-login", "forget github", "/login forget github"],
+  ["/pi-admin", "", "/admin"],
+  ["/pi-new", "", "/new"],
+])(
+  "verified DM slash %s %s reaches personal admission, not public dispatch",
+  async (command, args, expected) => {
+    const p = observePersonalSlash();
+    const { socket, handler } = await boot(makeHandler(), p.connect);
+    await socket.deliver("slash_commands", personalSlash(command, args, "1")).done;
+    expect(p.deliveries).toMatchObject([
+      { text: expected, actor: "U1", peer: "U1", installation: "T1", origin: "own_message" },
+    ]);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  },
+);
+test.each([
+  "channel",
+  "peer mismatch",
+  "foreign installation",
+  "bot",
+  "app",
+  "missing envelope",
+  "missing trigger",
+  "replay",
+])("personal slash refuses %s without a public fallback", async (attack) => {
+  const p = observePersonalSlash();
+  const { socket, web, handler } = await boot(makeHandler(), p.connect);
+  const original = personalSlash("/pi-login", "github", "1");
+  await socket.deliver("slash_commands", original).done;
+  const packet = attack === "replay" ? original : personalSlash("/pi-login", "forget github", "2");
+  if (attack === "channel") packet.body.channel_id = CHANNEL;
+  if (attack === "peer mismatch") packet.body.user_id = "U2";
+  if (attack === "foreign installation") packet.body.team_id = "other";
+  if (attack === "missing envelope") packet.envelope_id = "";
+  if (attack === "missing trigger") packet.body.trigger_id = "";
+  if (attack === "bot" || attack === "app")
+    vi.spyOn(web.users, "info").mockResolvedValue({
+      ok: true,
+      user: { id: "U1", team_id: "T1", is_bot: attack === "bot", is_app_user: attack === "app" },
+    });
+  await socket.deliver("slash_commands", packet).done;
+  expect(p.deliveries.map((d) => d.text)).toEqual(["/login github"]);
+  expect(handler.handleEvent).not.toHaveBeenCalled();
+});
+test("the same personal slash packet cannot be readmitted after reopening the message receipt journal", async () => {
+  const p = observePersonalSlash();
+  const first = await boot(makeHandler(), p.connect);
+  const packet = personalSlash("/pi-admin", "", "restart");
+  await first.socket.deliver("slash_commands", packet).done;
+  await first.bot.stop();
+  const next = await boot(makeHandler(), p.connect);
+  await next.socket.deliver("slash_commands", packet).done;
+  expect(p.deliveries.map((d) => d.text)).toEqual(["/admin"]);
+});
 function logged(): Array<{ ts?: string; text?: string; threadTs?: string }> {
   const { logPath } = office();
   if (!existsSync(logPath)) return [];

@@ -516,9 +516,9 @@ describe("SlackMessagingBot slash commands", () => {
 
   const alice: SlackMember = { id: "U123", name: "alice", real_name: "Alice" };
 
-  test("/pi-login in a shared channel responds ephemerally without opening a DM", async () => {
+  test("/pi-login in a shared channel is refused without opening a DM", async () => {
     const handler = makeHandler();
-    const { bot, web, socket } = await startSlackHarness({
+    const { web, socket } = await startSlackHarness({
       handler,
       workspace,
       members: [alice],
@@ -537,25 +537,8 @@ describe("SlackMessagingBot slash commands", () => {
 
     expect(web.conversations.open).not.toHaveBeenCalled();
 
-    const firstCall = vi.mocked(handler.handleEvent).mock.calls[0];
-    if (!firstCall) throw new Error("expected /pi-login to dispatch an event");
-    const [event, calledMessagingBot, context] = firstCall;
-    expect(event).toMatchObject({
-      type: "private_command",
-      address: { conversationId: "C123" },
-      conversationKind: "shared",
-      user: "U123",
-      text: "/pi-login github",
-      sessionKey: "C123",
-    });
-    expect(calledMessagingBot).toBe(bot);
-
-    await context.responder.respond("login link");
-    expect(web.chat.postEphemeral).toHaveBeenLastCalledWith({
-      channel: "C123",
-      user: "U123",
-      text: "login link",
-    });
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(web.chat.postEphemeral).not.toHaveBeenCalled();
     expect(web.chat.postMessage).not.toHaveBeenCalled();
   });
 
@@ -594,7 +577,7 @@ describe("SlackMessagingBot slash commands", () => {
     },
   );
 
-  test("/pi-new routes through the generic dispatch like any other command", async () => {
+  test("DM /pi-new has no public fallback without personal intake", async () => {
     const handler = makeHandler();
     const { socket, web } = await startSlackHarness({ handler, workspace });
     vi.mocked(web.conversations.info).mockResolvedValue({
@@ -616,13 +599,7 @@ describe("SlackMessagingBot slash commands", () => {
       ack: makeAck(),
     });
 
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(handler.handleEvent).mock.calls[0]?.[0]).toMatchObject({
-      address: { conversationId: "D123" },
-      conversationKind: "direct",
-      sessionKey: "D123",
-      text: "/pi-new",
-    });
+    expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
   test("a shared slash command cannot append or dispatch into another installation's office", async () => {

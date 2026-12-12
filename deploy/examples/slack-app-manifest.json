@@ -18,6 +18,7 @@
       {
         "command": "/pi-login",
         "description": "Store credentials in your private vault",
+        "usage_hint": "Service to connect, or forget <service> to disconnect",
         "should_escape": false
       },
       {

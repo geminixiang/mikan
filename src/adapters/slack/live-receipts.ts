@@ -8,10 +8,16 @@ import type {
   SlackWebApi,
   SlackMessagingBotOptions,
 } from "./types.js";
-import { isOrdinaryControl } from "../commands/manifest.js";
+import { createHash } from "node:crypto";
+import { isOrdinaryControl, personalSlashCommand } from "../commands/manifest.js";
 import { isRecord } from "../../unknown-values.js";
 
+interface PersonalSlashRouting {
+  ordinary(args: SlackSocketEventArgs): Promise<void>;
+  claim(channel: string, occurrence: string): boolean;
+}
 interface SlackReceiptTransport {
+  slash?: PersonalSlashRouting;
   ordinaryAction?(args: SlackSocketEventArgs): Promise<void>;
   ordinaryChannel?(args: SlackSocketEventArgs, verifiedPeer?: string): Promise<void>;
   installIntake?: SlackMessagingBotOptions["installIntake"];
@@ -346,10 +352,80 @@ function messageListener(options: MessageListenerOptions) {
     await ack();
   };
 }
+interface SlashListenerOptions extends Pick<
+  ActionListenerOptions,
+  "web" | "capture" | "installation"
+> {
+  slash: PersonalSlashRouting;
+  botUser: string;
+  current: SlackReceiptTransport["current"];
+}
+function slashListener({
+  slash,
+  web,
+  installation,
+  botUser,
+  current,
+  capture,
+}: SlashListenerOptions) {
+  return async (args: SlackSocketEventArgs) => {
+    const { body, envelope_id } = args;
+    const entry = isRecord(body) ? personalSlashCommand(body.command) : undefined;
+    if (!entry) return slash.ordinary(args);
+    if (!isRecord(body)) return args.ack();
+    const { team_id, channel_id: channel, user_id: user, trigger_id, text } = body;
+    if (entry.name === "new" && typeof channel === "string" && /^[CG]/.test(channel))
+      return slash.ordinary(args);
+    await args.ack();
+    if (
+      team_id !== installation ||
+      !current?.(installation) ||
+      typeof channel !== "string" ||
+      !channel.startsWith("D") ||
+      typeof user !== "string" ||
+      !user ||
+      user === botUser ||
+      typeof envelope_id !== "string" ||
+      !envelope_id.trim() ||
+      typeof trigger_id !== "string" ||
+      !trigger_id.trim() ||
+      (text !== undefined && typeof text !== "string")
+    )
+      return;
+    const peer = await verifiedPeer({ web, installation, channel });
+    if (peer !== user || !current(installation)) return;
+    const occurrence =
+      "slack:slash:" +
+      createHash("sha256")
+        .update(JSON.stringify([envelope_id, trigger_id]))
+        .digest("hex");
+    if (!slash.claim(channel, occurrence)) return;
+    const command =
+      "/" + entry.name + (entry.slackRoute?.includeText && text?.trim() ? " " + text.trim() : "");
+    await capture(
+      {
+        office: { platform: "slack", conversationId: channel },
+        installation,
+        user,
+        peer,
+        kind: "direct",
+        occurrence,
+        origin: "own_message",
+      },
+      {
+        text: command,
+        thread: null,
+        materialize: async () => [],
+        reply: slackReply(web, channel, null),
+      },
+    );
+  };
+}
 export async function listenSlackReceipts({
   socket,
   web,
   installIntake,
+  slash,
   download,
   current,
   ordinaryChannel,
@@ -381,6 +457,11 @@ export async function listenSlackReceipts({
         deliveries.set(h, Object.freeze(delivery));
         await receive(h);
       };
+      if (slash)
+        socket.on(
+          "slash_commands",
+          slashListener({ slash, web, installation, botUser, current, capture }),
+        );
       if (ordinaryAction) {
         const listener = ownerActionListener({
           web,

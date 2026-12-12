@@ -50,7 +50,7 @@ import {
   withRetry,
 } from "../shared.js";
 import type { IncomingAttachment } from "../../office/types.js";
-import { COMMAND_MANIFEST, isOrdinaryControl } from "../commands/manifest.js";
+import { COMMAND_MANIFEST, isPersonalCommand, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createDiscordResponder } from "./context.js";
 import { connectReceiptOffice } from "./receipt-office.js";
@@ -77,6 +77,7 @@ interface DiscordConversationCoordinates {
 export class DiscordMessagingBot implements MessagingBot {
   private client: DiscordClient;
   private handler: MessagingEventHandler;
+  readonly #claimInteraction: DiscordMessagingBotOptions["claimInteraction"];
   readonly #connect: DiscordMessagingBotOptions["connectLive"];
   #capture: Awaited<ReturnType<typeof connectNativeReceipts>> | undefined;
   private token: string;
@@ -110,6 +111,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.#record = connectChatReceipt(options.installIntake, () => this.botUserId);
     this.handler = handler;
     this.#connect = options.connectLive;
+    this.#claimInteraction = options.claimInteraction;
     this.token = options.token;
     this.#office = connectReceiptOffice(options.installOffice, () => this.botUserId);
     this.client =
@@ -503,6 +505,10 @@ export class DiscordMessagingBot implements MessagingBot {
       ? `/${interaction.commandName} ${commandArg}`
       : `/${interaction.commandName}`;
 
+    if (isPersonalCommand(manifestEntry.name) && (isDM || manifestEntry.name !== "new")) {
+      if (isDM) await this.#admitPersonalInteraction(interaction, commandText);
+      return;
+    }
     if (
       !this.#record({
         nativeId: interaction.id,
@@ -526,12 +532,6 @@ export class DiscordMessagingBot implements MessagingBot {
       conversationId,
     );
     try {
-      if (isDM && commandText === "/new") {
-        await this.#admitResetInteraction(interaction, async (text) => {
-          await responder.respond(text);
-        });
-        return;
-      }
       if (manifestEntry.magicWord) {
         const stopTarget = this.resolveStopTarget(conversationId, sessionKey);
         if (stopTarget) {
@@ -614,17 +614,26 @@ export class DiscordMessagingBot implements MessagingBot {
       },
     );
   }
-  async #admitResetInteraction(
-    interaction: DiscordCommandInteraction,
-    reply: (text: string) => Promise<void>,
-  ) {
-    const peer = interaction.channel?.recipientId;
+  async #admitPersonalInteraction(interaction: DiscordCommandInteraction, text: string) {
+    const installation = this.botUserId;
     if (
-      !this.#capture ||
-      !this.botUserId ||
-      interaction.channel?.type !== ChannelType.DM ||
-      interaction.user.bot !== false ||
-      peer !== interaction.user.id
+      !installation ||
+      interaction.applicationId !== installation ||
+      this.stopped ||
+      interaction.user.id === installation ||
+      !this.#capture
+    )
+      return;
+    const channel = await this.client.channels
+      .fetch(interaction.channelId, { force: true })
+      .catch(() => null);
+    if (!channel || channel.id !== interaction.channelId || channel.type !== ChannelType.DM) return;
+    const peer = channel.recipientId;
+    if (
+      this.stopped ||
+      this.botUserId !== installation ||
+      peer !== interaction.user.id ||
+      !this.#claimInteraction?.(interaction.id)
     )
       return;
     await this.#capture(
@@ -637,7 +646,19 @@ export class DiscordMessagingBot implements MessagingBot {
         occurrence: interaction.id,
         origin: "own_message",
       },
-      { text: "/new", thread: null, materialize: async () => [], reply },
+      {
+        text,
+        thread: null,
+        materialize: async () => [],
+        reply: async (answer) => {
+          await this.createSlashCommandAdapters(
+            interaction,
+            text,
+            interaction.channelId,
+            interaction.channelId,
+          ).respond(answer);
+        },
+      },
     );
   }
   async #submitDirect(msg: DiscordIncomingMessage, threadTs: string | undefined) {

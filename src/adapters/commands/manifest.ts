@@ -4,6 +4,11 @@ export const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
     name: "login",
     description: "Store credentials in your private vault",
+    arg: {
+      name: "service",
+      description: "Service to connect, or forget <service> to disconnect",
+      required: false,
+    },
     slackCommand: "/pi-login",
     slackRoute: { includeText: true, privateCommand: true },
     discord: true,
@@ -143,9 +148,18 @@ const COMMAND_TEXT_PATTERN = new RegExp(
   "i",
 );
 
-const ordinaryControls = COMMAND_MANIFEST.filter(
-  (entry) => entry.name !== "admin" && entry.name !== "login" && entry.name !== "new",
-).flatMap((entry) => commandForms(entry.name));
+const personalControls = new Set(["admin", "login", "new"]);
+export function isPersonalCommand(name: string) {
+  return personalControls.has(name);
+}
+export function personalSlashCommand(command: unknown) {
+  return COMMAND_MANIFEST.find(
+    (entry) => entry.slackCommand === command && isPersonalCommand(entry.name),
+  );
+}
+const ordinaryControls = COMMAND_MANIFEST.filter((entry) => !isPersonalCommand(entry.name)).flatMap(
+  (entry) => commandForms(entry.name),
+);
 export function isOrdinaryControl(text: string) {
   return (
     text.trim().toLowerCase() === "stop" ||

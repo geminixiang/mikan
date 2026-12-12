@@ -17,7 +17,7 @@ import type {
 import type { ConversationKind, PublishedAttachment } from "../../office/types.js";
 import { createOfficeAddress } from "../../office/index.js";
 import type { PlatformChannelKind } from "../../office/types.js";
-import { COMMAND_MANIFEST } from "../commands/manifest.js";
+import { COMMAND_MANIFEST, isPersonalCommand } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
 import { evaluateWithJev, JevNotConfiguredError } from "../../harness/jev.js";
 import type { EventScheduler } from "../../events/scheduler.js";
@@ -1051,6 +1051,10 @@ export class SlackMessagingBot implements MessagingBot {
             conversations: this.webClient.conversations,
             chat: this.webClient.chat,
           },
+          slash: {
+            ordinary: (args) => this.#handleSlashCommand(args),
+            claim: this.#claimPersonalSlash.bind(this),
+          },
           ordinaryAction: blockAction,
           ordinaryChannel: (payload, peer) => this.#handleMessageEvent(payload, false, peer),
           installIntake: this.#installIntake,
@@ -1062,8 +1066,8 @@ export class SlackMessagingBot implements MessagingBot {
       on("message", (payload) => this.#handleMessageEvent(payload));
       on("block_actions", blockAction);
       on("interactive", blockAction);
+      on("slash_commands", (payload) => this.#handleSlashCommand(payload));
     }
-    on("slash_commands", (payload) => this.#handleSlashCommand(payload));
     for (const event of UNUSED_AGENT_EVENTS) on(event, ({ ack }) => void ack());
   }
 
@@ -1217,6 +1221,13 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
+  #claimPersonalSlash(channel: string, id: string) {
+    const receipts = this.receipts(channel);
+    const now = Date.now();
+    if (receipts.claim({ id, ts: String(now / 1000) }, now) !== "new") return false;
+    receipts.finish(id);
+    return true;
+  }
   private receipts(channelId: string): SlackReceipts {
     let receipts = this.receiptsByChannel.get(channelId);
     if (!receipts) {
@@ -1367,7 +1378,11 @@ export class SlackMessagingBot implements MessagingBot {
     const entry = COMMAND_MANIFEST.find((candidate) => candidate.slackCommand === command);
     if (!entry) return;
 
-    if (!entry.slackRoute) return;
+    if (
+      !entry.slackRoute ||
+      (isPersonalCommand(entry.name) && !(entry.name === "new" && /^[CG]/.test(channel_id)))
+    )
+      return;
     try {
       await this.#routeSlashCommand(entry.slackRoute, {
         trigger_id: payload.trigger_id,
