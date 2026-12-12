@@ -4,6 +4,7 @@ import type { Workspace, OfficeAddress } from "./types.js";
 
 interface SlackReceipt {
   readonly command?: true;
+  readonly directPeer?: string;
   readonly installation: string;
   readonly channel: string;
   readonly ts: string;
@@ -58,7 +59,11 @@ function recent(file: ReturnType<typeof pinOfficeChat>, receipt: SlackReceipt) {
 const intake = new AsyncLocalStorage<object>();
 export function slackIntakeChat(
   workspace: Workspace,
-  admit: (address: OfficeAddress, installation: string) => (() => boolean) | undefined,
+  admit: (
+    address: OfficeAddress,
+    installation: string,
+    kind: "shared" | "direct",
+  ) => (() => boolean) | undefined,
 ) {
   return <H extends object>(lookup: (actual: H) => SlackReceipt | undefined) => {
     const spent = new WeakSet<H>();
@@ -73,7 +78,13 @@ export function slackIntakeChat(
         platform: "slack",
         conversationId: receipt.channel,
       } as const);
-      const current = admit(address, receipt.installation);
+      const direct = receipt.channel.startsWith("D");
+      if (
+        direct &&
+        (!receipt.command || !receipt.directPeer || receipt.directPeer !== receipt.user)
+      )
+        throw new Error("No verified DM command peer");
+      const current = admit(address, receipt.installation, direct ? "direct" : "shared");
       if (!current) throw new Error("Foreign Slack intake office");
       workspace.office(address).ensure();
       const file = pinOfficeChat(workspace.root, address);

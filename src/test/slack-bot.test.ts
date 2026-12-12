@@ -526,9 +526,52 @@ describe("SlackMessagingBot slash commands", () => {
     expect(web.chat.postMessage).not.toHaveBeenCalled();
   });
 
+  const aliceDm = { id: "D123", is_im: true, user: "U123" };
+  test.each(["foreign sender", "bot peer", "wrong installation"])(
+    "a DM slash command rejects a %s before appending or dispatching",
+    async (source) => {
+      const handler = makeHandler();
+      const { socket, web } = await startSlackHarness({ handler, workspace });
+      vi.mocked(web.conversations.info).mockResolvedValue({
+        ok: true,
+        channel: aliceDm,
+      });
+      web.users.info = vi.fn().mockResolvedValue({
+        ok: true,
+        user: {
+          id: "U123",
+          team_id: source === "wrong installation" ? "other" : TEAM_ID,
+          is_app_user: false,
+          is_bot: source === "bot peer",
+        },
+      });
+      await socket.deliver("slash_commands", {
+        body: {
+          command: "/pi-model",
+          text: "example/model",
+          channel_id: "D123",
+          user_id: source === "foreign sender" ? "U456" : "U123",
+        },
+        ack: makeAck(),
+      });
+      expect(existsSync(workspace.office(createOfficeAddress("slack", "D123")).logPath)).toBe(
+        false,
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test("/pi-new routes through the generic dispatch like any other command", async () => {
     const handler = makeHandler();
-    const { socket } = await startSlackHarness({ handler, workspace });
+    const { socket, web } = await startSlackHarness({ handler, workspace });
+    vi.mocked(web.conversations.info).mockResolvedValue({
+      ok: true,
+      channel: aliceDm,
+    });
+    web.users.info = vi.fn().mockResolvedValue({
+      ok: true,
+      user: { id: "U123", team_id: TEAM_ID, is_app_user: false, is_bot: false },
+    });
 
     await socket.deliver("slash_commands", {
       body: {

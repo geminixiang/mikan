@@ -285,18 +285,18 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
   };
 }
 
-function sharedInstallation(registry: string, check: () => void) {
-  return (office: OfficeAddress, installation: string) => {
+function intakeInstallation(registry: string, check: () => void) {
+  return (office: OfficeAddress, installation: string, kind: "direct" | "shared" = "shared") => {
     check();
     const key = officeKey(office);
-    if (!installation || !bindFirst(registry, key, { office, installation, kind: "shared" }))
+    if (!installation || !bindFirst(registry, key, { office, installation, kind }))
       return undefined;
     return () => {
       check();
       if (office.platform === "github")
         return withGithubBindings(registry, (db) => boundGithub(db, office, installation));
       const binding = readBinding(registry, key);
-      return binding?.kind === "shared" && binding.installation === installation;
+      return binding?.kind === kind && binding.installation === installation;
     };
   };
 }
@@ -371,8 +371,8 @@ export function publicOfficeSnapshots(
   }
   return {
     ...officeHistory(workspace, registry, check),
-    installSlackIntake: slackIntakeChat(workspace, sharedInstallation(registry, check)),
-    installGithubIntake: githubIntake(workspace, sharedInstallation(registry, check)),
+    installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),
+    installGithubIntake: githubIntake(workspace, intakeInstallation(registry, check)),
     installSlack(verifier: Visibility) {
       verifiers.set(verifier.installation, verifier);
     },

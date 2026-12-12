@@ -1,6 +1,6 @@
 import { connectPublicListener } from "../public-occurrence.js";
 import type { NativeEvent } from "../types.js";
-import { listenSlackReceipts } from "./live-receipts.js";
+import { listenSlackReceipts, verifiedPeer } from "./live-receipts.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { SessionStore } from "../../sessions/session-store.js";
@@ -846,18 +846,6 @@ export class SlackMessagingBot implements MessagingBot {
       ? resolveSlackSessionKey(conversationId, threadTs)
       : conversationId;
 
-    if (isDirectMessage)
-      this.#logToFile(conversationId, {
-        date: createdAt.toISOString(),
-        ts: eventTs,
-        user: payload.user_id,
-        userName,
-        text: commandText,
-        attachments: [],
-        isMessagingBot: false,
-        threadTs: threadTs || undefined,
-      });
-
     const event: NativeEvent = {
       address: createOfficeAddress("slack", conversationId),
       type: options.type ?? (isDirectMessage ? "dm" : "mention"),
@@ -905,32 +893,54 @@ export class SlackMessagingBot implements MessagingBot {
           : ("private_command" as const)
         : undefined,
     });
-    if (event.conversationKind === "shared") {
-      if (!this.#publicReceipt || !this.#withIntake || !this.teamId || !payload.trigger_id?.trim())
-        return;
-      const actual = Object.freeze({});
-      this.#liveMessages.set(
-        actual,
-        Object.freeze({
-          command: true,
-          installation: this.teamId,
+    const installation = this.teamId;
+    if (!this.#publicReceipt || !this.#withIntake || !installation || !payload.trigger_id?.trim())
+      return;
+    const direct = event.conversationKind === "direct";
+    const peer = direct
+      ? await verifiedPeer({
+          web: {
+            conversations: this.webClient.conversations,
+            users: {
+              info: (args) =>
+                this.webClient.users.info
+                  ? this.webClient.users.info(args)
+                  : this.statusClient.users.info(args),
+            },
+          },
+          installation,
           channel: payload.channel_id,
-          ts: event.ts,
-          thread: event.thread_ts,
-          text: event.text,
-          user: payload.user_id,
-          userName: payload.user_name ?? this.getUser(payload.user_id)?.userName,
-          files: Object.freeze([]),
-          bot: false,
-        }),
-      );
-      try {
-        await this.#withIntake(actual, async (scope) => {
-          scope.append();
-        });
-      } finally {
-        this.#liveMessages.delete(actual);
-      }
+        })
+      : undefined;
+    if (
+      (direct && (!peer || peer !== payload.user_id)) ||
+      this.teamId !== installation ||
+      this.stopped
+    )
+      return;
+    const actual = Object.freeze({});
+    this.#liveMessages.set(
+      actual,
+      Object.freeze({
+        command: true,
+        directPeer: peer,
+        installation,
+        channel: payload.channel_id,
+        ts: event.ts,
+        thread: event.thread_ts,
+        text: event.text,
+        user: payload.user_id,
+        userName: payload.user_name ?? this.getUser(payload.user_id)?.userName,
+        files: Object.freeze([]),
+        bot: false,
+      }),
+    );
+    try {
+      await this.#withIntake(actual, async (scope) => {
+        scope.append();
+      });
+    } finally {
+      this.#liveMessages.delete(actual);
     }
     const commit = this.#publicReceipt?.({
       conversation: payload.channel_id,

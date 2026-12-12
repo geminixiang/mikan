@@ -23,14 +23,20 @@ interface SlackReceiptTransport {
 }
 
 interface PeerCheck {
-  web: SlackReceiptTransport["web"];
+  web: Pick<SlackReceiptTransport["web"], "users" | "conversations">;
   installation: string;
   channel: string;
 }
-async function verifiedPeer({ web, installation, channel }: PeerCheck) {
+export async function verifiedPeer({ web, installation, channel }: PeerCheck) {
   const info = await web.conversations.info({ channel });
   const user = isRecord(info.channel) ? info.channel.user : undefined;
-  if (!info.ok || info.channel?.is_im !== true || typeof user !== "string" || !user)
+  if (
+    !info.ok ||
+    info.channel?.is_im !== true ||
+    (info.channel.id !== undefined && info.channel.id !== channel) ||
+    typeof user !== "string" ||
+    !user
+  )
     return undefined;
   const actor = await web.users.info({ user });
   if (

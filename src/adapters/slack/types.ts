@@ -45,6 +45,7 @@ interface HistoryListing {
 }
 interface LiveIntakeMessage {
   command?: true;
+  directPeer?: string;
   botId?: string;
   appId?: string;
   subtype?: string;
