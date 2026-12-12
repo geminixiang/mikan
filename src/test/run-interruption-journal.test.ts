@@ -67,6 +67,98 @@ test.each(["settlement", "reset", "epoch"] as const)(
   },
 );
 
+test("a job completion uses its registered parent after foreground exit and cannot substitute another DM", () => {
+  const journal = boot();
+  const parent = journal.start(receipt)!;
+  const job = parent.registerJob("check inventory")!;
+  parent.settle();
+  const other = journal.start({
+    ...receipt,
+    privateOfficeId: "other",
+    privatePeerId: "two",
+    ownerUserId: "two",
+  })!;
+  expect(Reflect.apply(job.complete, undefined, [{ status: "exited", exitCode: 0 }, other])).toBe(
+    false,
+  );
+  expect(journal.acceptCompletedJobs()).toEqual([]);
+  expect(job.complete({ status: "exited", exitCode: 0 })).toBe(true);
+  const [child] = journal.acceptCompletedJobs();
+  expect(child?.anchor.privateOfficeId).toBe(receipt.privateOfficeId);
+  expect(child?.anchor.ownerUserId).toBe(receipt.ownerUserId);
+  expect(child?.anchor.workId).not.toBe(parent.anchor.workId);
+  expect(job.complete({ status: "exited", exitCode: 0 })).toBe(false);
+  expect(journal.acceptCompletedJobs()).toEqual([]);
+});
+
+test.each(["queued", "started", "settled"] as const)(
+  "restart reports the persisted %s schedule fire only in its original DM",
+  async (phase) => {
+    const due = new Date(Date.now() - 1000).toISOString();
+    const first = boot();
+    const work = first.start(receipt)!;
+    const registration = work.registerOnce({
+      text: "  check  \n inventory " + "x".repeat(70),
+      at: due,
+    });
+    expect(registration?.label).toBe("check inventory " + "x".repeat(44));
+    work.settle();
+    const [fire] = first.acceptDueFires();
+    expect(fire).toBeDefined();
+    if (phase !== "queued") {
+      const turn = fire!.start();
+      expect(turn).toBeDefined();
+      if (phase === "settled") expect(turn!.settle()).toBe(true);
+    }
+    first.close();
+    const next = boot();
+    expect(next.acceptDueFires()).toEqual([]);
+    expect(next.recover()).toEqual([]);
+    const delivered: string[] = [];
+    await next
+      .connectOutbox({
+        platform: receipt.platform,
+        installation: receipt.installation,
+        async locate(office, thread) {
+          expect([office, thread]).toEqual([receipt.privateOfficeId, receipt.replyThreadId]);
+          return {
+            peer: receipt.privatePeerId,
+            reply: async (text) => {
+              delivered.push(text);
+            },
+          };
+        },
+      })
+      .retry();
+    if (phase === "settled") expect(delivered).toEqual([]);
+    else {
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toContain(registration!.label);
+      expect(delivered[0]).toContain(due);
+      expect(delivered[0]).toContain(
+        phase === "queued" ? "Missed after restart; did not start" : "Interrupted; outcome unknown",
+      );
+    }
+  },
+);
+
+test("an ambiguous personal operation cannot dispatch again after restart or grant rotation", () => {
+  const first = boot();
+  const work = first.start(receipt)!;
+  const original = work.stagePersonalOperation(17, "example.read", "generation-one", "{}");
+  expect(original?.claim()).toBe(true);
+  expect(original?.claim()).toBe(false);
+  first.close();
+  const [resumed] = boot().recover();
+  expect(
+    resumed!.stagePersonalOperation(17, "example.read", "generation-one", "{}")?.claim(),
+  ).not.toBe(true);
+  expect(
+    resumed!.stagePersonalOperation(17, "example.read", "generation-two", "{}")?.claim(),
+  ).not.toBe(true);
+  expect(original?.acknowledge()).toBe(false);
+});
+
 test("start is durable before effects; each epoch claims once and fences earlier holders", () => {
   const first = boot();
   const original = first.start(receipt)!;

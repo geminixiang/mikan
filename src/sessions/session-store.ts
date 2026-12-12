@@ -130,6 +130,10 @@ export function personalToolInvocations() {
       if (!call?.open) throw new Error("No live tool invocation");
       call.cleanup.add(close);
     },
+    currentTask() {
+      const call = executing.getStore();
+      return call?.open ? call.api.taskId : undefined;
+    },
     currentOccurrence() {
       const call = executing.getStore();
       return call?.open ? call.occurrence : undefined;

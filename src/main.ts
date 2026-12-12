@@ -76,7 +76,7 @@ import {
 } from "./env-manifest.js";
 import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
-import { privateReceiptSelections } from "./runtime/live-receipts.js";
+import { personalActionKernel } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { personalToolInvocations } from "./sessions/session-store.js";
@@ -446,7 +446,7 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
-const personalSelections = privateReceiptSelections(journal, personalToolInvocations());
+const personalSelections = personalActionKernel(journal, personalToolInvocations());
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
@@ -496,8 +496,8 @@ async function startPersonalVault(): Promise<void> {
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
-      readEffectGeneration: () => undefined,
-      claimEffect: () => undefined,
+      readEffectGeneration: personalSelections.readEffectGeneration,
+      claimEffect: personalSelections.claimEffect,
     });
     personalVaultPoll = setInterval(() => {
       void personalVault
@@ -533,6 +533,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     workspace,
     models: mikanModels,
     retireEngine: journal.retireEngine,
+    personalTools: personalSelections.tools,
     eventScheduler: () => eventScheduler,
     backgroundJobs,
     provisioner,

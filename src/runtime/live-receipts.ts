@@ -1,3 +1,6 @@
+import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { canonicalActionInput } from "./personal-action-input.js";
+import { pinnedActionInputs } from "./pinned-action-inputs.js";
 import { randomBytes } from "node:crypto";
 import type { LiveReceiptOptions, ReceiptRun, ReceiptInput } from "./types.js";
 import type { Person } from "../identity/types.js";
@@ -7,6 +10,7 @@ type Journal = ReturnType<typeof startTurnJournal>;
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 
 interface ActiveReceipt {
+  work: Work;
   journal: Journal;
   cleanup: Set<() => Promise<void>>;
 }
@@ -84,6 +88,115 @@ export function privateReceiptSelections<Result>(
   });
 }
 
+interface SelectedActions {
+  labels: readonly string[];
+  boundActions: readonly {
+    label: string;
+    grantGeneration: string;
+    invoke(effect: object): Promise<{ outcome: string; text: string }>;
+  }[];
+}
+interface PersonalInvocation extends CurrentEngineInvocation {
+  currentTask(): number | undefined;
+  wrap(tool: ToolRegistration): ToolRegistration;
+}
+export function personalActionKernel(journal: Journal, engine: PersonalInvocation) {
+  const selections = privateReceiptSelections<SelectedActions>(journal, engine);
+  const effects = new WeakMap<
+    object,
+    {
+      run: ReceiptRun;
+      action: string;
+      generation: string;
+      input: NonNullable<ReturnType<typeof canonicalActionInput>>;
+      signal?: AbortSignal;
+      current(): boolean;
+      claim(): boolean;
+    }
+  >();
+  return {
+    installPrivateSelection: selections.installPrivateSelection,
+    readEffectGeneration(effect: object) {
+      const entry = effects.get(effect);
+      return entry?.current() ? entry.generation : undefined;
+    },
+    claimEffect(effect: object, work: object, action: string, version: string) {
+      const e = effects.get(effect);
+      return e &&
+        e.run === work &&
+        e.action === action &&
+        e.generation === version &&
+        e.current() &&
+        e.claim()
+        ? { input: e.input, signal: e.signal }
+        : undefined;
+    },
+    tools(run: ReceiptRun): readonly ToolRegistration[] {
+      const admission = issued.get(run);
+      if (!admission || admission.journal !== journal || !run.current()) return [];
+      return Object.freeze(
+        Object.entries(pinnedActionInputs).map(([id, parameters]) =>
+          engine.wrap({
+            name: "personal_" + id.replaceAll(".", "_"),
+            description: "description" in parameters ? parameters.description : id,
+            parameters,
+            execute: async (args, _api, { abortSignal: signal }) => {
+              const denied = {
+                output: [{ type: "text" as const, text: "Personal action unavailable" }],
+                details: undefined,
+              };
+              const input = canonicalActionInput(id, args);
+              const occurrence = engine.currentOccurrence(),
+                task = engine.currentTask();
+              const current = () =>
+                !signal?.aborted &&
+                issued.get(run) === admission &&
+                run.current() &&
+                engine.currentOccurrence() === occurrence &&
+                engine.currentTask() === task;
+              if (!input || !occurrence || task === undefined || !current()) return denied;
+              const selected = await selections.select(run);
+              const matches = selected.boundActions.filter((a) => a.label === id);
+              if (matches.length !== 1 || !current()) return denied;
+              const action = matches[0]!;
+              const receipt = admission.work.stagePersonalOperation(
+                task,
+                id,
+                action.grantGeneration,
+                JSON.stringify(input),
+              );
+              if (!receipt)
+                return {
+                  output: [
+                    { type: "text", text: "Prior dispatch may have occurred; not retrying" },
+                  ],
+                  details: undefined,
+                };
+              const effect = Object.freeze({});
+              effects.set(effect, {
+                run,
+                action: id,
+                generation: action.grantGeneration,
+                input,
+                signal,
+                current,
+                claim: receipt.claim,
+              });
+              try {
+                const result = await action.invoke(effect);
+                if (result.outcome === "ok" && current()) receipt.acknowledge();
+                return { output: [{ type: "text", text: result.text }], details: undefined };
+              } finally {
+                effects.delete(effect);
+              }
+            },
+          }),
+        ),
+      );
+    },
+  };
+}
+
 interface AdmittedReceipt {
   journal: Journal;
   work: Work;
@@ -132,7 +245,7 @@ async function consumeReceipt({
     engineMatches: work.engineMatches,
   });
   const cleanup = new Set<() => Promise<void>>();
-  issued.set(run, { journal, cleanup });
+  issued.set(run, { journal, work, cleanup });
   try {
     return await consume(input, run);
   } finally {
@@ -161,6 +274,27 @@ async function finishExecution({ work, execute, outbox, reply }: ExecutionDelive
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }
 
+interface EnqueueReceipt extends AdmittedReceipt {
+  queue(commit: () => Promise<void>): void;
+  outbox: ConnectedOutbox;
+  reply(text: string): Promise<void>;
+}
+function enqueueReceipt(admission: EnqueueReceipt) {
+  const { work, queue, outbox, reply } = admission;
+  let consumed = false;
+  queue(async function commit() {
+    if (arguments.length || consumed || !work.current()) return;
+    consumed = true;
+    await finishExecution({ work, execute: () => consumeReceipt(admission), outbox, reply });
+  });
+}
+function occurrenceCoordinates(r: {
+  office: { platform: string; conversationId: string };
+  installation: string;
+  occurrence: string;
+}) {
+  return [r.office.platform, r.installation, r.office.conversationId, r.occurrence] as const;
+}
 export function mountLiveReceipts<H, C>({
   source,
   journal,
@@ -174,6 +308,7 @@ export function mountLiveReceipts<H, C>({
 }: LiveReceiptOptions<H, C>) {
   const outbox = journal.connectOutbox(source.recovery);
   const pending = new Set<string>();
+  const admission = { journal, consume, queue, outbox, recovered: false };
   source.install(async (actual) => {
     const delivery = source.delivery(actual);
     const receipt = source.evidence(actual);
@@ -194,17 +329,12 @@ export function mountLiveReceipts<H, C>({
         work.settle();
         return;
       }
-      let consumed = false;
-      const input = { text: receipt.click.actionId, attachments: [] };
-      queue(async function commit() {
-        if (arguments.length || consumed || !work.current()) return;
-        consumed = true;
-        await finishExecution({
-          work,
-          execute: () => consumeReceipt({ journal, work, owner, recovered: false, input, consume }),
-          outbox,
-          reply: delivery.reply,
-        });
+      enqueueReceipt({
+        ...admission,
+        work,
+        owner,
+        input: { text: receipt.click.actionId, attachments: [] },
+        reply: delivery.reply,
       });
       return;
     }
@@ -220,12 +350,7 @@ export function mountLiveReceipts<H, C>({
     )
       return;
     const { text, materialize, reply, thread } = delivery;
-    const coordinates = [
-      receipt.office.platform,
-      receipt.installation,
-      receipt.office.conversationId,
-      receipt.occurrence,
-    ] as const;
+    const coordinates = occurrenceCoordinates(receipt);
     const occurrence = JSON.stringify(coordinates);
     if (pending.has(occurrence) || journal.recorded(...coordinates)) return;
     pending.add(occurrence);
@@ -251,25 +376,13 @@ export function mountLiveReceipts<H, C>({
         input,
       );
       if (!work) return;
-      let consumed = false;
-      queue(async function commit() {
-        if (arguments.length || consumed || !work.current()) return;
-        consumed = true;
-        await finishExecution({
-          work,
-          execute: () =>
-            consumeReceipt({
-              journal,
-              work,
-              owner,
-              recovered: false,
-              sendButton: delivery.replyWithButton,
-              input,
-              consume,
-            }),
-          outbox,
-          reply,
-        });
+      enqueueReceipt({
+        ...admission,
+        work,
+        owner,
+        sendButton: delivery.replyWithButton,
+        input,
+        reply,
       });
     } finally {
       pending.delete(occurrence);

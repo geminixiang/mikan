@@ -14,7 +14,7 @@ import {
   fauxText,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { privateReceiptSelections } from "../runtime/live-receipts.js";
+import { personalActionKernel, privateReceiptSelections } from "../runtime/live-receipts.js";
 import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
@@ -28,6 +28,7 @@ interface TaskSelection {
   }[];
 }
 interface EngineFixture {
+  realEffects?: boolean;
   hooks: ReturnType<typeof personalToolInvocations>;
   claims: object[];
 }
@@ -159,6 +160,9 @@ async function fixture(
           : undefined,
     },
   );
+  const kernel = engine?.realEffects
+    ? personalActionKernel(receipt.journal, engine.hooks)
+    : undefined;
   const k = await mountPersonalVault({
     ...config,
     connectNotices: enrollmentNoticeDelivery([
@@ -169,7 +173,7 @@ async function fixture(
       },
     ]),
     pageOrigin: "https://mikan.example.com",
-    installPrivateSelection: port.installPrivateSelection,
+    installPrivateSelection: kernel?.installPrivateSelection ?? port.installPrivateSelection,
     clock: () => now,
     signingKey: at?.signingKey ?? Buffer.alloc(32, 7),
 
@@ -177,17 +181,19 @@ async function fixture(
       receive = handler;
     },
     readReceipt,
-    readEffectGeneration: (e: object) => pins.get(e),
-    claimEffect: (e: object, w: object, action: string) => {
-      claimed.push(e);
-      if (engine) {
-        engine.claims.push(e);
-        return undefined;
-      }
-      return e === effect && w === work && action === "sentry.list_organization_integrations"
-        ? { input: { projectId: "project-within-this-account" } }
-        : undefined;
-    },
+    readEffectGeneration: kernel?.readEffectGeneration ?? ((e: object) => pins.get(e)),
+    claimEffect:
+      kernel?.claimEffect ??
+      ((e: object, w: object, action: string) => {
+        claimed.push(e);
+        if (engine) {
+          engine.claims.push(e);
+          return undefined;
+        }
+        return e === effect && w === work && action === "sentry.list_organization_integrations"
+          ? { input: { projectId: "project-within-this-account" } }
+          : undefined;
+      }),
   });
   let closed = false;
   const close = async () => {
@@ -198,6 +204,7 @@ async function fixture(
   onTestFinished(close);
   return {
     close,
+    tools: () => kernel?.tools(work) ?? [],
     oc,
     holdReply: () => {
       hold = true;
@@ -359,6 +366,56 @@ test("a retained action checks the executing task before claiming even an inert 
     finish();
     await bStore.close();
     await aStore.close();
+  }
+});
+
+test("only the matching engine submission reaches OC through the pinned action receipt", async () => {
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    hooks: personalToolInvocations(),
+    claims: [],
+  });
+  await f.enroll();
+  const office = createWorkspace({
+    root: join(f.stateDir, "workspace"),
+    stateDir: join(f.stateDir, "host"),
+  }).office({ platform: "slack", conversationId: "dm-one" });
+  const store = await SessionStore.open(office, "dm-one");
+  try {
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const { registry, conversation } = await store.bindHarness({ models });
+    const tool = f
+      .tools()
+      .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+    const extension = defineExtension({ name: "personal-test", tools: [tool] });
+    registry.install(extension);
+    await conversation.configure(
+      { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools: [tool] },
+      context,
+    );
+    const reg = await SessionStore.engineRegistration(office, "dm-one");
+    expect(f.work.attachEngine(reg!.instance, reg!.conversation)).toBe(true);
+    for (const [requestId, count] of [
+      ["wrong", 0],
+      [f.work.workId, 1],
+    ] as const) {
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall(tool.name, { organizationIdOrSlug: "acme" })], {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage([fauxText("done")]),
+      ]);
+      const result = await conversation.submit(
+        { type: "input", requestId, content: "test" },
+        context,
+      );
+      await result.wait(context);
+      expect(f.oc.dispatches).toHaveLength(count);
+    }
+  } finally {
+    await store.close();
   }
 });
 

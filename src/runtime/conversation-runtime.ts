@@ -201,6 +201,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   workId,
                   instance: engine.instance,
                   resume: actual.recovered,
+                  personalTools: this.options.personalTools?.(actual),
                   conversation: engine.conversation,
                   current: actual.current,
                   claim: actual.claim,

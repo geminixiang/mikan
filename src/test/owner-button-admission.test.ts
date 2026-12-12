@@ -7,7 +7,12 @@ import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
-type Click = { message: string; channel: string; actionId: string; value: string };
+interface Click {
+  message: string;
+  channel: string;
+  actionId: string;
+  value: string;
+}
 type Facts = EdgeFacts & { click?: Click };
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -52,11 +57,7 @@ async function fixture() {
       async consume(_input, run) {
         runs.push(run.occurrence);
         if (run.occurrence === "issue") {
-          // Optional compile shim: the parent has no button issuer.
-          const bound: typeof run & {
-            issueButton?(text: string, actionId: string): Promise<void>;
-          } = run;
-          await bound.issueButton?.("Confirm", "approve");
+          await run.issueButton?.("Confirm", "approve");
         }
         return undefined;
       },

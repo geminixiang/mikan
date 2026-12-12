@@ -43,6 +43,7 @@ interface LiveSource<H> {
       }
     | undefined;
 }
+export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
 export interface ReceiptRun {
   readonly owner: Person;
   readonly recovered: boolean;
@@ -127,6 +128,7 @@ export interface SessionStateOptions {
 
 export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
   retireEngine?(instance: string): void;
+  personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: MikanModels;
   eventScheduler?: () => EventScheduleSink | undefined;
   backgroundJobs?: BackgroundJobSink;
