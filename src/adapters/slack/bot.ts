@@ -169,11 +169,8 @@ function withLoggedAck(event: string, payload: SlackSocketEventArgs): SlackSocke
   return {
     ...payload,
     ack: () =>
-      payload.ack().catch((error: unknown) => {
-        log.logWarning(
-          `Slack ack failed for ${event}; Slack may redeliver it`,
-          errorMessage(error),
-        );
+      payload.ack().catch(() => {
+        log.logWarning(`Slack ack failed for ${event}; Slack may redeliver it`);
       }),
   };
 }

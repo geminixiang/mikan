@@ -91,6 +91,7 @@ test("exercise private boundaries", async () => {
     try {
       await (await import("./desktop.js")).desktopFlow(root, seeds);
       await (await import("./enrollment.js")).enrollmentFlow(root, seeds);
+      await (await import("./slack.js")).slackFlow(root, seeds);
     } finally {
       requireWitness(await obs.shutdownObservability(5000), "telemetry shutdown");
     }
