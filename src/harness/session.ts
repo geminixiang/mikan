@@ -74,6 +74,7 @@ interface RunTally {
 }
 
 interface RunOptions {
+  publicJob?: ToolRegistration;
   transcriptPin?: object;
   taskFence?: TaskFence;
   images?: ImageContent[];
@@ -271,7 +272,8 @@ export class MikanAgentSession {
         );
       const attached = await this.attach();
       if (this.runAborted) return;
-      const tools = options?.tools ?? this.options.tools;
+      const base = options?.tools ?? this.options.tools;
+      const tools = options?.publicJob && !options.taskFence ? [...base, options.publicJob] : base;
       const fence = options?.taskFence;
       const guarded = fence
         ? tools.map((tool) => ({

@@ -30,7 +30,7 @@ export function createRegistrationSource(connect: ConnectNotices) {
     }
   };
 }
-function noticeId(facts: NoticeRegistration) {
+export function noticeId(facts: NoticeRegistration) {
   return JSON.stringify([
     "notice",
     facts.address.platform,

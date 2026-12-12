@@ -11,9 +11,12 @@ import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi } from "vitest";
 import { connectPublicListener } from "../adapters/public-occurrence.js";
-import { bindPublicRun } from "../runtime/public-occurrence.js";
+import { admittedPublicJob, bindPublicRun } from "../runtime/public-occurrence.js";
 import type { PublicInput } from "../runtime/types.js";
 import type { PublicOccurrence } from "../adapters/types.js";
+import { publicOfficeJobs } from "../runtime/public-job.js";
+import { DockerContainerManager } from "../sandbox/provisioner.js";
+import { runTestTool } from "./tool-api.js";
 import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
 
 function fixture(
@@ -21,6 +24,8 @@ function fixture(
   snapshots?: ReturnType<typeof publicOfficeSnapshots>,
   installation = "T1",
   platform: "slack" | "github" = "slack",
+  jobs?: NonNullable<Parameters<typeof bindPublicRun>[3]>["jobs"],
+  execute?: (turn: RunSessionOptions) => Promise<void>,
 ) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
@@ -43,9 +48,10 @@ function fixture(
         },
         async (turn) => {
           dispatched.push(turn);
+          await execute?.(turn);
         },
         claim,
-        undefined,
+        snapshots ? { connect: snapshots.officeRecords, jobs, run: async () => "" } : undefined,
         new Set(["triage"] as const),
       )),
     () => installation,
@@ -102,7 +108,23 @@ test("Sandbox sees only the verified copy for this work; invalidation fences lau
   const source = workspace.office({ platform: "slack", conversationId: "C-src" });
   source.ensure();
   writeFileSync(join(source.dir, "report"), "shared");
-  const owner = fixture(() => true, snapshots, "acme");
+  const launch = {
+    name: "start_job",
+    description: "fixture",
+    parameters: { type: "object" },
+    execute: vi.fn(),
+  };
+  const owner = fixture(
+    () => true,
+    snapshots,
+    "acme",
+    "slack",
+    () => launch,
+    async ({ context }) => {
+      expect(context.message.personal).toBeUndefined();
+      expect(admittedPublicJob(context.message)).toBe(launch);
+    },
+  );
   await owner.receipt("C-src", "1")();
   expect(owner.dispatched).toHaveLength(1);
   const foreign = fixture(() => true, snapshots, "other");
@@ -127,6 +149,84 @@ test("Sandbox sees only the verified copy for this work; invalidation fences lau
   );
   expect(existsSync(copy)).toBe(false);
   expect(info).toHaveBeenCalledTimes(2);
+});
+
+test("admitted channel launches once on its credentialless projection and delivers engine completion after turn exit", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "channel-job-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
+  mkdirSync(workspace.root);
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const id = "a".repeat(64),
+    occurrence = {};
+  let complete!: (value: { stdout: string }) => void;
+  const wait = new Promise<{ stdout: string }>((r) => {
+    complete = r;
+  });
+  const engine = vi.fn(async (_: string, args: string[]) =>
+    args[0] === "wait" ? wait : { stdout: id },
+  );
+  const sandbox = new DockerContainerManager("fixture", { engine: "test", execFileImpl: engine });
+  let work = "foreign";
+  const proof = () =>
+    Promise.resolve({ workId: work, instance: "channel-instance", conversation: 42, occurrence });
+  const registered = new Set<string>();
+  const reply = vi.fn(async () => "accepted" as const);
+  const delivery = vi.fn(() => reply);
+  const tools = publicOfficeJobs({
+    engine: {
+      wrap: (t) => t,
+      proof,
+      currentOccurrence: () => occurrence,
+      currentTask: () => 7,
+      onInvocationEnd: () => {},
+    },
+    open: sandbox.projectedJobs.bind(sandbox),
+    read: async () => ({ instance: "channel-instance", conversation: 42 }),
+    register: (key) => {
+      if (registered.has(key)) return false;
+      registered.add(key);
+      return true;
+    },
+    finish: () => true,
+    delivery,
+  });
+  let retained: ReturnType<typeof tools> | undefined;
+  const channel = fixture(
+    () => true,
+    snapshots,
+    "acme",
+    "slack",
+    tools,
+    async ({ context }) => {
+      const tool = admittedPublicJob(context.message)!;
+      retained = tool;
+      await expect(runTestTool(tool, { command: "echo hello" })).rejects.toThrow();
+      expect(engine).not.toHaveBeenCalled();
+      work = context.message.requestId!;
+      await runTestTool(tool, { command: "echo hello" });
+      await expect(runTestTool(tool, { command: "echo again" })).rejects.toThrow();
+      expect(reply).not.toHaveBeenCalled();
+    },
+  );
+  await channel.receipt("C-channel", "1")();
+  expect(retained).toBeDefined();
+  await expect(runTestTool(retained!, { command: "echo stale" })).rejects.toThrow();
+  expect(engine.mock.calls.filter(([, args]) => args[0] === "create")).toHaveLength(1);
+  expect(engine.mock.calls[0]![1]).toContain("none");
+  complete({ stdout: "4" });
+  await vi.waitFor(() =>
+    expect(reply).toHaveBeenCalledWith({ kind: "job-completed", text: "Job echo hello: exit 4" }),
+  );
+  expect(delivery).toHaveBeenCalledWith(
+    expect.objectContaining({
+      address: { platform: "slack", conversationId: "C-channel" },
+      thread: "1",
+      sessionKey: "C-channel:1",
+    }),
+  );
 });
 
 test.each(["github", "slack"] as const)(

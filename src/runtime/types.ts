@@ -1,3 +1,5 @@
+import type { publicOfficeJobs } from "./public-job.js";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
 import type { Person, BoundHostRecord } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
@@ -162,6 +164,7 @@ export interface ConversationRuntimeOptions extends Omit<
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
+  publicJobs?: ReturnType<typeof publicOfficeJobs>;
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: MikanModels;
   eventScheduler?: () => EventScheduleSink | undefined;
@@ -229,6 +232,7 @@ export interface PublicInput {
 }
 
 export interface ConversationMessage {
+  publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
   id: string;
   address: OfficeAddress;

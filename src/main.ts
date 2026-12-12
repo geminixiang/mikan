@@ -95,7 +95,8 @@ import {
   assertPlatformName,
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
-import { noticeTransportRegistry } from "./runtime/registered-notice.js";
+import { publicOfficeJobs } from "./runtime/public-job.js";
+import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices } from "./runtime/types.js";
 import { createConversationRuntime } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
@@ -584,6 +585,14 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
       },
     },
     retireEngine: journal.retireEngine,
+    publicJobs: publicOfficeJobs({
+      engine: personalToolInvocations(),
+      open: provisioner.projectedJobs.bind(provisioner),
+      read: SessionStore.engineRegistration,
+      register: journal.registerPublicJob,
+      finish: journal.finishPublicJob,
+      delivery: createRegistrationSource(connectNotices),
+    }),
     personalTools: personalSelections.tools,
     eventScheduler: () => eventScheduler,
     provisioner,

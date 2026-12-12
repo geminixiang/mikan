@@ -2,7 +2,7 @@ import type { PlatformName } from "../office/types.js";
 import type { ReceiptRun, PublicInput } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
-import type { RunSessionOptions } from "./types.js";
+import type { ConversationRuntimeOptions, RunSessionOptions } from "./types.js";
 
 export type PublicLookup<H> = (
   actual: H,
@@ -28,6 +28,7 @@ export type MountPublicRun = (
 ) => void;
 import { githubPresentation } from "./github-presentation.js";
 interface PublicReset {
+  jobs?: ConversationRuntimeOptions["publicJobs"];
   connect: ConnectResetOffice;
   run: (scope: Scope, key: string) => Promise<string>;
 }
@@ -67,6 +68,60 @@ function presentation(
   return facts.type === "session_view"
     ? { ...info, diagnostics: { showUsageSummary: false } }
     : info;
+}
+type Message = RunSessionOptions["context"]["message"];
+const admittedJobs = new WeakMap<Message, NonNullable<Message["publicJob"]>>();
+export function admittedPublicJob(message: Message) {
+  return admittedJobs.get(message);
+}
+interface DispatchAdmission extends ResetDelivery {
+  turn: RunSessionOptions;
+  dispatch: (turn: RunSessionOptions) => Promise<void>;
+  requestId: string;
+}
+async function dispatchAdmitted({
+  actual,
+  facts,
+  sessionKey,
+  reset,
+  turn,
+  dispatch,
+  requestId,
+}: DispatchAdmission) {
+  const { address } = turn.context;
+  const { kind, type, thread } = facts;
+  if (!reset) return dispatch(turn);
+  if (!actual || typeof actual !== "object") return;
+  const enter = reset.connect((candidate) =>
+    candidate === actual
+      ? { office: address, kind, sessionKey, installation: facts.installation }
+      : undefined,
+  );
+  let live = true;
+  try {
+    await enter(actual, async (scope) => {
+      const message = { ...turn.context.message, projection: scope.workspaceProjection() };
+      const jobs =
+        kind === "shared" && type !== "session_view"
+          ? reset.jobs?.({
+              address,
+              sessionKey,
+              thread,
+              requestId,
+              current: () => live,
+              withOffice: (fn) => enter(actual, fn),
+            })
+          : undefined;
+      if (jobs) admittedJobs.set(message, jobs);
+      try {
+        await dispatch({ ...turn, context: { ...turn.context, message } });
+      } finally {
+        admittedJobs.delete(message);
+      }
+    });
+  } finally {
+    live = false;
+  }
 }
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
@@ -143,25 +198,24 @@ export function bindPublicRun<H>(
         text,
         attachments,
       };
-      const deliver = (projection?: ReturnType<Scope["workspaceProjection"]>) =>
-        dispatch({
+      await dispatchAdmitted({
+        actual,
+        facts,
+        sessionKey,
+        reset,
+        requestId,
+        dispatch,
+        turn: {
           event,
           bot,
           context: {
             address,
-            message: { ...message, projection },
+            message,
             responder,
             platform: presentation(facts, githubCapabilities),
           },
-        });
-      if (!reset) return deliver();
-      if (!actual || typeof actual !== "object") return;
-      const enter = reset.connect((candidate) =>
-        candidate === actual
-          ? { office: address, kind, sessionKey, installation: facts.installation }
-          : undefined,
-      );
-      await enter(actual, (scope) => deliver(scope.workspaceProjection()));
+        },
+      });
     };
   };
 }

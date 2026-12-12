@@ -46,7 +46,7 @@ import {
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { buildThreadSessionName } from "./thread-session-name.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
-import { bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
+import { admittedPublicJob, bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
 import { installSlackStartup } from "./slack-startup.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
 
@@ -165,7 +165,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         ({ event, bot, context }) => this.handleEvent(event, bot, context),
         claim,
         bindOffice
-          ? { connect: bindOffice, run: (scope, key) => this.#resetAdmitted(scope, key) }
+          ? {
+              connect: bindOffice,
+              jobs: options.publicJobs,
+              run: (scope, key) => this.#resetAdmitted(scope, key),
+            }
           : undefined,
         options.githubCapabilities,
       ),
@@ -554,6 +558,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               ...context.message,
               personal: undefined,
               taskFence: undefined,
+              publicJob: admittedPublicJob(context.message),
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
                 data: { messageId: context.message.id, userId: context.message.userId },

@@ -34,7 +34,7 @@ Features:
 - vault env is injected at execution time
 - vault file credentials are automatically bind-mounted into the container, at a target inferred from each file's name (see [Vault](/sandbox/vault/))
 - idle containers are checked every 10 minutes and stopped after at least 10 minutes of inactivity; depending on scan timing, stopping occurs roughly 10–20 minutes after last tracked use
-- In a verified DM, `start_job` launches a registered job in a separate container using that office’s verified workspace mounts. Completion comes from the engine; guest `.jobs` files are not completion evidence.
+- In a verified DM or an admitted channel turn, `start_job` launches a registered job in a separate container using that office’s verified workspace mounts. Completion comes from the engine; guest `.jobs` files are not completion evidence. Channel jobs use a credentialless lease and send completion to the originating channel session.
 
 ## Container engine
 

@@ -34,7 +34,7 @@ mikan --sandbox=oci:mikan-sandbox:latest /path/to/workspace
 - vault env 會在執行時注入
 - vault file credential 會自動 bind mount 進 container，target 由每個檔案的名稱推斷（見 [Vault](/zh-tw/sandbox/vault/)）
 - 每 10 分鐘檢查一次閒置 containers，至少閒置 10 分鐘後停止；視掃描時間而定，約在最後一次追蹤使用後 10–20 分鐘停止
-- 在已驗證的私訊中，`start_job` 使用該辦公室已驗證的工作區掛載，在獨立容器執行已登記的工作。完成狀態由容器引擎回報，不採信客端的 `.jobs` 檔案。
+- 在已驗證的私訊或已接納的頻道回合中，`start_job` 使用該辦公室已驗證的工作區掛載，在獨立容器執行已登記的工作。完成狀態由容器引擎回報，不採信客端的 `.jobs` 檔案。頻道工作不帶個人憑證，完成通知會回到原頻道工作階段。
 
 ## 容器引擎
 

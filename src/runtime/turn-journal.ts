@@ -1,4 +1,5 @@
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
+import { noticeId } from "./registered-notice.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -64,6 +65,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE, UNIQUE(schedule,due));
   CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
+  CREATE TABLE IF NOT EXISTS public_jobs(id TEXT PRIMARY KEY,target TEXT NOT NULL,command TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS accepted_notices(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS public_occurrences(id TEXT PRIMARY KEY);
@@ -833,7 +835,38 @@ function noticeAdmissions({
   transaction,
   isClosed,
 }: Pick<JournalOperations, "db" | "transaction" | "isClosed">) {
+  function finishPublicJob(id: string, text: string) {
+    if (isClosed()) return false;
+    return transaction(() => {
+      const row = db
+        .prepare("UPDATE public_jobs SET finished=1 WHERE id=? AND finished=0 RETURNING target")
+        .get(id);
+      if (!row) return false;
+      const facts: unknown = JSON.parse(String(row.target));
+      if (!Value.Check(registrationSchema, facts))
+        throw new Error("Invalid public job registration");
+      const target = { ...facts, thread: facts.thread };
+      db.prepare("INSERT INTO pending_notices VALUES(?,?,?,?)").run(
+        noticeId(target),
+        target.address.platform,
+        JSON.stringify(target),
+        JSON.stringify({ kind: "job-completed", text }),
+      );
+      return true;
+    });
+  }
+  for (const row of db.prepare("SELECT id,command FROM public_jobs WHERE finished=0").all())
+    finishPublicJob(String(row.id), `Job ${row.command}: Interrupted; outcome unknown`);
   return {
+    registerPublicJob(id: string, facts: NoticeRegistration, command: string) {
+      return (
+        !isClosed() &&
+        db
+          .prepare("INSERT OR IGNORE INTO public_jobs(id,target,command) VALUES(?,?,?)")
+          .run(id, JSON.stringify(facts), command).changes === 1
+      );
+    },
+    finishPublicJob,
     deferNotice(id: string, facts: NoticeRegistration, notice: Notice) {
       if (isClosed()) throw Error("Run journal closed");
       if (db.prepare("SELECT 1 FROM accepted_notices WHERE id=?").get(id)) return false;

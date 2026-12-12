@@ -242,6 +242,7 @@ async function driveSession(
     return;
   }
   await session.prompt(prepared.userMessage, {
+    publicJob: message.publicJob,
     images: prepared.imageAttachments.length > 0 ? prepared.imageAttachments : undefined,
     budget: isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined,
     requestId: message.requestId,

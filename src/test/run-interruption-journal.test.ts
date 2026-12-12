@@ -226,6 +226,31 @@ test("a fork point is available only for the confirmed reply in the admitted off
   ).toEqual({ parentInstance: "parent-instance", entryId: "parent-session:7" });
 });
 
+test("unobserved channel jobs restart as nonpersonal notices without creating a DM turn", () => {
+  const original = boot();
+  const target = {
+    address: { platform: "slack" as const, conversationId: "C-channel" },
+    thread: "12",
+    sessionKey: "C-channel:12",
+    occurrence: "job:fixture",
+    fireId: "fixture",
+    kind: "job-completed" as const,
+  };
+  expect(original.registerPublicJob("launch", target, "check")).toBe(true);
+  expect(original.registerPublicJob("launch", target, "substitute")).toBe(false);
+  original.close();
+  const restarted = boot();
+  expect(restarted.finishPublicJob("launch", "late exit")).toBe(false);
+  expect(restarted.acceptCompletedJobs()).toEqual([]);
+  expect(restarted.recover()).toEqual([]);
+  expect(restarted.pendingNotices("slack")).toEqual([
+    {
+      facts: target,
+      notice: { kind: "job-completed", text: "Job check: Interrupted; outcome unknown" },
+    },
+  ]);
+});
+
 test("a restarted daemon reports an unobserved job as unknown without creating personal work", async () => {
   const original = boot();
   const parent = original.start(receipt)!;
