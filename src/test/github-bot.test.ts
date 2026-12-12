@@ -596,16 +596,26 @@ describe("GithubMessagingBot", () => {
     },
   );
 
-  test("an existing GitHub office rejects a changed startup login before intake", async () => {
+  test("a renamed GitHub account keeps its admitted office", async () => {
+    const first = await startedBot();
+    await deliver(first, commentDelivery("@acme-agent first"));
+    await first.stop();
+    vi.clearAllMocks();
+    client.getAuthenticatedUser.mockResolvedValue({ login: "renamed", id: 999 });
+    const next = await startedBot();
+    await deliver(next, commentDelivery("@renamed second", { id: 9002 }));
+    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+  });
+  test("an existing GitHub office rejects a different account reusing its login before intake", async () => {
     const original = await startedBot();
     await deliver(original, commentDelivery("@acme-agent first"));
     await original.stop();
     const path = join(workingDir, CONVERSATION_OFFICE, "log.jsonl");
     const before = readFileSync(path, "utf8");
     vi.clearAllMocks();
-    client.getAuthenticatedUser.mockResolvedValue({ login: "replacement-agent", id: 1000 });
+    client.getAuthenticatedUser.mockResolvedValue({ login: "Acme-Agent", id: 1000 });
     const restarted = await startedBot();
-    await deliver(restarted, commentDelivery("@replacement-agent do not import", { id: 9002 }));
+    await deliver(restarted, commentDelivery("@acme-agent do not import", { id: 9002 }));
     expect(readFileSync(path, "utf8")).toBe(before);
     expect(client.getIssue).not.toHaveBeenCalled();
     expect(handler.handleEvent).not.toHaveBeenCalled();

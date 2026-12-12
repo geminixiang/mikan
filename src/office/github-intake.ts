@@ -3,6 +3,7 @@ import { pinOfficeChat } from "./chat-file.js";
 import type { GithubConversationRef, OfficeAddress, Workspace } from "./types.js";
 
 interface GithubReceipt {
+  login: string;
   installation: string;
   ref: GithubConversationRef;
   ts: string;
@@ -22,7 +23,12 @@ interface GithubReceipt {
     user: { login: string };
   }>;
 }
-type Binding = (office: OfficeAddress, installation: string) => (() => boolean) | undefined;
+type Binding = (
+  office: OfficeAddress,
+  installation: string,
+  kind: "shared",
+  login: string,
+) => (() => boolean) | undefined;
 function confirmedReplyPost(
   workspace: Workspace,
   address: OfficeAddress,
@@ -62,6 +68,7 @@ function confirmedReplyPost(
               date: new Date().toISOString(),
               ts: id,
               user: receipt.installation,
+              displayName: receipt.login,
               text,
               isMessagingBot: true,
               replyTo: receipt.ts,
@@ -87,7 +94,7 @@ export function githubIntake(workspace: Workspace, bind: Binding) {
         platform: "github",
         conversationId: buildGithubConversationId(ref),
       } as const;
-      const current = bind(address, installation);
+      const current = bind(address, installation, "shared", receipt.login);
       if (!current) return false;
       if (receipt.skipLog) return current();
       const office = workspace.office(address);

@@ -38,6 +38,7 @@ export interface GithubPolicy {
 
 export type GithubReplyPost = (text: string) => Promise<{ id: string; append(text: string): void }>;
 export interface GithubIntakeReceipt {
+  login: string;
   active(): boolean;
   send(text: string): Promise<GithubIssueComment>;
   installation: string;

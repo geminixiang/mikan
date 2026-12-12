@@ -9,8 +9,14 @@ interface GithubOperator {
   token: string | undefined;
   prepare(
     stateDir: string,
-    login: string,
-  ): { old: string; offices: readonly string[]; apply(): boolean } | undefined;
+    account: { id: number; login: string },
+  ):
+    | {
+        old: string;
+        offices: readonly string[];
+        apply(account: { id: number; login: string }): boolean;
+      }
+    | undefined;
 }
 async function rebindGithub(stateDir: string, operator: GithubOperator) {
   const root = lstatSync(stateDir);
@@ -25,29 +31,34 @@ async function rebindGithub(stateDir: string, operator: GithubOperator) {
     )
       throw new Error("Not the owner of the pinned installation root");
   };
-  const liveLogin = async () => {
+  const liveAccount = async () => {
     check();
     const { token } = operator;
     if (!token) throw new Error("Missing GitHub transport token");
-    return (await new GithubClient({ token }).getAuthenticatedUser()).login;
+    const account = await new GithubClient({ token }).getAuthenticatedUser();
+    if (!Number.isSafeInteger(account.id) || account.id <= 0 || !account.login?.trim())
+      throw new Error("Invalid authenticated GitHub account");
+    return account;
   };
-  const login = await liveLogin();
+  const account = await liveAccount();
   check();
-  const proposal = operator.prepare(stateDir, login);
+  const proposal = operator.prepare(stateDir, account);
   if (!proposal) {
     console.log("No GitHub offices need rebinding.");
     return 0;
   }
   if (
     (await confirm({
-      message: `Rebind GitHub offices from ${proposal.old} to ${login}?\n${proposal.offices.join("\n")}`,
+      message: `Rebind GitHub offices from ${proposal.old} to ${account.login} (ID ${account.id})?\n${proposal.offices.join("\n")}`,
       initialValue: false,
     })) !== true
   )
     return 1;
-  if ((await liveLogin()) !== login) throw new Error("GitHub login changed during confirmation");
+  const verified = await liveAccount();
+  if (verified.id !== account.id) throw new Error("GitHub account ID changed during confirmation");
   check();
-  if (!proposal.apply()) throw new Error("GitHub office bindings changed during confirmation");
+  if (!proposal.apply(verified))
+    throw new Error("GitHub office bindings changed during confirmation");
   return 0;
 }
 export async function runOfficeCommand(argv: string[], operator: GithubOperator): Promise<number> {
@@ -61,7 +72,7 @@ export async function runOfficeCommand(argv: string[], operator: GithubOperator)
     });
   command
     .command("rebind-github")
-    .description("Confirm a changed GitHub installation login")
+    .description("Confirm a changed GitHub account ID")
     .action(async () => {
       try {
         result = await rebindGithub(stateDirPath(), operator);

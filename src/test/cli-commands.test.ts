@@ -1,5 +1,6 @@
 import * as prompts from "@clack/prompts";
 import { GithubClient } from "../adapters/github/client.js";
+import { DatabaseSync } from "node:sqlite";
 import { localGithubRebind, publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -36,7 +37,7 @@ function homeStateDir(root: string): string {
   return join(root, ".mikan");
 }
 
-test.each(["approve", "login changed", "decline", "office added"])(
+test.each(["approve", "ID changed", "renamed", "decline", "office added"])(
   "GitHub bulk rebind: %s",
   async (decision) => {
     const root = tempRoot();
@@ -55,34 +56,51 @@ test.each(["approve", "login changed", "decline", "office added"])(
       }))({});
     };
     const offices = ["GH_acme_widget_1", "GH_acme_widget_2"];
-    const legacy = createOfficeAddress("github", "GH_acme_widget_1");
+
     const dir = join(stateDir, "office-installations");
     mkdirSync(dir, { mode: 0o700 });
-    writeFileSync(
-      join(dir, officeKey(legacy)),
-      JSON.stringify({ office: legacy, installation: "prior", kind: "shared" }),
-      { mode: 0o600 },
-    );
-    for (const office of offices) expect(accept("prior", office)).toBeDefined();
+    for (const office of offices) {
+      const legacy = createOfficeAddress("github", office);
+      writeFileSync(
+        join(dir, officeKey(legacy)),
+        JSON.stringify({ office: legacy, installation: "prior", kind: "shared" }),
+        { mode: 0o600 },
+      );
+    }
+    for (const office of offices) expect(accept("2", office)).toBeUndefined();
     const user = vi
       .spyOn(GithubClient.prototype, "getAuthenticatedUser")
       .mockResolvedValueOnce({ login: "next", id: 2 })
-      .mockResolvedValue({ login: decision === "login changed" ? "unexpected" : "next", id: 3 });
+      .mockResolvedValue({
+        login: decision === "renamed" ? "renamed" : "next",
+        id: decision === "ID changed" ? 3 : 2,
+      });
     const confirm = vi
       .mocked(prompts.confirm)
       .mockReset()
       .mockImplementation(async ({ message }) => {
         for (const name of ["prior", "next", ...offices]) expect(message).toContain(name);
-        if (decision === "office added") expect(accept("prior", "GH_acme_widget_3")).toBeDefined();
+        if (decision === "office added") {
+          const db = new DatabaseSync(join(dir, "github.sqlite"));
+          try {
+            db.prepare("INSERT INTO bindings(conversation,login) VALUES (?,?)").run(
+              "GH_acme_widget_3",
+              "prior",
+            );
+          } finally {
+            db.close();
+          }
+        }
         return decision !== "decline";
       });
     const result = await runOfficeCommand(["rebind-github"]);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(user).toHaveBeenCalledTimes(decision === "decline" ? 1 : 2);
-    expect(result === 0).toBe(decision === "approve");
+    const approved = decision === "approve" || decision === "renamed";
+    expect(result === 0).toBe(approved);
     for (const office of offices) {
-      expect(Boolean(accept("next", office))).toBe(decision === "approve");
-      expect(Boolean(accept("prior", office))).toBe(decision !== "approve");
+      expect(Boolean(accept("2", office))).toBe(approved);
+      expect(accept("prior", office)).toBeUndefined();
     }
   },
 );

@@ -30,6 +30,10 @@ export function githubBindings<T>(
         const insert = db.prepare("INSERT INTO bindings VALUES (?,?)");
         for (const row of legacy()) insert.run(row.conversation, row.login);
       }
+      if (
+        !db.prepare("SELECT 1 FROM pragma_table_info('bindings') WHERE name='installation'").get()
+      )
+        db.exec("ALTER TABLE bindings ADD COLUMN installation INTEGER");
       const result = operate(db);
       db.exec("COMMIT");
       return result;

@@ -61,6 +61,7 @@ interface DirectFacts {
   kind: string;
 }
 interface Binding {
+  login?: string;
   kind: "direct" | "shared";
   office: OfficeAddress;
   installation: string;
@@ -115,28 +116,54 @@ function withGithubBindings<T>(registry: string, operate: (db: DatabaseSync) => 
   });
 }
 
-export function localGithubRebind(stateDir: string, login: string) {
-  if (!login.trim()) throw new Error("Missing authenticated GitHub login");
+export function localGithubRebind(stateDir: string, account: { id: number; login: string }) {
+  if (!Number.isSafeInteger(account.id) || account.id <= 0 || !account.login.trim())
+    throw new Error("Missing authenticated GitHub account");
   const registry = join(stateDir, "office-installations");
   const check = pinRegistry(registry);
   const pending = (db: DatabaseSync) =>
     db
-      .prepare("SELECT conversation,login FROM bindings WHERE login!=? ORDER BY conversation")
-      .all(login);
+      .prepare(
+        "SELECT conversation,login,installation FROM bindings WHERE installation IS NOT ? ORDER BY conversation",
+      )
+      .all(account.id);
   const shown = withGithubBindings(registry, pending);
   const first = shown[0];
   if (!first) return undefined;
   const old = String(first.login);
-  if (shown.some((row) => row.login !== old))
+  if (
+    shown.some(
+      (row) =>
+        row.installation !== first.installation || (row.installation === null && row.login !== old),
+    )
+  )
     throw new Error("Cannot identify a single prior GitHub installation");
   return {
-    old: String(old),
+    old:
+      first.installation === null
+        ? `${old} (legacy; ID unknown)`
+        : `${old} (ID ${first.installation})`,
     offices: shown.map((row) => String(row.conversation)),
-    apply() {
+    apply(verified: { id: number; login: string }) {
+      if (verified.id !== account.id || !verified.login.trim()) return false;
       check();
       return withGithubBindings(registry, (db) => {
-        if (JSON.stringify(pending(db)) !== JSON.stringify(shown)) return false;
-        db.prepare("UPDATE bindings SET login=? WHERE login=?").run(login, old);
+        const now = pending(db);
+        if (
+          now.length !== shown.length ||
+          now.some(
+            (row, index) =>
+              row.conversation !== shown[index]?.conversation ||
+              row.installation !== shown[index]?.installation ||
+              (row.installation === null && row.login !== shown[index]?.login),
+          )
+        )
+          return false;
+        db.prepare("UPDATE bindings SET installation=?,login=? WHERE installation IS NOT ?").run(
+          account.id,
+          verified.login,
+          account.id,
+        );
         return true;
       });
     },
@@ -146,18 +173,29 @@ export function localGithubRebind(stateDir: string, login: string) {
 function boundGithub(db: DatabaseSync, office: OfficeAddress, installation: string) {
   return Boolean(
     db
-      .prepare("SELECT 1 FROM bindings WHERE conversation=? AND login=?")
+      .prepare("SELECT 1 FROM bindings WHERE conversation=? AND installation=?")
       .get(office.conversationId, installation),
   );
 }
 function bindFirst(path: string, key: string, record: Binding) {
   if (record.office.platform === "github") {
-    if (record.kind !== "shared") return false;
+    if (
+      record.kind !== "shared" ||
+      !/^[1-9]\d*$/.test(record.installation) ||
+      !Number.isSafeInteger(Number(record.installation))
+    )
+      return false;
     return withGithubBindings(path, (db) => {
-      db.prepare("INSERT INTO bindings VALUES (?,?) ON CONFLICT DO NOTHING").run(
-        record.office.conversationId,
-        record.installation,
-      );
+      if (record.login) {
+        db.prepare(
+          "INSERT INTO bindings(conversation,login,installation) VALUES (?,?,?) ON CONFLICT DO NOTHING",
+        ).run(record.office.conversationId, record.login, Number(record.installation));
+        db.prepare("UPDATE bindings SET login=? WHERE installation=? AND login!=?").run(
+          record.login,
+          Number(record.installation),
+          record.login,
+        );
+      }
       return boundGithub(db, record.office, record.installation);
     });
   }
@@ -287,10 +325,15 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
 }
 
 function intakeInstallation(registry: string, check: () => void) {
-  return (office: OfficeAddress, installation: string, kind: "direct" | "shared" = "shared") => {
+  return (
+    office: OfficeAddress,
+    installation: string,
+    kind: "direct" | "shared" = "shared",
+    login?: string,
+  ) => {
     check();
     const key = officeKey(office);
-    if (!installation || !bindFirst(registry, key, { office, installation, kind }))
+    if (!installation || !bindFirst(registry, key, { office, installation, kind, login }))
       return undefined;
     return () => {
       check();

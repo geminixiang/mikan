@@ -90,7 +90,7 @@ export class GithubMessagingBot implements MessagingBot {
   private readonly handler: MessagingEventHandler;
   private readonly config: GithubBotConfig;
   readonly ops: GithubOps;
-  #identity: { login: string } | null = null;
+  #identity: { login: string; installation: string } | null = null;
   private readonly queues = new MessagingQueueMap("GitHub");
   private permissionCache = new Map<string, { allowed: boolean; expiresAt: number }>();
   private bodyTriggers = new Map<string, number>();
@@ -109,7 +109,7 @@ export class GithubMessagingBot implements MessagingBot {
       }),
     );
     this.#publicReceipt = config.connectPublic
-      ? connectPublicListener("github", config.connectPublic, () => this.#identity?.login)
+      ? connectPublicListener("github", config.connectPublic, () => this.#identity?.installation)
       : undefined;
     this.#appendVerified = config.installIntake?.((actual) =>
       this.stopped ? undefined : this.#intakeReceipts.get(actual),
@@ -133,9 +133,11 @@ export class GithubMessagingBot implements MessagingBot {
   async start(): Promise<void> {
     const user = await this.client.getAuthenticatedUser();
     if (!user.login?.trim()) throw new Error("GitHub transport login is unavailable");
+    if (!Number.isSafeInteger(user.id) || user.id <= 0)
+      throw new Error("Missing authenticated GitHub account ID");
     this.#intakeReceipts = new WeakMap();
     this.permissionCache.clear();
-    this.#identity = Object.freeze({ login: user.login });
+    this.#identity = Object.freeze({ login: user.login, installation: String(user.id) });
     this.stopped = false;
     log.logConnected("GitHub");
     log.logInfo(
@@ -364,7 +366,8 @@ export class GithubMessagingBot implements MessagingBot {
     this.#intakeReceipts.set(
       actual,
       Object.freeze({
-        installation: identity.login,
+        installation: identity.installation,
+        login: identity.login,
         ref: Object.freeze({ ...item.ref }),
         ts: item.ts,
         user: item.user,
