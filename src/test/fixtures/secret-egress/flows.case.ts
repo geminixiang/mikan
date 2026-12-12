@@ -56,6 +56,7 @@ test("exercise private boundaries", async () => {
   try {
     process.env.SENTRY_DSN = `http://public@${new URL(receiver.url).host}/1`;
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = receiver.url;
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = `x-correlation=${marker}`;
     await import("../../../observability/instrument.js");
     const obs = await import("../../../observability/index.js");
     const sentry = await import("@sentry/node");
@@ -92,6 +93,8 @@ test("exercise private boundaries", async () => {
       await (await import("./desktop.js")).desktopFlow(root, seeds);
       await (await import("./enrollment.js")).enrollmentFlow(root, seeds);
       await (await import("./slack.js")).slackFlow(root, seeds);
+      await (await import("./portals.js")).portalFlow(root, seeds);
+      await (await import("./connector-failures.js")).connectorFailures(root, seeds);
     } finally {
       requireWitness(await obs.shutdownObservability(5000), "telemetry shutdown");
     }
@@ -103,7 +106,11 @@ test("exercise private boundaries", async () => {
       "sentry-envelope",
       "sentry-breadcrumb",
       "otlp-traces",
+      "otlp-traces-headers",
+      "otlp-traces-payload",
       "otlp-metrics",
+      "otlp-metrics-headers",
+      "otlp-metrics-payload",
       "office-chat",
     ])
       requireWitness(

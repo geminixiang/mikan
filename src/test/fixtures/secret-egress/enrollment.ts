@@ -53,6 +53,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     malformed = false,
     echoKey = false,
     receivedKey = false,
+    authorized = false,
     now = Date.now();
   const oc = openConnectorFixture(true, {
     admin,
@@ -63,6 +64,10 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       path = new URL(req.url).pathname;
     if (path.startsWith("/v1/") || path.startsWith("/api/"))
       requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "issuer-admin");
+    if (req.url === authorization && req.method === "GET") {
+      authorized = true;
+      return new Response(null, { status: 204 });
+    }
     const data = (d: object) => Response.json({ success: true, data: d });
     if (path === "/v1/connections/sentry/connect")
       return data(
@@ -75,7 +80,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
               expiresAt: new Date(now + 600000).toISOString(),
             },
       );
-    if (path === `/v1/connection-requests/${request}`)
+    if (authorized && path === `/v1/connection-requests/${request}`)
       return data({
         connectionRequestId: request,
         status: "connected",
@@ -209,10 +214,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     const redirect = await post(oauth);
     requireWitness(redirect.headers.get("location") === authorization, "oauth-redirect");
     const providerRequest = new Request(redirect.headers.get("location")!);
-    requireWitness(
-      new URL(providerRequest.url).searchParams.get("state") === state,
-      "issuer-state",
-    );
+    requireWitness((await issuer(providerRequest)).status === 204 && authorized, "issuer-state");
     now += 2100;
     await kernel.poll();
     requireWitness(
