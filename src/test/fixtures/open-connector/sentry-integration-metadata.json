@@ -1,0 +1,55 @@
+{
+  "id": "sentry.list_organization_integrations",
+  "service": "sentry",
+  "operationType": "read",
+  "requiredScopes": ["org:read"],
+  "providerPermissions": [],
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "organizationIdOrSlug": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The Sentry organization id or slug whose installed integrations should be listed."
+      },
+      "providerKey": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Optional provider key filter such as slack, github, or jira."
+      },
+      "includeConfig": {
+        "type": "boolean",
+        "description": "Whether to ask Sentry to include expanded third-party configuration details."
+      },
+      "features": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": "Optional provider feature filters such as alert-rule or issue-sync."
+      }
+    },
+    "additionalProperties": false,
+    "required": ["organizationIdOrSlug"],
+    "description": "The input payload for listing installed Sentry integrations."
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "integrations": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true,
+          "description": "An installed integration within a Sentry organization."
+        },
+        "description": "The installed integrations returned for the organization."
+      }
+    },
+    "additionalProperties": false,
+    "required": ["integrations"],
+    "description": "Action output."
+  }
+}

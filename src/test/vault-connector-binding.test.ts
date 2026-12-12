@@ -42,6 +42,50 @@ const bob: ConnectorGrant = {
   ],
 };
 
+test.each([
+  "gmail.fetch_emails",
+  "googlecalendar.get_event",
+  "googledrive.files.export",
+  "github.search_code",
+  "sentry.get_issue",
+  "google_bigquery.start_query_job",
+  "metabase.call_tool",
+  "sentry.surprise",
+])("an exact ID alone cannot mint a personal capability for %s", async (id) => {
+  const { options, fetch } = await setup();
+  fetch.mockClear();
+  const grant = { ...alice, actions: [{ ...alice.actions[0]!, id }] };
+  expect(await bindOpenConnector({ ...options, currentGrant: () => grant })).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each(["inputSchema", "outputSchema", "requiredScopes", "operationType", "service"])(
+  "metadata %s drift after selection denies before claiming work",
+  async (field) => {
+    const { options, fetch, oc } = await setup();
+    const id = "sentry.list_organization_integrations";
+    const grant = { ...alice, actions: [{ ...alice.actions[0]!, id, output: {} }] };
+    const handle = (await bindOpenConnector({ ...options, currentGrant: () => grant }))!;
+    await expect(handle.execute(id, { organizationIdOrSlug: "acme" })).resolves.toMatchObject({
+      ok: true,
+    });
+    fetch.mockImplementation(async (url, init) => {
+      const response = await oc.fetch(url, init);
+      if (!String(url).endsWith("/v1/actions/" + id)) return response;
+      const detail = await response.json();
+      detail.data[field] = field.endsWith("Schema")
+        ? { ...detail.data[field], description: "changed" }
+        : "changed";
+      return Response.json(detail);
+    });
+    const claim = vi.fn(() => ({ input: { organizationIdOrSlug: "acme" } }));
+    await expect(handle.executeClaimed(id, claim)).rejects.toThrow("read metadata changed");
+    expect(claim).not.toHaveBeenCalled();
+    expect(oc.dispatches).toEqual(["alice"]);
+    await handle.revoke();
+  },
+);
+
 test.each(["unknown token", "unknown connection", "unconfirmed revoke"])(
   "an existing sibling cannot dispatch after %s",
   async (change) => {
@@ -376,6 +420,50 @@ test("oversize requests do not dispatch and oversize replies are cancelled befor
   await expect(handle.execute("example.read", {})).rejects.toThrow("MCP request failed");
   expect(cancel).toHaveBeenCalledOnce();
 });
+
+test("a valid JSON envelope over the pilot byte ceiling is not parsed and projected", async () => {
+  const { options, oc } = await setup();
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  oc.replies.push(
+    Response.json({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        structuredContent: {
+          ok: true,
+          data: { principal: "alice", debug: "界".repeat(11_000) },
+        },
+      },
+    }),
+  );
+  await expect(handle.execute("example.read", {})).rejects.toThrow("MCP request failed");
+  await handle.revoke();
+});
+
+test("an aborted receipt cancels a pending body read even after HTTP headers", async () => {
+  const { options, oc } = await setup();
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  const abort = new AbortController();
+  const cancel = vi.fn();
+  oc.replies.push(
+    new Response(
+      new ReadableStream(
+        {
+          pull() {
+            abort.abort();
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      ),
+    ),
+  );
+  await expect(handle.execute("example.read", {}, abort.signal)).rejects.toThrow(
+    "MCP request failed",
+  );
+  expect(cancel).toHaveBeenCalledOnce();
+  await handle.revoke();
+}, 1000);
 
 test("credential-bearing requests refuse redirects", async () => {
   const { options, fetch, oc } = await setup();

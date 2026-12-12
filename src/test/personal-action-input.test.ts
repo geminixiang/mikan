@@ -6,6 +6,20 @@ test("validate pinned action inputs before selecting credentials; never coerce o
     repo: "r",
   });
   for (const [action, args] of [
+    ["gmail.get_profile", { userId: "other" }],
+    ["googledrive.drives.list", { useDomainAdminAccess: true }],
+    ["googledrive.drives.list", { pageToken: "foreign" }],
+    ["googlecalendar.list_calendars", { minAccessRole: "owner" }],
+    ["googlecalendar.list_calendars", { syncToken: "foreign" }],
+    ["googlecalendar.list_calendars", { maxResults: 51 }],
+    ["google_bigquery.list_projects", { maxResults: 51 }],
+    ["google_bigquery.list_projects", { pageToken: "foreign" }],
+    ["github.get_repository", { owner: "acme", repo: ".." }],
+    ["sentry.list_organization_integrations", { organizationIdOrSlug: ".." }],
+    [
+      "sentry.list_organization_integrations",
+      { organizationIdOrSlug: "acme", includeConfig: true },
+    ],
     ["github.get_repository", { owner: "o" }],
     ["openai.list_models", { connectionName: "other" }],
     ["anthropic.list_models", { limit: "2" }],

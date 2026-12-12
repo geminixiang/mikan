@@ -137,20 +137,16 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
                 text: "OpenConnector work is no longer authorized",
               };
             }
-            let claimed: ReturnType<typeof claimEffect>;
             try {
-              claimed = claimEffect(effect, actionId, grant.version);
-            } catch {
-              claimed = undefined;
-            }
-            if (!claimed)
-              return {
-                outcome: "denied",
-                reason: "stale",
-                text: "OpenConnector effect is not authorized",
-              };
-            try {
-              return safeResult(await handle.execute(actionId, claimed.input, claimed.signal));
+              return safeResult(
+                await handle.executeClaimed(actionId, () => {
+                  try {
+                    return claimEffect(effect, actionId, grant.version);
+                  } catch {
+                    return undefined;
+                  }
+                }),
+              );
             } catch (error) {
               if (error instanceof OpenConnectorDenied)
                 return { outcome: "denied", reason: error.reason, text: error.message };

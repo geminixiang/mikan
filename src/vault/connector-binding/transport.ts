@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
+import { catalogAllows, matchesReadMetadata, pinnedAction } from "../catalog-admission.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
 type OutputField = "boolean" | "number" | readonly string[];
@@ -43,10 +44,12 @@ interface BindOpenConnectorOptions {
   currentGrant?: () => ConnectorGrant | undefined;
 }
 
+type EffectClaim = () => { input: Record<string, unknown>; signal?: AbortSignal } | undefined;
 interface BoundOpenConnector {
   readonly actionIds: readonly string[];
   available(actionId: string): Promise<boolean>;
   execute(actionId: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  executeClaimed(actionId: string, claim: EffectClaim): Promise<unknown>;
   revoke(): Promise<void>;
 }
 
@@ -144,6 +147,13 @@ function connectorEndpoint(options: ConnectorEndpoint) {
   return {
     url: url.href,
     admin,
+    metadata(actionId: string, token: string, signal: AbortSignal) {
+      return request(
+        new URL(`/v1/actions/${encodeURIComponent(actionId)}`, origin),
+        { method: "GET", headers: { Authorization: `Bearer ${token}` }, signal },
+        "read metadata",
+      );
+    },
     runtime(path: string, init: RequestInit) {
       return request(new URL(path, origin), init, "GitHub forwarding", "manual");
     },
@@ -217,23 +227,30 @@ function advertisesGithubGit(document: unknown) {
     }),
   );
 }
-async function boundedBytes(response: Response, limit: number) {
+async function boundedBytes(response: Response, limit: number, signal?: AbortSignal) {
   const reader = response.body?.getReader();
   if (!reader) return Buffer.alloc(0);
   let size = 0;
   const chunks: Uint8Array[] = [];
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
+    if (signal?.aborted) cancel();
     for (;;) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) return Buffer.concat(chunks, size);
       size += value.byteLength;
       if (size > limit) {
-        await reader.cancel();
+        cancel();
         throw new Error("OpenConnector response is too large");
       }
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
@@ -241,13 +258,18 @@ async function boundedBytes(response: Response, limit: number) {
 async function boundedReply(response: Response) {
   return (await boundedBytes(response, MAX_REPLY_BYTES)).toString();
 }
-async function json(response: Response, operation: string): Promise<unknown> {
+async function json(
+  response: Response,
+  operation: string,
+  limit = MAX_REPLY_BYTES,
+  signal?: AbortSignal,
+): Promise<unknown> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error(`OpenConnector ${operation} failed (HTTP ${response.status})`);
   }
   try {
-    const text = await boundedReply(response);
+    const text = (await boundedBytes(response, limit, signal)).toString();
     if (!response.headers.get("content-type")?.startsWith("text/event-stream"))
       return JSON.parse(text);
     const frames = text.split(/\r?\n\r?\n/);
@@ -490,6 +512,8 @@ async function mintScopedToken(
         return exactAvailableAction(result, actionId);
       },
       github: (options: ComputerGithubForward) => githubRequest(endpoint, token, options),
+      metadata: async (actionId: string, signal: AbortSignal) =>
+        json(await endpoint.metadata(actionId, token, signal), "read metadata", 128 * 1024, signal),
       call: (body: string, signal?: AbortSignal) => endpoint.mcp(token, body, signal),
     };
   } catch (error) {
@@ -636,6 +660,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         active.set(id, { ...token.record, lastUsedAt: undefined });
         return {
           available: token.available,
+          metadata: token.metadata,
           call: token.call,
           github: token.github,
           revoke: () =>
@@ -812,6 +837,7 @@ function verifiedActions(grant: ConnectorGrant): Map<string, GrantAction> | unde
     const { id, connectionId, connectionName, output } = action;
     if (
       actions.has(id) ||
+      !catalogAllows(id) ||
       !EXACT_ACTION_ID.test(id) ||
       !connectionIds.has(connectionId) ||
       !connectionName ||
@@ -856,8 +882,10 @@ export async function bindOpenConnector(
   const tokens = new Map<string, Awaited<ReturnType<typeof deployment.mint>>>();
   let closed = false;
   let revoking: Promise<void> | undefined;
+  const lifetime = new AbortController();
   function revoke(): Promise<void> {
     closed = true;
+    lifetime.abort();
     revoking ??= Promise.allSettled([...tokens.values()].map((token) => token.revoke())).then(
       (results) => {
         if (results.some((result) => result.status === "rejected")) {
@@ -895,15 +923,25 @@ export async function bindOpenConnector(
     throw new OpenConnectorDenied("OpenConnector work is no longer authorized", "stale");
   }
 
-  const call = async (
-    actionId: string,
-    input: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<unknown> => {
+  const call = async (actionId: string, claim: EffectClaim): Promise<unknown> => {
     const action = actions.get(actionId);
     const token = tokens.get(actionId);
     if (!action || !token)
       throw new OpenConnectorDenied("OpenConnector action is not approved", "blocked");
+    if (!authorized()) return denyRevoked();
+    const deadline = AbortSignal.timeout(30_000);
+    if (pinnedAction(actionId)) {
+      const metadata = await token
+        .metadata(actionId, AbortSignal.any([deadline, lifetime.signal, options.deployment.fence]))
+        .catch(() => undefined);
+      if (!matchesReadMetadata(actionId, metadata))
+        throw new OpenConnectorDenied("OpenConnector read metadata changed", "blocked");
+    }
+    await deployment.beforeDispatch();
+    if (!authorized() || deadline.aborted) return denyRevoked();
+    const claimed = claim();
+    if (!claimed) throw new OpenConnectorDenied("OpenConnector effect is not authorized", "stale");
+    const { input, signal } = claimed;
     const body = JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
@@ -919,11 +957,13 @@ export async function bindOpenConnector(
     if (!authorized()) return denyRevoked();
     if (signal?.aborted)
       throw new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
-    await deployment.beforeDispatch();
-    if (!authorized()) return denyRevoked();
-    if (signal?.aborted)
-      throw new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
-    const reply = await json(await token.call(body, signal), "MCP request");
+    const stop = AbortSignal.any([
+      deadline,
+      lifetime.signal,
+      options.deployment.fence,
+      ...(signal ? [signal] : []),
+    ]);
+    const reply = await json(await token.call(body, stop), "MCP request", 32 * 1024, stop);
     if (authorized()) return safeMcpReply(reply, action.output);
     await revoke();
     throw new Error("OpenConnector work ended after submission");
@@ -937,7 +977,9 @@ export async function bindOpenConnector(
       await deployment.beforeDispatch();
       return authorized() && (await token.available(actionId)) && authorized();
     },
-    execute: call,
+    execute: (actionId: string, input: Record<string, unknown>, signal?: AbortSignal) =>
+      call(actionId, () => ({ input, signal })),
+    executeClaimed: call,
     revoke,
   });
 }

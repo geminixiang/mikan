@@ -51,6 +51,9 @@ async function admittedWork() {
     work,
     effect,
     binding,
+    expireReceipt: () => {
+      claimed = true;
+    },
     forget: () => {
       version = "";
     },
@@ -71,6 +74,20 @@ test("select and invoke require the exact work and one matching Run effect", asy
   expect(oc.dispatches).toEqual(["alice"]);
   await binding.revoke();
   expect(await binding.port.select(work)).toEqual({ labels: [], boundActions: [] });
+});
+
+test("the durable receipt must still be claimable after the asynchronous issuer fence", async () => {
+  const { binding, work, effect, fetch, oc, expireReceipt } = await admittedWork();
+  const {
+    boundActions: [read],
+  } = await binding.port.select(work);
+  fetch.mockImplementationOnce(async (url, init) => {
+    expireReceipt();
+    return oc.fetch(url, init);
+  });
+  expect((await read!.invoke(effect)).outcome).toBe("denied");
+  expect(oc.dispatches).toEqual([]);
+  await binding.revoke();
 });
 
 test("a cached invoker denies forgotten work and exposes no provider error body", async () => {

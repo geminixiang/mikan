@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { bindOwnedFiles } from "../../../infrastructure/owned-files.js";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
@@ -94,6 +94,17 @@ export function openConnectorFixture(
       bearer === (credentials?.admin ?? adminToken)
     )
       return Response.json({ success: true, data: [], meta: {} });
+    if (
+      pathname === "/v1/actions/sentry.list_organization_integrations" &&
+      tokens.has(hash(bearer))
+    ) {
+      return Response.json({
+        success: true,
+        data: JSON.parse(
+          readFileSync(new URL("./sentry-integration-metadata.json", import.meta.url), "utf8"),
+        ),
+      });
+    }
     if (pathname === "/v1/actions" || pathname.startsWith("/v1/git/"))
       return new Response(null, { status: settings.independentAuth || tokens.size ? 401 : 200 });
     if (pathname.startsWith("/api/")) {
