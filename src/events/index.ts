@@ -355,6 +355,27 @@ export class OfficeEventStore implements EventStore {
         return { filename, payload, size: file.size, mtimeMs: file.mtimeMs };
       });
   }
+  async listSummaries() {
+    const entries = await this.list();
+    return entries.map((entry) => {
+      const payload = entry.payload;
+      return {
+        name: entry.filename,
+        officePlatform: this.address.platform,
+        officeConversationId: this.address.conversationId,
+        size: entry.size,
+        mtimeMs: entry.mtimeMs,
+        type: payload?.type ?? null,
+        platform: payload?.platform ?? null,
+        conversationId: payload?.conversationId ?? null,
+        text: payload?.text ?? null,
+        at: payload?.type === "one-shot" ? payload.at : null,
+        schedule: payload?.type === "periodic" ? payload.schedule : null,
+        timezone: payload?.type === "periodic" ? payload.timezone : null,
+      };
+    });
+  }
+
   private record(filename: string) {
     const name = validateEventFilename(filename);
     try {

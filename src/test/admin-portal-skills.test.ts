@@ -32,6 +32,7 @@ let otherToken: string;
 
 import { mutateOfficeSkill } from "../infrastructure/skill-tree.js";
 import { withWorkspaceBrowser } from "../infrastructure/workspace-browser.js";
+import { OfficeEventStore } from "../events/index.js";
 import { portalOfficeAccess } from "../office/portal-view.js";
 function startServer(services: AdminServices): Promise<{ server: Server; origin: string }> {
   const instance = createServer((req, res) => {
@@ -110,7 +111,13 @@ beforeEach(async () => {
     (bearer) => adminTokenStore.peek(bearer),
     mutateOfficeSkill,
     withWorkspaceBrowser,
-    { registeredModel: (provider, model) => provider === "acme" && model === "registered" },
+    {
+      schedules: {
+        list: (office) => new OfficeEventStore(office).listSummaries(),
+        delete: (office, name) => new OfficeEventStore(office).delete(name),
+      },
+      registeredModel: (provider, model) => provider === "acme" && model === "registered",
+    },
   );
   const started = await startServer({
     ...access,
@@ -131,6 +138,41 @@ afterEach(async () => {
 });
 
 describe("Admin conversation scope", () => {
+  test("the schedule operation takes its office from the admin bearer, never from request fields", async () => {
+    const workspace = createWorkspace({ root: workspaceDir, stateDir: join(base, "state") });
+    const sibling = workspace.office(createOfficeAddress("slack", "D-OTHER"));
+    sibling.ensure();
+    const otherSchedules = new OfficeEventStore(sibling);
+    await otherSchedules.create("notice.json", {
+      type: "one-shot",
+      platform: "slack",
+      conversationId: "D-OTHER",
+      conversationKind: "direct",
+      text: "sibling only",
+      at: "2099-01-01T00:00:00Z",
+    });
+    const own = await get<{ events: unknown[] }>("/admin/api/conversations/events");
+    expect(own).toMatchObject({
+      status: 200,
+      body: { conversationId: CONVERSATION_ID, events: [] },
+    });
+    const foreign = await fetch(
+      `${origin}/admin/api/conversations/events?token=${otherToken}&conversationId=${CONVERSATION_ID}`,
+    );
+    expect(foreign.status).toBe(403);
+    expect(
+      (
+        await post("/admin/api/conversations/events/delete", {
+          conversationId: "D-OTHER",
+          name: "notice.json",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await post("/admin/api/conversations/events/delete", { name: "notice.json" })).status,
+    ).toBe(404);
+    expect(await otherSchedules.list()).toHaveLength(1);
+  });
   test("a valid office bearer cannot set an unregistered model", async () => {
     const accepted = await post("/admin/api/conversations/model", {
       conversationId: CONVERSATION_ID,

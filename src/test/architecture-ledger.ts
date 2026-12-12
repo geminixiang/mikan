@@ -27,9 +27,7 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/telegram/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/web/admin/portal.ts -> src/office/types.ts#Office",
       "import src/adapters/web/admin/portal.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/web/admin/types.ts -> src/office/types.ts#Office",
       "import src/adapters/web/admin/types.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/web/server.ts -> src/office/types.ts#Office",
       "import src/adapters/web/server.ts -> src/office/types.ts#Workspace",
       "import src/events/index.ts -> src/office/types.ts#Office",
       "import src/runtime/conversation-runtime.ts -> src/office/types.ts#Office",
@@ -262,7 +260,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/slack/bot.ts -> src/events/scheduler.ts#EventScheduler",
       "import src/adapters/slack/response-lifecycle.ts -> src/events/jobs.ts#isJobRunId",
       "import src/adapters/telegram/context.ts -> src/events/jobs.ts#isJobRunId",
-      "import src/adapters/web/server.ts -> src/events/index.ts#OfficeEventStore",
     ],
   },
   {
@@ -365,18 +362,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/slack/session.ts -> src/sessions/session-key.ts#resolveChatSessionKey",
       "import src/adapters/telegram/bot.ts -> src/sessions/session-key.ts#resolveChatSessionKey",
       "import src/adapters/telegram/context.ts -> src/sessions/session-key.ts#deriveSessionKey",
-    ],
-  },
-  {
-    id: "c2b-schedule-commands",
-    milestone: "M3",
-    lead: "C2b Edge/Run",
-    reason: "Edge consumes Run schedule storage or an address-taking sink",
-    exit: "Run exposes only authorized office-bound schedule commands",
-    keys: [
-      "import src/adapters/web/admin/portal.ts -> src/events/types.ts#EventStore",
-      "import src/adapters/web/admin/types.ts -> src/events/types.ts#EventStore",
-      "import src/adapters/web/server.ts -> src/events/types.ts#EventScheduleSink",
     ],
   },
   {

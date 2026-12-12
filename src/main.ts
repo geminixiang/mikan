@@ -947,6 +947,10 @@ const webServer = LINK_PORT
           mutateOfficeSkill,
           withWorkspaceBrowser,
           {
+            schedules: {
+              list: (office) => new OfficeEventStore(office).listSummaries(),
+              delete: (office, name) => new OfficeEventStore(office, eventScheduler).delete(name),
+            },
             registeredModel: (provider, model) => !!mikanModels.find(provider, model),
             runtime: handler,
           },
@@ -954,7 +958,6 @@ const webServer = LINK_PORT
         adminTokenStore,
         workspace,
         botsByPlatform,
-        eventScheduler: () => eventScheduler,
       },
       githubWebhook:
         GITHUB_WEBHOOK_SECRET && receiveGithub

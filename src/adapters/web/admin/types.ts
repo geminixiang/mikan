@@ -1,8 +1,7 @@
 import type { MessagingBot } from "../../../runtime/types.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PlatformName } from "../../../office/types.js";
-import type { AdminOfficeScope, Office, Workspace } from "../../../office/types.js";
-import type { EventStore } from "../../../events/types.js";
+import type { AdminOfficeScope, Workspace } from "../../../office/types.js";
 import type { InMemorySessionViewTokenStore } from "../session-view/portal.js";
 import type { TokenRecord } from "../types.js";
 import type { InMemoryAdminTokenStore } from "./portal.js";
@@ -28,7 +27,10 @@ export interface AdminServices {
   adminTokenStore: InMemoryAdminTokenStore;
   portalBaseUrl?: string;
   workspace: Workspace;
-  eventStore?: (office: Office) => EventStore;
+  schedules?: {
+    list(bearer: string): Promise<EventSummary[]>;
+    delete(bearer: string, name: string): Promise<void>;
+  };
   officeSettings: {
     skill(bearer: string, directory: string, state: "inherit" | "load" | "unload"): void;
     model(
@@ -43,7 +45,7 @@ export interface AdminServices {
   botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;
 }
 
-export interface EventSummary {
+interface EventSummary {
   name: string;
   size: number;
   mtimeMs: number;

@@ -5,7 +5,7 @@ import { Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { OfficeEventStore, officeEventsDir } from "../events/index.js";
-import { listOfficeEvents, officeFromBody, officeFromQuery } from "../adapters/web/admin/portal.js";
+import { officeFromBody, officeFromQuery } from "../adapters/web/admin/portal.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { AdminToken } from "../adapters/web/admin/types.js";
 import { createWorkspace } from "./workspace-fixture.js";
@@ -59,7 +59,7 @@ describe("admin portal events listing", () => {
       timezone: "Asia/Taipei",
     });
 
-    const events = await listOfficeEvents(store);
+    const events = await store.listSummaries();
 
     expect(events.map((e) => e.name)).toEqual(["a-standup.json", "b-reminder.json"]);
     expect(events[1]).toMatchObject({
@@ -83,7 +83,7 @@ describe("admin portal events listing", () => {
     writeFileSync(join(eventsDir, "broken.json"), "{not json");
     writeFileSync(join(eventsDir, "notes.txt"), "ignored: not a .json file");
 
-    const events = await listOfficeEvents(new OfficeEventStore(office));
+    const events = await new OfficeEventStore(office).listSummaries();
 
     expect(events.map((e) => e.name)).toEqual(["broken.json"]);
     expect(events[0]).toMatchObject({

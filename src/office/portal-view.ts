@@ -2,7 +2,7 @@ import { applyConversationSettings, applyOfficeVisibility } from "../settings/ap
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isThinkingLevel } from "../settings/index.js";
 import { resolveOfficeVisibility } from "./projection.js";
-import type { AdminOfficeScope, OfficeAddress, Workspace } from "./types.js";
+import type { AdminOfficeScope, Office, OfficeAddress, Workspace } from "./types.js";
 import {
   officeSettingsOverrides,
   officeSkillPatterns,
@@ -16,22 +16,42 @@ type WithBrowser = <T>(
 ) => T;
 
 type SkillChange = { action: "save"; content: string } | { action: "delete" };
-export function portalOfficeAccess(
+interface PortalOptions<Row> {
+  schedules?: {
+    list(office: Office): Promise<Row[]>;
+    delete(office: Office, name: string): Promise<void>;
+  };
+  registeredModel: (provider: string, model: string) => boolean;
+  runtime?: Parameters<typeof applyConversationSettings>[0];
+}
+export function portalOfficeAccess<Row = never>(
   workspace: Workspace,
   authenticate: (bearer: string) => OfficeAddress | undefined,
   mutate: (root: string, directory: string, change: SkillChange) => boolean,
   withBrowser: WithBrowser,
-  settings: {
-    registeredModel: (provider: string, model: string) => boolean;
-    runtime?: Parameters<typeof applyConversationSettings>[0];
-  },
+  settings: PortalOptions<Row>,
 ) {
   function authenticatedOffice(bearer: string) {
     const address = authenticate(bearer);
     if (!address) throw new Error("Office portal authorization expired");
     return workspace.office(address);
   }
+  const schedules = settings.schedules;
   return {
+    schedules: schedules
+      ? Object.freeze({
+          async list(bearer: string) {
+            const office = authenticatedOffice(bearer);
+            const rows = await schedules.list(office);
+            if (authenticatedOffice(bearer) !== office)
+              throw new Error("Office authorization changed");
+            return rows;
+          },
+          delete(bearer: string, name: string) {
+            return schedules.delete(authenticatedOffice(bearer), name);
+          },
+        })
+      : undefined,
     withAdminOffice<T>(bearer: string, consume: (scope: AdminOfficeScope) => T): T {
       const office = authenticatedOffice(bearer);
       return withBrowser(

@@ -9,8 +9,6 @@ import type { MessagingBot } from "../../runtime/types.js";
 import type { PlatformName } from "../../office/types.js";
 import { resolveLinkBaseUrl } from "../../env-manifest.js";
 import * as log from "../../log.js";
-import { OfficeEventStore } from "../../events/index.js";
-import type { EventScheduleSink } from "../../events/types.js";
 import { handleAdminRequest } from "./admin/portal.js";
 import type { AdminServices } from "./admin/types.js";
 import type { InMemoryAdminTokenStore } from "./admin/portal.js";
@@ -18,7 +16,7 @@ import { readRawBody, requestBaseUrl } from "./portal-shell.js";
 import { handleSessionViewRequest } from "./session-view/portal.js";
 import type { SessionViewInteractiveOptions } from "./session-view/types.js";
 import type { InMemorySessionViewTokenStore } from "./session-view/portal.js";
-import type { Office, Workspace } from "../../office/types.js";
+import type { Workspace } from "../../office/types.js";
 import { createGithubWebhookHandler } from "../github/webhook.js";
 import type { GithubWebhookOptions } from "../github/types.js";
 import { errorMessage } from "../../unknown-values.js";
@@ -37,7 +35,7 @@ interface StartWebServerOptions {
     workspace: Workspace;
     officeSettings: AdminServices["officeSettings"];
     botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;
-    eventScheduler?: () => EventScheduleSink | undefined;
+    schedules?: AdminServices["schedules"];
   };
   githubWebhook?: GithubWebhookOptions;
   desktop?: DesktopWebOptions;
@@ -67,9 +65,6 @@ async function serveEnrollmentPage(
 }
 
 export function startWebServer(options: StartWebServerOptions): Server {
-  const adminEventStore = (office: Office) =>
-    new OfficeEventStore(office, options.adminOptions?.eventScheduler?.());
-
   const githubWebhook = options.githubWebhook
     ? createGithubWebhookHandler(options.githubWebhook)
     : undefined;
@@ -99,7 +94,7 @@ export function startWebServer(options: StartWebServerOptions): Server {
           readOffice: adminOptions.readOffice,
           mutateSkill: adminOptions.mutateSkill,
           withAdminOffice: adminOptions.withAdminOffice,
-          eventStore: adminEventStore,
+          schedules: adminOptions.schedules,
           officeSettings: adminOptions.officeSettings,
           botsByPlatform: adminOptions.botsByPlatform,
         }))

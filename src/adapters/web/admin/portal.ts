@@ -4,7 +4,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, join, matchesGlob, resolve as pathResolve, sep as pathSep } from "node:path";
 import { formatSkillsForPrompt, loadOfficeSkills, validateSkill } from "../../../harness/skills.js";
 import { SessionStore } from "../../../sessions/session-store.js";
-import type { EventStore } from "../../../events/types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import type { AdminToken, AdminTokenCreateOptions } from "./types.js";
 import {
@@ -40,7 +39,7 @@ import {
 } from "../portal-shell.js";
 import { PRODUCT_NAME } from "../../messages.js";
 
-import type { AdminServices, EventSummary } from "./types.js";
+import type { AdminServices } from "./types.js";
 import { createOfficeAddress } from "../../../office/index.js";
 import type { AdminOfficeScope, Office, Workspace } from "../../../office/types.js";
 import { errorMessage } from "../../../unknown-values.js";
@@ -160,6 +159,13 @@ async function routePostApiRequest(
   }
 }
 
+function matchesOffice(res: ServerResponse, id: unknown, platform: unknown, token: AdminToken) {
+  if ((id && id !== token.conversationId) || (platform && platform !== token.platform)) {
+    jsonRes(res, 403, { error: "Invalid conversation scope." });
+    return false;
+  }
+  return true;
+}
 function scopedOffice(
   res: ServerResponse,
   workspace: Workspace,
@@ -167,13 +173,7 @@ function scopedOffice(
   requestedPlatform: string,
   token: AdminToken,
 ): Office | undefined {
-  if (
-    (requestedId && requestedId !== token.conversationId) ||
-    (requestedPlatform && requestedPlatform !== token.platform)
-  ) {
-    jsonRes(res, 403, { error: "Invalid conversation scope." });
-    return undefined;
-  }
+  if (!matchesOffice(res, requestedId, requestedPlatform, token)) return undefined;
   return workspace.office(createOfficeAddress(token.platform, token.conversationId));
 }
 
@@ -722,52 +722,28 @@ async function serveSkillMutation(
   jsonRes(res, 200, { ok: true, name, directory, source: "conversation" });
 }
 
-export async function listOfficeEvents(store: EventStore): Promise<EventSummary[]> {
-  const entries = await store.list();
-  return entries.map((entry) => {
-    const payload = entry.payload;
-    return {
-      name: entry.filename,
-      officePlatform: store.address.platform,
-      officeConversationId: store.address.conversationId,
-      size: entry.size,
-      mtimeMs: entry.mtimeMs,
-      type: payload?.type ?? null,
-      platform: payload?.platform ?? null,
-      conversationId: payload?.conversationId ?? null,
-      text: payload?.text ?? null,
-      at: payload?.type === "one-shot" ? payload.at : null,
-      schedule: payload?.type === "periodic" ? payload.schedule : null,
-      timezone: payload?.type === "periodic" ? payload.timezone : null,
-    };
-  });
-}
-
-function requireAdminEventStore(
-  res: ServerResponse,
-  services: AdminServices,
-  office: Office,
-): EventStore | null {
-  if (!services.eventStore) {
-    jsonRes(res, 503, { error: "Working directory not available" });
-    return null;
-  }
-  return services.eventStore(office);
-}
-
 async function serveConversationEventsList(
   res: ServerResponse,
   url: URL,
   services: AdminServices,
   token: AdminToken,
 ): Promise<void> {
-  const office = officeFromQuery(res, services.workspace, url, token);
-  if (!office) return;
-  const store = requireAdminEventStore(res, services, office);
-  if (!store) return;
+  if (
+    !matchesOffice(
+      res,
+      url.searchParams.get("conversationId"),
+      url.searchParams.get("platform"),
+      token,
+    )
+  )
+    return;
+  if (!services.schedules) {
+    jsonRes(res, 503, { error: "Schedules unavailable" });
+    return;
+  }
   jsonRes(res, 200, {
-    conversationId: office.address.conversationId,
-    events: await listOfficeEvents(store),
+    conversationId: token.conversationId,
+    events: await services.schedules.list(token.token),
   });
 }
 
@@ -777,8 +753,7 @@ async function serveConversationEventDelete(
   services: AdminServices,
   token: AdminToken,
 ): Promise<void> {
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
+  if (!matchesOffice(res, body.conversationId, body.platform, token)) return;
   let name: string;
   try {
     name = validateEventFilename(typeof body.name === "string" ? body.name : "");
@@ -786,10 +761,12 @@ async function serveConversationEventDelete(
     jsonRes(res, 400, { error: "Invalid name" });
     return;
   }
-  const store = requireAdminEventStore(res, services, office);
-  if (!store) return;
+  if (!services.schedules) {
+    jsonRes(res, 503, { error: "Schedules unavailable" });
+    return;
+  }
   try {
-    await store.delete(name);
+    await services.schedules.delete(token.token, name);
     jsonRes(res, 200, { ok: true });
   } catch (err) {
     const message = errorMessage(err);
