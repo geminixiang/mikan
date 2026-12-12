@@ -117,6 +117,9 @@ export function consumeSettingsOccurrence({ context, event }: RunSessionOptions)
   commands.delete(context.message);
   return grant.settings;
 }
+function historyOperations(scope: Scope) {
+  return { chat: Object.freeze({ read: scope.chat.read }), sessionStorage: scope.sessionStorage };
+}
 const chatReaders = new WeakMap<
   Message,
   {
@@ -124,9 +127,10 @@ const chatReaders = new WeakMap<
     platform: PlatformName;
     sessionKey: string;
     chat: Pick<ReceiptRun["chat"], "read">;
+    sessionStorage: ReceiptRun["sessionStorage"];
   }
 >();
-export function admittedSessionChat(
+export function admittedSessionHistory(
   message: Message,
   address: { platform: PlatformName; conversationId: string },
   sessionKey: string,
@@ -139,7 +143,7 @@ export function admittedSessionChat(
     bound.sessionKey !== sessionKey
   )
     throw new Error("Foreign session history");
-  return bound.chat;
+  return bound;
 }
 const admissions = new WeakMap<Message, PublicAdmission>();
 export function publicAdmission(message: Message) {
@@ -221,7 +225,7 @@ async function dispatchAdmitted({
         address: facts.conversation,
         platform: facts.platform,
         sessionKey,
-        chat: Object.freeze({ read: scope.chat.read }),
+        ...historyOperations(scope),
       });
       admissions.set(message, {
         projection: message.projection,

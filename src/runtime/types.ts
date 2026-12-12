@@ -105,7 +105,7 @@ import type { CompactOutcome, PiTurnExecution, RunEvent } from "../harness/types
 import type { OfficeAddress } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
-import type { ConversationKind, PublishedAttachment, Office } from "../office/types.js";
+import type { ConversationKind, PublishedAttachment } from "../office/types.js";
 import type { SessionStore } from "../sessions/session-store.js";
 
 interface SessionDriverInput extends SessionStateOptions {
@@ -454,23 +454,23 @@ export interface ChatHistorySyncOptions {
 
 export interface ResolveChatSessionScopeOptions {
   chat?: Pick<ReceiptRun["chat"], "read">;
-  office: Office;
+  storage: BoundSessionStorage;
   sessionKey: string;
   currentMessageId?: string;
 }
 
-export interface SyncChatSessionOptions extends ResolveChatSessionScopeOptions {
+export interface SyncChatSessionOptions extends Omit<ResolveChatSessionScopeOptions, "storage"> {
   sessionManager: Pick<SessionStore, "getEntries" | "appendEntries">;
 }
 
 export interface ResetChatSessionOptions {
   chat?: Pick<ReceiptRun["chat"], "read">;
-  office: Office;
+  storage: BoundSessionStorage;
   sessionKey: string;
 }
 
 export interface RegisterThreadSessionOptions {
-  office: Office;
+  storage: BoundSessionStorage;
   sessionKey: string;
 }
 

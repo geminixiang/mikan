@@ -19,7 +19,10 @@ import type {
 } from "../runtime/types.js";
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
+import {
+  FixtureChatHistory as ChatHistorySync,
+  registerFixtureThread as registerThreadSession,
+} from "./fixtures/history-session.js";
 import { admittedResetRuntime } from "./fixtures/admitted-reset.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { createSlackResponder } from "../adapters/slack/context.js";

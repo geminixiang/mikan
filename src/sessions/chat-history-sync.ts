@@ -1,6 +1,5 @@
 import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { type ImportedSessionEntry, type SessionEntry } from "./types.js";
-import type { Office } from "../office/types.js";
 import { SessionStore } from "./session-store.js";
 import {
   formatHistoryLine,
@@ -48,8 +47,7 @@ function historyRecord(line: HistoryMessage, index: number): LogRecord {
 }
 export async function registerThreadSession(options: RegisterThreadSessionOptions): Promise<void> {
   if (!isThreadSessionKey(options.sessionKey)) return;
-  const store = await SessionStore.open(options.office, options.sessionKey);
-  await store.close();
+  await SessionStore.bootstrapHistory(options.storage, options.sessionKey, []);
 }
 
 export async function waitForThreadSessionBootstrap(
@@ -134,20 +132,14 @@ export class ChatHistorySync {
       sessionKey: isThreadSessionKey(options.sessionKey) ? options.sessionKey : null,
       isCommandText: this.isCommandText,
     });
-    const sessionManager = await SessionStore.open(options.office, options.sessionKey);
-    try {
-      await sessionManager.reset();
-      await sessionManager.appendCustomEntry(CHAT_SYNC_CUSTOM_TYPE, {
-        resetAt: this.now().toISOString(),
-        lastMessageId: lastMessageId ? lastMessageId : undefined,
-      });
-    } finally {
-      await sessionManager.close();
-    }
+    await SessionStore.bindReset(options.storage, options.sessionKey, {
+      resetAt: this.now().toISOString(),
+      lastMessageId: lastMessageId || undefined,
+    })();
   }
 
   private async bootstrapTopLevelSession(options: ResolveChatSessionScopeOptions): Promise<void> {
-    if (await SessionStore.exists(options.office, options.sessionKey)) return;
+    if (await SessionStore.historyExists(options.storage, options.sessionKey)) return;
     const records = await readConversationLog(options.chat, true);
     const bootstrapRecords = selectRecentTopLevelMessages(records, {
       recentDays: this.recentDays,
@@ -173,7 +165,7 @@ export class ChatHistorySync {
     const threadId = extractSessionSuffix(options.sessionKey);
     const records = await readConversationLog(options.chat);
     const threadRootMessage = buildThreadRootSeed(findLogRecordById(records, threadId)?.message);
-    if (await SessionStore.exists(options.office, options.sessionKey)) {
+    if (await SessionStore.historyExists(options.storage, options.sessionKey)) {
       return { threadRootMessage };
     }
     const filter = {
@@ -306,16 +298,18 @@ function sortTime(record: LogRecord): number {
 }
 
 async function bootstrapSessionFromLog(
-  session: { office: Office; sessionKey: string },
+  session: ResolveChatSessionScopeOptions,
   records: LogRecord[],
   lastMessageId = records.at(-1)?.message.ts,
 ): Promise<void> {
-  const sessionManager = await SessionStore.open(session.office, session.sessionKey);
-  try {
-    await appendLogRecordsToSession(sessionManager, records, lastMessageId);
-  } finally {
-    await sessionManager.close();
-  }
+  await appendLogRecordsToSession(
+    {
+      appendEntries: (entries) =>
+        SessionStore.bootstrapHistory(session.storage, session.sessionKey, entries),
+    },
+    records,
+    lastMessageId,
+  );
 }
 
 interface HistoryWindow {

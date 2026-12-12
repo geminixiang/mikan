@@ -17,7 +17,12 @@ import { openBlockKitStore } from "./blockkit-store.js";
 
 type InstallStorage = <T>(
   handle: BoundSessionStorage,
-  existingDatabase: (resetKey?: string, key?: string, work?: string) => string | undefined,
+  existingDatabase: (
+    resetKey?: string,
+    key?: string,
+    work?: string,
+    initialize?: true,
+  ) => string | undefined,
   execute: () => T,
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined,
 ) => T;
@@ -170,16 +175,17 @@ export function connectOfficeRecords<RecordHandle extends object>(
       return await (root && storage
         ? storage.install(
             handle,
-            (resetKey, key, work) => {
+            (resetKey, key, work, initialize) => {
               check(0);
               if (
+                (initialize && !key) ||
                 (key !== undefined && key !== initial.sessionKey) ||
                 (work !== undefined && work !== initial.work)
               )
                 throw new Error("Foreign session or work registration");
               if (resetKey !== undefined && (!resetKey || initial.resetKey !== resetKey))
                 throw new Error("No reset admission for this session");
-              return root.existingDatabase(resetKey !== undefined);
+              return root.existingDatabase(resetKey !== undefined || initialize === true);
             },
             run,
             () => check(0).forkPoint?.(),

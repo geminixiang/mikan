@@ -9,7 +9,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
-import { ChatHistorySync } from "../sessions/chat-history-sync.js";
+import { FixtureChatHistory as ChatHistorySync } from "./fixtures/history-session.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { createOfficeAddress } from "../office/index.js";
 import { contextMessages, openSessionAt } from "./session-context.js";

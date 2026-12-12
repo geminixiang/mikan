@@ -6,7 +6,12 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
+import {
+  FixtureChatHistory as ChatHistorySync,
+  withTestSession,
+  registerFixtureThread as registerThreadSession,
+} from "./fixtures/history-session.js";
+import { ChatHistorySync as AdmittedHistory } from "../sessions/chat-history-sync.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
@@ -106,6 +111,30 @@ async function syncViaRuntimePath(
 }
 
 describe("ChatHistorySync", () => {
+  test("a genuine history admission cannot initialize a sibling thread or outlive its receipt", async () => {
+    const key = "C123:own",
+      foreign = "C123:sibling";
+    let retired!: () => Promise<unknown>;
+    await withTestSession({ office, sessionKey: key }, async (storage) => {
+      const manager = new AdmittedHistory({ isCommandText });
+      retired = () => manager.resolveSessionScope({ storage, sessionKey: key });
+      await expect(manager.resolveSessionScope({ storage, sessionKey: foreign })).rejects.toThrow(
+        /Foreign session/,
+      );
+    });
+    await expect(retired()).rejects.toThrow(/admitted work/);
+    expect(await SessionStore.exists(office, foreign)).toBe(false);
+    expect(await SessionStore.exists(office, key)).toBe(false);
+  });
+  test("a supplied office cannot bootstrap a transcript using an unregistered storage handle", async () => {
+    const key = "C123:foreign";
+    const manager = new AdmittedHistory({ isCommandText });
+    const attempted = Reflect.apply(manager.resolveSessionScope, manager, [
+      { office, sessionKey: key, storage: {}, chat: historyReader(office) },
+    ]);
+    await expect(attempted).rejects.toThrow(/admitted work/);
+    expect(await SessionStore.exists(office, key)).toBe(false);
+  });
   test.each(["C123", "C123:root"])(
     "bootstrap %s uses its admitted chat reader, not a raw Office log",
     async (sessionKey) => {

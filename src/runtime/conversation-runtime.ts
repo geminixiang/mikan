@@ -47,7 +47,7 @@ import { SessionLifecycle } from "./session-lifecycle.js";
 import {
   consumeSettingsOccurrence,
   publicAdmission,
-  admittedSessionChat,
+  admittedSessionHistory,
   bindPublicRun,
   type MountPublicRun,
 } from "./public-occurrence.js";
@@ -309,7 +309,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       if (point) await SessionStore.forkRegistered(storage, sessionKey, point);
       const lease = await this.acquireState(
         { address, sessionKey, trustModel: "membership", currentMessageId: actual.occurrence },
-        actual.chat,
+        actual,
       );
       try {
         if (!actual.current()) throw new Error("Private work is no longer current");
@@ -522,7 +522,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const sessionKey = deriveSessionKey(event);
     if (await this.handledBeforeRun(options, sessionKey)) return;
 
-    await this.waitForParentSession(event.address, sessionKey);
+    const history = admittedSessionHistory(options.context.message, event.address, sessionKey);
+    await this.waitForParentSession(event.address, sessionKey, history);
 
     const lease = await this.acquireRunLease(options, sessionKey);
     const { state } = lease;
@@ -551,7 +552,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   ): Promise<{ state: ConversationState; release: () => void }> {
     let lease: { state: ConversationState; release: () => void } | undefined;
     try {
-      const chat = admittedSessionChat(context.message, event.address, sessionKey);
+      const history = admittedSessionHistory(context.message, event.address, sessionKey);
       lease = await this.acquireState(
         {
           address: event.address,
@@ -559,11 +560,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           currentMessageId: event.ts,
           trustModel: context.platform.trustModel ?? "membership",
         },
-        chat,
+        history,
       );
       const update = await this.chatSessionManager.readSessionUpdate({
-        chat,
-        office: this.options.workspace.office(event.address),
+        chat: history?.chat,
         sessionKey,
         currentMessageId: event.ts,
       });
@@ -619,7 +619,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 name,
                 workspaceFile,
               })),
-              chat: admittedSessionChat(input, state.address, state.sessionKey),
+              chat: admittedSessionHistory(input, state.address, state.sessionKey)?.chat,
               projection: admission?.projection,
               githubIssue: admission?.githubIssue,
               blockKit: admission?.blockKit,
@@ -650,13 +650,19 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
   }
 
-  private async waitForParentSession(address: OfficeAddress, sessionKey: string): Promise<void> {
+  private async waitForParentSession(
+    address: OfficeAddress,
+    sessionKey: string,
+    history: ReturnType<typeof admittedSessionHistory>,
+  ): Promise<void> {
     const conversationId = address.conversationId;
-    const office = this.options.workspace.office(address);
     const waited = await waitForThreadSessionBootstrap({
       parentSessionKey: conversationId,
       sessionKey,
-      hasThreadSession: () => SessionStore.exists(office, sessionKey),
+      hasThreadSession: () =>
+        history
+          ? SessionStore.historyExists(history.sessionStorage(), sessionKey)
+          : Promise.resolve(false),
       isParentRunning: () => this.sessions.get(address, conversationId)?.running === true,
     });
     if (waited) {
@@ -812,7 +818,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const base = this.options.portalBaseUrl;
     if (!view || !base) return undefined;
     const { address, sessionKey, userId, userName } = view;
-    const office = this.options.workspace.office(address);
+    const office: Office = this.options.workspace.office(address);
     const facts = {
       office,
       sessionKey,
@@ -916,29 +922,35 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   private acquireState(
     options: SessionStateOptions & { currentMessageId?: string },
-    chat?: Pick<ReceiptRun["chat"], "read">,
+    history?: {
+      chat: Pick<ReceiptRun["chat"], "read">;
+      sessionStorage: ReceiptRun["sessionStorage"];
+    },
   ) {
     const { address, sessionKey } = options;
-    const office = this.options.workspace.office(address);
     return this.sessions.acquire(address, sessionKey, (signal) =>
-      this.materializeState(options, office, signal, chat),
+      this.materializeState(options, signal, history),
     );
   }
 
   private async materializeState(
     options: SessionStateOptions & { currentMessageId?: string },
-    office: Office,
     signal: AbortSignal,
-    chat?: Pick<ReceiptRun["chat"], "read">,
+    history?: {
+      chat: Pick<ReceiptRun["chat"], "read">;
+      sessionStorage: ReceiptRun["sessionStorage"];
+    },
   ): Promise<ConversationState> {
     signal.throwIfAborted();
     const { address, sessionKey, currentMessageId } = options;
-    const sessionScope = await this.chatSessionManager.resolveSessionScope({
-      chat,
-      office,
-      sessionKey,
-      currentMessageId,
-    });
+    const sessionScope = history
+      ? await this.chatSessionManager.resolveSessionScope({
+          chat: history.chat,
+          storage: history.sessionStorage(),
+          sessionKey,
+          currentMessageId,
+        })
+      : { threadRootMessage: null };
     signal.throwIfAborted();
     const runner = await this.createCurrentRunner(options, sessionScope, signal);
     const state: ConversationState = {

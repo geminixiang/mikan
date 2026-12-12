@@ -882,12 +882,22 @@ interface RegisteredFork {
 const sessionFiles = new AsyncLocalStorage<{
   forkPoint?: () => RegisteredFork | undefined;
   handle: BoundSessionStorage;
-  existing: (resetKey?: string, key?: string, work?: string) => string | undefined;
+  existing: (
+    resetKey?: string,
+    key?: string,
+    work?: string,
+    initialize?: true,
+  ) => string | undefined;
   resetClaimed: boolean;
 }>();
 export function installSessionStorage<T>(
   handle: BoundSessionStorage,
-  existing: (resetKey?: string, key?: string, work?: string) => string | undefined,
+  existing: (
+    resetKey?: string,
+    key?: string,
+    work?: string,
+    initialize?: true,
+  ) => string | undefined,
   execute: () => T,
   forkPoint?: () => RegisteredFork | undefined,
 ): T {
@@ -898,11 +908,12 @@ function sessionDatabase(
   resetKey?: string,
   key?: string,
   work?: string,
+  initialize?: true,
 ) {
   const active = sessionFiles.getStore();
   if (!active || active.handle !== handle)
     throw new Error("Session storage is outside the admitted work");
-  return active.existing(resetKey, key, work);
+  return active.existing(resetKey, key, work, initialize);
 }
 
 interface TranscriptPin {
@@ -1162,7 +1173,44 @@ export class SessionStore implements SessionInspection {
     return new SessionStore(storage, conversation, { id: randomUUID(), createdAt: Date.now() });
   }
 
-  static bindReset(handle: BoundSessionStorage, key: string) {
+  static async historyExists(handle: BoundSessionStorage, key: string) {
+    if (!key) throw new Error("Missing admitted session");
+    const path = sessionDatabase(handle, undefined, key);
+    if (!path) return false;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      const index = await storage.index();
+      sessionDatabase(handle, undefined, key);
+      return index[key] !== undefined;
+    } finally {
+      await storage.release();
+    }
+  }
+  static async bootstrapHistory(
+    handle: BoundSessionStorage,
+    key: string,
+    entries: readonly ImportedSessionEntry[],
+  ) {
+    const path = sessionDatabase(handle, undefined, key, undefined, true);
+    if (!path) throw new Error("Missing history bootstrap admission");
+    let created = false;
+    const session = await SessionStore.openOrCreate(path, key, (storage) => {
+      sessionDatabase(handle, undefined, key, undefined, true);
+      created = true;
+      return createSession(storage, key);
+    });
+    try {
+      sessionDatabase(handle, undefined, key);
+      if (created) await session.appendEntries(entries);
+    } finally {
+      await session.close();
+    }
+  }
+  static bindReset(
+    handle: BoundSessionStorage,
+    key: string,
+    marker: { resetAt: string; lastMessageId?: string } = { resetAt: new Date().toISOString() },
+  ) {
     if (typeof key !== "string" || !key) throw new Error("Reset requires the admitted session");
     sessionDatabase(handle, key);
     const binding = sessionFiles.getStore()!;
@@ -1180,7 +1228,7 @@ export class SessionStore implements SessionInspection {
       try {
         sessionDatabase(handle, key);
         await session.reset();
-        await session.appendCustomEntry("mikan.chat_sync", { resetAt: new Date().toISOString() });
+        await session.appendCustomEntry("mikan.chat_sync", marker);
       } finally {
         await session.close();
       }
