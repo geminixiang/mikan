@@ -249,7 +249,7 @@ async function fixture(
           return undefined;
         }
         return e === effect && w === work && action === "sentry.list_organization_integrations"
-          ? { input: { projectId: "project-within-this-account" } }
+          ? { input: { organizationIdOrSlug: "acme" } }
           : undefined;
       }),
   });

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "../unknown-values.js";
@@ -67,13 +68,18 @@ function reserve(db: DatabaseSync, account: string, budget: number, effect: stri
     unavailable();
   }
 }
-function job(reply: unknown, target: { jobId: string; projectId: string; location: string }) {
+function job(
+  reply: unknown,
+  target: { jobId: string; projectId: string; location: string },
+  configuration: object,
+) {
   if (!isRecord(reply) || !isRecord(reply.job)) return unavailable();
   const j = reply.job;
   if (
     j.jobId !== target.jobId ||
     j.projectId !== target.projectId ||
     j.location !== target.location ||
+    !isDeepStrictEqual(j.configuration, configuration) ||
     j.errorResult != null ||
     !Array.isArray(j.errors) ||
     j.errors.length
@@ -150,6 +156,7 @@ export async function boundedCount(
       effect.startQueryJob({ ...estimateTarget, ...fixed, dryRun: true }, stop),
     ),
     estimateTarget,
+    { dryRun: true, query: fixed },
   );
   live();
   if (
@@ -164,6 +171,7 @@ export async function boundedCount(
     job(
       await guarded(stop, () => effect.startQueryJob({ ...target, ...fixed, dryRun: false }, stop)),
       target,
+      { dryRun: false, query: fixed },
     );
     live();
     const result = await guarded(stop, () =>

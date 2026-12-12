@@ -90,14 +90,15 @@ export const pinnedActionInputs = {
       providerKey: {
         type: "string",
         minLength: 1,
+        pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,62}$",
         description: "Optional provider key filter such as slack, github, or jira.",
       },
-
       features: {
         type: "array",
+        maxItems: 16,
         items: {
           type: "string",
-          minLength: 1,
+          pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,62}$",
         },
         description: "Optional provider feature filters such as alert-rule or issue-sync.",
       },
@@ -119,6 +120,7 @@ export const pinnedActionInputs = {
         type: "integer",
         minimum: 1,
         maximum: 50,
+        default: 50,
         description: "Maximum calendar list entries to return.",
       },
     },
@@ -131,12 +133,14 @@ export const pinnedActionInputs = {
     properties: {
       q: {
         type: "string",
+        maxLength: 256,
         description: "A query string to filter the shared drives.",
       },
       pageSize: {
         type: "integer",
         minimum: 1,
         maximum: 50,
+        default: 50,
         description: "Maximum shared drives to return.",
       },
     },
@@ -149,6 +153,7 @@ export const pinnedActionInputs = {
         type: "integer",
         minimum: 1,
         maximum: 50,
+        default: 50,
         description: "Maximum projects to return.",
       },
     },

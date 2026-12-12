@@ -73,6 +73,13 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       );
       return oc.fetch(req);
     }
+    if (path === "/v1/actions/sentry.list_organization_integrations") {
+      requireWitness(
+        !!bearer && req.headers.get("authorization") === `Bearer ${bearer}`,
+        "scoped read metadata",
+      );
+      return oc.fetch(req);
+    }
     if (path.startsWith("/v1/") || path.startsWith("/api/"))
       requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "issuer-admin");
     if (req.url === authorization && req.method === "GET") {

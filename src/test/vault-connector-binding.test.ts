@@ -59,6 +59,18 @@ test.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("Vault rejects an expanded Sentry configuration request even in a claimed input", async () => {
+  const { options, oc } = await setup();
+  const id = "sentry.list_organization_integrations";
+  const grant = { ...alice, actions: [{ ...alice.actions[0]!, id, output: {} }] };
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => grant }))!;
+  await expect(
+    handle.execute(id, { organizationIdOrSlug: "acme", includeConfig: true }),
+  ).rejects.toThrow();
+  expect(oc.dispatches).toEqual([]);
+  await handle.revoke();
+});
+
 test.each(["inputSchema", "outputSchema", "requiredScopes", "operationType", "service"])(
   "metadata %s drift after selection denies before claiming work",
   async (field) => {

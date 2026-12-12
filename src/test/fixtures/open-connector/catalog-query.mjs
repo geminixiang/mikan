@@ -33,7 +33,7 @@ export async function witnessQuery(load) {
               q = configuration.query;
             assert.equal(q.maximumBytesBilled, String(max));
             assert.equal(q.useLegacySql, false);
-            assert.deepEqual(Object.keys(q).sort(), [
+            assert.deepEqual(Object.keys(q).toSorted(), [
               "maximumBytesBilled",
               "parameterMode",
               "query",
@@ -55,7 +55,11 @@ export async function witnessQuery(load) {
             assert.equal(jobReference.projectId, "billing-example");
             assert.equal(jobReference.location, "US");
             observations.push({ actor: actual, jobReference, dry: configuration.dryRun });
-            return Response.json({ jobReference, statistics: { totalBytesProcessed: "3" } });
+            return Response.json({
+              jobReference,
+              configuration,
+              statistics: { totalBytesProcessed: "3" },
+            });
           }
           const started = observations.find(
             (x) =>
@@ -83,6 +87,7 @@ export async function witnessQuery(load) {
         signal: new AbortController().signal,
         startQueryJob: (input, signal) => actions.start_query_job(input, { ...ctx, signal }),
         getQueryResults: (input, signal) => actions.get_query_results(input, { ...ctx, signal }),
+        cancelJob: (input, signal) => actions.cancel_job(input, { ...ctx, signal }),
       };
       const policy = {
         issuer: "synthetic",

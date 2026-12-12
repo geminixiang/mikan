@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
-import { catalogAllows, matchesReadMetadata, pinnedAction } from "../catalog-admission.js";
+import {
+  catalogAllows,
+  matchesReadMetadata,
+  pinnedAction,
+  validReadInput,
+} from "../catalog-admission.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
 type OutputField = "boolean" | "number" | readonly string[];
@@ -429,6 +434,17 @@ function exactAvailableAction(reply: unknown, actionId: string) {
     )
   );
 }
+function searchExactAction(actionId: string) {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "search_actions",
+      arguments: { query: actionId, service: actionId.split(".")[0], limit: 1 },
+    },
+  });
+}
 async function mintScopedToken(
   endpoint: Endpoint,
   journal: Journal,
@@ -496,15 +512,7 @@ async function mintScopedToken(
       revoke: () => revoke(id),
       async available(actionId: string) {
         if (!names.has("execute_action") || !names.has("search_actions")) return false;
-        const body = JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: {
-            name: "search_actions",
-            arguments: { query: actionId, service: actionId.split(".")[0], limit: 1 },
-          },
-        });
+        const body = searchExactAction(actionId);
         const result = await json(
           await endpoint.mcp(token, body, AbortSignal.timeout(10000)),
           "MCP action discovery",
@@ -862,6 +870,35 @@ function verifiedActions(grant: ConnectorGrant): Map<string, GrantAction> | unde
   return actions;
 }
 
+function claimedMcpRequest(action: GrantAction, claim: EffectClaim) {
+  const claimed = claim();
+  if (!claimed) throw new OpenConnectorDenied("OpenConnector effect is not authorized", "stale");
+  const { input, signal } = claimed;
+  if (!validReadInput(action.id, input))
+    throw new OpenConnectorDenied("OpenConnector effect is invalid", "invalid");
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "execute_action",
+      arguments: { actionId: action.id, connectionName: action.connectionName, input },
+    },
+  });
+  if (Buffer.byteLength(body) > MAX_MCP_REQUEST_BYTES)
+    throw new OpenConnectorDenied("OpenConnector effect is too large", "invalid");
+  return { body, signal };
+}
+async function verifyReadMetadata(
+  actionId: string,
+  token: { metadata(id: string, signal: AbortSignal): Promise<unknown> },
+  signal: AbortSignal,
+) {
+  if (!pinnedAction(actionId)) return;
+  const metadata = await token.metadata(actionId, signal).catch(() => undefined);
+  if (!matchesReadMetadata(actionId, metadata))
+    throw new OpenConnectorDenied("OpenConnector read metadata changed", "blocked");
+}
 export async function bindOpenConnector(
   options: BindOpenConnectorOptions,
 ): Promise<BoundOpenConnector | undefined> {
@@ -929,42 +966,21 @@ export async function bindOpenConnector(
     if (!action || !token)
       throw new OpenConnectorDenied("OpenConnector action is not approved", "blocked");
     if (!authorized()) return denyRevoked();
-    const deadline = AbortSignal.timeout(30_000);
-    if (pinnedAction(actionId)) {
-      const metadata = await token
-        .metadata(actionId, AbortSignal.any([deadline, lifetime.signal, options.deployment.fence]))
-        .catch(() => undefined);
-      if (!matchesReadMetadata(actionId, metadata))
-        throw new OpenConnectorDenied("OpenConnector read metadata changed", "blocked");
-    }
+    const deadline = AbortSignal.any([
+      AbortSignal.timeout(30_000),
+      lifetime.signal,
+      options.deployment.fence,
+    ]);
+    await verifyReadMetadata(actionId, token, deadline);
     await deployment.beforeDispatch();
     if (!authorized() || deadline.aborted) return denyRevoked();
-    const claimed = claim();
-    if (!claimed) throw new OpenConnectorDenied("OpenConnector effect is not authorized", "stale");
-    const { input, signal } = claimed;
-    const body = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "execute_action",
-        arguments: { actionId, connectionName: action.connectionName, input },
-      },
-    });
-    if (Buffer.byteLength(body) > MAX_MCP_REQUEST_BYTES) {
-      throw new OpenConnectorDenied("OpenConnector effect is too large", "invalid");
-    }
+    const { body, signal } = claimedMcpRequest(action, claim);
     if (!authorized()) return denyRevoked();
     if (signal?.aborted)
       throw new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
-    const stop = AbortSignal.any([
-      deadline,
-      lifetime.signal,
-      options.deployment.fence,
-      ...(signal ? [signal] : []),
-    ]);
+    const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
     const reply = await json(await token.call(body, stop), "MCP request", 32 * 1024, stop);
-    if (authorized()) return safeMcpReply(reply, action.output);
+    if (authorized() && !stop.aborted) return safeMcpReply(reply, action.output);
     await revoke();
     throw new Error("OpenConnector work ended after submission");
   };
