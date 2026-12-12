@@ -205,6 +205,7 @@ async function fixture(
   return {
     close,
     tools: () => kernel?.tools(work) ?? [],
+    dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
     oc,
     holdReply: () => {
@@ -389,7 +390,8 @@ test("only the matching engine submission reaches OC through the pinned action r
       .tools()
       .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
     const button = f.tools().find((t) => t.name === "owner_button")!;
-    const tools = [tool, button];
+    const scheduled = f.tools().find((t) => t.name === "schedule_once")!;
+    const tools = [tool, button, scheduled];
     const extension = defineExtension({ name: "personal-test", tools });
     registry.install(extension);
     await conversation.configure(
@@ -406,6 +408,10 @@ test("only the matching engine submission reaches OC through the pinned action r
           [fauxToolCall(button.name, { text: "Confirm", actionId: "approve" })],
           { stopReason: "toolUse" },
         ),
+        fauxAssistantMessage(
+          [fauxToolCall(scheduled.name, { text: "Check inventory", at: "2000-01-01T00:00:00Z" })],
+          { stopReason: "toolUse" },
+        ),
         fauxAssistantMessage([fauxToolCall(tool.name, { organizationIdOrSlug: "acme" })], {
           stopReason: "toolUse",
         }),
@@ -418,6 +424,7 @@ test("only the matching engine submission reaches OC through the pinned action r
       await result.wait(context);
       expect(f.oc.dispatches).toHaveLength(count);
       expect(f.postedButtons).toEqual(count ? ["dm-one"] : []);
+      expect(f.dueFires()).toHaveLength(count);
     }
   } finally {
     await store.close();

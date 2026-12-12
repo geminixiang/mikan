@@ -463,7 +463,11 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
-const personalSelections = personalActionKernel(journal, personalToolInvocations());
+const personalSelections = personalActionKernel(
+  journal,
+  personalToolInvocations(),
+  provisioner.projectedJobs.bind(provisioner),
+);
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;

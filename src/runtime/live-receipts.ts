@@ -151,20 +151,113 @@ function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegis
     }),
   ];
 }
-export function personalActionKernel(journal: Journal, engine: PersonalInvocation) {
+type OpenJobs = (
+  projection: ReturnType<ReceiptRun["workspaceProjection"]>,
+  registration: {
+    work: object;
+    currentWork(): Promise<object | undefined>;
+    register: Work["registerJob"];
+  },
+) => { lease: { startJob(command: string): Promise<{ signal(action: "stop"): Promise<void> }> } };
+function registeredWorkTools(
+  run: ReceiptRun,
+  work: Work,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+): ToolRegistration[] {
+  const handles = new Map<string, { signal(action: "stop"): Promise<void> }>();
+  async function currentWork() {
+    const p = await engine.proof();
+    return p &&
+      issued.get(run)?.work === work &&
+      work.current() &&
+      p.occurrence === engine.currentOccurrence() &&
+      p.workId === run.workId &&
+      run.engineMatches(p.instance, p.conversation)
+      ? run
+      : undefined;
+  }
+  function tool(
+    name: string,
+    fields: readonly string[],
+    execute: (args: Record<string, string>) => Promise<string>,
+  ): ToolRegistration {
+    return engine.wrap({
+      name,
+      description: name.replaceAll("_", " "),
+      parameters: {
+        type: "object",
+        properties: Object.fromEntries(fields.map((f) => [f, { type: "string", minLength: 1 }])),
+        required: [...fields],
+        additionalProperties: false,
+      },
+      execute: async (args) => {
+        const task = engine.currentTask();
+        if (task === undefined || !(await currentWork()) || engine.currentTask() !== task)
+          throw new Error("No active registered work");
+        if (!args || typeof args !== "object" || Reflect.ownKeys(args).length !== fields.length)
+          throw new Error("Invalid arguments");
+        const values: Record<string, string> = {};
+        for (const field of fields) {
+          const value = Object.getOwnPropertyDescriptor(args, field)?.value;
+          if (typeof value !== "string" || !value.trim()) throw new Error("Invalid argument");
+          values[field] = value;
+        }
+        const digest = JSON.stringify([name, values]);
+        if (run.claim(task, digest) !== "claimed")
+          throw new Error("Prior registration not repeated");
+        const text = await execute(values);
+        if (!run.acknowledge(task, digest)) throw new Error("Registration outcome unknown");
+        return { output: [{ type: "text", text }], details: undefined };
+      },
+    });
+  }
+  const tools = [
+    tool("schedule_once", ["text", "at"], async ({ text, at }) => {
+      if (!work.registerOnce({ text: text!, at: at! }))
+        throw new Error("Schedule registration refused");
+      return "Scheduled";
+    }),
+  ];
+  if (openJobs)
+    tools.push(
+      tool("start_job", ["command"], async ({ command }) => {
+        const handle = await work.withOffice((scope) =>
+          openJobs(scope.workspaceProjection(), {
+            work: run,
+            currentWork,
+            register: work.registerJob,
+          }).lease.startJob(command!),
+        );
+        const ref = randomBytes(18).toString("base64url");
+        handles.set(ref, handle);
+        return ref;
+      }),
+      tool("stop_job", ["handle"], async ({ handle }) => {
+        const job = handles.get(handle!);
+        if (!job) throw new Error("Unknown job handle");
+        await job.signal("stop");
+        return "Stop requested";
+      }),
+    );
+  return tools;
+}
+interface PersonalEffect {
+  run: ReceiptRun;
+  action: string;
+  generation: string;
+  input: NonNullable<ReturnType<typeof canonicalActionInput>>;
+  signal?: AbortSignal;
+  current(): boolean;
+  claim(): boolean;
+}
+export function personalActionKernel(
+  journal: Journal,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+) {
   const selections = privateReceiptSelections<SelectedActions>(journal, engine);
-  const effects = new WeakMap<
-    object,
-    {
-      run: ReceiptRun;
-      action: string;
-      generation: string;
-      input: NonNullable<ReturnType<typeof canonicalActionInput>>;
-      signal?: AbortSignal;
-      current(): boolean;
-      claim(): boolean;
-    }
-  >();
+  const effects = new WeakMap<object, PersonalEffect>();
   return {
     installPrivateSelection: selections.installPrivateSelection,
     readEffectGeneration(effect: object) {
@@ -187,6 +280,7 @@ export function personalActionKernel(journal: Journal, engine: PersonalInvocatio
       if (!admission || admission.journal !== journal || !run.current()) return [];
       return Object.freeze(
         ownerButtonTool(run, engine).concat(
+          registeredWorkTools(run, admission.work, engine, openJobs),
           Object.entries(pinnedActionInputs).map(([id, parameters]) =>
             engine.wrap({
               name: "personal_" + id.replaceAll(".", "_"),

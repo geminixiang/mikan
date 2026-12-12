@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGlobalSettingsFile } from "../settings/index.js";
+import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { recordPlatformChannelKind } from "../office/projection.js";
@@ -36,6 +37,40 @@ describe("ActorExecutionResolver", () => {
       resolver.resolve({ userId: "U1", address: createOfficeAddress("slack", "C123") }),
     ).rejects.toThrow(/projection/i);
     expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(false);
+  });
+
+  test("engine job create uses the captured Office plan and refuses reuse after foreground exit", async () => {
+    createGlobalSettingsFile(stateDir);
+    const id = "b".repeat(64);
+    const calls: string[][] = [];
+    const manager = new DockerContainerManager("fixture", {
+      engine: "docker",
+      execFileImpl: async (_, args) => {
+        calls.push(args);
+        return { stdout: args[0] === "create" ? id : args[0] === "wait" ? "0" : "" };
+      },
+    });
+    const work = {};
+    const complete = vi.fn(() => true);
+    const lease = await withAdmittedProjection(
+      workspace(),
+      createOfficeAddress("slack", "C123"),
+      async (projection) => {
+        const opened = manager.projectedJobs(projection, {
+          work,
+          currentWork: async () => work,
+          register: () => ({ complete }),
+        });
+        await opened.lease.startJob("printf ok");
+        return opened;
+      },
+    );
+    const create = calls.find((args) => args[0] === "create");
+    expect(create).toContain(`${join(workspaceDir, C123_OFFICE)}:/workspace/${C123_OFFICE}`);
+    expect(create).not.toContain("--volumes-from");
+    expect(create?.slice(-5)).toEqual(["--entrypoint", "sh", "fixture", "-c", "printf ok"]);
+    await expect(lease.lease.startJob("printf stale")).rejects.toThrow();
+    expect(calls.filter((args) => args[0] === "create")).toHaveLength(1);
   });
 
   test("a legacy full override never escalates to a workspace-root mount", async () => {
