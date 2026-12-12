@@ -272,16 +272,6 @@ witness = "`office/types.ts:50–61`; `office-address.test.ts`"
 tests = ["src/test/office-address.test.ts"]
 
 [[concepts]]
-id = "office-office-key"
-name = "Address data"
-owner = "office"
-meaning = "Coordinate or enum only; never authorizes opening the office. `direct` alone proves nothing about its peer."
-contract = ["src/office/types.ts#OfficeKey"]
-consumers = ["edge", "run"]
-witness = "`office/types.ts:50–61`; `office-address.test.ts`"
-tests = ["src/test/office-address.test.ts"]
-
-[[concepts]]
 id = "office-platform-name"
 name = "Address data"
 owner = "office"
@@ -337,16 +327,6 @@ name = "Address codec"
 owner = "office"
 meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
 contract = ["src/office/index.ts#assertPlatformName"]
-consumers = ["edge", "run"]
-witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
-tests = ["src/test/office-address.test.ts"]
-
-[[concepts]]
-id = "office-is-office-key"
-name = "Address codec"
-owner = "office"
-meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
-contract = ["src/office/index.ts#isOfficeKey"]
 consumers = ["edge", "run"]
 witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
 tests = ["src/test/office-address.test.ts"]
@@ -578,16 +558,6 @@ witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
 tests = ["src/test/session-key.test.ts"]
 
 [[concepts]]
-id = "run-is-thread-session-key"
-name = "Session codecs"
-owner = "run"
-meaning = "Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission."
-contract = ["src/sessions/session-key.ts#isThreadSessionKey"]
-consumers = ["edge"]
-witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
-tests = ["src/test/session-key.test.ts"]
-
-[[concepts]]
 id = "run-thread-suffix-of"
 name = "Session codecs"
 owner = "run"
@@ -616,16 +586,6 @@ contract = ["src/sessions/session-key.ts#assertSessionKeyBelongsToConversation"]
 consumers = ["edge"]
 witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
 tests = ["src/test/session-key.test.ts"]
-
-[[concepts]]
-id = "run-parse-event-payload"
-name = "Event codecs"
-owner = "run"
-meaning = "Parse data; embedded person/office/destination is **not** proof or an instruction to deliver. No file access."
-contract = ["src/events/index.ts#parseEventPayload"]
-consumers = ["edge"]
-witness = "`events/index.ts`; `event-format.test.ts`"
-tests = ["src/test/event-format.test.ts"]
 
 [[concepts]]
 id = "run-validate-event-filename"
@@ -1156,26 +1116,6 @@ name = "Connection diagnostics"
 owner = "infrastructure"
 meaning = "Fixed sink, transport health only."
 contract = ["src/log.ts#logConnected"]
-consumers = ["edge"]
-witness = "`log.ts:195–210`; `log.test.ts`"
-tests = ["src/test/log.test.ts"]
-
-[[concepts]]
-id = "infrastructure-log-backfill-start"
-name = "Connection diagnostics"
-owner = "infrastructure"
-meaning = "Fixed sink, transport health only."
-contract = ["src/log.ts#logBackfillStart"]
-consumers = ["edge"]
-witness = "`log.ts:195–210`; `log.test.ts`"
-tests = ["src/test/log.test.ts"]
-
-[[concepts]]
-id = "infrastructure-log-backfill-channel"
-name = "Connection diagnostics"
-owner = "infrastructure"
-meaning = "Fixed sink, transport health only."
-contract = ["src/log.ts#logBackfillChannel"]
 consumers = ["edge"]
 witness = "`log.ts:195–210`; `log.test.ts`"
 tests = ["src/test/log.test.ts"]
