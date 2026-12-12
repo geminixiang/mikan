@@ -130,12 +130,16 @@ tests = []
 id = "identity-person-of"
 name = "personOf"
 owner = "identity"
-meaning = "One platform + native sender; canonical identity only. Neither a DM address nor authority to run. No join across platforms."
-contract = []
-planned = ["personOf(authenticatedSender) → Person"]
-consumers = ["edge"]
-witness = "`runtime/types.ts`; credential parent `8ffea48f:adapters/commands/login.ts:49–72`"
-tests = []
+meaning = "`.personOf(actual)` resolves a listener-issued receipt to canonical identity data only; implemented, not currently called by production Edge."
+contract = ["src/identity/index.ts#createIdentity"]
+consumers = ["src/main.ts"]
+approval = "manager-provisional, owner review pending"
+witness = "Main-only bootstrap: `createIdentity(…).personOf(actual)`, injected by `src/main.ts`"
+tests = [
+  "src/test/identity.test.ts",
+  "src/test/live-receipt-queue.test.ts",
+  "src/test/run-interruption-journal.test.ts",
+]
 
 [[concepts]]
 id = "identity-interaction-handle"
@@ -191,34 +195,46 @@ tests = ["src/test/live-receipt-queue.test.ts"]
 id = "identity-attest-dm"
 name = "attestDM"
 owner = "identity"
-meaning = "Bind the one-to-one private office to its authenticated peer. An owner message or verified owner action/button in that same DM may initiate personal work. Validate action origin, audience and replay before use. A channel, forged/cross-DM action, unknown kind, app/history item or bearer link cannot establish that binding. No DM lookup."
-contract = []
-planned = ["attestDM(verifiedInteraction) → Cause"]
-consumers = ["edge"]
-witness = "`runtime/conversation-input.ts`; replace channel-positive cases from `8ffea48f:runtime/sender.ts:5–15`"
-tests = []
+meaning = "`.attestDM(actual)` uses the registered evidence lookup and own-DM native peer, not coordinates. Main injects the operation into private receipt admission; possession of a Cause alone cannot substitute for the admitted receipt."
+contract = ["src/identity/index.ts#createIdentity"]
+consumers = ["src/main.ts"]
+approval = "manager-provisional, owner review pending"
+witness = "Main-only bootstrap: `createIdentity(…).attestDM(actual)`, injected by `src/main.ts` into private receipt admission"
+tests = [
+  "src/test/identity.test.ts",
+  "src/test/live-receipt-queue.test.ts",
+  "src/test/run-interruption-journal.test.ts",
+]
 
 [[concepts]]
 id = "identity-encode-cause"
 name = "encodeCause"
 owner = "identity"
-meaning = "Two records. Restore the same DM owner/office and original turn or registered work item from host state; check the binding again at dispatch. A persisted DM job/schedule can act without the owner's live message. An unrelated submission cannot borrow its authority. No identity from writable payloads/transcripts."
-contract = []
-planned = ["encodeCause(cause) → stored"]
-consumers = ["run"]
-witness = "`sessions/session-store.ts`; `session-runtime.test.ts`, `session-view-live-runs.test.ts`"
-tests = ["src/test/session-runtime.test.ts", "src/test/session-view-live-runs.test.ts"]
+meaning = "`.persistenceFor(issuedCause).encodeCause()` captures the issuer's known cause; no selector on encode."
+contract = ["src/identity/index.ts#createIdentity"]
+consumers = ["src/main.ts"]
+approval = "manager-provisional, owner review pending"
+witness = "Main-only bootstrap: `createIdentity(…).persistenceFor(issuedCause).encodeCause()`, injected by `src/main.ts`"
+tests = [
+  "src/test/identity.test.ts",
+  "src/test/live-receipt-queue.test.ts",
+  "src/test/run-interruption-journal.test.ts",
+]
 
 [[concepts]]
 id = "identity-restore-cause"
 name = "restoreCause"
 owner = "identity"
-meaning = "Two records. Restore the same DM owner/office and original turn or registered work item from host state; check the binding again at dispatch. A persisted DM job/schedule can act without the owner's live message. An unrelated submission cannot borrow its authority. No identity from writable payloads/transcripts."
-contract = []
-planned = ["restoreCause(boundHostRecord) → Cause"]
-consumers = ["run"]
-witness = "`sessions/session-store.ts`; `session-runtime.test.ts`, `session-view-live-runs.test.ts`"
-tests = ["src/test/session-runtime.test.ts", "src/test/session-view-live-runs.test.ts"]
+meaning = "`.recoveryFor(boundHostRecord).restoreCause()` re-reads the exact live journal record and compares the stored original at use. No caller-supplied expected pair; no standalone or general-purpose restore export."
+contract = ["src/identity/index.ts#createIdentity"]
+consumers = ["src/main.ts"]
+approval = "manager-provisional, owner review pending"
+witness = "Main-only bootstrap: `createIdentity(…).recoveryFor(boundHostRecord).restoreCause()`, injected by `src/main.ts`"
+tests = [
+  "src/test/identity.test.ts",
+  "src/test/live-receipt-queue.test.ts",
+  "src/test/run-interruption-journal.test.ts",
+]
 
 [[concepts]]
 id = "identity-person"
@@ -234,12 +250,16 @@ tests = []
 id = "identity-cause"
 name = "Cause"
 owner = "identity"
-meaning = "Two immutable identity-owned values. Can compare/consume; cannot mint or upgrade. Non-personal causes carry no enrollment/selection authority."
-contract = []
-planned = ["Cause"]
-consumers = ["run", "vault"]
-witness = "`runtime/types.ts`; `8ffea48f:vault/credentials.ts:225–243`"
-tests = []
+meaning = "Existing C1 permission delta: opaque issuer-known value only. Remove the obsolete planned Vault caller; Vault takes receipt/work bindings, not Cause."
+contract = ["src/identity/types.ts#Cause"]
+consumers = ["edge", "run"]
+approval = "manager-provisional, owner review pending"
+witness = "`src/identity/types.ts#Cause`, issued only by `createIdentity(…)` bootstrapped in `src/main.ts`"
+tests = [
+  "src/test/identity.test.ts",
+  "src/test/live-receipt-queue.test.ts",
+  "src/test/run-interruption-journal.test.ts",
+]
 
 [[concepts]]
 id = "office-office-address"
@@ -740,34 +760,34 @@ tests = ["src/test/office-sessions.test.ts"]
 id = "vault-enroll"
 name = "enroll"
 owner = "vault"
-meaning = "Bind at verified own-DM command; OAuth callback redeems that original binding. Cannot choose another person/vault, seed a channel, describe secret values or sign old family fields. No new proof class required."
-contract = []
-planned = ["enroll(describe OR replace(family, freshInput)) → status/receipt"]
-consumers = ["edge"]
-witness = "`vault/types.ts:16–23` (old, not permitted); `8ffea48f:adapters/commands/login.ts:31–55`, `vault/credentials.ts:189–222`"
-tests = []
+meaning = "`mountReceipts` receives the verified private enrollment command; owner, installation, family and reply route come from its original receipt. No general Edge enrollment API."
+contract = ["src/vault/personal-kernel.ts#mountPersonalVault"]
+consumers = ["src/main.ts"]
+approval = "manager-provisional, owner review pending"
+witness = "Main-only bootstrap: `mountPersonalVault(…)` → `mountReceipts` enrollment command, injected by `src/main.ts`"
+tests = ["src/test/vault-personal-kernel.test.ts", "src/test/vault-enrollment-page.test.ts"]
 
 [[concepts]]
 id = "vault-forget"
 name = "forget"
 owner = "vault"
-meaning = "Bind at verified own-DM command; OAuth callback redeems that original binding. Cannot choose another person/vault, seed a channel, describe secret values or sign old family fields. No new proof class required."
-contract = []
-planned = ["forget(familyOrKey) → result"]
-consumers = ["edge"]
-witness = "`vault/types.ts:16–23` (old, not permitted); `8ffea48f:adapters/commands/login.ts:31–55`, `vault/credentials.ts:189–222`"
-tests = []
+meaning = "Same mount, distinct receipt-bound forget command and generation invalidation. No person/office selector from the portal."
+contract = ["src/vault/personal-kernel.ts#mountPersonalVault"]
+consumers = ["src/main.ts"]
+approval = "manager-provisional, owner review pending"
+witness = "Main-only bootstrap: `mountPersonalVault(…)` → `mountReceipts` forget command, injected by `src/main.ts`"
+tests = ["src/test/vault-personal-kernel.test.ts", "src/test/vault-enrollment-page.test.ts"]
 
 [[concepts]]
 id = "vault-select"
 name = "select"
 owner = "vault"
-meaning = "Private-office owner must match the verified grant, including dispatched jobs/schedules and owner actions. Vault/broker retains secrets; actions cannot change connection, owner, origin or destination. Check current grants at use. Public/channel binding has no personal actions. No raw material output or unrestricted HTTP proxy. See M1-DESIGN for the CLI coverage decision."
-contract = []
-planned = ["select(boundDMWork) → {labels, boundActions}"]
-consumers = ["run"]
-witness = "`8ffea48f:vault/credentials.ts:225–243`, `harness/execution-resolver.ts:60–91` (verification/forwarding witnesses, not DM-only proof)"
-tests = []
+meaning = "`mountInvocations` installs Run's private selection callback: live work, original person/office, engine invocation; returns labels and generation-bound actions only. Never grant Run the broker constructor or authority to fabricate a binding."
+contract = ["src/vault/personal-kernel.ts#mountPersonalVault"]
+consumers = ["src/main.ts"]
+approval = "manager-provisional, owner review pending"
+witness = "Main-only bootstrap: `mountPersonalVault(…)` → `mountInvocations` private selection callback, injected by `src/main.ts`"
+tests = ["src/test/vault-personal-kernel.test.ts", "src/test/vault-enrollment-page.test.ts"]
 
 [[concepts]]
 id = "sandbox-personal-space"
