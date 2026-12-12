@@ -949,6 +949,16 @@ witness = "`file-guards.ts:161–190`; `file-guards.test.ts`"
 tests = ["src/test/file-guards.test.ts"]
 
 [[concepts]]
+id = "office-slack-blockkit-store"
+name = "slackBlockKitStore"
+owner = "office"
+meaning = "Narrow facet on admitted OfficeScope: slackBlockKitStore() takes zero arguments. Read/write only the fixed Edge-private ownership record for this verified installation, office and bound thread/reply sink. Recheck active invocation on each operation; no alternate leaf, root, address or general scope factory."
+contract = ["src/office/scope.ts#SlackBlockKitScope"]
+consumers = ["run"]
+witness = "Manager-provisional; owner review pending. Pass only the handle downstream; incoming interactions use their own verified occurrence scope. Reject foreign work and expired handles."
+tests = ["src/test/slack-blockkit-roundtrip.test.ts"]
+
+[[concepts]]
 id = "infrastructure-owned-files-read"
 name = "ownedFiles.read"
 owner = "infrastructure"

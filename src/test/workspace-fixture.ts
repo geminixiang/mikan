@@ -8,6 +8,8 @@ import {
   OfficeRegistry,
   officeStateRefPattern,
   officeStateSubRoot,
+  SLACK_BLOCKKIT_DIRNAME,
+  slackBlockKitSubRoot,
   REGISTRY_FILENAME,
   registryWriter,
 } from "../office/index.js";
@@ -80,6 +82,13 @@ export function createWorkspace(options: { root: string; stateDir: string }) {
       maxBytes: 1024 * 1024 * 1024,
     },
   ]);
+  const blockKit = pin(options.stateDir, [
+    {
+      ref: [SLACK_BLOCKKIT_DIRNAME, "*", "*"].join("/"),
+      modes: ["read", "writeAtomic"],
+      maxBytes: 1,
+    },
+  ]);
   const operator = pinTestStateFiles(options.stateDir);
   return createBoundWorkspace({
     ...options,
@@ -88,6 +97,7 @@ export function createWorkspace(options: { root: string; stateDir: string }) {
       globalSettings: operator,
       officeState: (key) => offices.narrow(officeStateSubRoot(key)),
       officeChat: (key) => chat.narrow(key),
+      slackBlockKit: (key) => blockKit.narrow(slackBlockKitSubRoot(key)),
     },
   });
 }
@@ -111,6 +121,7 @@ export function layoutWorkspace(options: { root: string; stateDir: string }) {
       globalSettings: files,
       officeState: () => files,
       officeChat: () => files,
+      slackBlockKit: () => files,
     },
   });
 }

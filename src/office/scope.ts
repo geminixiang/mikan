@@ -12,6 +12,7 @@ import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } 
 import { pinSessionRoot } from "./session-root.js";
 import { bindChat, type BoundChat } from "./bound-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
+import { openBlockKitStore } from "./blockkit-store.js";
 
 type InstallStorage = <T>(
   handle: BoundSessionStorage,
@@ -22,7 +23,15 @@ type InstallStorage = <T>(
 
 import type { WorkspaceProjection } from "./types.js";
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
+export interface SlackBlockKitScope {
+  readonly installation: string;
+  readonly channel: string;
+  readonly thread: string | undefined;
+  confirmed(ts: string): void;
+  owns(ts: string): boolean;
+}
 export interface OfficeScope {
+  slackBlockKitStore(): SlackBlockKitScope;
   readonly chat: BoundChat;
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
@@ -128,6 +137,8 @@ export function connectOfficeRecords<RecordHandle extends object>(
                 check(arguments.length);
                 return projection;
               },
+              slackBlockKitStore: (...args: unknown[]) =>
+                openBlockKitStore(storage?.workspace, initial, () => check(args.length)),
             }),
           ),
         );

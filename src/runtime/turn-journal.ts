@@ -17,7 +17,7 @@ import { Value } from "typebox/value";
 
 type OfficeScope = Pick<
   ReceiptRun,
-  "chat" | "officeView" | "workspaceProjection" | "sessionStorage"
+  "chat" | "officeView" | "workspaceProjection" | "sessionStorage" | "slackBlockKitStore"
 >;
 type EnterOffice = <T>(
   record: BoundHostRecord,

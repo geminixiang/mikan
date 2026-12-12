@@ -1,3 +1,4 @@
+import type { SlackBlockKitScope } from "../office/scope.js";
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -67,6 +68,7 @@ export interface ReceiptRun {
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;
+  slackBlockKitStore(): SlackBlockKitScope;
   readonly owner: Person;
   readonly recovered: boolean;
   issueButton?(text: string, actionId: string): Promise<void>;

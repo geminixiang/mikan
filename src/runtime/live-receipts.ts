@@ -375,6 +375,7 @@ async function consumeReceipt({
       sessionStorage: scope.sessionStorage,
       officeView: scope.officeView,
       workspaceProjection: scope.workspaceProjection,
+      slackBlockKitStore: scope.slackBlockKitStore,
       platform: work.anchor.platform,
       conversationId: work.anchor.privateOfficeId,
       installation: work.anchor.installation,

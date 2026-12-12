@@ -160,6 +160,7 @@ export interface WorkspaceFiles {
   readonly globalSettings: OwnedFileRead & OwnedFileWrite;
   officeState(key: string): OfficeStateFiles;
   officeChat(key: string): OfficeChatFiles;
+  slackBlockKit(key: string): OfficeStateFiles;
 }
 interface CreateWorkspaceOptions {
   root: string;
@@ -167,7 +168,10 @@ interface CreateWorkspaceOptions {
   files: WorkspaceFiles;
 }
 const boundFiles = new WeakMap<Workspace, WorkspaceFiles>();
-const officeStorage = new WeakMap<Office, { state: OfficeStateFiles; chat: OfficeChatFiles }>();
+const officeStorage = new WeakMap<
+  Office,
+  { state: OfficeStateFiles; chat: OfficeChatFiles; slackBlockKit: OfficeStateFiles }
+>();
 function bound(workspace: Workspace) {
   const files = boundFiles.get(workspace);
   if (!files) throw new Error("Workspace storage is not bound");
@@ -183,6 +187,8 @@ export function officeFiles(office: Office) {
   return files;
 }
 export const officeStateSubRoot = (key: string) => [OFFICE_STATE_DIRNAME, key].join("/");
+export const SLACK_BLOCKKIT_DIRNAME = "slack-blockkit";
+export const slackBlockKitSubRoot = (key: string) => [SLACK_BLOCKKIT_DIRNAME, key].join("/");
 export const officeStateRefPattern = (leaf: string) => [OFFICE_STATE_DIRNAME, "*", leaf].join("/");
 export const registryWriter = (state: OwnedFileWrite) => (content: string) =>
   state.writeAtomic(REGISTRY_FILENAME, Buffer.from(content));
@@ -246,7 +252,11 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
           return dir;
         },
       });
-      officeStorage.set(office, { state: files.officeState(key), chat: files.officeChat(key) });
+      officeStorage.set(office, {
+        state: files.officeState(key),
+        chat: files.officeChat(key),
+        slackBlockKit: files.slackBlockKit(key),
+      });
       offices.set(key, office);
       return office;
     },

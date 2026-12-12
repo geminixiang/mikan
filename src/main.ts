@@ -106,6 +106,8 @@ import {
   OFFICE_LOG_FILENAME,
   officeStateRefPattern,
   officeStateSubRoot,
+  SLACK_BLOCKKIT_DIRNAME,
+  slackBlockKitSubRoot,
   REGISTRY_FILENAME,
   bindScheduleRecovery,
   createWorkspace,
@@ -192,11 +194,23 @@ function pinWorkspaceFiles(
 ) {
   const offices = pinOfficeStateFiles(stateDir);
   const chat = pinChatFiles(workingDir);
+  const blockKit = bindOwnedFiles(
+    realpathSync(stateDir),
+    [
+      {
+        ref: [SLACK_BLOCKKIT_DIRNAME, "*", "*"].join("/"),
+        modes: ["read", "writeAtomic"],
+        maxBytes: 1,
+      },
+    ],
+    READABLE,
+  );
   return {
     registry: pinRegistryFiles(stateDir).files,
     globalSettings: globalSettings.files,
     officeState: (key: string) => offices.narrow(officeStateSubRoot(key)),
     officeChat: (key: string) => chat.narrow(key),
+    slackBlockKit: (key: string) => blockKit.narrow(slackBlockKitSubRoot(key)),
   };
 }
 function publicationStaging(workingDir: string) {
