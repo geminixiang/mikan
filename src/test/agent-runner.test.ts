@@ -41,6 +41,7 @@ import { OfficeEventStore } from "../events/index.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office, OfficeAddress } from "../office/types.js";
 import { localExecution } from "./local-execution.js";
+import { MikanAgentSession } from "../harness/session.js";
 import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 let dir: string;
@@ -160,6 +161,35 @@ const platform: MessagingInfo = {
 };
 
 describe("PiAgentWrapper.run", () => {
+  test("Pi receives a distinct immutable tool set per submission; retained tools cannot run in a later prompt", async () => {
+    const prompt = vi.spyOn(MikanAgentSession.prototype, "prompt");
+    const { runner, faux } = await createTestRunner();
+    try {
+      faux.setResponses([fauxAssistantMessage("first")]);
+      await runner.run(makeMessage(), makeResponder(), platform);
+      const tools = prompt.mock.calls[0]![1]?.tools;
+      expect(tools?.length).toBeGreaterThan(0);
+      expect(Object.isFrozen(tools)).toBe(true);
+      const retained = tools!.find((t) => t.name === "react")!;
+      let refusal: unknown;
+      faux.setResponses([
+        async () => {
+          try {
+            await Reflect.apply(retained.execute, undefined, [{}, {}, {}]);
+          } catch (error) {
+            refusal = error;
+          }
+          return fauxAssistantMessage("second");
+        },
+      ]);
+      await runner.run(makeMessage({ id: "second" }), makeResponder(), platform);
+      expect(refusal).toBeInstanceOf(Error);
+      expect(String(refusal)).toMatch(/retired/i);
+      expect(prompt.mock.calls.at(-1)![1]?.tools).not.toBe(tools);
+    } finally {
+      await runner.dispose();
+    }
+  });
   test.each([{ sessionKey: "C1:sibling" }, { address: createOfficeAddress("discord", "C1") }])(
     "rejects a different bound session before publication or submission: %o",
     async (override) => {

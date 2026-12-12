@@ -74,12 +74,11 @@ interface RunTally {
 }
 
 interface RunOptions {
-  publicJob?: ToolRegistration;
   transcriptPin?: object;
   taskFence?: TaskFence;
   images?: ImageContent[];
   budget?: BudgetSettings;
-  tools?: ToolRegistration[];
+  tools?: readonly ToolRegistration[];
   continueInterrupted?: boolean;
   requestId?: string;
 }
@@ -273,8 +272,7 @@ export class MikanAgentSession {
         );
       const attached = await this.attach();
       if (this.runAborted) return;
-      const base = options?.tools ?? this.options.tools;
-      const tools = options?.publicJob && !options.taskFence ? [...base, options.publicJob] : base;
+      const tools = options?.tools ?? this.options.tools;
       const fence = options?.taskFence;
       const bind = (tool: ToolRegistration, claim: typeof fence): ToolRegistration => ({
         ...tool,

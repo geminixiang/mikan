@@ -1,3 +1,4 @@
+import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { Office } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
@@ -161,17 +162,19 @@ async function createRunnerAgentSession(params: {
 }) {
   const { model, agentConfig, tools, toolContext, sessionManager, modelRegistry, signal } = params;
   const mcpTools = await sessionManager.connectMcp(agentConfig.mcpServers ?? {}, signal);
-  return new MikanAgentSession({
+  const session = new MikanAgentSession({
     model,
     thinkingLevel: agentConfig.thinkingLevel,
-    tools: [...tools, ...mcpTools.map(withSecretRedaction)],
+    tools: [],
     toolContext,
     models: modelRegistry,
     sessionStore: sessionManager,
   });
+  return { session, registrations: [...tools, ...mcpTools.map(withSecretRedaction)] };
 }
 
 interface PreparedTurnParams {
+  boundTools: readonly ToolRegistration[];
   signal?: AbortSignal;
   prepared: PreparedRunContext;
   presentation: RunPresentation;
@@ -189,16 +192,18 @@ async function driveSession(
   session: MikanAgentSession,
   message: ConversationMessage,
   prepared: PreparedRunContext,
+  boundTools: readonly ToolRegistration[],
 ): Promise<void> {
   if (message.taskFence?.resume || message.transcriptPin !== undefined) {
     await session.continueInterrupted({
+      tools: boundTools,
       taskFence: message.taskFence,
       transcriptPin: message.transcriptPin,
     });
     return;
   }
   await session.prompt(prepared.userMessage, {
-    publicJob: message.publicJob,
+    tools: boundTools,
     images: prepared.imageAttachments.length > 0 ? prepared.imageAttachments : undefined,
     budget: isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined,
     requestId: message.requestId,
@@ -250,7 +255,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
     await session.sessionStore.appendCustomEntry(message.turnEntry.type, message.turnEntry.data);
   }
   if (params.signal?.aborted) return { stopReason: "aborted" };
-  await driveSession(session, message, prepared);
+  await driveSession(session, message, prepared, params.boundTools);
   await presentation.wait();
   if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";
 
@@ -280,6 +285,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
 type MikanToolBindings = ReturnType<typeof createMikanTools>;
 
 interface RunnerInterfaceParams {
+  registrations: readonly ToolRegistration[];
   sessionKey: string;
   office: Office;
   sessionUuid: string;
@@ -307,6 +313,20 @@ async function publishRunLifecycle<T>(
   } finally {
     publish?.({ type: "run_ended" });
   }
+}
+
+function bindSubmissionTools(registrations: readonly ToolRegistration[], current: () => boolean) {
+  return Object.freeze(
+    registrations.map((tool) =>
+      Object.freeze({
+        ...tool,
+        execute: async (...args: Parameters<typeof tool.execute>) => {
+          if (!current()) throw new Error("Turn tool registration retired");
+          return tool.execute(...args);
+        },
+      }),
+    ),
+  );
 }
 
 function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
@@ -347,6 +367,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
       signal?.addEventListener("abort", abort, { once: true });
       try {
         let presentation: RunPresentation | undefined;
+        let live = true;
         return await publishRunLifecycle(publishRunEvent, message, async () => {
           try {
             const prepared = await prepareRunContext({
@@ -367,7 +388,13 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
               triggerAttribution: prepared.triggerAttribution,
               publishRunEvent,
             });
+            const registrations =
+              message.publicJob && !message.taskFence
+                ? [...params.registrations, message.publicJob]
+                : params.registrations;
+            const boundTools = bindSubmissionTools(registrations, () => live && !signal?.aborted);
             return await runPreparedTurn({
+              boundTools,
               signal,
               prepared,
               presentation,
@@ -381,6 +408,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
               sessionUuid,
             });
           } finally {
+            live = false;
             presentation?.dispose();
             execution.endRun();
           }
@@ -423,7 +451,7 @@ async function finishRunnerCreation(params: {
   const { sessionKey, office } = options;
   try {
     const sessionUuid = sessionManager.getSessionId();
-    const session = await createRunnerAgentSession({
+    const { session, registrations } = await createRunnerAgentSession({
       model,
       agentConfig,
       tools: [
@@ -442,6 +470,7 @@ async function finishRunnerCreation(params: {
     attachSessionEventHandlers({ session, runState, model, agentConfig, platformToolRoles });
 
     return createRunnerInterface({
+      registrations,
       sessionKey,
       office,
       sessionUuid,
