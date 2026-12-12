@@ -30,7 +30,6 @@ export const LEDGER: LedgerCause[] = [
     keys: [
       "import src/adapters/slack/jev-context.ts -> src/office/index.ts#OFFICE_LOG_FILENAME",
       "import src/events/jobs.ts -> src/office/index.ts#listRegisteredOffices",
-      "import src/events/scheduler.ts -> src/office/index.ts#listRegisteredOffices",
     ],
   },
   {
@@ -63,7 +62,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/events/index.ts -> src/office/types.ts#Office",
       "import src/events/jobs.ts -> src/office/types.ts#Office",
       "import src/events/jobs.ts -> src/office/types.ts#Workspace",
-      "import src/events/scheduler.ts -> src/office/types.ts#Workspace",
       "import src/events/types.ts -> src/office/types.ts#Office",
       "import src/runtime/conversation-runtime.ts -> src/office/types.ts#Office",
       "import src/runtime/types.ts -> src/office/types.ts#Office",
@@ -112,7 +110,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#readTextFileIfExists",
       "import src/office/index.ts -> src/file-guards.ts#atomicWritePrivateFile",
-      "import src/office/index.ts -> src/file-guards.ts#readTextFileIfExists",
       "import src/office/log.ts -> src/file-guards.ts#appendFileNoFollow",
       "import src/office/log.ts -> src/file-guards.ts#readTextFileNoFollowIfExists",
       "import src/office/projection.ts -> src/file-guards.ts#atomicWritePrivateFile",

@@ -1,3 +1,5 @@
+import { bindScheduleRecovery } from "../office/index.js";
+import { readOfficeSchedules } from "../events/registered-file.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,7 +67,10 @@ test("the scheduler runs its stored occurrence and replies through the original 
     }),
   });
   await ports.ready("slack", connect);
-  const scheduler = new EventScheduler(workspace, connect);
+  const scheduler = new EventScheduler(
+    bindScheduleRecovery(workspace, readOfficeSchedules),
+    connect,
+  );
   onTestFinished(async () => {
     scheduler.stop();
     await runtime.shutdown();

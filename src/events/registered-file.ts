@@ -5,6 +5,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readdirSync,
   unlinkSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -36,25 +37,50 @@ function underDirectory<T>(
     closeSync(fd);
   }
 }
-export function registeredEventFile(eventsDir: string, filename: string) {
-  if (basename(filename) !== filename || !filename.endsWith(".json"))
-    throw new Error("Invalid event filename");
+function pinEventDirectory(eventsDir: string, rootIdentity?: string) {
   const office = dirname(eventsDir),
     family = dirname(office),
     root = dirname(family);
   const levels = [basename(family), basename(office), basename(eventsDir)];
-  const identities: string[] = [];
-  function enter<T>(consume: (named: string) => T): T {
+  const identities: (string | undefined)[] = [rootIdentity];
+  return function enter<T>(consume: (dir: string) => T): T {
     function descend(path: string, index: number): T {
       return underDirectory(path, identities[index], (pinned, id) => {
         identities[index] = id;
         return index === levels.length
-          ? consume(join(pinned, filename))
+          ? consume(pinned)
           : descend(join(pinned, levels[index]!), index + 1);
       });
     }
     return descend(root, 0);
+  };
+}
+export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
+  const enter = pinEventDirectory(eventsDir, rootIdentity);
+  try {
+    return enter((dir) =>
+      readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isFile() && e.name.endsWith(".json"))
+        .flatMap((e) => {
+          try {
+            return [{ filename: e.name, file: bindFile(enter, e.name) }];
+          } catch {
+            return [];
+          }
+        }),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
+}
+export function registeredEventFile(eventsDir: string, filename: string) {
+  return bindFile(pinEventDirectory(eventsDir), filename);
+}
+function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string) {
+  if (basename(filename) !== filename || !filename.endsWith(".json"))
+    throw new Error("Invalid event filename");
+  const enter = <T>(consume: (file: string) => T) => under((dir) => consume(join(dir, filename)));
   return enter((named) => {
     const fd = openSync(named, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {

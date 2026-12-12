@@ -1,14 +1,12 @@
 import { Cron } from "croner";
-import { registeredEventFile } from "./registered-file.js";
-import { existsSync, readdirSync } from "node:fs";
+import type { registeredEventFile } from "./registered-file.js";
 import type { ConnectNotices, QueueOutcome } from "../runtime/types.js";
 import { createRegistrationSource } from "../runtime/registered-notice.js";
 import * as log from "../log.js";
-import { listRegisteredOffices, officeKey } from "../office/index.js";
-import type { Workspace } from "../office/types.js";
+import { officeKey } from "../office/index.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress } from "../office/types.js";
-import { takeEventRegistration, eventRunId, officeEventsDir, parseStoredEvent } from "./index.js";
+import { takeEventRegistration, eventRunId, parseStoredEvent } from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
@@ -29,7 +27,10 @@ export class EventScheduler implements EventScheduleSink {
 
   readonly #register: ReturnType<typeof createRegistrationSource>;
   constructor(
-    private readonly workspace: Workspace,
+    private readonly recover: () => readonly {
+      address: OfficeAddress;
+      record: { filename: string; file: ReturnType<typeof registeredEventFile> };
+    }[],
     connect: ConnectNotices,
   ) {
     this.#register = createRegistrationSource(connect);
@@ -37,29 +38,22 @@ export class EventScheduler implements EventScheduleSink {
 
   start(): void {
     let loaded = 0;
-    for (const record of listRegisteredOffices(this.workspace.stateDir)) {
-      const office = this.workspace.office(record);
-      const dir = officeEventsDir(office);
-      if (!existsSync(dir)) continue;
-      for (const filename of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
-        let file: ReturnType<typeof registeredEventFile> | undefined;
-        try {
-          file = registeredEventFile(dir, filename);
-          const { payload, registrationId } = parseStoredEvent(file.content, filename);
-          this.#scheduleRecord(
-            office.address,
-            { filename, payload, size: 0, mtimeMs: 0 },
-            registrationId ?? "legacy",
-            file,
-          );
-          loaded++;
-        } catch (error) {
-          log.logWarning(
-            `Removing unparseable event file ${filename} for ${office.key}`,
-            errorMessage(error),
-          );
-          file?.retire();
-        }
+    for (const {
+      address,
+      record: { filename, file },
+    } of this.recover()) {
+      try {
+        const { payload, registrationId } = parseStoredEvent(file.content, filename);
+        this.#scheduleRecord(
+          address,
+          { filename, payload, size: 0, mtimeMs: 0 },
+          registrationId ?? "legacy",
+          file,
+        );
+        loaded++;
+      } catch (error) {
+        log.logWarning(`Rejecting stored schedule ${filename}`, errorMessage(error));
+        file.retire();
       }
     }
     log.logInfo(`Event scheduler started, tracking ${loaded} records`);

@@ -1,3 +1,5 @@
+import { bindScheduleRecovery } from "../office/index.js";
+import { readOfficeSchedules } from "../events/registered-file.js";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,7 +49,10 @@ function fixture() {
       });
     const startTransport = () => ports.ready("slack", connect);
     if (ready) void startTransport();
-    const scheduler = new EventScheduler(workspace, connect),
+    const scheduler = new EventScheduler(
+        bindScheduleRecovery(workspace, readOfficeSchedules),
+        connect,
+      ),
       jobs = new BackgroundJobs(workspace, connect);
     close = () => {
       scheduler.stop();

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-
 import "./observability/instrument.js";
+
+import { readOfficeSchedules } from "./events/registered-file.js";
 
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { scrubRunCredentials } from "./harness/execution-resolver.js";
@@ -93,6 +94,7 @@ import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import {
   createOfficeAddress,
+  bindScheduleRecovery,
   createWorkspace,
   listRegisteredOffices,
   officesNotOwnedBy,
@@ -809,7 +811,10 @@ async function drainConversationWork(intakeStop: Promise<void>): Promise<void> {
   if (failures.length > 0) throw new AggregateError(failures, "Failed to drain conversation work");
 }
 
-eventScheduler = new EventScheduler(workspace, connectNotices);
+eventScheduler = new EventScheduler(
+  bindScheduleRecovery(workspace, readOfficeSchedules),
+  connectNotices,
+);
 const slackMessagingBot = botsByPlatform.slack as SlackMessagingBotClass | undefined;
 if (slackMessagingBot) {
   slackMessagingBot.setEventScheduler(eventScheduler);

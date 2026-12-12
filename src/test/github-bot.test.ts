@@ -1,3 +1,5 @@
+import { bindScheduleRecovery } from "../office/index.js";
+import { readOfficeSchedules } from "../events/registered-file.js";
 import { publicTo } from "./public-fixture.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -448,7 +450,10 @@ describe("GithubMessagingBot", () => {
       const journal = startTurnJournal(join(workingDir, "notice.sqlite"), connectOfficeRecords);
       const ports = noticeTransportRegistry(journal, connectOfficeRecords);
       const dispatch = vi.fn(async () => undefined);
-      const scheduler = new EventScheduler(workspace, (lookup) => ports.connect(lookup, dispatch));
+      const scheduler = new EventScheduler(
+        bindScheduleRecovery(workspace, readOfficeSchedules),
+        (lookup) => ports.connect(lookup, dispatch),
+      );
       const bot = new GithubMessagingBot(
         handler,
         {

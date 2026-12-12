@@ -3,6 +3,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  chmodSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -106,6 +107,12 @@ describe("OfficeRegistry", () => {
     expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/Duplicate office record/);
   });
 
+  test("a registry writable by other users cannot authorize recovery", () => {
+    const fixture = makeFixture();
+    new OfficeRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C1"));
+    chmodSync(join(fixture.stateDir, "office-registry.json"), 0o666);
+    expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/registry/i);
+  });
   test("rejects a truncated (torn) registry file instead of starting empty", () => {
     const fixture = makeFixture();
     new OfficeRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C123"));
