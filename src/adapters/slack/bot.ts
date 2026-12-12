@@ -794,7 +794,6 @@ export class SlackMessagingBot implements MessagingBot {
         scopeFallback: "top-level",
       },
       busyPolicy: "queue",
-      logEntryBase: {},
       processAttachments: () => options.attachmentsPromise,
       queueKey: options.queueKey,
       enqueue: (queueKey, work) =>

@@ -1,7 +1,6 @@
 import type {
   PublishedAttachment,
   ConversationKind,
-  ConversationLogMessage,
   OfficeAddress,
   PlatformName,
 } from "../office/types.js";
@@ -184,8 +183,6 @@ export interface MessageIntakeOptions<TEvent extends NativeEvent> {
   addressed: boolean;
   magicWord: MagicWordIntakeOptions;
   busyPolicy: "queue" | "reject";
-  logEntryBase: ConversationLogMessage;
-  log?: (entry: ConversationLogMessage) => void;
   processAttachments: () => Promise<PublishedAttachment[]>;
   queueKey: string;
   enqueue: (queueKey: string, work: () => Promise<void>) => QueueAdmission;
