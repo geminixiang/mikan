@@ -1,5 +1,6 @@
 // Run with Bun and a local OC clone. Read immutable git objects, never execute its working tree.
 import assert from "node:assert/strict";
+import { witnessCodecs } from "./catalog-codecs.mjs";
 import { witnessQuery } from "./catalog-query.mjs";
 import { witnessResources } from "./catalog-resources.mjs";
 import { witnessPrincipals } from "./catalog-principals.mjs";
@@ -93,6 +94,7 @@ try {
   await witnessPrincipals(load);
   await witnessResources(load);
   await witnessQuery(load);
+  await witnessCodecs(load);
   const lock = { revision: rev, actions: evidence };
   if (process.argv[3] === "--print-lock")
     console.log(

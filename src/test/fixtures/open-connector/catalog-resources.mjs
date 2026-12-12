@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { repositoryReads } from "../../../vault/repository-reads.ts";
+import { sentryReads } from "../../../vault/sentry-reads.ts";
+import { savedCardMetadata, datasetReads } from "../../../vault/data-reads.ts";
+import { mailboxReads, calendarReads, driveReads } from "../../../vault/google-reads.ts";
 import { randomUUID } from "node:crypto";
 
 // One disjoint object per actor. This exercises the tag's executors, not Mikan
@@ -9,7 +13,17 @@ const cases = [
     "get_message",
     (n) => ({ messageId: String(n) }),
     (n) => `gmail.googleapis.com/gmail/v1/users/me/messages/${n}`,
-    (n) => ({ id: String(n), threadId: `t${n}`, payload: { headers: [] } }),
+    (n) => ({
+      id: String(n),
+      threadId: `t${n}`,
+      payload: {
+        headers: [],
+        mimeType: "text/html",
+        body: {
+          data: Buffer.from('<img src="https://example.com/private">').toString("base64url"),
+        },
+      },
+    }),
     (d) => d.messageId,
   ],
   [
@@ -17,7 +31,13 @@ const cases = [
     "get_event",
     (n) => ({ calendarId: "primary", eventId: String(n) }),
     (n) => `www.googleapis.com/calendar/v3/calendars/primary/events/${n}`,
-    (n) => ({ id: String(n), summary: "event" }),
+    (n) => ({
+      id: String(n),
+      summary: "event",
+      start: { date: "2026-11-01" },
+      end: { date: "2026-11-02" },
+      attendees: [{ email: "private@example.com" }],
+    }),
     (d) => d.id,
   ],
   [
@@ -33,7 +53,14 @@ const cases = [
     "get_issue",
     (n) => ({ owner: "acme", repo: `repo-${n}`, issueNumber: 1 }),
     (n) => `api.github.com/repos/acme/repo-${n}/issues/1`,
-    (n) => ({ id: n, number: 1, title: "issue" }),
+    (n) => ({
+      id: n,
+      number: 1,
+      title: "issue",
+      state: "open",
+      html_url: `https://github.com/acme/repo-${n}/issues/1`,
+      body: "do not project",
+    }),
     (d) => String(d.id),
   ],
   [
@@ -41,7 +68,15 @@ const cases = [
     "get_issue",
     (n) => ({ organizationIdOrSlug: `org-${n}`, issueId: String(n) }),
     (n) => `sentry.io/api/0/organizations/org-${n}/issues/${n}/`,
-    (n) => ({ id: String(n), status: "resolved", count: "3" }),
+    (n) => ({
+      id: String(n),
+      status: "resolved",
+      count: "3",
+      project: { id: String(n) },
+      lastSeen: "2026-01-01T00:00:00Z",
+      title: "issue",
+      metadata: { secret: "do not project" },
+    }),
     (d) => d.issue.id,
   ],
   [
@@ -50,16 +85,23 @@ const cases = [
     (n) => ({ projectId: `project-${n}`, maxResults: 50 }),
     (n) => `bigquery.googleapis.com/bigquery/v2/projects/project-${n}/datasets`,
     (n) => ({
-      datasets: [{ datasetReference: { projectId: `project-${n}`, datasetId: String(n) } }],
+      datasets: [{ datasetReference: { projectId: `project-${n}`, datasetId: `dataset_${n}` } }],
     }),
-    (d) => d.datasets[0].datasetId,
+    (d) => d.datasets[0].datasetId.slice(8),
   ],
   [
     "metabase",
     "get_card",
     (n) => ({ id: n }),
     (n) => `cards.example.com/api/card/${n}`,
-    (n) => ({ id: n, name: "Question" }),
+    (n) => ({
+      id: n,
+      name: "Question",
+      collection_id: n,
+      database_id: n,
+      updated_at: "2026-01-01T00:00:00Z",
+      dataset_query: { native: { query: "do not project" } },
+    }),
     (d) => String(d.card.id),
   ],
 ];
@@ -106,9 +148,33 @@ export async function witnessResources(load) {
                 };
           },
         };
-        const own = await invoke(args(actor), ctx);
+        const { provider } = await load(`providers/${family}/definition.ts`);
+        const meta = {
+          success: true,
+          data: provider.actions.find((a) => a.id === `${family}.${name}`),
+        };
+        const reads = {
+          gmail: () => mailboxReads.get(meta, { messageId: String(actor) }),
+          googlecalendar: () => calendarReads.get(meta, { eventId: String(actor) }),
+          googledrive: () => driveReads.get(meta, { fileId: String(actor) }),
+          github: () =>
+            repositoryReads("acme", `repo-${actor}`, "a".repeat(40)).issue(meta, { number: 1 }),
+          sentry: () => sentryReads(`org-${actor}`, String(actor), String(actor)).issue(meta, {}),
+          google_bigquery: () =>
+            datasetReads(`project-${actor}`, `dataset_${actor}`, "events").datasets(meta, {}),
+          metabase: () =>
+            savedCardMetadata(actor, actor, actor, "2026-01-01T00:00:00Z").get(meta, {}),
+        };
+        const read = reads[family]();
+        const own = await invoke(read.input, ctx);
         assert.equal(own.ok, true, `${family}: own object not returned`);
         assert.equal(resultId(own.output), String(actor));
+        const projected = JSON.stringify(read.project(own.output));
+        assert.ok(
+          !projected.includes("<img") &&
+            !projected.includes("private@example.com") &&
+            !projected.includes("do not project"),
+        );
         const other = await invoke(args(actor === 101 ? 202 : 101), ctx);
         assert.equal(other.ok, false, `${family}: foreign object returned`);
       }

@@ -81,12 +81,7 @@ function job(reply: unknown, target: { jobId: string; projectId: string; locatio
     return unavailable();
   return j;
 }
-export async function boundedCount(
-  db: DatabaseSync,
-  policy: Readonly<AuthorizedCount>,
-  effect: CountEffect,
-  input: unknown,
-) {
+function checkedInput(policy: Readonly<AuthorizedCount>, input: unknown) {
   const {
     issuer,
     billingProject,
@@ -105,15 +100,35 @@ export async function boundedCount(
     !/^[A-Za-z][A-Za-z0-9-]{0,31}$/.test(location) ||
     !Number.isSafeInteger(cumulativeBytes) ||
     cumulativeBytes < ceiling ||
-    !effect.id ||
     !isRecord(input) ||
+    Object.getPrototypeOf(input) !== Object.prototype ||
     Reflect.ownKeys(input).length !== 1 ||
     !Object.hasOwn(input, "value")
   )
     return unavailable();
   const value: unknown = Object.getOwnPropertyDescriptor(input, "value")?.value;
-  if (typeof value !== "string" || Buffer.byteLength(value) > 256 || /[\u0000-\u001f]/u.test(value))
+  if (typeof value !== "string" || Buffer.byteLength(value) > 256 || /\p{Cc}/u.test(value))
     return unavailable();
+  return value;
+}
+export async function boundedCount(
+  db: DatabaseSync,
+  policy: Readonly<AuthorizedCount>,
+  effect: CountEffect,
+  input: unknown,
+) {
+  if (!effect.id) return unavailable();
+  const value = checkedInput(policy, input);
+  const {
+    issuer,
+    billingProject,
+    dataProject,
+    dataset,
+    table,
+    stringColumn,
+    location,
+    cumulativeBytes,
+  } = policy;
   const stop = AbortSignal.any([effect.signal, AbortSignal.timeout(30_000)]);
   const live = () => {
     if (stop.aborted || !effect.current()) unavailable();
@@ -170,7 +185,9 @@ export async function boundedCount(
       !isRecord(result.schema.fields[0]) ||
       result.schema.fields[0].name !== "row_count" ||
       result.schema.fields[0].type !== "INTEGER" ||
-      result.schema.fields[0].mode === "REPEATED" ||
+      (result.schema.fields[0].mode !== null &&
+        result.schema.fields[0].mode !== "REQUIRED" &&
+        result.schema.fields[0].mode !== "NULLABLE") ||
       !Array.isArray(result.rows) ||
       result.rows.length !== 1 ||
       !isRecord(result.rows[0]) ||
