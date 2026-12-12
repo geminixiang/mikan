@@ -2,7 +2,8 @@ import { enrollmentCommandOf } from "../enrollment-commands.js";
 import type { CommandContext, CommandHandler } from "./types.js";
 import { replySummary } from "./utils.js";
 
-const UNAVAILABLE = "Personal accounts are unavailable on this installation right now.";
+const UNAVAILABLE =
+  "Personal accounts are unavailable. Ask the installation operator to verify the issuer before trying /login again.";
 
 export class LoginCommandHandler implements CommandHandler {
   async tryHandle(context: CommandContext): Promise<boolean> {

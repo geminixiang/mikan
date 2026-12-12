@@ -192,9 +192,16 @@ function bindStart({
     }
   };
 }
+type PollStatus = "waiting" | "denied" | "expired" | "unavailable" | "unverified";
 function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }: BoundRequest) {
   return async function poll() {
     if (arguments.length || !current()) return;
+    const expired = db
+      .prepare(
+        "UPDATE requests SET phase='done' WHERE nonce=? AND binding=? AND phase='pending' AND until<=?",
+      )
+      .run(nonce, binding, clock());
+    if (expired.changes) return { status: "expired" as const };
     const ticket = randomUUID();
     const row = db
       .prepare(
@@ -209,6 +216,7 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
     )
       return;
     let phase = "done";
+    let status: PollStatus = "unverified";
     let delay = 2000;
     let app: string | undefined;
     try {
@@ -218,15 +226,23 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
         const value = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - clock();
         delay = Number.isFinite(value) ? Math.max(delay, value) : Number.MAX_SAFE_INTEGER - clock();
       }
-      if (reply.status === 429 || reply.status === 503) phase = "pending";
-      else {
+      if (reply.status === 429 || reply.status >= 500) {
+        phase = "pending";
+        status = "unavailable";
+      } else {
         const d = await envelope(reply);
         if (d?.connectionRequestId === row.request && d.service === service) {
-          if (d.status === "initiated") phase = "pending";
+          if (d.status === "initiated") {
+            phase = "pending";
+            status = "waiting";
+          } else if (d.status === "failed" || d.status === "cancelled" || d.status === "denied")
+            status = "denied";
+          else if (d.status === "expired") status = "expired";
           if (d.status === "connected" && safeId(d.appId)) app = d.appId;
         }
       }
     } catch {
+      status = "unavailable";
       phase = "pending";
     }
     if (!current()) return;
@@ -235,7 +251,8 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
         "UPDATE requests SET phase=?,next=?,poll=NULL WHERE nonce=? AND binding=? AND poll=? AND until>?",
       )
       .run(phase, clock() + delay, nonce, binding, ticket, clock());
-    return used.changes && app ? { id: app, expiresAt: row.until } : undefined;
+    if (!used.changes) return;
+    return app ? { id: app, expiresAt: row.until } : { status };
   };
 }
 export function openConnectionIntents(options: Options, fence?: AbortSignal) {

@@ -12,7 +12,19 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 export function enrollmentResponse(status: number, location?: string) {
-  return new Response(null, { status, headers: location ? { ...headers, location } : headers });
+  if (location) return new Response(null, { status, headers: { ...headers, location } });
+  const next =
+    status === 200
+      ? "Return to your original private DM. Follow the account verification instructions there; this page does not activate an account."
+      : status === 503
+        ? "Setup is temporarily unavailable. Ask the installation operator to check it before requesting a fresh link in your private DM."
+        : status === 403 || status === 400
+          ? "Setup could not be accepted. Do not send credentials in chat. Request a fresh login link in your private DM."
+          : "This setup link is unavailable, expired or already used. Return to your private DM and use /login with the service name to request a fresh link.";
+  return new Response(
+    '<!doctype html><meta charset="utf-8"><title>Account setup</title><p>' + next + "</p>",
+    { status, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } },
+  );
 }
 async function form(req: Request) {
   const reader = req.body?.getReader();

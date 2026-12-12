@@ -121,7 +121,7 @@ describe("OC ownership proof, downstream of verified DM enrollment", () => {
       .start();
     f.advance(2000);
     f.result("request-two");
-    expect(await first.poll()).toBeUndefined();
+    expect(await first.poll()).toEqual({ status: "unverified" });
     expect(f.calls.at(-1)).toBe("GET /v1/connection-requests/request-one");
   });
   it("never re-POSTs an uncertain creation, including after reopening the host journal", async () => {
@@ -149,7 +149,7 @@ describe("OC ownership proof, downstream of verified DM enrollment", () => {
     await intent.start();
     f.advance(2000);
     f.status(status);
-    expect(await intent.poll()).toBeUndefined();
+    expect(await intent.poll()).toEqual({ status: status === "failed" ? "denied" : "expired" });
     f.status("connected");
     f.advance(2000);
     expect(await intent.poll()).toBeUndefined();

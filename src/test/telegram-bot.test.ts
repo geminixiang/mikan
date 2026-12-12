@@ -413,6 +413,30 @@ describe("TelegramMessagingBot /new routing", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test.each(["command", "text"] as const)(
+    "Telegram shared login %s gives only a private usage hint and never records enrollment",
+    async (kind) => {
+      const handler = makeHandler();
+      const send = vi.fn().mockResolvedValue(makeMessage({ chat: privateChat(42) }));
+      const { bot, client } = await startBot(handler, workspace, {
+        getChat: vi.fn().mockResolvedValue(privateChat(42)),
+        sendMessage: send,
+      });
+      try {
+        const msg = makeMessage({
+          chat: groupChat(-123),
+          text: kind === "command" ? "/login github" : "@mikan_bot /login github",
+        });
+        await client.deliverMessage(msg);
+        expect(send).toHaveBeenCalledWith(42, expect.stringMatching(/private.*\/login/i));
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(existsSync(officeLogPath(workingDir, "-123"))).toBe(false);
+        expect(handler.handleEvent).not.toHaveBeenCalled();
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
   test.each(["absent sender", "on behalf of a chat", "wrong DM peer"])(
     "a Telegram command from %s cannot be recorded or dispatched",
     async (source) => {

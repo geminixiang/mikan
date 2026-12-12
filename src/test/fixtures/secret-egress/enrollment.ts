@@ -194,6 +194,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
           },
         },
       );
+      if (family.startsWith("confirm ")) return reply;
       if (expectDenial) {
         requireWitness(
           reply ===
@@ -232,6 +233,10 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       notices.some((t) => t.includes("owner@example.com")),
       "oauth-linked-identity",
     );
+    const approval = notices.at(-1)?.match(/confirm sentry [0-9a-f-]{36}/)?.[0];
+    requireWitness(approval, "owner confirmation prompt");
+    await link(approval);
+    requireWitness(notices.at(-1)?.startsWith("Connected to"), "owner-confirmed notice");
     requireWitness((await post(oauth)).status === 404, "replayed-page");
     const work = receipt.actual;
     const office = createWorkspace({

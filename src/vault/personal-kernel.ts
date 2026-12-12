@@ -52,6 +52,7 @@ interface Receipt extends Scope {
   occurrence: string;
   family: string;
   command: string;
+  confirmation?: string;
 }
 interface Family {
   label?: string;
@@ -111,6 +112,8 @@ function officeKey(scope: Scope | undefined) {
     scope.office,
   ]);
 }
+const issuerInterrupted =
+  "Login is not ready. Ask the installation operator to verify the issuer before trying /login again. Do not retry a write.";
 const empty = Object.freeze({ labels: Object.freeze([]), boundActions: Object.freeze([]) });
 function grantStore(options: Options) {
   const key = Buffer.from(options.signingKey);
@@ -170,7 +173,7 @@ function grantStore(options: Options) {
     }) {
       return db
         .prepare(
-          "SELECT scope,family,phase FROM generations JOIN families USING(version) WHERE phase IN ('linked','retiring')",
+          "SELECT scope,family,phase FROM generations JOIN families USING(version) WHERE phase IN ('confirmed','linked','retiring','confirmation')",
         )
         .all()
         .some((g) => {
@@ -182,7 +185,8 @@ function grantStore(options: Options) {
             return false;
           const linked = row(g.scope, g.family, String(g.phase));
           if (!linked) return false;
-          const c: unknown = JSON.parse(linked.body);
+          const c: unknown =
+            g.phase === "confirmation" ? JSON.parse(linked.body).binding : JSON.parse(linked.body);
           if (
             !Value.Check(connectionSchema, c) ||
             c[0] !== actual.id ||
@@ -212,7 +216,7 @@ function grantStore(options: Options) {
 interface Kernel {
   outbox: ReturnType<Options["connectNotices"]>;
   pages: ReturnType<typeof enrollmentPages>;
-  notices: Map<string, { destination: NoticeDestination; expiresAt: number }>;
+  notices: Map<string, { destination: NoticeDestination; expiresAt: number; lastStatus?: string }>;
   options: Options;
   intents: ReturnType<typeof openConnectionIntents>;
   store: ReturnType<typeof grantStore>;
@@ -244,7 +248,7 @@ interface GrantCommit {
     principal: string;
   };
 }
-async function commitEnrollment(
+async function requestOwnerConfirmation(
   kernel: Kernel,
   { scope, family, version, expiresAt, connection }: GrantCommit,
 ) {
@@ -258,25 +262,27 @@ async function commitEnrollment(
     return false;
   if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
     return false;
-  const body = JSON.stringify([
-    connection.id,
-    connection.alias,
-    connection.ownerScope,
-    connection.principal,
-  ]);
+  const binding = [connection.id, connection.alias, connection.ownerScope, connection.principal];
+  const until = Math.min(expiresAt, target.expiresAt);
+  const body = JSON.stringify({
+    binding,
+    until,
+    identity: connection.identity,
+    destination: target.destination,
+  });
   const label = family.label ?? family.service;
   const message = connection.identity
-    ? "Connected to " + label + " as " + connection.identity + "."
-    : "Connected to " + label + ". The provider did not report an account identity.";
+    ? `Confirm that ${connection.identity} is your ${label} account. In this DM send /login confirm ${family.family} ${version}. If it is not yours, send /login forget ${family.family}.`
+    : `Cannot verify an account name for ${label}. Do not confirm it; send /login forget ${family.family} and reconnect with a verifiable account.`;
   db.exec("BEGIN IMMEDIATE");
   try {
     const committed = db
       .prepare(
-        "UPDATE families SET phase='linked',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
+        "UPDATE families SET phase='confirmation',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
       )
       .run(
         body,
-        marker(scope, family.family, version, "linked", body),
+        marker(scope, family.family, version, "confirmation", body),
         version,
         kernel.options.clock(),
         Math.min(expiresAt, target.expiresAt),
@@ -294,6 +300,71 @@ async function commitEnrollment(
   kernel.notices.delete(version);
   await kernel.outbox.retry();
   return !kernel.deployment.fence.aborted;
+}
+async function confirmAccount(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
+  const { store, deployment } = kernel;
+  const prior = store.row(scope, family.family, "confirmation");
+  const unavailable = "No matching account confirmation is pending in this DM. Start /login again.";
+  if (deployment.fence.aborted || !prior || prior.version !== receipt.confirmation)
+    return unavailable;
+  const { binding, until, destination, identity } = JSON.parse(prior.body);
+  if (
+    !Value.Check(connectionSchema, binding) ||
+    typeof identity !== "string" ||
+    destination.peer !== receipt.peer ||
+    destination.thread !== receipt.thread ||
+    kernel.options.clock() >= until
+  )
+    return unavailable;
+  const [id, alias, ownerScope, principal] = binding;
+  if (store.scopes.existing(receipt.person) !== ownerScope) return unavailable;
+  const detail = await kernel.intents.connection(id, family.service, ownerScope);
+  if (
+    !detail ||
+    detail.alias !== alias ||
+    detail.principal !== principal ||
+    detail.identity !== identity ||
+    deployment.fence.aborted ||
+    store.row(scope, family.family, "confirmation")?.version !== prior.version ||
+    kernel.options.clock() >= until
+  )
+    return unavailable;
+  const body = JSON.stringify(binding);
+  store.db.exec("BEGIN IMMEDIATE");
+  try {
+    if (
+      !store.db
+        .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
+        .run(JSON.stringify([scope, receipt.occurrence])).changes
+    ) {
+      store.db.exec("ROLLBACK");
+      return;
+    }
+    const changed = store.db
+      .prepare(
+        "UPDATE families SET phase='confirmed',body=?,marker=? WHERE version=? AND phase='confirmation'",
+      )
+      .run(
+        body,
+        store.marker(scope, family.family, prior.version, "confirmed", body),
+        prior.version,
+      );
+    if (!changed.changes) {
+      store.db.exec("ROLLBACK");
+      return;
+    }
+    store.notices.enqueue(
+      randomUUID(),
+      destination,
+      `Connected to ${family.label ?? family.service} as ${identity}.`,
+    );
+    store.db.exec("COMMIT");
+  } catch (error) {
+    store.db.exec("ROLLBACK");
+    throw error;
+  }
+  await kernel.outbox.retry();
+  return undefined;
 }
 async function issuePage(
   kernel: Kernel,
@@ -314,7 +385,10 @@ async function issuePage(
     kernel.store.row(scope, family.family, "pending")?.version === nonce;
   if (!isCurrent()) return;
   const link = apiKey ? undefined : await intent.start();
-  if (!isCurrent()) return;
+  if (!isCurrent())
+    return kernel.deployment.fence.aborted
+      ? issuerInterrupted
+      : "This login was replaced or disconnected. Start /login again in your DM.";
   if (!apiKey && !link)
     return `Couldn't start ${family.service} login on this installation. Ask the operator to check its setup.`;
   return kernel.pages.issue({
@@ -333,7 +407,13 @@ async function issuePage(
         return enrollmentResponse(403);
       }
       return enrollmentResponse(
-        (await commitEnrollment(kernel, { scope, family, version: nonce, expiresAt, connection }))
+        (await requestOwnerConfirmation(kernel, {
+          scope,
+          family,
+          version: nonce,
+          expiresAt,
+          connection,
+        }))
           ? 200
           : 410,
       );
@@ -357,8 +437,7 @@ async function retireFamily(
 function mountReceipts(kernel: Kernel) {
   const {
     options,
-    store: { db, catalog, marker, row, current },
-    leases,
+    store: { current, catalog },
   } = kernel;
   options.installReceipt(async (actual) => {
     const receipt = options.readReceipt(actual);
@@ -367,89 +446,117 @@ function mountReceipts(kernel: Kernel) {
       !receipt ||
       !scope ||
       !current() ||
-      (receipt.command === "enroll" && kernel.deployment.fence.aborted) ||
       !receipt.occurrence ||
       receipt.kind !== "direct" ||
       receipt.origin !== "own_message" ||
-      !["enroll", "forget"].includes(receipt.command)
+      !["enroll", "forget", "confirm"].includes(receipt.command)
     )
       return;
+    if (kernel.deployment.fence.aborted) return issuerInterrupted;
     const family = catalog.get(receipt.family);
-    if (!family) return;
-    const version = randomUUID(),
-      expiresAt = options.clock() + 600000;
-    const body = JSON.stringify({
-      nonce: version,
-      ...receipt.person,
-      ownerScope:
-        receipt.command === "enroll"
-          ? kernel.store.scopes.enroll(receipt.person)
-          : kernel.store.scopes.existing(receipt.person),
-      office: receipt.office,
-      family: family.family,
-      service: family.service,
-      expiresAt,
-    });
-    const enroll = receipt.command === "enroll";
-    if (row(scope, family.family, "retiring")) throw Error("Connection retirement in progress");
-    const linked = row(scope, family.family, "linked");
-    db.exec("BEGIN IMMEDIATE");
+    if (!family)
+      return `Unsupported personal service. In this DM use /login with one of: ${[...catalog.keys()].join(", ")}.`;
+    if (receipt.command === "confirm") return confirmAccount(kernel, scope, family, receipt);
     try {
-      if (
-        !db
-          .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
-          .run(JSON.stringify([scope, receipt.occurrence])).changes
-      ) {
+      return await replaceEnrollment(kernel, scope, family, receipt);
+    } catch {
+      return "Account setup or disconnect could not be confirmed. Do not retry a write. Ask the installation operator to reconcile the connection.";
+    }
+  });
+}
+async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
+  const {
+    options,
+    leases,
+    store: { db, row, marker },
+  } = kernel;
+  const version = randomUUID(),
+    expiresAt = options.clock() + 600000;
+  const body = JSON.stringify({
+    nonce: version,
+    ...receipt.person,
+    ownerScope:
+      receipt.command === "enroll"
+        ? kernel.store.scopes.enroll(receipt.person)
+        : kernel.store.scopes.existing(receipt.person),
+    office: receipt.office,
+    family: family.family,
+    service: family.service,
+    expiresAt,
+  });
+  const enroll = receipt.command === "enroll";
+  if (row(scope, family.family, "retiring"))
+    return "Disconnect is pending. Do not retry a write; ask the installation operator to verify retirement.";
+  const pending = row(scope, family.family, "pending");
+  const candidate = row(scope, family.family, "confirmation");
+  const linked =
+    row(scope, family.family, "confirmed") ??
+    row(scope, family.family, "linked") ??
+    (candidate && {
+      version: candidate.version,
+      body: JSON.stringify(JSON.parse(candidate.body).binding),
+    });
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (
+      !db
+        .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
+        .run(JSON.stringify([scope, receipt.occurrence])).changes
+    ) {
+      db.exec("ROLLBACK");
+      return;
+    }
+    if (linked) {
+      db.prepare("UPDATE families SET phase='retiring',body=?,marker=? WHERE version=?").run(
+        linked.body,
+        marker(scope, family.family, linked.version, "retiring", linked.body),
+        linked.version,
+      );
+      db.exec("COMMIT");
+      await invalidate(leases, scope, family.family);
+      await retireFamily(kernel.store, kernel.deployment, scope, family.family);
+      db.exec("BEGIN IMMEDIATE");
+      const g = db
+        .prepare("SELECT version FROM generations WHERE scope=? AND family=?")
+        .get(scope, family.family);
+      if (g?.version !== linked.version) {
         db.exec("ROLLBACK");
         return;
       }
-      if (linked) {
-        db.prepare("UPDATE families SET phase='retiring',marker=? WHERE version=?").run(
-          marker(scope, family.family, linked.version, "retiring", linked.body),
-          linked.version,
-        );
-        db.exec("COMMIT");
-        await invalidate(leases, scope, family.family);
-        await retireFamily(kernel.store, kernel.deployment, scope, family.family);
-        db.exec("BEGIN IMMEDIATE");
-        const g = db
-          .prepare("SELECT version FROM generations WHERE scope=? AND family=?")
-          .get(scope, family.family);
-        if (g?.version !== linked.version) {
-          db.exec("ROLLBACK");
-          return;
-        }
-      }
-      db.prepare(
-        "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
-      ).run(scope, family.family);
-      db.prepare("INSERT OR REPLACE INTO generations VALUES(?,?,?)").run(
-        scope,
-        family.family,
-        version,
-      );
-      if (enroll)
-        db.prepare("INSERT INTO families VALUES(?,?,?,?)").run(
-          version,
-          "pending",
-          body,
-          marker(scope, family.family, version, "pending", body),
-        );
-      db.exec("COMMIT");
-    } catch (e) {
-      if (db.isTransaction) db.exec("ROLLBACK");
-      throw e;
     }
-    await invalidate(leases, scope, family.family);
-    if (!enroll || row(scope, family.family, "pending")?.version !== version) return;
-    return issuePage(kernel, body, scope, family, {
-      platform: receipt.person.platform,
-      installation: receipt.person.installation,
-      office: receipt.office,
-      peer: receipt.peer,
-      thread: receipt.thread,
-      occurrence: receipt.occurrence,
-    });
+    db.prepare(
+      "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
+    ).run(scope, family.family);
+    db.prepare("INSERT OR REPLACE INTO generations VALUES(?,?,?)").run(
+      scope,
+      family.family,
+      version,
+    );
+    if (enroll)
+      db.prepare("INSERT INTO families VALUES(?,?,?,?)").run(
+        version,
+        "pending",
+        body,
+        marker(scope, family.family, version, "pending", body),
+      );
+    db.exec("COMMIT");
+  } catch (e) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw e;
+  }
+  await invalidate(leases, scope, family.family);
+  if (!enroll && !linked && !pending)
+    return `No personal connection is enrolled for ${family.family} in this DM. Use /login ${family.family} to connect.`;
+  if (!enroll)
+    return `Personal ${family.family} access is disconnected in this DM. Use /login ${family.family} to reconnect.`;
+  if (row(scope, family.family, "pending")?.version !== version) return;
+  return issuePage(kernel, body, scope, family, {
+    platform: receipt.person.platform,
+    installation: receipt.person.installation,
+    office: receipt.office,
+    peer: receipt.peer,
+    thread: receipt.thread,
+    occurrence: receipt.occurrence,
   });
 }
 function pollEnrollments(kernel: Kernel) {
@@ -470,18 +577,51 @@ function pollEnrollments(kernel: Kernel) {
       if (!expected || !kernel.notices.has(expected.version)) continue;
       const intent: unknown = JSON.parse(expected.body);
       if (!Value.Check(intentSchema, intent)) continue;
+      const progress = async (
+        status: "denied" | "expired" | "unavailable" | "waiting" | "unverified",
+      ) => {
+        const target = kernel.notices.get(expected.version);
+        if (
+          !target ||
+          kernel.deployment.fence.aborted ||
+          row(scope, family, "pending")?.version !== expected.version ||
+          target.lastStatus === status
+        )
+          return;
+        const text = {
+          denied: "Login was denied or cancelled. Start /login again if you want to connect.",
+          expired: "Login expired. Start /login again for a fresh link.",
+          unavailable:
+            "The login provider is temporarily unavailable. I will retry the status check; do not submit your credentials again.",
+          waiting: "Waiting for provider consent. Complete the pending login in your browser.",
+          unverified:
+            "I could not verify the provider account. Nothing was activated; try /login again or contact the operator.",
+        }[status];
+        kernel.store.notices.enqueue(randomUUID(), target.destination, text);
+        target.lastStatus = status;
+        if (status !== "waiting" && status !== "unavailable")
+          kernel.notices.delete(expected.version);
+        await kernel.outbox.retry();
+      };
       const app = await intents.bind(intent).poll();
       if (!app) continue;
+      if (app.status) {
+        await progress(app.status);
+        continue;
+      }
       const connection = await intents.connection(app.id, intent.service, intent.ownerScope);
       const policy = catalog.get(family);
-      if (connection && policy)
-        await commitEnrollment(kernel, {
-          scope,
-          family: policy,
-          version: expected.version,
-          expiresAt: Math.min(intent.expiresAt, app.expiresAt),
-          connection,
-        });
+      if (!connection || !policy) {
+        await progress("unverified");
+        continue;
+      }
+      await requestOwnerConfirmation(kernel, {
+        scope,
+        family: policy,
+        version: expected.version,
+        expiresAt: Math.min(intent.expiresAt, app.expiresAt),
+        connection,
+      });
     }
   };
 }
@@ -501,7 +641,7 @@ function mountInvocations({
     if (!ownerScope) return empty;
     const actions = [];
     for (const family of catalog.values()) {
-      const record = row(scope, family.family, "linked");
+      const record = row(scope, family.family, "confirmed");
       if (!record) continue;
       const connection: unknown = JSON.parse(record.body);
       if (!Value.Check(connectionSchema, connection)) continue;
@@ -520,7 +660,7 @@ function mountInvocations({
         deployment,
         work,
         currentGrant: () =>
-          live() && row(scope, family.family, "linked")?.version === grant.version
+          live() && row(scope, family.family, "confirmed")?.version === grant.version
             ? grant
             : undefined,
         claimEffect: (effect, action, version) => {
@@ -530,7 +670,7 @@ function mountInvocations({
             !live() ||
             pinned !== version ||
             pinned !== record.version ||
-            pinned !== row(scope, family.family, "linked")?.version
+            pinned !== row(scope, family.family, "confirmed")?.version
           )
             return;
           return options.claimEffect(effect, work, action, version);
@@ -604,13 +744,19 @@ export async function mountPersonalVault(options: Options) {
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
-  function stopEnrollment() {
-    pages.clear();
-    notices.clear();
-    outbox.close();
-  }
-  deployment.fence.addEventListener("abort", stopEnrollment, { once: true });
   const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
+  function interruptEnrollment() {
+    pages.clear();
+    kernel.outbox.close();
+    try {
+      store.notices.interrupt(notices.values(), issuerInterrupted);
+      kernel.outbox = options.connectNotices(store.notices.delivery);
+      void kernel.outbox.retry().catch(() => {});
+    } finally {
+      notices.clear();
+    }
+  }
+  deployment.fence.addEventListener("abort", interruptEnrollment, { once: true });
   await outbox.retry();
   mountReceipts(kernel);
   mountInvocations(kernel);
@@ -618,8 +764,10 @@ export async function mountPersonalVault(options: Options) {
     handlePage: pages.handle,
     poll: pollEnrollments(kernel),
     async close() {
-      deployment.fence.removeEventListener("abort", stopEnrollment);
-      stopEnrollment();
+      deployment.fence.removeEventListener("abort", interruptEnrollment);
+      pages.clear();
+      notices.clear();
+      kernel.outbox.close();
       store.close();
       await Promise.all(
         [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),

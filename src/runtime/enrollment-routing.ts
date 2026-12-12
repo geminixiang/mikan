@@ -1,6 +1,7 @@
 import { vaultCommandReceipts } from "./vault-command-receipts.js";
 
-const UNAVAILABLE = "Personal accounts are unavailable on this installation right now.";
+const UNAVAILABLE =
+  "Personal accounts are unavailable. Ask the installation operator to verify the issuer before trying /login again.";
 const USAGE =
   "Send `/login <service>` here to connect your own account, or `/login forget <service>` to stop using it.";
 

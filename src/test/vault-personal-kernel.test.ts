@@ -2,6 +2,9 @@ import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHmac } from "node:crypto";
+import { personalCatalog } from "../vault/personal-catalog.js";
+import { endpoint as fixtureEndpoint } from "./fixtures/open-connector/dispatch.js";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, onTestFinished } from "vitest";
 
@@ -72,7 +75,7 @@ async function fixture(
   let lostDelete: "before" | "after" | undefined;
   let appId = ownerA.id;
   let now = 100_000;
-  let seq = 0;
+  let seq = at ? 1000 : 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (failTokenDelete && init?.method === "DELETE" && path.startsWith("/api/runtime-tokens/")) {
@@ -98,7 +101,7 @@ async function fixture(
           id: appId,
           alias: target.alias,
           scope: JSON.parse(String(init?.body)).scope,
-          providerAccountId: "fixture-principal",
+          providerAccountId: target.principal + "@example.com",
           service: "sentry",
           status: "active",
           authType: "oauth2",
@@ -158,6 +161,7 @@ async function fixture(
   let kind = "direct";
   let origin = "own_message";
   let command = "enroll";
+  let confirmation: string | undefined;
   let peer = "one";
   let matched = true;
   const readReceipt = (h: object) =>
@@ -171,6 +175,7 @@ async function fixture(
           origin,
           occurrence: String(seq),
           family: "sentry",
+          confirmation,
           command,
         }
       : undefined;
@@ -206,7 +211,12 @@ async function fixture(
       {
         platform: "slack",
         installation: "acme",
-        locate: async () => ({ peer: "one", reply: async () => {} }),
+        locate: async (dm) => ({
+          peer: dm.slice(3),
+          reply: async (text) => {
+            confirmation = text.match(/confirm sentry ([0-9a-f-]{36})/)?.[1];
+          },
+        }),
       },
     ]),
     pageOrigin: "https://mikan.example.com",
@@ -277,7 +287,7 @@ async function fixture(
       seq++;
       command = "enroll";
       const link = await receive(actual);
-      if (link)
+      if (link?.startsWith("https://"))
         await k.handlePage(
           new Request(link, {
             method: "POST",
@@ -290,12 +300,18 @@ async function fixture(
         );
       now += 2000;
       await k.poll();
+      if (confirmation) {
+        seq++;
+        command = "confirm";
+        await receive(actual);
+        confirmation = undefined;
+      }
       return link;
     },
     forget: async () => {
       seq++;
       command = "forget";
-      await receive(actual);
+      return receive(actual);
     },
     work,
     select: () => port.select(work),
@@ -527,7 +543,7 @@ test.each([
     expect(f.accounts.size).toBe(2);
     f.asOwner("one");
     f.loseDelete(when);
-    await expect(f[command]()).rejects.toThrow();
+    expect(await f[command]()).toMatch(/do not retry a write.*operator/i);
     await f.close();
     const reopened = await fixture(undefined, undefined, undefined, {
       stateDir: f.stateDir,
@@ -543,10 +559,10 @@ test("an unconfirmed execution token revoke disables login for another owner", a
   await f.enroll();
   expect((await f.select()).labels).not.toEqual([]);
   f.rejectRevoke();
-  await expect(f.forget()).rejects.toThrow();
+  expect(await f.forget()).toMatch(/operator/i);
   const n = f.starts();
   f.asOwner("two");
-  await f.enroll();
+  expect(await f.enroll()).toMatch(/operator/i);
   expect(f.starts()).toBe(n);
   expect(f.accounts.has("account-b")).toBe(false);
 });
@@ -636,6 +652,42 @@ test.each(["tampered", "v1.legacy"])(
   },
 );
 
+test("migration from a signed pre-confirmation grant requires owner re-enrollment", async () => {
+  const first = await fixture();
+  await first.enroll();
+  await first.close();
+  const db = new DatabaseSync(join(first.stateDir, "personal-vault.sqlite"));
+  const g = db
+    .prepare("SELECT scope,family,version,body FROM generations JOIN families USING(version)")
+    .get()!;
+  const catalog = personalCatalog().find((c) => c.family === g.family);
+  const marker =
+    "v2." +
+    createHmac("sha256", Buffer.alloc(32, 7))
+      .update(
+        JSON.stringify([
+          "v2",
+          "fixture-issuer",
+          fixtureEndpoint,
+          g.scope,
+          catalog,
+          g.version,
+          "linked",
+          g.body,
+        ]),
+      )
+      .digest("base64url");
+  db.prepare("UPDATE families SET phase='linked', marker=?").run(marker);
+  db.close();
+  const next = await fixture(undefined, undefined, undefined, {
+    stateDir: first.stateDir,
+    signingKey: Buffer.alloc(32, 7),
+    accounts: first.accounts,
+  });
+  expect((await next.select()).labels).toEqual([]);
+  await next.forget();
+  expect(next.accounts.size).toBe(0);
+});
 test("a lost signing key quarantines old grants: they stay inert and a fresh /login enrolls again", async () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-lost-key-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));

@@ -20,6 +20,7 @@ import {
   shortNameToUnicodeEmoji,
 } from "../shared.js";
 import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
+import { enrollmentCommandOf } from "../enrollment-commands.js";
 import { COMMAND_MANIFEST, telegramCommandMenu, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createTelegramResponder } from "./context.js";
@@ -695,6 +696,20 @@ export class TelegramMessagingBot implements MessagingBot {
           ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
           : null;
         if (!mc) return;
+        if (mc.chatType !== "private" && enrollmentCommandOf(this.cleanText(mc.text))) {
+          if (!mc.nativeId || !fromNativeHuman(mc.msg)) return;
+          try {
+            const peer = await this.client.api.getChat?.(mc.userId);
+            if (peer?.type === "private" && String(peer.id) === mc.userId)
+              await this.client.api.sendMessage(
+                peer.id,
+                "Account setup is private. Send /login <service> here in this DM.",
+              );
+          } catch {
+            log.logWarning("Telegram private login guidance could not be delivered");
+          }
+          return;
+        }
         const receipt = this.#recordMessage(mc);
         if (!receipt || (await this.#submitDirect(mc, receipt.materialize))) return;
         const { confirm, materialize } = receipt;

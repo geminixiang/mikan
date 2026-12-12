@@ -69,6 +69,8 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   let now = 1000;
   let active = "owner";
   let lost = false;
+  let pollStatus = "connected",
+    statusCode = 200;
   let ownerScope: string | undefined;
   let seq = 0;
   let holdPath: string | undefined;
@@ -115,9 +117,11 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
           expiresAt: new Date(600000).toISOString(),
         })
       );
+    if (path.startsWith("/v1/connection-requests/") && statusCode !== 200)
+      return new Response("private provider detail", { status: statusCode });
     if (path === "/v1/connection-requests/req-one" || path === "/v1/connection-requests/req-two")
       return data({
-        status: "connected",
+        status: pollStatus,
         service,
         connectionRequestId: path.split("/").at(-1),
         appId: "verified",
@@ -128,6 +132,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   let command!: (h: object) => Promise<string | undefined>;
   const receipt = {};
   let action = "enroll";
+  let confirmation: string | undefined;
   const opts = {
     connectNotices(store: Parameters<ReturnType<typeof outbox.enrollmentNoticeDelivery>>[0]) {
       delivery.inspect?.(store);
@@ -183,6 +188,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         occurrence: String(++seq),
         family: service,
         command: action,
+        confirmation,
       };
     },
     installPrivateSelection() {},
@@ -193,6 +199,17 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   onTestFinished(() => kernel.close());
   return {
     stateDir,
+    confirm: async (user: string, code: string) => {
+      active = user;
+      action = "confirm";
+      confirmation = code;
+      try {
+        return await command(receipt);
+      } finally {
+        confirmation = undefined;
+        action = "enroll";
+      }
+    },
     commandReply: (operation = action) => {
       action = operation;
       return command(receipt);
@@ -238,7 +255,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       oc.mint({ name: "unexpected" });
       try {
         action = "forget";
-        await expect(command(receipt)).rejects.toThrow();
+        expect(await command(receipt)).toMatch(/operator/i);
       } finally {
         active = "other";
         action = "enroll";
@@ -247,7 +264,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     linked() {
       const db = new DatabaseSync(join(stateDir, "personal-vault.sqlite"), { readOnly: true });
       try {
-        return db.prepare("SELECT version FROM families WHERE phase='linked'").all().length;
+        return db.prepare("SELECT version FROM families WHERE phase='confirmed'").all().length;
       } finally {
         db.close();
       }
@@ -261,22 +278,36 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     lose: () => {
       lost = true;
     },
+    result(status: string, http = 200) {
+      pollStatus = status;
+      statusCode = http;
+    },
     poll: kernel.poll,
   };
+}
+async function confirmLatest(f: Awaited<ReturnType<typeof setup>>, user = "owner") {
+  const code = f.notices.at(-1)?.match(/confirm \w+ ([0-9a-f-]{36})/)?.[1];
+  expect(code).toBeDefined();
+  return f.confirm(user, code!);
 }
 test("fence raised while locating the ready DM prevents the send", async () => {
   const entered = barrier(),
     resume = barrier();
-  const f = await setup("openai", undefined, {
+  let holdReady = false;
+  const f = await setup("openai", "owner@example.com", {
     otherDM: true,
     async locatingOther() {
+      if (!holdReady) return;
       entered.resolve();
       await resume.promise;
     },
   });
   await f.page(await f.link(), "apiKey=first");
+  await confirmLatest(f);
   f.switchDM();
-  const second = f.page(await f.link(), "apiKey=second");
+  await f.page(await f.link(), "apiKey=second");
+  holdReady = true;
+  const second = confirmLatest(f, "other");
   await entered.promise;
   try {
     await f.fence();
@@ -284,7 +315,8 @@ test("fence raised while locating the ready DM prevents the send", async () => {
     resume.resolve();
     await second;
   }
-  expect(f.notices).toHaveLength(1);
+  expect(f.notices.filter((n) => n.includes("Connected to"))).toHaveLength(1);
+  expect(f.notices.at(-1)).toMatch(/operator/i);
 });
 test.each([
   "fresh OAuth",
@@ -294,13 +326,14 @@ test.each([
   "in-flight callback",
 ] as const)("issuer fence blocks %s without activation or ready notice", async (mode) => {
   const key = mode.includes("form") || mode.includes("credential");
-  const f = await setup(key ? "openai" : "sentry", undefined, { otherDM: true });
+  const f = await setup(key ? "openai" : "sentry", "owner@example.com", { otherDM: true });
   const submit = (url: string) => f.page(url, key ? "apiKey=fixture" : "");
   await submit(await f.link());
   f.advance(2000);
   await f.poll();
+  await confirmLatest(f);
   expect(f.linked()).toBe(1);
-  expect(f.notices.length).toBe(1);
+  expect(f.notices.length).toBe(2);
   f.switchDM();
   const page = mode === "fresh OAuth" ? undefined : await f.link();
   if (mode.includes("callback")) {
@@ -325,7 +358,75 @@ test.each([
     await underway;
   }
   expect(f.linked()).toBe(0);
-  expect(f.notices).toHaveLength(1);
+  expect(f.notices.filter((n) => n.includes("Connected to"))).toHaveLength(1);
+  if (mode.includes("callback") || mode.includes("credential"))
+    expect(f.notices.at(-1)).toMatch(/operator/i);
+});
+test.each(["github", "openai"])(
+  "forwarded %s setup cannot activate without the original owner confirming the verified account",
+  async (service) => {
+    const f = await setup(service, "external-account@example.com");
+    const forwarded = await f.link();
+    const done = await f.page(forwarded, service === "github" ? "" : "apiKey=fixture");
+    expect(done.ok || done.status === 303).toBe(true);
+    f.advance(2000);
+    await f.poll();
+    expect(f.linked()).toBe(0);
+    expect(f.notices).toHaveLength(1);
+    expect(f.notices[0]).toContain("external-account@example.com");
+    const code = f.notices[0]?.match(/confirm \w+ ([0-9a-f-]{36})/)?.[1];
+    expect(code).toBeDefined();
+    await f.confirm("other", code!);
+    await f.confirm("owner", "wrong-generation");
+    expect(f.linked()).toBe(0);
+    await f.confirm("owner", code!);
+    expect(f.linked()).toBe(1);
+    await f.confirm("owner", code!);
+    await f.poll();
+    expect(f.notices.filter((m) => m.includes("Connected to"))).toHaveLength(1);
+  },
+);
+test.each([
+  ["failed", 200, /denied|cancelled/i],
+  ["expired", 200, /expired/i],
+  ["initiated", 200, /pending|waiting/i],
+  ["initiated", 503, /temporarily|retry/i],
+] as const)(
+  "notifies original DM of safe %s (%i) status without activation",
+  async (state, http, expected) => {
+    const f = await setup("github", "fixture-login");
+    await f.page(await f.link(), "");
+    f.result(state, http);
+    f.advance(2000);
+    await f.poll();
+    f.advance(2000);
+    await f.poll();
+    expect(f.linked()).toBe(0);
+    expect(f.notices).toHaveLength(1);
+    expect(f.notices[0]).toMatch(expected);
+    expect(f.notices[0]).not.toContain("private provider detail");
+  },
+);
+test("unknown service lists supported choices; forgetting without a grant explains how to link", async () => {
+  const unknown = await setup("not-a-service");
+  expect(await unknown.commandReply()).toMatch(/supported.*github/is);
+  const f = await setup("github");
+  expect(await f.commandReply("forget")).toMatch(/no.*connection.*\/login github/is);
+  expect(f.calls).toEqual([]);
+});
+test("expired and already-used pages give no-store recovery without replaying a connect", async () => {
+  const f = await setup("openai", "owner@example.com");
+  const used = await f.link();
+  await f.page(used, "apiKey=fixture");
+  const expired = await f.link();
+  f.advance(600001);
+  for (const url of [expired, used]) {
+    const r = await f.page(url);
+    expect(r.ok).toBe(false);
+    expect(r.headers.get("cache-control")).toContain("no-store");
+    expect(await r.text()).toMatch(/private.*DM.*fresh|fresh.*private.*DM/i);
+  }
+  expect(f.calls.filter((c) => c.path.endsWith("/api-key"))).toHaveLength(1);
 });
 test("OAuth initiation rejection returns only a safe reason to the verified command receipt", async () => {
   const f = await setup("github", undefined, {
@@ -431,13 +532,16 @@ test("delivery adapter cannot access grant state; its only operations are next a
 test("crash after the grant commit before the DM send recovers just the notice", async () => {
   const childDir = process.env.MIKAN_TEST_VAULT_NOTICE_CRASH_DIR;
   if (childDir) {
-    const f = await setup("openai", undefined, {
+    let kill = false;
+    const f = await setup("openai", "owner@example.com", {
       dir: childDir,
       beforeSend: () => {
-        process.kill(process.pid, "SIGKILL");
+        if (kill) process.kill(process.pid, "SIGKILL");
       },
     });
     await f.page(await f.link(), "apiKey=fixture");
+    kill = true;
+    await confirmLatest(f);
     throw new Error("Did not reach the send boundary");
   }
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-crash-"));
@@ -462,22 +566,20 @@ test("crash after the grant commit before the DM send recovers just the notice",
   );
   const db = new DatabaseSync(join(dir, "personal-vault.sqlite"), { readOnly: true });
   try {
-    expect(db.prepare("SELECT count(*) n FROM families WHERE phase='linked'").get()?.n).toBe(1);
+    expect(db.prepare("SELECT count(*) n FROM families WHERE phase='confirmed'").get()?.n).toBe(1);
   } finally {
     db.close();
   }
   expect(child.status).not.toBe(0);
   const restarted = await setup("openai", undefined, { dir });
-  expect(restarted.notices).toEqual([
-    "owner: Connected to OpenAI. The provider did not report an account identity.",
-  ]);
+  expect(restarted.notices).toEqual(["owner: Connected to OpenAI as owner@example.com."]);
   expect(restarted.calls).toEqual([]);
 }, 20000);
 test("failed DM send retries to the original bound DM without repeating enrollment", async () => {
   let attempts = 0;
   const f = await setup("github", "fixture-login", {
     beforeSend: () => {
-      if (++attempts === 1) throw new Error("transport unavailable");
+      if (++attempts === 2) throw new Error("transport unavailable");
     },
   });
   const url = await f.link();
@@ -487,11 +589,12 @@ test("failed DM send retries to the original bound DM without repeating enrollme
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     await f.poll().catch(() => {});
-    expect(f.notices).toEqual([]);
+    await confirmLatest(f);
+    expect(f.notices).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(30001);
-    expect(f.notices).toEqual(["owner: Connected to github as fixture-login."]);
+    expect(f.notices.at(-1)).toBe("owner: Connected to github as fixture-login.");
     await vi.advanceTimersByTimeAsync(60000);
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(3);
     expect(f.calls.filter((c) => c.path.endsWith("/connect"))).toHaveLength(1);
   } finally {
     vi.useRealTimers();
@@ -516,7 +619,7 @@ test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
       },
     ]);
     expect(f.notices).toEqual([
-      `owner: Connected to ${service === "openai" ? "OpenAI" : service}. The provider did not report an account identity.`,
+      `owner: Cannot verify an account name for ${service === "openai" ? "OpenAI" : service}. Do not confirm it; send /login forget ${service} and reconnect with a verifiable account.`,
     ]);
   },
 );
@@ -564,6 +667,7 @@ test("only a confirmed OAuth page redirects; completion notifies the original DM
   f.switchDM();
   f.advance(2000);
   await f.poll();
+  await confirmLatest(f);
   await f.poll();
-  expect(f.notices).toEqual(["owner: Connected to github as fixture-login."]);
+  expect(f.notices.at(-1)).toBe("owner: Connected to github as fixture-login.");
 });
