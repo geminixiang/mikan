@@ -337,7 +337,7 @@ export class TelegramMessagingBot implements MessagingBot {
     });
   }
 
-  logToFile(channel: string, entry: ConversationLogMessage): void {
+  #logToFile(channel: string, entry: ConversationLogMessage): void {
     appendOfficeLog(this.workspace.office(createOfficeAddress("telegram", channel)), entry);
   }
 
@@ -567,7 +567,7 @@ export class TelegramMessagingBot implements MessagingBot {
         text: tapped.text,
         isMessagingBot: false,
       },
-      log: (entry) => this.logToFile(chatId, entry),
+      log: (entry) => this.#logToFile(chatId, entry),
       processAttachments: async () => [],
       queueKey: sessionKey,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
@@ -602,7 +602,7 @@ export class TelegramMessagingBot implements MessagingBot {
       text: commandText,
       attachments: [],
     };
-    this.logToFile(mc.chatId, {
+    this.#logToFile(mc.chatId, {
       date: new Date(mc.msg.date * 1000).toISOString(),
       ts: mc.msgId,
       threadTs: mc.conversationKind === "shared" && mc.threadTs ? mc.threadTs : undefined,
@@ -707,7 +707,7 @@ export class TelegramMessagingBot implements MessagingBot {
             text: cleanedText,
             isMessagingBot: false,
           },
-          log: (entry) => this.logToFile(mc.chatId, entry),
+          log: (entry) => this.#logToFile(mc.chatId, entry),
           processAttachments: materialize,
           queueKey: mc.sessionKey,
           enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),

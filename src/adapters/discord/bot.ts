@@ -310,7 +310,7 @@ export class DiscordMessagingBot implements MessagingBot {
     return Array.from(this.users.values());
   }
 
-  logToFile(channelId: string, entry: ConversationLogMessage): void {
+  #logToFile(channelId: string, entry: ConversationLogMessage): void {
     appendOfficeLog(this.workspace.office(createOfficeAddress("discord", channelId)), entry);
   }
 
@@ -502,7 +502,7 @@ export class DiscordMessagingBot implements MessagingBot {
       ? `/${interaction.commandName} ${commandArg}`
       : `/${interaction.commandName}`;
 
-    this.logToFile(conversationId, {
+    this.#logToFile(conversationId, {
       date: new Date(interaction.createdTimestamp).toISOString(),
       ts: interaction.id,
       threadTs: threadTs || undefined,
@@ -795,7 +795,7 @@ export class DiscordMessagingBot implements MessagingBot {
         text: cleanedText,
         isMessagingBot: false,
       },
-      log: (entry) => this.logToFile(conversationId, entry),
+      log: (entry) => this.#logToFile(conversationId, entry),
       processAttachments: materialize,
       queueKey: sessionKey,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),

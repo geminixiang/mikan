@@ -622,7 +622,7 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
-  logToFile(channel: string, entry: ConversationLogMessage): void {
+  #logToFile(channel: string, entry: ConversationLogMessage): void {
     appendOfficeLog(this.workspace.office(createOfficeAddress("slack", channel)), entry);
   }
 
@@ -846,7 +846,7 @@ export class SlackMessagingBot implements MessagingBot {
       ? resolveSlackSessionKey(conversationId, threadTs)
       : conversationId;
 
-    this.logToFile(conversationId, {
+    this.#logToFile(conversationId, {
       date: createdAt.toISOString(),
       ts: eventTs,
       user: payload.user_id,
@@ -1426,7 +1426,7 @@ export class SlackMessagingBot implements MessagingBot {
     const selectedOptions = Array.isArray(action.selected_options)
       ? action.selected_options
       : undefined;
-    this.logToFile(channelId, {
+    this.#logToFile(channelId, {
       date: new Date().toISOString(),
       ts,
       threadTs: container.thread_ts || undefined,
