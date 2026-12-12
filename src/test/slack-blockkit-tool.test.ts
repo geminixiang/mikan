@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { createSlackToolPack } from "../adapters/slack/tool-pack.js";
 import { createSlackBlockKitTool } from "../adapters/slack/tools/blockkit.js";
 import type { PlatformSlackOps, SlackBlockKitOps } from "../adapters/slack/types.js";
@@ -266,6 +266,10 @@ describe("slack tool pack", () => {
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
     ).rejects.toThrow("only available in Slack conversations");
+  });
+
+  test("bindRun's signature accepts no arguments", () => {
+    expectTypeOf<PlatformToolPack["bindRun"]>().parameters.toEqualTypeOf<[]>();
   });
 
   test("bindRun takes no selector; only the admitted invocation activates the tool", async () => {
