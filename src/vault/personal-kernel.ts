@@ -421,51 +421,29 @@ async function issuePage(
   if (!Value.Check(intentSchema, parsed)) return;
   const { nonce, expiresAt } = parsed;
   const intent = kernel.intents.bind(parsed);
-  const auth = enrollmentAuth(family.service);
-  if (!auth) return;
-  const apiKey = auth === "api_key";
+  if (enrollmentAuth(family.service) !== "oauth2") return;
   const isCurrent = () =>
     !kernel.deployment.fence.aborted &&
     kernel.store.row(scope, family.family, "pending")?.version === nonce;
   if (!isCurrent()) return;
-  if (!apiKey)
-    kernel.store.consents.record(scope, { intent: parsed, destination, redeemed: false });
-  const link = apiKey ? undefined : await intent.start();
+  kernel.store.consents.record(scope, { intent: parsed, destination, redeemed: false });
+  const link = await intent.start();
   if (!isCurrent())
     return kernel.deployment.fence.aborted
       ? issuerInterrupted
       : "This login was replaced or disconnected. Start /login again in your DM.";
-  if (!apiKey && !link)
+  if (!link)
     return `Couldn't start ${family.service} login on this installation. Ask the operator to check its setup.`;
   return kernel.pages.issue({
     expiresAt,
     isCurrent,
-    apiKey,
-    async redeem(key) {
+    async redeem() {
       if (!isCurrent()) return enrollmentResponse(410);
       for (const [id, target] of kernel.notices)
         if (target.expiresAt <= kernel.options.clock()) kernel.notices.delete(id);
       kernel.notices.set(nonce, { destination, expiresAt });
-      if (!apiKey && link) {
-        kernel.store.consents.record(scope, { intent: parsed, destination, redeemed: true });
-        return enrollmentResponse(303, link);
-      }
-      const connection = key ? await intent.createWithKey(key) : undefined;
-      if (!connection) {
-        kernel.notices.delete(nonce);
-        return enrollmentResponse(403);
-      }
-      return enrollmentResponse(
-        (await requestOwnerConfirmation(kernel, {
-          scope,
-          family,
-          version: nonce,
-          expiresAt,
-          connection,
-        }))
-          ? 200
-          : 410,
-      );
+      kernel.store.consents.record(scope, { intent: parsed, destination, redeemed: true });
+      return enrollmentResponse(303, link);
     },
   });
 }
@@ -505,6 +483,8 @@ function mountReceipts(kernel: Kernel) {
     const family = catalog.get(receipt.family);
     if (!family)
       return `Unsupported personal service. In this DM use /login with one of: ${[...catalog.keys()].join(", ")}.`;
+    if (receipt.command === "enroll" && enrollmentAuth(family.service) === "api_key")
+      return "API-key enrollment is disabled because a lost issuer acknowledgement cannot be recovered. Do not send your key. Ask the operator about supported OAuth services.";
     if (receipt.command === "confirm") return confirmAccount(kernel, scope, family, receipt);
     try {
       return await replaceEnrollment(kernel, scope, family, receipt);
@@ -876,6 +856,10 @@ export async function mountPersonalVault(options: Options) {
   }).catch((error: unknown) => {
     intents.close();
     store.close();
+    if (error instanceof Error && error.message === "OpenConnector has unknown stored connections")
+      throw Error(
+        "OpenConnector has unknown stored connections. Keep intake stopped; follow docs/testing/unattributed-connection.md.",
+      );
     throw error;
   });
   try {

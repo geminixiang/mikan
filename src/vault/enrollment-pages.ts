@@ -1,8 +1,7 @@
 interface Page {
   expiresAt: number;
   isCurrent(): boolean;
-  apiKey: boolean;
-  redeem(key?: string): Promise<Response>;
+  redeem(): Promise<Response>;
 }
 const headers = {
   "Cache-Control": "no-store",
@@ -76,7 +75,7 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       }
       if (req.method === "GET")
         return new Response(
-          `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p><form method="post">${p.apiKey ? '<label>Provider API key <input required type="password" name="apiKey" autocomplete="off"></label>' : ""}<button>Connect my account</button></form>`,
+          `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p><form method="post"><button>Connect my account</button></form>`,
           { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } },
         );
       if (
@@ -89,11 +88,6 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       try {
         const data = await form(req);
         if (!data || p.expiresAt <= clock() || !p.isCurrent()) return enrollmentResponse(410);
-        if (p.apiKey) {
-          const key = data.get("apiKey");
-          if (!key?.trim() || data.size !== 1) return enrollmentResponse(400);
-          return await p.redeem(key);
-        }
         return data.size ? enrollmentResponse(400) : await p.redeem();
       } catch {
         return enrollmentResponse(503);

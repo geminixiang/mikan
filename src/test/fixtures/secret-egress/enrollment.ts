@@ -52,7 +52,6 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     matchedBearer = false,
     removed = false,
     malformed = false,
-    echoKey = false,
     receivedKey = false,
     authorized = false,
     now = Date.now();
@@ -81,12 +80,16 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       return new Response(null, { status: 204 });
     }
     const data = (d: object) => Response.json({ success: true, data: d });
-    if (path === "/v1/connections/sentry/connect")
+    if (
+      ["sentry", "github", "gmail", "googledrive"].some(
+        (s) => path === `/v1/connections/${s}/connect`,
+      )
+    )
       return data(
         malformed
           ? { status: state }
           : {
-              connectionRequestId: request,
+              connectionRequestId: path.includes("/sentry/") ? request : randomUUID(),
               status: "initiated",
               authorizationUrl: authorization,
               expiresAt: new Date(now + 600000).toISOString(),
@@ -113,8 +116,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       const body: unknown = await req.json();
       receivedKey =
         !!body && typeof body === "object" && "apiKey" in body && body.apiKey === apiKey;
-      if (echoKey) throw Error(`issuer refused ${apiKey}`, { cause: Error(admin) });
-      return data(detail("openai"));
+      throw Error(`unexpected key creation ${apiKey}`, { cause: Error(admin) });
     }
     if (path === "/mcp" && bearer && req.headers.get("authorization") === `Bearer ${bearer}`)
       matchedBearer = true;
@@ -202,7 +204,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
           },
         },
       );
-      if (family.startsWith("confirm ")) return reply;
+      if (family.startsWith("confirm ") || family === "openai") return reply;
       if (expectDenial) {
         requireWitness(
           reply ===
@@ -287,23 +289,21 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     } finally {
       await store.close();
     }
-    const api = await link("openai");
-    requireWitness((await (await fetch(api)).text()).includes('type="password"'), "api-key form");
     requireWitness(
-      (await post(api, new URLSearchParams({ apiKey }).toString())).ok && receivedKey,
-      "exact provider key",
+      (await link("openai")).includes("API-key enrollment is disabled"),
+      "no key page",
     );
-    requireWitness(notices.length >= 2, "API key linked notice");
-    echoKey = true;
+    const rejected = await link("github");
     requireWitness(
-      !(await post(await link("openai"), new URLSearchParams({ apiKey }).toString())).ok,
-      "issuer echoed key failure",
+      (await post(rejected, new URLSearchParams({ apiKey }).toString())).status === 400 &&
+        !receivedKey,
+      "unsolicited key refused locally",
     );
-    malformed = true;
-    await link("sentry", true);
-    const expired = await link("openai");
+    const expired = await link("gmail");
     now += 600001;
     requireWitness((await fetch(expired)).status === 410, "expired page");
+    malformed = true;
+    await link("googledrive", true);
   } finally {
     await kernel?.close();
     await receipt.close();

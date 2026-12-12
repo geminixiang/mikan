@@ -320,32 +320,6 @@ export function openConnectionIntents(options: Options, fence?: AbortSignal) {
         completion: () => readCompletion(request),
         start: bindStart(request),
         poll: bindPoll(request),
-        async createWithKey(apiKey: string) {
-          if (
-            arguments.length !== 1 ||
-            !current() ||
-            enrollmentAuth(service) !== "api_key" ||
-            expiresAt <= options.clock() ||
-            !apiKey.trim() ||
-            !db
-              .prepare("INSERT OR IGNORE INTO requests VALUES(?,?,NULL,NULL,?,0,'key-create',NULL)")
-              .run(nonce, binding, expiresAt).changes
-          )
-            return;
-          try {
-            const data = await envelope(
-              await server.admin("/v1/connections/" + service + "/connect/api-key", "POST", {
-                apiKey,
-                scope: input.ownerScope,
-              }),
-            );
-            return current() && options.clock() < expiresAt
-              ? verifiedConnection(data, service, input.ownerScope)
-              : undefined;
-          } catch {
-            return;
-          }
-        },
       });
     },
   };

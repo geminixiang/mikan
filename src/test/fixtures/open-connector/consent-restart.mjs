@@ -34,7 +34,8 @@ const [
 globalThis.fetch = async () => {
   throw Error("External requests are disabled in the consent fixture");
 };
-for (const forget of [true, false]) {
+for (const scenario of ["forgotten", "pending", "past-retention"]) {
+  const forget = scenario === "forgotten";
   const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "consent-restart-")),
     db = new SqliteRuntimeDatabase(":memory:"),
     origin = "https://issuer.example",
@@ -110,6 +111,7 @@ for (const forget of [true, false]) {
     let owner = "one",
       operation = "enroll",
       confirmation,
+      latestRequest,
       seq = 0,
       receive;
     let clock = Date.now();
@@ -121,10 +123,13 @@ for (const forget of [true, false]) {
         endpoint: origin + "/mcp",
         issuerIdentity: "isolated-issuer",
         adminToken,
-        fetch: (u, init) => {
+        fetch: async (u, init) => {
           const r = new Request(u, init);
           assert.equal(new URL(r.url).origin, origin);
-          return app.fetch(r);
+          const response = await app.fetch(r);
+          if (new URL(r.url).pathname === "/v1/connections/github/connect")
+            latestRequest = (await response.clone().json()).data.connectionRequestId;
+          return response;
         },
         journalFiles: journal.files,
         signingKey: Buffer.alloc(32, 13),
@@ -207,6 +212,25 @@ for (const forget of [true, false]) {
     kernel = undefined;
     await callback(state, "one");
     assert.equal((await db.connectionStore.list()).length, 2);
+    if (scenario === "past-retention") {
+      assert(latestRequest);
+      const completion = await db.connectionRequestStore.get(latestRequest);
+      assert.equal(completion.status, "connected");
+      assert.notEqual(completion.appId, sibling);
+      const ids = [completion.appId, sibling].toSorted();
+      const now = Date.now;
+      clock += 48 * 60 * 60 * 1000;
+      Date.now = () => clock;
+      try {
+        assert.equal(await db.connectionRequestStore.get(latestRequest), undefined);
+        await assert.rejects(mount(), /docs\/testing\/unattributed-connection\.md/);
+        assert.deepEqual((await db.connectionStore.list()).map((r) => r.id).toSorted(), ids);
+        assert(sent.every((r) => r.office !== "dm-one"));
+      } finally {
+        Date.now = now;
+      }
+      continue;
+    }
     clock += 2100;
     kernel = await mount();
     await kernel.poll();
