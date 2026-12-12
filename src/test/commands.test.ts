@@ -3,7 +3,7 @@ import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { MessagingBot, ConversationResponder } from "../runtime/types.js";
 import type { Person } from "../identity/types.js";
 import { identityFixture } from "./identity-fixture.js";
@@ -29,7 +29,6 @@ import type {
   CommandHandler,
   CommandServices,
 } from "../adapters/commands/types.js";
-import { SessionStore } from "../sessions/session-store.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 
 interface RecordingResponseCtx extends ConversationResponder {
@@ -71,17 +70,6 @@ function fakeMessagingBot(overrides: Partial<MessagingBot> = {}): MessagingBot {
   };
 }
 
-function fakeSessionViewTokenStore() {
-  const created: { sessionKey: string }[] = [];
-  return {
-    created,
-    create(options: { sessionKey: string }) {
-      created.push({ sessionKey: options.sessionKey });
-      return { token: "tok-sv" };
-    },
-  };
-}
-
 function testWorkspace(root: string) {
   return createWorkspace({ root, stateDir: join(root, "state") });
 }
@@ -94,6 +82,7 @@ interface BuildContextArgs {
   owner?: Person;
   conversationId?: string;
   bot?: MessagingBot;
+  workspace?: ReturnType<typeof testWorkspace>;
   services?: Partial<CommandServices>;
   platform?: "slack" | "discord" | "telegram";
 }
@@ -103,12 +92,10 @@ function buildContext(args: BuildContextArgs): CommandContext & {
 } {
   const responder = fakeResponseCtx();
   const services: CommandServices = {
-    workspace: testWorkspace("/tmp/no-such-working-dir"),
     runtime: {
       handleCompactCommand: vi.fn().mockResolvedValue({ compacted: false }),
       refreshConversation: vi.fn().mockReturnValue(true),
     },
-    sessionViewTokenStore: fakeSessionViewTokenStore(),
     adminTokenStore: { create: () => ({ token: "tok-admin" }) },
     portalBaseUrl: "https://portal.example",
     ...args.services,
@@ -116,7 +103,7 @@ function buildContext(args: BuildContextArgs): CommandContext & {
   const address = createOfficeAddress(args.platform ?? "slack", args.conversationId ?? "C123");
   const [command, ...tokens] = args.commandText.trim().split(/\s+/);
   services.settings = boundCommandSettings(
-    services.workspace.office(address),
+    (args.workspace ?? testWorkspace("/tmp/no-such-working-dir")).office(address),
     {
       family: command?.includes("model") ? "model" : "autoreply",
       args: tokens,
@@ -262,7 +249,7 @@ describe("ModelCommandHandler", () => {
       );
       const ctx = buildContext({
         commandText: "/model provider/model:2026-01",
-        services: { workspace: testWorkspace(dir) },
+        workspace: testWorkspace(dir),
       });
 
       expect(await commandHandler.tryHandle(ctx)).toBe(true);
@@ -296,7 +283,7 @@ describe("AutoReplyCommandHandler", () => {
     const dir = mkdtempSync(join(tmpdir(), "mikan-settings-scope-"));
     try {
       const workspace = testWorkspace(dir);
-      const ctx = buildContext({ commandText: "/pi-auto-reply on", services: { workspace } });
+      const ctx = buildContext({ commandText: "/pi-auto-reply on", workspace });
       Reflect.deleteProperty(ctx.services, "settings");
       await new AutoReplyCommandHandler().tryHandle(ctx);
       expect(slackConversationAutoReplyMode(workspace.office(ctx.address))).toBe("off");
@@ -309,7 +296,7 @@ describe("AutoReplyCommandHandler", () => {
     try {
       const workspace = testWorkspace(root);
       const handler = new AutoReplyCommandHandler();
-      const on = buildContext({ commandText: "/pi-auto-reply on", services: { workspace } });
+      const on = buildContext({ commandText: "/pi-auto-reply on", workspace });
       const office = workspace.office(on.address);
 
       const stored = () => JSON.parse(readFileSync(conversationSettingsPath(office), "utf-8"));
@@ -318,11 +305,11 @@ describe("AutoReplyCommandHandler", () => {
       expect(slackConversationAutoReplyMode(office)).toBe("on");
       expect(stored()).toEqual({ slack: { autoReply: "on" } });
 
-      const jev = buildContext({ commandText: "/pi-auto-reply jev", services: { workspace } });
+      const jev = buildContext({ commandText: "/pi-auto-reply jev", workspace });
       expect(await handler.tryHandle(jev)).toBe(true);
       expect(slackConversationAutoReplyMode(office)).toBe("jev");
 
-      const off = buildContext({ commandText: "/pi-auto-reply off", services: { workspace } });
+      const off = buildContext({ commandText: "/pi-auto-reply off", workspace });
       expect(await handler.tryHandle(off)).toBe(true);
       expect(slackConversationAutoReplyMode(office)).toBe("off");
       expect(stored()).toEqual({});
@@ -437,114 +424,43 @@ describe("LoginCommandHandler on the ordinary path", () => {
 
 describe("SessionViewCommandHandler", () => {
   const handler = new SessionViewCommandHandler();
-  let workingDir: string;
-
-  beforeEach(() => {
-    workingDir = join(
-      tmpdir(),
-      `cmd-session-view-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    );
-    mkdirSync(workingDir, { recursive: true });
-  });
-
-  afterEach(() => {
-    rmSync(workingDir, { recursive: true, force: true });
-  });
-
-  test("declines unrelated commands", async () => {
-    const ctx = buildContext({ commandText: "hello" });
-    expect(await handler.tryHandle(ctx)).toBe(false);
-  });
-
-  test("uses bot.postPrivate for shared conversations when available", async () => {
-    const conversationId = "C123";
-    const conversationDir = join(
-      workingDir,
-      officeKey(createOfficeAddress("slack", conversationId)),
-    );
-    mkdirSync(conversationDir, { recursive: true });
-    await (
-      await SessionStore.open(
-        testWorkspace(workingDir).office(createOfficeAddress("slack", conversationId)),
-        conversationId,
-      )
-    ).close();
-
-    const postPrivate = vi.fn(
-      async (_conversationId: string, _userId: string, _text: string) => {},
-    );
-    const bot = fakeMessagingBot({ postPrivate });
-    const sessionViewTokenStore = fakeSessionViewTokenStore();
+  test("uses the admitted URL without supplying any selector", async () => {
+    const issueSessionLink = vi.fn(() => "https://example.com/admitted");
     const ctx = buildContext({
       commandText: "/session",
-      privateConversation: false,
-      bot,
-      services: { workspace: testWorkspace(workingDir), sessionViewTokenStore },
+      privateConversation: true,
+      services: { issueSessionLink },
     });
-
+    ctx.sessionKey = "unrelated";
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(postPrivate).toHaveBeenCalledOnce();
+    expect(issueSessionLink.mock.calls).toEqual([[]]);
+    expect(ctx.responder.responses[0]).toContain("https://example.com/admitted");
+  });
+  test("shared sessions use private delivery only", async () => {
+    const issueSessionLink = vi.fn(() => "https://example.com/admitted");
+    const postPrivate = vi.fn(async () => {});
+    const ctx = buildContext({
+      commandText: "/session",
+      bot: fakeMessagingBot({ postPrivate }),
+      services: { issueSessionLink },
+    });
+    await handler.tryHandle(ctx);
     expect(postPrivate).toHaveBeenCalledWith(
       "C123",
       "U123",
-      expect.stringContaining("/session?token=tok-sv"),
+      expect.stringContaining("https://example.com/admitted"),
     );
-    expect(sessionViewTokenStore.created).toHaveLength(1);
+    delete ctx.bot.postPrivate;
+    await handler.tryHandle(ctx);
+    expect(issueSessionLink).toHaveBeenCalledTimes(1);
   });
-
-  test("rejects shared conversations on platforms without postPrivate", async () => {
-    const bot = fakeMessagingBot();
-    delete (bot as { postPrivate?: unknown }).postPrivate;
-    const sessionViewTokenStore = fakeSessionViewTokenStore();
-    const ctx = buildContext({
-      commandText: "/session",
-      privateConversation: false,
-      bot,
-      services: { workspace: testWorkspace(workingDir), sessionViewTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(sessionViewTokenStore.created).toHaveLength(0);
-    expect(ctx.responder.responses[0]).toContain("私訊");
-  });
-
-  test("reports a conversation without a session", async () => {
-    const sessionViewTokenStore = fakeSessionViewTokenStore();
-    const ctx = buildContext({
-      commandText: "/session",
-      privateConversation: true,
-      services: { workspace: testWorkspace(workingDir), sessionViewTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(sessionViewTokenStore.created).toHaveLength(0);
+  test("does not issue a fallback URL without an admitted session", async () => {
+    const ctx = buildContext({ commandText: "/session", privateConversation: true });
+    await handler.tryHandle(ctx);
     expect(ctx.responder.responses[0]).toContain("還沒有可查看的 session");
   });
-
-  test("creates a token and replies with the portal URL in private conversations", async () => {
-    const conversationId = "C123";
-    const conversationDir = join(
-      workingDir,
-      officeKey(createOfficeAddress("slack", conversationId)),
-    );
-    mkdirSync(conversationDir, { recursive: true });
-    await (
-      await SessionStore.open(
-        testWorkspace(workingDir).office(createOfficeAddress("slack", conversationId)),
-        conversationId,
-      )
-    ).close();
-
-    const sessionViewTokenStore = fakeSessionViewTokenStore();
-    const ctx = buildContext({
-      commandText: "/session",
-      privateConversation: true,
-      services: { workspace: testWorkspace(workingDir), sessionViewTokenStore },
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(sessionViewTokenStore.created).toEqual([{ sessionKey: conversationId }]);
-    expect(ctx.responder.responses[0]).toContain("https://portal.example/session?token=tok-sv");
+  test("declines unrelated commands", async () => {
+    expect(await handler.tryHandle(buildContext({ commandText: "hello" }))).toBe(false);
   });
 });
 
@@ -644,7 +560,7 @@ describe("DesktopCommandHandler", () => {
       commandText: "/pi-desktop",
       conversationId: "D123",
       privateConversation: true,
-      services,
+      workspace: services.workspace,
     });
 
     expect(
@@ -682,7 +598,11 @@ describe("DesktopCommandHandler", () => {
         stderr: 'exec: "mikan-desktop": executable file not found in $PATH',
       });
     });
-    const ctx = buildContext({ commandText: "/pi-desktop", privateConversation: true, services });
+    const ctx = buildContext({
+      commandText: "/pi-desktop",
+      privateConversation: true,
+      workspace: services.workspace,
+    });
 
     expect(
       await withAdmittedProjection(services.workspace, ctx.address, (projection) =>
@@ -706,7 +626,7 @@ describe("DesktopCommandHandler", () => {
       commandText: "/desktop",
       platform: "telegram",
       privateConversation: false,
-      services,
+      workspace: services.workspace,
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
@@ -718,7 +638,11 @@ describe("DesktopCommandHandler", () => {
 
   test("a sandbox that is not running is reported as such, not as an old image", async () => {
     const { services } = desktopServices(async () => ({ stdout: "" }), false);
-    const ctx = buildContext({ commandText: "/pi-desktop", privateConversation: true, services });
+    const ctx = buildContext({
+      commandText: "/pi-desktop",
+      privateConversation: true,
+      workspace: services.workspace,
+    });
 
     expect(
       await withAdmittedProjection(services.workspace, ctx.address, (projection) =>

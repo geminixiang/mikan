@@ -104,7 +104,6 @@ beforeEach(async () => {
     apiCall: ok,
   };
   runtime = createConversationRuntime({
-    workspace,
     models,
     ...runtimeServices(stateDir),
     runnerFactory: localRunnerFactory(workspace, models, [

@@ -192,8 +192,18 @@ export interface SessionStateOptions {
 export type NativeCommandSettings = NonNullable<CommandServices["settings"]>;
 export interface ConversationRuntimeOptions extends Omit<
   CommandServices,
-  "runtime" | "openDesktop" | "settings"
+  "runtime" | "openDesktop" | "settings" | "issueSessionLink"
 > {
+  sessionViewTokenStore: {
+    create(options: {
+      origin: object;
+      sessionKey: string;
+      platform: OfficeAddress["platform"];
+      conversationId: string;
+      platformUserId: string;
+      platformUserName?: string;
+    }): { token: string };
+  };
   openDesktop?(
     target: Pick<ConversationMessage, "projection" | "address">,
   ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;

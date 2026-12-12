@@ -16,7 +16,9 @@ import type {
 } from "../../runtime/types.js";
 
 export async function admittedResetRuntime(
-  options: ConversationRuntimeOptions,
+  options: ConversationRuntimeOptions & {
+    workspace: ReturnType<typeof import("../workspace-fixture.js").createWorkspace>;
+  },
   bot: MessagingBot,
   responder: ConversationResponder,
 ) {

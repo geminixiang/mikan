@@ -43,7 +43,6 @@ test("the scheduler runs its stored occurrence and replies through the original 
   });
   let connect!: ConnectNotices;
   const runtime = createConversationRuntime({
-    workspace,
     ...runtimeServices(workspace.stateDir),
     models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
     notices: {

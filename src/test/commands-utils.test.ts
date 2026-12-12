@@ -7,7 +7,6 @@ import {
 } from "../adapters/commands/utils.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { ConversationEvent, ConversationResponder, MessagingBot } from "../runtime/types.js";
-import { createWorkspace } from "./workspace-fixture.js";
 
 interface ContextOverrides {
   privateConversation?: boolean;
@@ -53,11 +52,6 @@ function makeContext(overrides: ContextOverrides = {}): CommandContext {
     verifiedMessage: true,
     messagingInfo: { name: "slack", formattingGuide: "", channels: [], users: [] },
     services: {
-      workspace: createWorkspace({
-        root: "/tmp/no-such-working-dir",
-        stateDir: "/tmp/no-such-working-dir/state",
-      }),
-      sessionViewTokenStore: { create: () => ({ token: "tok-sv" }) },
       adminTokenStore: { create: () => ({ token: "tok-admin" }) },
     },
   };

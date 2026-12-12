@@ -409,7 +409,3 @@ export type SessionViewTokenCreateOptions = (
   sessionKey: string;
   platformUserName?: string;
 };
-
-export interface SessionViewTokenStoreLike {
-  create(options: SessionViewTokenCreateOptions): { token: string };
-}

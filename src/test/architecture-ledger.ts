@@ -17,7 +17,6 @@ export const LEDGER: LedgerCause[] = [
     reason: "Office consumers hold an Office or Workspace with selectable layout and operations",
     exit: "Office hands off only bound views and projections",
     keys: [
-      "import src/adapters/commands/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Office",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Workspace",
       "import src/adapters/slack/types.ts -> src/office/types.ts#Workspace",
@@ -164,9 +163,7 @@ export const LEDGER: LedgerCause[] = [
       "Edge views and controls sessions through Pi's session store, transcript types, run events, and runner ports",
     exit: "Edge inspects and controls sessions through Run's inspectSession and control",
     keys: [
-      "import src/adapters/commands/session-view.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/adapters/commands/types.ts -> src/harness/types.ts#CompactOutcome",
-      "import src/adapters/commands/types.ts -> src/harness/types.ts#SessionViewTokenStoreLike",
       "import src/adapters/slack/bot.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/adapters/web/session-view/portal.ts -> src/harness/types.ts#RunEventListener",
       "import src/adapters/web/session-view/portal.ts -> src/harness/types.ts#SessionViewTokenCreateOptions",

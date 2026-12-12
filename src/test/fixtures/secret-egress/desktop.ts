@@ -79,7 +79,6 @@ export async function desktopFlow(root: string, seeds: Seed[]) {
       },
       services: {
         ...runtimeServices(workspace.stateDir),
-        workspace,
         portalBaseUrl: base,
         openDesktop: () => tokenStore.bindLaunch(async () => office.key, desktop)(undefined),
       },

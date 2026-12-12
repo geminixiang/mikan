@@ -208,7 +208,6 @@ beforeEach(async () => {
   slackStartupInspect = undefined;
   slackStartupTarget = undefined;
   runtime = createConversationRuntime({
-    workspace,
     models,
     ...services,
     portalBaseUrl: "https://example.com",
@@ -290,7 +289,6 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   let connectLive!: ConnectNativeSource;
   const secure = createConversationRuntime<VerifiedInteraction, Cause>(
     {
-      workspace,
       models,
       ...services,
       runnerFactory: localRunnerFactory(workspace, models),
@@ -392,7 +390,6 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       let connectLive!: ConnectNativeSource;
       const run = createConversationRuntime<VerifiedInteraction, Cause>(
         {
-          workspace,
           models,
           ...services,
           runnerFactory: async (options) => {

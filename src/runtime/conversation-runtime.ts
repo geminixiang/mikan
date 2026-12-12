@@ -207,8 +207,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       ),
     );
     this.commandServices = {
-      workspace: options.workspace,
-      sessionViewTokenStore: options.sessionViewTokenStore,
       adminTokenStore: options.adminTokenStore,
       portalBaseUrl: options.portalBaseUrl,
       runtime: {

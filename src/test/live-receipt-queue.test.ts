@@ -69,7 +69,6 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   const inputs: string[] = [];
   const runtime = createConversationRuntime(
     {
-      workspace,
       ...runtimeServices(workspace.stateDir),
       models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
       runnerFactory: async ({ address }) => ({

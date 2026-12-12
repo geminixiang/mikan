@@ -148,7 +148,6 @@ describe("queued message provider context", () => {
     const { models, faux } = createFauxModels();
     const workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
     const runtime = createConversationRuntime({
-      workspace,
       models,
       ...runtimeServices(workspace.stateDir),
       runnerFactory: localRunnerFactory(workspace, models),

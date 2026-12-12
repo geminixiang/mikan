@@ -1,4 +1,3 @@
-import { SessionStore } from "../../sessions/session-store.js";
 import { commandForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler } from "./types.js";
 import { portalNotConfiguredLines, replySummaryPrivately } from "./utils.js";
@@ -21,8 +20,8 @@ export class SessionViewCommandHandler implements CommandHandler {
       return true;
     }
 
-    const office = context.services.workspace.office(context.address);
-    if (!(await SessionStore.exists(office, context.sessionKey))) {
+    const url = context.services.issueSessionLink?.();
+    if (!url) {
       await replySummaryPrivately(context, "Session", [
         "目前還沒有可查看的 session。",
         "先和機器人對話一次，建立 session 後再試。",
@@ -30,24 +29,7 @@ export class SessionViewCommandHandler implements CommandHandler {
       return true;
     }
 
-    const platformUser = context.bot
-      .getMessagingInfo()
-      .users.find((user) => user.id === context.platformUserId);
-    const platformUserName = platformUser?.userName || platformUser?.displayName;
-
-    const token = context.services.sessionViewTokenStore.create({
-      platform: context.platform,
-      platformUserId: context.platformUserId,
-      conversationId: context.conversationId,
-      sessionKey: context.sessionKey,
-      office,
-      platformUserName,
-    });
-
-    await replySummaryPrivately(context, "Session", [
-      `${context.services.portalBaseUrl}/session?token=${token.token}`,
-      "Expires: 24 hours",
-    ]);
+    await replySummaryPrivately(context, "Session", [url, "Expires: 24 hours"]);
     return true;
   }
 }

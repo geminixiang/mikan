@@ -98,7 +98,6 @@ export async function portalFlow(root: string, seeds: Seed[]) {
   let connect!: ConnectNativeSource, run: (() => Promise<void>) | undefined;
   const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
     {
-      workspace,
       models,
       ...services,
       runnerFactory: localRunnerFactory(workspace, models),
@@ -197,7 +196,20 @@ export async function portalFlow(root: string, seeds: Seed[]) {
         setTyping: async () => {},
         setWorking: async () => {},
       },
-      services: { workspace, portalBaseUrl: base, ...services },
+      services: {
+        portalBaseUrl: base,
+        adminTokenStore: services.adminTokenStore,
+        issueSessionLink: () =>
+          base +
+          "/session?token=" +
+          services.sessionViewTokenStore.create({
+            office,
+            sessionKey: "D1",
+            platform: "slack",
+            conversationId: "D1",
+            platformUserId: "U1",
+          }).token,
+      },
     });
     const session = capture("session", reply);
     requireWitness(

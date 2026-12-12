@@ -2,14 +2,13 @@ import type { Person } from "../../identity/types.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
-import type { Workspace } from "../../office/types.js";
 import type {
   HandleCompactCommandOptions,
   MessagingInfo,
   MessagingBot,
   RunnerCacheControl,
 } from "../../runtime/types.js";
-import type { CompactOutcome, SessionViewTokenStoreLike } from "../../harness/types.js";
+import type { CompactOutcome } from "../../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../../office/types.js";
 import type { AdminTokenCreateOptions } from "../web/admin/types.js";
 
@@ -54,9 +53,7 @@ export interface CommandServices {
     applyModel(provider: string, model: string, thinkingLevel?: ModelThinkingLevel): boolean;
     autoReply(): "on" | "off" | "jev";
   };
-  workspace: Workspace;
   runtime?: CommandRuntimeBridge;
-  sessionViewTokenStore: SessionViewTokenStoreLike;
   openDesktop?(): Promise<{ token: string } | "outdated-image" | "stopped">;
   adminTokenStore: AdminTokenStoreLike;
   portalBaseUrl?: string;

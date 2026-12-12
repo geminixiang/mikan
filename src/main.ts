@@ -716,7 +716,6 @@ const registeredTicks = new Set<NodeJS.Timeout>();
 let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
-    workspace,
     models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
     bindGithubIssue: githubPolicy
