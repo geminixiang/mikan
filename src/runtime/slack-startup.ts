@@ -56,6 +56,8 @@ export function installSlackStartup(
           const view = scope.officeView();
           const check = () => current(scope.sessionStorage());
           if (!(await check())) return;
+          await reply("Restarted; continuing");
+          if (!(await check())) return;
           return execute(
             {
               address: view.address,

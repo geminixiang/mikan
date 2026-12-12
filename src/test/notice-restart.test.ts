@@ -131,6 +131,29 @@ test("Run restores pending notices even without a producer file or an in-memory 
   await next.queue[0]!();
   expect(executions).toEqual(["event:pending"]);
 });
+test("two legacy one-shots at one filename each reach the queue once", async () => {
+  const { office, boot } = fixture();
+  const dir = join(office.stateDir, "events");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const at of ["2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"]) {
+    writeFileSync(
+      join(dir, "same.json"),
+      JSON.stringify({
+        type: "one-shot",
+        platform: "slack",
+        conversationId: "C1",
+        text: "same",
+        at,
+      }),
+      { mode: 0o600 },
+    );
+    const run = boot();
+    run.scheduler.start();
+    run.scheduler.start();
+    expect(run.queue).toHaveLength(1);
+    await run.queue[0]!();
+  }
+});
 test("two ticks of one periodic registration are different fires", async () => {
   vi.useFakeTimers();
   try {

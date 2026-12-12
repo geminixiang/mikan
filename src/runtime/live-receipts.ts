@@ -250,7 +250,7 @@ function registeredWorkTools(
 interface PersonalEffect {
   run: ReceiptRun;
   action: string;
-  generation: string;
+  readGeneration(): string | undefined;
   input: NonNullable<ReturnType<typeof canonicalActionInput>>;
   signal?: AbortSignal;
   current(): boolean;
@@ -267,15 +267,15 @@ export function personalActionKernel(
     installPrivateSelection: selections.installPrivateSelection,
     readEffectGeneration(effect: object) {
       const entry = effects.get(effect);
-      return entry?.current() ? entry.generation : undefined;
+      return entry?.current() ? entry.readGeneration() : undefined;
     },
     claimEffect(effect: object, work: object, action: string, version: string) {
       const e = effects.get(effect);
       return e &&
         e.run === work &&
         e.action === action &&
-        e.generation === version &&
         e.current() &&
+        e.readGeneration() === version &&
         e.claim()
         ? { input: e.input, signal: e.signal }
         : undefined;
@@ -327,7 +327,7 @@ export function personalActionKernel(
                 effects.set(effect, {
                   run,
                   action: id,
-                  generation: action.grantGeneration,
+                  readGeneration: receipt.readGeneration,
                   input,
                   signal,
                   current,

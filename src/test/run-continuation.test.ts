@@ -239,10 +239,11 @@ test("all tasks are pinned before enumeration yields its first transcript", asyn
   }
 });
 
-test.each(["accepted", "full", "closed", "settled"] as const)(
+test.each(["accepted", "full", "closed", "settled", "settled during notice"] as const)(
   "ready queue %s cannot substitute a Slack continuation or reply",
   async (scenario) => {
-    const outcome = scenario === "settled" ? "accepted" : scenario;
+    const outcome =
+      scenario === "settled" || scenario === "settled during notice" ? "accepted" : scenario;
     const env = setup();
     env.office.ensure();
     const key = "C123:1.000001";
@@ -266,6 +267,15 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
         },
         reply: async (text) => {
           replies.push(route.sessionKey + ":" + text);
+          if (scenario === "settled during notice") {
+            const store = await SessionStore.open(env.office, key);
+            try {
+              env.faux.setResponses([fauxAssistantMessage("finished")]);
+              await env.wrap(store).continueInterrupted();
+            } finally {
+              await store.close();
+            }
+          }
         },
       };
     };
@@ -308,6 +318,7 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
             env.office.address.conversationId,
           ]);
           launch.release();
+          expect(replies).toEqual([key + ":Restarted; continuing"]);
           messages.push(message);
           await responder.respond("answer");
           return { stopReason: "stop" };
@@ -338,7 +349,7 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
         });
         expect(messages[0]).not.toHaveProperty("personal");
         expect(messages[0]?.taskFence).toBeUndefined();
-        expect(replies).toEqual([key + ":answer"]);
+        expect(replies).toEqual([key + ":Restarted; continuing", key + ":answer"]);
         const delivered = messages[0]!;
         await expect(
           new ActorExecutionResolver(undefined).resolve({
@@ -347,7 +358,12 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
             userId: delivered.userId,
           }),
         ).rejects.toThrow();
-      } else expect(messages).toEqual([]);
+      } else {
+        expect(messages).toEqual([]);
+        expect(replies).toEqual(
+          scenario === "settled during notice" ? [key + ":Restarted; continuing"] : [],
+        );
+      }
       expect(admissions).toBe(outcome === "accepted" ? 1 : 0);
     } finally {
       await runtime.shutdown();

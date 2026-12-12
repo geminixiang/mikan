@@ -16,7 +16,7 @@ interface Scheduled {
   address: OfficeAddress;
   filename: string;
   registrationId: string;
-  file: Pick<ReturnType<typeof registeredEventFile>, "current" | "retire">;
+  file: Pick<ReturnType<typeof registeredEventFile>, "current" | "retire" | "registeredTime">;
   event: MikanEvent;
   timer?: NodeJS.Timeout;
   cron?: Cron;
@@ -51,7 +51,7 @@ export class EventScheduler implements EventScheduleSink {
         this.#scheduleRecord(
           address,
           { filename, payload, size: 0, mtimeMs: 0 },
-          registrationId ?? "legacy",
+          registrationId ?? file.identity,
           file,
         );
         loaded++;
@@ -203,7 +203,13 @@ export class EventScheduler implements EventScheduleSink {
       thread: undefined,
       kind: "scheduled",
       occurrence: eventRunId(filename),
-      fireId: JSON.stringify([filename, entry.registrationId, tick]),
+      fireId: JSON.stringify([
+        entry.registrationId,
+        tick ??
+          (event.type === "one-shot"
+            ? new Date(event.at).toISOString()
+            : entry.file.registeredTime),
+      ]),
     });
     void deliver({ kind: "scheduled", text: buildEventPrompt(event) })
       .then((outcome) => {

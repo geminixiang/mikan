@@ -560,6 +560,24 @@ test.each(
   },
 );
 
+test.each(["change", "delete"])("%s of the exact prepared receipt prevents a claim", (fault) => {
+  const work = boot().start(receipt)!;
+  const effect = work.stagePersonalOperation(17, "example.read", "original", "{}")!;
+  const other = work.stagePersonalOperation(18, "example.read", "original", "{}")!;
+  const db = new DatabaseSync(path());
+  try {
+    db.exec(
+      fault === "delete"
+        ? "DELETE FROM personal_effects WHERE task=17"
+        : "UPDATE personal_effects SET generation='substitute' WHERE task=17",
+    );
+    expect(effect.claim()).toBe(false);
+    expect(other.claim()).toBe(true);
+    expect(effect.readGeneration()).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
 test("an ambiguous personal operation cannot dispatch again after restart or grant rotation", () => {
   const first = boot();
   const work = first.start(receipt)!;

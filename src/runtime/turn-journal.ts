@@ -410,12 +410,21 @@ function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
           .get(work, task, action, generation, input)?.receipt;
       });
       if (typeof receipt !== "string") return undefined;
+      const binding = [receipt, work, task, action, generation, input];
+      const match = "receipt=? AND work=? AND task=? AND action=? AND generation=? AND input=?";
       const advance = (before: string, after: string) =>
         current() &&
         db
-          .prepare("UPDATE personal_effects SET state=? WHERE receipt=? AND state=?")
-          .run(after, receipt, before).changes === 1;
+          .prepare(`UPDATE personal_effects SET state=? WHERE ${match} AND state=?`)
+          .run(after, ...binding, before).changes === 1;
       return Object.freeze({
+        readGeneration() {
+          if (!current()) return undefined;
+          const stored = db
+            .prepare(`SELECT generation FROM personal_effects WHERE ${match} AND state='prepared'`)
+            .get(...binding)?.generation;
+          return typeof stored === "string" ? stored : undefined;
+        },
         claim: () => advance("prepared", "claimed"),
         acknowledge: () => advance("claimed", "acknowledged"),
       });

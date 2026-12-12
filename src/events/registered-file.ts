@@ -119,6 +119,7 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
       if (!matches(named)) throw new Error("Schedule record changed");
       return Object.freeze({
         content,
+        registeredTime: new Date(Number(before.mtimeMs)).toISOString(),
         identity: `${before.dev}:${before.ino}:${before.ctimeNs}`,
         current() {
           try {
