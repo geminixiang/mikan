@@ -36,6 +36,7 @@ export class ActorExecutionResolver {
     const ensureReady = async () => {
       const current = read();
       await this.provisioner?.provision(key, {
+        projection: handle,
         mounts: [...current.mounts],
         conversationId: context.address.conversationId,
       });
