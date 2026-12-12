@@ -508,6 +508,11 @@ export class TelegramMessagingBot implements MessagingBot {
     const tapped = tappedSuggestedReplyOf(query);
     const tappedMessage = query.message;
     if (!tapped || !tappedMessage || !query.id?.trim()) return;
+    if (
+      tappedMessage.chat.type === "private" &&
+      (query.from.is_bot !== false || query.from.id !== tappedMessage.chat.id)
+    )
+      return;
     const nativeId = telegramOccurrence(update, tappedMessage.message_id);
     if (this.#publicReceipt && !nativeId) return;
 

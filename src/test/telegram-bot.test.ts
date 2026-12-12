@@ -854,6 +854,35 @@ describe("Telegram suggested replies", () => {
     ]);
   });
 
+  test.each(["foreign sender", "bot sender", "matching human"])(
+    "an ordinary private tap from a %s",
+    async (source) => {
+      const answerCallbackQuery = vi.fn().mockResolvedValue(true);
+      const editMessageReplyMarkup = vi.fn().mockResolvedValue(true);
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace, {
+        answerCallbackQuery,
+        editMessageReplyMarkup,
+      });
+      const peer = 7;
+      const keyboard = suggestedReplyKeyboard(["Draft again"], String(peer))!;
+      const sender = {
+        ...bob,
+        id: source === "foreign sender" ? 8 : peer,
+        is_bot: source === "bot sender",
+      };
+      await client.deliverCallbackQuery(tapOn(privateChat(peer), keyboard, 0, sender));
+      await bot.stop();
+      const accepted = source === "matching human";
+      expect(answerCallbackQuery).toHaveBeenCalledWith("cb-1");
+      expect(handler.handleEvent).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(editMessageReplyMarkup).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(
+        existsSync(workspace.office(createOfficeAddress("telegram", String(peer))).logPath),
+      ).toBe(accepted);
+    },
+  );
+
   test("a tap in a group becomes the tapping person's message in the session it natively replies in", async () => {
     const answerCallbackQuery = vi.fn().mockResolvedValue(true);
     const editMessageReplyMarkup = vi.fn().mockResolvedValue(true);
