@@ -1,8 +1,22 @@
-import { spawnSync } from "node:child_process";
-import { closeSync, fstatSync } from "node:fs";
-import { extname } from "node:path";
-import { checkDirectoryBinding, openDirectoryNoLinks } from "./directory-descriptor.js";
-import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants as C,
+  fstatSync,
+  fsyncSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import {
+  checkDirectoryBinding,
+  descriptorDirectory,
+  openDirectoryNoLinks,
+} from "./directory-descriptor.js";
 import type { OwnedFileRead, OwnedFileWrite, OwnedFileAppend } from "./types.js";
 
 type Mode = "read" | "writeAtomic" | "append";
@@ -12,84 +26,232 @@ interface Rule {
   readonly maxBytes: number;
   readonly createOnly?: boolean;
 }
-const worker = fileURLToPath(
-  new URL(`./owned-file-io${extname(import.meta.url)}`, import.meta.url),
-);
-function privateRoot(root: string) {
-  const fd = openDirectoryNoLinks(root);
-  const info = fstatSync(fd);
-  if (info.uid === process.getuid?.() && (info.mode & 0o077) === 0) return fd;
-  closeSync(fd);
-  throw new Error("File root is not private");
+interface BindOptions {
+  readonly staging?: string;
+  readonly guestShared?: boolean;
 }
+interface Pinned {
+  readonly root: string;
+  readonly fd: number;
+  readonly forbidden: number;
+}
+const SEGMENT = /^\w[\w.-]*$/;
+const MAX_BYTES = 1024 * 1024 * 1024;
+const DIRECTORY = C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW;
 
-export function bindOwnedFiles(root: string, rules: readonly Rule[], privateStagingRoot?: string) {
-  const permissions = new Map<string, Rule>();
-  for (const rule of rules) {
-    if (
-      !/^\w[\w.-]*$/.test(rule.ref) ||
-      permissions.has(rule.ref) ||
-      (rule.createOnly &&
-        (!privateStagingRoot ||
-          !rule.modes.includes("writeAtomic") ||
-          rule.modes.includes("append"))) ||
-      !Number.isSafeInteger(rule.maxBytes) ||
-      rule.maxBytes < 0 ||
-      rule.maxBytes > 4 * 1024 * 1024
-    )
-      throw new Error("Invalid Vault file policy");
-    permissions.set(rule.ref, { ...rule, modes: [...rule.modes] });
-  }
-  const fd = privateRoot(root);
-  let staging: number | undefined;
+function isMissing(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+function owned(fd: number, kind: "directory" | "file", forbidden: number) {
+  const st = fstatSync(fd);
+  if (
+    (kind === "directory" ? !st.isDirectory() : !st.isFile() || st.nlink !== 1) ||
+    st.uid !== process.getuid?.() ||
+    (st.mode & forbidden) !== 0
+  )
+    throw new Error("Owned file storage is not private");
+  return st;
+}
+function pin(root: string, forbidden: number): Pinned {
+  const fd = openDirectoryNoLinks(root);
   try {
-    if (privateStagingRoot) staging = privateRoot(privateStagingRoot);
+    owned(fd, "directory", forbidden);
+    return { root, fd, forbidden };
   } catch (error) {
     closeSync(fd);
     throw error;
   }
+}
+function openLeaf(path: string, flags: number) {
+  try {
+    return openSync(path, flags | C.O_NOFOLLOW | C.O_NONBLOCK, 0o600);
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+    throw error;
+  }
+}
+function writeAll(file: number, bytes: Uint8Array) {
+  for (let n = 0; n < bytes.byteLength;) n += writeSync(file, bytes, n);
+  fsyncSync(file);
+}
+function stage(dir: string, bytes: Uint8Array) {
+  const temp = `${dir}/.mint-${randomUUID()}`;
+  const file = openSync(temp, C.O_CREAT | C.O_EXCL | C.O_WRONLY | C.O_NOFOLLOW, 0o600);
+  try {
+    writeAll(file, bytes);
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  } finally {
+    closeSync(file);
+  }
+  return temp;
+}
+function compile(rules: readonly Rule[], options: BindOptions) {
+  return rules.map((rule) => {
+    const pattern = rule.ref.split("/");
+    if (
+      !pattern.every((part) => part === "*" || SEGMENT.test(part)) ||
+      rules.some((other) => other !== rule && other.ref === rule.ref) ||
+      (rule.createOnly &&
+        (!options.staging ||
+          !rule.modes.includes("writeAtomic") ||
+          rule.modes.includes("append"))) ||
+      !Number.isSafeInteger(rule.maxBytes) ||
+      rule.maxBytes < 0 ||
+      rule.maxBytes > MAX_BYTES
+    )
+      throw new Error("Invalid owned file policy");
+    return Object.freeze({ ...rule, pattern, modes: [...rule.modes] });
+  });
+}
+function walk<T>(
+  pinned: Pinned,
+  parts: readonly string[],
+  create: boolean,
+  operate: (dir: number, leaf: string) => T,
+): T | undefined {
+  checkDirectoryBinding(pinned.root, pinned.fd);
+  owned(pinned.fd, "directory", pinned.forbidden);
+  const held: number[] = [];
+  try {
+    let dir = pinned.fd;
+    for (const part of parts.slice(0, -1)) {
+      const path = `${descriptorDirectory(dir)}/${part}`;
+      let next: number;
+      try {
+        next = openSync(path, DIRECTORY);
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+        if (!create) return undefined;
+        mkdirSync(path, { mode: 0o700 });
+        next = openSync(path, DIRECTORY);
+      }
+      held.push(next);
+      owned(next, "directory", pinned.forbidden);
+      dir = next;
+    }
+    return operate(dir, parts.at(-1)!);
+  } finally {
+    for (const each of held) closeSync(each);
+  }
+}
+function readLeaf(path: string, limit: number, forbidden: number) {
+  const file = openLeaf(path, C.O_RDONLY);
+  if (file === undefined) return undefined;
+  try {
+    const { size } = owned(file, "file", forbidden);
+    if (size > limit) throw new Error("Owned file read limit exceeded");
+    const bytes = Buffer.alloc(size);
+    for (let n = 0; n < size;) {
+      const got = readSync(file, bytes, n, size - n, n);
+      if (!got) throw new Error("Owned file truncated");
+      n += got;
+    }
+    return bytes;
+  } finally {
+    closeSync(file);
+  }
+}
+function appendLeaf(path: string, bytes: Uint8Array, limit: number, forbidden: number) {
+  const file = openSync(
+    path,
+    C.O_WRONLY | C.O_APPEND | C.O_CREAT | C.O_NOFOLLOW | C.O_NONBLOCK,
+    0o600,
+  );
+  try {
+    if (owned(file, "file", forbidden).size + bytes.byteLength > limit)
+      throw new Error("Owned file append limit exceeded");
+    writeAll(file, bytes);
+  } finally {
+    closeSync(file);
+  }
+}
+function replaceLeaf(
+  dir: string,
+  leaf: string,
+  bytes: Uint8Array,
+  staging: Pinned | undefined,
+  forbidden: number,
+) {
+  const target = `${dir}/${leaf}`;
+  const existing = openLeaf(target, C.O_RDONLY);
+  if (existing !== undefined) {
+    try {
+      owned(existing, "file", forbidden);
+    } finally {
+      closeSync(existing);
+    }
+  }
+  if (staging) {
+    checkDirectoryBinding(staging.root, staging.fd);
+    const temp = stage(descriptorDirectory(staging.fd), bytes);
+    try {
+      linkSync(temp, target);
+    } finally {
+      unlinkSync(temp);
+    }
+    return;
+  }
+  const temp = stage(dir, bytes);
+  try {
+    renameSync(temp, target);
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  }
+}
+
+export function bindOwnedFiles(root: string, rules: readonly Rule[], options: BindOptions = {}) {
+  const permissions = compile(rules, options);
+  const pinned = pin(root, options.guestShared ? 0o022 : 0o077);
+  let staging: Pinned | undefined;
+  try {
+    if (options.staging) staging = pin(options.staging, 0o077);
+  } catch (error) {
+    closeSync(pinned.fd);
+    throw error;
+  }
   let closed = false;
-  function run(ref: string, mode: Mode, input?: Uint8Array) {
-    const rule = permissions.get(ref);
-    if (closed || !rule?.modes.includes(mode) || (input?.byteLength ?? 0) > rule.maxBytes)
-      throw new Error("Vault file operation not permitted");
-    const create = rule.createOnly && mode === "writeAtomic";
-    checkDirectoryBinding(root, fd);
-    if (create && privateStagingRoot && staging !== undefined)
-      checkDirectoryBinding(privateStagingRoot, staging);
-    const child = spawnSync(
-      process.execPath,
-      [worker, ref, create ? "create" : mode, String(rule.maxBytes)],
-      {
-        cwd: "/",
-        env: {},
-        input,
-        stdio: ["pipe", "pipe", "pipe", fd, create ? staging : undefined],
-        maxBuffer: Math.max(rule.maxBytes, 8192),
-        timeout: 10000,
-      },
-    );
-    if (child.status === 3 && mode === "read") return undefined;
-    if (child.error || child.status !== 0) throw new Error("Vault file operation failed");
-    return child.stdout;
+  function run<T>(ref: string, mode: Mode, operate: (dir: string, leaf: string, rule: Rule) => T) {
+    const parts = ref.split("/");
+    const rule = parts.every((part) => SEGMENT.test(part))
+      ? permissions.find(
+          ({ pattern }) =>
+            pattern.length === parts.length &&
+            pattern.every((part, index) => part === "*" || part === parts[index]),
+        )
+      : undefined;
+    if (closed || !rule?.modes.includes(mode))
+      throw new Error("Owned file operation not permitted");
+    return walk(pinned, parts, mode !== "read", (dir, leaf) => {
+      const result = operate(descriptorDirectory(dir), leaf, rule);
+      if (mode !== "read") fsyncSync(dir);
+      return result;
+    });
   }
   const files: OwnedFileRead & OwnedFileWrite & OwnedFileAppend = Object.freeze({
-    read: (ref: string) => run(ref, "read"),
-    writeAtomic: (ref: string, bytes: Uint8Array) => {
-      run(ref, "writeAtomic", bytes);
-    },
-    append: (ref: string, bytes: Uint8Array) => {
-      run(ref, "append", bytes);
-    },
+    read: (ref: string) =>
+      run(ref, "read", (dir, leaf, rule) =>
+        readLeaf(`${dir}/${leaf}`, rule.maxBytes, pinned.forbidden),
+      ),
+    writeAtomic: (ref: string, bytes: Uint8Array) =>
+      run(ref, "writeAtomic", (dir, leaf, rule) => {
+        if (bytes.byteLength > rule.maxBytes) throw new Error("Owned file write limit exceeded");
+        replaceLeaf(dir, leaf, bytes, rule.createOnly ? staging : undefined, pinned.forbidden);
+      }),
+    append: (ref: string, bytes: Uint8Array) =>
+      run(ref, "append", (dir, leaf, rule) =>
+        appendLeaf(`${dir}/${leaf}`, bytes, rule.maxBytes, pinned.forbidden),
+      ),
   });
   return {
     files,
     close() {
-      if (!closed) {
-        closed = true;
-        closeSync(fd);
-        if (staging !== undefined) closeSync(staging);
-      }
+      if (closed) return;
+      closed = true;
+      closeSync(pinned.fd);
+      if (staging) closeSync(staging.fd);
     },
   };
 }

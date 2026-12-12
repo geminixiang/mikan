@@ -9,6 +9,7 @@ import {
   renameSync,
   mkdirSync,
   statSync,
+  chmodSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,7 +57,7 @@ test("a create-only receipt leaf cannot replace an existing publication", () => 
   const pin = bindOwnedFiles(
     root,
     [{ ref: "attachment", modes: ["writeAtomic"], maxBytes: 32, createOnly: true }],
-    staging,
+    { staging },
   );
   onTestFinished(pin.close);
   pin.files.writeAtomic("attachment", Buffer.from("original"));
@@ -82,4 +83,70 @@ test("replacing the root cannot retarget a live port", () => {
   writeFileSync(join(root, "journal"), "replacement", { mode: 0o600 });
   expect(() => files.writeAtomic("journal", Buffer.from("changed"))).toThrow();
   expect(readFileSync(join(root, "journal"), "utf8")).toBe("replacement");
+});
+
+function tree(options: { guestShared?: boolean } = {}) {
+  const base = mkdtempSync(join(realpathSync(tmpdir()), "mikan-tree-"));
+  onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "root");
+  mkdirSync(root, { mode: options.guestShared ? 0o755 : 0o700 });
+  const pin = bindOwnedFiles(
+    root,
+    [{ ref: "offices/*/log", modes: ["read", "append", "writeAtomic"], maxBytes: 64 }],
+    options,
+  );
+  onTestFinished(pin.close);
+  return { base, root, files: pin.files };
+}
+
+test("a pattern grants one safe segment per wildcard and creates private parents", () => {
+  const { root, files } = tree();
+  files.append("offices/a/log", Buffer.from("one\n"));
+  files.append("offices/a/log", Buffer.from("two\n"));
+  expect(files.read("offices/a/log")?.toString()).toBe("one\ntwo\n");
+  expect(statSync(join(root, "offices", "a")).mode & 0o777).toBe(0o700);
+  expect(files.read("offices/b/log")).toBeUndefined();
+  for (const ref of [
+    "offices/../log",
+    "offices/a/../b/log",
+    "offices/a/b/log",
+    "offices//log",
+    "/offices/a/log",
+    "offices/.a/log",
+    "other/a/log",
+  ])
+    expect(() => files.append(ref, Buffer.from("x"))).toThrow();
+});
+
+test("an intermediate symlink to another office cannot be followed", () => {
+  const { root, files } = tree();
+  files.append("offices/victim/log", Buffer.from("victim\n"));
+  symlinkSync(join(root, "offices", "victim"), join(root, "offices", "attacker"));
+  expect(() => files.read("offices/attacker/log")).toThrow();
+  expect(() => files.append("offices/attacker/log", Buffer.from("x"))).toThrow();
+  expect(readFileSync(join(root, "offices", "victim", "log"), "utf8")).toBe("victim\n");
+});
+
+test.each([0o777, 0o775])(
+  "an intermediate directory writable by others (%o) is refused",
+  (mode) => {
+    const { root, files } = tree();
+    files.append("offices/a/log", Buffer.from("x"));
+    chmodSync(join(root, "offices", "a"), mode);
+    expect(() => files.read("offices/a/log")).toThrow();
+    expect(() => files.append("offices/a/log", Buffer.from("y"))).toThrow();
+  },
+);
+
+test("a guest-shared root accepts 0755 but still refuses group or world write", () => {
+  const { root, files } = tree({ guestShared: true });
+  files.append("offices/a/log", Buffer.from("x"));
+  expect(files.read("offices/a/log")?.toString()).toBe("x");
+  chmodSync(root, 0o777);
+  expect(() => files.read("offices/a/log")).toThrow();
+  const writable = join(mkdtempSync(join(realpathSync(tmpdir()), "mikan-open-")), "root");
+  onTestFinished(() => rmSync(join(writable, ".."), { recursive: true, force: true }));
+  mkdirSync(writable, { mode: 0o777 });
+  chmodSync(writable, 0o777);
+  expect(() => bindOwnedFiles(writable, [], { guestShared: true })).toThrow();
 });
