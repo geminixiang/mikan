@@ -19,20 +19,12 @@ export async function processMessageIntake<TEvent extends NativeEvent>(
     assertSessionKeyBelongsToConversation(options.eventBase.sessionKey, conversationId);
   }
   if (matchMagicWord(options.magicWord.text ?? options.eventBase.text) === "stop") {
-    options.log?.({ ...options.logEntryBase, attachments: [] });
     await handleStopMagicWord(options);
     return "magic-word";
   }
 
   if (!options.addressed) {
-    options.log?.({ ...options.logEntryBase, attachments: [] });
     return "not-triggered";
-  }
-
-  function prepareEvent(attachments: NonNullable<NativeEvent["attachments"]>): TEvent {
-    const event = { ...options.eventBase, attachments } as TEvent;
-    options.log?.({ ...options.logEntryBase, attachments });
-    return event;
   }
 
   async function rejectedWhileBusy(): Promise<boolean> {
@@ -42,7 +34,7 @@ export async function processMessageIntake<TEvent extends NativeEvent>(
     return true;
   }
 
-  function dispatch(_event: TEvent): Promise<void> {
+  function dispatch(): Promise<void> {
     return options.commitPublic ? options.commitPublic() : Promise.resolve();
   }
 
@@ -63,16 +55,16 @@ export async function processMessageIntake<TEvent extends NativeEvent>(
 
   if (options.deferAttachmentsUntilRun) {
     admit(async () => {
-      const event = prepareEvent(await options.processAttachments());
+      await options.processAttachments();
       if (options.busyPolicy === "reject" && (await rejectedWhileBusy())) return;
-      return dispatch(event);
+      return dispatch();
     });
     return "enqueued";
   }
 
-  const event = prepareEvent(await options.processAttachments());
+  await options.processAttachments();
   if (options.busyPolicy === "reject" && (await rejectedWhileBusy())) return "rejected-busy";
-  admit(() => dispatch(event));
+  admit(dispatch);
   return "enqueued";
 }
 

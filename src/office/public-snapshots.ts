@@ -15,14 +15,27 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { officeKey, isOfficeKey } from "./index.js";
+import { OfficeRegistry, officeKey, isOfficeKey } from "./index.js";
 import { recordPlatformChannelKind } from "./projection.js";
 import type { Workspace, OfficeAddress, PlatformChannelKind } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
+import { nativeIntake } from "./native-intake.js";
+import { githubIntake } from "./github-intake.js";
+import { slackIntakeChat } from "./intake-chat.js";
+import { pinOfficeChat } from "./chat-file.js";
+import type { ConversationLogMessage } from "./types.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
 import { publicSnapshotMount } from "./mount-plan.js";
 
+interface HistoryListing {
+  installation: string;
+  channels: readonly {
+    id: string;
+    kind: "direct" | "shared";
+    fetch(): Promise<readonly ConversationLogMessage[]>;
+  }[];
+}
 interface Visibility {
   listedKind(channel: string): PlatformChannelKind | undefined;
   installation: string;
@@ -48,6 +61,7 @@ interface DirectFacts {
   kind: string;
 }
 interface Binding {
+  login?: string;
   kind: "direct" | "shared";
   office: OfficeAddress;
   installation: string;
@@ -89,6 +103,7 @@ function readBinding(path: string, key: string): Binding | undefined {
   }
 }
 function bindFirst(path: string, key: string, record: Binding) {
+  if (record.office.platform === "github") return false;
   if (!readBinding(path, key)) {
     const tmp = join(path, randomUUID());
     writeFileSync(tmp, JSON.stringify(record), { flag: "wx", mode: 0o600 });
@@ -157,49 +172,136 @@ function refreshListedKind(workspace: Workspace, binding: Binding, verifier?: Vi
     recordPlatformChannelKind(workspace.office(binding.office), kind);
 }
 interface GithubReceipt {
+  login: string;
   conversation: string;
   installation: string;
   control: boolean;
 }
-function githubParticipation(registry: string, check: () => void) {
+function githubParticipation(stateDir: string, check: () => void) {
   return <H extends object>(lookup: (receipt: H) => GithubReceipt | undefined) =>
     function inspect(receipt: H) {
       const facts = lookup(receipt);
       if (arguments.length !== 1 || !facts?.installation) return;
       check();
       const office = { platform: "github" as const, conversationId: facts.conversation };
-      const key = officeKey(office);
-      const existing = readBinding(registry, key);
-      if (existing && (existing.kind !== "shared" || existing.installation !== facts.installation))
-        return;
+      const id = Number(facts.installation);
+      if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== facts.installation) return;
+      const existing = new OfficeRegistry(stateDir)
+        .getOffices()
+        .find((r) => r.platform === "github" && r.conversationId === office.conversationId);
+      if (existing?.login && existing.installation !== id) return;
       return Object.freeze({
-        participating: !!existing,
+        participating: existing?.installation === id,
         admit() {
           if (arguments.length || lookup(receipt) !== facts) return false;
           check();
           if (facts.control) {
-            const current = readBinding(registry, key);
-            return (
-              !current || (current.kind === "shared" && current.installation === facts.installation)
-            );
+            const row = new OfficeRegistry(stateDir)
+              .getOffices()
+              .find((r) => r.platform === "github" && r.conversationId === office.conversationId);
+            return !row?.login || row.installation === id;
           }
-          return bindFirst(registry, key, {
-            office,
-            kind: "shared",
-            installation: facts.installation,
-          });
+          return new OfficeRegistry(stateDir).bindGithub(office, id, facts.login);
         },
       });
     };
 }
-export function publicOfficeSnapshots(
-  workspace: Workspace,
-  install: Parameters<typeof storedOfficeRecords>[1],
-) {
-  const registry = join(workspace.stateDir, "office-installations");
-  const check = pinRegistry(registry);
-  const verifiers = new Map<string, Visibility>();
-  async function capture(viewer: OfficeAddress, installation: string) {
+function officeHistory(workspace: Workspace, registry: string, check: () => void) {
+  function historyHandles(source: () => HistoryListing | undefined, joined: boolean) {
+    return async function* () {
+      const listing = source();
+      if (!listing?.installation) return;
+      for (const channel of listing.channels) {
+        const address = { platform: "slack", conversationId: channel.id } as const;
+        const key = officeKey(address);
+        function matches() {
+          check();
+          const binding = readBinding(registry, key);
+          return binding?.installation === listing?.installation && binding?.kind === channel.kind;
+        }
+        if (joined) {
+          check();
+          if (
+            !bindFirst(registry, key, {
+              office: address,
+              installation: listing.installation,
+              kind: channel.kind,
+            })
+          )
+            continue;
+          workspace.office(address).ensure();
+        }
+        if (!matches()) continue;
+        const file = pinOfficeChat(workspace.root, address);
+        let active = true;
+        try {
+          yield Object.freeze({
+            async appendFetched() {
+              if (arguments.length || !active || !matches())
+                throw new Error("Invalid history operation");
+              active = false;
+              const lines = await channel.fetch();
+              if (!matches()) throw new Error("Stale history binding");
+              const seen = new Set<string>();
+              for (const raw of file.read().split("\n")) {
+                try {
+                  const ts = JSON.parse(raw).ts;
+                  if (typeof ts === "string") seen.add(ts);
+                } catch {
+                  continue;
+                }
+              }
+              let count = 0;
+              for (const entry of lines) {
+                if (!entry.ts || seen.has(entry.ts)) continue;
+                file.append(`${JSON.stringify(entry)}\n`);
+                seen.add(entry.ts);
+                count++;
+              }
+              return count;
+            },
+          });
+        } finally {
+          active = false;
+          file.close();
+        }
+      }
+    };
+  }
+  return {
+    installHistory: (source: () => HistoryListing | undefined) => historyHandles(source, false),
+    installJoinedHistory: (source: () => HistoryListing | undefined) =>
+      historyHandles(source, true),
+  };
+}
+
+function intakeInstallation(registry: string, check: () => void) {
+  return (
+    office: OfficeAddress,
+    installation: string,
+    kind: "direct" | "shared" = "shared",
+    login?: string,
+  ) => {
+    check();
+    const key = officeKey(office);
+    if (!installation || !bindFirst(registry, key, { office, installation, kind, login }))
+      return undefined;
+    return () => {
+      check();
+      const binding = readBinding(registry, key);
+      return binding?.kind === kind && binding.installation === installation;
+    };
+  };
+}
+
+interface SnapshotSource {
+  workspace: Workspace;
+  registry: string;
+  check: () => void;
+  verifiers: Map<string, Visibility>;
+}
+function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSource) {
+  return async function capture(viewer: OfficeAddress, installation: string) {
     check();
     const key = officeKey(viewer);
     const owner = readBinding(registry, key);
@@ -259,9 +361,36 @@ export function publicOfficeSnapshots(
       close();
       throw err;
     }
-  }
+  };
+}
+export function publicOfficeSnapshots(
+  workspace: Workspace,
+  install: Parameters<typeof storedOfficeRecords>[1],
+) {
+  const registry = join(workspace.stateDir, "office-installations");
+  const check = pinRegistry(registry);
+  const githubBound = (office: OfficeAddress, installation: string) =>
+    new OfficeRegistry(workspace.stateDir)
+      .getOffices()
+      .some(
+        (r) =>
+          r.platform === "github" &&
+          r.conversationId === office.conversationId &&
+          r.installation !== undefined &&
+          String(r.installation) === installation,
+      );
+  const verifiers = new Map<string, Visibility>();
+  const capture = snapshotCapture({ workspace, registry, check, verifiers });
   return {
-    githubParticipation: githubParticipation(registry, check),
+    githubParticipation: githubParticipation(workspace.stateDir, check),
+    ...officeHistory(workspace, registry, check),
+    installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),
+    installTelegramIntake: nativeIntake("telegram", workspace, intakeInstallation(registry, check)),
+    installDiscordIntake: nativeIntake("discord", workspace, intakeInstallation(registry, check)),
+    installGithubIntake: githubIntake(workspace, (office, installation) => () => {
+      check();
+      return githubBound(office, installation);
+    }),
     installSlack(verifier: Visibility) {
       check();
       verifiers.set(verifier.installation, verifier);
@@ -282,6 +411,8 @@ export function publicOfficeSnapshots(
           kind: facts.kind === "direct" ? "direct" : "shared",
           installation: facts.installation,
         };
+        if (office.platform === "github")
+          return githubBound(office, binding.installation) ? facts : undefined;
         if (!bindFirst(registry, officeKey(office), binding)) return undefined;
         refreshListedKind(workspace, binding, verifiers.get(binding.installation));
         return facts;

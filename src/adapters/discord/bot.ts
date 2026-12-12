@@ -1,7 +1,9 @@
+import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
+import { nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
-import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
+import type { ConversationKind, RunAnswer } from "../../office/types.js";
+import { appendBotResponseLog } from "../../office/log.js";
 import {
   ApplicationCommandOptionType,
   ChannelType,
@@ -27,6 +29,7 @@ import { discordTextPayload } from "./components.js";
 import type {
   DiscordAttachmentSource,
   DiscordClient,
+  DiscordButtonInteraction,
   DiscordCommandInteraction,
   DiscordEvent,
   DiscordIncomingInteraction,
@@ -63,6 +66,14 @@ function discordIsRateLimited(err: Error): boolean {
 const discordRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: discordIsRateLimited });
 
+interface DiscordConversationCoordinates {
+  channelId: string;
+  inGuild: boolean;
+  isThread: boolean;
+  parentChannelId?: string | null;
+  referencedMsgId?: string;
+}
+
 export class DiscordMessagingBot implements MessagingBot {
   private client: DiscordClient;
   private handler: MessagingEventHandler;
@@ -78,6 +89,7 @@ export class DiscordMessagingBot implements MessagingBot {
   private channels = new Map<string, { id: string; name: string }>();
   private users = new Map<string, { id: string; userName: string; displayName: string }>();
 
+  readonly #record: ReturnType<typeof connectChatReceipt>;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
     options.installNoticeTarget?.(
@@ -92,6 +104,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("discord", options.connectPublic, () => this.botUserId)
       : undefined;
+    this.#record = connectChatReceipt(options.installIntake, () => this.botUserId);
     this.handler = handler;
     this.#connect = options.connectLive;
     this.token = options.token;
@@ -131,8 +144,8 @@ export class DiscordMessagingBot implements MessagingBot {
                 if (actor.id !== dm.recipientId || actor.bot !== false) return undefined;
                 return {
                   peer: actor.id,
-                  reply: async (text) => {
-                    await this.postReply(channel, occurrence, text);
+                  reply: async (text, confirm) => {
+                    await this.postReply(channel, occurrence, text, confirm);
                   },
                 };
               },
@@ -235,11 +248,18 @@ export class DiscordMessagingBot implements MessagingBot {
     });
   }
 
-  async postReply(channelId: string, replyToId: string, text: string): Promise<string> {
+  async postReply(
+    channelId: string,
+    replyToId: string,
+    text: string,
+    confirm?: (ref: { channel: string; message: string }) => void,
+  ): Promise<string> {
     return discordRetry(async () => {
       const ch = await this.fetchTextChannel(channelId);
       const replyTarget = await ch.messages.fetch(replyToId);
       const sent = await replyTarget.reply(discordTextPayload(text));
+      if (sent.channelId === channelId && sent.id)
+        confirm?.({ channel: sent.channelId, message: sent.id });
       return sent.id;
     });
   }
@@ -299,10 +319,6 @@ export class DiscordMessagingBot implements MessagingBot {
 
   getAllUsers(): { id: string; userName: string; displayName: string }[] {
     return Array.from(this.users.values());
-  }
-
-  logToFile(channelId: string, entry: ConversationLogMessage): void {
-    appendOfficeLog(this.workspace.office(createOfficeAddress("discord", channelId)), entry);
   }
 
   logBotResponse(
@@ -375,31 +391,19 @@ export class DiscordMessagingBot implements MessagingBot {
     return text.replace(new RegExp(`<@!?${this.botUserId}>`, "g"), "").trim();
   }
 
-  private resolveConversationContext(input: {
-    channelId: string;
-    inGuild: boolean;
-    isThread: boolean;
-    parentChannelId?: string | null;
-    referencedMsgId?: string;
-  }): { conversationId: string; threadTs?: string } {
-    if (!input.inGuild) {
-      return {
-        conversationId: input.channelId,
-        threadTs: input.referencedMsgId,
-      };
+  async #resolveConversationContext(input: DiscordConversationCoordinates) {
+    if (!input.inGuild || !input.isThread)
+      return { conversationId: input.channelId, threadTs: input.referencedMsgId };
+    let parent = input.parentChannelId;
+    if (!parent) {
+      const channel = await this.client.channels
+        .fetch(input.channelId, { force: true })
+        .catch(() => null);
+      if (channel?.id !== input.channelId || !channel.isThread()) return undefined;
+      parent = channel.parentId;
     }
-
-    if (input.isThread) {
-      return {
-        conversationId: input.parentChannelId ?? input.channelId,
-        threadTs: input.channelId,
-      };
-    }
-
-    return {
-      conversationId: input.channelId,
-      threadTs: input.referencedMsgId,
-    };
+    if (!parent || parent === input.channelId) return undefined;
+    return { conversationId: parent, threadTs: input.channelId };
   }
 
   private createSlashCommandAdapters(
@@ -459,14 +463,34 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   async #handleInteractionCreate(interaction: DiscordIncomingInteraction): Promise<void> {
-    if (!interaction.isChatInputCommand() || !interaction.id?.trim()) return;
+    if (interaction.isButton?.()) {
+      await this.#captureOwnerTap(interaction);
+      return;
+    }
+    if (
+      !interaction.isChatInputCommand() ||
+      !interaction.id?.trim() ||
+      !this.botUserId ||
+      !interaction.user.id ||
+      interaction.user.bot !== false
+    )
+      return;
+    const isDM = !interaction.inGuild();
+    if (
+      isDM &&
+      (interaction.channel?.type !== ChannelType.DM ||
+        interaction.channel.recipientId !== interaction.user.id)
+    )
+      return;
+    await this.#dispatchSlashCommand(interaction, isDM);
+  }
+
+  async #dispatchSlashCommand(interaction: DiscordCommandInteraction, isDM: boolean) {
     const manifestEntry = COMMAND_MANIFEST.find(
       (entry) => entry.discord && entry.name === interaction.commandName,
     );
     if (!manifestEntry) return;
-
-    const isDM = !interaction.inGuild();
-    const { conversationId, threadTs } = this.resolveConversationContext({
+    const context = await this.#resolveConversationContext({
       channelId: interaction.channelId,
       inGuild: interaction.inGuild(),
       isThread: interaction.channel?.isThread() ?? false,
@@ -475,6 +499,8 @@ export class DiscordMessagingBot implements MessagingBot {
           ? interaction.channel.parentId
           : null,
     });
+    if (!context) return;
+    const { conversationId, threadTs } = context;
     const sessionKey = resolveChatSessionKey({
       conversationId,
       conversationKind: isDM ? "direct" : "shared",
@@ -489,17 +515,22 @@ export class DiscordMessagingBot implements MessagingBot {
       ? `/${interaction.commandName} ${commandArg}`
       : `/${interaction.commandName}`;
 
-    this.logToFile(conversationId, {
-      date: new Date(interaction.createdTimestamp).toISOString(),
-      ts: interaction.id,
-      threadTs: threadTs || undefined,
-      user: interaction.user.id,
-      userName: interaction.user.username,
-      text: commandText,
-      attachments: [],
-      isMessagingBot: false,
-    });
-
+    if (
+      !this.#record({
+        nativeId: interaction.id,
+        channel: conversationId,
+        direct: isDM,
+        peer: interaction.channel?.recipientId,
+        ts: interaction.id,
+        date: new Date(interaction.createdTimestamp).toISOString(),
+        thread: threadTs,
+        user: interaction.user.id,
+        userName: interaction.user.username,
+        text: commandText,
+        files: [],
+      })
+    )
+      return;
     const responder = this.createSlashCommandAdapters(
       interaction,
       commandText,
@@ -553,6 +584,47 @@ export class DiscordMessagingBot implements MessagingBot {
     }
   }
 
+  async #captureOwnerTap(tap: DiscordButtonInteraction) {
+    const button = nativeOwnerButton(tap.customId);
+    if (!button) return;
+    await tap.deferUpdate();
+    if (
+      !this.botUserId ||
+      tap.applicationId !== this.botUserId ||
+      !this.#capture ||
+      tap.inGuild() ||
+      !tap.id.trim() ||
+      tap.channel?.type !== ChannelType.DM ||
+      tap.channel.recipientId !== tap.user.id ||
+      tap.user.bot !== false ||
+      tap.message.author.id !== this.botUserId ||
+      tap.message.channelId !== tap.channelId ||
+      !tap.message.id
+    )
+      return;
+    const channel = tap.channelId,
+      message = tap.message.id;
+    await this.#capture(
+      {
+        office: createOfficeAddress("discord", channel),
+        installation: this.botUserId,
+        peer: tap.channel.recipientId,
+        user: tap.user.id,
+        kind: "direct",
+        origin: "owner_action",
+        occurrence: tap.id,
+        click: { ...button, channel, message },
+      },
+      {
+        text: "",
+        thread: null,
+        materialize: async () => [],
+        reply: async (text, confirm) => {
+          await this.postReply(channel, message, text, confirm);
+        },
+      },
+    );
+  }
   async #admitResetInteraction(
     interaction: DiscordCommandInteraction,
     reply: (text: string) => Promise<void>,
@@ -617,35 +689,46 @@ export class DiscordMessagingBot implements MessagingBot {
         text: cleanedText,
         thread: threadTs ?? null,
         materialize: () => this.processAttachments(conversationId, files),
-        reply: async (text) => {
-          await this.postReply(conversationId, msgId, text);
+        replyWithButton: async (text, button) => {
+          const channel = await this.fetchTextChannel(conversationId);
+          if (
+            channel.id !== conversationId ||
+            channel.type !== ChannelType.DM ||
+            channel.recipientId !== peer
+          )
+            throw new Error("Discord DM no longer matches");
+          const posted = await channel.send({
+            ...discordTextPayload(text),
+            reply: { messageReference: msgId },
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 2,
+                    style: 1,
+                    label: button.actionId,
+                    custom_id: nativeButtonValue(button),
+                  },
+                ],
+              },
+            ],
+          });
+          if (!posted.id || posted.channelId !== conversationId)
+            throw new Error("Discord did not confirm the owner button");
+          return { channel: posted.channelId, message: posted.id };
+        },
+        reply: async (text, confirm) => {
+          await this.postReply(conversationId, msgId, text, confirm);
         },
       },
     );
     return true;
   }
 
-  async #handleMessageCreate(msg: DiscordIncomingMessage): Promise<void> {
-    if (!msg.id?.trim() || msg.createdTimestamp < this.startupTime) return;
-    if (msg.author.bot) return;
-    const isDM = msg.channel.type === ChannelType.DM;
-    const isInThread = msg.channel.isThread();
-    const referencedMsgId = msg.reference?.messageId;
-    const isThreadReply = isInThread || !!referencedMsgId;
-    const isMentioned = msg.mentions.users.has(this.botUserId ?? "");
-    const addressed = isDM || isMentioned || isThreadReply;
-
-    const { conversationId, threadTs } = this.resolveConversationContext({
-      channelId: msg.channelId,
-      inGuild: !isDM,
-      isThread: isInThread,
-      parentChannelId: "parentId" in msg.channel ? msg.channel.parentId : null,
-      referencedMsgId,
-    });
-    const userId = msg.author.id;
-    const userName = msg.author.username;
-    const msgId = msg.id;
-
+  #rememberConversation(msg: DiscordIncomingMessage, conversationId: string) {
+    const userId = msg.author.id,
+      userName = msg.author.username;
     this.users.set(userId, {
       id: userId,
       userName,
@@ -658,6 +741,30 @@ export class DiscordMessagingBot implements MessagingBot {
         name: msg.channel.name ?? conversationId,
       });
     }
+  }
+
+  async #handleMessageCreate(msg: DiscordIncomingMessage): Promise<void> {
+    if (!msg.id?.trim() || msg.createdTimestamp < this.startupTime) return;
+    if (msg.author.bot) return;
+    const isDM = msg.channel.type === ChannelType.DM;
+    const isInThread = msg.channel.isThread();
+    const referencedMsgId = msg.reference?.messageId;
+    const isThreadReply = isInThread || !!referencedMsgId;
+    const isMentioned = msg.mentions.users.has(this.botUserId ?? "");
+    const addressed = isDM || isMentioned || isThreadReply;
+
+    const context = await this.#resolveConversationContext({
+      channelId: msg.channelId,
+      inGuild: !isDM,
+      isThread: isInThread,
+      parentChannelId: "parentId" in msg.channel ? msg.channel.parentId : null,
+      referencedMsgId,
+    });
+    if (!context) return;
+    const { conversationId, threadTs } = context;
+    const userId = msg.author.id;
+    const userName = msg.author.username;
+    const msgId = msg.id;
 
     const conversationKind = isDM ? "direct" : "shared";
     const sessionKey = resolveChatSessionKey({
@@ -681,9 +788,27 @@ export class DiscordMessagingBot implements MessagingBot {
       userName,
       text: cleanedText,
     };
+    if (isDM && (msg.author.bot !== false || msg.webhookId || msg.applicationId || msg.system))
+      return;
+    if (
+      !this.#record({
+        nativeId: msgId,
+        channel: conversationId,
+        direct: isDM,
+        peer: msg.channel.recipientId,
+        ts: msgId,
+        date: msg.createdAt.toISOString(),
+        thread: threadTs,
+        user: userId,
+        userName,
+        text: cleanedText,
+        files: Object.freeze(Array.from(msg.attachments.values(), (file) => file.name)),
+      })
+    )
+      return;
+    this.#rememberConversation(msg, conversationId);
     if (isDM && (await this.#submitDirect(msg, threadTs))) return;
-    let files: ReturnType<typeof this.processAttachments> | undefined;
-    const materialize = () => (files ??= this.processAttachments(conversationId, msg.attachments));
+    const attachments = new Map(msg.attachments);
     await processMessageIntake({
       commitPublic: this.#publicReceipt?.({
         conversation: conversationId,
@@ -695,7 +820,7 @@ export class DiscordMessagingBot implements MessagingBot {
         actor: userId,
         actorName: userName,
         text: cleanedText,
-        materialize,
+        materialize: () => this.processAttachments(conversationId, attachments),
         responder: createDiscordResponder(eventBase, this),
         bot: this,
       }),
@@ -703,17 +828,7 @@ export class DiscordMessagingBot implements MessagingBot {
       addressed,
       magicWord: { addressed, scopeFallback: "top-level" },
       busyPolicy: "queue",
-      logEntryBase: {
-        date: msg.createdAt.toISOString(),
-        ts: msgId,
-        threadTs: !isDM && threadTs ? threadTs : undefined,
-        user: userId,
-        userName,
-        text: cleanedText,
-        isMessagingBot: false,
-      },
-      log: (entry) => this.logToFile(conversationId, entry),
-      processAttachments: materialize,
+      processAttachments: async () => [],
       queueKey: sessionKey,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
       react: async (emoji) => {

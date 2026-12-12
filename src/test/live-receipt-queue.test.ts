@@ -19,9 +19,10 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   onTestFinished,
 }) => {
   const dir = mkdtempSync(join(tmpdir(), "mikan-receipt-"));
+  const workspace = createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") });
   const journal = startTurnJournal(
     join(dir, "turns.sqlite"),
-    storedOfficeRecords(join(dir, "state"), installSessionStorage),
+    storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
   );
   onTestFinished(() => {
     journal.close();
@@ -29,7 +30,6 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   });
   let receive!: (args: SlackSocketEventArgs) => unknown;
   const post = vi.fn(async (_message: unknown) => ({ ok: true }));
-  const workspace = createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") });
   const downloads: string[] = [];
   const source = await listenSlackReceipts({
     publishFiles(channel, files) {

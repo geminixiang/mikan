@@ -36,7 +36,6 @@ function fakeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(async () => {}),
     handleStop: vi.fn(async () => {}),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(async () => {}),
   };
 }
 
@@ -176,6 +175,13 @@ function githubBot(client: GithubApi = fakeGithubApi()): GithubMessagingBot {
     client,
   );
 }
+
+test.each([slackBot, discordBot, telegramBot, githubBot])(
+  "%s does not hand a raw chat writer to consumers",
+  (create) => {
+    expect(create()).not.toHaveProperty("logToFile");
+  },
+);
 
 describe("MessagingIntakeTracker.close", () => {
   test("rejects new callbacks and waits for active intake", async () => {

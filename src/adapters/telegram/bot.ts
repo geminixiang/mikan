@@ -1,7 +1,9 @@
+import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
+import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
-import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
+import type { RunAnswer } from "../../office/types.js";
+import { appendBotResponseLog } from "../../office/log.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Bot as GrammyMessagingBot, InputFile } from "grammy";
@@ -37,6 +39,19 @@ function telegramIsRateLimited(err: Error): boolean {
 
 const telegramRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: telegramIsRateLimited });
+
+function fromNativeHuman(msg: Message) {
+  return (
+    msg.from?.is_bot === false &&
+    Number.isSafeInteger(msg.from.id) &&
+    msg.from.id > 0 &&
+    !msg.via_bot &&
+    !msg.sender_chat &&
+    !msg.forward_origin &&
+    !msg.business_connection_id &&
+    (msg.chat.type !== "private" || msg.from.id === msg.chat.id)
+  );
+}
 
 function telegramOccurrence(update: number | undefined, message: number) {
   return update !== undefined &&
@@ -88,6 +103,7 @@ export class TelegramMessagingBot implements MessagingBot {
   private startupTime: number = 0;
   private readonly onPollingFailure: (error: Error) => void;
 
+  readonly #record: ReturnType<typeof connectChatReceipt>;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
     options.installNoticeTarget?.(
@@ -103,6 +119,9 @@ export class TelegramMessagingBot implements MessagingBot {
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("telegram", options.connectPublic, () => this.botUserId)
       : undefined;
+    this.#record = connectChatReceipt(options.installIntake, () =>
+      this.stopped ? null : this.botUserId,
+    );
     this.handler = handler;
     this.botToken = options.token;
     this.#connect = options.connectLive;
@@ -129,10 +148,16 @@ export class TelegramMessagingBot implements MessagingBot {
           if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
           return {
             peer: String(chat.id),
-            reply: async (text) => {
-              await this.client.api.sendMessage(chat.id, text, {
+            reply: async (text, confirm) => {
+              const sent = await this.client.api.sendMessage(chat.id, text, {
                 reply_parameters: { message_id: Number(occurrence) },
               });
+              if (
+                sent?.chat &&
+                String(sent.chat.id) === String(chat.id) &&
+                Number.isSafeInteger(sent.message_id)
+              )
+                confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
             },
           };
         },
@@ -206,16 +231,7 @@ export class TelegramMessagingBot implements MessagingBot {
   async #submitDirect(mc: MessageContext): Promise<boolean> {
     if (!this.#capture || mc.chatType !== "private") return false;
     const { msg, chatId, msgId, userId, threadTs } = mc;
-    if (
-      !this.botUserId ||
-      msg.from?.is_bot !== false ||
-      userId !== chatId ||
-      msg.via_bot ||
-      msg.sender_chat ||
-      msg.forward_origin ||
-      msg.business_connection_id
-    )
-      return true;
+    if (!this.botUserId || !fromNativeHuman(msg)) return true;
     if (isOrdinaryControl(this.cleanText(mc.text))) return false;
     const copy = structuredClone(msg);
     await this.#capture(
@@ -232,10 +248,33 @@ export class TelegramMessagingBot implements MessagingBot {
         text: this.cleanText(mc.text),
         thread: threadTs ?? null,
         materialize: () => this.processAttachments(chatId, copy),
-        reply: async (text) => {
-          await this.client.api.sendMessage(chatId, text, {
+        replyWithButton: async (text, button) => {
+          const posted = await this.client.api.sendMessage(chatId, text, {
+            reply_parameters: { message_id: copy.message_id },
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: button.actionId, callback_data: nativeButtonValue(button) }],
+              ],
+            },
+          });
+          if (
+            String(posted.chat.id) !== chatId ||
+            !Number.isSafeInteger(posted.message_id) ||
+            posted.message_id <= 0
+          )
+            throw new Error("Telegram did not confirm the owner button");
+          return { channel: String(posted.chat.id), message: String(posted.message_id) };
+        },
+        reply: async (text, confirm) => {
+          const sent = await this.client.api.sendMessage(chatId, text, {
             reply_parameters: { message_id: copy.message_id },
           });
+          if (
+            sent?.chat &&
+            String(sent.chat.id) === String(chatId) &&
+            Number.isSafeInteger(sent.message_id)
+          )
+            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       },
     );
@@ -307,8 +346,21 @@ export class TelegramMessagingBot implements MessagingBot {
     });
   }
 
-  logToFile(channel: string, entry: ConversationLogMessage): void {
-    appendOfficeLog(this.workspace.office(createOfficeAddress("telegram", channel)), entry);
+  #recordMessage(mc: MessageContext) {
+    if (!mc.nativeId || !mc.msg.from || (mc.chatType === "private" && !fromNativeHuman(mc.msg)))
+      return false;
+    return this.#record({
+      nativeId: mc.nativeId,
+      channel: mc.chatId,
+      direct: mc.chatType === "private",
+      ts: mc.msgId,
+      date: new Date(mc.msg.date * 1000).toISOString(),
+      thread: mc.threadTs,
+      user: mc.userId,
+      userName: mc.userName,
+      text: this.cleanText(mc.text),
+      files: Object.freeze(this.#fileItems(mc.msg).map((item) => item.name)),
+    });
   }
 
   logBotResponse(
@@ -330,6 +382,15 @@ export class TelegramMessagingBot implements MessagingBot {
     chatId: string,
     message: Message,
   ): Promise<{ name: string; workspaceFile: string }[]> {
+    const items = this.#fileItems(message);
+    const office = this.workspace.office(createOfficeAddress("telegram", chatId));
+    const { saved, failed } = await office.receiveFiles(items);
+    for (const failure of failed)
+      log.logWarning("Failed to process Telegram file", `${failure.name}: ${failure.error}`);
+    return saved;
+  }
+
+  #fileItems(message: Message) {
     const items: IncomingAttachment[] = [];
 
     const photo = message.photo?.[message.photo.length - 1];
@@ -343,12 +404,7 @@ export class TelegramMessagingBot implements MessagingBot {
       );
     }
 
-    const office = this.workspace.office(createOfficeAddress("telegram", chatId));
-    const { saved, failed } = await office.receiveFiles(items);
-    for (const failure of failed) {
-      log.logWarning(`Failed to process Telegram file`, `${failure.name}: ${failure.error}`);
-    }
-    return saved;
+    return items;
   }
 
   private telegramFileItem(fileId: string, name: string): IncomingAttachment {
@@ -422,15 +478,70 @@ export class TelegramMessagingBot implements MessagingBot {
     return text.replace(new RegExp(`@${this.botUsername}`, "gi"), "").trim();
   }
 
+  async #captureOwnerTap(query: CallbackQuery) {
+    const button = nativeOwnerButton(query.data ?? "");
+    const msg = query.message;
+    if (
+      !button ||
+      !this.#capture ||
+      !this.botUserId ||
+      !query.id.trim() ||
+      !msg ||
+      msg.chat.type !== "private" ||
+      msg.chat.id !== query.from.id ||
+      query.from.is_bot !== false ||
+      !Number.isSafeInteger(msg.message_id) ||
+      msg.message_id <= 0
+    )
+      return;
+    const channel = String(msg.chat.id),
+      message = String(msg.message_id);
+    await this.#capture(
+      {
+        office: createOfficeAddress("telegram", channel),
+        installation: this.botUserId,
+        user: String(query.from.id),
+        peer: channel,
+        kind: "direct",
+        origin: "owner_action",
+        occurrence: `callback:${query.id}`,
+        click: { ...button, channel, message },
+      },
+      {
+        text: "",
+        thread: null,
+        materialize: async () => [],
+        reply: async (text, confirm) => {
+          const sent = await this.client.api.sendMessage(channel, text, {
+            reply_parameters: { message_id: msg.message_id },
+          });
+          if (
+            sent?.chat &&
+            String(sent.chat.id) === String(channel) &&
+            Number.isSafeInteger(sent.message_id)
+          )
+            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
+        },
+      },
+    );
+  }
   async #handleCallbackQuery(query: CallbackQuery, update: number | undefined): Promise<void> {
     await this.client.api.answerCallbackQuery(query.id);
+    if (query.data?.startsWith(OWNER_BUTTON_PREFIX)) return this.#captureOwnerTap(query);
+    return this.#handleSuggestedReply(query, update);
+  }
+
+  async #handleSuggestedReply(query: CallbackQuery, update: number | undefined): Promise<void> {
     const tapped = tappedSuggestedReplyOf(query);
     const tappedMessage = query.message;
     if (!tapped || !tappedMessage || !query.id?.trim()) return;
+    if (
+      tappedMessage.chat.type === "private" &&
+      (query.from.is_bot !== false || query.from.id !== tappedMessage.chat.id)
+    )
+      return;
     const nativeId = telegramOccurrence(update, tappedMessage.message_id);
-    if (this.#publicReceipt && !nativeId) return;
-
-    if (tapped.text.trim() === "/new") return;
+    if (!nativeId || tapped.text.trim() === "/new") return;
     const chatId = String(tappedMessage.chat.id);
     const conversationKind = tappedMessage.chat.type === "private" ? "direct" : "shared";
     const userId = String(query.from.id);
@@ -446,6 +557,21 @@ export class TelegramMessagingBot implements MessagingBot {
       ? makeThreadSessionKey(chatId, tapped.sessionSuffix)
       : chatId;
 
+    if (
+      !this.#record({
+        nativeId,
+        channel: chatId,
+        direct: conversationKind === "direct",
+        ts,
+        date: new Date().toISOString(),
+        thread: threadTs,
+        user: userId,
+        userName,
+        text: tapped.text,
+        files: [],
+      })
+    )
+      return;
     const eventBase: TelegramEvent = {
       type: "message",
       address: createOfficeAddress("telegram", chatId),
@@ -477,16 +603,6 @@ export class TelegramMessagingBot implements MessagingBot {
       addressed: true,
       magicWord: { addressed: true, scopeFallback: "always" },
       busyPolicy: "reject",
-      logEntryBase: {
-        date: new Date().toISOString(),
-        ts,
-        threadTs,
-        user: userId,
-        userName,
-        text: tapped.text,
-        isMessagingBot: false,
-      },
-      log: (entry) => this.logToFile(chatId, entry),
       processAttachments: async () => [],
       queueKey: sessionKey,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
@@ -521,16 +637,6 @@ export class TelegramMessagingBot implements MessagingBot {
       text: commandText,
       attachments: [],
     };
-    this.logToFile(mc.chatId, {
-      date: new Date(mc.msg.date * 1000).toISOString(),
-      ts: mc.msgId,
-      threadTs: mc.conversationKind === "shared" && mc.threadTs ? mc.threadTs : undefined,
-      user: mc.userId,
-      userName: mc.userName,
-      text: commandText,
-      attachments: [],
-      isMessagingBot: false,
-    });
     const responder = createTelegramResponder(event, this);
     const commit = this.#publicReceipt?.({
       conversation: mc.chatId,
@@ -564,7 +670,13 @@ export class TelegramMessagingBot implements MessagingBot {
           const mc = ctx.message
             ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
             : null;
-          if (!mc || (await this.#submitDirect(mc))) return;
+          if (
+            !mc ||
+            !fromNativeHuman(mc.msg) ||
+            !this.#recordMessage(mc) ||
+            (await this.#submitDirect(mc))
+          )
+            return;
           await this.#dispatchCommand(mc);
         }),
       );
@@ -575,7 +687,7 @@ export class TelegramMessagingBot implements MessagingBot {
         const mc = ctx.message
           ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
           : null;
-        if (!mc || (await this.#submitDirect(mc))) return;
+        if (!mc || !this.#recordMessage(mc) || (await this.#submitDirect(mc))) return;
 
         const cleanedText = this.cleanText(mc.text);
         const addressedToMessagingBot = this.isAddressedToMessagingBot(mc.text, mc.chatType);
@@ -617,17 +729,7 @@ export class TelegramMessagingBot implements MessagingBot {
             scopeFallback: "always",
           },
           busyPolicy: "reject",
-          logEntryBase: {
-            date: new Date(mc.msg.date * 1000).toISOString(),
-            ts: mc.msgId,
-            threadTs: mc.conversationKind === "shared" && mc.threadTs ? mc.threadTs : undefined,
-            user: mc.userId,
-            userName: mc.userName,
-            text: cleanedText,
-            isMessagingBot: false,
-          },
-          log: (entry) => this.logToFile(mc.chatId, entry),
-          processAttachments: materialize,
+          processAttachments: async () => [],
           queueKey: mc.sessionKey,
           enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
           handler: this.handler,

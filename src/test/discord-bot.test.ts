@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { ChannelType, Collection, Events, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { MessagingEventHandler } from "../runtime/types.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { receiptProbe } from "./native-receipt-probe.js";
@@ -28,7 +30,6 @@ function makeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -118,6 +119,7 @@ async function startBot(
 ): Promise<StartedDiscordBot> {
   const client = new FakeDiscordClient();
   const bot = new DiscordMessagingBot(handler, {
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
     connectLive: routing?.connect,
     connectPublic: publicTo(
       handler,
@@ -318,6 +320,94 @@ describe("DiscordMessagingBot message routing", () => {
     expect(event.sessionKey).toBe("C1:M1");
   });
 
+  test.each(["message", "command"] as const)(
+    "resolves a missing thread parent before %s history or dispatch",
+    async (source) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const threadId = "THREAD1";
+      const channel = { ...threadChannel("C1", "topic"), parentId: null };
+      const fetch = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("not found"))
+        .mockResolvedValueOnce({ id: threadId, isThread: () => true, parentId: null })
+        .mockResolvedValueOnce({ id: "OTHER", isThread: () => true, parentId: "C2" })
+        .mockResolvedValueOnce({ id: threadId, isThread: () => true, parentId: "C1" });
+      Object.assign(client.channels, { fetch });
+      function deliver(id: string) {
+        if (source === "message")
+          client.deliverMessage(
+            makeDiscordMessage({ id, channelId: threadId, channel, content: "thread text" }),
+          );
+        else
+          client.deliverInteraction(
+            new FakeCommandInteraction({
+              id,
+              channelId: threadId,
+              channel,
+              inGuild: true,
+              commandName: "session",
+            }),
+          );
+      }
+      for (const id of ["missing", "parentless", "foreign", "verified"]) deliver(id);
+      await bot.stop();
+      expect(fetch.mock.calls).toEqual(
+        Array.from({ length: 4 }, () => [threadId, { force: true }]),
+      );
+      expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+      expect(firstHandledEvent(handler)).toMatchObject({
+        ts: "verified",
+        address: { conversationId: "C1" },
+        thread_ts: threadId,
+      });
+      for (const rejected of [threadId, "C2"])
+        expect(existsSync(workspace.office(createOfficeAddress("discord", rejected)).logPath)).toBe(
+          false,
+        );
+      const log = readFileSync(
+        workspace.office(createOfficeAddress("discord", "C1")).logPath,
+        "utf8",
+      );
+      expect(log.trim().split("\n")).toHaveLength(1);
+    },
+  );
+
+  test.each(["message", "command"])(
+    "a Discord thread %s cannot write to an office bound to another installation",
+    async (source) => {
+      const handler = makeHandler();
+      const { client, bot } = await startBot(handler, workspace);
+      const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+      expect(
+        registry.nativeIngress(() => ({
+          kind: "shared" as const,
+          platform: "discord",
+          conversation: "C1",
+          installation: "old-bot",
+          nativeId: "prior",
+        }))({}),
+      ).toBeDefined();
+      const channel = threadChannel("C1", "topic");
+      if (source === "command")
+        client.deliverInteraction(
+          new FakeCommandInteraction({
+            id: "I1",
+            commandName: "model",
+            channelId: "THREAD1",
+            channel,
+            inGuild: true,
+          }),
+        );
+      else client.deliverMessage(makeDiscordMessage({ channelId: "THREAD1", channel }));
+      await bot.stop();
+      expect(existsSync(workspace.office(createOfficeAddress("discord", "C1")).logPath)).toBe(
+        false,
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test("uses parent channel as conversationId for Discord thread channels", async () => {
     const handler = makeHandler();
     const { client } = await startBot(handler, workspace);
@@ -491,6 +581,7 @@ describe("DiscordMessagingBot message routing", () => {
         workspace,
         client,
         token: "test",
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
         connectPublic: probe.connectPublic,
       });
       const pending: (() => Promise<void>)[] = [];
@@ -542,6 +633,7 @@ describe("DiscordMessagingBot message routing", () => {
         workspace,
         client,
         token: "test",
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
         connectPublic: probe.connectPublic,
       });
       try {
@@ -622,6 +714,32 @@ describe("DiscordMessagingBot message routing", () => {
     });
   });
 
+  test.each(["foreign peer", "group DM", "bot actor"])(
+    "private slash command rejects %s before recording history",
+    async (source) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const interaction = new FakeCommandInteraction({
+        id: "I3",
+        commandName: "model",
+        channelId: "DM1",
+        inGuild: false,
+        channel: {
+          ...dmChannel,
+          type: source === "group DM" ? ChannelType.GroupDM : ChannelType.DM,
+          recipientId: source === "foreign peer" ? "U2" : "U1",
+        },
+      });
+      interaction.user.bot = source === "bot actor";
+      client.deliverInteraction(interaction);
+      await bot.stop();
+      expect(existsSync(workspace.office(createOfficeAddress("discord", "DM1")).logPath)).toBe(
+        false,
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test("/new slash command resets the resolved session and acknowledges", async () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
@@ -665,7 +783,6 @@ describe("DiscordMessagingBot message routing", () => {
     );
     await bot.stop();
 
-    expect(handler.handleNewCommand).not.toHaveBeenCalled();
     expect(observed).toHaveBeenCalledWith("C1", "C1");
     expect(probe.commits).toHaveLength(0);
     expect(handler.handleEvent).not.toHaveBeenCalled();
@@ -719,6 +836,7 @@ describe("DiscordMessagingBot verified intake", () => {
     const probe = receiptProbe(workingDir);
     const client = new FakeDiscordClient();
     const bot = new DiscordMessagingBot(handler, {
+      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
       connectPublic: publicTo(handler),
       token: "TEST_TOKEN",
       workspace,
@@ -731,6 +849,59 @@ describe("DiscordMessagingBot verified intake", () => {
     return probe.commits.length;
   }
 
+  test("only the confirmed Discord DM button accepts the native click", async () => {
+    const probe = receiptProbe(workingDir, true);
+    const { bot, client } = await startBot(makeHandler(), workspace, {
+      connect: probe.connect,
+      observed: () => {},
+    });
+    const send = vi.fn().mockResolvedValue({ id: "confirmed", channelId: "DM1" });
+    Reflect.set(client.channels, "fetch", async () => ({
+      id: "DM1",
+      type: ChannelType.DM,
+      recipientId: "U1",
+      isTextBased: () => true,
+      send,
+    }));
+    try {
+      client.deliverMessage(
+        makeDiscordMessage({
+          id: "msg",
+          channelId: "DM1",
+          channel: dmChannel,
+          content: "issue",
+          mentions: noMentions,
+        }),
+      );
+      await vi.waitFor(() => expect(probe.commits).toHaveLength(1));
+      await probe.commits.shift()!();
+      expect(send).toHaveBeenCalledOnce();
+      const customId = send.mock.calls[0]![0].components[0].components[0].custom_id;
+      const tap = {
+        isChatInputCommand: () => false,
+        isButton: () => true,
+        customId,
+        id: "click",
+        applicationId: "BOT",
+        channelId: "DM1",
+        channel: dmChannel,
+        message: { id: "confirmed", channelId: "DM1", author: { id: "BOT" } },
+        user: { id: "U1", bot: false },
+        inGuild: () => false,
+        deferUpdate: async () => {},
+      };
+      client.emit(Events.InteractionCreate, {
+        ...tap,
+        message: { ...tap.message, id: "wrong" },
+        id: "other-click",
+      });
+      client.emit(Events.InteractionCreate, tap);
+      await bot.stop();
+      expect(probe.commits).toHaveLength(1);
+    } finally {
+      await bot.stop();
+    }
+  });
   test("the DM recipient's own message reaches Run as an admitted personal cause", async () => {
     const count = await admissionFor(
       makeDiscordMessage({

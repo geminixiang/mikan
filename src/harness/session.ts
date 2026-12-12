@@ -298,7 +298,7 @@ export class MikanAgentSession {
             },
           }))
         : tools;
-      await this.installRunTools(attached, guarded);
+      await this.installRunTools(attached, [...guarded, ...(fence?.personalTools ?? [])]);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);

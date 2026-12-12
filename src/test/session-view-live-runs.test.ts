@@ -63,7 +63,6 @@ async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
         handleEvent: async () => {},
         handleStop: async () => {},
         forceStop: () => {},
-        handleNewCommand: async () => {},
       },
       botsByPlatform: {},
       runEvents,
@@ -182,7 +181,6 @@ test("a message sent through a shared session link never runs as the link's issu
         },
         handleStop: async () => {},
         forceStop: () => {},
-        handleNewCommand: async () => {},
       },
       connectPublic: ({ lookup }) =>
         bindPublicRun(

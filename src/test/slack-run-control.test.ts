@@ -7,6 +7,7 @@ import {
   mkdirSync,
   writeFileSync,
   appendFileSync,
+  existsSync,
   readFileSync,
   rmSync,
 } from "node:fs";
@@ -275,7 +276,7 @@ async function dm(text: string, thread_ts?: string) {
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
   const journal = startTurnJournal(
     join(dir, "journal.sqlite"),
-    storedOfficeRecords(workspace.stateDir, installSessionStorage),
+    storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
   );
   let connectLive!: ConnectNativeSource;
   const secure = createConversationRuntime<VerifiedInteraction, Cause>(
@@ -367,7 +368,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     async function start() {
       const journal = startTurnJournal(
         path,
-        storedOfficeRecords(workspace.stateDir, installSessionStorage),
+        storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
       );
       const pending: Promise<void>[] = [];
       const messages: ConversationMessage[] = [];
@@ -604,10 +605,11 @@ test("slow stop acknowledgement is finalized even when the run settles before it
   );
 });
 
-test("stop notice lands in log.jsonl so history search finds why a run ended", async () => {
+test("thread stop posts and updates the platform acknowledgement without recording either status", async () => {
   faux.setResponses([callHold()]);
   await startRun(THREAD);
   const office = workspace.office(createOfficeAddress("slack", "D123"));
+  vi.mocked(bot.postMessage).mockResolvedValueOnce("STOP_ACK");
   const stop = runtime.handleStop(
     createOfficeAddress("slack", "D123"),
     `D123:${THREAD}`,
@@ -616,15 +618,15 @@ test("stop notice lands in log.jsonl so history search finds why a run ended", a
   );
   await vi.waitFor(() => expect(runtime.getRunningSessions()).toHaveLength(0));
   await stop;
-  const entries = readFileSync(office.logPath, "utf-8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  const stopped = entries.filter(
-    (e) => e.user === "bot" && typeof e.text === "string" && e.text.includes("Stopped"),
+  expect(bot.postMessage).toHaveBeenCalledWith("D123", expect.stringContaining("Stopping"), THREAD);
+  expect(bot.updateMessage).toHaveBeenCalledWith(
+    "D123",
+    "STOP_ACK",
+    expect.stringContaining("Stopped"),
   );
-  expect(stopped).toHaveLength(1);
-  expect(stopped[0]?.threadTs).toBe(THREAD);
+  const history = existsSync(office.logPath) ? readFileSync(office.logPath, "utf8") : "";
+  expect(history).not.toContain("Stopping");
+  expect(history).not.toContain("Stopped");
 });
 
 test("stop during final presentation settles its acknowledgement even after Pi completed", async () => {

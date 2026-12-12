@@ -30,7 +30,7 @@ import type {
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
 import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { SandboxResourceController, DesktopStart } from "../sandbox/types.js";
+import type { SandboxResourceController } from "../sandbox/types.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
 import type { PlatformName } from "../office/types.js";
 
@@ -409,5 +409,3 @@ export interface SessionViewTokenCreateOptions {
 export interface SessionViewTokenStoreLike {
   create(options: SessionViewTokenCreateOptions): { token: string };
 }
-
-export type OpenDesktop = (actor: ActorContext) => Promise<DesktopStart>;

@@ -20,8 +20,8 @@ const fixedSleepBudget: Record<string, Budget> = {
     reason: "two windows show a redelivery and a history read start nothing more",
   },
   "src/test/slack-input-pipeline.test.ts": {
-    count: 3,
-    reason: "windows after the expected runs show that no further run starts",
+    count: 1,
+    reason: "the history-read fixture waits for the background append after the transport call",
   },
 };
 

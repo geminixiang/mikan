@@ -17,7 +17,6 @@ export type GithubConversationBot = Pick<
   | "updateMessage"
   | "deleteComment"
   | "addReaction"
-  | "logBotResponse"
   | "getMessagingInfo"
   | "capabilities"
 >;
@@ -41,11 +40,32 @@ export interface GithubParticipation {
   participating: boolean;
   admit(): boolean;
 }
+export type GithubReplyPost = (text: string) => Promise<{ id: string; append(text: string): void }>;
+export interface GithubIntakeReceipt {
+  login: string;
+  active(): boolean;
+  send(text: string): Promise<GithubIssueComment>;
+  installation: string;
+  ref: { owner: string; repo: string; number: number };
+  ts: string;
+  user: string;
+  date: string;
+  text: string;
+  bodyEvent: boolean;
+  firstContact: boolean;
+  skipLog: boolean;
+  fetchBody(): Promise<GithubIssue>;
+}
 export interface GithubBotConfig {
+  installIntake?: (
+    lookup: (actual: object) => GithubIntakeReceipt | undefined,
+  ) => (actual: object) => Promise<boolean | GithubReplyPost>;
   connectParticipation?: (
     lookup: (
       actual: object,
-    ) => { conversation: string; installation: string; control: boolean } | undefined,
+    ) =>
+      | { conversation: string; installation: string; login: string; control: boolean }
+      | undefined,
   ) => (actual: object) => GithubParticipation | undefined;
   installWebhook?: (receive: (delivery: GithubWebhookDelivery) => Promise<void>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
@@ -86,6 +106,7 @@ interface GithubUser {
 }
 
 export interface GithubIssue {
+  repository_url?: string;
   id: number;
   number: number;
   title: string;

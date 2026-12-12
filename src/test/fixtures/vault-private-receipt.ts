@@ -10,6 +10,7 @@ import { startTurnJournal } from "../../runtime/turn-journal.js";
 
 export async function privateReceiptFixture(dir: string) {
   const journal = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
+  const postedButtons: string[] = [];
   let deliver!: (args: SlackSocketEventArgs) => unknown;
   let commit!: () => Promise<void>;
   let actual!: ReceiptRun;
@@ -33,7 +34,12 @@ export async function privateReceiptFixture(dir: string) {
         }),
       },
       conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "one" } }) },
-      chat: { postMessage: async () => ({ ok: true }) },
+      chat: {
+        postMessage: async (message) => {
+          if ("blocks" in message && message.blocks) postedButtons.push(message.channel);
+          return { ok: true, channel: message.channel, ts: "500.000001" };
+        },
+      },
     },
   });
   const identity = createIdentity({
@@ -82,5 +88,5 @@ export async function privateReceiptFixture(dir: string) {
     await close();
     journal.close();
   });
-  return { journal, actual: first, another, close };
+  return { journal, actual: first, another, close, postedButtons };
 }

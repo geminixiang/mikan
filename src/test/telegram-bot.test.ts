@@ -16,6 +16,8 @@ import type {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConversationEvent, MessagingEventHandler } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
@@ -64,7 +66,6 @@ function makeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -82,7 +83,6 @@ function makeHandlerWithRunningKeys(runningKeys: string[]): MessagingEventHandle
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -198,6 +198,7 @@ async function startBot(
 ): Promise<StartedTelegramBot> {
   const client = new FakeTelegramClient(api);
   const bot = new TelegramMessagingBot(handler, {
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
     connectLive: routing?.connect,
     connectPublic: publicTo(
       handler,
@@ -224,7 +225,7 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
     message_id: 100,
     date: Math.floor(Date.now() / 1000) + 10,
     chat: privateChat(123),
-    from: { id: 42, is_bot: false, username: "alice", first_name: "Alice" },
+    from: { id: overrides.chat ? 42 : 123, is_bot: false, username: "alice", first_name: "Alice" },
     text: "hello",
     ...overrides,
   };
@@ -266,10 +267,12 @@ describe("TelegramMessagingBot verified intake", () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
     const client = new FakeTelegramClient({});
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
     const bot = new TelegramMessagingBot(handler, {
+      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
       connectPublic: publicTo(handler),
       token: "T",
-      workspace: createWorkspace({ root: workingDir, stateDir: workingDir }),
+      workspace,
       client,
       connectLive: probe.connect,
     });
@@ -279,6 +282,36 @@ describe("TelegramMessagingBot verified intake", () => {
     return probe.commits.length === 1;
   }
 
+  test("only the verified owner tap on the confirmed Telegram message starts the pending operation", async () => {
+    const probe = receiptProbe(workingDir, true);
+    const chat = privateChat(42);
+    const msg = makeMessage({ chat, text: "issue" });
+    const send = vi.fn().mockResolvedValue(makeMessage({ chat, message_id: 500 }));
+    const { client, bot } = await startBot(
+      makeHandler(),
+      createWorkspace({ root: workingDir, stateDir: workingDir }),
+      { sendMessage: send, answerCallbackQuery: async () => true },
+      { connect: probe.connect, observed: () => {} },
+    );
+    try {
+      await client.deliverMessage(msg);
+      await probe.commits.shift()!();
+      expect(send).toHaveBeenCalledOnce();
+      const keyboard: InlineKeyboardMarkup = send.mock.calls[0]![2].reply_markup;
+      const tap = tapOn(chat, keyboard, 0, msg.from!);
+      await client.deliverCallbackQuery({ ...tap, from: { ...msg.from!, id: 43 } });
+      await client.deliverCallbackQuery({ ...tap, message: { ...tap.message!, message_id: 501 } });
+      expect(probe.commits).toHaveLength(0);
+      await client.deliverCallbackQuery(tap);
+      expect(probe.commits).toHaveLength(1);
+      await probe.commits.shift()!();
+      await client.deliverCallbackQuery({ ...tap, id: "distinct-click" });
+      expect(probe.commits).toHaveLength(0);
+      expect(probe.runs).toEqual(["issue", "approve"]);
+    } finally {
+      await bot.stop();
+    }
+  });
   test("the sender's own private chat is an admitted personal cause", async () => {
     expect(await admitted(makeMessage({ chat: privateChat(42) }))).toBe(true);
   });
@@ -308,6 +341,24 @@ describe("TelegramMessagingBot /new routing", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test.each(["absent sender", "on behalf of a chat", "wrong DM peer"])(
+    "a Telegram command from %s cannot be recorded or dispatched",
+    async (source) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const chat = source === "wrong DM peer" ? privateChat(123) : groupChat(-123);
+      const message = makeMessage({ chat, text: "/admin" });
+      await client.deliverCommand("admin", {
+        ...message,
+        from: source === "absent sender" ? undefined : message.from,
+        sender_chat: source === "on behalf of a chat" ? groupChat(-456) : undefined,
+      });
+      await bot.stop();
+      expect(existsSync(officeLogPath(workingDir, String(chat.id)))).toBe(false);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test.each([
     ["private", privateChat(42), "direct"],
     ["group", groupChat(123), "shared"],
@@ -327,7 +378,6 @@ describe("TelegramMessagingBot /new routing", () => {
 
     await client.deliverCommand("new", makeMessage({ chat, text: "/new" }));
 
-    expect(handler.handleNewCommand).not.toHaveBeenCalled();
     expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(probe.commits).toHaveLength(conversationKind === "direct" ? 1 : 0);
     if (conversationKind === "shared") expect(observed).toHaveBeenCalledWith("123", "123:100");
@@ -359,6 +409,8 @@ describe("TelegramMessagingBot message context", () => {
         workspace,
         client,
         token: "test",
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage)
+          .installTelegramIntake,
         connectPublic: probe.connectPublic,
       });
       try {
@@ -516,6 +568,40 @@ describe("TelegramMessagingBot message logging", () => {
   afterEach(() => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
+
+  test.each(["message", "command", "tap"])(
+    "a %s cannot write into a Telegram office bound to another bot",
+    async (kind) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+      const chat = groupChat(-987);
+      expect(
+        registry.nativeIngress(() => ({
+          platform: "telegram",
+          kind: "shared" as const,
+          installation: "old-bot",
+          conversation: String(chat.id),
+          nativeId: "prior",
+        }))({}),
+      ).toBeDefined();
+      if (kind === "command")
+        await client.deliverCommand("admin", makeMessage({ chat, text: "/admin" }));
+      else if (kind === "message")
+        await client.deliverMessage(makeMessage({ chat, text: "@mikan_bot hello" }));
+      else
+        await client.deliverCallbackQuery(
+          tapOn(chat, suggestedReplyKeyboard(["reply"], `${chat.id}:41`)!, 0, {
+            id: 8,
+            is_bot: false,
+            first_name: "Bob",
+          }),
+        );
+      await bot.stop();
+      expect(existsSync(officeLogPath(workingDir, String(chat.id)))).toBe(false);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
 
   test("logs threadTs for shared chat replies", async () => {
     const { client } = await startBot(makeHandler(), workspace);
@@ -826,6 +912,35 @@ describe("Telegram suggested replies", () => {
       [123, { markdown: "Plain." }],
     ]);
   });
+
+  test.each(["foreign sender", "bot sender", "matching human"])(
+    "an ordinary private tap from a %s",
+    async (source) => {
+      const answerCallbackQuery = vi.fn().mockResolvedValue(true);
+      const editMessageReplyMarkup = vi.fn().mockResolvedValue(true);
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace, {
+        answerCallbackQuery,
+        editMessageReplyMarkup,
+      });
+      const peer = 7;
+      const keyboard = suggestedReplyKeyboard(["Draft again"], String(peer))!;
+      const sender = {
+        ...bob,
+        id: source === "foreign sender" ? 8 : peer,
+        is_bot: source === "bot sender",
+      };
+      await client.deliverCallbackQuery(tapOn(privateChat(peer), keyboard, 0, sender));
+      await bot.stop();
+      const accepted = source === "matching human";
+      expect(answerCallbackQuery).toHaveBeenCalledWith("cb-1");
+      expect(handler.handleEvent).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(editMessageReplyMarkup).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(
+        existsSync(workspace.office(createOfficeAddress("telegram", String(peer))).logPath),
+      ).toBe(accepted);
+    },
+  );
 
   test("a tap in a group becomes the tapping person's message in the session it natively replies in", async () => {
     const answerCallbackQuery = vi.fn().mockResolvedValue(true);

@@ -37,7 +37,6 @@ function idleInteractiveOptions(): SessionViewInteractiveOptions {
       handleEvent: async () => {},
       handleStop: async () => {},
       forceStop: () => {},
-      handleNewCommand: async () => {},
     },
     botsByPlatform: {},
     runEvents: new RunEventHub(),

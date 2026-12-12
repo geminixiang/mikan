@@ -1,3 +1,4 @@
+import type { InstallNativeChat } from "../types.js";
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { NativeEvent, PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
@@ -44,6 +45,7 @@ export interface TelegramClient {
 }
 
 export interface TelegramMessagingBotOptions {
+  installIntake?: InstallNativeChat;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   token: string;

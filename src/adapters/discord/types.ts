@@ -1,3 +1,4 @@
+import type { InstallNativeChat } from "../types.js";
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { NativeEvent, PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
@@ -75,7 +76,19 @@ export interface DiscordCommandInteraction extends DiscordIncomingInteraction {
   deferReply(options: { ephemeral: boolean }): Promise<unknown>;
 }
 
+export interface DiscordButtonInteraction extends DiscordIncomingInteraction {
+  id: string;
+  applicationId: string;
+  customId: string;
+  channelId: string;
+  channel: DiscordIncomingChannel | null;
+  user: Pick<User, "id" | "bot">;
+  message: { id: string; channelId: string; author: Pick<User, "id"> };
+  inGuild(): boolean;
+  deferUpdate(): Promise<unknown>;
+}
 export interface DiscordIncomingInteraction {
+  isButton?(): this is DiscordButtonInteraction;
   isChatInputCommand(): this is DiscordCommandInteraction;
 }
 
@@ -102,6 +115,7 @@ export interface DiscordClient {
 }
 
 export interface DiscordMessagingBotOptions {
+  installIntake?: InstallNativeChat;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   token: string;

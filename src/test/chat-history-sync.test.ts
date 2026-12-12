@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
@@ -100,6 +100,41 @@ async function syncViaRuntimePath(
 }
 
 describe("ChatHistorySync", () => {
+  test.each(["C123", "C123:root"])(
+    "bootstrap %s uses its admitted chat reader, not a raw Office log",
+    async (sessionKey) => {
+      writeLog([{ ts: "root", text: "unbound bytes" }]);
+      const read = vi.fn().mockResolvedValue([
+        Object.freeze({
+          ts: "root",
+          text: "admitted bytes",
+          user: "U1",
+          displayName: "Alice",
+          isMessagingBot: false,
+        }),
+      ]);
+      const manager = new ChatHistorySync({ isCommandText });
+      const options = { office, sessionKey, chat: { read } };
+      await manager.resolveSessionScope(options);
+      const history = await readContextText(sessionKey);
+      expect(history).toContain("admitted bytes");
+      expect(history).not.toContain("unbound bytes");
+      expect(history).toContain("Alice");
+    },
+  );
+
+  test("failed bound history read does not fall back to raw Office bytes", async () => {
+    writeLog([{ ts: "root", text: "unbound bytes" }]);
+    const options = {
+      office,
+      sessionKey: "C123:root",
+      chat: { read: vi.fn().mockRejectedValue(new Error("expired chat")) },
+    };
+    await expect(
+      new ChatHistorySync({ isCommandText }).resolveSessionScope(options),
+    ).rejects.toThrow("expired chat");
+    expect(await SessionStore.exists(office, options.sessionKey)).toBe(false);
+  });
   test("/new resets only its own session and keeps the others' context", async () => {
     writeLog([]);
     for (const key of ["C123", "C123:1000.1", "C123:2000.1"]) {
@@ -554,7 +589,21 @@ describe("ChatHistorySync", () => {
     ]);
   }
 
-  test("a thread under a channel run, or under its trigger, forks that run with its tool output", async () => {
+  test("chat correlation alone cannot authorize inheriting a parent transcript", async () => {
+    await channelWithRuns();
+    const manager = new ChatHistorySync({ isCommandText });
+    const sessionKey = "C123:1000.0002";
+    const readParent = vi.spyOn(SessionStore, "sessionEntries");
+    try {
+      await manager.resolveSessionScope({ office, sessionKey, currentMessageId: "1000.0004" });
+      expect(readParent).not.toHaveBeenCalled();
+    } finally {
+      readParent.mockRestore();
+    }
+    expect(await readContextText(sessionKey)).not.toContain("build hash 4f2a9c");
+  });
+
+  test("an unregistered thread under a channel answer or trigger sees only its chat", async () => {
     await channelWithRuns();
     const manager = new ChatHistorySync({
       isCommandText,
@@ -568,17 +617,17 @@ describe("ChatHistorySync", () => {
     ] as const) {
       await manager.resolveSessionScope({ office, sessionKey: key, currentMessageId: current });
       const text = await readContextText(key);
-      expect(text).toContain("build hash 4f2a9c");
+      expect(text).not.toContain("build hash 4f2a9c");
       expect(text).not.toContain("later unrelated work");
       expect(text).not.toContain("and the hash?");
       expect(
         (await SessionStore.list(office)).find((session) => session.key === key)?.parentSessionId,
-      ).toBe(channelId);
+      ).not.toBe(channelId);
     }
     expect(await readContextText("C123:1000.0001")).toContain("[carol]: earlier thread remark");
   });
 
-  test("a forked thread keeps a new message identical to its inherited chat history", async () => {
+  test("a chat-only thread keeps a new message identical to its existing chat history", async () => {
     await channelWithRuns();
     const manager = new ChatHistorySync({
       isCommandText,
@@ -600,7 +649,7 @@ describe("ChatHistorySync", () => {
     await syncViaRuntimePath(manager, office, key, key);
     const text = await readContextText(key);
     expect(text.match(/: earlier thread remark/g)).toHaveLength(2);
-    expect(text).toContain("build hash 4f2a9c");
+    expect(text).not.toContain("build hash 4f2a9c");
     expect(await readContextText("C123")).not.toContain("earlier thread remark");
 
     await syncViaRuntimePath(manager, office, key, key);

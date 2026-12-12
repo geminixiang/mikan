@@ -57,6 +57,17 @@ async function resetPublicSession({ actual, facts, sessionKey, reset }: ResetDel
   const enter = reset.connect((candidate) => (candidate === actual ? registration : undefined));
   await facts.responder.respond(await enter(actual, (scope) => reset.run(scope, sessionKey)));
 }
+function presentation(
+  facts: NonNullable<ReturnType<PublicLookup<unknown>>>,
+  capabilities?: ReadonlySet<string>,
+) {
+  if (facts.platform === "github" && facts.kind === "shared")
+    return githubPresentation(facts.conversation, capabilities);
+  const info = facts.bot.getMessagingInfo();
+  return facts.type === "session_view"
+    ? { ...info, diagnostics: { showUsageSummary: false } }
+    : info;
+}
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: (turn: RunSessionOptions) => Promise<void>,
@@ -140,12 +151,7 @@ export function bindPublicRun<H>(
             address,
             message: { ...message, projection },
             responder,
-            platform:
-              platform === "github" && kind === "shared"
-                ? githubPresentation(address.conversationId, githubCapabilities)
-                : type === "session_view"
-                  ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
-                  : bot.getMessagingInfo(),
+            platform: presentation(facts, githubCapabilities),
           },
         });
       if (!reset) return type === "session_view" ? undefined : deliver();

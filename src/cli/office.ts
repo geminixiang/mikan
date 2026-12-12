@@ -3,9 +3,67 @@ type ListOperatorOffices = () => readonly {
   conversationId: string;
   key: string;
 }[];
+import { confirm } from "@clack/prompts";
+import { errorMessage } from "../unknown-values.js";
+import { GithubClient } from "../adapters/github/client.js";
 import { cliCommand, commandExitCode } from "./arg-grammar.js";
-
-export function runOfficeCommand(argv: string[], list: ListOperatorOffices): number {
+interface GithubOperator {
+  token: string | undefined;
+  open(): {
+    check(): void;
+    close(): void;
+    prepare(account: { id: number; login: string }):
+      | {
+          old: string;
+          offices: readonly string[];
+          apply(account: { id: number; login: string }): boolean;
+        }
+      | undefined;
+  };
+}
+async function rebindGithub(operator: GithubOperator) {
+  const view = operator.open();
+  try {
+    const check = view.check;
+    const liveAccount = async () => {
+      check();
+      const { token } = operator;
+      if (!token) throw new Error("Missing GitHub transport token");
+      const account = await new GithubClient({ token }).getAuthenticatedUser();
+      if (!Number.isSafeInteger(account.id) || account.id <= 0 || !account.login?.trim())
+        throw new Error("Invalid authenticated GitHub account");
+      return account;
+    };
+    const account = await liveAccount();
+    check();
+    const proposal = view.prepare(account);
+    if (!proposal) {
+      console.log("No GitHub offices need rebinding.");
+      return 0;
+    }
+    if (
+      (await confirm({
+        message: `Rebind GitHub offices from ${proposal.old} to ${account.login} (ID ${account.id})?\n${proposal.offices.join("\n")}`,
+        initialValue: false,
+      })) !== true
+    )
+      return 1;
+    const verified = await liveAccount();
+    if (verified.id !== account.id)
+      throw new Error("GitHub account ID changed during confirmation");
+    check();
+    if (!proposal.apply(verified))
+      throw new Error("GitHub office bindings changed during confirmation");
+    return 0;
+  } finally {
+    view.close();
+  }
+}
+export async function runOfficeCommand(
+  argv: string[],
+  list: ListOperatorOffices,
+  operator?: GithubOperator,
+): Promise<number> {
   const command = cliCommand("mikan office").description("Inspect conversation offices");
   let result = 1;
   command
@@ -18,8 +76,20 @@ export function runOfficeCommand(argv: string[], list: ListOperatorOffices): num
         console.log(`  ${office.key}  ${office.platform}  ${office.conversationId}`);
       result = 0;
     });
+  command
+    .command("rebind-github")
+    .description("Confirm a changed GitHub account ID")
+    .action(async () => {
+      try {
+        if (!operator) throw new Error("Missing bound GitHub operator");
+        result = await rebindGithub(operator);
+      } catch (err) {
+        console.error(errorMessage(err));
+        result = 1;
+      }
+    });
   try {
-    command.parse(argv, { from: "user" });
+    await command.parseAsync(argv, { from: "user" });
     return result;
   } catch (error) {
     return commandExitCode(error, command);

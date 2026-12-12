@@ -271,6 +271,82 @@ export class OfficeRegistry {
     });
   }
 
+  bindGithub(address: OfficeAddress, installation: number, login: string): boolean {
+    const office = validateOfficeAddress(address);
+    if (
+      office.platform !== "github" ||
+      !Number.isSafeInteger(installation) ||
+      installation <= 0 ||
+      !login.trim()
+    )
+      return false;
+    return this.withExclusiveLease(() => {
+      const old = this.findOffice(office);
+      if (old?.login && old.installation !== installation) return false;
+      if (old?.installation === installation && old.login === login) return true;
+      const row = {
+        ...office,
+        recordedAt: old?.recordedAt ?? new Date().toISOString(),
+        installation,
+        login,
+      };
+      this.replaceState([...this.state.offices.filter((r) => r !== old), row]);
+      return true;
+    });
+  }
+  prepareGithub(account: { id: number; login: string }, check: () => void) {
+    check();
+    const pending = () =>
+      this.state.offices
+        .filter((r) => r.platform === "github" && r.login && r.installation !== account.id)
+        .toSorted((a, b) => a.conversationId.localeCompare(b.conversationId));
+    const shown = pending(),
+      first = shown[0];
+    if (!first) return undefined;
+    if (
+      shown.some(
+        (r) =>
+          r.installation !== first.installation ||
+          (r.installation === undefined && r.login !== first.login),
+      )
+    )
+      throw new Error("Cannot identify a single prior GitHub installation");
+    return {
+      old: first.login + " (ID " + (first.installation ?? "unknown") + ")",
+      offices: shown.map((r) => r.conversationId),
+      apply: (verified: { id: number; login: string }) => {
+        check();
+        if (
+          verified.id !== account.id ||
+          !Number.isSafeInteger(verified.id) ||
+          verified.id <= 0 ||
+          !verified.login.trim()
+        )
+          return false;
+        return this.withExclusiveLease(() => {
+          check();
+          const rows = pending();
+          if (
+            rows.length !== shown.length ||
+            rows.some(
+              (r, i) =>
+                r.conversationId !== shown[i]?.conversationId ||
+                r.installation !== shown[i]?.installation ||
+                (r.installation === undefined && r.login !== shown[i]?.login),
+            )
+          )
+            return false;
+          const selected = new Set(rows);
+          this.replaceState(
+            this.state.offices.map((r) =>
+              selected.has(r) ? { ...r, installation: verified.id, login: verified.login } : r,
+            ),
+          );
+          return true;
+        });
+      },
+    };
+  }
   getOffices(): readonly OfficeRecord[] {
     return this.state.offices;
   }
@@ -360,7 +436,20 @@ function parseOfficeRecord(value: unknown, path: string): OfficeRecord {
   ) {
     throw new Error(`Invalid office record fields in ${path}`);
   }
+  const { installation, login } = value;
+  if (
+    (login !== undefined &&
+      (value.platform !== "github" || typeof login !== "string" || !login.trim())) ||
+    (installation !== undefined &&
+      (typeof installation !== "number" ||
+        !Number.isSafeInteger(installation) ||
+        installation <= 0 ||
+        !login))
+  )
+    throw new Error(`Invalid GitHub installation in ${path}`);
   return Object.freeze({
+    installation,
+    login,
     platform: assertPlatformName(value.platform),
     conversationId: assertConversationId(value.conversationId),
     recordedAt: value.recordedAt,

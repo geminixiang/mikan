@@ -1,7 +1,6 @@
 import type {
   PublishedAttachment,
   ConversationKind,
-  ConversationLogMessage,
   OfficeAddress,
   PlatformName,
 } from "../office/types.js";
@@ -10,6 +9,23 @@ import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import type { PublicInput } from "../runtime/types.js";
 declare const occurrence: unique symbol;
+export interface NativeChatMessage {
+  nativeId: string;
+  channel: string;
+  direct: boolean;
+  peer?: string;
+  ts: string;
+  text: string;
+  user: string;
+  userName?: string;
+  date: string;
+  thread?: string;
+  files: readonly string[];
+}
+export type InstallNativeChat = (
+  lookup: (actual: object) => (NativeChatMessage & { installation: string }) | undefined,
+) => (actual: object) => boolean;
+
 export interface PublicOccurrence {
   readonly [occurrence]: true;
 }
@@ -19,10 +35,14 @@ export type PublicConnection = (source: {
   lookup: PublicLookup;
 }) => (actual: PublicOccurrence) => () => Promise<void>;
 export interface NativeDelivery {
+  replyWithButton?(
+    text: string,
+    button: Readonly<{ actionId: string; value: string }>,
+  ): Promise<Readonly<{ channel: string; message: string }>>;
   text: string;
   thread: string | null;
   materialize(): Promise<readonly { name: string; workspaceFile: string }[]>;
-  reply(text: string): Promise<void>;
+  reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
   platform: string;
@@ -31,7 +51,7 @@ export interface NativeRecovery {
     office: string,
     thread: string | null,
     occurrence: string,
-  ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
+  ): Promise<{ peer: string; reply: NativeDelivery["reply"] } | undefined>;
 }
 export interface NativeSource {
   recovery?: NativeRecovery;
@@ -163,8 +183,6 @@ export interface MessageIntakeOptions<TEvent extends NativeEvent> {
   addressed: boolean;
   magicWord: MagicWordIntakeOptions;
   busyPolicy: "queue" | "reject";
-  logEntryBase: ConversationLogMessage;
-  log?: (entry: ConversationLogMessage) => void;
   processAttachments: () => Promise<PublishedAttachment[]>;
   queueKey: string;
   enqueue: (queueKey: string, work: () => Promise<void>) => QueueAdmission;

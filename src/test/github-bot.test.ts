@@ -1,10 +1,10 @@
 import { bindScheduleRecovery } from "../office/index.js";
 import { readOfficeSchedules } from "../events/registered-file.js";
 import { publicTo } from "./public-fixture.js";
-import { connectOfficeRecords } from "../office/scope.js";
-import { startTurnJournal } from "../runtime/turn-journal.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
+import { connectOfficeRecords } from "../office/scope.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { OfficeEventStore } from "../events/index.js";
@@ -55,7 +55,6 @@ function makeHandler(runningKeys: string[] = []): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -84,6 +83,7 @@ function makeComment(overrides: Partial<GithubIssueComment> = {}): GithubIssueCo
 function makeIssue(overrides: Partial<GithubIssue> = {}): GithubIssue {
   return {
     id: 7001,
+    repository_url: "https://api.github.com/repos/octo/widgets",
     number: 5,
     title: "Widget breaks",
     body: "It broke.",
@@ -373,6 +373,7 @@ describe("GithubMessagingBot", () => {
         token: AGENT_TOKEN,
         policy: makePolicy(overrides.policy),
         workspace,
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installGithubIntake,
       },
       client,
     );
@@ -392,7 +393,8 @@ describe("GithubMessagingBot", () => {
     for (const delivery of deliveries) {
       const received = { ...delivery, guid: crypto.randomUUID() };
       const webhook = webhooks.get(bot);
-      await (webhook ? webhook(received) : bot.receive(received));
+      if (!webhook) throw new Error("Missing verified webhook receiver");
+      await webhook(received);
     }
     await settleQueues();
   }
@@ -408,6 +410,10 @@ describe("GithubMessagingBot", () => {
           handler,
           {
             workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+            installIntake: publicOfficeSnapshots(
+              createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+              installSessionStorage,
+            ).installGithubIntake,
             token: AGENT_TOKEN,
             policy: makePolicy(),
             connectParticipation: publicOfficeSnapshots(
@@ -424,7 +430,8 @@ describe("GithubMessagingBot", () => {
         try {
           await bot.start();
           const actual = i === 2 ? make("acme-agent") : delivery;
-          await (receive ? receive(actual) : bot.receive(actual));
+          if (!receive) throw new Error("Missing verified webhook receiver");
+          await receive(actual);
           await settleQueues();
         } finally {
           await bot.stop();
@@ -510,6 +517,41 @@ describe("GithubMessagingBot", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
+  test.each([5, 6])(
+    "reply history requires a send confirmed in the admitted issue (returned #%i)",
+    async (number) => {
+      const bot = await startedBot();
+      client.createIssueComment.mockResolvedValueOnce(
+        makeComment({
+          id: 735,
+          issue_url: `https://api.github.com/repos/octo/widgets/issues/${number}`,
+        }),
+      );
+      await deliver(bot, commentDelivery("@acme-agent answer"));
+      const [, , context] = firstHandledEvent(handler);
+      if (number === 5) {
+        await context!.responder.respond("outbound-one");
+        await context!.responder.respond("outbound-two");
+      } else {
+        await context!.responder.respond("outbound-one").catch(() => {});
+      }
+      const rows = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((row) => row.isMessagingBot);
+      expect(rows.map((row) => [row.ts, row.text])).toEqual(
+        number === 5
+          ? [
+              ["735", "outbound-one"],
+              ["735", "outbound-two"],
+            ]
+          : [],
+      );
+      if (number !== 5) expect(client.updateIssueComment).not.toHaveBeenCalled();
+    },
+  );
+
   test("a mentioned comment triggers a run with the mention stripped", async () => {
     const bot = await startedBot();
     await deliver(bot, commentDelivery("@acme-agent please fix this"));
@@ -540,6 +582,58 @@ describe("GithubMessagingBot", () => {
     );
     const [event] = firstHandledEvent(handler);
     expect(event.address.conversationId).toBe(CONVERSATION_ID);
+  });
+
+  test.each(["different issue", "different repository", "webhook body"])(
+    "first contact never imports a body from %s",
+    async (source) => {
+      const bot = await startedBot();
+      client.getIssue.mockResolvedValue(
+        makeIssue({
+          number: source === "different issue" ? 6 : 5,
+          repository_url:
+            source === "different repository"
+              ? "https://api.github.com/repos/octo/unrelated"
+              : "https://api.github.com/repos/octo/widgets",
+          body: source !== "webhook body" ? "other issue only" : "API body for issue 5",
+        }),
+      );
+      await deliver(
+        bot,
+        commentDelivery("@acme-agent thoughts?", { issue: { body: "webhook body only" } }),
+      );
+      expect(client.getIssue).toHaveBeenCalledWith("octo", "widgets", 5);
+      const log = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8");
+      expect(log).toContain("thoughts?");
+      expect(log).not.toContain("webhook body only");
+      expect(log).not.toContain("other issue only");
+      if (source === "webhook body") expect(log).toContain("API body for issue 5");
+    },
+  );
+
+  test("a renamed GitHub account keeps its admitted office", async () => {
+    const first = await startedBot();
+    await deliver(first, commentDelivery("@acme-agent first"));
+    await first.stop();
+    vi.clearAllMocks();
+    client.getAuthenticatedUser.mockResolvedValue({ login: "renamed", id: 999 });
+    const next = await startedBot();
+    await deliver(next, commentDelivery("@renamed second", { id: 9002 }));
+    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+  });
+  test("an existing GitHub office rejects a different account reusing its login before intake", async () => {
+    const original = await startedBot();
+    await deliver(original, commentDelivery("@acme-agent first"));
+    await original.stop();
+    const path = join(workingDir, CONVERSATION_OFFICE, "log.jsonl");
+    const before = readFileSync(path, "utf8");
+    vi.clearAllMocks();
+    client.getAuthenticatedUser.mockResolvedValue({ login: "Acme-Agent", id: 1000 });
+    const restarted = await startedBot();
+    await deliver(restarted, commentDelivery("@acme-agent do not import", { id: 9002 }));
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(client.getIssue).not.toHaveBeenCalled();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
   test("first contact via comment logs the issue body before the comment", async () => {
@@ -721,7 +815,9 @@ describe("GithubMessagingBot", () => {
     expect(event.text).toContain("[Assigned to you by @alice]");
     expect(event.text).toContain("# Widget breaks");
     expect(event.text).toContain("Please handle this.");
-    expect(client.getIssue).not.toHaveBeenCalled();
+    const history = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8");
+    expect(history).toContain("It broke.");
+    expect(history).not.toContain("Please handle this.");
   });
 
   test("assigning someone else does not trigger", async () => {

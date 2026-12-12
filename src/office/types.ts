@@ -48,6 +48,8 @@ export interface OfficeAddress {
 export type OfficeKey = string & { readonly __brand: "OfficeKey" };
 
 export interface OfficeRecord {
+  readonly installation?: number;
+  readonly login?: string;
   readonly platform: PlatformName;
   readonly conversationId: string;
   readonly recordedAt: string;

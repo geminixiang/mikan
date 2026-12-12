@@ -29,7 +29,6 @@ function makeHandler(runningKeys: string[] = []): MessagingEventHandler {
     handleEvent: vi.fn().mockResolvedValue(undefined),
     handleStop: vi.fn().mockResolvedValue(undefined),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -52,7 +51,6 @@ function makeOptions(
     addressed: true,
     magicWord: { addressed: true, scopeFallback: "top-level" },
     busyPolicy: "queue",
-    logEntryBase: {},
     processAttachments: vi.fn().mockResolvedValue([]),
     queueKey: "C1",
     enqueue: vi.fn(),
@@ -63,6 +61,24 @@ function makeOptions(
 }
 
 describe("processMessageIntake identity", () => {
+  test.each(["stop", "busy", "unaddressed", "queued"])(
+    "%s routing cannot append through a caller-supplied log hook",
+    async (branch) => {
+      const log = vi.fn();
+      const options = {
+        ...makeOptions({
+          eventBase: makeEvent({ sessionKey: "C1", text: branch === "stop" ? "stop" : "hello" }),
+          addressed: branch !== "unaddressed",
+          busyPolicy: "reject",
+          handler: makeHandler(branch === "busy" ? ["C1"] : []),
+        }),
+        log,
+        logEntryBase: { text: "substitute" },
+      };
+      await processMessageIntake(options);
+      expect(log).not.toHaveBeenCalled();
+    },
+  );
   test("rejects an explicit session key owned by another conversation before queueing", async () => {
     const enqueue = vi.fn();
     await expect(
@@ -137,23 +153,19 @@ describe("matchMagicWord", () => {
 });
 
 describe("processMessageIntake magic word", () => {
-  test("stops the running session directly, logs, and never queues", async () => {
+  test("stops the running session directly and never queues", async () => {
     const handler = makeHandler(["C1:T1"]);
-    const log = vi.fn();
     const enqueue = vi.fn();
     const options = makeOptions({
       eventBase: makeEvent({ text: "stop", sessionKey: "C1:T1" }),
       handler,
-      log,
       enqueue,
-      logEntryBase: { text: "stop" },
     });
 
     const outcome = await processMessageIntake(options);
 
     expect(outcome).toBe("magic-word");
     expect(handler.handleStop).toHaveBeenCalledWith(address, "C1:T1", options.bot);
-    expect(log).toHaveBeenCalledWith({ text: "stop", attachments: [] });
     expect(enqueue).not.toHaveBeenCalled();
     expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(options.processAttachments).not.toHaveBeenCalled();
@@ -279,14 +291,11 @@ describe("processMessageIntake busy policy", () => {
   test("reject: bounces with 'Already working' when the session is running", async () => {
     const handler = makeHandler(["C1"]);
     const enqueue = vi.fn();
-    const log = vi.fn();
     const options = makeOptions({
       eventBase: makeEvent({ sessionKey: "C1" }),
       busyPolicy: "reject",
       handler,
       enqueue,
-      log,
-      logEntryBase: { text: "hello" },
     });
 
     const outcome = await processMessageIntake(options);
@@ -294,7 +303,6 @@ describe("processMessageIntake busy policy", () => {
     expect(outcome).toBe("rejected-busy");
     expect(options.bot.postMessage).toHaveBeenCalledWith("C1", expect.stringContaining("/stop"));
     expect(enqueue).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledWith({ text: "hello", attachments: [] });
   });
 
   test("reject: enqueues normally when the session is idle", async () => {
@@ -326,16 +334,13 @@ describe("processMessageIntake busy policy", () => {
 });
 
 describe("processMessageIntake", () => {
-  test("logs unaddressed messages without queueing", async () => {
+  test("does not queue unaddressed messages", async () => {
     const handler = makeHandler();
-    const log = vi.fn();
     const enqueue = vi.fn();
 
     const outcome = await processMessageIntake(
       makeOptions({
         addressed: false,
-        logEntryBase: { text: "hello" },
-        log,
         processAttachments: vi.fn().mockResolvedValue([{ name: "a.txt", localPath: "C1/a.txt" }]),
         enqueue,
         handler,
@@ -343,23 +348,19 @@ describe("processMessageIntake", () => {
     );
 
     expect(outcome).toBe("not-triggered");
-    expect(log).toHaveBeenCalledWith({ text: "hello", attachments: [] });
     expect(enqueue).not.toHaveBeenCalled();
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
-  test("prepares attachments, logs, then enqueues the bound public commit", async () => {
+  test("prepares attachments then enqueues the bound public commit", async () => {
     const handler = makeHandler();
     const work: Array<() => Promise<void>> = [];
     const attachments = [{ name: "a.txt", localPath: "C1/a.txt" }];
-    const log = vi.fn();
     const commitPublic = vi.fn(async () => {});
     const bot = makeBot();
 
     const outcome = await processMessageIntake(
       makeOptions({
-        logEntryBase: { text: "hello" },
-        log,
         processAttachments: vi.fn().mockResolvedValue(attachments),
         enqueue: (_queueKey, queuedWork) => {
           work.push(queuedWork);
@@ -372,7 +373,6 @@ describe("processMessageIntake", () => {
     );
 
     expect(outcome).toBe("enqueued");
-    expect(log).toHaveBeenCalledWith({ text: "hello", attachments });
     expect(work).toHaveLength(1);
     expect(commitPublic).not.toHaveBeenCalled();
 

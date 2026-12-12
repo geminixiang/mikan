@@ -1,6 +1,7 @@
 import type { Message, Models, Usage } from "@earendil-works/pi-ai";
 import type {
   Conversation,
+  ToolRegistration,
   Harness,
   HarnessOptions,
   HarnessSettings,
@@ -80,6 +81,7 @@ export interface SessionInspection {
 }
 
 export interface TaskFence {
+  readonly personalTools?: readonly ToolRegistration[];
   readonly workId: string;
   readonly instance: string;
   readonly conversation: number;

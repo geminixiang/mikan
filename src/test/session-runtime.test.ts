@@ -185,21 +185,6 @@ function fakeRunner(): PiAgentWrapper {
   };
 }
 
-function newCommandOptions() {
-  return {
-    bot,
-    message: {
-      address: testAddress,
-      id: "memory:C123",
-      sessionKey: "C123",
-      conversationKind: "direct" as const,
-      userId: "U1",
-      userName: "alice",
-      text: "/new",
-    },
-  };
-}
-
 async function sessionText(key: string): Promise<string> {
   return JSON.stringify(await (await SessionStore.inspect(office, key))?.getEntries());
 }
@@ -224,8 +209,7 @@ describe("ConversationRuntime handleEvent", () => {
   test("an unadmitted /new cannot reset another office's session", async () => {
     const runtime = makeRuntime();
     await createSession();
-    const submitted = newCommandOptions();
-    await runtime.handleNewCommand(submitted).catch(() => {});
+    expect(runtime).not.toHaveProperty("handleNewCommand");
     expect(await resetCount()).toBe(0);
   });
 
@@ -507,19 +491,21 @@ describe("ConversationRuntime lifecycle", () => {
     expect(created[1]).not.toBe(oldRunner);
   });
 
-  test("new dispatched inside the session queue does not deadlock", async () => {
+  test("unadmitted DM-shaped /new cannot reset the active session", async () => {
     const { models } = createFauxModels();
-    const { dmReset } = await admittedRuntime({ models });
+    const runtime = makeRuntime({ models });
     await createSession();
-    await dmReset();
-
-    await vi.waitFor(() => {
-      expect(bot.postMessage).toHaveBeenCalledWith(
-        "C123",
-        "Conversation reset. Send a new message to start fresh.",
-      );
-    });
-    expect(await resetCount()).toBe(1);
+    const { event, context } = makeEventAndContext("1000.25");
+    event.conversationKind = "direct";
+    event.text = "/new";
+    context.message.conversationKind = "direct";
+    context.message.text = "/new";
+    await runtime.handleEvent(event, bot, context);
+    expect(await resetCount()).toBe(0);
+    expect(bot.postMessage).not.toHaveBeenCalledWith(
+      "C123",
+      "Conversation reset. Send a new message to start fresh.",
+    );
   });
 
   test("new waits for the active run settlement before resetting and disposing", async () => {
@@ -561,6 +547,56 @@ describe("ConversationRuntime lifecycle", () => {
     );
   });
 
+  test("idle stop acknowledgement is delivered without writing Office history", async () => {
+    const transport = { ...bot, logBotResponse: vi.fn() };
+    await makeRuntime({}).handleStop(testAddress, "C123", transport);
+    expect(transport.postMessage).toHaveBeenCalledWith(
+      "C123",
+      expect.stringContaining("Nothing running."),
+    );
+    expect(transport.logBotResponse).not.toHaveBeenCalled();
+  });
+
+  test.each(["stop", "force stop"])(
+    "%s delivers Stopped without writing it to Office history",
+    async (mode) => {
+      const runner = fakeRunner();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.mocked(runner.run).mockImplementation(async () => {
+        await gate;
+        return { stopReason: "aborted" };
+      });
+      const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+      const transport = { ...bot, logBotResponse: vi.fn() };
+      const { event, context } = makeEventAndContext("1000.3");
+      const run = runtime.handleEvent(event, transport, context);
+      await vi.waitFor(() => expect(runner.run).toHaveBeenCalledOnce());
+      const stop =
+        mode === "stop"
+          ? runtime.handleStop(testAddress, "C123", transport)
+          : runtime.forceStop(testAddress, "C123");
+      release();
+      await Promise.all([run, stop]);
+      if (mode === "stop")
+        expect(transport.updateMessage).toHaveBeenCalledWith(
+          "C123",
+          "TS",
+          expect.stringContaining("Stopped."),
+        );
+      else
+        expect(transport.postMessage).toHaveBeenCalledWith(
+          "C123",
+          expect.stringContaining("Stopped."),
+        );
+      expect(
+        transport.logBotResponse.mock.calls.some(([, text]) => text.includes("Stopped.")),
+      ).toBe(false);
+    },
+  );
+
   test("force stop keeps a session running until its run settles", async () => {
     const { models, faux } = createFauxModels();
     const runtime = makeRuntime({ models });
@@ -600,7 +636,8 @@ describe("ConversationRuntime lifecycle", () => {
       },
     ]);
     const { event, context } = makeEventAndContext("1000.4");
-    const run = runtime.handleEvent(event, bot, context);
+    const transport = { ...bot, logBotResponse: vi.fn() };
+    const run = runtime.handleEvent(event, transport, context);
     await vi.waitFor(() => expect(started).toBe(true));
 
     const shutdown = runtime.shutdown(0);
@@ -612,6 +649,7 @@ describe("ConversationRuntime lifecycle", () => {
       "C123",
       expect.stringContaining("Restarting for an update"),
     );
+    expect(transport.logBotResponse).not.toHaveBeenCalled();
     expect(runtime.isRunning(testAddress, "C123")).toBe(false);
   });
 

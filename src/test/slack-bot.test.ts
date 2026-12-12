@@ -29,7 +29,9 @@ import type {
 } from "../adapters/slack/types.js";
 import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
 import { readPlatformChannelKind } from "../office/projection.js";
-import { SessionStore } from "../sessions/session-store.js";
+import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import type { SlackMessagingBotOptions } from "../adapters/slack/types.js";
 import { isRecord } from "../unknown-values.js";
 import { MAX_ATTACHMENT_BYTES } from "../adapters/shared.js";
 
@@ -51,7 +53,6 @@ function makeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -105,8 +106,6 @@ function createFakeWebApi(): SlackWebApi {
   };
 }
 
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
-import { installSessionStorage } from "../sessions/session-store.js";
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
@@ -115,6 +114,8 @@ interface SlackHarnessOptions {
   handler: MessagingEventHandler;
   workspace: Workspace;
   auth?: { user_id: string; bot_id?: string; team_id?: string };
+  installIntake?: SlackMessagingBotOptions["installIntake"];
+  installHistory?: SlackMessagingBotOptions["installHistory"];
   members?: SlackMember[];
   channels?: SlackConversation[];
   fetch?: typeof globalThis.fetch;
@@ -144,6 +145,14 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace: options.workspace,
+    installIntake:
+      options.installIntake ??
+      publicOfficeSnapshots(options.workspace, installSessionStorage).installSlackIntake,
+    installJoinedHistory: publicOfficeSnapshots(options.workspace, installSessionStorage)
+      .installJoinedHistory,
+    installHistory:
+      options.installHistory ??
+      publicOfficeSnapshots(options.workspace, installSessionStorage).installHistory,
     webApi: web,
     socket,
     fetch: options.fetch,
@@ -535,9 +544,52 @@ describe("SlackMessagingBot slash commands", () => {
     expect(web.chat.postMessage).not.toHaveBeenCalled();
   });
 
+  const aliceDm = { id: "D123", is_im: true, user: "U123" };
+  test.each(["foreign sender", "bot peer", "wrong installation"])(
+    "a DM slash command rejects a %s before appending or dispatching",
+    async (source) => {
+      const handler = makeHandler();
+      const { socket, web } = await startSlackHarness({ handler, workspace });
+      vi.mocked(web.conversations.info).mockResolvedValue({
+        ok: true,
+        channel: aliceDm,
+      });
+      web.users.info = vi.fn().mockResolvedValue({
+        ok: true,
+        user: {
+          id: "U123",
+          team_id: source === "wrong installation" ? "other" : TEAM_ID,
+          is_app_user: false,
+          is_bot: source === "bot peer",
+        },
+      });
+      await socket.deliver("slash_commands", {
+        body: {
+          command: "/pi-model",
+          text: "example/model",
+          channel_id: "D123",
+          user_id: source === "foreign sender" ? "U456" : "U123",
+        },
+        ack: makeAck(),
+      });
+      expect(existsSync(workspace.office(createOfficeAddress("slack", "D123")).logPath)).toBe(
+        false,
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test("/pi-new routes through the generic dispatch like any other command", async () => {
     const handler = makeHandler();
-    const { socket } = await startSlackHarness({ handler, workspace });
+    const { socket, web } = await startSlackHarness({ handler, workspace });
+    vi.mocked(web.conversations.info).mockResolvedValue({
+      ok: true,
+      channel: aliceDm,
+    });
+    web.users.info = vi.fn().mockResolvedValue({
+      ok: true,
+      user: { id: "U123", team_id: TEAM_ID, is_app_user: false, is_bot: false },
+    });
 
     await socket.deliver("slash_commands", {
       body: {
@@ -558,16 +610,48 @@ describe("SlackMessagingBot slash commands", () => {
     });
   });
 
+  test("a shared slash command cannot append or dispatch into another installation's office", async () => {
+    const channel = "C123";
+    const office = workspace.office(createOfficeAddress("slack", channel));
+    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    expect(
+      registry.nativeIngress(() => ({
+        kind: "shared" as const,
+        platform: "slack",
+        conversation: channel,
+        installation: "other-team",
+        nativeId: "prior-message",
+      }))({}),
+    ).toBeDefined();
+    const handler = makeHandler();
+    const { socket } = await startSlackHarness({ handler, workspace });
+    await socket.deliver("slash_commands", {
+      body: { command: "/pi-model", text: "example/model", channel_id: channel, user_id: alice.id },
+      ack: makeAck(),
+    });
+    expect(existsSync(office.logPath)).toBe(false);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+
   test("/pi-model in a shared channel routes to command handling ephemerally", async () => {
     const handler = makeHandler();
     handler.handleEvent = vi.fn(async (_event, _bot, context) => {
       await context.responder.respond("model status");
     });
 
+    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
     const { web, socket } = await startSlackHarness({
       handler,
       workspace,
       members: [alice],
+      installIntake(lookup) {
+        const enter = registry.installSlackIntake(lookup);
+        return (actual, consume) =>
+          enter(actual, (scope) => {
+            expect(() => scope.readRecent()).toThrow();
+            return consume(scope);
+          });
+      },
     });
 
     await socket.deliver("slash_commands", {
@@ -589,6 +673,8 @@ describe("SlackMessagingBot slash commands", () => {
       sessionKey: "C123",
       text: "/pi-model faux/faux-1",
     });
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    expect(readFileSync(office.logPath, "utf8")).toContain("/pi-model faux/faux-1");
     expect(web.chat.postEphemeral).toHaveBeenCalledWith({
       channel: "C123",
       user: "U123",
@@ -759,6 +845,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     await socket.deliver("message", {
       event: {
         text: "<@B123> run `a &lt; b &amp;&amp; c &gt; d` literally &amp;lt;",
+        channel_type: "channel",
         channel: "C123",
         user: "U123",
         ts: "1001.0000",
@@ -1005,6 +1092,68 @@ describe("SlackMessagingBot queues follow-up messages", () => {
       expect.objectContaining({ addressed: expect.objectContaining({ type: "boolean" }) }),
       expect.objectContaining({ caller: "slack_auto_reply" }),
     );
+  });
+
+  test("an intake reader cannot switch offices or threads and expires when Jev declines", async () => {
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    const foreign = workspace.office(createOfficeAddress("slack", "C456"));
+    for (const target of [office, foreign]) {
+      target.ensure();
+      writeFileSync(
+        target.logPath,
+        [
+          { ts: "100.1", text: target === office ? "local root" : "foreign root" },
+          { ts: "100.2", threadTs: "100.1", text: "local reply" },
+          { ts: "100.3", threadTs: "other-thread", text: "sibling thread" },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
+        { mode: 0o600 },
+      );
+    }
+    setSlackConversationAutoReply(office, "jev");
+    const handler = makeHandler();
+    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    let held: { append(): void; readRecent(): readonly unknown[] } | undefined;
+    const { bot, socket } = await startSlackHarness({
+      handler,
+      workspace,
+      installIntake(lookup) {
+        const enter = registry.installSlackIntake(lookup);
+        return (actual, consume) =>
+          enter(actual, (handle) => {
+            held = handle;
+            expect(Object.keys(handle).toSorted()).toEqual(["append", "readRecent"]);
+            expect(() => Reflect.apply(handle.readRecent, null, [foreign.address])).toThrow();
+            expect(() => Reflect.apply(handle.append, null, [{ text: "replacement" }])).toThrow();
+            return consume(handle);
+          });
+      },
+    });
+    const legacyPath = Reflect.get(bot, "conversationDir");
+    if (legacyPath) Reflect.set(bot, "conversationDir", () => foreign.dir);
+    evaluateWithJevMock.mockReset();
+    evaluateWithJevMock.mockResolvedValue({ answers: { addressed: { probability: 0 } } });
+    await socket.deliver("message", {
+      event: {
+        channel: "C123",
+        channel_type: "channel",
+        thread_ts: "100.1",
+        user: "U123",
+        ts: "100.4",
+        text: "no reply needed",
+      },
+      ack: makeAck(),
+    });
+    const state = evaluateWithJevMock.mock.calls[0]?.[0];
+    expect(state).toContain("local root");
+    expect(state).not.toContain("foreign root");
+    expect(state).not.toContain("sibling thread");
+    expect(held).toBeDefined();
+    expect(() => held!.append()).toThrow();
+    expect(() => held!.readRecent()).toThrow();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(readLogEntries(workspace, "C123").filter((row) => row.ts === "100.4")).toHaveLength(1);
   });
 
   test("jev auto-reply mode judges bare thread replies with the thread as context", async () => {
@@ -1465,7 +1614,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
   });
 
-  test("DM from a bot user keeps the external-bot ignore path", async () => {
+  test("a bot DM without a verified private receipt neither starts work nor writes private chat", async () => {
     const handler = makeHandler();
     const { bot, socket } = await startSlackHarness({
       handler,
@@ -1488,9 +1637,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
 
     expect(ack).toHaveBeenCalled();
     await bot.stop();
-    expect(readLogEntries(workspace, "D999")).toEqual([
-      expect.objectContaining({ ts: "2001.0001", botId: "BOTHERBOT", isMessagingBot: true }),
-    ]);
+    expect(readLogEntries(workspace, "D999")).toEqual([]);
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
@@ -1575,10 +1722,17 @@ describe("SlackMessagingBot backfill", () => {
 
   const c123: SlackConversation = { id: "C123", name: "general", is_member: true };
 
-  function prepareBackfilledChannel(): void {
+  function prepareBackfilledChannel(team: string): void {
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     office.ensure();
-    writeFileSync(office.logPath, "");
+    writeFileSync(office.logPath, "", { mode: 0o600 });
+    const registry = join(workspace.stateDir, "office-installations");
+    mkdirSync(registry, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(registry, office.key),
+      JSON.stringify({ office: office.address, installation: team, kind: "shared" }),
+      { mode: 0o600 },
+    );
   }
 
   async function backfillC123(
@@ -1586,8 +1740,9 @@ describe("SlackMessagingBot backfill", () => {
     history: SlackWebApi["conversations"]["history"],
     expectedEntries: number,
   ): Promise<Array<Record<string, unknown>>> {
-    prepareBackfilledChannel();
-    const harness = createSlackHarness({ ...options, workspace, channels: [c123] });
+    const auth = { team_id: TEAM_ID, ...options.auth, user_id: options.auth?.user_id ?? "B123" };
+    prepareBackfilledChannel(auth.team_id);
+    const harness = createSlackHarness({ ...options, auth, workspace, channels: [c123] });
     vi.mocked(harness.web.conversations.history).mockImplementation(history);
     const now = vi.spyOn(Date, "now").mockReturnValue(0);
     try {
@@ -1601,6 +1756,70 @@ describe("SlackMessagingBot backfill", () => {
     await harness.bot.stop();
     return readLogEntries(workspace, "C123");
   }
+
+  test("startup history intersects the installed listing and registry and cannot claim commands", async () => {
+    const handler = makeHandler();
+    const installed = ["listed", "foreign", "unbound"];
+    for (const [channel, team] of [
+      ["listed", TEAM_ID],
+      ["foreign", "other"],
+      ["unlisted", TEAM_ID],
+      ["unbound", ""],
+    ] as const) {
+      const office = workspace.office(createOfficeAddress("slack", channel));
+      office.ensure();
+      writeFileSync(office.logPath, "", { mode: 0o600 });
+      if (!team) continue;
+      const registry = join(workspace.stateDir, "office-installations");
+      mkdirSync(registry, { recursive: true, mode: 0o700 });
+      writeFileSync(
+        join(registry, office.key),
+        JSON.stringify({ office: office.address, kind: "shared", installation: team }),
+        { mode: 0o600 },
+      );
+    }
+    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    const capabilities: string[][] = [];
+    const { bot, web } = createSlackHarness({
+      handler,
+      workspace,
+      channels: installed.map((id) => ({ id, name: id, is_member: true })),
+      installHistory(source) {
+        const bind = registry.installHistory(source);
+        return async function* () {
+          for await (const handle of bind()) {
+            capabilities.push(Object.keys(handle));
+            yield handle;
+          }
+        };
+      },
+    });
+    vi.mocked(web.conversations.history).mockResolvedValue({
+      ok: true,
+      messages: [
+        { user: "U1", text: "<@B123> /pi-auto-reply on", ts: `${Math.floor(Date.now() / 1000)}.1` },
+      ],
+    });
+    const done = vi.spyOn(log, "logBackfillComplete");
+    try {
+      await bot.start();
+      await vi.waitFor(() => expect(done).toHaveBeenCalled(), { timeout: 4000 });
+      expect(
+        vi.mocked(web.conversations.history).mock.calls.map(([query]) => query.channel),
+      ).toEqual(["listed"]);
+      expect(readLogEntries(workspace, "listed")).toMatchObject([{ text: "/pi-auto-reply on" }]);
+      expect(capabilities).toEqual([["appendFetched"]]);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      expect(
+        existsSync(
+          join(workspace.office(createOfficeAddress("slack", "listed")).stateDir, "receipts.jsonl"),
+        ),
+      ).toBe(false);
+    } finally {
+      done.mockRestore();
+      await bot.stop();
+    }
+  });
 
   test("backfill admits human and external-bot messages by the live rules, and mikan's own by user", async () => {
     const messages = [
@@ -1771,7 +1990,13 @@ describe("SlackMessagingBot backfill", () => {
     const harness = await startSlackHarness({ handler, workspace });
 
     await harness.socket.deliver("message", {
-      event: { text: "<@B123> what did we decide?", channel: "C123", user: "U1", ts: "1001.0000" },
+      event: {
+        channel_type: "channel",
+        text: "<@B123> what did we decide?",
+        channel: "C123",
+        user: "U1",
+        ts: "1001.0000",
+      },
       ack: makeAck(),
     });
 
@@ -1782,12 +2007,55 @@ describe("SlackMessagingBot backfill", () => {
     ]);
   });
 
+  test.each([
+    "other-team",
+    "other-bot",
+    "not-member",
+    "wrong-channel",
+    "unknown-channel",
+    "foreign-binding",
+  ])("join history denies %s before fetching or writing", async (reason) => {
+    const { socket, web, bot } = await startSlackHarness({ handler: makeHandler(), workspace });
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    if (reason === "foreign-binding")
+      writeFileSync(
+        join(workspace.stateDir, "office-installations", office.key),
+        JSON.stringify({ office: office.address, installation: "other", kind: "shared" }),
+        { mode: 0o600 },
+      );
+    vi.mocked(web.conversations.info).mockResolvedValue({
+      ok: reason !== "unknown-channel",
+      channel: {
+        id: reason === "wrong-channel" ? "C456" : "C123",
+        context_team_id: TEAM_ID,
+        is_member: reason !== "not-member",
+      },
+    });
+    await socket.deliver("message", {
+      body: { team_id: reason === "other-team" ? "other" : TEAM_ID },
+      event: {
+        subtype: "channel_join",
+        user: reason === "other-bot" ? "other" : "B123",
+        channel: "C123",
+        ts: "1001.0000",
+      },
+      ack: makeAck(),
+    });
+    expect(web.conversations.history).not.toHaveBeenCalled();
+    expect(existsSync(office.logPath)).toBe(false);
+    await bot.stop();
+  });
+
   test("mikan joining a channel also records the replies of earlier threads", async () => {
     const handler = makeHandler();
     const harness = await startSlackHarness({
       handler,
       workspace,
       auth: { user_id: "B123", team_id: TEAM_ID },
+    });
+    vi.mocked(harness.web.conversations.info).mockResolvedValue({
+      ok: true,
+      channel: { id: "C123", context_team_id: TEAM_ID, is_member: true },
     });
     vi.mocked(harness.web.conversations.history).mockResolvedValue({
       ok: true,
@@ -1841,6 +2109,10 @@ describe("SlackMessagingBot backfill", () => {
       workspace,
       auth: { user_id: "B123", team_id: TEAM_ID },
     });
+    vi.mocked(harness.web.conversations.info).mockResolvedValue({
+      ok: true,
+      channel: { id: "C123", context_team_id: TEAM_ID, is_member: true },
+    });
     vi.mocked(harness.web.conversations.history).mockResolvedValue({
       ok: true,
       messages: [{ user: "U1", text: "before the invite", ts: "1000.0001" }],
@@ -1893,6 +2165,10 @@ describe("SlackMessagingBot backfill", () => {
       handler,
       workspace,
       auth: { user_id: "B123", team_id: TEAM_ID },
+    });
+    vi.mocked(harness.web.conversations.info).mockResolvedValue({
+      ok: true,
+      channel: { id: "C123", context_team_id: TEAM_ID, is_member: true },
     });
     const channel = [
       { user: "U1", text: "the parent", ts: "1000.0001", thread_ts: "1000.0001", reply_count: 1 },
@@ -1983,6 +2259,7 @@ describe("SlackMessagingBot attachments", () => {
         channel: "C123",
         user: "U123",
         ts: "1001.0002",
+        channel_type: "channel",
         files: [{ name: "clip.mov", url_private: "https://files.slack.com.evil.test/clip.mov" }],
       },
       ack: makeAck(),
@@ -2009,13 +2286,14 @@ describe("SlackMessagingBot attachments", () => {
         channel: "C123",
         user: "U123",
         ts: "1001.0003",
+        channel_type: "channel",
         files: [{ name: "huge.mov", url_private: "https://files.slack.com/huge.mov" }],
       },
       ack: makeAck(),
     });
 
-    await vi.waitFor(() => expect(readLogEntries(workspace, "C123").length).toBeGreaterThan(0));
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(readLogEntries(workspace, "C123")).toHaveLength(1);
     expect(existsSync(join(workingDir, C123_OFFICE, "attachments", "1001000_huge.mov"))).toBe(
       false,
     );

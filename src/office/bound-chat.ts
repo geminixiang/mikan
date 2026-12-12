@@ -1,0 +1,78 @@
+import type { pinOfficeChat } from "./chat-file.js";
+
+type ChatLine = Readonly<{ text: string }>;
+type Bounds = Readonly<{ offset: number; limit: number }>;
+export interface BoundChat {
+  append(entry: ChatLine): Promise<void>;
+  read(range: Bounds): Promise<readonly ReturnType<typeof historyLine>[]>;
+}
+
+function field(object: unknown, key: string) {
+  if (!object || typeof object !== "object" || !Object.hasOwn(object, key)) return undefined;
+  return Object.getOwnPropertyDescriptor(object, key)?.value;
+}
+function stringField(row: unknown, key: string): string | undefined {
+  const value: unknown = field(row, key);
+  return typeof value === "string" ? value : undefined;
+}
+function historyLine(row: unknown, text: string) {
+  const bot: unknown = field(row, "isMessagingBot");
+  return Object.freeze({
+    text,
+    ts: stringField(row, "ts"),
+    threadTs: stringField(row, "threadTs"),
+    date: stringField(row, "date"),
+    user: stringField(row, "user"),
+    displayName: stringField(row, "displayName") ?? stringField(row, "userName"),
+    isMessagingBot: typeof bot === "boolean" ? bot : undefined,
+  });
+}
+export function bindChat(
+  file: ReturnType<typeof pinOfficeChat> | undefined,
+  current: () => { occurrence?: string; threadId?: string; sessionKey?: string },
+): BoundChat {
+  return Object.freeze({
+    async append(entry: ChatLine) {
+      const text: unknown = field(entry, "text");
+      if (
+        arguments.length !== 1 ||
+        typeof text !== "string" ||
+        Reflect.ownKeys(entry).length !== 1 ||
+        !file
+      )
+        throw new Error("Invalid chat entry");
+      const receipt = current();
+      file.append(
+        `${JSON.stringify({ text, date: new Date().toISOString(), threadTs: receipt.threadId, replyTo: receipt.occurrence, sessionKey: receipt.sessionKey, isMessagingBot: true })}\n`,
+      );
+    },
+    async read(range: Bounds) {
+      const offset = field(range, "offset"),
+        limit = field(range, "limit");
+      if (
+        arguments.length !== 1 ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(limit) ||
+        limit < 0 ||
+        Reflect.ownKeys(range).length !== 2 ||
+        !file
+      )
+        throw new Error("Invalid chat range");
+      current();
+      const lines: ReturnType<typeof historyLine>[] = [];
+      let skipped = 0;
+      for (const line of file.read().split("\n")) {
+        if (lines.length >= limit) break;
+        try {
+          const row: unknown = JSON.parse(line);
+          const text = stringField(row, "text");
+          if (text !== undefined && skipped++ >= offset) lines.push(historyLine(row, text));
+        } catch {
+          continue;
+        }
+      }
+      return Object.freeze(lines);
+    },
+  });
+}

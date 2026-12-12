@@ -17,10 +17,7 @@ export const LEDGER: LedgerCause[] = [
     reason:
       "Edge and Run list offices from the raw registry and use Office path and layout helpers",
     exit: "Callers list and open offices through Office operations; no raw registry or path helper outside Office",
-    keys: [
-      "import src/adapters/slack/jev-context.ts -> src/office/index.ts#OFFICE_LOG_FILENAME",
-      "import src/events/jobs.ts -> src/office/index.ts#listRegisteredOffices",
-    ],
+    keys: ["import src/events/jobs.ts -> src/office/index.ts#listRegisteredOffices"],
   },
   {
     id: "c2a-scoped-office-reference",
@@ -64,19 +61,8 @@ export const LEDGER: LedgerCause[] = [
     exit: "Bound chat operations and safe attachment references; no host paths or raw store crossing.",
     keys: [
       "import src/adapters/discord/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/adapters/discord/bot.ts -> src/office/log.ts#appendOfficeLog",
-      "import src/adapters/discord/bot.ts -> src/office/types.ts#ConversationLogMessage",
-      "import src/adapters/github/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/adapters/github/bot.ts -> src/office/log.ts#appendOfficeLog",
-      "import src/adapters/github/bot.ts -> src/office/types.ts#ConversationLogMessage",
       "import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/adapters/slack/bot.ts -> src/office/log.ts#appendOfficeLog",
-      "import src/adapters/slack/bot.ts -> src/office/types.ts#ConversationLogMessage",
-      "import src/adapters/slack/jev-context.ts -> src/office/log.ts#readOfficeLog",
       "import src/adapters/telegram/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/adapters/telegram/bot.ts -> src/office/log.ts#appendOfficeLog",
-      "import src/adapters/telegram/bot.ts -> src/office/types.ts#ConversationLogMessage",
-      "import src/adapters/types.ts -> src/office/types.ts#ConversationLogMessage",
       "import src/runtime/types.ts -> src/office/types.ts#ConversationLogMessage",
       "import src/sessions/chat-history-sync.ts -> src/office/log.ts#appendMatchingBotChunk",
       "import src/sessions/chat-history-sync.ts -> src/office/log.ts#readOfficeLog",
@@ -93,7 +79,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#readJsonSchemaFileIfExists",
-      "import src/adapters/slack/bot.ts -> src/file-guards.ts#readTextFileNoFollowIfExists",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#readTextFileIfExists",
@@ -155,8 +140,6 @@ export const LEDGER: LedgerCause[] = [
       "Run builds the Pi runner from CreateRunnerOptions, which carries the vault, provisioner, sinks, model catalog, and resolver into the driver. Inbound context may expose responder/desktop/other authority.",
     exit: "Run composes once and calls execute(turn, boundTools, emit, abortSignal); the driver receives no store, model catalog, vault, engine, or resolver. Pass accepted work and bounded callbacks, never broad ConversationContext.",
     keys: [
-      "import src/adapters/commands/types.ts -> src/runtime/types.ts#ConversationContext",
-      "import src/harness/desktop.ts -> src/sandbox/workspace-launch.ts#ActorExecutionResolver",
       "import src/harness/runner.ts -> src/sandbox/workspace-launch.ts#ActorExecutionResolver",
       "import src/harness/runner.ts -> src/sandbox/provisioner.ts#DockerContainerManager",
       "import src/harness/types.ts -> src/events/types.ts#BackgroundJobSink",
@@ -190,7 +173,6 @@ export const LEDGER: LedgerCause[] = [
       "The Pi driver rebuilds the turn, history, and office context from Run and Office types, keys, and sync helpers",
     exit: "Run supplies the accepted turn context, history view, and binding",
     keys: [
-      "import src/harness/desktop.ts -> src/office/types.ts#Workspace",
       "import src/harness/presenter.ts -> src/runtime/types.ts#ConversationResponder",
       "import src/harness/presenter.ts -> src/settings/index.ts#resolveConversationSettings",
       "import src/harness/prompt.ts -> src/office/types.ts#Office",
@@ -269,12 +251,9 @@ export const LEDGER: LedgerCause[] = [
       "Pi's desktop, limits tool, and prompt use Sandbox's desktop, resource controller, and path context",
     exit: "Desktop, limits, and path context arrive as bound tools or turn context",
     keys: [
-      "import src/harness/desktop.ts -> src/sandbox/desktop.ts#OfficeDesktop",
-      "import src/harness/desktop.ts -> src/sandbox/provisioner.ts#DockerContainerManager",
       "import src/harness/tools/index.ts -> src/sandbox/types.ts#SandboxResourceController",
       "import src/harness/tools/sandbox.ts -> src/sandbox/types.ts#ResourceLimits",
       "import src/harness/tools/sandbox.ts -> src/sandbox/types.ts#SandboxResourceController",
-      "import src/harness/types.ts -> src/sandbox/types.ts#DesktopStart",
     ],
   },
   {
@@ -353,7 +332,6 @@ export const LEDGER: LedgerCause[] = [
     keys: [
       "import src/adapters/commands/session-view.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/adapters/commands/types.ts -> src/harness/types.ts#CompactOutcome",
-      "import src/adapters/commands/types.ts -> src/harness/types.ts#OpenDesktop",
       "import src/adapters/commands/types.ts -> src/harness/types.ts#SessionViewTokenStoreLike",
       "import src/adapters/slack/bot.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/adapters/web/session-view/portal.ts -> src/harness/types.ts#RunEventListener",
@@ -389,7 +367,6 @@ export const LEDGER: LedgerCause[] = [
       "Edge CLI, commands, and the desktop portal use Sandbox's registry, engine, image, provisioner, and desktop",
     exit: "Edge reaches Sandbox only through the composition root",
     keys: [
-      "import src/adapters/commands/types.ts -> src/sandbox/provisioner.ts#DockerContainerManager",
       "import src/adapters/web/desktop/index.ts -> src/sandbox/desktop.ts#OfficeDesktop",
       "import src/cli/boot.ts -> src/sandbox/registry.ts#PUBLISHED_SANDBOX_SPEC",
       "import src/cli/boot.ts -> src/sandbox/registry.ts#parseSandboxArg",
@@ -442,7 +419,6 @@ export const LEDGER: LedgerCause[] = [
     exit: "Run hands off bound admission and control commands",
     keys: [
       "import src/adapters/commands/types.ts -> src/runtime/types.ts#HandleCompactCommandOptions",
-      "import src/adapters/commands/types.ts -> src/runtime/types.ts#HandleNewCommandOptions",
       "import src/adapters/commands/types.ts -> src/runtime/types.ts#MessagingBot",
       "import src/adapters/discord/bot.ts -> src/runtime/types.ts#MessagingBot",
       "import src/adapters/discord/bot.ts -> src/runtime/types.ts#MessagingEventHandler",

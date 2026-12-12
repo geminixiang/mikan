@@ -132,6 +132,10 @@ export function personalToolInvocations() {
       if (!call?.open) throw new Error("No live tool invocation");
       call.cleanup.add(close);
     },
+    currentTask() {
+      const call = executing.getStore();
+      return call?.open ? call.api.taskId : undefined;
+    },
     currentOccurrence() {
       const call = executing.getStore();
       return call?.open ? call.occurrence : undefined;
@@ -870,6 +874,36 @@ async function withOfficeStorage<T>(
   }
 }
 
+interface RegisteredFork {
+  readonly parentInstance: string;
+  readonly entryId: string;
+}
+const sessionFiles = new AsyncLocalStorage<{
+  forkPoint?: () => RegisteredFork | undefined;
+  handle: BoundSessionStorage;
+  existing: (resetKey?: string, key?: string, work?: string) => string | undefined;
+  resetClaimed: boolean;
+}>();
+export function installSessionStorage<T>(
+  handle: BoundSessionStorage,
+  existing: (resetKey?: string, key?: string, work?: string) => string | undefined,
+  execute: () => T,
+  forkPoint?: () => RegisteredFork | undefined,
+): T {
+  return sessionFiles.run({ handle, existing, resetClaimed: false, forkPoint }, execute);
+}
+function sessionDatabase(
+  handle: BoundSessionStorage,
+  resetKey?: string,
+  key?: string,
+  work?: string,
+) {
+  const active = sessionFiles.getStore();
+  if (!active || active.handle !== handle)
+    throw new Error("Session storage is outside the admitted work");
+  return active.existing(resetKey, key, work);
+}
+
 interface TranscriptPin {
   storage: OfficeStorage;
   sessionKey: string;
@@ -971,30 +1005,6 @@ export function interruptedTranscripts(lookup: (ref: object) => Office | undefin
     }
   };
 }
-const sessionFiles = new AsyncLocalStorage<{
-  handle: BoundSessionStorage;
-  existing: (resetKey?: string, key?: string, work?: string) => string | undefined;
-  resetClaimed: boolean;
-}>();
-export function installSessionStorage<T>(
-  handle: BoundSessionStorage,
-  existing: (resetKey?: string, key?: string, work?: string) => string | undefined,
-  execute: () => T,
-): T {
-  return sessionFiles.run({ handle, existing, resetClaimed: false }, execute);
-}
-function sessionDatabase(
-  handle: BoundSessionStorage,
-  resetKey?: string,
-  key?: string,
-  work?: string,
-) {
-  const active = sessionFiles.getStore();
-  if (!active || active.handle !== handle)
-    throw new Error("Session storage is outside the admitted work");
-  return active.existing(resetKey, key, work);
-}
-
 export class SessionStore implements SessionInspection {
   private mcp: McpToolsResult | undefined;
   private mutationTail: Promise<void> = Promise.resolve();
@@ -1043,6 +1053,67 @@ export class SessionStore implements SessionInspection {
       if (!session) return undefined;
       return toSessionEntries(await readRecords(session.conversation), session.record.id);
     });
+  }
+
+  static async forkRegistered(handle: BoundSessionStorage, key: string, point: RegisteredFork) {
+    if (!key || !point) throw new Error("Missing admitted fork");
+    const { parentInstance, entryId } = point;
+    function current() {
+      const path = sessionDatabase(handle, undefined, key);
+      const registered = sessionFiles.getStore()?.forkPoint?.();
+      if (
+        !registered ||
+        registered.parentInstance !== parentInstance ||
+        registered.entryId !== entryId
+      )
+        throw new Error("Foreign transcript fork");
+      return path;
+    }
+    const path = current();
+    if (!path) return false;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      const index = await storage.index();
+      if (Object.hasOwn(index, key)) return false;
+      const parents = Object.entries(index).filter(
+        ([, record]) => (record.instanceId ?? record.id) === parentInstance,
+      );
+      if (parents.length !== 1) return false;
+      const [parentKey, parent] = parents[0]!;
+      const conversation = await storage.harness.conversation(
+        parent.conversationId as ConversationId,
+        context,
+      );
+      if (!conversation) return false;
+      const at = (await readRecords(conversation)).find(
+        (record) => `${parent.id}:${record.id}` === entryId,
+      )?.id;
+      if (at === undefined) return false;
+      current();
+      await conversation.fork(
+        at,
+        {
+          ownership: { kind: "ownerless" },
+          init: async (tx, conversationId) => {
+            const { sessions } = await tx.doc(SessionIndexDoc);
+            const original = sessions[parentKey];
+            current();
+            if (
+              !original ||
+              original.conversationId !== parent.conversationId ||
+              (original.instanceId ?? original.id) !== parentInstance ||
+              Object.hasOwn(sessions, key)
+            )
+              throw new Error("Transcript fork changed");
+            sessions[key] = { conversationId, id: randomUUID(), createdAt: Date.now() };
+          },
+        },
+        context,
+      );
+      return true;
+    } finally {
+      await storage.release();
+    }
   }
 
   static async forkRun(
@@ -1118,6 +1189,31 @@ export class SessionStore implements SessionInspection {
     try {
       sessionDatabase(handle);
       await run();
+    } finally {
+      await storage.release();
+    }
+  }
+
+  static async settledAnswer(handle: BoundSessionStorage, key: string, work: string) {
+    const path = sessionDatabase(handle, undefined, key, work);
+    if (!path) return undefined;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      sessionDatabase(handle, undefined, key, work);
+      const pin = await storage.harness.commit(async (tx) => {
+        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
+        if (!record) return undefined;
+        const conversation = record.conversationId as ConversationId;
+        const submitted = await tx.submissionByRequest(conversation, work);
+        if (submitted?.type !== "input" || submitted.status !== "done") return undefined;
+        return {
+          instance: record.instanceId ?? record.id,
+          conversation,
+          entryId: `${record.id}:${submitted.answer}`,
+        };
+      }, context);
+      sessionDatabase(handle, undefined, key, work);
+      return pin;
     } finally {
       await storage.release();
     }

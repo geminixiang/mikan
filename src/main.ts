@@ -9,7 +9,7 @@ import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
 import { publicOfficeSnapshots } from "./office/public-snapshots.js";
-import { installSessionStorage } from "./sessions/session-store.js";
+import { installSessionStorage, SessionStore } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
@@ -46,7 +46,7 @@ import { closeWebServer, startWebServer } from "./adapters/web/server.js";
 import { InMemoryAdminTokenStore } from "./adapters/web/admin/portal.js";
 import { InMemoryDesktopTokenStore } from "./adapters/web/desktop/index.js";
 import { OfficeDesktop } from "./sandbox/desktop.js";
-import { createDesktopOpener } from "./harness/desktop.js";
+import { ActorExecutionResolver } from "./sandbox/workspace-launch.js";
 import { InMemorySessionViewTokenStore } from "./adapters/web/session-view/portal.js";
 import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
@@ -79,7 +79,7 @@ import {
 } from "./env-manifest.js";
 import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
-import { privateReceiptSelections } from "./runtime/live-receipts.js";
+import { personalActionKernel } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
@@ -89,7 +89,7 @@ import { pinOperatorInstallation } from "./env-manifest.js";
 import { mutateOfficeSkill } from "./infrastructure/skill-tree.js";
 import { portalOfficeAccess } from "./office/portal-view.js";
 import { operatorInstallation } from "./office/operator-view.js";
-import { bindOperatorList } from "./office/operator-view.js";
+import { bindOperatorList, openGithubOperator } from "./office/operator-view.js";
 import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import {
@@ -198,14 +198,21 @@ if (plan.mode === "office") {
   try {
     const stateDir = plan.stateDir;
     process.exit(
-      runOfficeCommand(plan.officeArgs ?? [], () => {
-        const root = operatorInstallation(stateDir, pinOperatorInstallation);
-        try {
-          return bindOperatorList(root.readRegistry)();
-        } finally {
-          root.close();
-        }
-      }),
+      await runOfficeCommand(
+        plan.officeArgs ?? [],
+        () => {
+          const root = operatorInstallation(stateDir, pinOperatorInstallation);
+          try {
+            return bindOperatorList(root.readRegistry)();
+          } finally {
+            root.close();
+          }
+        },
+        {
+          token: GITHUB_AGENT_TOKEN,
+          open: () => openGithubOperator(stateDir, pinOperatorInstallation),
+        },
+      ),
     );
   } catch (error) {
     handleStartupError(error);
@@ -352,8 +359,11 @@ try {
 const sessionViewTokenStore = new InMemorySessionViewTokenStore();
 const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
-const openDesktop =
-  provisioner && desktop ? createDesktopOpener({ provisioner, workspace, desktop }) : undefined;
+const desktopLaunch = new ActorExecutionResolver(provisioner);
+const openDesktop = desktop
+  ? async (target: Parameters<typeof desktopLaunch.prepare>[0]) =>
+      desktop.start(await desktopLaunch.prepare(target))
+  : undefined;
 const runEvents = new RunEventHub();
 const adminTokenStore = new InMemoryAdminTokenStore();
 const tokenStores = [sessionViewTokenStore, desktopTokenStore, adminTokenStore];
@@ -454,16 +464,22 @@ useJevModels(mikanModels);
 const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
 const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
-const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"), officeRecords);
+function readNativeEvidence(handle: VerifiedInteraction) {
+  for (const lookup of evidenceLookups) {
+    const facts = lookup(handle);
+    if (facts) return facts;
+  }
+  return undefined;
+}
+const journal = startTurnJournal(
+  join(stateDir, "run-journal.sqlite"),
+  officeRecords,
+  readNativeEvidence,
+  SessionStore.settledAnswer,
+);
 const noticeTransports = noticeTransportRegistry(journal, officeRecords);
 const identity = createIdentity({
-  evidence: (handle) => {
-    for (const lookup of evidenceLookups) {
-      const facts = lookup(handle);
-      if (facts) return facts;
-    }
-    return undefined;
-  },
+  evidence: readNativeEvidence,
   hostRecords: journal.facts,
   clock: () => Date.now(),
 });
@@ -485,7 +501,11 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
-const personalSelections = privateReceiptSelections(journal, personalToolInvocations());
+const personalSelections = personalActionKernel(
+  journal,
+  personalToolInvocations(),
+  provisioner.projectedJobs.bind(provisioner),
+);
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
@@ -535,8 +555,8 @@ async function startPersonalVault(): Promise<void> {
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
-      readEffectGeneration: () => undefined,
-      claimEffect: () => undefined,
+      readEffectGeneration: personalSelections.readEffectGeneration,
+      claimEffect: personalSelections.claimEffect,
     });
     personalVaultPoll = setInterval(() => {
       void personalVault
@@ -570,6 +590,7 @@ let slackStartupTarget: ReturnType<BindNoticeTarget> | undefined;
 process.once("exit", () => journal.close());
 let connectPublic!: PublicConnection;
 let connectViewer!: PublicConnection;
+const registeredTicks = new Set<NodeJS.Timeout>();
 let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
@@ -596,6 +617,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
       },
     },
     retireEngine: journal.retireEngine,
+    personalTools: personalSelections.tools,
     eventScheduler: () => eventScheduler,
     backgroundJobs,
     provisioner,
@@ -621,6 +643,9 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         causeOwner: identity.causeOwner,
         persistenceFor: identity.persistenceFor,
         recoveryFor: identity.recoveryFor,
+        installRegisteredTick(tick) {
+          registeredTicks.add(setInterval(tick, 1000).unref());
+        },
         queue: (commit) => {
           void commit().catch((error) => log.logWarning("Live receipt run failed", String(error)));
         },
@@ -668,6 +693,9 @@ if (hasSlack) {
     },
     connectPublic,
     installPublicVisibility: snapshots.installSlack,
+    installIntake: snapshots.installSlackIntake,
+    installHistory: snapshots.installHistory,
+    installJoinedHistory: snapshots.installJoinedHistory,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
     workspace,
@@ -692,6 +720,7 @@ if (hasTelegram) {
     throw new Error("Telegram startup requires TELEGRAM_BOT_TOKEN");
   }
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
+    installIntake: snapshots.installTelegramIntake,
     installNoticeTarget: (bind) => {
       noticeTransports.install("telegram", bind);
     },
@@ -717,6 +746,7 @@ if (hasDiscord) {
   }
   const { DiscordMessagingBot } = await import("./adapters/discord/bot.js");
   const discordMessagingBot = new DiscordMessagingBot(handler, {
+    installIntake: snapshots.installDiscordIntake,
     installNoticeTarget: (bind) => {
       noticeTransports.install("discord", bind);
     },
@@ -737,6 +767,7 @@ if (githubPolicy && GITHUB_AGENT_TOKEN) {
     },
     connectPublic,
     token: GITHUB_AGENT_TOKEN,
+    installIntake: snapshots.installGithubIntake,
     installWebhook: (receive) => {
       receiveGithub = receive;
     },
@@ -852,6 +883,8 @@ const shutdown = createProcessShutdownHandler({
       {
         name: "event scheduler",
         run: async () => {
+          for (const timer of registeredTicks) clearInterval(timer);
+          registeredTicks.clear();
           eventScheduler?.stop();
           backgroundJobs.stop();
         },

@@ -1,3 +1,9 @@
+export interface RecentLine {
+  ts: string;
+  speaker: string;
+  text: string;
+  isMikan: boolean;
+}
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
@@ -29,7 +35,44 @@ export interface SlackSocketConnection {
   disconnect(): Promise<void>;
 }
 
+interface HistoryListing {
+  installation: string;
+  channels: readonly {
+    id: string;
+    kind: "direct" | "shared";
+    fetch(): Promise<readonly { ts: string; text: string }[]>;
+  }[];
+}
+interface LiveIntakeMessage {
+  control?: true;
+  interaction?: Readonly<Record<string, unknown>>;
+  date?: string;
+  directPeer?: string;
+  botId?: string;
+  appId?: string;
+  subtype?: string;
+  installation: string;
+  channel: string;
+  ts: string;
+  thread?: string;
+  text: string;
+  user: string;
+  userName?: string;
+  displayName?: string;
+  files: readonly string[];
+  bot: boolean;
+}
 export interface SlackMessagingBotOptions {
+  installIntake?: (
+    lookup: (actual: object) => LiveIntakeMessage | undefined,
+  ) => <T>(
+    actual: object,
+    decide: (scope: { append(): void; readRecent(): readonly RecentLine[] }) => Promise<T>,
+  ) => Promise<T>;
+  installHistory?: (
+    source: () => HistoryListing | undefined,
+  ) => () => AsyncIterable<{ appendFetched(): Promise<number> }>;
+  installJoinedHistory?: SlackMessagingBotOptions["installHistory"];
   installPublicVisibility?: (port: Awaited<ReturnType<typeof slackPublicVisibility>>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
@@ -171,6 +214,7 @@ export interface SlackBlockAction {
 }
 
 export interface SlackBlockActionBody {
+  channel?: { id?: string };
   trigger_id?: string;
   actions?: SlackBlockAction[];
   container?: { channel_id?: string; thread_ts?: string; message_ts?: string };

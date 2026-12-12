@@ -20,7 +20,7 @@ import { NewCommandHandler } from "../adapters/commands/new.js";
 import { SessionViewCommandHandler } from "../adapters/commands/session-view.js";
 import { DesktopCommandHandler } from "../adapters/commands/desktop.js";
 import { OfficeDesktop } from "../sandbox/desktop.js";
-import { createDesktopOpener } from "../harness/desktop.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import type {
   CommandContext,
@@ -103,7 +103,6 @@ function buildContext(args: BuildContextArgs): CommandContext & {
   const services: CommandServices = {
     workspace: testWorkspace("/tmp/no-such-working-dir"),
     runtime: {
-      handleNewCommand: vi.fn(),
       handleCompactCommand: vi.fn().mockResolvedValue({ compacted: false }),
       refreshConversation: vi.fn().mockReturnValue(true),
     },
@@ -113,7 +112,6 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     ...args.services,
   };
   return {
-    resetCurrentSession: vi.fn(async () => {}),
     bot: args.bot ?? fakeMessagingBot(),
     responder,
     platform: args.platform ?? "slack",
@@ -521,11 +519,10 @@ describe("NewCommandHandler", () => {
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(ctx.responder.responses[0]).toContain("只能在與機器人的私訊");
-    expect(ctx.services.runtime?.handleNewCommand).not.toHaveBeenCalled();
+    expect(ctx.responder.responses[0]).toContain("verified conversation occurrence");
   });
 
-  test("resets the active private session", async () => {
+  test("rejects unadmitted private session resets", async () => {
     const ctx = buildContext({
       commandText: "/new",
       privateConversation: true,
@@ -533,7 +530,7 @@ describe("NewCommandHandler", () => {
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(ctx.resetCurrentSession).toHaveBeenCalledExactlyOnceWith();
+    expect(ctx.responder.responses[0]).toContain("verified conversation occurrence");
   });
 });
 
@@ -553,21 +550,19 @@ describe("DesktopCommandHandler", () => {
     const created: { platformUserId: string; office: string }[] = [];
     const desktopExecFile = vi.fn(async (_file: string, args: string[]) => desktopExec(args));
     const workspace = testWorkspace(mkdtempSync(join(tmpdir(), "desktop-cmd-")));
+    const resolver = new ActorExecutionResolver(provisioner);
+    const desktop = new OfficeDesktop(
+      { engine: "docker", retain: () => () => {}, isRunning: () => running },
+      { execFile: desktopExecFile },
+    );
     return {
       provision,
       created,
       desktopExecFile,
       services: {
         workspace,
-        provisioner,
-        openDesktop: createDesktopOpener({
-          provisioner,
-          workspace,
-          desktop: new OfficeDesktop(
-            { engine: "docker", retain: () => () => {}, isRunning: () => running },
-            { execFile: desktopExecFile },
-          ),
-        }),
+        start: async (target: Parameters<typeof resolver.prepare>[0]) =>
+          desktop.start(await resolver.prepare(target)),
         desktopTokenStore: {
           create(options: { platformUserId: string; office: { key: string } }) {
             created.push({ platformUserId: options.platformUserId, office: options.office.key });
@@ -582,6 +577,17 @@ describe("DesktopCommandHandler", () => {
     expect(await handler.tryHandle(buildContext({ commandText: "/session" }))).toBe(false);
   });
 
+  test("desktop command can call only its prebound launch, without selectors", async () => {
+    const d = desktopServices(async () => ({ stdout: "" }));
+    const openDesktop = vi.fn(async () => "ready" as const);
+    const ctx = buildContext({
+      commandText: "/pi-desktop",
+      privateConversation: true,
+      services: { ...d.services, openDesktop },
+    });
+    await handler.tryHandle(ctx);
+    expect(openDesktop.mock.calls).toEqual([[]]);
+  });
   test("readies the office sandbox, starts its desktop, and sends a private link", async () => {
     const { services, provision, created, desktopExecFile } = desktopServices(async () => ({
       stdout: "",
@@ -595,7 +601,13 @@ describe("DesktopCommandHandler", () => {
 
     expect(
       await withAdmittedProjection(services.workspace, ctx.address, (projection) =>
-        handler.tryHandle({ ...ctx, projection }),
+        handler.tryHandle({
+          ...ctx,
+          services: {
+            ...ctx.services,
+            openDesktop: () => services.start({ address: ctx.address, projection }),
+          },
+        }),
       ),
     ).toBe(true);
 
@@ -626,7 +638,13 @@ describe("DesktopCommandHandler", () => {
 
     expect(
       await withAdmittedProjection(services.workspace, ctx.address, (projection) =>
-        handler.tryHandle({ ...ctx, projection }),
+        handler.tryHandle({
+          ...ctx,
+          services: {
+            ...ctx.services,
+            openDesktop: () => services.start({ address: ctx.address, projection }),
+          },
+        }),
       ),
     ).toBe(true);
 
@@ -656,7 +674,13 @@ describe("DesktopCommandHandler", () => {
 
     expect(
       await withAdmittedProjection(services.workspace, ctx.address, (projection) =>
-        handler.tryHandle({ ...ctx, projection }),
+        handler.tryHandle({
+          ...ctx,
+          services: {
+            ...ctx.services,
+            openDesktop: () => services.start({ address: ctx.address, projection }),
+          },
+        }),
       ),
     ).toBe(true);
 

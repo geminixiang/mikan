@@ -26,6 +26,7 @@ interface LiveSource<H> {
         user: string;
         peer: string | null;
         origin: string;
+        click?: Readonly<{ channel: string; message: string; actionId: string; value: string }>;
         kind: string;
       }>
     | undefined;
@@ -35,18 +36,38 @@ interface LiveSource<H> {
         materialize(): Promise<ReceiptInput["attachments"]>;
         thread: string | null;
         reply(text: string): Promise<void>;
+        replyWithButton?(
+          text: string,
+          button: Readonly<{ actionId: string; value: string }>,
+        ): Promise<Readonly<{ channel: string; message: string }>>;
       }
     | undefined;
 }
+export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
 import type { BoundSessionStorage } from "../office/types.js";
 import type { OfficeView } from "../office/scope.js";
 import type { WorkspaceProjection } from "../office/types.js";
 export interface ReceiptRun {
+  readonly chat: Readonly<{
+    append(entry: Readonly<{ text: string }>): Promise<void>;
+    read(range: Readonly<{ offset: number; limit: number }>): Promise<
+      readonly Readonly<{
+        text: string;
+        ts: string | undefined;
+        threadTs: string | undefined;
+        date: string | undefined;
+        user: string | undefined;
+        displayName: string | undefined;
+        isMessagingBot: boolean | undefined;
+      }>[]
+    >;
+  }>;
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;
   readonly owner: Person;
   readonly recovered: boolean;
+  issueButton?(text: string, actionId: string): Promise<void>;
   retire(): void;
   claim(task: number, digest: string): string;
   acknowledge(task: number, digest: string): boolean;
@@ -60,6 +81,7 @@ export interface ReceiptRun {
   readonly occurrence: string;
   readonly workId: string;
   readonly sessionInstanceId: string;
+  forkPoint(): Readonly<{ parentInstance: string; entryId: string }> | undefined;
   current(): boolean;
 }
 export interface LiveReceiptOptions<H, C> {
@@ -70,6 +92,7 @@ export interface LiveReceiptOptions<H, C> {
   persistenceFor(cause: C): Readonly<{ encodeCause(): string }>;
   causeOwner(cause: C): Person | undefined;
   recoveryFor?(record: BoundHostRecord): { restoreCause(): C };
+  installRegisteredTick?(tick: () => void): void;
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
@@ -83,7 +106,6 @@ import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type {
   ConversationKind,
   PublishedAttachment,
-  RunAnswer,
   ConversationLogMessage,
   Office,
 } from "../office/types.js";
@@ -125,7 +147,14 @@ export interface SessionStateOptions {
   trustModel: PlatformTrustModel;
 }
 
-export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
+export interface ConversationRuntimeOptions extends Omit<
+  CommandServices,
+  "runtime" | "openDesktop"
+> {
+  provisioner?: CreateRunnerOptions["provisioner"];
+  openDesktop?(
+    target: Pick<ActorContext, "projection" | "address">,
+  ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
   githubCapabilities?: ReadonlySet<string>;
   startupTranscripts?: () => AsyncIterable<{
     address: OfficeAddress;
@@ -148,6 +177,7 @@ export interface ConversationRuntimeOptions extends Omit<CommandServices, "runti
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
+  personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: MikanModels;
   eventScheduler?: () => EventScheduleSink | undefined;
   backgroundJobs?: BackgroundJobSink;
@@ -288,13 +318,6 @@ export interface MessagingBot {
   postMessage(channel: string, text: string): Promise<string>;
   updateMessage(channel: string, ts: string, text: string): Promise<void>;
   postInThread?(channel: string, threadTs: string, text: string): Promise<string>;
-  logBotResponse?(
-    channel: string,
-    text: string,
-    ts: string,
-    threadTs?: string,
-    extra?: { answer?: RunAnswer },
-  ): void;
   conversationKindOf(conversationId: string): ConversationKind;
   getMessagingInfo(): MessagingInfo;
   postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;
@@ -327,11 +350,6 @@ export interface HandleCompactCommandOptions {
   instructions?: string;
 }
 
-export interface HandleNewCommandOptions {
-  bot: MessagingBot;
-  message: ConversationMessage;
-}
-
 export interface MessagingEventHandler {
   isRunning(address: OfficeAddress, sessionKey: string): boolean;
   getRunningSessions(): RunningSession[];
@@ -347,7 +365,6 @@ export interface MessagingEventHandler {
     replyThreadTs?: string,
   ): Promise<void>;
   forceStop(address: OfficeAddress, sessionKey: string): void;
-  handleNewCommand(options: HandleNewCommandOptions): Promise<void>;
 }
 
 export interface ActorContext {
@@ -400,6 +417,7 @@ export interface ChatHistorySyncOptions {
 }
 
 export interface ResolveChatSessionScopeOptions {
+  chat?: Pick<ReceiptRun["chat"], "read">;
   office: Office;
   sessionKey: string;
   currentMessageId?: string;

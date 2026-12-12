@@ -9,7 +9,7 @@ import type {
 } from "./types.js";
 
 const BARE_MENTION_TEXT = "Please respond to the recent conversation context.";
-export const MISSED_MENTION_WINDOW_SECONDS = 60 * 60;
+const MISSED_MENTION_WINDOW_SECONDS = 60 * 60;
 const USER_MESSAGE_SUBTYPES = new Set([undefined, "file_share"]);
 const BOT_MESSAGE_SUBTYPES = new Set([...USER_MESSAGE_SUBTYPES, "bot_message"]);
 
