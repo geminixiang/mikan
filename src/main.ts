@@ -31,6 +31,7 @@ import {
 import { createSlackToolPack } from "./adapters/slack/tool-pack.js";
 import type { ConnectNativeSource, NativeRecovery, NativeSource } from "./adapters/types.js";
 import type { PlatformSlackOps } from "./adapters/slack/types.js";
+import { bindSlackReceiptJournal, slackReceiptPolicy } from "./adapters/slack/receipts.js";
 import { SLACK_BLOCKKIT_TOOL } from "./adapters/slack/tools/blockkit.js";
 import { GITHUB_CHECKS_TOOL } from "./adapters/github/tools/checks.js";
 import { GITHUB_ISSUE_TOOL } from "./adapters/github/tools/issue.js";
@@ -842,7 +843,12 @@ if (hasSlack) {
   if (!slackMessagingBotToken || !slackAppToken) {
     throw new Error("Slack startup requires both SLACK_APP_TOKEN and SLACK_BOT_TOKEN");
   }
+  const receiptFiles = bindOwnedFiles(realpathSync(stateDir), slackReceiptPolicy, {
+    readableByOthers: true,
+  });
+  process.once("exit", () => receiptFiles.close());
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
+    receiptJournal: bindSlackReceiptJournal(receiptFiles.files),
     installNoticeTarget: (bind) => {
       noticeTransports.install("slack", bind);
       if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);

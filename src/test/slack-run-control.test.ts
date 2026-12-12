@@ -52,7 +52,7 @@ import type {
 } from "../adapters/slack/types.js";
 import { runtimeServices } from "./runtime-services.js";
 import { localRunnerFactory } from "./local-execution.js";
-import { createWorkspace, settingsStore } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
 
 const beforePromptPayload = vi.fn(async () => {});
 vi.mock("../harness/prompt.js", async (importOriginal) => {
@@ -244,6 +244,7 @@ beforeEach(async () => {
     appToken: "test",
     botToken: "test",
     workspace,
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: fakeSlackWebApi(),
     socket,
   });
@@ -320,6 +321,7 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   const listener = new SlackMessagingBot(secure, {
     connectPublic: publicTo(secure),
     workspace,
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
     connectLive,
     socket: transport,
     webApi: web,
@@ -444,6 +446,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       const listener = new SlackMessagingBot(run, {
         connectPublic: publicTo(run),
         workspace,
+        receiptJournal: slackReceiptJournal(workspace.stateDir),
         connectLive,
         socket: transport,
         webApi: web,
@@ -916,6 +919,7 @@ async function restartSlack(): Promise<SlackMessagingBot> {
     appToken: "test",
     botToken: "test",
     workspace,
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: api,
     socket: new FakeSlackSocket(),
   });

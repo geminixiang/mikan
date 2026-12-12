@@ -10,7 +10,7 @@ import type {
 } from "@slack/web-api";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
-import { createWorkspace, settingsStore } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
 
 const evaluateWithJevMock = vi.fn();
 vi.mock("../harness/jev.js", async () => {
@@ -146,6 +146,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace: options.workspace,
+    receiptJournal: slackReceiptJournal(options.workspace.stateDir),
     installIntake:
       options.installIntake ??
       publicOfficeSnapshots(options.workspace, installSessionStorage).installSlackIntake,
@@ -314,6 +315,7 @@ describe("Slack startup", () => {
         appToken: "xapp-test",
         botToken: "xoxb-test",
         workspace,
+        receiptJournal: slackReceiptJournal(workspace.stateDir),
         webApi: web,
         socket,
       });
@@ -378,6 +380,7 @@ describe("Slack status transport", () => {
         appToken: "test",
         botToken: "test",
         workspace: createWorkspace({ root: dir, stateDir: dir }),
+        receiptJournal: slackReceiptJournal(dir),
         fetch,
       });
       try {
@@ -425,6 +428,7 @@ describe("Slack status transport", () => {
         appToken: "test",
         botToken: "test",
         workspace: createWorkspace({ root: dir, stateDir: dir }),
+        receiptJournal: slackReceiptJournal(dir),
         fetch,
       });
       const thinking = bot.setAssistantStatus("C1", "1", "Thinking");
@@ -460,6 +464,7 @@ describe("Slack status transport", () => {
         appToken: "test",
         botToken: "test",
         workspace: createWorkspace({ root: dir, stateDir: dir }),
+        receiptJournal: slackReceiptJournal(dir),
         fetch,
       });
       const thinking = bot.setAssistantStatus("C1", "1", "Thinking");

@@ -959,6 +959,16 @@ witness = "Manager-provisional; owner review pending. Pass only the handle downs
 tests = ["src/test/slack-blockkit-roundtrip.test.ts"]
 
 [[concepts]]
+id = "edge-slack-installation-receipts"
+name = "Slack installation receipt journal"
+owner = "edge"
+meaning = "Main pins one descriptor-walked private (0700) <state>/slack-receipts/<installation>/ root per host-verified Slack installation. SlackReceipts.open receives bound operations, never stateDir. Bind each fixed channel leaf from verified ingress in this installation; caller cannot supply a channel, path or journal selector."
+contract = ["src/adapters/slack/receipts.ts#bindSlackReceiptJournal"]
+consumers = ["src/main.ts"]
+witness = "Manager-provisional; owner review pending. Reject foreign installation/channel and stale root before read, append or prune."
+tests = ["src/test/slack-receipts.test.ts", "src/test/owned-files.test.ts"]
+
+[[concepts]]
 id = "infrastructure-owned-files-read"
 name = "ownedFiles.read"
 owner = "infrastructure"

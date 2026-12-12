@@ -52,18 +52,6 @@ export const LEDGER: LedgerCause[] = [
     ],
   },
   {
-    id: "office-files",
-    milestone: "M1-c2",
-    lead: "8 · Office",
-    reason: "Office/private state users pick filesystem targets.",
-    exit: "Bind Office storage and Edge private receipt/ownership storage before use; fixed writable roots, no symlink escape.",
-    keys: [
-      "import src/adapters/slack/receipts.ts -> src/file-guards.ts#atomicWritePrivateFile",
-      "import src/adapters/slack/receipts.ts -> src/file-guards.ts#ensurePrivateDirExists",
-      "import src/adapters/slack/receipts.ts -> src/file-guards.ts#readTextFileIfExists",
-    ],
-  },
-  {
     id: "office-settings",
     milestone: "M1-c2",
     lead: "8 · Office",

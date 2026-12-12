@@ -27,7 +27,7 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import { localRunnerFactory } from "./local-execution.js";
 import { runtimeServices } from "./runtime-services.js";
-import { createWorkspace, settingsStore } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
 
 const markdown = (text: string): KnownBlock => ({ type: "markdown", text });
 
@@ -315,6 +315,7 @@ describe("suggested replies on Slack", () => {
       appToken: "test",
       botToken: "test",
       workspace,
+      receiptJournal: slackReceiptJournal(workspace.stateDir),
       webApi,
       socket,
     });

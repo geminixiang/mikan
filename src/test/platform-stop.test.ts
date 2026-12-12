@@ -15,7 +15,7 @@ import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 import type { TelegramClient } from "../adapters/telegram/types.js";
 import { MessagingEventQueue, MessagingIntakeTracker } from "../adapters/shared.js";
 import type { MessagingEventHandler } from "../runtime/types.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, slackReceiptJournal } from "./workspace-fixture.js";
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -134,6 +134,7 @@ function slackBot(socket: SlackSocketConnection = fakeSlackSocket()): SlackMessa
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace,
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
     socket,
   });
 }

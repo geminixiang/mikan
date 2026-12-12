@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createWorkspace, settingsStore } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
 
 const evaluateWithJevMock = vi.fn();
 vi.mock("../harness/jev.js", async () => {
@@ -171,6 +171,7 @@ async function boot(handler = makeHandler(), connectLive?: ConnectNativeSource) 
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace,
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: web,
     socket,
     connectLive,

@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll } from "vitest";
 import { bindOwnedFiles } from "../infrastructure/owned-files.js";
+import { bindSlackReceiptJournal, slackReceiptPolicy } from "../adapters/slack/receipts.js";
 import {
   createWorkspace as createBoundWorkspace,
   OFFICE_LOG_FILENAME,
@@ -128,4 +129,8 @@ export function layoutWorkspace(options: { root: string; stateDir: string }) {
 
 export function settingsStore(stateDir: string) {
   return { stateDir, files: pinTestStateFiles(stateDir) };
+}
+
+export function slackReceiptJournal(stateDir: string) {
+  return bindSlackReceiptJournal(pin(stateDir, slackReceiptPolicy).files);
 }

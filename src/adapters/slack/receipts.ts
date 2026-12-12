@@ -1,17 +1,38 @@
-import { appendFileSync } from "node:fs";
-import { join } from "node:path";
 import { Type, type Static } from "typebox";
-import {
-  atomicWritePrivateFile,
-  ensurePrivateDirExists,
-  parseJsonSchemaValue,
-  readTextFileIfExists,
-} from "../../file-guards.js";
+import { parseJsonSchemaValue } from "../../file-guards.js";
+import type { OwnedFileAppend, OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
 import * as log from "../../log.js";
 import { errorMessage } from "../../unknown-values.js";
 import type { SlackReceiptClaim, SlackReceiptDecision, SlackReceiptFacts } from "./types.js";
 
-const RECEIPTS_FILENAME = "receipts.jsonl";
+const RECEIPTS_DIRNAME = "slack-receipts";
+const SLACK_ID = /^[A-Z0-9]+$/;
+type JournalFiles = OwnedFileRead & OwnedFileWrite & OwnedFileAppend;
+export const slackReceiptPolicy = [
+  {
+    ref: [RECEIPTS_DIRNAME, "*", "*"].join("/"),
+    modes: ["read", "append", "writeAtomic"],
+    maxBytes: 64 * 1024 * 1024,
+  },
+] as const;
+
+export function bindSlackReceiptJournal(files: JournalFiles) {
+  let bound: string | undefined;
+  return Object.freeze({
+    open(installation: string, channel: string, now: number): SlackReceipts {
+      if (!SLACK_ID.test(installation) || !SLACK_ID.test(channel))
+        throw new Error("Invalid Slack receipt journal");
+      bound ??= installation;
+      if (bound !== installation)
+        throw new Error("Receipt journal is bound to another installation");
+      return SlackReceipts.open(
+        files,
+        [RECEIPTS_DIRNAME, installation, `${channel}.jsonl`].join("/"),
+        now,
+      );
+    },
+  });
+}
 const RETENTION_SECONDS = 7 * 24 * 60 * 60;
 const PRUNE_EVERY_CLAIMS = 1000;
 
@@ -32,15 +53,15 @@ type Receipt = ReceiptLine & { ts: string };
 export class SlackReceipts {
   private readonly receipts = new Map<string, Receipt>();
   private readonly unfinished = new Set<string>();
-  private readonly path: string;
   private claims = 0;
 
-  private constructor(private readonly stateDir: string) {
-    this.path = join(stateDir, RECEIPTS_FILENAME);
-  }
+  private constructor(
+    private readonly files: JournalFiles,
+    private readonly ref: string,
+  ) {}
 
-  static open(stateDir: string, now: number): SlackReceipts {
-    const receipts = new SlackReceipts(stateDir);
+  static open(files: JournalFiles, ref: string, now: number): SlackReceipts {
+    const receipts = new SlackReceipts(files, ref);
     receipts.load();
     receipts.prune(now);
     for (const receipt of receipts.receipts.values()) {
@@ -96,8 +117,7 @@ export class SlackReceipts {
 
   private write(line: ReceiptLine): void {
     if (!this.merge(line)) return;
-    ensurePrivateDirExists(this.stateDir);
-    appendFileSync(this.path, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+    this.files.append(this.ref, Buffer.from(`${JSON.stringify(line)}\n`));
   }
 
   private merge(line: ReceiptLine): boolean {
@@ -116,15 +136,16 @@ export class SlackReceipts {
   }
 
   private load(): void {
-    const raw = readTextFileIfExists(this.path);
-    if (raw === undefined) return;
+    const bytes = this.files.read(this.ref);
+    if (bytes === undefined) return;
+    const raw = Buffer.from(bytes).toString("utf8");
     for (const [index, text] of raw.split("\n").entries()) {
       if (!text.trim()) continue;
       try {
         this.merge(parseJsonSchemaValue(text, ReceiptLineSchema, (detail) => detail));
       } catch (error) {
         log.logWarning(
-          `Skipping malformed receipt at ${this.path}:${index + 1}`,
+          `Skipping malformed receipt at ${this.ref}:${index + 1}`,
           errorMessage(error),
         );
       }
@@ -142,9 +163,11 @@ export class SlackReceipts {
       dropped += 1;
     }
     if (dropped === 0) return;
-    atomicWritePrivateFile(
-      this.path,
-      [...this.receipts.values()].map((receipt) => `${JSON.stringify(receipt)}\n`).join(""),
+    this.files.writeAtomic(
+      this.ref,
+      Buffer.from(
+        [...this.receipts.values()].map((receipt) => `${JSON.stringify(receipt)}\n`).join(""),
+      ),
     );
   }
 

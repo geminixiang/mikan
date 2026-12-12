@@ -62,7 +62,9 @@ interface LiveIntakeMessage {
   files: readonly string[];
   bot: boolean;
 }
+import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
+  receiptJournal: ReturnType<typeof bindSlackReceiptJournal>;
   installIntake?: (
     lookup: (actual: object) => LiveIntakeMessage | undefined,
   ) => <T>(

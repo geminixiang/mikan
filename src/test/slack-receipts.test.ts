@@ -1,8 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { SlackReceipts } from "../adapters/slack/receipts.js";
+import { bindSlackReceiptJournal, slackReceiptPolicy } from "../adapters/slack/receipts.js";
+import { bindOwnedFiles } from "../infrastructure/owned-files.js";
 
 const DAY = 86_400;
 const NOW = 2_000_000_000;
@@ -11,14 +21,19 @@ const ts = (secondsAgo: number) => `${NOW - secondsAgo}.000100`;
 const id = (secondsAgo: number) => `slack:C0123456789:${ts(secondsAgo)}`;
 
 let dir: string;
+let pin: ReturnType<typeof bindOwnedFiles>;
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "mikan-receipts-"));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "mikan-receipts-")));
+  pin = bindOwnedFiles(dir, slackReceiptPolicy, { readableByOthers: true });
 });
 afterEach(() => {
+  pin.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
-const open = () => SlackReceipts.open(join(dir, "office"), nowMs);
+const journalPath = (installation = "T1", channel = "C0123456789") =>
+  join(dir, "slack-receipts", installation, `${channel}.jsonl`);
+const open = () => bindSlackReceiptJournal(pin.files).open("T1", "C0123456789", nowMs);
 
 test("the first sighting of an occurrence is claimed and every later one is refused", () => {
   const receipts = open();
@@ -93,14 +108,14 @@ test("receipts older than a week are dropped on open, except the newest", () => 
 
   expect(second.resumeFrom(NOW - 3600)).toBe(ts(8 * DAY));
   expect(second.claim({ id: id(9 * DAY), ts: ts(9 * DAY) }, nowMs)).toBe("new");
-  const kept = readFileSync(join(dir, "office", "receipts.jsonl"), "utf-8");
+  const kept = readFileSync(journalPath(), "utf-8");
   expect(kept).toContain(ts(8 * DAY));
 });
 
 test("the record is private to the host and survives a damaged line", () => {
   const first = open();
   first.claim({ id: id(10), ts: ts(10) }, nowMs);
-  const path = join(dir, "office", "receipts.jsonl");
+  const path = journalPath();
   expect(statSync(path).mode & 0o777).toBe(0o600);
   writeFileSync(path, `${readFileSync(path, "utf-8")}{"id":\n`);
 
@@ -112,4 +127,30 @@ test("the record is private to the host and survives a damaged line", () => {
 
 test("an office without receipts has nowhere to resume from", () => {
   expect(open().resumeFrom(NOW - 3600)).toBeUndefined();
+});
+
+test("one journal serves only the installation it first opened", () => {
+  const journal = bindSlackReceiptJournal(pin.files);
+  journal.open("T1", "C0123456789", nowMs).claim({ id: id(10), ts: ts(10) }, nowMs);
+  expect(() => journal.open("T2", "C0123456789", nowMs)).toThrow();
+});
+
+test.each(["..", "../T2", "C1/x", ""])("a channel %j cannot select another journal", (channel) => {
+  expect(() => bindSlackReceiptJournal(pin.files).open("T1", channel, nowMs)).toThrow();
+});
+
+test("a symlinked installation directory does not reach another installation's receipts", () => {
+  bindSlackReceiptJournal(pin.files)
+    .open("T2", "C0123456789", nowMs)
+    .claim({ id: id(10), ts: ts(10) }, nowMs);
+  const before = readFileSync(journalPath("T2"), "utf8");
+  symlinkSync(join(dir, "slack-receipts", "T2"), join(dir, "slack-receipts", "T1"));
+  expect(() => open()).toThrow();
+  expect(readFileSync(journalPath("T2"), "utf8")).toBe(before);
+});
+
+test("an installation directory writable by others is refused", () => {
+  open().claim({ id: id(10), ts: ts(10) }, nowMs);
+  chmodSync(join(dir, "slack-receipts", "T1"), 0o777);
+  expect(() => open()).toThrow();
 });

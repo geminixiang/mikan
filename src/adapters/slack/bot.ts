@@ -80,7 +80,7 @@ import {
   unescapeSlackText,
 } from "./input.js";
 import type { RecentLine } from "./types.js";
-import { SlackReceipts } from "./receipts.js";
+import type { SlackReceipts } from "./receipts.js";
 
 const UNUSED_AGENT_EVENTS = [
   "app_home_opened",
@@ -306,6 +306,7 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
+  readonly #receiptJournal: SlackMessagingBotOptions["receiptJournal"];
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
     config.installNoticeTarget?.(
@@ -320,6 +321,7 @@ export class SlackMessagingBot implements MessagingBot {
     this.#publicReceipt = config.connectPublic
       ? connectPublicListener("slack", config.connectPublic, () => this.teamId)
       : undefined;
+    this.#receiptJournal = config.receiptJournal;
     this.handler = handler;
     this.#connectLive = config.connectLive;
     this.#installVisibility = config.installPublicVisibility;
@@ -1221,7 +1223,8 @@ export class SlackMessagingBot implements MessagingBot {
   private receipts(channelId: string): SlackReceipts {
     let receipts = this.receiptsByChannel.get(channelId);
     if (!receipts) {
-      receipts = SlackReceipts.open(this.office(channelId).stateDir, Date.now());
+      if (!this.teamId) throw new Error("Slack receipts need the verified installation");
+      receipts = this.#receiptJournal.open(this.teamId, channelId, Date.now());
       this.receiptsByChannel.set(channelId, receipts);
     }
     return receipts;
