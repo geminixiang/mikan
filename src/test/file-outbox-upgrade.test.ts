@@ -157,15 +157,18 @@ test.each([
   const proven = !scenario.startsWith("fabricated");
   const outcomes = scenario === "two pending" ? 2 : 1;
   expect.soft(reply).toHaveBeenCalledTimes(proven && status === "pending" ? outcomes : 0);
-  const replayWork = scenario.startsWith("fabricated work") ? "invented" : work;
-  if (!scenario.startsWith("fabricated work"))
+  const recovered = j.recover();
+  expect(recovered.map((entry) => entry.anchor.workId)).toEqual([work]);
+  if (!scenario.startsWith("fabricated work")) {
+    const receipt = recovered[0]!;
     await expect(
-      j.file(work, target, Buffer.from("regenerated"), "new.txt", undefined, 76),
+      receipt.attachBytes(Buffer.from("regenerated"), "new.txt", undefined, 76),
     ).rejects.toThrow(/reconciliation/);
-  for (const task of [77, 78]) {
-    const replay = j.file(replayWork, JSON.parse(dest), bytes, "old.txt", undefined, task);
-    if (status === "acknowledged") await expect(replay).resolves.toBeUndefined();
-    else await expect(replay).rejects.toThrow(/reconciliation/);
+    for (const task of [77, 78]) {
+      const replay = receipt.attachBytes(bytes, "old.txt", undefined, task);
+      if (status === "acknowledged") await expect(replay).resolves.toBeUndefined();
+      else await expect(replay).rejects.toThrow(/reconciliation/);
+    }
   }
   j.close();
   j = boot();
@@ -173,12 +176,13 @@ test.each([
   await retry(installation, peer);
   expect(reply).toHaveBeenCalledTimes(proven && status !== "acknowledged" ? outcomes : 0);
   if (reply.mock.calls.length) {
-    expect(reply.mock.calls[0][0]).toMatch(/did not resend/);
+    expect(reply.mock.calls[0]![0]).toMatch(/did not resend/);
     for (const call of locate.mock.calls) expect(call).toEqual([office, thread, occurrence]);
   } else expect(locate).not.toHaveBeenCalled();
-  await expect(
-    j.file(replayWork, target, Buffer.from("regenerated"), "new.txt", undefined, 79),
-  ).rejects.toThrow(/reconciliation/);
+  if (!scenario.startsWith("fabricated work"))
+    await expect(
+      j.recover()[0]!.attachBytes(Buffer.from("regenerated"), "new.txt", undefined, 79),
+    ).rejects.toThrow(/reconciliation/);
   const independent = j.start({
     platform,
     installation,
