@@ -38,7 +38,10 @@ interface LiveSource<H> {
       }
     | undefined;
 }
+import type { OfficeView, WorkspaceProjection } from "../office/scope.js";
 export interface ReceiptRun {
+  officeView(): OfficeView;
+  workspaceProjection(): WorkspaceProjection;
   readonly owner: Person;
   readonly recovered: boolean;
   retire(): void;

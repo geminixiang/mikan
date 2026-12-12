@@ -1,4 +1,5 @@
 import { publicTo } from "./public-fixture.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { EventScheduler } from "../events/scheduler.js";
@@ -432,7 +433,7 @@ describe("GithubMessagingBot", () => {
         conversationId: CONVERSATION_ID,
         text: "reminder",
       });
-      const journal = startTurnJournal(join(workingDir, "notice.sqlite"));
+      const journal = startTurnJournal(join(workingDir, "notice.sqlite"), connectOfficeRecords);
       const ports = noticeTransportRegistry(journal);
       const dispatch = vi.fn(async () => undefined);
       const scheduler = new EventScheduler(workspace, (lookup) => ports.connect(lookup, dispatch));

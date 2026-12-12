@@ -1,4 +1,4 @@
-import type { NoticeRegistration, Notice, QueueOutcome } from "./types.js";
+import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
@@ -6,6 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
+type OfficeScope = Pick<ReceiptRun, "officeView" | "workspaceProjection">;
+type EnterOffice = <T>(
+  record: BoundHostRecord,
+  consume: (scope: OfficeScope) => T,
+) => Promise<Awaited<T>>;
+type ConnectOffice = (lookup: (record: BoundHostRecord) => HostFacts | undefined) => EnterOffice;
 import type { BoundHostRecord, HostFacts } from "../identity/types.js";
 
 const nonempty = Type.String({ minLength: 1 });
@@ -62,7 +68,7 @@ const currentRows = `FROM turns t JOIN receipts r ON r.work=t.work AND t.anchor=
   WHERE t.settled IS NULL AND json_extract(t.anchor,'$.workId')=t.work
   AND json_extract(t.anchor,'$.sessionInstanceId')=s.instance`;
 
-export function startTurnJournal(path: string) {
+export function startTurnJournal(path: string, connectOffice: ConnectOffice) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
   try {
@@ -93,7 +99,11 @@ export function startTurnJournal(path: string) {
     }
   }
   const records = new WeakMap<BoundHostRecord, () => HostFacts | undefined>();
-  const bind = bindTurn({ db, epoch, isClosed: () => closed, transaction }, records);
+  const bind = bindTurn(
+    { db, epoch, isClosed: () => closed, transaction },
+    records,
+    connectOffice((record) => records.get(record)?.()),
+  );
   const outbox = openReplyOutbox(db);
   return journalOperations({
     connectOutbox: outbox.connect,
@@ -131,6 +141,7 @@ function replyDestination(anchor: Anchor) {
 function bindTurn(
   { db, epoch, isClosed, transaction }: JournalContext,
   records: WeakMap<BoundHostRecord, () => HostFacts | undefined>,
+  enter: EnterOffice,
 ) {
   return (anchor: Anchor, fence: number) => {
     const work = anchor.workId;
@@ -157,6 +168,7 @@ function bindTurn(
     });
     return Object.freeze({
       record,
+      withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
       current,
       attachEngine(instance: string, conversation: number) {

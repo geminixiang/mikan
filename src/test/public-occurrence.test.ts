@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi } from "vitest";
 import { connectPublicListener } from "../adapters/public-occurrence.js";
@@ -90,7 +91,7 @@ test("a new handle after restart cannot replay the native occurrence; a differen
 }) => {
   const root = mkdtempSync(join(tmpdir(), "public-run-"));
   const path = join(root, "turns.sqlite");
-  let journal = startTurnJournal(path);
+  let journal = startTurnJournal(path, connectOfficeRecords);
   onTestFinished(() => {
     journal.close();
     rmSync(root, { recursive: true, force: true });
@@ -99,7 +100,7 @@ test("a new handle after restart cannot replay the native occurrence; a differen
   await first.receipt("office-a", "1")();
   expect(first.dispatched).toHaveLength(1);
   journal.close();
-  journal = startTurnJournal(path);
+  journal = startTurnJournal(path, connectOfficeRecords);
   const restarted = fixture(journal.claimPublic);
   await restarted.receipt("office-a", "1")();
   await restarted.receipt("office-b", "1")();

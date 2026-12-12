@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { createWorkspace } from "../office/index.js";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { EventScheduler } from "../events/scheduler.js";
@@ -22,7 +23,7 @@ test("the scheduler runs its stored occurrence and replies through the original 
   const queues: (() => Promise<void>)[] = [],
     replies = vi.fn(),
     messages: ConversationMessage[] = [];
-  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
   const ports = noticeTransportRegistry(journal);
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);

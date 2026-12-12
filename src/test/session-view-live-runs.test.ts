@@ -1,4 +1,5 @@
 import { bindPublicRun } from "../runtime/public-occurrence.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
@@ -155,7 +156,7 @@ test("a message sent through a shared session link never runs as the link's issu
     sessionKey: "C1",
     office,
   });
-  const journal = startTurnJournal(join(root, "viewer.sqlite"));
+  const journal = startTurnJournal(join(root, "viewer.sqlite"), connectOfficeRecords);
   const dispatched: ConversationEvent[] = [];
   const bot: MessagingBot = {
     start: async () => {},

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, onTestFinished } from "vitest";
 import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
@@ -12,7 +13,7 @@ function host() {
   const messages: ConversationMessage[] = [];
   let outcome: QueueOutcome = "accepted";
   const dir = mkdtempSync(join(tmpdir(), "notice-"));
-  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
   onTestFinished(() => {
     journal.close();
     rmSync(dir, { recursive: true, force: true });

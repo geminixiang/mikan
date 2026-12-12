@@ -207,11 +207,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     input: ReceiptInput,
     actual: ReceiptRun,
   ): Promise<string | undefined> {
-    const { platform, conversationId, thread, workId, userId } = actual;
-    if (platform !== "slack" && platform !== "discord" && platform !== "telegram")
-      throw new Error("Unsupported private receipt");
-    const address = { platform, conversationId } satisfies OfficeAddress;
+    const { thread, workId, userId } = actual;
     if (!actual.current() || this.isShuttingDown) return undefined;
+    const { address } = actual.officeView();
+    const { conversationId } = address;
     const commandReply = this.liveCommandReply(input.text, actual, address);
     if (commandReply !== undefined) return commandReply;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;

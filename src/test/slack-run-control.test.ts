@@ -33,6 +33,7 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationMessage } from "../runtime/types.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import type { ConnectNativeSource } from "../adapters/types.js";
 import type { Cause } from "../identity/types.js";
@@ -252,7 +253,7 @@ async function dm(text: string, thread_ts?: string) {
   });
 }
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
-  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
   let connectLive!: ConnectNativeSource;
   const secure = createConversationRuntime<VerifiedInteraction, Cause>(
     { workspace, models, ...services, portalBaseUrl: "https://example.com" },
@@ -341,7 +342,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     };
     const open = vi.spyOn(SessionStore, "open");
     async function start() {
-      const journal = startTurnJournal(path);
+      const journal = startTurnJournal(path, connectOfficeRecords);
       const pending: Promise<void>[] = [];
       const messages: ConversationMessage[] = [];
       let connectLive!: ConnectNativeSource;

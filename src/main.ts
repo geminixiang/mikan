@@ -7,6 +7,7 @@ import { scrubRunCredentials } from "./harness/execution-resolver.js";
 import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
+import { connectOfficeRecords } from "./office/scope.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
@@ -423,7 +424,7 @@ const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(s
 useJevModels(mikanModels);
 
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
-const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"));
+const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"), connectOfficeRecords);
 const noticeTransports = noticeTransportRegistry(journal);
 const identity = createIdentity({
   evidence: (handle) => {

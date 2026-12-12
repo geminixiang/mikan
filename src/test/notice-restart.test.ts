@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect, onTestFinished, vi } from "vitest";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { createWorkspace } from "../office/index.js";
@@ -22,7 +23,7 @@ function fixture() {
   });
   function boot(ready = true) {
     close();
-    const journal = startTurnJournal(join(root, "journal.sqlite")),
+    const journal = startTurnJournal(join(root, "journal.sqlite"), connectOfficeRecords),
       ports = noticeTransportRegistry(journal);
     const queue: (() => Promise<void>)[] = [];
     ports.install(
