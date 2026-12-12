@@ -1,4 +1,6 @@
 import { isRecord } from "../unknown-values.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { publicTo } from "./public-fixture.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -204,12 +206,17 @@ describe("suggested replies on Slack", () => {
     await idle();
   }
 
-  async function tap(target: Write, user: { id: string; username: string }): Promise<void> {
-    const calls = faux.state.callCount;
+  async function deliverTap(
+    target: Write,
+    user: { id: string; username: string },
+    trigger: string,
+  ) {
+    const ack = vi.fn(async () => {});
     await socket.deliver("block_actions", {
+      ack,
       body: {
         type: "block_actions",
-        trigger_id: crypto.randomUUID(),
+        trigger_id: trigger,
         user,
         container: { channel_id: "D123", message_ts: target.ts, thread_ts: target.thread_ts },
         message: { ts: target.ts, text: target.text, blocks: target.blocks },
@@ -223,6 +230,16 @@ describe("suggested replies on Slack", () => {
         ],
       },
     });
+    expect(ack).toHaveBeenCalledOnce();
+  }
+
+  async function tap(
+    target: Write,
+    user: { id: string; username: string },
+    trigger = crypto.randomUUID(),
+  ) {
+    const calls = faux.state.callCount;
+    await deliverTap(target, user, trigger);
     await vi.waitFor(() => expect(faux.state.callCount).toBeGreaterThan(calls), {
       timeout: 10_000,
     });
@@ -265,9 +282,13 @@ describe("suggested replies on Slack", () => {
         history: async () => ({ ok: true, messages: [] }),
         replies: async () => ({ ok: true, messages: [] }),
         list: async () => ({ ok: true, channels: [] }),
-        info: async () => ({ ok: false }),
+        info: async () => ({ ok: true, channel: { id: "D123", is_im: true, user: "U1" } }),
       },
       users: {
+        info: async () => ({
+          ok: true,
+          user: { id: "U1", team_id: "T1", is_app_user: false, is_bot: false },
+        }),
         list: async () => ({
           ok: true,
           members: [
@@ -289,6 +310,7 @@ describe("suggested replies on Slack", () => {
     socket = new FakeSlackSocket();
     bot = new SlackMessagingBot(runtime, {
       connectPublic: publicTo(runtime),
+      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
       appToken: "test",
       botToken: "test",
       workspace,
@@ -338,7 +360,7 @@ describe("suggested replies on Slack", () => {
     expect(log("D123").findLast((entry) => entry.isMessagingBot)).not.toHaveProperty("suggestions");
   });
 
-  test("a tap becomes that person's message and the buttons become a line saying who tapped what", async () => {
+  test("only the DM peer's tap records a message, dispatches and updates the buttons", async () => {
     let seen = "";
     faux.setResponses([
       fauxAssistantMessage(REPLY),
@@ -350,13 +372,21 @@ describe("suggested replies on Slack", () => {
     await say("D123", "draft a leave email");
     const reply = answerWrites().at(-1)!;
 
-    await tap(reply, { id: "U2", username: "bob" });
+    const trigger = crypto.randomUUID();
+    const history = log("D123"),
+      before = writes.slice();
+    const dispatch = vi.spyOn(runtime, "handleEvent");
+    await deliverTap(reply, { id: "U2", username: "bob" }, trigger);
+    expect(log("D123")).toEqual(history);
+    expect(writes).toEqual(before);
+    expect(dispatch).not.toHaveBeenCalled();
+    await tap(reply, { id: "U1", username: "alice" }, trigger);
 
-    expect(seen).toContain("[bob]: Make it shorter");
+    expect(seen).toContain("[alice]: Make it shorter");
     expect(seen).not.toContain("[Slack action]");
     expect(log("D123").findLast((entry) => !entry.isMessagingBot)).toMatchObject({
-      user: "U2",
-      userName: "bob",
+      user: "U1",
+      userName: "alice",
       text: "Make it shorter",
       slackInteraction: { actionId: "suggested_reply_1", messageTs: reply.ts },
     });
@@ -369,7 +399,7 @@ describe("suggested replies on Slack", () => {
         {
           type: "context",
           block_id: "suggested_replies",
-          elements: [{ type: "mrkdwn", text: "<@U2>: Make it shorter" }],
+          elements: [{ type: "mrkdwn", text: "<@U1>: Make it shorter" }],
         },
       ],
     });

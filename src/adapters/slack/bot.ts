@@ -1,8 +1,8 @@
 import { connectPublicListener } from "../public-occurrence.js";
 import type { NativeEvent } from "../types.js";
 import { listenSlackReceipts, verifiedPeer } from "./live-receipts.js";
-import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
+import type { RunAnswer } from "../../office/types.js";
+import { appendBotResponseLog } from "../../office/log.js";
 import { SessionStore } from "../../sessions/session-store.js";
 import { SocketModeClient } from "@slack/socket-mode";
 import type { KnownBlock } from "@slack/types";
@@ -209,6 +209,50 @@ function assertSlackFileUrl(url: string): void {
   if (protocol === "https:" && (hostname === "slack.com" || hostname.endsWith(".slack.com")))
     return;
   throw new AttachmentRejectedError(`refusing to send the bot token to ${hostname}`);
+}
+
+function slackActionContent(action: SlackBlockAction, messageTs: string | undefined) {
+  const selectedOption = action.selected_option;
+  const selectedOptions = Array.isArray(action.selected_options)
+    ? action.selected_options
+    : undefined;
+  const selectedText = selectedOption?.text?.text ?? selectedOption?.value;
+  const selectedTexts = selectedOptions?.map((option) => option.text?.text ?? option.value);
+  const valueText = selectedTexts?.length
+    ? selectedTexts.join(", ")
+    : (selectedText ?? action.value ?? action.action_id);
+  const suggestedReply = suggestedReplyOf(action);
+  const text = suggestedReply ?? `[Slack action] ${action.action_id}: ${valueText}`;
+  return {
+    text,
+    suggestedReply,
+    interaction: {
+      type: "block_actions",
+      actionId: action.action_id,
+      blockId: action.block_id,
+      actionType: action.type,
+      value: action.value,
+      selectedOption: selectedOption
+        ? { text: selectedOption.text?.text, value: selectedOption.value }
+        : undefined,
+      selectedOptions: selectedOptions?.map((option) => ({
+        text: option.text?.text,
+        value: option.value,
+      })),
+      messageTs: messageTs,
+    },
+  };
+}
+
+interface SlackControlEntry {
+  channel: string;
+  ts: string;
+  thread?: string;
+  user: string;
+  text: string;
+  userName?: string;
+  interaction?: Readonly<Record<string, unknown>>;
+  date?: string;
 }
 
 export class SlackMessagingBot implements MessagingBot {
@@ -622,10 +666,6 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
-  #logToFile(channel: string, entry: ConversationLogMessage): void {
-    appendOfficeLog(this.workspace.office(createOfficeAddress("slack", channel)), entry);
-  }
-
   logBotResponse(
     channel: string,
     text: string,
@@ -872,6 +912,46 @@ export class SlackMessagingBot implements MessagingBot {
     return { event, responder };
   }
 
+  async #withControlReceipt<T>(entry: SlackControlEntry, consume: (append: () => void) => T) {
+    const installation = this.teamId;
+    if (!installation || !this.#publicReceipt || !this.#withIntake) return;
+    const direct = entry.channel.startsWith("D");
+    const peer = direct
+      ? await verifiedPeer({
+          web: {
+            conversations: this.webClient.conversations,
+            users: {
+              info: (args) =>
+                this.webClient.users.info
+                  ? this.webClient.users.info(args)
+                  : this.statusClient.users.info(args),
+            },
+          },
+          installation,
+          channel: entry.channel,
+        })
+      : undefined;
+    if ((direct && (!peer || peer !== entry.user)) || this.teamId !== installation || this.stopped)
+      return;
+    const actual = Object.freeze({});
+    this.#liveMessages.set(
+      actual,
+      Object.freeze({
+        ...entry,
+        control: true,
+        directPeer: peer,
+        installation,
+        files: Object.freeze([]),
+        bot: false,
+      }),
+    );
+    try {
+      return await this.#withIntake(actual, async (scope) => consume(scope.append));
+    } finally {
+      this.#liveMessages.delete(actual);
+    }
+  }
+
   async #routeSlashCommand(
     route: SlackSlashRoute,
     payload: {
@@ -893,55 +973,24 @@ export class SlackMessagingBot implements MessagingBot {
           : ("private_command" as const)
         : undefined,
     });
-    const installation = this.teamId;
-    if (!this.#publicReceipt || !this.#withIntake || !installation || !payload.trigger_id?.trim())
-      return;
-    const direct = event.conversationKind === "direct";
-    const peer = direct
-      ? await verifiedPeer({
-          web: {
-            conversations: this.webClient.conversations,
-            users: {
-              info: (args) =>
-                this.webClient.users.info
-                  ? this.webClient.users.info(args)
-                  : this.statusClient.users.info(args),
-            },
-          },
-          installation,
-          channel: payload.channel_id,
-        })
-      : undefined;
     if (
-      (direct && (!peer || peer !== payload.user_id)) ||
-      this.teamId !== installation ||
-      this.stopped
+      !payload.trigger_id?.trim() ||
+      !(await this.#withControlReceipt(
+        {
+          channel: payload.channel_id,
+          ts: event.ts,
+          thread: event.thread_ts,
+          text: event.text,
+          user: payload.user_id,
+          userName: payload.user_name ?? this.getUser(payload.user_id)?.userName,
+        },
+        (append) => {
+          append();
+          return true;
+        },
+      ))
     )
       return;
-    const actual = Object.freeze({});
-    this.#liveMessages.set(
-      actual,
-      Object.freeze({
-        command: true,
-        directPeer: peer,
-        installation,
-        channel: payload.channel_id,
-        ts: event.ts,
-        thread: event.thread_ts,
-        text: event.text,
-        user: payload.user_id,
-        userName: payload.user_name ?? this.getUser(payload.user_id)?.userName,
-        files: Object.freeze([]),
-        bot: false,
-      }),
-    );
-    try {
-      await this.#withIntake(actual, async (scope) => {
-        scope.append();
-      });
-    } finally {
-      this.#liveMessages.delete(actual);
-    }
     const commit = this.#publicReceipt?.({
       conversation: payload.channel_id,
       thread: event.thread_ts,
@@ -1361,60 +1410,61 @@ export class SlackMessagingBot implements MessagingBot {
       ack();
       return;
     }
-    const id = slackActionInputId(channelId, occurrence);
-    const receivedAt = Date.now();
-    const claim = this.receipts(channelId).claim(
-      {
-        id,
-        ts: occurrence === nativeTs ? nativeTs : String(receivedAt / 1000),
-        thread: body.container?.thread_ts,
-      },
-      receivedAt,
-    );
-    ack();
-    if (!claim) {
-      log.logInfo(`[${channelId}] Ignoring redelivered action ${occurrence}`);
-      return;
-    }
-    await this.#handleSlackInteraction(body, action, { channelId, userId, id, occurrence, claim });
+    await ack();
+    await this.#dispatchTap(body, action, channelId, userId, occurrence);
   }
 
-  async #handleSlackInteraction(
+  async #dispatchTap(
     body: SlackBlockActionBody,
     action: SlackBlockAction,
-    tap: {
-      channelId: string;
-      userId: string;
-      id: string;
-      occurrence: string;
-      claim: SlackReceiptClaim;
-    },
-  ): Promise<void> {
-    const { channelId, userId } = tap;
+    channelId: string,
+    userId: string,
+    occurrence: string,
+  ) {
+    const nativeTs = action.action_ts;
+    const id = slackActionInputId(channelId, occurrence);
+    const receivedAt = Date.now();
     const container = body.container ?? {};
-    const receipts = this.receipts(channelId);
-
-    const selectedOption = action.selected_option;
-    const selectedOptions = Array.isArray(action.selected_options)
-      ? action.selected_options
-      : undefined;
     const threadTs = container.thread_ts;
     const sessionKey = resolveSlackSessionKey(channelId, threadTs);
 
-    const selectedText = selectedOption?.text?.text ?? selectedOption?.value;
-    const selectedTexts = selectedOptions?.map((option) => option.text?.text ?? option.value);
-    const valueText = selectedTexts?.length
-      ? selectedTexts.join(", ")
-      : (selectedText ?? action.value ?? action.action_id);
-    const suggestedReply = suggestedReplyOf(action);
-    const text = suggestedReply ?? `[Slack action] ${action.action_id}: ${valueText}`;
-    const ts = `${SLACK_ACTION_TS_PREFIX}${tap.occurrence}`;
-
-    receipts.decide(tap.id, "run", sessionKey);
-    if (tap.claim === "new") {
-      this.logSlackInteraction(body, action, { channelId, userId, ts, text });
-    } else if (await SessionStore.hasRequest(this.office(channelId), sessionKey, tap.id)) {
-      receipts.finish(tap.id);
+    const { text, suggestedReply, interaction } = slackActionContent(action, container.message_ts);
+    const ts = `${SLACK_ACTION_TS_PREFIX}${occurrence}`;
+    const claim = await this.#withControlReceipt(
+      {
+        channel: channelId,
+        ts,
+        date: new Date(receivedAt).toISOString(),
+        thread: threadTs,
+        user: userId,
+        userName: body.user?.username ?? body.user?.name,
+        text,
+        interaction,
+      },
+      (append) => {
+        const receipts = this.receipts(channelId);
+        const result = receipts.claim(
+          {
+            id,
+            ts: occurrence === nativeTs ? nativeTs : String(receivedAt / 1000),
+            thread: threadTs,
+          },
+          receivedAt,
+        );
+        if (result) {
+          receipts.decide(id, "run", sessionKey);
+          if (result === "new") append();
+        }
+        return result;
+      },
+    );
+    if (!claim) return;
+    const receipts = this.receipts(channelId);
+    if (
+      claim !== "new" &&
+      (await SessionStore.hasRequest(this.office(channelId), sessionKey, id))
+    ) {
+      receipts.finish(id);
       return;
     }
 
@@ -1430,7 +1480,7 @@ export class SlackMessagingBot implements MessagingBot {
       text,
       attachments: [],
       sessionKey,
-      requestId: tap.id,
+      requestId: id,
     });
     const commit = this.#publicReceipt?.({
       conversation: channelId,
@@ -1450,7 +1500,7 @@ export class SlackMessagingBot implements MessagingBot {
       try {
         if (commit) await commit();
       } finally {
-        receipts.finish(tap.id);
+        receipts.finish(id);
       }
     });
     if (suggestedReply !== undefined) {
@@ -1459,45 +1509,6 @@ export class SlackMessagingBot implements MessagingBot {
         text: suggestedReply,
       });
     }
-  }
-
-  private logSlackInteraction(
-    body: SlackBlockActionBody,
-    action: SlackBlockAction,
-    tap: { channelId: string; userId: string; ts: string; text: string },
-  ): void {
-    const { channelId, userId, ts, text } = tap;
-    const container = body.container ?? {};
-    const selectedOption = action.selected_option;
-    const selectedOptions = Array.isArray(action.selected_options)
-      ? action.selected_options
-      : undefined;
-    this.#logToFile(channelId, {
-      date: new Date().toISOString(),
-      ts,
-      threadTs: container.thread_ts || undefined,
-      user: userId,
-      userName: body.user?.username ?? body.user?.name,
-      text,
-      attachments: [],
-      isMessagingBot: false,
-      platform: "slack",
-      slackInteraction: {
-        type: "block_actions",
-        actionId: action.action_id,
-        blockId: action.block_id,
-        actionType: action.type,
-        value: action.value,
-        selectedOption: selectedOption
-          ? { text: selectedOption.text?.text, value: selectedOption.value }
-          : undefined,
-        selectedOptions: selectedOptions?.map((option) => ({
-          text: option.text?.text,
-          value: option.value,
-        })),
-        messageTs: container.message_ts,
-      },
-    });
   }
 
   private async showTappedSuggestedReply(

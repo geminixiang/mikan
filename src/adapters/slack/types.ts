@@ -44,7 +44,9 @@ interface HistoryListing {
   }[];
 }
 interface LiveIntakeMessage {
-  command?: true;
+  control?: true;
+  interaction?: Readonly<Record<string, unknown>>;
+  date?: string;
   directPeer?: string;
   botId?: string;
   appId?: string;

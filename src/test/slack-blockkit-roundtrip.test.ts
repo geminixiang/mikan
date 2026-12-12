@@ -1,4 +1,6 @@
 import { isRecord } from "../unknown-values.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { publicTo } from "./public-fixture.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,9 +90,15 @@ beforeEach(async () => {
       history: async () => ({ ok: true, messages: [] }),
       replies: async () => ({ ok: true, messages: [] }),
       list: async () => ({ ok: true, channels: [] }),
-      info: async () => ({ ok: false }),
+      info: async () => ({ ok: true, channel: { id: "D123", is_im: true, user: "U1" } }),
     },
-    users: { list: async () => ({ ok: true, members: [] }) },
+    users: {
+      info: async () => ({
+        ok: true,
+        user: { id: "U1", team_id: "T1", is_bot: false, is_app_user: false },
+      }),
+      list: async () => ({ ok: true, members: [] }),
+    },
     reactions: { add: ok },
     files: { uploadV2: async () => ({ ok: true, files: [] }) },
     apiCall: ok,
@@ -122,6 +130,7 @@ beforeEach(async () => {
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {
     connectPublic: publicTo(runtime),
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
     appToken: "test",
     botToken: "test",
     workspace,

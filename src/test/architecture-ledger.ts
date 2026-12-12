@@ -92,8 +92,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/discord/bot.ts -> src/office/types.ts#ConversationLogMessage",
       "import src/adapters/github/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/adapters/slack/bot.ts -> src/office/log.ts#appendOfficeLog",
-      "import src/adapters/slack/bot.ts -> src/office/types.ts#ConversationLogMessage",
       "import src/adapters/telegram/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/adapters/telegram/bot.ts -> src/office/log.ts#appendOfficeLog",
       "import src/adapters/telegram/bot.ts -> src/office/types.ts#ConversationLogMessage",

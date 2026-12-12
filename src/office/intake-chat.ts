@@ -3,7 +3,9 @@ import { pinOfficeChat } from "./chat-file.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 
 interface SlackReceipt {
-  readonly command?: true;
+  readonly control?: true;
+  readonly interaction?: Readonly<Record<string, unknown>>;
+  readonly date?: string;
   readonly directPeer?: string;
   readonly installation: string;
   readonly channel: string;
@@ -81,9 +83,9 @@ export function slackIntakeChat(
       const direct = receipt.channel.startsWith("D");
       if (
         direct &&
-        (!receipt.command || !receipt.directPeer || receipt.directPeer !== receipt.user)
+        (!receipt.control || !receipt.directPeer || receipt.directPeer !== receipt.user)
       )
-        throw new Error("No verified DM command peer");
+        throw new Error("No verified DM control peer");
       const current = admit(address, receipt.installation, direct ? "direct" : "shared");
       if (!current) throw new Error("Foreign Slack intake office");
       workspace.office(address).ensure();
@@ -109,12 +111,12 @@ export function slackIntakeChat(
                 if (appended) throw new Error("Receipt already appended");
                 appended = true;
                 file.append(
-                  `${JSON.stringify({ date: new Date(Number(receipt.ts) * 1000).toISOString(), ts: receipt.ts, threadTs: receipt.thread, user: receipt.user, userName: receipt.userName, displayName: receipt.displayName, text: receipt.text, isMessagingBot: receipt.bot, botId: receipt.botId, appId: receipt.appId, subtype: receipt.subtype, attachments: receipt.files.map((name) => ({ name })) })}\n`,
+                  `${JSON.stringify({ date: receipt.date ?? new Date(Number(receipt.ts) * 1000).toISOString(), platform: receipt.interaction ? "slack" : undefined, slackInteraction: receipt.interaction, ts: receipt.ts, threadTs: receipt.thread, user: receipt.user, userName: receipt.userName, displayName: receipt.displayName, text: receipt.text, isMessagingBot: receipt.bot, botId: receipt.botId, appId: receipt.appId, subtype: receipt.subtype, attachments: receipt.files.map((name) => ({ name })) })}\n`,
                 );
               },
               readRecent() {
                 check(arguments.length);
-                if (receipt.command) throw new Error("A command cannot read chat history");
+                if (receipt.control) throw new Error("A control cannot read chat history");
                 return recent(file, receipt);
               },
             }),
