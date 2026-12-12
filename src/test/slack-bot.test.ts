@@ -114,6 +114,7 @@ function createFakeWebApi(): SlackWebApi {
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
+  reset?: (office: string, key: string) => void;
   installVisibility?: ReturnType<typeof publicOfficeSnapshots>["installSlack"];
   installReplyHistory?: SlackMessagingBotOptions["installReplyHistory"];
   ims?: SlackConversation[];
@@ -158,7 +159,12 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   const bot = new SlackMessagingBot(options.handler, {
     installReplyHistory: options.installReplyHistory,
     installPublicVisibility: options.installVisibility,
-    connectPublic: publicTo(options.handler),
+    connectPublic: publicTo(
+      options.handler,
+      options.reset
+        ? { root: options.workspace.root, workspace: options.workspace, observed: options.reset }
+        : undefined,
+    ),
     appToken: "xapp-test",
     botToken: "xoxb-test",
     receiptJournal: slackReceiptJournal(options.workspace.stateDir),
@@ -516,6 +522,22 @@ describe("SlackMessagingBot slash commands", () => {
 
   const alice: SlackMember = { id: "U123", name: "alice", real_name: "Alice" };
 
+  test("channel /pi-new invokes the admitted public reset once", async () => {
+    const reset = vi.fn();
+    const handler = makeHandler();
+    const { socket } = await startSlackHarness({
+      handler,
+      workspace,
+      reset,
+      channels: [{ id: "C123", name: "general", is_member: true }],
+    });
+    await socket.deliver("slash_commands", {
+      body: { command: "/pi-new", channel_id: "C123", user_id: "U123" },
+      ack: makeAck(),
+    });
+    expect(reset.mock.calls).toEqual([["C123", "C123"]]);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
   test("/pi-login in a shared channel is refused without opening a DM", async () => {
     const handler = makeHandler();
     const { web, socket } = await startSlackHarness({
@@ -663,10 +685,10 @@ describe("SlackMessagingBot slash commands", () => {
       address: { conversationId: "C123" },
       conversationKind: "shared",
       sessionKey: "C123",
-      text: "/pi-model faux/faux-1",
+      text: "/model faux/faux-1",
     });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
-    expect(readFileSync(office.logPath, "utf8")).toContain("/pi-model faux/faux-1");
+    expect(readFileSync(office.logPath, "utf8")).toContain("/model faux/faux-1");
     expect(web.chat.postEphemeral).toHaveBeenCalledWith({
       channel: "C123",
       user: "U123",
@@ -692,7 +714,7 @@ describe("SlackMessagingBot slash commands", () => {
   test.each(["session", "desktop"])("%s bearer reply is platform-only in a DM", async (command) => {
     const handler = makeHandler();
     handler.handleEvent = (event, bot, context) =>
-      event.text === "/pi-model"
+      event.text === "/model"
         ? context.responder.respond("ordinary reply witness")
         : issueCanaryCommand(event, bot, context);
     const { web, socket } = await startSlackHarness({
@@ -715,7 +737,7 @@ describe("SlackMessagingBot slash commands", () => {
       workspace.office(createOfficeAddress("slack", "D123")).logPath,
       "utf8",
     );
-    expect(history).toContain("/pi-" + command);
+    expect(history).toContain("/" + command);
     expect(history).toContain("ordinary reply witness");
     expect(history).not.toContain(bearerCanary);
   });
@@ -747,7 +769,7 @@ describe("SlackMessagingBot slash commands", () => {
       address: { conversationId: "C123" },
       conversationKind: "shared",
       sessionKey: "C123",
-      text: "/pi-session",
+      text: "/session",
     });
     expect(web.chat.postEphemeral).toHaveBeenCalledWith({
       channel: "C123",
@@ -781,7 +803,7 @@ describe("SlackMessagingBot slash commands", () => {
       conversationKind: "shared",
       sessionKey: "C123:1000.0001",
       thread_ts: "1000.0001",
-      text: "/pi-session",
+      text: "/session",
     });
     expect(vi.mocked(handler.handleEvent).mock.calls[0]?.[2]?.message).toMatchObject({
       sessionKey: "C123:1000.0001",

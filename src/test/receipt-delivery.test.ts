@@ -52,7 +52,12 @@ test.each(["live", "recovered", "terminal failure"] as const)(
               user: { id: "U", team_id: "T", is_bot: false, is_app_user: false },
             }),
           },
-          conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "U" } }) },
+          conversations: {
+            info: async ({ channel }: { channel: string }) => ({
+              ok: true,
+              channel: { id: channel, is_im: true, user: "U" },
+            }),
+          },
           chat: {
             postMessage: async (msg) => {
               sent.push({

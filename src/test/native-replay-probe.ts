@@ -14,6 +14,8 @@ export function replayProbe(dir: string, handler: MessagingEventHandler) {
     );
   return {
     connectPublic,
+    claimPersonalSlash: (installation: string, occurrence: string) =>
+      journal.claimPublic(JSON.stringify(["slack-personal-command", installation, occurrence])),
     claimInteraction: (id: string) =>
       journal.claimPublic(JSON.stringify(["discord-interaction", id])),
     close: journal.close,

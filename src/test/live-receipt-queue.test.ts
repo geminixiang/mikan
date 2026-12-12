@@ -59,7 +59,12 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
           user: { id: "alice", team_id: "install-a", is_bot: false, is_app_user: false },
         }),
       },
-      conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "alice" } }) },
+      conversations: {
+        info: async ({ channel }: { channel: string }) => ({
+          ok: true,
+          channel: { id: channel, is_im: true, user: "alice" },
+        }),
+      },
       chat: { postMessage: post },
     },
   });

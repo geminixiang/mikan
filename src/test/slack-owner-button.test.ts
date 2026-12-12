@@ -22,7 +22,12 @@ test("Slack owner action uses the confirmed message and never falls through to p
 
     web: {
       auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
-      conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "owner" } }) },
+      conversations: {
+        info: async ({ channel }: { channel: string }) => ({
+          ok: true,
+          channel: { id: channel, is_im: true, user: "owner" },
+        }),
+      },
       users: {
         info: async () => ({
           ok: true,

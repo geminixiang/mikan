@@ -40,7 +40,12 @@ export async function privateReceiptFixture(dir: string) {
           user: { id: "one", team_id: "acme", is_bot: false, is_app_user: false },
         }),
       },
-      conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "one" } }) },
+      conversations: {
+        info: async ({ channel }: { channel: string }) => ({
+          ok: true,
+          channel: { id: channel, is_im: true, user: "one" },
+        }),
+      },
       chat: {
         postMessage: async (message) => {
           if ("blocks" in message && message.blocks) postedButtons.push(message.channel);

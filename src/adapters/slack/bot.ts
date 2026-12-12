@@ -162,8 +162,8 @@ export function italicizeLines(text: string): string {
 function withLoggedAck(event: string, payload: SlackSocketEventArgs): SlackSocketEventArgs {
   return {
     ...payload,
-    ack: () =>
-      payload.ack().catch(() => {
+    ack: (...args) =>
+      payload.ack(...args).catch(() => {
         log.logWarning(`Slack ack failed for ${event}; Slack may redeliver it`);
       }),
   };
@@ -282,6 +282,7 @@ export class SlackMessagingBot implements MessagingBot {
     | ReturnType<NonNullable<SlackMessagingBotOptions["installIntake"]>>
     | undefined;
 
+  readonly #claimPersonalSlash: SlackMessagingBotOptions["claimPersonalSlash"];
   readonly #receiptJournal: SlackMessagingBotOptions["receiptJournal"];
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
@@ -298,6 +299,7 @@ export class SlackMessagingBot implements MessagingBot {
       ? connectPublicListener("slack", config.connectPublic, () => this.teamId)
       : undefined;
     this.#receiptJournal = config.receiptJournal;
+    this.#claimPersonalSlash = config.claimPersonalSlash;
     this.handler = handler;
     this.#connectLive = config.connectLive;
     this.#installVisibility = config.installPublicVisibility;
@@ -1053,7 +1055,7 @@ export class SlackMessagingBot implements MessagingBot {
           },
           slash: {
             ordinary: (args) => this.#handleSlashCommand(args),
-            claim: this.#claimPersonalSlash.bind(this),
+            claim: this.#claimPersonalSlash,
           },
           ordinaryAction: blockAction,
           ordinaryChannel: (payload, peer) => this.#handleMessageEvent(payload, false, peer),
@@ -1221,13 +1223,6 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
-  #claimPersonalSlash(channel: string, id: string) {
-    const receipts = this.receipts(channel);
-    const now = Date.now();
-    if (receipts.claim({ id, ts: String(now / 1000) }, now) !== "new") return false;
-    receipts.finish(id);
-    return true;
-  }
   private receipts(channelId: string): SlackReceipts {
     let receipts = this.receiptsByChannel.get(channelId);
     if (!receipts) {
@@ -1363,6 +1358,17 @@ export class SlackMessagingBot implements MessagingBot {
       thread_ts?: string;
     };
 
+    if (
+      this.teamId &&
+      !this.stopped &&
+      isRecord(body) &&
+      body.team_id === this.teamId &&
+      payload.command === "/pi-login" &&
+      payload.trigger_id?.trim() &&
+      payload.user_id?.trim() &&
+      /^[CG]/.test(payload.channel_id ?? "")
+    )
+      return ack({ response_type: "ephemeral", text: "Run /pi-login in your DM with me." });
     await ack();
 
     if (
@@ -1386,7 +1392,7 @@ export class SlackMessagingBot implements MessagingBot {
     try {
       await this.#routeSlashCommand(entry.slackRoute, {
         trigger_id: payload.trigger_id,
-        command,
+        command: `/${entry.name}`,
         text,
         channel_id,
         user_id,

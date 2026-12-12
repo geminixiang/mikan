@@ -844,6 +844,14 @@ describe("DiscordMessagingBot message routing", () => {
     await bot.stop();
     expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(deliveries).toEqual(attack === "replay" ? ["/login"] : []);
+    if (attack === "guild") {
+      expect(i.reply.mock.calls).toEqual([
+        [{ ephemeral: true, content: "Run /login in your DM with me." }],
+      ]);
+      expect(
+        existsSync(workspace.office(createOfficeAddress("discord", i.channelId)).logPath),
+      ).toBe(false);
+    }
   });
   test("/new slash command resets the resolved session and acknowledges", async () => {
     const handler = makeHandler();

@@ -472,6 +472,11 @@ export class DiscordMessagingBot implements MessagingBot {
         interaction.channel.recipientId !== interaction.user.id)
     )
       return;
+    if (!isDM && interaction.commandName === "login") {
+      if (!this.stopped && interaction.applicationId === this.botUserId)
+        await interaction.reply({ content: "Run /login in your DM with me.", ephemeral: true });
+      return;
+    }
     await this.#dispatchSlashCommand(interaction, isDM);
   }
 

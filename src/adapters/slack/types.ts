@@ -29,7 +29,7 @@ export interface SlackWebApi {
 
 export interface SlackSocketEventArgs {
   envelope_id?: string;
-  ack: () => Promise<void>;
+  ack: (response?: { response_type: "ephemeral"; text: string }) => Promise<void>;
   event?: unknown;
   body?: unknown;
 }
@@ -70,6 +70,7 @@ interface LiveIntakeMessage {
 }
 import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
+  claimPersonalSlash?(installation: string, occurrence: string): boolean;
   receiptJournal: ReturnType<typeof bindSlackReceiptJournal>;
   installReplyHistory?: (
     lookup: (proof: object) =>

@@ -14,7 +14,7 @@ import { isRecord } from "../../unknown-values.js";
 
 interface PersonalSlashRouting {
   ordinary(args: SlackSocketEventArgs): Promise<void>;
-  claim(channel: string, occurrence: string): boolean;
+  claim: SlackMessagingBotOptions["claimPersonalSlash"];
 }
 interface SlackReceiptTransport {
   slash?: PersonalSlashRouting;
@@ -38,14 +38,15 @@ interface PeerCheck {
   channel: string;
 }
 export async function verifiedPeer({ web, installation, channel }: PeerCheck) {
+  if (!installation?.trim() || !channel?.trim()) return undefined;
   const info = await web.conversations.info({ channel });
   const user = isRecord(info.channel) ? info.channel.user : undefined;
   if (
     !info.ok ||
     info.channel?.is_im !== true ||
-    (info.channel.id !== undefined && info.channel.id !== channel) ||
+    info.channel.id !== channel ||
     typeof user !== "string" ||
-    !user
+    !user.trim()
   )
     return undefined;
   const actor = await web.users.info({ user });
@@ -374,7 +375,11 @@ function slashListener({
     if (!entry) return slash.ordinary(args);
     if (!isRecord(body)) return args.ack();
     const { team_id, channel_id: channel, user_id: user, trigger_id, text } = body;
-    if (entry.name === "new" && typeof channel === "string" && /^[CG]/.test(channel))
+    if (
+      (entry.name === "new" || entry.name === "login") &&
+      typeof channel === "string" &&
+      /^[CG]/.test(channel)
+    )
       return slash.ordinary(args);
     await args.ack();
     if (
@@ -383,7 +388,7 @@ function slashListener({
       typeof channel !== "string" ||
       !channel.startsWith("D") ||
       typeof user !== "string" ||
-      !user ||
+      !user.trim() ||
       user === botUser ||
       typeof envelope_id !== "string" ||
       !envelope_id.trim() ||
@@ -399,7 +404,7 @@ function slashListener({
       createHash("sha256")
         .update(JSON.stringify([envelope_id, trigger_id]))
         .digest("hex");
-    if (!slash.claim(channel, occurrence)) return;
+    if (!slash.claim?.(installation, occurrence)) return;
     const command =
       "/" + entry.name + (entry.slackRoute?.includeText && text?.trim() ? " " + text.trim() : "");
     await capture(
@@ -434,7 +439,7 @@ export async function listenSlackReceipts({
   const auth = await web.auth.test();
   const installation = auth.team_id;
   const botUser = auth.user_id;
-  if (!auth.ok || !installation || !botUser)
+  if (!auth.ok || !installation?.trim() || !botUser?.trim())
     throw new Error("Slack intake requires an authenticated installation");
   const facts = new WeakMap<VerifiedInteraction, EdgeFacts>();
   const receipts: MessageListenerOptions["receipts"] = new WeakMap();

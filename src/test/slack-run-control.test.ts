@@ -100,7 +100,10 @@ function fakeSlackWebApi(): SlackWebApi {
       history: async () => ({ ok: true, messages: [] }),
       replies: async () => ({ ok: true, messages: [] }),
       list: async () => ({ ok: true, channels: [] }),
-      info: async () => ({ ok: true, channel: { is_im: true, user: "U1" } }),
+      info: async ({ channel }: { channel: string }) => ({
+        ok: true,
+        channel: { id: channel, is_im: true, user: "U1" },
+      }),
     },
     users: {
       list: async () => ({ ok: true, members: [] }),

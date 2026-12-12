@@ -1,3 +1,4 @@
+import { replayProbe } from "./native-replay-probe.js";
 import { bindPublicRun } from "../runtime/public-occurrence.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,6 +64,7 @@ let workspace: Workspace;
 let slack: SlackRawMessage[];
 let bots: SlackMessagingBot[];
 let seq: number;
+let claims: ReturnType<typeof replayProbe>;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "mikan-slack-input-"));
@@ -73,11 +75,13 @@ beforeEach(() => {
   slack = [];
   bots = [];
   seq = 0;
+  claims = replayProbe(workspace.stateDir, makeHandler());
   evaluateWithJevMock.mockReset();
 });
 
 afterEach(async () => {
   await Promise.all(bots.map((bot) => bot.stop()));
+  claims.close();
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -147,7 +151,7 @@ function fakeWebApi(): SlackWebApi {
         channel:
           channel === CHANNEL
             ? { id: channel, context_team_id: "T1", is_member: true }
-            : { is_im: true, user: dmPeer },
+            : { id: channel, is_im: true, user: dmPeer },
       })),
     },
     users: {
@@ -187,6 +191,7 @@ async function boot(
     installJoinedHistory: registry.installJoinedHistory,
     appToken: "xapp-test",
     botToken: "xoxb-test",
+    claimPersonalSlash: claims.claimPersonalSlash,
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: web,
     socket,
@@ -293,15 +298,47 @@ test.each([
   expect(p.deliveries.map((d) => d.text)).toEqual(["/login github"]);
   expect(handler.handleEvent).not.toHaveBeenCalled();
 });
-test("the same personal slash packet cannot be readmitted after reopening the message receipt journal", async () => {
+test.each([undefined, ""])(
+  "personal slash refuses an IM response whose channel ID is %s",
+  async (id) => {
+    const p = observePersonalSlash();
+    const { socket, web, handler } = await boot(makeHandler(), p.connect);
+    const channel = { id, is_im: true, user: "U1" };
+    vi.mocked(web.conversations.info).mockResolvedValue({ ok: true, channel });
+    await socket.deliver("slash_commands", personalSlash("/pi-admin", "", "missing-channel")).done;
+    expect(p.deliveries).toEqual([]);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  },
+);
+test("a private slash occurrence remains spent after the message journal retention period and restart", async () => {
   const p = observePersonalSlash();
   const first = await boot(makeHandler(), p.connect);
   const packet = personalSlash("/pi-admin", "", "restart");
   await first.socket.deliver("slash_commands", packet).done;
+  const afterRetention = Date.now() + 8 * 86400_000;
+  vi.spyOn(Date, "now").mockReturnValue(afterRetention);
+  await first.socket.deliver("slash_commands", personalSlash("/pi-login", "github", "newer")).done;
   await first.bot.stop();
+  claims.close();
+  claims = replayProbe(workspace.stateDir, makeHandler());
   const next = await boot(makeHandler(), p.connect);
   await next.socket.deliver("slash_commands", packet).done;
-  expect(p.deliveries.map((d) => d.text)).toEqual(["/admin"]);
+  expect(p.deliveries.map((d) => d.text)).toEqual(["/admin", "/login github"]);
+  expect(next.handler.handleEvent).not.toHaveBeenCalled();
+});
+test("channel login refuses ephemerally through Slack without capture or history", async () => {
+  const p = observePersonalSlash();
+  const { socket, handler } = await boot(makeHandler(), p.connect);
+  const packet = personalSlash("/pi-login", "github", "channel");
+  packet.body.channel_id = CHANNEL;
+  const delivery = socket.deliver("slash_commands", packet);
+  await delivery.done;
+  expect(delivery.ack.mock.calls).toEqual([
+    [{ response_type: "ephemeral", text: "Run /pi-login in your DM with me." }],
+  ]);
+  expect(p.deliveries).toEqual([]);
+  expect(handler.handleEvent).not.toHaveBeenCalled();
+  expect(logged()).toEqual([]);
 });
 function logged(): Array<{ ts?: string; text?: string; threadTs?: string }> {
   const { logPath } = office();

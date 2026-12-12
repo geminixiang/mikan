@@ -62,7 +62,10 @@ async function slackClickFlow(root: string, seeds: Seed[], occurrence: "action_t
       delete: ok,
     },
     conversations: {
-      info: async () => ({ ok: true, channel: { is_im: true, user: "U1" } }),
+      info: async ({ channel }: { channel: string }) => ({
+        ok: true,
+        channel: { id: channel, is_im: true, user: "U1" },
+      }),
       open: ok,
       list: async () => ({ ok: true, channels: [] }),
       history: async () => ({ ok: true, messages: [] }),
@@ -98,7 +101,7 @@ async function slackClickFlow(root: string, seeds: Seed[], occurrence: "action_t
         bindPublicRun(
           registry.nativeIngress(lookup),
           async ({ event }) => {
-            if (event.text === "/pi-session") slashRuns++;
+            if (event.text === "/session") slashRuns++;
           },
           () => true,
         ),
