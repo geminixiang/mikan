@@ -16,6 +16,13 @@ export interface AdminRuntimeBridge extends RunnerCacheControl, GlobalRunnerCach
 }
 
 export interface AdminServices {
+  readOffice: (bearer: string) => {
+    provider?: string;
+    model?: string;
+    thinkingLevel?: string;
+    slack?: { replyMode?: string };
+    patterns: string[];
+  };
   sessionViewTokenStore?: InMemorySessionViewTokenStore;
   adminTokenStore: InMemoryAdminTokenStore;
   portalBaseUrl?: string;

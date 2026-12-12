@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as prompts from "@clack/prompts";
 import { ENV_MANIFEST, envSetReport, readEnv } from "../env-manifest.js";
-import type { InspectOperatorSettings } from "../office/operator-view.js";
+type InspectOperatorSettings = () => Readonly<{ exists: boolean; displayPath: string }>;
 import { createGlobalSettingsFile } from "../settings/index.js";
 import type { OnboardLlmChoice } from "../settings/types.js";
 import { atomicWritePrivateFile } from "../file-guards.js";

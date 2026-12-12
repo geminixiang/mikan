@@ -18,6 +18,7 @@ let server: Server;
 let origin: string;
 let token: string;
 
+import { portalSettingsView } from "../office/portal-view.js";
 function startServer(services: AdminServices): Promise<{ server: Server; origin: string }> {
   const instance = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -99,6 +100,7 @@ beforeEach(async () => {
     conversationId: CONVERSATION_ID,
   }).token;
   const started = await startServer({
+    readOffice: portalSettingsView(workspace, (bearer) => adminTokenStore.peek(bearer)),
     adminTokenStore,
     workspace,
   });

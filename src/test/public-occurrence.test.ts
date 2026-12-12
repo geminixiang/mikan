@@ -10,69 +10,8 @@ import { tmpdir } from "node:os";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi } from "vitest";
-import { connectPublicListener } from "../adapters/public-occurrence.js";
-import { bindPublicRun } from "../runtime/public-occurrence.js";
-import type { PublicInput } from "../runtime/types.js";
+import { publicOccurrenceFixture as fixture } from "./fixtures/public-occurrence.js";
 import type { PublicOccurrence } from "../adapters/types.js";
-import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
-
-function fixture(
-  claim: (key: string) => boolean = () => true,
-  snapshots?: ReturnType<typeof publicOfficeSnapshots>,
-  installation = "T1",
-) {
-  let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
-  const dispatched: RunSessionOptions[] = [];
-  const handles: PublicOccurrence[] = [];
-  const bot: MessagingBot = {
-    start: async () => {},
-    stop: async () => {},
-    postMessage: async () => "1",
-    updateMessage: async () => {},
-    conversationKindOf: () => "shared",
-    getMessagingInfo: () => ({ name: "slack", channels: [], users: [], formattingGuide: "" }),
-  };
-  const bind = connectPublicListener(
-    "slack",
-    (source) =>
-      (reopen = bindPublicRun<PublicOccurrence>(
-        (handle) => {
-          handles.push(handle);
-          return snapshots ? snapshots.nativeIngress(source.lookup)(handle) : source.lookup(handle);
-        },
-        async (turn) => {
-          dispatched.push(turn);
-        },
-        claim,
-      )),
-    () => installation,
-  );
-  const receipt = (office: string, thread: string) => {
-    const input: PublicInput = {
-      conversation: office,
-      thread,
-      occurrence: "9",
-      nativeId: "9",
-      actor: "actor-" + office,
-      text: office,
-      kind: "shared",
-      type: "message",
-      materialize: async () => [],
-      responder: {
-        respond: vi.fn(),
-        replaceResponse: vi.fn(),
-        respondDiagnostic: vi.fn(),
-        setTyping: vi.fn(),
-        setWorking: vi.fn(),
-        uploadFile: vi.fn(),
-        deleteResponse: vi.fn(),
-      } satisfies ConversationResponder,
-      bot,
-    };
-    return bind(input);
-  };
-  return { receipt, dispatched, handles, reopen };
-}
 test("Sandbox sees only the verified copy for this work; invalidation fences launch and closing work removes it", async ({
   onTestFinished,
 }) => {

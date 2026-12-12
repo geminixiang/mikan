@@ -4,8 +4,7 @@ import { officeKey, parseRegistryState } from "./index.js";
 import type { OfficeAddress, OfficeKey } from "./types.js";
 
 type OfficeListRow = Readonly<OfficeAddress & { key: OfficeKey }>;
-export type ListOperatorOffices = () => readonly OfficeListRow[];
-export type InspectOperatorSettings = () => Readonly<{ exists: boolean; displayPath: string }>;
+type ListOperatorOffices = () => readonly OfficeListRow[];
 
 export function operatorInstallation<T>(
   stateDir: string,

@@ -42,8 +42,6 @@ export class InMemoryAdminTokenStore extends InMemoryTokenStore<AdminToken> {
 import {
   isThinkingLevel,
   loadOfficeVisibilityOverride,
-  officeSkillPatterns,
-  officeSettingsOverrides,
   updateSkillPatterns,
 } from "../../../settings/index.js";
 import { applyConversationSettings, applyOfficeVisibility } from "../../../settings/apply.js";
@@ -226,7 +224,7 @@ function serveConversationState(
   if (!office) return;
   const conversationId = office.address.conversationId;
 
-  const conversationConfig = officeSettingsOverrides(office);
+  const conversationConfig = services.readOffice(token.token);
   const conversationWorkspace = resolveWorkspaceProjection(office);
 
   jsonRes(res, 200, {
@@ -607,8 +605,8 @@ function skillRule(directory: string, patterns: readonly string[]): SkillRule {
   return rule;
 }
 
-function officeSkillListing(office: Office) {
-  const patterns = { global: [], conversation: officeSkillPatterns(office) };
+function officeSkillListing(office: Office, conversation: string[]) {
+  const patterns = { global: [], conversation };
   const { skills } = loadOfficeSkills({
     conversationSkillsDir: office.skillsDir,
     patterns,
@@ -645,7 +643,7 @@ function serveSkillsList(
 ): void {
   const office = officeFromQuery(res, services.workspace, url, token);
   if (!office) return;
-  jsonRes(res, 200, officeSkillListing(office));
+  jsonRes(res, 200, officeSkillListing(office, services.readOffice(token.token).patterns));
 }
 
 function serveSkillToggle(
@@ -665,19 +663,19 @@ function serveSkillToggle(
     jsonRes(res, 400, { error: "Invalid scope or state" });
     return;
   }
-  const skill = officeSkillListing(office).skills.find(
+  const skill = officeSkillListing(office, services.readOffice(token.token).patterns).skills.find(
     (entry) => entry.source === body.source && entry.directory === body.directory,
   );
   if (!skill) {
     jsonRes(res, 404, { error: "Skill not found" });
     return;
   }
-  const patterns = officeSkillPatterns(office).filter(
-    (pattern) => pattern.slice(1) !== skill.directory,
-  );
+  const patterns = services
+    .readOffice(token.token)
+    .patterns.filter((pattern) => pattern.slice(1) !== skill.directory);
   if (state !== "inherit") patterns.push(`${state === "load" ? "+" : "-"}${skill.directory}`);
   updateSkillPatterns(office, "conversation", patterns);
-  jsonRes(res, 200, officeSkillListing(office));
+  jsonRes(res, 200, officeSkillListing(office, services.readOffice(token.token).patterns));
 }
 
 function serveSkillFile(

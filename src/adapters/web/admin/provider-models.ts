@@ -45,7 +45,7 @@ export async function resolveAdminModelAccessStatuses(
   return result;
 }
 
-export function modelKey(provider: string, id: string): string {
+function modelKey(provider: string, id: string): string {
   return `${provider}/${id}`;
 }
 

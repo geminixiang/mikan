@@ -1,4 +1,8 @@
-import type { ListOperatorOffices } from "../office/operator-view.js";
+type ListOperatorOffices = () => readonly {
+  platform: string;
+  conversationId: string;
+  key: string;
+}[];
 import { cliCommand, commandExitCode } from "./arg-grammar.js";
 
 export function runOfficeCommand(argv: string[], list: ListOperatorOffices): number {
