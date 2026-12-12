@@ -49,6 +49,7 @@ const anchorSchema = Type.Object(
     occurrenceId: nonempty,
     replyThreadId: Type.Union([nonempty, Type.Null()]),
     inputRef: nonempty,
+    fileInputOnly: Type.Optional(Type.Literal(true)),
     encodedCause: nonempty,
     version: Type.Literal(1),
     sessionInstanceId: nonempty,
@@ -1115,7 +1116,7 @@ function noticeAdmissions({
 }
 
 function admittedResetKey(text: string, anchor: Anchor) {
-  if (text.trim() !== "/new") return undefined;
+  if (anchor.fileInputOnly || text.trim() !== "/new") return undefined;
   return anchor.replyThreadId
     ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
     : anchor.privateOfficeId;

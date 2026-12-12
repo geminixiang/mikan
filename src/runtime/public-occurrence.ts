@@ -338,13 +338,15 @@ async function claimAndMaterialize(
   failure?: PublicFailure,
 ) {
   const { kind, platform, type, actor } = facts;
+  const humanFiles =
+    facts.nativeHumanInput || (platform === "slack" && facts.verifiedSlackFileShare);
   const admitted = claim(
     deliveryId,
     platform === "slack" && facts.nativeId === facts.occurrence
       ? { key: sessionKey, user: actor, action: type === "slack_action" }
       : undefined,
     kind === "shared" &&
-      facts.nativeHumanInput &&
+      humanFiles &&
       facts.hasAttachments &&
       ["message", "mention"].includes(type) &&
       ["telegram", "slack", "discord"].includes(platform)
@@ -365,7 +367,7 @@ async function claimAndMaterialize(
   }
   const staging = typeof admitted === "function" ? admitted : undefined;
   if (staging && !staging(files ? "dispatching" : "failed")) return;
-  if (!files && facts.nativeHumanInput)
+  if (!files && humanFiles)
     await failure?.(
       facts,
       typeof admitted === "function" ? undefined : incompleteAttachmentNotice,

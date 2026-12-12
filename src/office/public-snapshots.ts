@@ -135,6 +135,7 @@ function ingressOffice(facts: DirectFacts | PublicFacts | undefined) {
     (facts.kind !== "direct" ||
       !(
         facts.origin === "own_message" ||
+        (facts.origin === "human_file" && facts.office.platform === "slack") ||
         (facts.origin === "owner_action" &&
           facts.click?.channel === facts.office.conversationId &&
           facts.click.message &&

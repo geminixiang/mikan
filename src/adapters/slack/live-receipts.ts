@@ -9,7 +9,8 @@ import type {
   SlackMessagingBotOptions,
 } from "./types.js";
 import { createHash } from "node:crypto";
-import { isOrdinaryControl, personalSlashCommand } from "../commands/manifest.js";
+import { isCommandText, isOrdinaryControl, personalSlashCommand } from "../commands/manifest.js";
+import { matchMagicWord } from "../intake.js";
 import { isRecord } from "../../unknown-values.js";
 
 interface PersonalSlashRouting {
@@ -51,7 +52,15 @@ export async function verifiedPeer({ web, installation, channel }: PeerCheck) {
     !user.trim()
   )
     return undefined;
-  const actor = await web.users.info({ user });
+  return verifiedHuman(web.users, installation, user);
+}
+
+export async function verifiedHuman(
+  users: SlackReceiptTransport["web"]["users"],
+  installation: string,
+  user: string,
+) {
+  const actor = await users.info({ user });
   if (
     !actor.ok ||
     actor.user?.id !== user ||
@@ -265,6 +274,26 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
   };
 }
 
+export function humanFileShare(body: unknown, event: unknown, text: string, installation: string) {
+  return (
+    isRecord(body) &&
+    body.type === "event_callback" &&
+    body.team_id === installation &&
+    body.event === event &&
+    isRecord(event) &&
+    event.type === "message" &&
+    event.subtype === "file_share" &&
+    Array.isArray(event.files) &&
+    event.files.length > 0 &&
+    !["app_id", "bot_id", "bot_profile", "webhook_id", "username"].some((key) => key in event) &&
+    [event.team, event.user_team, event.source_team].every(
+      (team) => team === undefined || team === installation,
+    ) &&
+    !isCommandText(text) &&
+    !matchMagicWord(text)
+  );
+}
+
 function nativeFiles(value: unknown) {
   const files = [];
   for (const file of Array.isArray(value) ? value : []) {
@@ -322,7 +351,8 @@ function verifiedDmFiles(
       ts,
       thread: thread ?? undefined,
       text,
-      control: true,
+      control: origin === "own_message" ? true : undefined,
+      verifiedSlackFileShare: origin === "human_file" ? true : undefined,
       directPeer: privatePeer,
       files: (files ?? []).map((f) => f.name),
       items,
@@ -332,7 +362,7 @@ function verifiedDmFiles(
   let staged: ReturnType<NativeDelivery["materialize"]> | undefined;
   return async () => {
     if (files && !items.length) return [];
-    if (!enter || !current?.(installation) || origin !== "own_message")
+    if (!enter || !current?.(installation) || (origin !== "own_message" && origin !== "human_file"))
       throw new Error("Inactive Slack file receipt");
     if (!files) return undefined;
     return (staged ??= enter(actual, async (receipt) => {
@@ -360,7 +390,8 @@ function messageListener(options: MessageListenerOptions) {
       else await ack();
       return;
     }
-    const { channel, user, ts, text, thread_ts } = event;
+    const { channel, user, ts, thread_ts } = event;
+    const text = event.text === undefined && event.subtype === "file_share" ? "" : event.text;
     if (
       typeof channel !== "string" ||
       !channel ||
@@ -376,13 +407,19 @@ function messageListener(options: MessageListenerOptions) {
       return;
     }
     const thread = thread_ts ?? null;
+    if (
+      event.subtype === "file_share" &&
+      (!channel.startsWith("D") || !humanFileShare(body, event, text, installation))
+    ) {
+      await ack();
+      return;
+    }
     const origin =
-      event.app_id ||
-      event.bot_id ||
-      event.bot_profile ||
-      (event.subtype && event.subtype !== "file_share")
-        ? "app"
-        : "own_message";
+      event.subtype === "file_share"
+        ? "human_file"
+        : event.app_id || event.bot_id || event.bot_profile || event.subtype
+          ? "app"
+          : "own_message";
     const files = nativeFiles(event.files);
     const privatePeer = await verifiedPeer({ web, installation, channel });
     if (!privatePeer || privatePeer !== user) {
@@ -416,7 +453,8 @@ function messageListener(options: MessageListenerOptions) {
       {
         thread,
         text,
-        replyWithButton: slackButtonSender(web, channel, thread),
+        replyWithButton:
+          origin === "own_message" ? slackButtonSender(web, channel, thread) : undefined,
         hasAttachments: files === undefined || files.length > 0,
         materialize,
         reply: slackReply(web, channel, thread),

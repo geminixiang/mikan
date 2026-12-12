@@ -337,11 +337,13 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     if (!actual.current() || this.isShuttingDown) return undefined;
     const { address } = actual.officeView();
     const { conversationId } = address;
-    const commandReply = this.liveCommandReply(input.text, actual, address);
-    if (commandReply !== undefined) return commandReply;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
-    if (input.text.trim() === "/new" && !actual.recovered)
-      return this.#resetAdmitted(actual, sessionKey);
+    if (!actual.fileInputOnly) {
+      const commandReply = this.liveCommandReply(input.text, actual, address);
+      if (commandReply !== undefined) return commandReply;
+      if (input.text.trim() === "/new" && !actual.recovered)
+        return this.#resetAdmitted(actual, sessionKey);
+    }
     const storage = actual.sessionStorage();
     let response: string | undefined;
     const dispatch = async () => {
@@ -380,7 +382,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   workId,
                   instance: engine.instance,
                   resume: actual.recovered,
-                  personalTools: this.options.personalTools?.(actual),
+                  personalTools: actual.fileInputOnly
+                    ? undefined
+                    : this.options.personalTools?.(actual),
                   conversation: engine.conversation,
                   current: actual.current,
                   claim: actual.claim,

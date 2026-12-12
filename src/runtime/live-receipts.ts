@@ -463,7 +463,9 @@ async function consumeReceipt({
               )?.peer === owner.user,
           })
         : undefined;
+    let consuming = true;
     const run: ReceiptRun = Object.freeze({
+      fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
       chat: scope.chat,
       sessionStorage: scope.sessionStorage,
@@ -487,7 +489,7 @@ async function consumeReceipt({
       sessionInstanceId: work.anchor.sessionInstanceId,
       current: work.current,
       forkPoint() {
-        if (arguments.length || !issued.has(run) || !work.current()) return undefined;
+        if (arguments.length || !consuming || !work.current()) return undefined;
         scope.officeView();
         return work.forkPoint();
       },
@@ -514,10 +516,11 @@ async function consumeReceipt({
       engineMatches: work.engineMatches,
     });
     const cleanup = new Set<() => Promise<void>>();
-    issued.set(run, { journal, work, cleanup });
+    if (!work.anchor.fileInputOnly) issued.set(run, { journal, work, cleanup });
     try {
       return await consume(input, run);
     } finally {
+      consuming = false;
       if (projection) computerAdmissions.delete(projection);
       issued.delete(run);
       await Promise.all([...cleanup].map((fn) => fn()));
@@ -637,7 +640,13 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
     if (
       !delivery ||
       receipt?.kind !== "direct" ||
-      (receipt.origin !== "own_message" && receipt.origin !== "owner_action") ||
+      (receipt.origin !== "own_message" &&
+        receipt.origin !== "owner_action" &&
+        !(
+          receipt.origin === "human_file" &&
+          receipt.office.platform === "slack" &&
+          delivery.hasAttachments
+        )) ||
       !receipt.peer ||
       receipt.peer !== receipt.user
     )
@@ -679,6 +688,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
     pending.add(occurrence);
     try {
       const anchor = {
+        ...(receipt.origin === "human_file" ? { fileInputOnly: true as const } : {}),
         platform: receipt.office.platform,
         privateOfficeId: receipt.office.conversationId,
         installation: receipt.installation,

@@ -90,6 +90,7 @@ export interface ReceiptRun {
   slackBlockKitStore(): SlackBlockKitScope;
   readonly owner: Person;
   readonly recovered: boolean;
+  readonly fileInputOnly?: true;
   issueButton?(text: string, actionId: string): Promise<void>;
   retire(): void;
   claim(task: number, digest: string): string;
@@ -319,6 +320,7 @@ export interface PublicInput {
   telegramTopic?: number;
   parentMessageId?: string;
   nativeHumanInput?: true;
+  verifiedSlackFileShare?: true;
   conversation: string;
   thread?: string;
   occurrence: string;
