@@ -4,7 +4,6 @@ import type { NativeEvent, PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
 import type { Api, BotError } from "grammy";
 import type { CallbackQuery, Message } from "grammy/types";
-import type { Workspace } from "../../office/types.js";
 import type { TelegramMessagingBot } from "./bot.js";
 
 export interface TelegramEvent extends NativeEvent {
@@ -49,7 +48,6 @@ export interface TelegramMessagingBotOptions {
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   token: string;
-  workspace: Workspace;
   client?: TelegramClient;
   onPollingFailure?: (error: Error) => void;
   connectLive?: ConnectNativeSource;

@@ -44,16 +44,6 @@ function makeDocument(fileId: string, fileName: string): Document {
   return { file_id: fileId, file_unique_id: `unique-${fileId}`, file_name: fileName };
 }
 
-function makeAttachmentMessage(
-  fields: Pick<Message, "message_id" | "photo" | "document">,
-): Message {
-  return {
-    date: Math.floor(Date.now() / 1000),
-    chat: { id: 123, type: "private", first_name: "Alice" },
-    ...fields,
-  };
-}
-
 function requireFirstLine(lines: string[]): string {
   const line = lines[0];
   if (line === undefined) throw new Error("expected at least one log line");
@@ -206,7 +196,6 @@ async function startBot(
       routing ? { root: workspace.root, observed: routing.observed } : undefined,
     ),
     token: "T",
-    workspace,
     client,
   });
   await bot.start();
@@ -329,7 +318,6 @@ describe("TelegramMessagingBot verified intake", () => {
       installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
       connectPublic: publicTo(handler),
       token: "T",
-      workspace,
       client,
       connectLive: probe.connect,
     });
@@ -463,7 +451,6 @@ describe("TelegramMessagingBot message context", () => {
       const probe = replayProbe(workingDir, handler),
         client = new FakeTelegramClient({});
       const bot = new TelegramMessagingBot(handler, {
-        workspace,
         client,
         token: "test",
         installIntake: publicOfficeSnapshots(workspace, installSessionStorage)
@@ -737,7 +724,6 @@ describe("TelegramMessagingBot startup", () => {
     const bot = new TelegramMessagingBot(makeHandler(), {
       connectPublic: publicTo(makeHandler()),
       token: "T",
-      workspace,
       client,
       onPollingFailure,
     });
@@ -758,7 +744,6 @@ describe("TelegramMessagingBot startup", () => {
     const bot = new TelegramMessagingBot(makeHandler(), {
       connectPublic: publicTo(makeHandler()),
       token: "T",
-      workspace,
       client,
       onPollingFailure,
     });
@@ -787,31 +772,51 @@ describe("TelegramMessagingBot attachments", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
-  test("processAttachments waits for downloads and returns completed metadata", async () => {
+  test("the bot exposes no chat-selectable attachment writer", async () => {
+    const { bot } = await startBot(makeHandler(), workspace);
+    try {
+      expect("processAttachments" in bot).toBe(false);
+    } finally {
+      await bot.stop();
+    }
+  });
+  test("a different private peer cannot publish the attachment into that chat", async () => {
+    const getFile = vi.fn<TelegramApi["getFile"]>(unexpectedApiCall);
+    const { bot, client } = await startBot(makeHandler(), workspace, { getFile });
+    try {
+      await client.deliverMessage(
+        makeMessage({ chat: privateChat(456), document: makeDocument("foreign", "private.txt") }),
+      );
+      expect(getFile).not.toHaveBeenCalled();
+      expect(existsSync(join(workingDir, officeKey(createOfficeAddress("telegram", "456"))))).toBe(
+        false,
+      );
+    } finally {
+      await bot.stop();
+    }
+  });
+  test("an admitted message waits for downloads and returns completed metadata", async () => {
     const getFile = vi.fn<TelegramApi["getFile"]>(async (fileId) => ({
       file_id: fileId,
       file_unique_id: `unique-${fileId}`,
       file_path: `files/${fileId}`,
     }));
-    const bot = new TelegramMessagingBot(makeHandler(), {
-      connectPublic: publicTo(makeHandler()),
-      token: "TEST_TOKEN",
-      workspace,
-      client: new FakeTelegramClient({ getFile }),
-    });
+    const handler = makeHandler();
+    const { bot, client } = await startBot(handler, workspace, { getFile });
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async () => new Response(new Uint8Array([1, 2, 3, 4])),
     );
 
-    const attachments = await bot.processAttachments(
-      "123",
-      makeAttachmentMessage({
+    await client.deliverMessage(
+      makeMessage({
         message_id: 42,
         photo: [makePhotoSize("small-photo"), makePhotoSize("large-photo")],
         document: makeDocument("doc-1", "report.pdf"),
       }),
     );
 
+    await bot.stop();
+    const attachments = vi.mocked(handler.handleEvent).mock.calls[0]?.[0].attachments ?? [];
     expect(getFile).toHaveBeenCalledWith("large-photo");
     expect(getFile).toHaveBeenCalledWith("doc-1");
     expect(getFile).not.toHaveBeenCalledWith("small-photo");
@@ -831,30 +836,44 @@ describe("TelegramMessagingBot attachments", () => {
     }
   });
 
+  test("an underlying save path never reaches Telegram logs", async () => {
+    const canary = "/host/private/save-path-canary";
+    const { bot, client } = await startBot(makeHandler(), workspace, {
+      getFile: async () => {
+        throw new Error(canary);
+      },
+    });
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await client.deliverMessage(makeMessage({ document: makeDocument("doc-1", "report.pdf") }));
+    } finally {
+      await bot.stop();
+    }
+    const logs = output.mock.calls.flat().join("\n");
+    expect(logs).not.toContain(canary);
+    expect(logs).toContain("report.pdf: SAVE_FAILED");
+  });
   test("attachment downloads go via the bot token and write the file", async () => {
     const getFile = vi.fn<TelegramApi["getFile"]>(async (fileId) => ({
       file_id: fileId,
       file_unique_id: `unique-${fileId}`,
       file_path: "photos/file_123.jpg",
     }));
-    const bot = new TelegramMessagingBot(makeHandler(), {
-      connectPublic: publicTo(makeHandler()),
-      token: "TEST_TOKEN",
-      workspace,
-      client: new FakeTelegramClient({ getFile }),
-    });
+    const handler = makeHandler();
+    const { bot, client } = await startBot(handler, workspace, { getFile });
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => new Response(new Uint8Array([1, 2, 3, 4])));
 
-    const [attachment] = await bot.processAttachments(
-      "456",
-      makeAttachmentMessage({ message_id: 7, document: makeDocument("file-id", "photo.jpg") }),
+    await client.deliverMessage(
+      makeMessage({ message_id: 7, document: makeDocument("file-id", "photo.jpg") }),
     );
 
+    await bot.stop();
+    const [attachment] = vi.mocked(handler.handleEvent).mock.calls[0]?.[0].attachments ?? [];
     expect(getFile).toHaveBeenCalledWith("file-id");
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.telegram.org/file/botTEST_TOKEN/photos/file_123.jpg",
+      "https://api.telegram.org/file/botT/photos/file_123.jpg",
     );
     expect(attachment).toMatchObject({
       name: "photo.jpg",
@@ -864,7 +883,7 @@ describe("TelegramMessagingBot attachments", () => {
     if (!attachment) throw new Error("expected one downloaded attachment");
     const savedFile = join(
       workingDir,
-      officeKey(createOfficeAddress("telegram", "456")),
+      officeKey(createOfficeAddress("telegram", "123")),
       attachment.workspaceFile,
     );
     expect(existsSync(savedFile)).toBe(true);

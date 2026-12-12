@@ -9,11 +9,22 @@ export async function saveIncomingAttachments(
   items: readonly IncomingAttachment[],
 ): Promise<SavedAttachments> {
   if (items.length === 0) return { saved: [], failed: [] };
+  try {
+    return await stageAndPublish(office, items);
+  } catch {
+    return { saved: [], failed: items.map(({ name }) => ({ name, error: "SAVE_FAILED" })) };
+  }
+}
+
+async function stageAndPublish(
+  office: Office,
+  items: readonly IncomingAttachment[],
+): Promise<SavedAttachments> {
   office.ensure();
   await mkdir(office.stateDir, { recursive: true, mode: 0o700 });
   const inbox = await mkdtemp(join(office.stateDir, "incoming-"));
   const files = [];
-  const failed: SavedAttachments["failed"] = [];
+  const failed: SavedAttachments["failed"][number][] = [];
   try {
     for (const [index, item] of items.entries()) {
       const destination = join(inbox, String(index));
@@ -24,8 +35,8 @@ export async function saveIncomingAttachments(
           nativeId: item.nativeId,
           bytes: await readFile(destination),
         });
-      } catch (error) {
-        failed.push({ name: item.name, error });
+      } catch {
+        failed.push({ name: item.name, error: "SAVE_FAILED" });
       }
     }
     const scope = publishReceiptFiles(office, files);

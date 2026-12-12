@@ -392,6 +392,17 @@ witness = "`office/receipt-files.ts`; `incoming-attachments.test.ts`"
 tests = ["src/test/incoming-attachments.test.ts"]
 
 [[concepts]]
+id = "office-saved-attachments"
+name = "SavedAttachments"
+owner = "office"
+meaning = "Type-only Office → Edge result for files on one admitted message: readonly published names with Office-generated relative names, or failed names with a fixed error code. No host paths, raw exceptions or write capability."
+approval = "manager-provisional, owner review pending"
+contract = ["src/office/types.ts#SavedAttachments"]
+consumers = ["edge"]
+witness = "`office/native-intake.ts`; `telegram-bot.test.ts`"
+tests = ["src/test/incoming-attachments.test.ts", "src/test/telegram-bot.test.ts"]
+
+[[concepts]]
 id = "office-published-attachment"
 name = "PublishedAttachment"
 owner = "office"

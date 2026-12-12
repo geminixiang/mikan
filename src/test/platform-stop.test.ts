@@ -151,7 +151,6 @@ function telegramBot(client: TelegramClient = fakeTelegramClient()): TelegramMes
   return new TelegramMessagingBot(fakeHandler(), {
     connectPublic: publicTo(fakeHandler()),
     token: "telegram-test",
-    workspace,
     client,
   });
 }

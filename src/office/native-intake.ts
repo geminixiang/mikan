@@ -1,8 +1,12 @@
 import { pinOfficeChat } from "./chat-file.js";
-import type { Workspace, OfficeAddress } from "./types.js";
+import type { Workspace, OfficeAddress, IncomingAttachment, SavedAttachments } from "./types.js";
 
 import { confirmedReply } from "./confirmed-reply.js";
 interface NativeChatReceipt {
+  attachments?: {
+    items: readonly IncomingAttachment[];
+    bind(read: () => Promise<SavedAttachments>): void;
+  };
   replyId(proof: object): string | undefined;
   active(): boolean;
   sessionKey?: string;
@@ -45,7 +49,8 @@ export function nativeIntake(
       const address = { platform, conversationId: receipt.channel };
       const current = bind(address, receipt.installation, receipt.direct ? "direct" : "shared");
       if (!current) return false;
-      workspace.office(address).ensure();
+      const office = workspace.office(address);
+      office.ensure();
       const file = pinOfficeChat(workspace.root, address);
       try {
         if (!current() || lookup(actual) !== receipt) return false;
@@ -65,6 +70,16 @@ export function nativeIntake(
         const check = () => {
           if (!current() || !receipt.active()) throw new Error("Inactive native reply");
         };
+        const attachments = receipt.attachments;
+        if (attachments) {
+          const items = Array.from(attachments.items);
+          let result: Promise<SavedAttachments> | undefined;
+          attachments.bind(function () {
+            if (arguments.length) throw new Error("Receipt takes no selectors");
+            check();
+            return (result ??= office.receiveFiles(items));
+          });
+        }
         return (proof: object) => {
           check();
           const id = receipt.replyId(proof);

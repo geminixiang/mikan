@@ -19,7 +19,7 @@ import {
   withRetry,
   shortNameToUnicodeEmoji,
 } from "../shared.js";
-import type { IncomingAttachment } from "../../office/types.js";
+import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
 import { COMMAND_MANIFEST, telegramCommandMenu, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createTelegramResponder } from "./context.js";
@@ -29,7 +29,6 @@ import {
   TELEGRAM_TAP_TS_PREFIX,
 } from "./suggested-replies.js";
 import { createOfficeAddress } from "../../office/index.js";
-import type { Workspace } from "../../office/types.js";
 import { errorMessage } from "../../unknown-values.js";
 
 function telegramIsRateLimited(err: Error): boolean {
@@ -99,7 +98,6 @@ export class TelegramMessagingBot implements MessagingBot {
   private botToken: string;
   readonly #connect: TelegramMessagingBotOptions["connectLive"];
   #capture: Awaited<ReturnType<typeof connectNativeReceipts>> | undefined;
-  private workspace: Workspace;
   private botUserId: string | null = null;
   private botUsername: string | null = null;
   private stopped = false;
@@ -130,7 +128,6 @@ export class TelegramMessagingBot implements MessagingBot {
     this.handler = handler;
     this.botToken = options.token;
     this.#connect = options.connectLive;
-    this.workspace = options.workspace;
     this.client = options.client ?? new GrammyMessagingBot(options.token);
     this.onPollingFailure =
       options.onPollingFailure ??
@@ -233,7 +230,10 @@ export class TelegramMessagingBot implements MessagingBot {
     return conversationId.startsWith("-") ? "shared" : "direct";
   }
 
-  async #submitDirect(mc: MessageContext): Promise<boolean> {
+  async #submitDirect(
+    mc: MessageContext,
+    materialize: () => Promise<SavedAttachments["saved"]>,
+  ): Promise<boolean> {
     if (!this.#capture || mc.chatType !== "private") return false;
     const { msg, chatId, msgId, userId, threadTs } = mc;
     if (!this.botUserId || !fromNativeHuman(msg)) return true;
@@ -252,7 +252,7 @@ export class TelegramMessagingBot implements MessagingBot {
       {
         text: this.cleanText(mc.text),
         thread: threadTs ?? null,
-        materialize: () => this.processAttachments(chatId, copy),
+        materialize,
         replyWithButton: async (text, button) => {
           const posted = await this.client.api.sendMessage(chatId, text, {
             reply_parameters: { message_id: copy.message_id },
@@ -354,7 +354,15 @@ export class TelegramMessagingBot implements MessagingBot {
   #recordMessage(mc: MessageContext) {
     if (!mc.nativeId || !mc.msg.from || (mc.chatType === "private" && !fromNativeHuman(mc.msg)))
       return false;
-    return this.#record({
+    const items = this.#fileItems(mc.msg);
+    let receive: (() => Promise<SavedAttachments>) | undefined;
+    const confirm = this.#record({
+      attachments: {
+        items,
+        bind: (read) => {
+          receive = read;
+        },
+      },
       nativeId: mc.nativeId,
       sessionKey: mc.sessionKey,
       channel: mc.chatId,
@@ -365,20 +373,20 @@ export class TelegramMessagingBot implements MessagingBot {
       user: mc.userId,
       userName: mc.userName,
       text: this.cleanText(mc.text),
-      files: Object.freeze(this.#fileItems(mc.msg).map((item) => item.name)),
+      files: Object.freeze(items.map((item) => item.name)),
     });
-  }
-
-  async processAttachments(
-    chatId: string,
-    message: Message,
-  ): Promise<{ name: string; workspaceFile: string }[]> {
-    const items = this.#fileItems(message);
-    const office = this.workspace.office(createOfficeAddress("telegram", chatId));
-    const { saved, failed } = await office.receiveFiles(items);
-    for (const failure of failed)
-      log.logWarning("Failed to process Telegram file", `${failure.name}: ${failure.error}`);
-    return saved;
+    if (!confirm) return false;
+    return {
+      confirm,
+      materialize: async () => {
+        if (!items.length) return [];
+        if (!receive) throw new Error("Missing receipt file grant");
+        const { saved, failed } = await receive();
+        for (const failure of failed)
+          log.logWarning("Failed to process Telegram file", `${failure.name}: ${failure.error}`);
+        return saved;
+      },
+    };
   }
 
   #fileItems(message: Message) {
@@ -662,9 +670,9 @@ export class TelegramMessagingBot implements MessagingBot {
             ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
             : null;
           if (!mc || !fromNativeHuman(mc.msg)) return;
-          const confirm = this.#recordMessage(mc);
-          if (!confirm || (await this.#submitDirect(mc))) return;
-          await this.#dispatchCommand(mc, confirm);
+          const receipt = this.#recordMessage(mc);
+          if (!receipt || (await this.#submitDirect(mc, receipt.materialize))) return;
+          await this.#dispatchCommand(mc, receipt.confirm);
         }),
       );
     }
@@ -675,8 +683,9 @@ export class TelegramMessagingBot implements MessagingBot {
           ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
           : null;
         if (!mc) return;
-        const confirm = this.#recordMessage(mc);
-        if (!confirm || (await this.#submitDirect(mc))) return;
+        const receipt = this.#recordMessage(mc);
+        if (!receipt || (await this.#submitDirect(mc, receipt.materialize))) return;
+        const { confirm, materialize } = receipt;
 
         const cleanedText = this.cleanText(mc.text);
         const addressedToMessagingBot = this.isAddressedToMessagingBot(mc.text, mc.chatType);
@@ -694,8 +703,6 @@ export class TelegramMessagingBot implements MessagingBot {
           text: cleanedText,
         };
 
-        let files: ReturnType<typeof this.processAttachments> | undefined;
-        const materialize = () => (files ??= this.processAttachments(mc.chatId, mc.msg));
         await processMessageIntake({
           eventBase,
           commitPublic: this.#publicReceipt?.({

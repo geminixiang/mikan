@@ -1572,7 +1572,7 @@ export class SlackMessagingBot implements MessagingBot {
       const errorMsg = errorMessage(error);
       throw new Error(`Failed to download attachment ${name}: ${errorMsg}`, { cause: error });
     }
-    return saved;
+    return [...saved];
   }
 
   private async downloadSlackFile(url: string, destPath: string): Promise<void> {

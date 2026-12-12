@@ -118,8 +118,8 @@ export interface IncomingAttachment {
 }
 
 export interface SavedAttachments {
-  saved: PublishedAttachment[];
-  failed: { name: string; error: unknown }[];
+  readonly saved: readonly PublishedAttachment[];
+  readonly failed: readonly Readonly<{ name: string; error: "SAVE_FAILED" }>[];
 }
 
 export interface PublishedAttachment {

@@ -53,18 +53,20 @@ describe("saveIncomingAttachments", () => {
   test("partitions failures without losing successful downloads", async () => {
     const { office } = makeOffice();
 
+    const canary = "/host/private/save-path-canary";
     const { saved, failed } = await office.receiveFiles([
       { name: "good.txt", download: (destPath) => writeFile(destPath, "ok") },
       {
         name: "bad.txt",
-        download: () => Promise.reject(new Error("network down")),
+        download: () => Promise.reject(new Error(`write failed at ${canary}`)),
       },
     ]);
 
     expect(saved).toEqual([
       { name: "good.txt", workspaceFile: expect.stringMatching(/^attachment-.*-good\.txt$/) },
     ]);
-    expect(failed).toEqual([{ name: "bad.txt", error: expect.any(Error) }]);
+    expect(failed).toStrictEqual([{ name: "bad.txt", error: "SAVE_FAILED" }]);
+    expect(JSON.stringify({ saved, failed })).not.toContain(canary);
   });
 
   test("materializes the office before its first write", async () => {

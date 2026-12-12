@@ -1,5 +1,7 @@
 import type {
   PublishedAttachment,
+  IncomingAttachment,
+  SavedAttachments,
   ConversationKind,
   OfficeAddress,
   PlatformName,
@@ -10,6 +12,10 @@ import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import type { PublicInput } from "../runtime/types.js";
 declare const occurrence: unique symbol;
 export interface NativeChatMessage {
+  attachments?: {
+    items: readonly IncomingAttachment[];
+    bind(read: () => Promise<SavedAttachments>): void;
+  };
   sessionKey?: string;
   nativeId: string;
   channel: string;

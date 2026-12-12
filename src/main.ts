@@ -879,7 +879,6 @@ if (hasTelegram) {
     },
     connectPublic,
     token: telegramToken,
-    workspace,
     connectLive,
     onPollingFailure: (error) => {
       log.logWarning(
