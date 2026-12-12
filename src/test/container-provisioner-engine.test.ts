@@ -89,6 +89,108 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
     }
   }, 180_000);
 
+  test.each(["empty", "foreign endpoint", "same office"] as const)(
+    "refuses unproven 1.8 bridge: %s; verified operator replacement creates an owned /28",
+    async (mode) => {
+      const key = `upgrade-${randomUUID().slice(0, 8)}`,
+        network = DockerContainerManager.networkName(key),
+        name = DockerContainerManager.containerName(key),
+        office = join(root, key);
+      mkdirSync(office);
+      const cli = (...args: string[]) => execFileSync(ENGINE, args, { encoding: "utf8" }).trim();
+      const labels = [
+        "--label",
+        "mikan.managed=true",
+        "--label",
+        "mikan.sandbox=image",
+        "--label",
+        `mikan.vault-id=${key}`,
+      ];
+      const id = cli(
+        "network",
+        "create",
+        "--subnet",
+        `10.231.${parseInt(key.slice(-2), 16)}.0/28`,
+        ...labels,
+        network,
+      );
+      let container: string | undefined;
+      const manager = new DockerContainerManager(IMAGE, { workspaceRoot: root });
+      const mounts = [{ source: office, target: "/workspace/" + key }];
+      try {
+        if (mode !== "empty") {
+          container = cli(
+            "run",
+            "-d",
+            "--network",
+            network,
+            "--name",
+            mode === "same office" ? name : name + "-other",
+            ...labels,
+            "-v",
+            office + ":/workspace/" + key,
+            IMAGE,
+            "sleep",
+            "300",
+          );
+          inContainer(container, "echo intact >/root/marker");
+        }
+        await expect(manager.provision(key, { mounts })).rejects.toThrow(/reconcile/i);
+        await expect(manager.remove(key)).rejects.toThrow(/reconcile/i);
+        expect(cli("network", "inspect", "--format", "{{.Id}}", network)).toBe(id);
+        if (container) expect(inContainer(container, "cat /root/marker")).toBe("intact");
+        if (mode === "same office" && container) {
+          expect(cli("inspect", "--format", "{{(index .Mounts 0).Source}}", container)).toBe(
+            office,
+          );
+          cli("rm", "-f", container);
+          cli("network", "rm", id);
+          await manager.provision(key, { mounts });
+          expect(
+            cli(
+              "network",
+              "inspect",
+              "--format",
+              '{{index .Labels "mikan.workspace"}} {{(index .IPAM.Config 0).Subnet}}',
+              network,
+            ),
+          ).toMatch(/^[a-f0-9]{64} .*\/28$/);
+        }
+      } finally {
+        if (container) spawnSync(ENGINE, ["rm", "-f", container]);
+        spawnSync(ENGINE, ["rm", "-f", name]);
+        spawnSync(ENGINE, ["network", "rm", network]);
+      }
+    },
+  );
+  test("workspace B cannot replace, stop or remove workspace A’s same-key computer", async () => {
+    const key = "collision-" + randomUUID().slice(0, 8),
+      name = DockerContainerManager.containerName(key),
+      network = DockerContainerManager.networkName(key);
+    const a = join(root, "a", key),
+      b = join(root, "b", key);
+    mkdirSync(a, { recursive: true });
+    mkdirSync(b, { recursive: true });
+    const office = (source: string) => ({ mounts: [{ source, target: "/workspace/" + key }] });
+    const left = new DockerContainerManager(IMAGE, { workspaceRoot: join(root, "a") }),
+      right = new DockerContainerManager(IMAGE, { workspaceRoot: join(root, "b") });
+    const inspect = (...args: string[]) => execFileSync(ENGINE, args, { encoding: "utf8" }).trim();
+    try {
+      await left.provision(key, office(a));
+      const id = inspect("inspect", "-f", "{{.Id}}", name),
+        bridge = inspect("network", "inspect", "-f", "{{.Id}}", network);
+      inContainer(id, "echo intact >/root/marker");
+      await expect(right.provision(key, office(b))).rejects.toThrow();
+      await expect(right.stop(key)).rejects.toThrow();
+      await expect(right.remove(key)).rejects.toThrow();
+      expect(inspect("inspect", "-f", "{{.Id}}", name)).toBe(id);
+      expect(inContainer(id, "cat /root/marker")).toBe("intact");
+      expect(inspect("network", "inspect", "-f", "{{.Id}}", network)).toBe(bridge);
+    } finally {
+      spawnSync(ENGINE, ["rm", "-f", name]);
+      spawnSync(ENGINE, ["network", "rm", network]);
+    }
+  });
   test("a registered job survives the projection scope and reports its engine exit rather than guest files", async () => {
     const workspace = createWorkspace({
       root: join(root, "jobs-workspace"),

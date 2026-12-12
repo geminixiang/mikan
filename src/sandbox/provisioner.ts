@@ -21,6 +21,7 @@ interface ContainerState {
 }
 
 interface ContainerSnapshot {
+  id: string;
   running: boolean;
   image: string;
   mountSignature?: string;
@@ -42,7 +43,7 @@ import { materializeWorkspace } from "../office/projection.js";
 import { GithubComputerProvisioning, engineEgressFormat } from "./github-provisioning.js";
 import { jobLease } from "./job-lease.js";
 import { helperMount } from "./helper.js";
-import { SandboxBridges, managedLabel, imageLabel, keyLabel } from "./bridges.js";
+import { SandboxBridges, managedLabel, imageLabel, keyLabel, workspaceLabel } from "./bridges.js";
 import { containerEngine } from "./engine.js";
 
 export class DockerContainerManager {
@@ -65,6 +66,7 @@ export class DockerContainerManager {
   private readonly execFileImpl: DockerExecFile;
   private readonly configuredEngine: string | undefined;
   private readonly timeZone: string;
+  private readonly workspaceRoot?: string;
   private imagePull?: Promise<void>;
 
   constructor(
@@ -76,6 +78,7 @@ export class DockerContainerManager {
       pool: options.networkPool,
       workspaceRoot: options.workspaceRoot,
     });
+    this.workspaceRoot = options.workspaceRoot;
     this.limits = options.limits;
     this.github =
       options.githubEgress &&
@@ -173,7 +176,7 @@ export class DockerContainerManager {
   private async provisionInner(containerKey: string, options: ProvisionOptions): Promise<string> {
     const containerName = DockerContainerManager.containerName(containerKey);
     const mounts = options.mounts ?? [];
-    const snapshot = await this.inspectContainer(containerName);
+    const snapshot = await this.inspectContainer(containerKey);
     const owner = this.github?.owner(containerKey, options);
     let created: string | undefined;
 
@@ -183,11 +186,11 @@ export class DockerContainerManager {
         await this.github?.retire(containerKey);
         log.logInfo(`Container ${containerName} is out of date (${drift}); replacing container`);
         const leftBehind = await this.imageLeftBehind(snapshot);
-        created = await this.replaceContainer(containerKey, containerName, mounts, options);
+        created = await this.replaceContainer(containerKey, snapshot.id, mounts, options);
         log.logInfo(`Container ${containerName} replaced from image ${this.image}`);
         if (leftBehind) await this.removeImageIfUnused(leftBehind);
       } else if (snapshot && !snapshot.running) {
-        await this.run(["start", containerName]);
+        await this.run(["start", snapshot.id]);
         log.logInfo(`Container ${containerName} started`);
       } else if (!snapshot) {
         await this.github?.retire(containerKey);
@@ -246,8 +249,10 @@ export class DockerContainerManager {
     };
   }
 
-  exec(containerKey: string, command: string[]): Promise<{ stdout: string }> {
-    return this.run(["exec", DockerContainerManager.containerName(containerKey), ...command]);
+  async exec(containerKey: string, command: string[]): Promise<{ stdout: string }> {
+    const snapshot = await this.inspectContainer(containerKey);
+    if (!snapshot) throw Error("Sandbox container not found");
+    return this.run(["exec", snapshot.id, ...command]);
   }
 
   stop(containerKey: string): Promise<void> {
@@ -258,8 +263,10 @@ export class DockerContainerManager {
     if (isSnapshotKey(containerKey)) return this.removeInner(containerKey);
     await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
+    const snapshot = await this.inspectContainer(containerKey);
+    if (!snapshot) return;
     try {
-      await this.run(["stop", containerName]);
+      await this.run(["stop", snapshot.id]);
       this.setState(containerKey, "stopped");
       this.overrideLimits.delete(containerKey);
       log.logInfo(`Container ${containerName} stopped (idle)`);
@@ -275,11 +282,14 @@ export class DockerContainerManager {
   private async removeInner(containerKey: string): Promise<void> {
     await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
-    const removed = await this.forceRemoveContainer(
-      containerName,
-      `Container ${containerName} removed`,
-      `Failed to remove container ${containerName}`,
-    );
+    const snapshot = await this.inspectContainer(containerKey);
+    const removed =
+      !snapshot ||
+      (await this.forceRemoveContainer(
+        snapshot.id,
+        `Container ${containerName} removed`,
+        `Failed to remove container ${containerName}`,
+      ));
     if (!removed) {
       throw new Error(`Failed to remove container ${containerName}`);
     }
@@ -302,6 +312,7 @@ export class DockerContainerManager {
   }
 
   async reconcile(workspaceRoot: string): Promise<void> {
+    this.bridges.bindWorkspace(workspaceRoot);
     await this.github?.reset();
     const names = await this.listContainerNamesByLabel();
     this.state.clear();
@@ -329,7 +340,7 @@ export class DockerContainerManager {
       this.state.set(containerKey, { status, lastUsed });
     }
 
-    await this.bridges.reconcile(workspaceRoot, (key) =>
+    await this.bridges.reconcile((key) =>
       this.containerExists(DockerContainerManager.containerName(key)),
     );
     const running = Array.from(this.state.values()).filter((s) => s.status === "running").length;
@@ -357,7 +368,8 @@ export class DockerContainerManager {
     mounts: ContainerMount[],
     options: ProvisionOptions,
   ): Promise<string> {
-    const networkName = await this.bridges.ensure(containerKey);
+    const networkId = await this.bridges.ensure(containerKey);
+    const networkName = DockerContainerManager.networkName(containerKey);
     log.logInfo(`Creating container ${containerName} from image ${this.image}`);
     const labels = [
       "--label",
@@ -366,6 +378,8 @@ export class DockerContainerManager {
       DockerContainerManager.IMAGE_MODE_LABEL,
       "--label",
       `${DockerContainerManager.VAULT_ID_LABEL_KEY}=${containerKey}`,
+      "--label",
+      `${workspaceLabel}=${this.bridges.workspaceOwner}`,
     ];
     if (options.conversationId) {
       labels.push(
@@ -390,7 +404,7 @@ export class DockerContainerManager {
       "--name",
       containerName,
       "--network",
-      networkName,
+      networkId,
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -418,7 +432,7 @@ export class DockerContainerManager {
       "sleep",
       "infinity",
     ]);
-    await this.assertMountsUsable(containerName, mounts);
+    await this.assertMountsUsable(launched.stdout.trim(), mounts);
     return launched.stdout.trim();
   }
 
@@ -462,7 +476,9 @@ export class DockerContainerManager {
     const limitArgs = this.resourceLimitArgs(this.effectiveLimits(containerKey));
     if (limitArgs.length === 0) return;
     const containerName = DockerContainerManager.containerName(containerKey);
-    const args = ["update", ...limitArgs, containerName];
+    const snapshot = await this.inspectContainer(containerKey);
+    if (!snapshot) return;
+    const args = ["update", ...limitArgs, snapshot.id];
     try {
       await this.run(args);
     } catch (err) {
@@ -622,12 +638,13 @@ export class DockerContainerManager {
 
   private async replaceContainer(
     containerKey: string,
-    containerName: string,
+    id: string,
     mounts: ContainerMount[],
     options: ProvisionOptions,
   ): Promise<string> {
+    const containerName = DockerContainerManager.containerName(containerKey);
     const removed = await this.forceRemoveContainer(
-      containerName,
+      id,
       `Container ${containerName} removed for replacement`,
       `Failed to remove container ${containerName} for replacement`,
     );
@@ -647,12 +664,18 @@ export class DockerContainerManager {
     return this.parseNameLines(stdout).includes(containerName);
   }
 
-  private async inspectContainer(containerName: string): Promise<ContainerSnapshot | undefined> {
+  private async inspectContainer(key: string): Promise<ContainerSnapshot | undefined> {
+    const containerName = DockerContainerManager.containerName(key);
     if (!(await this.containerExists(containerName))) return undefined;
     const { stdout } = await this.run([
       "inspect",
       "-f",
       [
+        "{{.Id}}",
+        labelField("mikan.managed"),
+        labelField("mikan.sandbox"),
+        labelField(keyLabel),
+        labelField(workspaceLabel),
         "{{.State.Running}}",
         "{{.Config.Image}}",
         labelField(DockerContainerManager.MOUNT_SIGNATURE_LABEL_KEY),
@@ -662,10 +685,42 @@ export class DockerContainerManager {
       ].join("\t"),
       containerName,
     ]);
-    const [running, image = "", mountSignature, network, imageId, ...mounts] = stdout
-      .trim()
-      .split("\t");
+    const [
+      id,
+      managed,
+      mode,
+      vaultId,
+      owner,
+      running,
+      image = "",
+      mountSignature,
+      network,
+      imageId,
+      ...mounts
+    ] = stdout.trim().split("\t");
+    const binds = parseBindMounts(mounts.join("\t"), containerName);
+    if (
+      !id ||
+      !/^[a-f0-9]{64}$/.test(id) ||
+      managed !== "true" ||
+      mode !== "image" ||
+      vaultId !== key ||
+      owner !== this.bridges.workspaceOwner ||
+      (this.workspaceRoot &&
+        binds.some(
+          (m) =>
+            !m.readOnly &&
+            m.target.startsWith("/workspace/") &&
+            !mountsWithin([m.source], this.workspaceRoot!),
+        ))
+    )
+      throw Error(
+        `Container ${containerName} (${id}) is not owned by this workspace. Leave it untouched; reconcile offline on the recorded engine before retrying.`,
+      );
+    if (!(await this.bridges.find(key)))
+      throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
     return {
+      id,
       running: running === "true",
       image,
       mountSignature: this.normalizeDockerValue(mountSignature),
@@ -684,6 +739,8 @@ export class DockerContainerManager {
         `label=${DockerContainerManager.MANAGED_LABEL}`,
         "--filter",
         `label=${DockerContainerManager.IMAGE_MODE_LABEL}`,
+        "--filter",
+        `label=${workspaceLabel}=${this.bridges.workspaceOwner}`,
         "--format",
         "{{.Names}}",
       ]);
@@ -748,10 +805,8 @@ export class DockerContainerManager {
     failureLog: string,
   ): Promise<boolean> {
     try {
-      if (await this.containerExists(containerName)) {
-        await this.run(["kill", containerName]).catch(() => undefined);
-        await this.run(["rm", "-f", containerName]);
-      }
+      await this.run(["kill", containerName]).catch(() => undefined);
+      await this.run(["rm", "-f", containerName]);
       log.logInfo(successLog);
       return true;
     } catch (err) {

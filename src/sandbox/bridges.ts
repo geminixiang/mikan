@@ -6,7 +6,7 @@ const prefix = "mikan-sandbox-net-";
 export const managedLabel = "mikan.managed=true",
   imageLabel = "mikan.sandbox=image",
   keyLabel = "mikan.vault-id";
-const workspaceLabel = "mikan.workspace";
+export const workspaceLabel = "mikan.workspace";
 const ownerOf = (root: string) => createHash("sha256").update(resolve(root)).digest("hex");
 const lines = (s: string) => s.trim().split(/\s+/).filter(Boolean);
 interface Options {
@@ -42,7 +42,10 @@ export class SandboxBridges {
       ).stdout,
     );
   }
-  private async find(key: string) {
+  get workspaceOwner() {
+    return this.owner ?? ownerOf(process.cwd());
+  }
+  async find(key: string) {
     const name = SandboxBridges.networkName(key);
     if (!(await this.list("--filter", `name=^${name}$`, "--format", "{{.Name}}")).includes(name))
       return;
@@ -62,10 +65,10 @@ export class SandboxBridges {
       labels["mikan.managed"] !== "true" ||
       labels["mikan.sandbox"] !== "image" ||
       labels[keyLabel] !== key ||
-      (labels[workspaceLabel] !== undefined && labels[workspaceLabel] !== this.owner)
+      labels[workspaceLabel] !== this.workspaceOwner
     )
       throw Error(
-        "A network with the sandbox name exists but is not owned by this workspace. Leave it untouched and contact the operator.",
+        `Bridge ${name} (${id}) is not owned by this workspace. Leave it untouched; reconcile offline on the recorded engine before retrying.`,
       );
     return {
       id,
@@ -75,7 +78,8 @@ export class SandboxBridges {
   }
   async ensure(key: string) {
     const name = SandboxBridges.networkName(key);
-    if (await this.find(key)) return name;
+    const existing = await this.find(key);
+    if (existing) return existing.id;
     await this.allocate(
       key,
       async (subnet) => {
@@ -92,22 +96,28 @@ export class SandboxBridges {
           imageLabel,
           "--label",
           `${keyLabel}=${key}`,
-          ...(this.owner ? ["--label", `${workspaceLabel}=${this.owner}`] : []),
+          "--label",
+          `${workspaceLabel}=${this.workspaceOwner}`,
           name,
         ]);
       },
       () => this.occupied(),
     );
-    return name;
+    const created = await this.find(key);
+    if (!created) throw Error("Sandbox bridge disappeared during creation");
+    return created.id;
   }
   async remove(key: string) {
     const bridge = await this.find(key);
     if (bridge) await this.options.run(["network", "rm", bridge.id]);
   }
-  async reconcile(root: string, hasContainer: (key: string) => Promise<boolean>) {
+  bindWorkspace(root: string) {
     const owner = ownerOf(root);
     if (this.owner && this.owner !== owner) throw Error("Sandbox workspace changed");
     this.owner = owner;
+  }
+  async reconcile(hasContainer: (key: string) => Promise<boolean>) {
+    const owner = this.workspaceOwner;
     const names = await this.list(
       "--filter",
       `label=${managedLabel}`,
