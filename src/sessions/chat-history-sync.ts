@@ -119,7 +119,7 @@ export class ChatHistorySync {
 
   private async bootstrapTopLevelSession(options: ResolveChatSessionScopeOptions): Promise<void> {
     if (await SessionStore.exists(options.office, options.sessionKey)) return;
-    const records = readConversationLog(options.office);
+    const records = await bootstrapHistory(options);
     const bootstrapRecords = selectRecentTopLevelMessages(records, {
       recentDays: this.recentDays,
       maxMessages: this.maxTopLevelMessages,
@@ -142,7 +142,7 @@ export class ChatHistorySync {
     options: ResolveChatSessionScopeOptions,
   ): Promise<ResolvedSessionScope> {
     const threadId = extractSessionSuffix(options.sessionKey);
-    const records = readConversationLog(options.office);
+    const records = await bootstrapHistory(options);
     const threadRootMessage = buildThreadRootSeed(findLogRecordById(records, threadId)?.message);
     if (await SessionStore.exists(options.office, options.sessionKey)) {
       return { threadRootMessage };
@@ -157,6 +157,24 @@ export class ChatHistorySync {
     await bootstrapSessionFromLog(options, threadRecords, lastMessageId);
     return { threadRootMessage };
   }
+}
+
+async function bootstrapHistory({
+  office,
+  chat,
+}: ResolveChatSessionScopeOptions): Promise<LogRecord[]> {
+  if (!chat) return readConversationLog(office);
+  const lines = await chat.read({ offset: 0, limit: Number.MAX_SAFE_INTEGER });
+  return coalesceMessagingBotLogChunks(
+    lines.map((line, index) => ({
+      index,
+      message: {
+        ...line,
+        userName: line.displayName,
+        threadTs: line.threadTs === line.ts ? undefined : line.threadTs,
+      },
+    })),
+  );
 }
 
 function findLogRecordById(records: LogRecord[], messageId: string): LogRecord | undefined {

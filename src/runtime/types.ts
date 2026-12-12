@@ -416,6 +416,7 @@ export interface ChatHistorySyncOptions {
 }
 
 export interface ResolveChatSessionScopeOptions {
+  chat?: Pick<ReceiptRun["chat"], "read">;
   office: Office;
   sessionKey: string;
   currentMessageId?: string;

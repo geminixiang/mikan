@@ -100,6 +100,41 @@ async function syncViaRuntimePath(
 }
 
 describe("ChatHistorySync", () => {
+  test.each(["C123", "C123:root"])(
+    "bootstrap %s uses its admitted chat reader, not a raw Office log",
+    async (sessionKey) => {
+      writeLog([{ ts: "root", text: "unbound bytes" }]);
+      const read = vi.fn().mockResolvedValue([
+        Object.freeze({
+          ts: "root",
+          text: "admitted bytes",
+          user: "U1",
+          displayName: "Alice",
+          isMessagingBot: false,
+        }),
+      ]);
+      const manager = new ChatHistorySync({ isCommandText });
+      const options = { office, sessionKey, chat: { read } };
+      await manager.resolveSessionScope(options);
+      const history = await readContextText(sessionKey);
+      expect(history).toContain("admitted bytes");
+      expect(history).not.toContain("unbound bytes");
+      expect(history).toContain("Alice");
+    },
+  );
+
+  test("failed bound history read does not fall back to raw Office bytes", async () => {
+    writeLog([{ ts: "root", text: "unbound bytes" }]);
+    const options = {
+      office,
+      sessionKey: "C123:root",
+      chat: { read: vi.fn().mockRejectedValue(new Error("expired chat")) },
+    };
+    await expect(
+      new ChatHistorySync({ isCommandText }).resolveSessionScope(options),
+    ).rejects.toThrow("expired chat");
+    expect(await SessionStore.exists(office, options.sessionKey)).toBe(false);
+  });
   test("/new resets only its own session and keeps the others' context", async () => {
     writeLog([]);
     for (const key of ["C123", "C123:1000.1", "C123:2000.1"]) {

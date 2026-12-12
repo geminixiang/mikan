@@ -88,6 +88,30 @@ async function postAbortNotice(
   else await bot.postMessage(conversationId, text);
 }
 
+function runReceiptOutput(
+  runner: ConversationState["runner"],
+  message: ConversationMessage,
+  current: ReceiptRun["current"],
+) {
+  return executeTurnOutput(current, async (emit) => {
+    await runner.run(
+      message,
+      {
+        respond: (text) => emit({ kind: "partial", text }),
+        replaceResponse: (text) => emit({ kind: "answer", text }),
+        deleteResponse: () => emit({ kind: "answer", text: "" }),
+        setTyping: async () => {},
+        setWorking: async () => {},
+        respondDiagnostic: async () => {},
+        uploadFile: async () => {
+          throw new Error("No receipt-bound attachment upload");
+        },
+      },
+      { name: message.address.platform, formattingGuide: "Plain text", channels: [], users: [] },
+    );
+  });
+}
+
 async function collectedReply(runner: ConversationState["runner"], message: ConversationMessage) {
   let response: string | undefined;
   const platform = message.address.platform;
@@ -244,7 +268,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       }
       const point = actual.forkPoint();
       if (point) await SessionStore.forkRegistered(storage, sessionKey, point);
-      const lease = await this.acquireState({ address, sessionKey, trustModel: "membership" });
+      const lease = await this.acquireState(
+        { address, sessionKey, trustModel: "membership", currentMessageId: actual.occurrence },
+        actual.chat,
+      );
       try {
         if (!actual.current()) throw new Error("Private work is no longer current");
         const engine = await SessionStore.engineRegistration(
@@ -288,23 +315,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
-          response = await executeTurnOutput(actual.current, async (emit) => {
-            await lease.state.runner.run(
-              message,
-              {
-                respond: (text) => emit({ kind: "partial", text }),
-                replaceResponse: (text) => emit({ kind: "answer", text }),
-                deleteResponse: () => emit({ kind: "answer", text: "" }),
-                setTyping: async () => {},
-                setWorking: async () => {},
-                respondDiagnostic: async () => {},
-                uploadFile: async () => {
-                  throw new Error("No receipt-bound attachment upload");
-                },
-              },
-              { name: address.platform, formattingGuide: "Plain text", channels: [], users: [] },
-            );
-          });
+          response = await runReceiptOutput(lease.state.runner, message, actual.current);
         });
       } finally {
         lease.state.retireActiveWork = undefined;
@@ -736,11 +747,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     });
   }
 
-  private acquireState(options: SessionStateOptions & { currentMessageId?: string }) {
+  private acquireState(
+    options: SessionStateOptions & { currentMessageId?: string },
+    chat?: Pick<ReceiptRun["chat"], "read">,
+  ) {
     const { address, sessionKey } = options;
     const office = this.options.workspace.office(address);
     return this.sessions.acquire(address, sessionKey, (signal) =>
-      this.materializeState(options, office, signal),
+      this.materializeState(options, office, signal, chat),
     );
   }
 
@@ -748,10 +762,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     options: SessionStateOptions & { currentMessageId?: string },
     office: Office,
     signal: AbortSignal,
+    chat?: Pick<ReceiptRun["chat"], "read">,
   ): Promise<ConversationState> {
     signal.throwIfAborted();
     const { address, sessionKey, currentMessageId } = options;
     const sessionScope = await this.chatSessionManager.resolveSessionScope({
+      chat,
       office,
       sessionKey,
       currentMessageId,

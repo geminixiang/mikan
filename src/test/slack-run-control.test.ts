@@ -276,7 +276,7 @@ async function dm(text: string, thread_ts?: string) {
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
   const journal = startTurnJournal(
     join(dir, "journal.sqlite"),
-    storedOfficeRecords(workspace.stateDir, installSessionStorage),
+    storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
   );
   let connectLive!: ConnectNativeSource;
   const secure = createConversationRuntime<VerifiedInteraction, Cause>(
@@ -368,7 +368,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     async function start() {
       const journal = startTurnJournal(
         path,
-        storedOfficeRecords(workspace.stateDir, installSessionStorage),
+        storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
       );
       const pending: Promise<void>[] = [];
       const messages: ConversationMessage[] = [];
