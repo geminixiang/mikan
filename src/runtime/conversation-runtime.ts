@@ -174,6 +174,28 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         bindOffice
           ? {
               connect: bindOffice,
+              instruction: (facts) => {
+                for (const family of ["model", "autoreply"] as const) {
+                  const parsed = matchCommand(facts.text, slashForms(family));
+                  if (!parsed) continue;
+                  if (
+                    family === "autoreply" &&
+                    (facts.platform !== "slack" || facts.kind !== "shared")
+                  )
+                    return undefined;
+                  return {
+                    family,
+                    args: Object.freeze(parsed.args),
+                    registered: (p, m) => !!options.models.find(p, m),
+                    refresh: () =>
+                      this.refreshConversation({
+                        platform: facts.platform,
+                        conversationId: facts.conversation,
+                      }),
+                  };
+                }
+                return undefined;
+              },
               jobs: options.publicJobs,
               run: (scope, key) => this.#resetAdmitted(scope, key),
             }
@@ -624,7 +646,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     sessionKey: string,
   ): Promise<boolean> {
     const { event, bot, context } = options;
-    if (matchCommand(event.text, settingsForms) && !consumeSettingsOccurrence(options)) return true;
+    const settings = consumeSettingsOccurrence(options);
+    if (matchCommand(event.text, settingsForms) && !settings) return true;
     const launch = this.options.openDesktop;
     const target = Object.freeze({
       projection: context.message.projection,
@@ -651,6 +674,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       messagingInfo: context.platform,
       services: {
         ...this.commandServices,
+        settings,
         openDesktop: launch
           ? async function () {
               if (arguments.length) throw new Error("Desktop launch accepts no selector");

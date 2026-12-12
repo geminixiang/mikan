@@ -153,9 +153,10 @@ export interface SessionStateOptions {
   trustModel: PlatformTrustModel;
 }
 
+export type NativeCommandSettings = NonNullable<CommandServices["settings"]>;
 export interface ConversationRuntimeOptions extends Omit<
   CommandServices,
-  "runtime" | "openDesktop"
+  "runtime" | "openDesktop" | "settings"
 > {
   openDesktop?(
     target: Pick<ConversationMessage, "projection" | "address">,

@@ -1,5 +1,5 @@
 import type { PlatformName } from "../office/types.js";
-import type { ReceiptRun, PublicInput } from "./types.js";
+import type { ReceiptRun, PublicInput, NativeCommandSettings } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import type { ConversationRuntimeOptions, RunSessionOptions } from "./types.js";
@@ -10,13 +10,20 @@ export type PublicLookup<H> = (
 type Scope = Pick<
   ReceiptRun,
   "officeView" | "sessionStorage" | "workspaceProjection" | "slackBlockKitStore"
->;
+> & { commandSettings?(): NativeCommandSettings | undefined };
+interface Instruction {
+  family: "model" | "autoreply";
+  args: readonly string[];
+  registered(provider: string, model: string): boolean;
+  refresh(): boolean;
+}
 type ConnectResetOffice = (
   lookup: (record: object) =>
     | {
         office: { platform: PlatformName; conversationId: string };
         kind: "direct" | "shared";
         resetKey?: string;
+        instruction?: Instruction;
         installation?: string;
         threadId?: string;
         sessionKey: string;
@@ -32,6 +39,7 @@ export type MountPublicRun = (
 ) => void;
 import { githubPresentation } from "./github-presentation.js";
 interface PublicReset {
+  instruction?(facts: NonNullable<ReturnType<PublicLookup<unknown>>>): Instruction | undefined;
   jobs?: ConversationRuntimeOptions["publicJobs"];
   connect: ConnectResetOffice;
   run: (scope: Scope, key: string) => Promise<string>;
@@ -81,6 +89,7 @@ interface PublicAdmission {
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
 interface SettingsOccurrence {
+  settings: NativeCommandSettings;
   event: RunSessionOptions["event"];
   text: string;
   platform: PlatformName;
@@ -102,9 +111,9 @@ export function consumeSettingsOccurrence({ context, event }: RunSessionOptions)
     event.conversationKind !== grant.kind ||
     context.responder !== grant.responder
   )
-    return false;
+    return undefined;
   commands.delete(context.message);
-  return true;
+  return grant.settings;
 }
 const admissions = new WeakMap<Message, PublicAdmission>();
 export function publicAdmission(message: Message) {
@@ -128,6 +137,10 @@ async function dispatchAdmitted({
   const { kind, type, thread } = facts;
   if (!reset) return type === "session_view" ? undefined : dispatch(turn);
   if (!actual || typeof actual !== "object") return;
+  const instruction =
+    facts.nativeHumanInput && facts.actor && type !== "session_view"
+      ? reset.instruction?.(facts)
+      : undefined;
   const enter = reset.connect((candidate) =>
     candidate === actual
       ? {
@@ -136,6 +149,7 @@ async function dispatchAdmitted({
           sessionKey,
           installation: type === "session_view" ? undefined : facts.installation,
           threadId: thread,
+          instruction,
         }
       : undefined,
   );
@@ -161,9 +175,11 @@ async function dispatchAdmitted({
               withOffice: (fn) => enter(actual, fn),
             })
           : undefined;
-      if (facts.nativeHumanInput && facts.actor && type !== "session_view")
+      const settings = instruction ? scope.commandSettings?.() : undefined;
+      if (settings)
         commands.set(message, {
           event: turn.event,
+          settings,
           text: facts.text,
           platform: facts.platform,
           conversation: facts.conversation,

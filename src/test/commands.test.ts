@@ -1,3 +1,4 @@
+import { boundCommandSettings } from "../office/command-settings.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -112,6 +113,18 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     portalBaseUrl: "https://portal.example",
     ...args.services,
   };
+  const address = createOfficeAddress(args.platform ?? "slack", args.conversationId ?? "C123");
+  const [command, ...tokens] = args.commandText.trim().split(/\s+/);
+  services.settings = boundCommandSettings(
+    services.workspace.office(address),
+    {
+      family: command?.includes("model") ? "model" : "autoreply",
+      args: tokens,
+      registered: () => true,
+      refresh: () => services.runtime?.refreshConversation(address) ?? false,
+    },
+    () => {},
+  );
   return {
     bot: args.bot ?? fakeMessagingBot(),
     responder,
@@ -202,6 +215,27 @@ describe("ModelCommandHandler", () => {
     MikanModels.create({ modelsJsonPath: "/nonexistent/models.json" }),
   );
 
+  test("the command grant rejects another registered selection and cannot apply twice", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mikan-model-grant-"));
+    try {
+      const workspace = testWorkspace(dir),
+        office = workspace.office(createOfficeAddress("slack", "C123"));
+      const refresh = vi.fn(() => true);
+      const grant = boundCommandSettings(
+        office,
+        { family: "model", args: ["acme/selected"], registered: () => true, refresh },
+        () => {},
+      );
+      expect(() => grant.applyModel("acme", "other")).toThrow("admitted model");
+      expect(refresh).not.toHaveBeenCalled();
+      expect(grant.applyModel("acme", "selected")).toBe(true);
+      expect(() => grant.applyModel("acme", "selected")).toThrow("already applied");
+      expect(refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("prefers a registered colon model ID before validating its suffix", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mikan-model-command-test-"));
     const stateDir = join(dir, "state");
@@ -258,6 +292,18 @@ describe("ModelCommandHandler", () => {
 });
 
 describe("AutoReplyCommandHandler", () => {
+  test("an unbound handler context cannot select an office by supplying a workspace and address", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mikan-settings-scope-"));
+    try {
+      const workspace = testWorkspace(dir);
+      const ctx = buildContext({ commandText: "/pi-auto-reply on", services: { workspace } });
+      Reflect.deleteProperty(ctx.services, "settings");
+      await new AutoReplyCommandHandler().tryHandle(ctx);
+      expect(slackConversationAutoReplyMode(workspace.office(ctx.address))).toBe("off");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test("cycles through on, jev, and off for the current conversation", async () => {
     const root = mkdtempSync(join(tmpdir(), "mikan-auto-reply-command-"));
     try {

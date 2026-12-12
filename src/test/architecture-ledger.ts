@@ -59,10 +59,6 @@ export const LEDGER: LedgerCause[] = [
       "Call sites import settings storage, global/office controls and visibility instead of a scoped view.",
     exit: "Authorized settings read/apply scoped at construction; separate admin, no MCP headers in results.",
     keys: [
-      "import src/adapters/commands/auto-reply.ts -> src/settings/index.ts#setSlackConversationAutoReply",
-      "import src/adapters/commands/auto-reply.ts -> src/settings/index.ts#slackConversationAutoReplyMode",
-      "import src/adapters/commands/model.ts -> src/settings/apply.ts#applyConversationSettings",
-      "import src/adapters/commands/model.ts -> src/settings/index.ts#resolveConversationSettings",
       "import src/adapters/github/policy.ts -> src/settings/index.ts#GithubSettings",
       "import src/adapters/slack/bot.ts -> src/settings/index.ts#resolveConversationSettings",
       "import src/adapters/slack/bot.ts -> src/settings/index.ts#slackConversationAutoReplyMode",

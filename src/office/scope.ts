@@ -10,6 +10,7 @@ import { pinWorkspaceMounts } from "./mount-plan.js";
 import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
 
 import { pinSessionRoot } from "./session-root.js";
+import { boundCommandSettings, type SettingsInstruction } from "./command-settings.js";
 import { bindChat, type BoundChat } from "./bound-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
 import { openBlockKitStore } from "./blockkit-store.js";
@@ -31,6 +32,7 @@ export interface SlackBlockKitScope {
   owns(ts: string): boolean;
 }
 export interface OfficeScope {
+  commandSettings?(): ReturnType<typeof boundCommandSettings> | undefined;
   slackBlockKitStore(): SlackBlockKitScope;
   readonly chat: BoundChat;
   sessionStorage(): BoundSessionStorage;
@@ -39,6 +41,7 @@ export interface OfficeScope {
 }
 
 interface OfficeFacts {
+  instruction?: SettingsInstruction;
   occurrence?: string;
   threadId?: string;
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined;
@@ -70,6 +73,21 @@ interface StorageBinding {
   install: InstallStorage;
   workspace?: Workspace;
   snapshots?: Snapshots;
+}
+function commandSettingsAccess(
+  workspace: Workspace | undefined,
+  address: OfficeAddress,
+  check: (argumentCount: number) => OfficeFacts,
+) {
+  let issued = false;
+  return function commandSettings() {
+    const grant = check(arguments.length).instruction;
+    if (!grant || !workspace || issued) return undefined;
+    issued = true;
+    return boundCommandSettings(workspace.office(address), grant, () => {
+      if (check(0).instruction !== grant) throw new Error("Expired settings command");
+    });
+  };
 }
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
@@ -123,6 +141,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
         execution.run(invocation, () =>
           consume(
             Object.freeze({
+              commandSettings: commandSettingsAccess(storage?.workspace, address, check),
               chat: bindChat(chatFile, () => check(0)),
               sessionStorage() {
                 check(arguments.length);

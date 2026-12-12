@@ -48,6 +48,11 @@ interface CommandRuntimeBridge extends RunnerCacheControl {
 }
 
 export interface CommandServices {
+  settings?: {
+    readModel(): { provider: string; model: string; thinkingLevel: ModelThinkingLevel };
+    applyModel(provider: string, model: string, thinkingLevel?: ModelThinkingLevel): boolean;
+    autoReply(): "on" | "off" | "jev";
+  };
   workspace: Workspace;
   runtime?: CommandRuntimeBridge;
   sessionViewTokenStore: SessionViewTokenStoreLike;

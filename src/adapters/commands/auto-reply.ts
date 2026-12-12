@@ -1,7 +1,3 @@
-import {
-  setSlackConversationAutoReply,
-  slackConversationAutoReplyMode,
-} from "../../settings/index.js";
 import type { SlackAutoReplyMode } from "../../settings/types.js";
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler } from "./types.js";
@@ -49,9 +45,8 @@ export class AutoReplyCommandHandler implements CommandHandler {
       return true;
     }
 
-    const office = context.services.workspace.office(context.address);
-    setSlackConversationAutoReply(office, value);
-    const mode = slackConversationAutoReplyMode(office);
+    if (!context.services.settings) return true;
+    const mode = context.services.settings.autoReply();
     await replySummary(context, "Auto-reply", [describeAutoReplyMode(mode)]);
     return true;
   }

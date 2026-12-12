@@ -1,10 +1,5 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import {
-  isThinkingLevel,
-  resolveConversationSettings,
-  THINKING_LEVELS,
-} from "../../settings/index.js";
-import { applyConversationSettings } from "../../settings/apply.js";
+import { isThinkingLevel, THINKING_LEVELS } from "../../settings/index.js";
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler, ModelRegistry, ParsedModelCommand } from "./types.js";
 import { replySummary } from "./utils.js";
@@ -97,9 +92,10 @@ export class ModelCommandHandler implements CommandHandler {
       return true;
     }
 
-    const office = context.services.workspace.office(context.address);
+    const settings = context.services.settings;
+    if (!settings) return true;
     if (!parsed.provider || !parsed.model) {
-      const current = resolveConversationSettings(office);
+      const current = settings.readModel();
       await replySummary(context, "Model", [
         `Current: \`${formatModelSpec(current.provider, current.model, current.thinkingLevel)}\``,
         "",
@@ -122,12 +118,7 @@ export class ModelCommandHandler implements CommandHandler {
       return true;
     }
 
-    const result = applyConversationSettings(context.services.runtime, office, {
-      provider: parsed.provider,
-      model: selection.modelId,
-      thinkingLevel: selection.thinkingLevel,
-    });
-    if (!result.ok) {
+    if (!settings.applyModel(parsed.provider, selection.modelId, selection.thinkingLevel)) {
       await replySummary(context, "Model", [
         "目前這個 conversation 有執行中的工作，請等它完成或先 `/stop` 後再切換模型。",
       ]);
