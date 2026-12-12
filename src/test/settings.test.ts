@@ -16,7 +16,7 @@ import {
   updateConversationSettings,
   updateGlobalSettings,
 } from "../settings/index.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 function llmSettings(model: string): string {
   return JSON.stringify({ llm: { provider: "anthropic", model, thinkingLevel: "off" } });
@@ -55,8 +55,11 @@ describe("loadGlobalSettings", () => {
       autoReply: { enabled: true, rules: ["reply to everything"] },
     });
     writeFileSync(path, content);
-    expect(loadGlobalSettings(stateDir)).toMatchObject({ provider: "anthropic", model: "main" });
-    expect(loadGlobalSettings(stateDir)).not.toHaveProperty("autoReply");
+    expect(loadGlobalSettings(settingsStore(stateDir))).toMatchObject({
+      provider: "anthropic",
+      model: "main",
+    });
+    expect(loadGlobalSettings(settingsStore(stateDir))).not.toHaveProperty("autoReply");
     expect(readFileSync(path, "utf8")).toBe(content);
   });
 
@@ -84,7 +87,7 @@ describe("loadGlobalSettings", () => {
       createOfficeAddress("slack", "C456"),
     );
 
-    expect(findUnusedSettings(stateDir, [configured, unconfigured])).toEqual([
+    expect(findUnusedSettings(settingsStore(stateDir), [configured, unconfigured])).toEqual([
       {
         path: join(stateDir, "settings.json"),
         keys: ["llm.autoReply", "sandbox.image", "slack.autoReply", "autoReply"],
@@ -110,13 +113,15 @@ describe("loadGlobalSettings", () => {
   });
 
   test("throws when global settings.json is missing", () => {
-    expect(() => loadGlobalSettings(stateDir)).toThrow(/Missing global settings file/);
+    expect(() => loadGlobalSettings(settingsStore(stateDir))).toThrow(
+      /Missing global settings file/,
+    );
   });
 
   test("creates onboard settings", () => {
-    const settingsPath = createGlobalSettingsFile(stateDir);
+    const settingsPath = createGlobalSettingsFile(settingsStore(stateDir));
     expect(settingsPath).toBe(join(stateDir, "settings.json"));
-    const config = loadGlobalSettings(stateDir);
+    const config = loadGlobalSettings(settingsStore(stateDir));
     expect(config.provider).toBe("anthropic");
     expect(config.model).toBe("claude-sonnet-4-6");
     expect(config.thinkingLevel).toBe("off");
@@ -129,8 +134,8 @@ describe("loadGlobalSettings", () => {
   });
 
   test("reads provider and model from settings.json", () => {
-    updateGlobalSettings(stateDir, { provider: "openai", model: "gpt-4o" });
-    const config = loadGlobalSettings(stateDir);
+    updateGlobalSettings(settingsStore(stateDir), { provider: "openai", model: "gpt-4o" });
+    const config = loadGlobalSettings(settingsStore(stateDir));
     expect(config.provider).toBe("openai");
     expect(config.model).toBe("gpt-4o");
   });
@@ -143,7 +148,7 @@ describe("loadGlobalSettings", () => {
         github: { repos: ["acme/*"], publicRepos: true, triggers: ["mention"] },
       }),
     );
-    expect(loadGithubSettings(stateDir)).toEqual({
+    expect(loadGithubSettings(settingsStore(stateDir))).toEqual({
       repos: ["acme/*"],
       publicRepos: true,
       triggers: ["mention"],
@@ -158,8 +163,8 @@ describe("loadGlobalSettings", () => {
         github: { repos: ["acme/*"] },
       }),
     );
-    updateGlobalSettings(stateDir, { model: "gpt-5" });
-    expect(loadGithubSettings(stateDir)).toEqual({ repos: ["acme/*"] });
+    updateGlobalSettings(settingsStore(stateDir), { model: "gpt-5" });
+    expect(loadGithubSettings(settingsStore(stateDir))).toEqual({ repos: ["acme/*"] });
   });
 
   test("reports a sentry.dsn left in settings.json as ignored", () => {
@@ -170,19 +175,19 @@ describe("loadGlobalSettings", () => {
         sentry: { dsn: "https://public@example.invalid/1" },
       }),
     );
-    expect(findUnusedSettings(stateDir, [])).toEqual([
+    expect(findUnusedSettings(settingsStore(stateDir), [])).toEqual([
       { path: join(stateDir, "settings.json"), keys: ["sentry"] },
     ]);
   });
 
   test("reads sandbox cpus and memory from settings.json", () => {
-    updateGlobalSettings(stateDir, {
+    updateGlobalSettings(settingsStore(stateDir), {
       sandbox: {
         cpus: "0.5",
         memory: "512m",
       },
     });
-    const config = loadGlobalSettings(stateDir);
+    const config = loadGlobalSettings(settingsStore(stateDir));
     expect(config.sandbox?.cpus).toBe("0.5");
     expect(config.sandbox?.memory).toBe("512m");
   });
@@ -195,17 +200,17 @@ describe("loadGlobalSettings", () => {
       }),
       "utf-8",
     );
-    const config = loadGlobalSettings(stateDir);
+    const config = loadGlobalSettings(settingsStore(stateDir));
     expect(config.sandbox?.cpus).toBeUndefined();
     expect(config.sandbox?.memory).toBeUndefined();
   });
 
   test("provider and model come from settings.json, not env vars", () => {
-    updateGlobalSettings(stateDir, { provider: "openai", model: "gpt-4o" });
+    updateGlobalSettings(settingsStore(stateDir), { provider: "openai", model: "gpt-4o" });
     process.env.MIKAN_AI_PROVIDER = "google";
     process.env.MIKAN_AI_MODEL = "gemini-2.0-flash";
 
-    const config = loadGlobalSettings(stateDir);
+    const config = loadGlobalSettings(settingsStore(stateDir));
     expect(config.provider).toBe("openai");
     expect(config.model).toBe("gpt-4o");
   });
@@ -219,8 +224,8 @@ describe("loadGlobalSettings", () => {
         JSON.stringify({ llm: { provider: "openai", model: "gpt-4o" } }),
         "utf-8",
       );
-      createGlobalSettingsFile(stateDir);
-      const config = loadGlobalSettings(stateDir);
+      createGlobalSettingsFile(settingsStore(stateDir));
+      const config = loadGlobalSettings(settingsStore(stateDir));
       expect(config.provider).toBe("anthropic");
       expect(config.model).toBe("claude-sonnet-4-6");
     } finally {
@@ -230,12 +235,12 @@ describe("loadGlobalSettings", () => {
 
   test("throws on malformed settings.json instead of silently falling back", () => {
     writeFileSync(join(stateDir, "settings.json"), "{ invalid json }", "utf-8");
-    expect(() => loadGlobalSettings(stateDir)).toThrow(/Malformed settings file/);
+    expect(() => loadGlobalSettings(settingsStore(stateDir))).toThrow(/Malformed settings file/);
   });
 
   test("throws on settings.json whose top-level value is not an object", () => {
     writeFileSync(join(stateDir, "settings.json"), "[]", "utf-8");
-    expect(() => loadGlobalSettings(stateDir)).toThrow(/expected a JSON object/);
+    expect(() => loadGlobalSettings(settingsStore(stateDir))).toThrow(/expected a JSON object/);
   });
 
   test("throws on settings.json with invalid nested field types", () => {
@@ -248,7 +253,7 @@ describe("loadGlobalSettings", () => {
       "utf-8",
     );
 
-    expect(() => loadGlobalSettings(stateDir)).toThrow(
+    expect(() => loadGlobalSettings(settingsStore(stateDir))).toThrow(
       /Malformed settings file.*sandbox.*cpus.*must be string/,
     );
   });
@@ -262,13 +267,13 @@ describe("loadGlobalSettings", () => {
       "utf-8",
     );
 
-    expect(() => loadGlobalSettings(stateDir)).toThrow(
+    expect(() => loadGlobalSettings(settingsStore(stateDir))).toThrow(
       /Malformed settings file.*thinkingLevel.*must be equal to one of the allowed values/,
     );
   });
 
   test("throws on conversation settings.json with invalid nested field types", () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const conversation = office();
     mkdirSync(conversation.stateDir, { recursive: true });
     writeFileSync(
@@ -283,7 +288,10 @@ describe("loadGlobalSettings", () => {
   });
 
   test("conversation model config overrides global provider and model only", () => {
-    updateGlobalSettings(stateDir, { provider: "anthropic", model: "claude-sonnet-4-6" });
+    updateGlobalSettings(settingsStore(stateDir), {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+    });
     const conversation = office();
     updateConversationSettings(conversation, {
       provider: "openai",
@@ -302,7 +310,7 @@ describe("loadGlobalSettings", () => {
   });
 
   test("retired door-policy keys load but are dropped from the resolved config", () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const conversation = office();
     mkdirSync(conversation.stateDir, { recursive: true });
     writeFileSync(
@@ -320,8 +328,8 @@ describe("loadGlobalSettings", () => {
   });
 
   test("sandbox settings merge at the leaf level across global and conversation", () => {
-    createGlobalSettingsFile(stateDir);
-    updateGlobalSettings(stateDir, { sandbox: { cpus: "1" } });
+    createGlobalSettingsFile(settingsStore(stateDir));
+    updateGlobalSettings(settingsStore(stateDir), { sandbox: { cpus: "1" } });
     const conversation = office();
     updateConversationSettings(conversation, { sandbox: { memory: "2g" } });
 
@@ -331,8 +339,8 @@ describe("loadGlobalSettings", () => {
   });
 
   test("office MCP entries remain stored but cannot add, replace or disable runner connections", () => {
-    createGlobalSettingsFile(stateDir);
-    updateGlobalSettings(stateDir, {
+    createGlobalSettingsFile(settingsStore(stateDir));
+    updateGlobalSettings(settingsStore(stateDir), {
       mcpServers: {
         github: { command: "npx", args: ["-y", "server-github"], env: { TOKEN: "t" } },
         docs: { url: "https://docs.example/mcp" },
@@ -357,7 +365,7 @@ describe("loadGlobalSettings", () => {
   });
 
   test("conversation slack config overrides global reply mode", () => {
-    updateGlobalSettings(stateDir, { slack: { replyMode: "top-level" } });
+    updateGlobalSettings(settingsStore(stateDir), { slack: { replyMode: "top-level" } });
     const conversation = office();
     updateConversationSettings(conversation, { slack: { replyMode: "thread" } });
 
@@ -369,7 +377,7 @@ describe("loadGlobalSettings", () => {
   });
 
   test("auto-reply is stored with the conversation and leaves the reply mode alone", () => {
-    updateGlobalSettings(stateDir, { slack: { replyMode: "thread" } });
+    updateGlobalSettings(settingsStore(stateDir), { slack: { replyMode: "thread" } });
     const conversation = office();
     expect(slackConversationAutoReplyMode(conversation)).toBe("off");
 
@@ -387,7 +395,7 @@ describe("loadGlobalSettings", () => {
   });
 
   test("auto-reply in the global settings does not apply to a conversation", () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     writeFileSync(
       join(stateDir, "settings.json"),
       JSON.stringify({
@@ -400,7 +408,7 @@ describe("loadGlobalSettings", () => {
   });
 
   test("never reads a settings.json planted in the sandbox-visible office directory", () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const conversation = office();
     mkdirSync(conversation.dir, { recursive: true });
     writeFileSync(
@@ -426,8 +434,11 @@ describe("updateGlobalSettings", () => {
   });
 
   test("creates settings.json with given config", () => {
-    updateGlobalSettings(stateDir, { provider: "google", model: "gemini-2.0-flash" });
-    const config = loadGlobalSettings(stateDir);
+    updateGlobalSettings(settingsStore(stateDir), {
+      provider: "google",
+      model: "gemini-2.0-flash",
+    });
+    const config = loadGlobalSettings(settingsStore(stateDir));
     expect(config.provider).toBe("google");
     expect(config.model).toBe("gemini-2.0-flash");
     expect(JSON.parse(readFileSync(join(stateDir, "settings.json"), "utf-8"))).toEqual({
@@ -445,9 +456,9 @@ describe("updateGlobalSettings", () => {
   });
 
   test("merges with existing settings — preserves unrelated fields", () => {
-    updateGlobalSettings(stateDir, { provider: "openai", model: "gpt-4o" });
-    updateGlobalSettings(stateDir, { model: "gpt-4o-mini" });
-    const config = loadGlobalSettings(stateDir);
+    updateGlobalSettings(settingsStore(stateDir), { provider: "openai", model: "gpt-4o" });
+    updateGlobalSettings(settingsStore(stateDir), { model: "gpt-4o-mini" });
+    const config = loadGlobalSettings(settingsStore(stateDir));
     expect(config.provider).toBe("openai");
     expect(config.model).toBe("gpt-4o-mini");
     expect(JSON.parse(readFileSync(join(stateDir, "settings.json"), "utf-8"))).toEqual({
@@ -466,7 +477,7 @@ describe("updateGlobalSettings", () => {
 
   test("creates parent directories if they don't exist", () => {
     const nested = join(stateDir, "a", "b", "c");
-    updateGlobalSettings(nested, { provider: "anthropic" });
+    updateGlobalSettings(settingsStore(nested), { provider: "anthropic" });
     expect(existsSync(join(nested, "settings.json"))).toBe(true);
   });
 });

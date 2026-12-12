@@ -68,9 +68,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/office/receipt-files.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/office/receipt-files.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/office/receipt-files.ts -> src/file-guards.ts#pinDirectoryNoFollow",
-      "import src/settings/index.ts -> src/file-guards.ts#atomicWritePrivateFile",
-      "import src/settings/index.ts -> src/file-guards.ts#ensurePrivateDirExists",
-      "import src/settings/index.ts -> src/file-guards.ts#readJsonSchemaFileIfExists",
     ],
   },
   {

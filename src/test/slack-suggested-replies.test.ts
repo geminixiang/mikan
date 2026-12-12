@@ -27,7 +27,7 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import { localRunnerFactory } from "./local-execution.js";
 import { runtimeServices } from "./runtime-services.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const markdown = (text: string): KnownBlock => ({ type: "markdown", text });
 
@@ -251,7 +251,7 @@ describe("suggested replies on Slack", () => {
     dir = mkdtempSync(join(tmpdir(), "mikan-suggested-replies-"));
     const stateDir = join(dir, "state");
     mkdirSync(stateDir);
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     writeFileSync(
       join(stateDir, "settings.json"),
       JSON.stringify({ llm: { provider: "faux", model: "faux-1", thinkingLevel: "off" } }),

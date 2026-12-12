@@ -3,8 +3,9 @@ import {
   updateConversationSettings,
   updateGlobalSettings,
 } from "./index.js";
+
 import type { Office } from "../office/types.js";
-import type { AgentConfig, SettingsApplyResult } from "./types.js";
+import type { AgentConfig, SettingsApplyResult, SettingsStore } from "./types.js";
 import type { GlobalRunnerCacheControl, RunnerCacheControl } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
 
@@ -33,10 +34,10 @@ export function applyConversationSettings(
 
 export function applyGlobalSettings(
   runtime: GlobalRunnerCacheControl | undefined,
-  stateDir: string,
+  store: SettingsStore,
   patch: Partial<AgentConfig>,
 ): { ok: true; staleConversations: OfficeAddress[] } {
-  updateGlobalSettings(stateDir, patch);
+  updateGlobalSettings(store, patch);
   const staleConversations =
     affectsCachedRunner(patch) && runtime ? runtime.refreshAllConversations().busy : [];
   return { ok: true, staleConversations };

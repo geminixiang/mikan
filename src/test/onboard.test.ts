@@ -8,6 +8,7 @@ import { renderEnvFile, runOnboardWizard as onboard } from "../cli/onboard.js";
 import type { OnboardIo } from "../cli/types.js";
 import { slackAppManifest } from "../adapters/slack/app-config.js";
 import type { SlackAppApi } from "../adapters/slack/types.js";
+import { settingsStore } from "./workspace-fixture.js";
 
 async function runOnboardWizard(
   dir: string,
@@ -17,7 +18,7 @@ async function runOnboardWizard(
 ) {
   const root = operatorInstallation(dir, pinOperatorInstallation);
   try {
-    return await onboard(dir, root.inspectSettings, io, paths, deps);
+    return await onboard(settingsStore(dir), root.inspectSettings, io, paths, deps);
   } finally {
     root.close();
   }

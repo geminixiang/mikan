@@ -13,7 +13,7 @@ import { createGlobalSettingsFile, setOfficeVisibilityOverride } from "../settin
 import { recordPlatformChannelKind, resolveOfficeVisibility } from "../office/projection.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 let stateDir: string;
 let workspace: Workspace;
@@ -21,7 +21,7 @@ let workspace: Workspace;
 beforeEach(() => {
   stateDir = mkdtempSync(join(tmpdir(), "mikan-office-visibility-"));
   mkdirSync(join(stateDir, "workspace"));
-  createGlobalSettingsFile(stateDir);
+  createGlobalSettingsFile(settingsStore(stateDir));
   workspace = createWorkspace({ root: join(stateDir, "workspace"), stateDir });
 });
 

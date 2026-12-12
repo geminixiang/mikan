@@ -10,7 +10,7 @@ import {
   applyOfficeVisibility,
   applyGlobalSettings,
 } from "../settings/apply.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const C1 = createOfficeAddress("slack", "C1");
 
@@ -129,7 +129,7 @@ describe("applyGlobalSettings", () => {
   test("llm change writes, refreshes all, reports busy conversations as stale", () => {
     const busyOffice = createOfficeAddress("slack", "C9");
     const runtime = { refreshAllConversations: vi.fn().mockReturnValue({ busy: [busyOffice] }) };
-    const result = applyGlobalSettings(runtime, stateDir, {
+    const result = applyGlobalSettings(runtime, settingsStore(stateDir), {
       provider: "anthropic",
       model: "claude-sonnet-4-6",
     });
@@ -141,7 +141,9 @@ describe("applyGlobalSettings", () => {
 
   test("non-llm global change never touches runners", () => {
     const runtime = { refreshAllConversations: vi.fn() };
-    const result = applyGlobalSettings(runtime, stateDir, { sandbox: { cpus: "2" } });
+    const result = applyGlobalSettings(runtime, settingsStore(stateDir), {
+      sandbox: { cpus: "2" },
+    });
     expect(result).toEqual({ ok: true, staleConversations: [] });
     expect(runtime.refreshAllConversations).not.toHaveBeenCalled();
   });

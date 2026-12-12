@@ -9,7 +9,7 @@ import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { recordPlatformChannelKind } from "../office/projection.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const C123_OFFICE = officeKey(createOfficeAddress("slack", "C123"));
 
@@ -89,7 +89,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("an address without an admitted projection cannot create a foreground or job environment", async () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const resolver = new ActorExecutionResolver(undefined);
     await expect(
       resolver.resolve({ userId: "U1", address: createOfficeAddress("slack", "C123") }),
@@ -98,7 +98,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("engine job create uses the captured Office plan and refuses reuse after foreground exit", async () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const id = "b".repeat(64);
     const calls: string[][] = [];
     const manager = new DockerContainerManager("fixture", {
@@ -132,7 +132,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("a legacy full override never escalates to a workspace-root mount", async () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const conversationDir = join(workspaceDir, C123_OFFICE);
     mkdirSync(conversationDir, { recursive: true });
     writeFileSync(
@@ -157,7 +157,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("fails closed when conversation settings are malformed", async () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const settingsDir = join(stateDir, "conversations", C123_OFFICE);
     mkdirSync(settingsDir, { recursive: true });
     writeFileSync(join(settingsDir, "settings.json"), "{ invalid json }", "utf-8");
@@ -175,7 +175,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("rejects path-bearing conversation ids before reading or creating directories", () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const resolver = new ActorExecutionResolver(undefined);
 
     for (const conversationId of [
@@ -197,7 +197,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("materializes the conversation office directory on resolve", async () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const resolver = new ActorExecutionResolver(undefined);
 
     const decision = await withAdmittedProjection(
@@ -219,7 +219,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("recreates a deleted private conversation directory on the next projection", async () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const resolver = new ActorExecutionResolver(undefined);
     const context = { userId: "U123", address: createOfficeAddress("slack", "C123") } as const;
 
@@ -235,7 +235,7 @@ describe("ActorExecutionResolver", () => {
   });
 
   test("allows image mode for a platform-derived private channel", async () => {
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     const currentWorkspace = workspace();
     const address = createOfficeAddress("slack", "C123");
     recordPlatformChannelKind(currentWorkspace.office(address), "private_channel");

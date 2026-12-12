@@ -30,7 +30,7 @@ import { isCommandText } from "../adapters/commands/manifest.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import { runtimeServices } from "./runtime-services.js";
 import { localExecution, localRunnerFactory } from "./local-execution.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const testAddress = createOfficeAddress("slack", "C123");
 
@@ -46,7 +46,7 @@ beforeEach(() => {
   );
   const stateDir = join(workingDir, "state");
   mkdirSync(stateDir, { recursive: true });
-  createGlobalSettingsFile(stateDir);
+  createGlobalSettingsFile(settingsStore(stateDir));
   office = createWorkspace({ root: workingDir, stateDir }).office(testAddress);
   conversationDir = office.ensure();
 });

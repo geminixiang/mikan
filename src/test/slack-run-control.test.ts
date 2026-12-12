@@ -52,7 +52,7 @@ import type {
 } from "../adapters/slack/types.js";
 import { runtimeServices } from "./runtime-services.js";
 import { localRunnerFactory } from "./local-execution.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const beforePromptPayload = vi.fn(async () => {});
 vi.mock("../harness/prompt.js", async (importOriginal) => {
@@ -156,7 +156,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "mikan-task-simulation-"));
   const stateDir = join(dir, "state");
   mkdirSync(stateDir);
-  createGlobalSettingsFile(stateDir);
+  createGlobalSettingsFile(settingsStore(stateDir));
   writeFileSync(
     join(stateDir, "settings.json"),
     JSON.stringify({

@@ -26,7 +26,7 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import { localRunnerFactory } from "./local-execution.js";
 import { runtimeServices } from "./runtime-services.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 class FakeSlackSocket implements SlackSocketConnection {
   private readonly listeners = new Map<string, Array<(args: SlackSocketEventArgs) => unknown>>();
@@ -64,7 +64,7 @@ beforeEach(async () => {
   const stateDir = join(dir, "state");
   mkdirSync(stateDir, { mode: 0o700 });
   receiptFiles = bindOwnedFiles(realpathSync(stateDir), blockKitReceiptPolicy);
-  createGlobalSettingsFile(stateDir);
+  createGlobalSettingsFile(settingsStore(stateDir));
   writeFileSync(
     join(stateDir, "settings.json"),
     JSON.stringify({ llm: { provider: "faux", model: "faux-1", thinkingLevel: "off" } }),

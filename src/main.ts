@@ -300,9 +300,11 @@ if (plan.mode === "onboard") {
     try {
       ensureSecureStateDir(stateDir);
       const root = operatorInstallation(stateDir, pinOperatorInstallation);
+      const state = pinStateFiles(stateDir);
       try {
-        code = await runOnboardCommand(stateDir, root.inspectSettings);
+        code = await runOnboardCommand({ stateDir, files: state.files }, root.inspectSettings);
       } finally {
+        state.close();
         root.close();
       }
       if (code === 0) onboarding.recordFreshBaseline();
@@ -329,11 +331,14 @@ ensureSecureStateDir(stateDir);
 if (!plan.workingDirExplicit) {
   ensureDirExists(workingDir);
 }
+let stateFiles: ReturnType<typeof pinStateFiles>;
 try {
   assertStateDirOutsideWorkspace(stateDir, workingDir);
+  stateFiles = pinStateFiles(stateDir);
 } catch (error) {
   handleStartupError(error);
 }
+const settingsStore = { stateDir, files: stateFiles.files };
 
 const hasSlack = platformIsActive("slack");
 const hasTelegram = platformIsActive("telegram");
@@ -347,7 +352,7 @@ if (!hasSlack && !hasTelegram && !hasDiscord && !hasGithub) {
 
 let githubPolicy: GithubPolicy | undefined;
 try {
-  githubPolicy = hasGithub ? parseGithubPolicy(loadGithubSettings(stateDir)) : undefined;
+  githubPolicy = hasGithub ? parseGithubPolicy(loadGithubSettings(settingsStore)) : undefined;
   if (hasGithub && !LINK_PORT) {
     throw new Error("GitHub receives webhooks on the link server: set LINK_PORT and LINK_URL");
   }
@@ -366,7 +371,7 @@ try {
   workspace = createWorkspace({
     root: workingDir,
     stateDir,
-    files: { state: pinStateFiles(stateDir).files, chat: pinChatFiles(workingDir).files },
+    files: { state: stateFiles.files, chat: pinChatFiles(workingDir).files },
   });
 } catch (error) {
   handleStartupError(error);
@@ -376,7 +381,7 @@ scrubRunCredentials(stateDir);
 
 const startupConfig = (() => {
   try {
-    return loadGlobalSettings(stateDir);
+    return loadGlobalSettings(settingsStore);
   } catch (error) {
     handleStartupError(error);
   }
@@ -399,7 +404,7 @@ if (foreignOffices.length > 0) {
     foreignOffices.slice(0, 5).join("\n"),
   );
 }
-for (const unused of findUnusedSettings(stateDir, registeredOffices)) {
+for (const unused of findUnusedSettings(settingsStore, registeredOffices)) {
   log.logWarning(
     `Settings that mikan ignores; remove them from ${unused.path}`,
     unused.keys.join(", "),

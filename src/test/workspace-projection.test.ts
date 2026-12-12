@@ -13,7 +13,7 @@ import {
 } from "../office/projection.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const address = createOfficeAddress("slack", "C123");
 const officeSegment = officeKey(address);
@@ -28,7 +28,7 @@ describe("workspace office projection", () => {
     stateDir = mkdtempSync(join(tmpdir(), "mikan-office-projection-"));
     workspaceDir = join(stateDir, "workspace");
     mkdirSync(workspaceDir, { recursive: true });
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
     workspace = createWorkspace({ root: workspaceDir, stateDir });
     office = workspace.office(address);
   });

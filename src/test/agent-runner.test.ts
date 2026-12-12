@@ -41,7 +41,7 @@ import { OfficeEventStore } from "../events/index.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office, OfficeAddress } from "../office/types.js";
 import { localExecution } from "./local-execution.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 let dir: string;
 
@@ -99,7 +99,7 @@ async function createTestRunner(
   office.ensure();
   if (options.mcpServers) {
     const patch = { mcpServers: options.mcpServers };
-    if (options.operatorMcp) updateGlobalSettings(office.workspace.stateDir, patch);
+    if (options.operatorMcp) updateGlobalSettings(settingsStore(office.workspace.stateDir), patch);
     else updateConversationSettings(office, patch);
   }
   await options.prepareOffice?.(office);

@@ -76,3 +76,7 @@ export function layoutWorkspace(options: { root: string; stateDir: string }) {
   const files = { read: unbound, writeAtomic: unbound, append: unbound };
   return createBoundWorkspace({ ...options, files: { state: files, chat: files } });
 }
+
+export function settingsStore(stateDir: string) {
+  return { stateDir, files: pinTestStateFiles(stateDir) };
+}

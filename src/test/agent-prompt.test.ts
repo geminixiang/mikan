@@ -12,7 +12,7 @@ import {
 import { SUGGESTED_REPLIES_PROMPT } from "../harness/suggestions.js";
 import { normalizeAttachRuntimePath } from "../harness/tools/attach.js";
 import { createOfficeAddress } from "../office/index.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 function promptProjection(office: { address: { conversationId: string } }) {
   return {
     readableConversationIds: [office.address.conversationId],
@@ -178,7 +178,7 @@ describe("sandbox environment description", () => {
     stateDir = mkdtempSync(join(tmpdir(), "mikan-prompt-host-env-"));
     workspaceDir = join(stateDir, "workspace");
     mkdirSync(workspaceDir, { recursive: true });
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
   });
 
   afterEach(() => {
@@ -346,7 +346,7 @@ describe("system prompt memory guidance", () => {
     stateDir = mkdtempSync(join(tmpdir(), "mikan-prompt-memory-"));
     workspaceDir = join(stateDir, "workspace");
     mkdirSync(workspaceDir, { recursive: true });
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
   });
 
   afterEach(() => {
@@ -462,7 +462,7 @@ describe("scratch folder listing", () => {
     stateDir = mkdtempSync(join(tmpdir(), "mikan-prompt-scratch-"));
     workspaceDir = join(stateDir, "workspace");
     mkdirSync(workspaceDir, { recursive: true });
-    createGlobalSettingsFile(stateDir);
+    createGlobalSettingsFile(settingsStore(stateDir));
   });
 
   afterEach(() => {

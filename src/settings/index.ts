@@ -1,13 +1,10 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { existsSync, lstatSync } from "node:fs";
-import { dirname, join } from "node:path";
-import {
-  atomicWritePrivateFile,
-  ensurePrivateDirExists,
-  readJsonSchemaFileIfExists,
-} from "../file-guards.js";
+import { join } from "node:path";
+import { parseJsonSchemaValue } from "../file-guards.js";
+import type { OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
+import { officeStateRef, workspaceFiles } from "../office/index.js";
 
 export const SETTINGS_FILENAME = "settings.json";
 
@@ -18,7 +15,7 @@ export class MissingGlobalSettingsError extends Error {
   }
 }
 
-import type { AgentConfig, SandboxSettings } from "./types.js";
+import type { AgentConfig, SandboxSettings, SettingsStore } from "./types.js";
 import type { McpServerConfig, SkillPatterns } from "../harness/types.js";
 import type { OnboardLlmChoice } from "./types.js";
 import type { Office } from "../office/types.js";
@@ -115,12 +112,42 @@ type SettingsFileConfig = Static<typeof SettingsFileSchema>;
 type SandboxFileSettings = NonNullable<SettingsFileConfig["sandbox"]>;
 export type GithubSettings = NonNullable<SettingsFileConfig["github"]>;
 
-function loadSettingsFile(settingsPath: string): SettingsFileConfig | undefined {
-  return readJsonSchemaFileIfExists(settingsPath, SettingsFileSchema, (detail, kind) =>
-    kind === "shape"
-      ? `Malformed settings file at ${settingsPath}: expected a JSON object at the top level`
-      : `Malformed settings file at ${settingsPath}: ${detail}`,
+interface SettingsFile {
+  readonly files: OwnedFileRead & OwnedFileWrite;
+  readonly ref: string;
+  readonly path: string;
+}
+function globalFile({ stateDir, files }: SettingsStore): SettingsFile {
+  return { files, ref: SETTINGS_FILENAME, path: globalSettingsPath(stateDir) };
+}
+function officeGlobalFile(office: Office): SettingsFile {
+  return globalFile({
+    stateDir: office.workspace.stateDir,
+    files: workspaceFiles(office.workspace).state,
+  });
+}
+function officeFile(office: Office): SettingsFile {
+  return {
+    files: workspaceFiles(office.workspace).state,
+    ref: officeStateRef(office, SETTINGS_FILENAME),
+    path: join(office.stateDir, SETTINGS_FILENAME),
+  };
+}
+
+function loadSettingsFile(file: SettingsFile): SettingsFileConfig | undefined {
+  const bytes = file.files.read(file.ref);
+  if (bytes === undefined) return undefined;
+  return parseJsonSchemaValue(
+    Buffer.from(bytes).toString("utf8"),
+    SettingsFileSchema,
+    (detail, kind) =>
+      kind === "shape"
+        ? `Malformed settings file at ${file.path}: expected a JSON object at the top level`
+        : `Malformed settings file at ${file.path}: ${detail}`,
   );
+}
+function writeSettingsFile(file: SettingsFile, content: string) {
+  file.files.writeAtomic(file.ref, Buffer.from(content));
 }
 
 function normalizeSettingsConfig(config: SettingsFileConfig): Partial<AgentConfig> {
@@ -160,10 +187,10 @@ function unusedKeys(value: unknown, used: unknown, prefix: string): string[] {
   });
 }
 
-function unusedSettingsKeys(settingsPath: string, scope: "global" | "conversation"): string[] {
+function unusedSettingsKeys(file: SettingsFile, scope: "global" | "conversation"): string[] {
   let settings: SettingsFileConfig | undefined;
   try {
-    settings = loadSettingsFile(settingsPath);
+    settings = loadSettingsFile(file);
   } catch {
     return [];
   }
@@ -177,17 +204,17 @@ export interface UnusedSettings {
   readonly keys: readonly string[];
 }
 
-export function findUnusedSettings(stateDir: string, offices: readonly Office[]): UnusedSettings[] {
+export function findUnusedSettings(
+  store: SettingsStore,
+  offices: readonly Office[],
+): UnusedSettings[] {
   const files = [
-    { path: globalSettingsPath(stateDir), scope: "global" as const },
-    ...offices.map((office) => ({
-      path: join(office.stateDir, SETTINGS_FILENAME),
-      scope: "conversation" as const,
-    })),
+    { file: globalFile(store), scope: "global" as const },
+    ...offices.map((office) => ({ file: officeFile(office), scope: "conversation" as const })),
   ];
-  return files.flatMap(({ path, scope }) => {
-    const keys = unusedSettingsKeys(path, scope);
-    return keys.length > 0 ? [{ path, keys }] : [];
+  return files.flatMap(({ file, scope }) => {
+    const keys = unusedSettingsKeys(file, scope);
+    return keys.length > 0 ? [{ path: file.path, keys }] : [];
   });
 }
 
@@ -195,11 +222,10 @@ export function globalSettingsPath(stateDir: string): string {
   return join(stateDir, SETTINGS_FILENAME);
 }
 
-function requireGlobalSettings(stateDir: string): SettingsFileConfig {
-  const settingsPath = globalSettingsPath(stateDir);
-  const config = loadSettingsFile(settingsPath);
+function requireGlobalSettings(file: SettingsFile): SettingsFileConfig {
+  const config = loadSettingsFile(file);
   if (!config) {
-    throw new MissingGlobalSettingsError(settingsPath);
+    throw new MissingGlobalSettingsError(file.path);
   }
   return config;
 }
@@ -234,58 +260,45 @@ function toAgentConfig(fromFile: Partial<AgentConfig>): AgentConfig {
   };
 }
 
-function loadRawGlobalSettings(stateDir: string): Partial<AgentConfig> {
-  return normalizeSettingsConfig(requireGlobalSettings(stateDir));
+function loadRawGlobalSettings(file: SettingsFile): Partial<AgentConfig> {
+  return normalizeSettingsConfig(requireGlobalSettings(file));
 }
 
-export function loadGlobalSettings(stateDir: string): AgentConfig {
-  return toAgentConfig(loadRawGlobalSettings(stateDir));
+export function loadGlobalSettings(store: SettingsStore): AgentConfig {
+  return toAgentConfig(loadRawGlobalSettings(globalFile(store)));
 }
 
-export function loadGithubSettings(stateDir: string): GithubSettings | undefined {
-  return requireGlobalSettings(stateDir).github;
+export function loadGithubSettings(store: SettingsStore): GithubSettings | undefined {
+  return requireGlobalSettings(globalFile(store)).github;
+}
+
+function conversationSettings(office: Office): SettingsFile {
+  const file = officeFile(office);
+  if (file.files.read(file.ref) === undefined) writeSettingsFile(file, "{}\n");
+  return file;
 }
 
 export function conversationSettingsPath(office: Office): string {
-  const hostPath = join(office.stateDir, SETTINGS_FILENAME);
-  if (existsSync(hostPath)) {
-    assertSettingsFile(hostPath, "Conversation settings");
-    return hostPath;
-  }
-  ensurePrivateDirExists(dirname(hostPath));
-  atomicWritePrivateFile(hostPath, "{}\n");
-  return hostPath;
-}
-
-function assertSettingsFile(path: string, label: string): void {
-  let stats;
-  try {
-    stats = lstatSync(path);
-  } catch (err) {
-    throw new Error(`${label} cannot be inspected: ${path}`, { cause: err });
-  }
-  if (stats.isSymbolicLink() || !stats.isFile()) {
-    throw new Error(`${label} must be a regular non-symlink file: ${path}`);
-  }
+  return conversationSettings(office).path;
 }
 
 export function slackConversationAutoReplyMode(office: Office): SlackAutoReplyMode {
-  return loadSettingsFile(conversationSettingsPath(office))?.slack?.autoReply ?? "off";
+  return loadSettingsFile(conversationSettings(office))?.slack?.autoReply ?? "off";
 }
 
 export function setSlackConversationAutoReply(office: Office, mode: SlackAutoReplyMode): void {
-  rewriteSettingsFile(conversationSettingsPath(office), {}, (existing) => ({
+  rewriteSettingsFile(conversationSettings(office), {}, (existing) => ({
     ...existing,
     slack: { ...existing.slack, autoReply: mode === "off" ? undefined : mode },
   }));
 }
 
 export function officeSettingsOverrides(office: Office): Partial<AgentConfig> {
-  return normalizeSettingsConfig(loadSettingsFile(conversationSettingsPath(office)) ?? {});
+  return normalizeSettingsConfig(loadSettingsFile(conversationSettings(office)) ?? {});
 }
 
 export function resolveConversationSettings(office: Office): AgentConfig {
-  const globalConfig = loadRawGlobalSettings(office.workspace.stateDir);
+  const globalConfig = loadRawGlobalSettings(officeGlobalFile(office));
   const conversationConfig = officeSettingsOverrides(office);
   const sandbox = mergeSandboxSettings(globalConfig.sandbox, conversationConfig.sandbox);
   return toAgentConfig({
@@ -297,14 +310,13 @@ export function resolveConversationSettings(office: Office): AgentConfig {
 }
 
 export function createGlobalSettingsFile(
-  stateDir: string,
+  store: SettingsStore,
   choices: { llm?: OnboardLlmChoice; githubRepos?: string[] } = {},
 ): string {
-  const settingsPath = globalSettingsPath(stateDir);
-  if (existsSync(settingsPath)) {
-    throw new Error(`Global settings already exists at ${settingsPath}`);
+  const file = globalFile(store);
+  if (file.files.read(file.ref) !== undefined) {
+    throw new Error(`Global settings already exists at ${file.path}`);
   }
-  ensurePrivateDirExists(stateDir);
   const { llm, githubRepos } = choices;
   const settings: SettingsFileConfig = {
     ...ONBOARD_SETTINGS,
@@ -313,8 +325,8 @@ export function createGlobalSettingsFile(
       : ONBOARD_SETTINGS.llm,
     github: githubRepos ? { repos: githubRepos } : undefined,
   };
-  atomicWritePrivateFile(settingsPath, JSON.stringify(settings, null, 2));
-  return settingsPath;
+  writeSettingsFile(file, JSON.stringify(settings, null, 2));
+  return file.path;
 }
 
 function hasDefinedValue(values: Record<string, unknown> | undefined): boolean {
@@ -356,12 +368,11 @@ function patchSettingsConfig(
 }
 
 function loadSettingsFileForUpdate(
-  settingsPath: string,
+  file: SettingsFile,
   defaultSettings: SettingsFileConfig,
 ): SettingsFileConfig {
-  if (!existsSync(settingsPath)) return defaultSettings;
   try {
-    return loadSettingsFile(settingsPath) ?? {};
+    return loadSettingsFile(file) ?? defaultSettings;
   } catch (err) {
     const detail = errorMessage(err);
     const message = detail.startsWith("Malformed settings file")
@@ -372,37 +383,33 @@ function loadSettingsFileForUpdate(
 }
 
 function rewriteSettingsFile(
-  settingsPath: string,
+  file: SettingsFile,
   defaultSettings: SettingsFileConfig,
   change: (existing: SettingsFileConfig) => SettingsFileConfig,
 ): void {
-  const existing = loadSettingsFileForUpdate(settingsPath, defaultSettings);
-  ensurePrivateDirExists(dirname(settingsPath));
-  atomicWritePrivateFile(
-    settingsPath,
-    JSON.stringify(compactSettingsConfig(change(existing)), null, 2),
-  );
+  const existing = loadSettingsFileForUpdate(file, defaultSettings);
+  writeSettingsFile(file, JSON.stringify(compactSettingsConfig(change(existing)), null, 2));
 }
 
-export function updateGlobalSettings(stateDir: string, patch: Partial<AgentConfig>): void {
-  rewriteSettingsFile(globalSettingsPath(stateDir), ONBOARD_SETTINGS, (existing) =>
+export function updateGlobalSettings(store: SettingsStore, patch: Partial<AgentConfig>): void {
+  rewriteSettingsFile(globalFile(store), ONBOARD_SETTINGS, (existing) =>
     patchSettingsConfig(existing, patch),
   );
 }
 
 export function updateConversationSettings(office: Office, patch: Partial<AgentConfig>): void {
-  rewriteSettingsFile(conversationSettingsPath(office), {}, (existing) =>
+  rewriteSettingsFile(conversationSettings(office), {}, (existing) =>
     patchSettingsConfig(existing, patch),
   );
 }
 
 export function officeSkillPatterns(office: Office): string[] {
-  return loadSettingsFile(conversationSettingsPath(office))?.skills ?? [];
+  return loadSettingsFile(conversationSettings(office))?.skills ?? [];
 }
 
 export function loadSkillPatterns(office: Office): SkillPatterns {
   return {
-    global: loadSettingsFile(globalSettingsPath(office.workspace.stateDir))?.skills ?? [],
+    global: loadSettingsFile(officeGlobalFile(office))?.skills ?? [],
     conversation: officeSkillPatterns(office),
   };
 }
@@ -412,12 +419,8 @@ export function updateSkillPatterns(
   scope: keyof SkillPatterns,
   skills: readonly string[],
 ): void {
-  const settingsPath =
-    scope === "conversation"
-      ? conversationSettingsPath(office)
-      : globalSettingsPath(office.workspace.stateDir);
   rewriteSettingsFile(
-    settingsPath,
+    scope === "conversation" ? conversationSettings(office) : officeGlobalFile(office),
     scope === "conversation" ? {} : ONBOARD_SETTINGS,
     (existing) => ({
       ...existing,
@@ -431,17 +434,17 @@ export function loadScopeMcpServers(office: Office): {
   conversation: Record<string, McpServerConfig>;
 } {
   return {
-    global: loadRawGlobalSettings(office.workspace.stateDir).mcpServers ?? {},
-    conversation: loadSettingsFile(conversationSettingsPath(office))?.mcpServers ?? {},
+    global: loadRawGlobalSettings(officeGlobalFile(office)).mcpServers ?? {},
+    conversation: loadSettingsFile(conversationSettings(office))?.mcpServers ?? {},
   };
 }
 
 export function loadOfficeVisibilityOverride(office: Office): "private" | null {
-  return loadSettingsFile(conversationSettingsPath(office))?.office?.visibility ?? null;
+  return loadSettingsFile(conversationSettings(office))?.office?.visibility ?? null;
 }
 
 export function setOfficeVisibilityOverride(office: Office, visibility: "private" | null): void {
-  rewriteSettingsFile(conversationSettingsPath(office), {}, (existing) => ({
+  rewriteSettingsFile(conversationSettings(office), {}, (existing) => ({
     ...existing,
     office: visibility ? { visibility } : undefined,
   }));

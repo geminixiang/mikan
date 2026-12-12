@@ -20,7 +20,7 @@ import type {
 } from "@slack/web-api";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const evaluateWithJevMock = vi.fn();
 vi.mock("../harness/jev.js", async () => {
@@ -504,7 +504,7 @@ describe("SlackMessagingBot slash commands", () => {
 
   beforeEach(() => {
     workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-bot-"));
-    createGlobalSettingsFile(workingDir);
+    createGlobalSettingsFile(settingsStore(workingDir));
     workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
   });
 
@@ -792,7 +792,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
 
   beforeEach(() => {
     workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-queue-"));
-    createGlobalSettingsFile(workingDir);
+    createGlobalSettingsFile(settingsStore(workingDir));
     workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
   });
 
@@ -1753,7 +1753,7 @@ describe("SlackMessagingBot backfill", () => {
 
   beforeEach(() => {
     workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-backfill-"));
-    createGlobalSettingsFile(workingDir);
+    createGlobalSettingsFile(settingsStore(workingDir));
     workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
   });
 
@@ -2242,7 +2242,7 @@ describe("SlackMessagingBot attachments", () => {
 
   beforeEach(() => {
     workingDir = mkdtempSync(join(tmpdir(), "mikan-slack-attachments-"));
-    createGlobalSettingsFile(workingDir);
+    createGlobalSettingsFile(settingsStore(workingDir));
     workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
   });
 

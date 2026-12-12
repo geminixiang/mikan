@@ -1,3 +1,4 @@
+import type { OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { McpServerConfig } from "../harness/types.js";
 export type SlackAutoReplyMode = "off" | "on" | "jev";
@@ -24,3 +25,8 @@ export interface OnboardLlmChoice {
 }
 
 export type SettingsApplyResult = { ok: true; runtimeSwitched: boolean | null } | { ok: false };
+
+export interface SettingsStore {
+  readonly stateDir: string;
+  readonly files: OwnedFileRead & OwnedFileWrite;
+}

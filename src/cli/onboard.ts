@@ -4,6 +4,8 @@ import * as prompts from "@clack/prompts";
 import { ENV_MANIFEST, envSetReport, readEnv } from "../env-manifest.js";
 type InspectOperatorSettings = () => Readonly<{ exists: boolean; displayPath: string }>;
 import { createGlobalSettingsFile } from "../settings/index.js";
+
+type SettingsStore = Parameters<typeof createGlobalSettingsFile>[0];
 import type { OnboardLlmChoice } from "../settings/types.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import {
@@ -248,7 +250,7 @@ function rewriteEnvLine(line: string, pending: Map<string, string>): string {
 }
 
 export async function runOnboardWizard(
-  stateDir: string,
+  settings: SettingsStore,
   inspect: InspectOperatorSettings,
   io: OnboardIo,
   paths?: { envFilePath?: string },
@@ -270,7 +272,7 @@ export async function runOnboardWizard(
   }
   const { slackApp } = adapter;
   try {
-    const code = await finishOnboarding({ stateDir, inspect, io, env, adapter, paths });
+    const code = await finishOnboarding({ settings, inspect, io, env, adapter, paths });
     if (code !== 0) await discardSlackApp(io, apps, slackApp);
     return code;
   } catch (error) {
@@ -290,7 +292,7 @@ async function discardSlackApp(
 }
 
 interface FinishOnboardingOptions {
-  stateDir: string;
+  settings: SettingsStore;
   inspect: InspectOperatorSettings;
   io: OnboardIo;
   env: Record<string, string>;
@@ -298,13 +300,14 @@ interface FinishOnboardingOptions {
   paths?: { envFilePath?: string };
 }
 async function finishOnboarding({
-  stateDir,
+  settings,
   inspect,
   io,
   env,
   adapter: { githubRepos, slackApp },
   paths,
 }: FinishOnboardingOptions): Promise<number> {
+  const { stateDir } = settings;
   const { displayPath: settingsPath } = inspect();
   const { llm, modelsJson } = await askLlm(io, env);
   const sandboxSpec = await askSandboxSpec(io);
@@ -325,7 +328,7 @@ async function finishOnboarding({
   }
 
   if (inspect().exists) throw new Error("Settings already exist; onboarding stopped");
-  createGlobalSettingsFile(stateDir, { llm, githubRepos });
+  createGlobalSettingsFile(settings, { llm, githubRepos });
   io.print(`\nWrote ${settingsPath}`);
 
   if (slackApp) {
@@ -366,12 +369,13 @@ async function finishOnboarding({
 }
 
 export async function runOnboardCommand(
-  stateDir: string,
+  settings: SettingsStore,
   inspect: InspectOperatorSettings,
 ): Promise<number> {
+  const { stateDir } = settings;
   inspect();
   if (!process.stdin.isTTY) {
-    const settingsPath = createGlobalSettingsFile(stateDir);
+    const settingsPath = createGlobalSettingsFile(settings);
     console.log(`Created global settings at ${settingsPath}`);
     console.log(
       `Review the file, then start mikan (workspace defaults to ${join(stateDir, "workspace")}).`,
@@ -381,7 +385,7 @@ export async function runOnboardCommand(
   prompts.intro("Mikan setup · arrows to choose · Esc / Ctrl+C to cancel");
   const io = terminalIo();
   try {
-    const code = await runOnboardWizard(stateDir, inspect, io);
+    const code = await runOnboardWizard(settings, inspect, io);
     prompts.outro(code === 0 ? "Setup complete" : "Setup not saved");
     return code;
   } catch (err) {
