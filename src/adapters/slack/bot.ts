@@ -244,7 +244,7 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   readonly #liveMessages = new WeakMap<
-    SlackInput,
+    object,
     NonNullable<ReturnType<Parameters<NonNullable<SlackMessagingBotOptions["installIntake"]>>[0]>>
   >();
   readonly #withIntake:
@@ -823,7 +823,7 @@ export class SlackMessagingBot implements MessagingBot {
     return responder;
   }
 
-  private buildSlashCommandEvent(
+  #buildSlashCommandEvent(
     payload: {
       command: string;
       text?: string;
@@ -846,16 +846,17 @@ export class SlackMessagingBot implements MessagingBot {
       ? resolveSlackSessionKey(conversationId, threadTs)
       : conversationId;
 
-    this.#logToFile(conversationId, {
-      date: createdAt.toISOString(),
-      ts: eventTs,
-      user: payload.user_id,
-      userName,
-      text: commandText,
-      attachments: [],
-      isMessagingBot: false,
-      threadTs: threadTs || undefined,
-    });
+    if (isDirectMessage)
+      this.#logToFile(conversationId, {
+        date: createdAt.toISOString(),
+        ts: eventTs,
+        user: payload.user_id,
+        userName,
+        text: commandText,
+        attachments: [],
+        isMessagingBot: false,
+        threadTs: threadTs || undefined,
+      });
 
     const event: NativeEvent = {
       address: createOfficeAddress("slack", conversationId),
@@ -895,7 +896,7 @@ export class SlackMessagingBot implements MessagingBot {
       thread_ts?: string;
     },
   ): Promise<void> {
-    const { event, responder } = this.buildSlashCommandEvent(payload, {
+    const { event, responder } = this.#buildSlashCommandEvent(payload, {
       includeText: route.includeText,
       thread: route.thread,
       type: route.privateCommand
@@ -904,6 +905,33 @@ export class SlackMessagingBot implements MessagingBot {
           : ("private_command" as const)
         : undefined,
     });
+    if (event.conversationKind === "shared") {
+      if (!this.#publicReceipt || !this.#withIntake || !this.teamId || !payload.trigger_id?.trim())
+        return;
+      const actual = Object.freeze({});
+      this.#liveMessages.set(
+        actual,
+        Object.freeze({
+          command: true,
+          installation: this.teamId,
+          channel: payload.channel_id,
+          ts: event.ts,
+          thread: event.thread_ts,
+          text: event.text,
+          user: payload.user_id,
+          userName: payload.user_name ?? this.getUser(payload.user_id)?.userName,
+          files: Object.freeze([]),
+          bot: false,
+        }),
+      );
+      try {
+        await this.#withIntake(actual, async (scope) => {
+          scope.append();
+        });
+      } finally {
+        this.#liveMessages.delete(actual);
+      }
+    }
     const commit = this.#publicReceipt?.({
       conversation: payload.channel_id,
       thread: event.thread_ts,

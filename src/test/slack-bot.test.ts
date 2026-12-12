@@ -549,16 +549,48 @@ describe("SlackMessagingBot slash commands", () => {
     });
   });
 
+  test("a shared slash command cannot append or dispatch into another installation's office", async () => {
+    const channel = "C123";
+    const office = workspace.office(createOfficeAddress("slack", channel));
+    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    expect(
+      registry.nativeIngress(() => ({
+        kind: "shared" as const,
+        platform: "slack",
+        conversation: channel,
+        installation: "other-team",
+        nativeId: "prior-message",
+      }))({}),
+    ).toBeDefined();
+    const handler = makeHandler();
+    const { socket } = await startSlackHarness({ handler, workspace });
+    await socket.deliver("slash_commands", {
+      body: { command: "/pi-model", text: "example/model", channel_id: channel, user_id: alice.id },
+      ack: makeAck(),
+    });
+    expect(existsSync(office.logPath)).toBe(false);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+
   test("/pi-model in a shared channel routes to command handling ephemerally", async () => {
     const handler = makeHandler();
     handler.handleEvent = vi.fn(async (_event, _bot, context) => {
       await context.responder.respond("model status");
     });
 
+    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
     const { web, socket } = await startSlackHarness({
       handler,
       workspace,
       members: [alice],
+      installIntake(lookup) {
+        const enter = registry.installSlackIntake(lookup);
+        return (actual, consume) =>
+          enter(actual, (scope) => {
+            expect(() => scope.readRecent()).toThrow();
+            return consume(scope);
+          });
+      },
     });
 
     await socket.deliver("slash_commands", {
@@ -580,6 +612,8 @@ describe("SlackMessagingBot slash commands", () => {
       sessionKey: "C123",
       text: "/pi-model faux/faux-1",
     });
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    expect(readFileSync(office.logPath, "utf8")).toContain("/pi-model faux/faux-1");
     expect(web.chat.postEphemeral).toHaveBeenCalledWith({
       channel: "C123",
       user: "U123",

@@ -44,6 +44,7 @@ interface HistoryListing {
   }[];
 }
 interface LiveIntakeMessage {
+  command?: true;
   botId?: string;
   appId?: string;
   subtype?: string;
@@ -60,9 +61,9 @@ interface LiveIntakeMessage {
 }
 export interface SlackMessagingBotOptions {
   installIntake?: (
-    lookup: (actual: SlackInput) => LiveIntakeMessage | undefined,
+    lookup: (actual: object) => LiveIntakeMessage | undefined,
   ) => <T>(
-    actual: SlackInput,
+    actual: object,
     decide: (scope: { append(): void; readRecent(): readonly RecentLine[] }) => Promise<T>,
   ) => Promise<T>;
   installHistory?: (

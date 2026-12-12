@@ -3,6 +3,7 @@ import { pinOfficeChat } from "./chat-file.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 
 interface SlackReceipt {
+  readonly command?: true;
   readonly installation: string;
   readonly channel: string;
   readonly ts: string;
@@ -102,6 +103,7 @@ export function slackIntakeChat(
               },
               readRecent() {
                 check(arguments.length);
+                if (receipt.command) throw new Error("A command cannot read chat history");
                 return recent(file, receipt);
               },
             }),
