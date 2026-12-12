@@ -10,6 +10,9 @@ import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
+import { createConversationRuntime } from "../runtime/conversation-runtime.js";
+import { runtimeServices } from "./runtime-services.js";
+import type { BindNoticeTarget, ConversationMessage, QueueOutcome } from "../runtime/types.js";
 import { SessionStore } from "../sessions/session-store.js";
 
 let dir: string;
@@ -76,6 +79,94 @@ async function interrupt(env: ReturnType<typeof setup>, keys: readonly string[])
   await Promise.all(pending.map(({ run }) => run));
 }
 
+test.each(["accepted", "full", "closed"] as const)(
+  "ready queue %s cannot substitute a Slack continuation or reply",
+  async (outcome) => {
+    const env = setup();
+    env.office.ensure();
+    const key = "C123:1.000001";
+    await interrupt(env, [key]);
+    const workspace = createWorkspace({
+      root: join(dir, "workspace"),
+      stateDir: join(dir, "state"),
+    });
+    const commits: (() => Promise<void>)[] = [],
+      messages: ConversationMessage[] = [],
+      replies: string[] = [];
+    let ready = async () => {};
+    const bind: BindNoticeTarget = (inspect) => (actual) => {
+      const route = inspect(actual);
+      if (!route) return;
+      return {
+        kind: "shared",
+        offer(commit) {
+          commits.push(commit);
+          return outcome;
+        },
+        reply: async (text) => {
+          replies.push(route.sessionKey + ":" + text);
+        },
+      };
+    };
+    let admissions = 0;
+    const options = {
+      workspace,
+      ...runtimeServices(workspace.stateDir),
+      models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
+      slackStartup: {
+        bind,
+        install(fn: () => Promise<void>) {
+          ready = fn;
+        },
+        admit(_id: string, offer: () => QueueOutcome) {
+          const result = offer();
+          if (result === "accepted") admissions++;
+          return result;
+        },
+      },
+    };
+    const runtime = createConversationRuntime({
+      ...options,
+      runnerFactory: async () => ({
+        compact: async () => {
+          throw Error();
+        },
+        abort: () => {},
+        dispose: async () => {},
+        syncChatHistory: async () => {
+          throw Error("not transcript only");
+        },
+        run: async (message, responder) => {
+          messages.push(message);
+          await responder.respond("answer");
+          return { stopReason: "stop" };
+        },
+      }),
+    });
+    try {
+      await ready();
+      expect(commits).toHaveLength(1);
+      await Reflect.apply(commits[0]!, undefined, [{ sessionKey: "foreign" }]);
+      expect(messages).toEqual([]);
+      await commits[0]!();
+      await commits[0]!();
+      if (outcome === "accepted") {
+        expect(messages).toHaveLength(1);
+        expect(messages[0]).toMatchObject({
+          address: env.office.address,
+          sessionKey: key,
+          threadTs: "1.000001",
+        });
+        expect(messages[0]?.personal).toBeUndefined();
+        expect(messages[0]?.taskFence).toBeUndefined();
+        expect(replies).toEqual([key + ":answer"]);
+      } else expect(messages).toEqual([]);
+      expect(admissions).toBe(outcome === "accepted" ? 1 : 0);
+    } finally {
+      await runtime.shutdown();
+    }
+  },
+);
 test("a run interrupted by a close continues in the same turn after reopening", async () => {
   const env = setup();
   await interrupt(env, ["C123:1.000001"]);

@@ -9,7 +9,10 @@ import type { PublicInput } from "../runtime/types.js";
 import type { PublicOccurrence } from "../adapters/types.js";
 import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
 
-function fixture(claim: (key: string) => boolean = () => true) {
+function fixture(
+  claim: (key: string) => boolean = () => true,
+  platform: "slack" | "github" = "slack",
+) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
   const handles: PublicOccurrence[] = [];
@@ -22,7 +25,7 @@ function fixture(claim: (key: string) => boolean = () => true) {
     getMessagingInfo: () => ({ name: "slack", channels: [], users: [], formattingGuide: "" }),
   };
   const bind = connectPublicListener(
-    "slack",
+    platform,
     (source) =>
       (reopen = bindPublicRun<PublicOccurrence>(
         (handle) => {
@@ -33,6 +36,7 @@ function fixture(claim: (key: string) => boolean = () => true) {
           dispatched.push(turn);
         },
         claim,
+        new Set(["triage"] as const),
       )),
     () => "T1",
   );
@@ -62,6 +66,25 @@ function fixture(claim: (key: string) => boolean = () => true) {
   };
   return { receipt, dispatched, handles, reopen };
 }
+test.each(["github", "slack"] as const)(
+  "dispatched %s presentation follows verified office, not the supplied bot",
+  async (platform) => {
+    const f = fixture(undefined, platform);
+    await f.receipt("GH_acme_widgets_17", "")();
+    const info = f.dispatched[0]!.context.platform;
+    if (platform === "slack") {
+      expect(info.formattingGuide).not.toContain("github_review_reply");
+      return;
+    }
+    expect(info.formattingGuide).toContain("acme/widgets#17");
+    expect(info.formattingGuide).toContain("github_review_reply");
+    expect(info.formattingGuide).toContain("comment_id");
+    expect(info.formattingGuide).toContain("no GitHub credentials");
+    expect(info.formattingGuide).toContain("github_issue");
+    expect(info.formattingGuide).not.toContain("github_pr");
+    expect(info.diagnostics?.showUsageSummary).toBe(false);
+  },
+);
 test("a queued public occurrence rejects forged, retained, and cross-office handles", async () => {
   const { receipt, handles, dispatched, reopen } = fixture();
   const first = receipt("C1", "1"),
