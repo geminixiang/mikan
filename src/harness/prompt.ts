@@ -278,7 +278,7 @@ grep '"userName":"mario"' log.jsonl | tail -20 | jq -c '{date: .date[0:19], text
 ## Tools
 A tool result saying the tool was interrupted means the service restarted during it: check what it already did, rerun it if that is safe, and finish the request.
 - bash: Run shell commands (primary tool). Install packages as needed.
-- bash_background: Start a command that takes minutes and get a message here when it exits
+- When start_job is available, use it for a detached command; its completion is delivered in the originating DM.
 - read: Read files
 - write: Create/overwrite files
 - edit: Surgical file edits

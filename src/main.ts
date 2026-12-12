@@ -586,7 +586,6 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     retireEngine: journal.retireEngine,
     personalTools: personalSelections.tools,
     eventScheduler: () => eventScheduler,
-    backgroundJobs,
     provisioner,
     sessionViewTokenStore,
     desktopTokenStore,

@@ -752,7 +752,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       office: this.options.workspace.office(options.address),
       trustModel: options.trustModel,
       eventScheduler: this.options.eventScheduler?.(),
-      backgroundJobs: this.options.backgroundJobs,
       threadSessionName: buildThreadSessionName(sessionScope.threadRootMessage),
       signal,
       provisioner: this.options.provisioner,

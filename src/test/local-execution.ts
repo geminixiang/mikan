@@ -11,7 +11,6 @@ export function localExecution(workspace: Workspace): RunnerExecutionContext {
   let env: NodeExecutionEnv | undefined;
   return {
     env: () => env,
-    jobEnv: () => env,
     resolveForRun: async (context) => {
       const office = workspace.office(context.address);
       env = new NodeExecutionEnv({ cwd: office.dir });

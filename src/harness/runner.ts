@@ -62,16 +62,13 @@ function createRunnerExecutionContext(
 ): RunnerExecutionContext {
   const resolver = new ActorExecutionResolver(provisioner, workspace);
   let env: ExecutionEnv | undefined;
-  let jobEnv: (() => ExecutionEnv) | undefined;
   let release = noRelease;
   return {
     env: () => env,
-    jobEnv: () => jobEnv?.(),
     async resolveForRun(context) {
       release();
       const decision = await resolver.resolve(context);
       env = decision.env;
-      jobEnv = decision.jobEnv;
       release = decision.release;
       return {
         pathContext: decision.pathContext,
@@ -545,7 +542,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
 
   const execution =
     options.execution ?? createRunnerExecutionContext(provisioner, office.workspace);
-  const toolContext: MikanToolContext = { env: execution.env, jobEnv: execution.jobEnv };
+  const toolContext: MikanToolContext = { env: execution.env };
 
   const modelRegistry = options.models;
   if (modelRegistry.getError()) {
@@ -564,7 +561,6 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
       getApiKey: () => modelRegistry.getApiKeyForProvider(model.provider),
       outputDir: office.dir,
     },
-    options.backgroundJobs ? { sink: options.backgroundJobs, office } : undefined,
   );
 
   const sessionManager = await openRunnerSessionManager({

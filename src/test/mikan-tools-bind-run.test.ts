@@ -31,11 +31,7 @@ function eventStore(): EventStore {
 function boundAttachTool(uploadFile: ConversationResponder["uploadFile"]) {
   root = mkdtempSync(join(tmpdir(), "mikan-bind-run-"));
   const env = new NodeExecutionEnv({ cwd: root });
-  const { tools, bindRun } = createMikanTools(
-    { env: () => env, jobEnv: () => env },
-    eventStore(),
-    {},
-  );
+  const { tools, bindRun } = createMikanTools({ env: () => env }, eventStore(), {});
   bindRun({
     message: { address, sessionKey: "C1", conversationKind: "shared", userId: "U1" },
     responder: { uploadFile } as Pick<ConversationResponder, "uploadFile"> as ConversationResponder,

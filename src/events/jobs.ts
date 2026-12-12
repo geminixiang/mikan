@@ -28,8 +28,8 @@ interface BackgroundJobsOptions {
   now?: () => number;
 }
 
-export const JOBS_DIR_NAME = ".jobs";
-export const JOB_LIMIT_MS = 2 * 60 * 60 * 1000;
+const JOBS_DIR_NAME = ".jobs";
+const JOB_LIMIT_MS = 2 * 60 * 60 * 1000;
 const JOB_NOTICE_COMMAND_CHARS = 200;
 const POLL_INTERVAL_MS = 1000;
 const DELIVERED_RECORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -73,7 +73,7 @@ function jobRecordsPath(office: Office): string {
   return join(office.stateDir, "jobs.json");
 }
 
-export function formatJobDuration(ms: number): string {
+function formatJobDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);

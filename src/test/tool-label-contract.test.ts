@@ -40,14 +40,9 @@ function mockEventStore(): EventStore {
 const EXEMPT_TOOL_NAMES = new Set(["event", "read", "write", "edit", "bash"]);
 
 function assembledTools() {
-  return createMikanTools(
-    { env: () => undefined, jobEnv: () => undefined },
-    mockEventStore(),
-    {},
-    [createGithubToolPack(mockGithubOps(), new Set(["triage", "push"]))],
-    undefined,
-    { sink: { register: vi.fn(), forget: vi.fn() }, office: workspace.office(address) },
-  ).tools;
+  return createMikanTools({ env: () => undefined }, mockEventStore(), {}, [
+    createGithubToolPack(mockGithubOps(), new Set(["triage", "push"])),
+  ]).tools;
 }
 
 function rootProblem(schema: unknown): string | undefined {
@@ -81,22 +76,24 @@ describe("every provider-facing tool schema has an object root", () => {
 });
 
 describe("tools that need a host capability", () => {
-  test("bash_background is offered only when the runner is given a job sink", () => {
-    const { tools } = createMikanTools(
-      { env: () => undefined, jobEnv: () => undefined },
+  test("a runner cannot expose a guest-file launcher even when supplied a legacy job sink", () => {
+    const { tools } = Reflect.apply(createMikanTools, undefined, [
+      { env: () => undefined },
       mockEventStore(),
       {},
       [],
-    );
-    expect(tools.map((tool) => tool.name)).not.toContain("bash_background");
-    expect(assembledTools().map((tool) => tool.name)).toContain("bash_background");
+      undefined,
+      { sink: { register: vi.fn(), forget: vi.fn() }, office: workspace.office(address) },
+    ]);
+    expect(tools.map((tool: { name: string }) => tool.name)).not.toContain("bash_background");
+    expect(assembledTools().map((tool) => tool.name)).not.toContain("bash_background");
   });
 });
 
 describe("every agent-facing tool requires a label parameter", () => {
   test("across the full assembled tool list, including the GitHub platform pack", () => {
     const tools = assembledTools();
-    expect(tools.map((tool) => tool.name)).toContain("bash_background");
+    expect(tools.map((tool) => tool.name)).not.toContain("start_job");
 
     const missing: string[] = [];
     for (const tool of tools) {

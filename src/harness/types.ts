@@ -19,7 +19,7 @@ import type { TextContent } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import type { SessionStore } from "../sessions/session-store.js";
 import type { ConversationMessage, PlatformTrustModel } from "../runtime/types.js";
-import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
+import type { EventScheduleSink } from "../events/types.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { SandboxResourceController } from "../sandbox/types.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
@@ -92,7 +92,6 @@ export interface UsageReportContext {
 
 export interface RunnerExecutionContext {
   env(): ExecutionEnv | undefined;
-  jobEnv(): ExecutionEnv | undefined;
   resolveForRun(context: ActorContext): Promise<{
     pathContext: RuntimePathContext;
     projection: WorkspaceProjection;
@@ -261,7 +260,6 @@ export interface SubagentHost {
 
 export interface MikanToolContext {
   env(): ExecutionEnv | undefined;
-  jobEnv(): ExecutionEnv | undefined;
   subagents?: SubagentHost;
 }
 
@@ -371,7 +369,6 @@ export interface CreateRunnerOptions {
   office: Office;
   trustModel: PlatformTrustModel;
   eventScheduler?: EventScheduleSink;
-  backgroundJobs?: BackgroundJobSink;
   threadSessionName?: string;
   signal?: AbortSignal;
   provisioner?: DockerContainerManager;

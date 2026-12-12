@@ -73,7 +73,7 @@ export class ActorExecutionResolver {
         globalKnowledgeReadOnly: true,
       },
     };
-    return { pathContext, projection, env: officeEnv(), jobEnv: officeEnv, release: () => {} };
+    return { pathContext, projection, env: officeEnv(), release: () => {} };
   }
   async prepare(context: Pick<LaunchActor, "projection" | "address">) {
     const launch = this.launch(context);

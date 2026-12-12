@@ -47,7 +47,7 @@ function setup() {
       models,
       sessionStore: store,
       tools,
-      toolContext: { env: () => env, jobEnv: () => env },
+      toolContext: { env: () => env },
       thinkingLevel: "off",
       systemPrompt: "prompt",
       settings: { compaction: { enabled: false } },
