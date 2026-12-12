@@ -1,5 +1,5 @@
 import { observeNotices, type NoticeBot } from "./notice-observer.js";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -170,6 +170,36 @@ describe("EventScheduler", () => {
     );
     scheduler.stop();
   });
+
+  test.each(["live", "restored"])(
+    "a replaced %s registration neither fires nor deletes the replacement",
+    async (mode) => {
+      vi.useFakeTimers();
+      const { bot, enqueueEvent } = makeMessagingBot("slack");
+      const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+      const own = office("slack", "D1");
+      const store = new OfficeEventStore(own, mode === "live" ? scheduler : undefined);
+      const { path } = await store.create("later.json", {
+        type: "one-shot",
+        platform: "slack",
+        conversationId: "D1",
+        text: "old",
+        at: new Date(Date.now() + 1000).toISOString(),
+      });
+      if (mode === "restored") scheduler.start();
+      const replacement = JSON.stringify({
+        type: "immediate",
+        platform: "slack",
+        conversationId: "D1",
+        text: "new",
+      });
+      writeFileSync(path, replacement);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(enqueueEvent).not.toHaveBeenCalled();
+      expect(readFileSync(path, "utf8")).toBe(replacement);
+      scheduler.stop();
+    },
+  );
 
   test("stop cancels every pending timer and cron", async () => {
     vi.useFakeTimers();
