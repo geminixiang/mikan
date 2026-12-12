@@ -56,6 +56,9 @@ function barrier() {
 }
 interface DeliveryFixture {
   dir?: string;
+  displayName?: string;
+  rejectScopedBearer?: boolean;
+  remote?: { scope?: string; completed: boolean; deletes: number };
   beforeSend?(): void;
   initiationFailure?: Response;
   otherDM?: boolean;
@@ -81,6 +84,34 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const calls: { path: string; body: string }[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
+    const remote = delivery.remote;
+    if (
+      delivery.rejectScopedBearer &&
+      path === "/mcp" &&
+      new Headers(init?.headers).get("authorization")?.startsWith("Bearer oct_runtime-")
+    )
+      return new Response(null, { status: 401 });
+    if (remote && path === "/v1/connections")
+      return Response.json({
+        success: true,
+        data: remote.completed
+          ? [
+              {
+                id: "verified",
+                alias: "verified-alias",
+                scope: remote.scope,
+                service,
+                providerAccountId: identity,
+              },
+            ]
+          : [],
+      });
+    if (remote && path === "/api/connections/" + service && init?.method === "DELETE") {
+      expect(JSON.parse(String(init.body)).connectionName).toBe("verified-alias");
+      remote.deletes++;
+      remote.completed = false;
+      return Response.json({ configured: false });
+    }
     if (
       path === "/v1/connections" ||
       path === "/v1/actions" ||
@@ -96,9 +127,12 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     }
     expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${adminToken}`);
     const data = (v: object) => Response.json({ success: true, data: v });
-    if (init?.method === "POST") ownerScope = JSON.parse(String(init.body)).scope;
+    if (init?.method === "POST") {
+      ownerScope = JSON.parse(String(init.body)).scope;
+      if (remote) remote.scope = ownerScope;
+    }
     const detail = {
-      scope: ownerScope,
+      scope: remote?.scope ?? ownerScope,
       id: "verified",
       alias: "verified-alias",
       authType: ["openai", "gemini", "vercel", "anthropic", "openrouter"].includes(service)
@@ -107,7 +141,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       service,
       status: "active",
       providerAccountId: identity ?? "fixture-principal",
-      displayName: identity ?? "OpenAI API Key",
+      displayName: delivery.displayName ?? identity ?? "OpenAI API Key",
     };
     if (path === `/v1/connections/${service}/connect/api-key`) {
       if (lost) throw new Error("uncertain");
@@ -127,7 +161,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       return new Response("private provider detail", { status: statusCode });
     if (path === "/v1/connection-requests/req-one" || path === "/v1/connection-requests/req-two")
       return data({
-        status: pollStatus,
+        status: remote ? (remote.completed ? "connected" : "initiated") : pollStatus,
         service,
         connectionRequestId: path.split("/").at(-1),
         appId: "verified",
@@ -202,9 +236,17 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     claimEffect: () => undefined,
   };
   const kernel = await mountPersonalVault({ ...opts, issueLinkToken: issueTestLink });
-  onTestFinished(() => kernel.close());
+  let closed = false;
+  const close = async () => {
+    if (!closed) {
+      closed = true;
+      await kernel.close();
+    }
+  };
+  onTestFinished(close);
   return {
     stateDir,
+    close,
     confirm: async (user: string, code: string) => {
       active = user;
       action = "confirm";
@@ -434,6 +476,68 @@ test("expired and already-used pages give no-store recovery without replaying a 
   }
   expect(f.calls.filter((c) => c.path.endsWith("/api-key"))).toHaveLength(1);
 });
+test.each(["opaque-principal-1", "opaque-principal-2"])(
+  "display text is not account evidence for %s",
+  async (principal) => {
+    const f = await setup("sentry", principal, { displayName: "presentation@example.com" });
+    await f.page(await f.link(), "");
+    f.advance(2100);
+    await f.poll();
+    expect(f.notices.join(" ")).not.toContain("presentation@example.com");
+    expect(f.notices.join(" ")).toMatch(/identity not reported/i);
+    expect(f.linked()).toBe(0);
+  },
+);
+test("refused scoped bearer cannot activate or announce a ready grant", async () => {
+  const f = await setup("openai", "owner@example.com", { rejectScopedBearer: true });
+  await f.page(await f.link(), "apiKey=fixture");
+  await confirmLatest(f);
+  expect(f.linked()).toBe(0);
+  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
+});
+test("disconnect during ready route lookup suppresses stale success", async () => {
+  const entered = barrier(),
+    resume = barrier();
+  let hold = false;
+  const f = await setup("openai", "owner@example.com", {
+    otherDM: true,
+    async locatingOther() {
+      if (hold) {
+        entered.resolve();
+        await resume.promise;
+      }
+    },
+  });
+  f.switchDM();
+  await f.page(await f.link(), "apiKey=fixture");
+  hold = true;
+  const confirm = confirmLatest(f, "other");
+  await entered.promise;
+  try {
+    await f.forget();
+  } finally {
+    resume.resolve();
+    await confirm;
+  }
+  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
+});
+test.each([true, false])(
+  "restart recognizes a callback stored while offline; forgotten=%s",
+  async (forgotten) => {
+    const remote = { completed: false, deletes: 0 };
+    const f = await setup("sentry", "owner@example.com", { remote });
+    await f.page(await f.link(), "");
+    if (forgotten) await f.forget();
+    await f.close();
+    remote.completed = true;
+    const next = await setup("sentry", "owner@example.com", { dir: f.stateDir, remote });
+    next.advance(2100);
+    await next.poll();
+    expect(remote.deletes).toBe(forgotten ? 1 : 0);
+    expect(next.linked()).toBe(0);
+    if (!forgotten) expect(next.notices.join(" ")).toMatch(/confirm sentry/i);
+  },
+);
 test("OAuth initiation rejection returns only a safe reason to the verified command receipt", async () => {
   const f = await setup("github", undefined, {
     initiationFailure: Response.json(
@@ -625,7 +729,7 @@ test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
       },
     ]);
     expect(f.notices).toEqual([
-      `owner: Cannot verify an account name for ${service === "openai" ? "OpenAI" : service}. Do not confirm it; send /login forget ${service} and reconnect with a verifiable account.`,
+      `owner: Account connected (identity not reported) for ${service === "openai" ? "OpenAI" : service}. Personal access is not active; send /login forget ${service} and reconnect with a verifiable account.`,
     ]);
   },
 );

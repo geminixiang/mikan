@@ -64,6 +64,37 @@ test.each(["unknown token", "unknown connection", "unconfirmed revoke"])(
     await expect(bindOpenConnector({ ...options, currentGrant: () => alice })).rejects.toThrow();
   },
 );
+test.each(["/mcp", "/v1/actions", "/v1/git/"])(
+  "post-mint drift on %s denies first bind and revokes the bearer",
+  async (route) => {
+    for (const invalid of [false, true]) {
+      const { options, fetch, oc } = await setup();
+      let live = false,
+        revoked = false;
+      fetch.mockImplementation(async (u, init) => {
+        const req = new Request(u, init),
+          p = new URL(req.url).pathname,
+          auth = req.headers.get("authorization");
+        if (
+          live &&
+          p.startsWith(route) &&
+          (invalid ? auth?.startsWith("Bearer oct_invalid-") : !auth)
+        )
+          return new Response(null, { status: 200 });
+        const r = await oc.fetch(req);
+        if (p === "/api/runtime-tokens" && req.method === "POST") live = true;
+        if (req.method === "DELETE" && p.startsWith("/api/runtime-tokens/")) {
+          live = false;
+          revoked = true;
+        }
+        return r;
+      });
+      await expect(bindOpenConnector({ ...options, currentGrant: () => alice })).rejects.toThrow();
+      expect(revoked).toBe(true);
+      expect(oc.dispatches).toEqual([]);
+    }
+  },
+);
 async function setup() {
   const oc = openConnectorFixture();
   let lastBearer = "";

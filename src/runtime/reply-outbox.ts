@@ -39,7 +39,7 @@ export function enqueueReply(db: DatabaseSync, id: string, target: OutboundReply
   );
 }
 interface NoticePort {
-  next(): { id: string; text: string; destination: OutboundReply } | undefined;
+  next(): { id: string; text: string; destination: OutboundReply; current(): boolean } | undefined;
   ack(id: string): void;
 }
 async function originalReply(
@@ -81,6 +81,11 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
           try {
             const native = route(platform, installation);
             const reply = native && (await originalReply(native, office, thread, occurrence, peer));
+            if (closed) return;
+            if (!notice.current()) {
+              port.ack(notice.id);
+              continue;
+            }
             if (!reply) {
               retryLater();
               continue;

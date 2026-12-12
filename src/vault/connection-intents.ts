@@ -57,12 +57,7 @@ function verifiedConnection(data: unknown, service: string, ownerScope: string) 
     typeof account === "string" &&
     /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(account) &&
     !/^\d+$/.test(account);
-  const identity =
-    email(account) || login
-      ? String(account)
-      : email(data.displayName)
-        ? data.displayName
-        : undefined;
+  const identity = email(account) || login ? String(account) : undefined;
   return {
     id: data.id,
     alias: data.alias,
@@ -192,6 +187,25 @@ function bindStart({
     }
   };
 }
+async function readCompletion(request: BoundRequest) {
+  const { db, nonce, binding, service, admin, current } = request;
+  if (!current()) return;
+  const row = db
+    .prepare("SELECT request,until,proof FROM requests WHERE nonce=? AND binding=?")
+    .get(nonce, binding);
+  if (
+    !row ||
+    !safeId(row.request) ||
+    typeof row.until !== "number" ||
+    row.proof !== request.proof(row.request, row.until)
+  )
+    return;
+  const r = await envelope(await admin("/v1/connection-requests/" + row.request, "GET"));
+  if (!current() || r?.connectionRequestId !== row.request || r.service !== service) return;
+  if (r.status === "failed" || r.status === "expired") return { terminal: true as const };
+  if (r.status === "connected" && safeId(r.appId)) return { id: r.appId, expiresAt: row.until };
+  return undefined;
+}
 type PollStatus = "waiting" | "denied" | "expired" | "unavailable" | "unverified";
 function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }: BoundRequest) {
   return async function poll() {
@@ -303,6 +317,7 @@ export function openConnectionIntents(options: Options, fence?: AbortSignal) {
             .digest("base64url"),
       };
       return Object.freeze({
+        completion: () => readCompletion(request),
         start: bindStart(request),
         poll: bindPoll(request),
         async createWithKey(apiKey: string) {

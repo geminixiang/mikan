@@ -34,7 +34,7 @@ interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
     alias: string;
     service: string;
     principal: string;
-  }) => boolean;
+  }) => boolean | Promise<boolean>;
   journalFiles: Parameters<typeof mintJournal>[0];
 }
 
@@ -439,6 +439,7 @@ async function mintScopedToken(
       !Array.isArray(probe.result.tools)
     )
       throw Error("OpenConnector did not accept the scoped runtime token");
+    await endpoint.checkAuthentication();
     return {
       record,
       revoke: () => revoke(id),
@@ -496,7 +497,7 @@ async function checkConnectionInventory(
       alias: r.alias,
       principal: r.providerAccountId,
     };
-    if (!owns?.(record)) throw Error("OpenConnector has unknown stored connections");
+    if (!(await owns?.(record))) throw Error("OpenConnector has unknown stored connections");
     rows.push(record);
     ids.add(r.id);
   }
