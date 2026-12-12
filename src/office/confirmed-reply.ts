@@ -8,7 +8,8 @@ interface ConfirmedReplyOptions {
   check: () => void;
   user: string;
   displayName?: string;
-  replyTo: string;
+  replyTo?: string;
+  suggestions?: readonly string[];
   sessionKey: string;
   threadTs?: string;
 }
@@ -23,6 +24,7 @@ export function confirmedReply({
   replyTo,
   sessionKey,
   threadTs,
+  suggestions,
 }: ConfirmedReplyOptions) {
   return Object.freeze({
     id,
@@ -43,6 +45,7 @@ export function confirmedReply({
             text,
             isMessagingBot: true,
             replyTo,
+            suggestions,
             sessionKey,
           }) + "\n",
         );

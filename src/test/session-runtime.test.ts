@@ -354,7 +354,6 @@ describe("ConversationRuntime handleEvent", () => {
       postInThread: vi.fn(),
       postInThreadBlocks: vi.fn(),
       deleteMessage: vi.fn(),
-      logBotResponse: vi.fn(),
       tryReserveStreamStart: vi.fn(),
       startMessageStream: vi.fn(),
       appendMessageStream: vi.fn(),

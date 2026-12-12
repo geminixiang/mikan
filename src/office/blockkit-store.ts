@@ -3,6 +3,7 @@ import type { OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
 import type { OfficeAddress, Workspace } from "./types.js";
 import { officeFiles } from "./index.js";
 
+import { registerSlackReplyTarget } from "./slack-reply.js";
 interface StoreBinding {
   readonly installation: string;
   readonly channel: string;
@@ -35,22 +36,37 @@ function slackBlockKitStore(
 
 interface AdmittedFacts {
   readonly office: OfficeAddress;
+  readonly occurrence?: string;
+  readonly sessionKey?: string;
   readonly installation?: string;
   readonly threadId?: string;
 }
 
 export function openBlockKitStore(
   workspace: Workspace | undefined,
-  { office, installation, threadId }: AdmittedFacts,
+  { office, installation, threadId, occurrence, sessionKey }: AdmittedFacts,
+  identity: string | undefined,
   check: () => void,
 ) {
   check();
   if (!workspace || office.platform !== "slack" || !installation)
     throw new Error("No Slack Block Kit store for this work");
-  return slackBlockKitStore(officeFiles(workspace.office(office)).slackBlockKit, {
+  const store = slackBlockKitStore(officeFiles(workspace.office(office)).slackBlockKit, {
     installation,
     channel: office.conversationId,
     thread: threadId,
     check,
   });
+  return identity
+    ? registerSlackReplyTarget(store, {
+        workspace,
+        address: office,
+        installation,
+        thread: threadId,
+        identity,
+        occurrence,
+        sessionKey,
+        check,
+      })
+    : store;
 }

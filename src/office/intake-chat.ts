@@ -3,6 +3,7 @@ import { pinOfficeChat } from "./chat-file.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 
 import { slackRoutingSnapshot } from "../settings/index.js";
+import { registerSlackReplyTarget } from "./slack-reply.js";
 interface SlackReceipt {
   readonly control?: true;
   readonly interaction?: Readonly<Record<string, unknown>>;
@@ -111,22 +112,35 @@ export function slackIntakeChat(
       try {
         return await intake.run(actual, () =>
           decide(
-            Object.freeze({
-              routing: slackRoutingSnapshot(office),
-              append() {
-                check(arguments.length);
-                if (appended) throw new Error("Receipt already appended");
-                appended = true;
-                file.append(
-                  `${JSON.stringify({ date: receipt.date ?? new Date(Number(receipt.ts) * 1000).toISOString(), platform: receipt.interaction ? "slack" : undefined, slackInteraction: receipt.interaction, ts: receipt.ts, threadTs: receipt.thread, user: receipt.user, userName: receipt.userName, displayName: receipt.displayName, text: receipt.text, isMessagingBot: receipt.bot, botId: receipt.botId, appId: receipt.appId, subtype: receipt.subtype, attachments: receipt.files.map((name) => ({ name })) })}\n`,
-                );
+            registerSlackReplyTarget(
+              Object.freeze({
+                routing: slackRoutingSnapshot(office),
+                append() {
+                  check(arguments.length);
+                  if (appended) throw new Error("Receipt already appended");
+                  appended = true;
+                  file.append(
+                    `${JSON.stringify({ date: receipt.date ?? new Date(Number(receipt.ts) * 1000).toISOString(), platform: receipt.interaction ? "slack" : undefined, slackInteraction: receipt.interaction, ts: receipt.ts, threadTs: receipt.thread, user: receipt.user, userName: receipt.userName, displayName: receipt.displayName, text: receipt.text, isMessagingBot: receipt.bot, botId: receipt.botId, appId: receipt.appId, subtype: receipt.subtype, attachments: receipt.files.map((name) => ({ name })) })}\n`,
+                  );
+                },
+                readRecent() {
+                  check(arguments.length);
+                  if (receipt.control) throw new Error("A control cannot read chat history");
+                  return recent(file, receipt);
+                },
+              }),
+              {
+                workspace,
+                address,
+                identity: file.identity,
+                installation: receipt.installation,
+                occurrence: receipt.ts,
+                thread: receipt.thread,
+                check: () => {
+                  if (!current()) throw new Error("Inactive Slack reply");
+                },
               },
-              readRecent() {
-                check(arguments.length);
-                if (receipt.control) throw new Error("A control cannot read chat history");
-                return recent(file, receipt);
-              },
-            }),
+            ),
           ),
         );
       } finally {

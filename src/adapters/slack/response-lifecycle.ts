@@ -5,7 +5,12 @@ import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { splitText } from "../shared.js";
 import type { HandleTooLongInput } from "../types.js";
 import { buildMrkdwnContextBlock, italicizeLines } from "./bot.js";
-import type { SlackEvent, SlackAdapterSessionPlan, SlackResponderBot } from "./types.js";
+import type {
+  SlackAdapterOptions,
+  SlackEvent,
+  SlackAdapterSessionPlan,
+  SlackResponderBot,
+} from "./types.js";
 import { SLACK_ACTION_TS_PREFIX } from "./session.js";
 import { renderSlackBlocks } from "./blocks.js";
 import { normalizeSlackCurrencyBold } from "./markdown.js";
@@ -80,6 +85,7 @@ function needsCanonicalRender(text: string): boolean {
 }
 
 interface SlackResponseLifecycleOptions {
+  history: SlackAdapterOptions["history"];
   event: SlackEvent;
   slack: SlackResponderBot;
   sessionPlan: SlackAdapterSessionPlan;
@@ -98,6 +104,23 @@ class SlackResponseLifecycle {
 
   constructor(private readonly context: SlackResponseLifecycleOptions) {}
 
+  errorContext(responseId: string | null) {
+    const {
+      event,
+      sessionPlan: { sessionKey, rootTs, isThreaded },
+    } = this.context;
+    return {
+      platform: "slack",
+      conversationId: event.address.conversationId,
+      channelId: event.channel,
+      messageId: event.ts,
+      sessionKey,
+      responseMessageId: responseId,
+      threadTs: rootTs,
+      conversationKind: event.conversationKind,
+      isThreaded,
+    };
+  }
   private onAssistantStatusError(label: string, err: unknown): void {
     if (this.assistantStatusFailureWarned) return;
     this.assistantStatusFailureWarned = true;
@@ -186,19 +209,8 @@ class SlackResponseLifecycle {
   }
 
   async onFinish(text: string, responseId: string | null): Promise<void> {
-    const { event, replyInThread, sessionPlan, slack } = this.context;
-    if (responseId && text.trim()) {
-      slack.logBotResponse(
-        event.channel,
-        text,
-        responseId,
-        replyInThread ? sessionPlan.rootTs : undefined,
-        {
-          answer: { replyTo: event.ts, sessionKey: sessionPlan.sessionKey },
-          suggestions: this.shownSuggestions,
-        },
-      );
-    }
+    if (responseId && text.trim())
+      this.context.history?.finish(text, responseId, this.shownSuggestions);
     this.endStatus();
     await this.flushContinuation();
   }
@@ -265,7 +277,9 @@ export function createSlackResponseContext({
   slack,
   sessionPlan,
   replyMode,
+  history,
 }: {
+  history?: SlackAdapterOptions["history"];
   event: SlackEvent;
   slack: SlackResponderBot;
   sessionPlan: SlackAdapterSessionPlan;
@@ -279,9 +293,11 @@ export function createSlackResponseContext({
     slack,
     sessionPlan,
     replyInThread,
+    history,
     eventFilename,
   });
 
+  const post = history?.post ?? (<T>(send: () => Promise<T>) => send());
   const streamKind =
     replyInThread && rootTs && slack.tryReserveStreamStart() ? "native" : "buffered";
   const { responder } = createProgressiveRenderer({
@@ -297,34 +313,29 @@ export function createSlackResponseContext({
     stream:
       streamKind === "native"
         ? {
-            start: (text) => slack.startMessageStream(event.channel, text, rootTs, event.user),
+            start: (text) =>
+              post(() => slack.startMessageStream(event.channel, text, rootTs, event.user)),
             append: (id, delta) => slack.appendMessageStream(event.channel, id, delta),
             stop: (id) => slack.stopMessageStream(event.channel, id),
           }
         : undefined,
     needsCanonicalRender,
-    responseErrorContext: (responseId) => ({
-      platform: "slack",
-      conversationId: event.address.conversationId,
-      channelId: event.channel,
-      messageId: event.ts,
-      sessionKey: sessionPlan.sessionKey,
-      responseMessageId: responseId,
-      threadTs: rootTs,
-      conversationKind: event.conversationKind,
-      isThreaded,
-    }),
+    responseErrorContext: lifecycle.errorContext.bind(lifecycle),
     post: (text) =>
-      replyInThread && rootTs
-        ? slack.postInThread(event.channel, rootTs, text)
-        : slack.postMessage(event.channel, text),
+      post(() =>
+        replyInThread && rootTs
+          ? slack.postInThread(event.channel, rootTs, text)
+          : slack.postMessage(event.channel, text),
+      ),
     update: (id, text) => slack.updateMessage(event.channel, id, text),
     postExtra: (text, responseId) =>
       slack.postInThread(event.channel, responseId ?? rootTs ?? "", text),
     withSuggestions: (suggestions) => ({
       post: (text) =>
         lifecycle.sendWithSuggestions(suggestions, (shown) =>
-          slack.postMessage(event.channel, text, replyInThread ? rootTs : undefined, shown),
+          post(() =>
+            slack.postMessage(event.channel, text, replyInThread ? rootTs : undefined, shown),
+          ),
         ),
       update: (id, text) =>
         lifecycle.sendWithSuggestions(suggestions, (shown) =>

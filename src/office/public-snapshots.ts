@@ -374,6 +374,7 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
     }
   };
 }
+import { slackReplyTransport } from "./slack-reply.js";
 export function publicOfficeSnapshots(
   workspace: Workspace,
   install: Parameters<typeof storedOfficeRecords>[1],
@@ -408,6 +409,7 @@ export function publicOfficeSnapshots(
     },
     githubParticipation: githubParticipation(workspace, check),
     ...officeHistory(workspace, registry, check),
+    installSlackReply: slackReplyTransport(workspace),
     installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),
     installTelegramIntake: nativeIntake("telegram", workspace, intakeInstallation(registry, check)),
     installDiscordIntake: nativeIntake("discord", workspace, intakeInstallation(registry, check)),

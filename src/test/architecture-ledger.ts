@@ -30,14 +30,6 @@ export const LEDGER: LedgerCause[] = [
     ],
   },
   {
-    id: "office-chat",
-    milestone: "M1-c2",
-    lead: "8 · Office",
-    reason: "Callers read/write chat by passing office or raw log/attachment shape.",
-    exit: "Bound chat operations and safe attachment references; no host paths or raw store crossing.",
-    keys: ["import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog"],
-  },
-  {
     id: "c3-turn-reconstruction",
     milestone: "M2",
     lead: "C3 Pi",

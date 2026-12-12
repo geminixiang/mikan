@@ -13,6 +13,7 @@ export function createSlackResponder(
   });
   return createSlackResponseContext({
     event,
+    history: adapterOptions.history,
     slack,
     sessionPlan,
     replyMode: adapterOptions.replyMode ?? "top-level",

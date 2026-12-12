@@ -89,6 +89,13 @@ function commandSettingsAccess(
     });
   };
 }
+function admittedOfficeView(initial: OfficeFacts): OfficeView {
+  const address = Object.freeze({
+    platform: initial.office.platform,
+    conversationId: initial.office.conversationId,
+  });
+  return Object.freeze({ address, kind: initial.kind ?? "direct" });
+}
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
   storage?: StorageBinding,
@@ -99,11 +106,8 @@ export function connectOfficeRecords<RecordHandle extends object>(
   ): Promise<Awaited<T>> {
     const initial = lookup(record);
     if (!initial) throw new Error("No live office registration");
-    const address = Object.freeze({
-      platform: initial.office.platform,
-      conversationId: initial.office.conversationId,
-    });
-    const view = Object.freeze({ address, kind: initial.kind ?? "direct" });
+    const view = admittedOfficeView(initial);
+    const { address } = view;
     const projection = Object.freeze({}) as WorkspaceProjection;
     const handle = Object.freeze({}) as BoundSessionStorage;
     const invocation = { active: true };
@@ -157,7 +161,9 @@ export function connectOfficeRecords<RecordHandle extends object>(
                 return projection;
               },
               slackBlockKitStore: (...args: unknown[]) =>
-                openBlockKitStore(storage?.workspace, initial, () => check(args.length)),
+                openBlockKitStore(storage?.workspace, initial, chatFile?.identity, () =>
+                  check(args.length),
+                ),
             }),
           ),
         );

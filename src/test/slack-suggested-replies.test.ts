@@ -311,6 +311,8 @@ describe("suggested replies on Slack", () => {
     socket = new FakeSlackSocket();
     bot = new SlackMessagingBot(runtime, {
       connectPublic: publicTo(runtime),
+      installReplyHistory: publicOfficeSnapshots(workspace, installSessionStorage)
+        .installSlackReply,
       installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
       appToken: "test",
       botToken: "test",

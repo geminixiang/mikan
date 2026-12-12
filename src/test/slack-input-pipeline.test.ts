@@ -174,6 +174,7 @@ async function boot(
   const socket = new FakeSlackSocket();
   const registry = publicOfficeSnapshots(workspace, installSessionStorage);
   const bot = new SlackMessagingBot(handler, {
+    installReplyHistory: registry.installSlackReply,
     installIntake: (lookup) => {
       const enter = registry.installSlackIntake(lookup);
       return (actual, consume) =>

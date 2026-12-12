@@ -22,7 +22,6 @@ function makeSlackMessagingBot(
     appendMessageStream: vi.fn().mockResolvedValue(undefined),
     stopMessageStream: vi.fn().mockResolvedValue(undefined),
     deleteMessage: vi.fn().mockResolvedValue(undefined),
-    logBotResponse: vi.fn(),
     setAssistantStatus: vi.fn().mockResolvedValue(undefined),
     uploadFile: vi.fn().mockResolvedValue(undefined),
     postInThreadBlocks: vi.fn().mockRejectedValue(new Error("postInThreadBlocks not stubbed")),
@@ -122,7 +121,10 @@ describe("respond() — non-threaded", () => {
       startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createSlackResponder(event, bot);
+    const finish = vi.fn();
+    const responder = createSlackResponder(event, bot, {
+      history: { post: (send) => send(), finish },
+    });
 
     await responder.replaceResponse("first");
     vi.advanceTimersByTime(2000);
@@ -138,10 +140,7 @@ describe("respond() — non-threaded", () => {
       expect.stringContaining("second"),
     );
     expect(bot.updateMessage).toHaveBeenLastCalledWith("C001", "MSG1", "final");
-    expect(bot.logBotResponse).toHaveBeenCalledTimes(1);
-    expect(bot.logBotResponse).toHaveBeenCalledWith("C001", "final", "MSG1", undefined, {
-      answer: { replyTo: "1000.0001", sessionKey: "C001" },
-    });
+    expect(finish).toHaveBeenCalledExactlyOnceWith("final", "MSG1", undefined);
   });
 
   test.each(["# Heading", "| A | B |\n|---|---|\n| 1 | 2 |", "```\ncode"])(

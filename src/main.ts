@@ -556,13 +556,11 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
       postBlocks: async (store, { text, blocks }) => {
         const bot = requireSlackBot(SLACK_BLOCKKIT_TOOL);
         const ts = await bot.postToolBlocks(store, text, blocks);
-        bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
         return { ts };
       },
       updateBlocks: async (store, { ts, text, blocks }) => {
         const bot = requireSlackBot(SLACK_BLOCKKIT_TOOL);
         await bot.updateToolBlocks(store, ts, text, blocks);
-        bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
       },
       resolveMentions: (text) => requireSlackBot(SLACK_BLOCKKIT_TOOL).resolveMentions(text),
     };
@@ -839,6 +837,7 @@ if (hasSlack) {
     connectPublic,
     installPublicVisibility: snapshots.installSlack,
     installIntake: snapshots.installSlackIntake,
+    installReplyHistory: snapshots.installSlackReply,
     installHistory: snapshots.installHistory,
     installJoinedHistory: snapshots.installJoinedHistory,
     appToken: slackAppToken,

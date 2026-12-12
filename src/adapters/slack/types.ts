@@ -69,6 +69,18 @@ interface LiveIntakeMessage {
 import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
   receiptJournal: ReturnType<typeof bindSlackReceiptJournal>;
+  installReplyHistory?: (
+    lookup: (proof: object) =>
+      | {
+          target: object;
+          installation: string;
+          channel: string;
+          ts: string;
+          thread?: string;
+          suggestions?: readonly string[];
+        }
+      | undefined,
+  ) => (proof: object) => { append(text: string): void };
   installIntake?: (
     lookup: (actual: object) => LiveIntakeMessage | undefined,
   ) => <T>(
@@ -104,7 +116,6 @@ export type SlackResponderBot = Pick<
   | "postInThreadBlocks"
   | "updateMessage"
   | "deleteMessage"
-  | "logBotResponse"
   | "tryReserveStreamStart"
   | "startMessageStream"
   | "appendMessageStream"
@@ -193,6 +204,10 @@ export interface SlackChannel {
 }
 
 export interface SlackAdapterOptions {
+  history?: {
+    post<T>(send: () => Promise<T>): Promise<T>;
+    finish(text: string, id: string, suggestions?: readonly string[]): void;
+  };
   initialMessageTs?: string;
   replyMode?: "top-level" | "thread";
 }

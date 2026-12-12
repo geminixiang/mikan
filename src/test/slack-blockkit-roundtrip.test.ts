@@ -2,7 +2,7 @@ import { isRecord } from "../unknown-values.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { publicTo } from "./public-fixture.js";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -53,7 +53,7 @@ let faux: ReturnType<typeof fauxProvider>;
 let runtime: ReturnType<typeof createConversationRuntime>;
 let bot: SlackMessagingBot;
 let socket: FakeSlackSocket;
-let posted: Array<{ blocks?: unknown; thread_ts?: string }>;
+let posted: Array<{ text?: string; blocks?: unknown; thread_ts?: string }>;
 let updated: Array<{ ts: string; text?: string; blocks?: unknown }>;
 
 beforeEach(async () => {
@@ -113,12 +113,10 @@ beforeEach(async () => {
           {
             postBlocks: async (store, { text, blocks }) => {
               const ts = await bot.postToolBlocks(store, text, blocks);
-              bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
               return { ts };
             },
             updateBlocks: async (store, { ts, text, blocks }) => {
               await bot.updateToolBlocks(store, ts, text, blocks);
-              bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
             },
             resolveMentions: (text) => bot.resolveMentions(text),
           },
@@ -129,6 +127,7 @@ beforeEach(async () => {
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {
     connectPublic: publicTo(runtime, { root: stateDir, observed: () => {}, workspace }),
+    installReplyHistory: publicOfficeSnapshots(workspace, installSessionStorage).installSlackReply,
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
     appToken: "test",
     botToken: "test",
@@ -234,6 +233,19 @@ test("buttons reach Slack, a click reaches the agent, and the agent replaces the
   await vi.waitFor(() => expect(updated).toHaveLength(1), { timeout: 10_000 });
   await idle();
 
+  const rows = readFileSync(
+    createWorkspace({ root: dir, stateDir: join(dir, "state") }).office({
+      platform: "slack",
+      conversationId: "D123",
+    }).logPath,
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.ts === POSTED_TS && row.isMessagingBot);
+  expect(rows.map((row) => row.text)).toEqual([posted[0]!.text]);
+  expect(rows[0]).not.toHaveProperty("slackBlocks");
   expect(clickSeen).toContain("[Slack action] button_1: yes");
   expect(updated[0]).toMatchObject({
     ts: POSTED_TS,

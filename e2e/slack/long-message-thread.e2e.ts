@@ -55,7 +55,6 @@ function createRealSlackResponderBot(botClient: WebClient): SlackResponderBot {
       }
       return realBot.postInThread(channel, threadTs, text);
     },
-    logBotResponse: () => undefined,
     postMessage: unused,
     postInThreadBlocks: unused,
     updateMessage: unused,
