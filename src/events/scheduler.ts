@@ -1,3 +1,4 @@
+import { NoticeRecords } from "./notice-records.js";
 import { Cron } from "croner";
 import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -8,7 +9,13 @@ import { listRegisteredOffices, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress } from "../office/types.js";
-import { takeEventRegistration, eventRunId, officeEventsDir, parseStoredEvent } from "./index.js";
+import {
+  takeEventRegistration,
+  eventRunId,
+  officeEventsDir,
+  parseStoredEvent,
+  validateEventFilename,
+} from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
@@ -18,6 +25,7 @@ interface Scheduled {
   address: OfficeAddress;
   filename: string;
   registrationId: string;
+  remove(): void;
   event: MikanEvent;
   timer?: NodeJS.Timeout;
   cron?: Cron;
@@ -40,7 +48,39 @@ export class EventScheduler implements EventScheduleSink {
       const office = this.workspace.office(record);
       const dir = officeEventsDir(office);
       if (!existsSync(dir)) continue;
-      for (const filename of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
+      const records = new NoticeRecords(dir);
+      const rows = records.list();
+      const names = new Set(rows.map((row) => row.filename));
+      for (const row of rows) {
+        const remove = () => records.remove(row.filename, row.registration);
+        try {
+          const name = validateEventFilename(row.filename);
+          if (name !== row.filename) throw new Error("Invalid notice alias");
+          const legacy = join(dir, name);
+          if (existsSync(legacy)) unlinkSync(legacy);
+          const { payload } = parseStoredEvent(row.content, name);
+          this.#scheduleRecord(
+            office.address,
+            {
+              filename: row.filename,
+              payload,
+              size: Buffer.byteLength(row.content),
+              mtimeMs: row.modified,
+            },
+            row.registration,
+            remove,
+          );
+          loaded++;
+        } catch (error) {
+          log.logWarning(
+            `Skipping invalid notice registration for ${office.key}`,
+            errorMessage(error),
+          );
+        }
+      }
+      for (const filename of readdirSync(dir).filter(
+        (name) => name.endsWith(".json") && !names.has(name),
+      )) {
         const path = join(dir, filename);
         try {
           const { payload, registrationId } = parseStoredEvent(
@@ -51,6 +91,7 @@ export class EventScheduler implements EventScheduleSink {
             office.address,
             { filename, payload, size: 0, mtimeMs: 0 },
             registrationId ?? "legacy",
+            () => this.removeFile(office.address, filename),
           );
           loaded++;
         } catch (error) {
@@ -96,9 +137,14 @@ export class EventScheduler implements EventScheduleSink {
 
   scheduleRecord(record: EventRecord): void {
     const issued = takeEventRegistration(record);
-    if (issued) this.#scheduleRecord(issued.address, record, issued.registrationId);
+    if (issued) this.#scheduleRecord(issued.address, record, issued.registrationId, issued.remove);
   }
-  #scheduleRecord(address: OfficeAddress, record: EventRecord, registrationId: string): void {
+  #scheduleRecord(
+    address: OfficeAddress,
+    record: EventRecord,
+    registrationId: string,
+    remove: () => void,
+  ): void {
     const key = this.key(address, record.filename);
     this.cancelKey(key);
     let event: MikanEvent;
@@ -106,13 +152,14 @@ export class EventScheduler implements EventScheduleSink {
       event = this.resolve(record, address);
     } catch (error) {
       log.logWarning(`Rejecting event ${record.filename}`, errorMessage(error));
-      this.removeFile(address, record.filename);
+      remove();
       return;
     }
     const entry: Scheduled = {
       address: Object.freeze({ ...address }),
       filename: record.filename,
       registrationId,
+      remove,
       event,
     };
     switch (event.type) {
@@ -140,7 +187,7 @@ export class EventScheduler implements EventScheduleSink {
           });
         } catch (error) {
           log.logWarning(`Invalid cron schedule for ${record.filename}`, String(error));
-          this.removeFile(address, record.filename);
+          remove();
           return;
         }
         this.scheduled.set(key, entry);
@@ -203,7 +250,7 @@ export class EventScheduler implements EventScheduleSink {
         if (outcome !== "accepted") this.reportQueueFailure(entry, deleteAfter, outcome);
         if (deleteAfter) {
           this.scheduled.delete(key);
-          if (outcome === "accepted") this.removeFile(address, filename);
+          if (outcome === "accepted") entry.remove();
         }
       })
       .catch((error) => log.logWarning("Scheduled notice delivery failed", errorMessage(error)));

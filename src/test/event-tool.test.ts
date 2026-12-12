@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -82,10 +82,9 @@ describe("createEventTool", () => {
       filenamePrefix: " Deploy / Prod ",
     });
 
-    const files = readdirSync(officeEventsDir(own));
+    const files = (await new OfficeEventStore(own).list()).map((r) => r.filename);
     expect(files).toEqual(["deploy-prod-1700000000000.json"]);
-    expect(JSON.parse(readFileSync(join(officeEventsDir(own), files[0]!), "utf-8"))).toEqual({
-      registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    expect((await new OfficeEventStore(own).read(files[0]!)).payload).toEqual({
       type: "immediate",
       platform: "slack",
       conversationId: "C123",
@@ -227,8 +226,8 @@ describe("createEventTool", () => {
       schedule: "0 9 * * *",
       timezone: "Asia/Taipei",
     });
-    const path = join(officeEventsDir(own), "deploy-1700000000003.json");
-    expect(JSON.parse(readFileSync(path, "utf-8"))).toMatchObject({
+    const store = new OfficeEventStore(own);
+    expect((await store.read("deploy-1700000000003.json")).payload).toMatchObject({
       type: "periodic",
       text: "Check deployment status daily",
       schedule: "0 9 * * *",
@@ -239,7 +238,7 @@ describe("createEventTool", () => {
       action: "delete",
       filename: "deploy-1700000000003.json",
     });
-    expect(existsSync(path)).toBe(false);
+    await expect(store.read("deploy-1700000000003.json")).rejects.toThrow(/not found/);
   });
 
   test("periodic event result lists the next runs in the event timezone", async () => {
@@ -291,11 +290,8 @@ describe("createEventTool", () => {
       at: "2099-01-01T09:00:00+08:00",
       filenamePrefix: "followup",
     });
-    const payload = JSON.parse(
-      readFileSync(join(officeEventsDir(own), "followup-1700000000200.json"), "utf-8"),
-    );
+    const { payload } = await new OfficeEventStore(own).read("followup-1700000000200.json");
     expect(payload).toEqual({
-      registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       type: "one-shot",
       platform: "slack",
       conversationId: "C123",
@@ -382,10 +378,7 @@ describe("createEventTool", () => {
       timezone: "Asia/Taipei",
       filenamePrefix: "standup",
     });
-    expect(
-      JSON.parse(readFileSync(join(officeEventsDir(own), "standup-1700000000300.json"), "utf-8")),
-    ).toEqual({
-      registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    expect((await new OfficeEventStore(own).read("standup-1700000000300.json")).payload).toEqual({
       type: "periodic",
       platform: "slack",
       conversationId: "C123",

@@ -294,18 +294,18 @@ type EventFilePayload =
 
 ## 11. 持久化檔案系統介面
 
-| 路徑                                               | 擁有者                | 可見性 / 相容性                              |
-| -------------------------------------------------- | --------------------- | -------------------------------------------- |
-| `~/.mikan/settings.json`                           | config                | 僅限 host 的全域設定                         |
-| `~/.mikan/office-registry.json`                    | office registry       | 僅限 host 的 office 清單                     |
-| `~/.mikan/conversations/<officeKey>/settings.json` | config/admin          | 僅限 host 的對話覆寫                         |
-| `~/.mikan/models.json`                             | harness model catalog | 僅限 host 的自訂 provider/model              |
-| `~/.mikan/vaults/**`                               | vault/login           | 僅限 host 的 secret 與 mount file            |
-| `<workspace>/MEMORY.md`                            | agent/user            | Sandbox 可見的持久記憶                       |
-| `<workspace>/skills/**/SKILL.md`                   | skills                | Sandbox 可見的 prompt 指示                   |
-| `<workspace>/<officeKey>/log.jsonl`                | platform adapter      | Append-only 的平台歷史                       |
-| `~/.mikan/conversations/<officeKey>/sessions.db`   | session store         | 僅限 host 的 agent 歷史（pi-durable SQLite） |
-| `~/.mikan/conversations/<officeKey>/events/*.json` | event store           | 僅限 host 的排程 event                       |
+| 路徑                                                             | 擁有者                | 可見性 / 相容性                              |
+| ---------------------------------------------------------------- | --------------------- | -------------------------------------------- |
+| `~/.mikan/settings.json`                                         | config                | 僅限 host 的全域設定                         |
+| `~/.mikan/office-registry.json`                                  | office registry       | 僅限 host 的 office 清單                     |
+| `~/.mikan/conversations/<officeKey>/settings.json`               | config/admin          | 僅限 host 的對話覆寫                         |
+| `~/.mikan/models.json`                                           | harness model catalog | 僅限 host 的自訂 provider/model              |
+| `~/.mikan/vaults/**`                                             | vault/login           | 僅限 host 的 secret 與 mount file            |
+| `<workspace>/MEMORY.md`                                          | agent/user            | Sandbox 可見的持久記憶                       |
+| `<workspace>/skills/**/SKILL.md`                                 | skills                | Sandbox 可見的 prompt 指示                   |
+| `<workspace>/<officeKey>/log.jsonl`                              | platform adapter      | Append-only 的平台歷史                       |
+| `~/.mikan/conversations/<officeKey>/sessions.db`                 | session store         | 僅限 host 的 agent 歷史（pi-durable SQLite） |
+| `~/.mikan/conversations/<officeKey>/events/registrations.sqlite` | event store           | 僅限 host 的排程 event                       |
 
 `MEMORY.md`、`skills`、`events` 與 `agents` 是 workspace root 的保留名稱（`RESERVED_WORKSPACE_NAMES`）；workspace root 底下其他每一個項目都是 office 目錄。`~/.mikan/vaults/` 底下以對話為範圍的 vault 目錄會以 office key 命名。
 

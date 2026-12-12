@@ -294,18 +294,18 @@ type EventFilePayload =
 
 ## 11. 持久化文件系统接口
 
-| 路径                                               | 所有者                | 可见性 / 兼容性                       |
-| -------------------------------------------------- | --------------------- | ------------------------------------- |
-| `~/.mikan/settings.json`                           | config                | 仅主机的全局设置                      |
-| `~/.mikan/office-registry.json`                    | office registry       | 仅主机的办公室清单                    |
-| `~/.mikan/conversations/<officeKey>/settings.json` | config/admin          | 仅主机的对话覆盖                      |
-| `~/.mikan/models.json`                             | harness model catalog | 仅主机的自定义 provider/模型          |
-| `~/.mikan/vaults/**`                               | vault/login           | 仅主机的 secret 与 mount 文件         |
-| `<workspace>/MEMORY.md`                            | agent/user            | 沙箱可见的持久记忆                    |
-| `<workspace>/skills/**/SKILL.md`                   | skills                | 沙箱可见的提示词指令                  |
-| `<workspace>/<officeKey>/log.jsonl`                | platform adapters     | 仅追加的平台历史记录                  |
-| `~/.mikan/conversations/<officeKey>/sessions.db`   | session store         | 仅主机的代理历史（pi-durable SQLite） |
-| `~/.mikan/conversations/<officeKey>/events/*.json` | event store           | 仅主机的计划事件                      |
+| 路径                                                             | 所有者                | 可见性 / 兼容性                       |
+| ---------------------------------------------------------------- | --------------------- | ------------------------------------- |
+| `~/.mikan/settings.json`                                         | config                | 仅主机的全局设置                      |
+| `~/.mikan/office-registry.json`                                  | office registry       | 仅主机的办公室清单                    |
+| `~/.mikan/conversations/<officeKey>/settings.json`               | config/admin          | 仅主机的对话覆盖                      |
+| `~/.mikan/models.json`                                           | harness model catalog | 仅主机的自定义 provider/模型          |
+| `~/.mikan/vaults/**`                                             | vault/login           | 仅主机的 secret 与 mount 文件         |
+| `<workspace>/MEMORY.md`                                          | agent/user            | 沙箱可见的持久记忆                    |
+| `<workspace>/skills/**/SKILL.md`                                 | skills                | 沙箱可见的提示词指令                  |
+| `<workspace>/<officeKey>/log.jsonl`                              | platform adapters     | 仅追加的平台历史记录                  |
+| `~/.mikan/conversations/<officeKey>/sessions.db`                 | session store         | 仅主机的代理历史（pi-durable SQLite） |
+| `~/.mikan/conversations/<officeKey>/events/registrations.sqlite` | event store           | 仅主机的计划事件                      |
 
 `MEMORY.md`、`skills`、`events` 和 `agents` 是工作区根目录的保留名称（`RESERVED_WORKSPACE_NAMES`）；工作区根目录下的其他每一项都是办公室目录。`~/.mikan/vaults/` 下的对话范围 vault 目录按 office key 命名。
 

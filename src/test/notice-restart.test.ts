@@ -8,7 +8,7 @@ import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { createWorkspace } from "../office/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { BackgroundJobs } from "../events/jobs.js";
-import { OfficeEventStore, officeEventsDir } from "../events/index.js";
+import { OfficeEventStore } from "../events/index.js";
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "notice-reboot-"));
   const workspace = createWorkspace({ root: join(root, "ws"), stateDir: join(root, "state") });
@@ -71,9 +71,8 @@ test.each(["before commit", "after commit"] as const)(
       at: "2020-01-01T00:00:00Z",
       text: "remind",
     };
-    await store.create("alarm.json", payload);
-    const eventFile = join(officeEventsDir(office), "alarm.json"),
-      jobFile = join(office.stateDir, "jobs.json");
+    const { path: eventFile } = await store.create("alarm.json", payload);
+    const jobFile = join(office.stateDir, "jobs.json");
     const staleEvent = readFileSync(eventFile);
     first.jobs.register(office, {
       id: "a1",
@@ -119,7 +118,7 @@ test("Run restores pending notices even without a producer file or an in-memory 
     text: "pending",
   });
   expect(first.queue).toHaveLength(0);
-  rmSync(join(officeEventsDir(office), "pending.json"));
+  await store.delete("pending.json");
   const next = boot(false);
   await next.startTransport();
   await next.startTransport();
