@@ -11,6 +11,20 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.2]
+
+The beta still ships a limited personal action catalog. Sandbox `git` and `gh` do not have linked credentials.
+
+### Fixed
+
+- Open Slack `/pi-desktop` even when the current turn uses public workspace snapshots. The desktop uses only the admitted office's mounts, not the turn's temporary snapshots.
+- Notify users when a turn cannot start. Suggest `/pi-model` when the selected model is unavailable; otherwise send a generic notice. Retry failed notices only in the original destination, without exposing raw setup or transport errors in chat.
+- Keep Discord replies and retries in the admitted channel or thread. An unavailable thread no longer causes a reply to fall back to its parent channel.
+
+### Security
+
+- Recheck the desktop link's bearer at WebSocket upgrade before connecting upstream. Reject expired links even if the desktop finished starting after expiry.
+
 ## [2.0.0-beta.1]
 
 This prerelease ships a demo-level personal action catalog, not the full OpenConnector catalog. The full personal catalog and the Claw/team identity are planned for a later release; they are not available in this beta.
