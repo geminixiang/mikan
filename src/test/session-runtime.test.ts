@@ -302,14 +302,24 @@ describe("ConversationRuntime handleEvent", () => {
     const models = MikanModels.create({
       modelsJsonPath,
     });
-    const runtime = makeRuntime({ models });
+    const responder = makeResponder();
+    const { runtime, channelCommit } = await admittedResetRuntime(
+      makeRuntimeOptions({ models }),
+      bot,
+      responder,
+    );
     const { event, context } = makeEventAndContext("1000.0");
     event.text = "/model custom-provider/custom-model";
     context.message.text = event.text;
 
     await runtime.handleEvent(event, bot, context);
 
-    expect(context.responder.respondDiagnostic).toHaveBeenCalledWith(
+    expect(context.responder.respondDiagnostic).not.toHaveBeenCalledWith(
+      expect.stringContaining("Switched:"),
+      expect.anything(),
+    );
+    await channelCommit("C123", undefined, event.text)();
+    expect(responder.respondDiagnostic).toHaveBeenCalledWith(
       expect.stringContaining("Switched: `custom-provider/custom-model`"),
       { style: "muted" },
     );

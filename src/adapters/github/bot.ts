@@ -55,6 +55,7 @@ const GITHUB_REACTIONS: Record<string, GithubReactionContent> = {
 };
 
 interface IncomingItem {
+  nativeHumanInput?: true;
   guid: string | undefined;
   participating: boolean;
   ref: GithubConversationRef;
@@ -320,6 +321,7 @@ export class GithubMessagingBot implements MessagingBot {
       createdAt: activity.createdAt,
       addressed: trigger !== "followup",
       review: activity.review,
+      nativeHumanInput: activity.sender.nativeHumanInput,
     });
   }
 
@@ -434,6 +436,7 @@ export class GithubMessagingBot implements MessagingBot {
               type: eventBase.type,
               occurrence: item.ts,
               nativeId: item.guid,
+              nativeHumanInput: item.nativeHumanInput,
               actor: item.user,
               actorName: item.user,
               text: messageText,

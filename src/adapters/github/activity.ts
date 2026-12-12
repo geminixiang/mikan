@@ -137,7 +137,16 @@ export function readGithubActivity(
       return {
         ...activityBase(payload, payload.issue),
         kind: "comment",
-        sender: { login: payload.comment.user.login, isBot: payload.comment.user.type === "Bot" },
+        sender: {
+          login: payload.comment.user.login,
+          isBot: payload.comment.user.type === "Bot",
+          nativeHumanInput:
+            payload.sender.type === "User" &&
+            payload.comment.user.type === "User" &&
+            payload.sender.login.toLowerCase() === payload.comment.user.login.toLowerCase()
+              ? true
+              : undefined,
+        },
         target: null,
         ts: String(payload.comment.id),
         text: payload.comment.body,

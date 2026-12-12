@@ -44,10 +44,16 @@ import {
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { buildThreadSessionName } from "./thread-session-name.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
-import { publicAdmission, bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
+import {
+  consumeSettingsOccurrence,
+  publicAdmission,
+  bindPublicRun,
+  type MountPublicRun,
+} from "./public-occurrence.js";
 import { installSlackStartup } from "./slack-startup.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
 
+const settingsForms = [...slashForms("model"), ...slashForms("autoreply")];
 type ConversationState = ConversationRuntimeState;
 
 import type {
@@ -614,9 +620,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 
   private async dispatchSessionCommand(
-    { event, bot, context }: RunSessionOptions,
+    options: RunSessionOptions,
     sessionKey: string,
   ): Promise<boolean> {
+    const { event, bot, context } = options;
+    if (matchCommand(event.text, settingsForms) && !consumeSettingsOccurrence(options)) return true;
     const launch = this.options.openDesktop;
     const target = Object.freeze({
       projection: context.message.projection,
@@ -630,7 +638,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         respondDiagnostic: context.responder.respondDiagnostic.bind(context.responder),
       },
       platform: context.platform.name as PlatformName,
-      address: event.address,
+      address: Object.freeze({ ...event.address }),
       platformUserId: event.user,
       platformUserName: context.message.userName,
       conversationId: event.address.conversationId,

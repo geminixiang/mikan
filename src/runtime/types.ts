@@ -239,6 +239,7 @@ export type NoticeLookup = (actual: RegisteredDestination) => NoticeRegistration
 export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestination) => Deliver;
 
 export interface PublicInput {
+  nativeHumanInput?: true;
   conversation: string;
   thread?: string;
   occurrence: string;

@@ -80,6 +80,7 @@ export async function admittedResetRuntime(
       occurrence: id,
       nativeId: id,
       actor: "peer",
+      nativeHumanInput: true,
       text,
       kind: "shared",
       type: "message",

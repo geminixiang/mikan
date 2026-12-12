@@ -82,7 +82,7 @@ export interface GithubActivity {
   kind: "opened" | "comment" | "review_comment" | "assigned" | "review_requested";
   repo: GithubRepoRef & { private: boolean };
   number: number;
-  sender: { login: string; isBot: boolean };
+  sender: { login: string; isBot: boolean; nativeHumanInput?: true };
   target: string | null;
   ts: string;
   text: string;

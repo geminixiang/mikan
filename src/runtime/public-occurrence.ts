@@ -80,6 +80,32 @@ interface PublicAdmission {
   job?: Message["publicJob"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
+interface SettingsOccurrence {
+  event: RunSessionOptions["event"];
+  text: string;
+  platform: PlatformName;
+  conversation: string;
+  actor: string;
+  kind: PublicInput["kind"];
+  responder: PublicInput["responder"];
+}
+const commands = new WeakMap<Message, SettingsOccurrence>();
+export function consumeSettingsOccurrence({ context, event }: RunSessionOptions) {
+  const grant = commands.get(context.message);
+  if (
+    !grant ||
+    grant.event !== event ||
+    event.text !== grant.text ||
+    event.address.platform !== grant.platform ||
+    event.address.conversationId !== grant.conversation ||
+    event.user !== grant.actor ||
+    event.conversationKind !== grant.kind ||
+    context.responder !== grant.responder
+  )
+    return false;
+  commands.delete(context.message);
+  return true;
+}
 const admissions = new WeakMap<Message, PublicAdmission>();
 export function publicAdmission(message: Message) {
   return admissions.get(message);
@@ -135,6 +161,16 @@ async function dispatchAdmitted({
               withOffice: (fn) => enter(actual, fn),
             })
           : undefined;
+      if (facts.nativeHumanInput && facts.actor && type !== "session_view")
+        commands.set(message, {
+          event: turn.event,
+          text: facts.text,
+          platform: facts.platform,
+          conversation: facts.conversation,
+          actor: facts.actor,
+          kind: facts.kind,
+          responder: facts.responder,
+        });
       admissions.set(message, {
         projection: message.projection,
         blockKit: message.blockKit,
@@ -152,6 +188,7 @@ async function dispatchAdmitted({
       try {
         await dispatch({ ...turn, context: { ...turn.context, message } });
       } finally {
+        commands.delete(message);
         admissions.delete(message);
       }
     });

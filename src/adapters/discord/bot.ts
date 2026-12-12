@@ -566,6 +566,7 @@ export class DiscordMessagingBot implements MessagingBot {
         type: "dm",
         occurrence: interaction.id,
         nativeId: interaction.id,
+        nativeHumanInput: true,
         actor: interaction.user.id,
         text: commandText,
         materialize: async () => [],
@@ -817,6 +818,10 @@ export class DiscordMessagingBot implements MessagingBot {
         type: eventBase.type,
         occurrence: msgId,
         nativeId: msgId,
+        nativeHumanInput:
+          msg.author.bot === false && !msg.webhookId && !msg.applicationId && !msg.system
+            ? true
+            : undefined,
         actor: userId,
         actorName: userName,
         text: cleanedText,
