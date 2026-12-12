@@ -2,6 +2,7 @@ import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./typ
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { periodicRegistration, advancePeriodic } from "./periodic-schedules.js";
 import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -58,6 +59,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS registered_origins(child TEXT PRIMARY KEY,root TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS personal_schedules(id TEXT PRIMARY KEY, work TEXT NOT NULL, label TEXT NOT NULL, text TEXT NOT NULL, due TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS periodic_rules(schedule TEXT PRIMARY KEY,cron TEXT NOT NULL,timezone TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE, UNIQUE(schedule,due));
   CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
@@ -255,7 +257,7 @@ type BoundWorkState = Pick<JournalContext, "db" | "isClosed" | "transaction"> & 
   work: string;
   current(): boolean;
 };
-function registrations({ db, work, current, isClosed }: BoundWorkState) {
+function registrations({ db, work, current, isClosed, transaction }: BoundWorkState) {
   return {
     rememberButton(message: string, action: string, value: string) {
       if (!current() || !message || !action || !value) return false;
@@ -296,6 +298,9 @@ function registrations({ db, work, current, isClosed }: BoundWorkState) {
           );
         },
       });
+    },
+    registerPeriodic(input: { text: string; cron: string; timezone: string }) {
+      return current() ? transaction(() => periodicRegistration(db, work, input)) : undefined;
     },
     registerOnce(input: { text: string; at: string }) {
       if (
@@ -568,9 +573,28 @@ function reportUnobservedJobs(db: DatabaseSync) {
     );
   }
 }
+function reportOfflineTicks(db: DatabaseSync, now: Date) {
+  const rows = db
+    .prepare(
+      `SELECT s.id,s.due,s.label,r.original FROM periodic_rules p JOIN personal_schedules s ON s.id=p.schedule JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=?`,
+    )
+    .all(now.toISOString());
+  for (const row of rows) {
+    const a: unknown = JSON.parse(String(row.original));
+    if (!Value.Check(anchorSchema, a)) throw new Error("Invalid periodic schedule registration");
+    const missed = advancePeriodic(db, String(row.id), String(row.due), now)!;
+    enqueueReply(
+      db,
+      `offline:${row.id}:${row.due}`,
+      replyDestination(db, a),
+      `Missed ${missed.count} runs of ${row.label} while offline; next run at ${missed.next}`,
+    );
+  }
+}
 function reportInterruptedFires({ db, transaction }: Pick<JournalContext, "db" | "transaction">) {
   transaction(() => {
     reportUnobservedJobs(db);
+    reportOfflineTicks(db, new Date());
     const unfinished = db
       .prepare(
         `SELECT f.id,f.child,f.phase,f.due,s.label,r.original FROM schedule_fires f JOIN personal_schedules s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
@@ -651,6 +675,7 @@ function dueFires({ db, isClosed, transaction, insert }: FireContext) {
               row.id!,
               row.due!,
             );
+            advancePeriodic(db, String(row.id), String(row.due), new Date(String(row.due)));
             return Object.freeze({
               start() {
                 if (arguments.length || isClosed()) return undefined;

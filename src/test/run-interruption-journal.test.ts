@@ -218,6 +218,58 @@ test("a job completion uses its registered parent after foreground exit and cann
   expect(journal.acceptCompletedJobs()).toEqual([]);
 });
 
+test("offline periodic ticks yield one original-DM notice, no catch-up work, and one future fire", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"));
+    const first = boot();
+    const work = first.start(receipt)!;
+    expect(
+      work.registerPeriodic({ text: " check  stock ", cron: "* * * * *", timezone: "UTC" }),
+    ).toBeDefined();
+    work.settle();
+    first.close();
+    vi.setSystemTime(new Date("2026-01-01T00:03:00Z"));
+    const restarted = boot();
+    expect(restarted.acceptDueFires()).toEqual([]);
+    expect(restarted.recover()).toEqual([]);
+    restarted.close();
+    const again = boot();
+    const notices: string[] = [];
+    await again
+      .connectOutbox({
+        platform: receipt.platform,
+        installation: receipt.installation,
+        async locate(office, thread, occurrence) {
+          expect([office, thread, occurrence]).toEqual([
+            receipt.privateOfficeId,
+            receipt.replyThreadId,
+            receipt.occurrenceId,
+          ]);
+          return {
+            peer: receipt.privatePeerId,
+            reply: async (text) => {
+              notices.push(text);
+            },
+          };
+        },
+      })
+      .retry();
+    expect(notices).toEqual([
+      "Missed 3 runs of check stock while offline; next run at 2026-01-01T00:04:00.000Z",
+    ]);
+    vi.setSystemTime(new Date("2026-01-01T00:04:00Z"));
+    const fires = again.acceptDueFires();
+    expect(fires).toHaveLength(1);
+    expect(fires[0]!.start()?.registeredInput()?.text).toBe(" check  stock ");
+    expect(again.acceptDueFires()).toEqual([]);
+    vi.setSystemTime(new Date("2026-01-01T00:05:00Z"));
+    expect(again.acceptDueFires()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test.each(["queued", "started", "settled"] as const)(
   "restart reports the persisted %s schedule fire only in its original DM",
   async (phase) => {

@@ -213,6 +213,11 @@ function registeredWorkTools(
     });
   }
   const tools = [
+    tool("schedule_periodic", ["text", "cron", "timezone"], async ({ text, cron, timezone }) => {
+      if (!work.registerPeriodic({ text: text!, cron: cron!, timezone: timezone! }))
+        throw new Error("Periodic registration refused");
+      return "Scheduled";
+    }),
     tool("schedule_once", ["text", "at"], async ({ text, at }) => {
       if (!work.registerOnce({ text: text!, at: at! }))
         throw new Error("Schedule registration refused");
