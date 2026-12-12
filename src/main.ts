@@ -249,7 +249,17 @@ if (plan.mode === "office") {
         },
         {
           token: GITHUB_AGENT_TOKEN,
-          open: () => openGithubOperator(stateDir, pinOperatorInstallation),
+          open: () => {
+            const files = pinStateFiles(stateDir);
+            const operator = openGithubOperator(stateDir, pinOperatorInstallation, files.files);
+            return {
+              ...operator,
+              close() {
+                operator.close();
+                files.close();
+              },
+            };
+          },
         },
       ),
     );

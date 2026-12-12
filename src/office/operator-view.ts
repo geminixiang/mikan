@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { globalSettingsPath } from "../settings/index.js";
-import { OfficeRegistry, officeKey, parseRegistryState } from "./index.js";
+import { OfficeRegistry, officeKey, parseRegistryState, registryWriter } from "./index.js";
+import type { WorkspaceFiles } from "./index.js";
 import type { OfficeAddress, OfficeKey } from "./types.js";
 
 type OfficeListRow = Readonly<OfficeAddress & { key: OfficeKey }>;
@@ -16,6 +17,7 @@ export function operatorInstallation<T>(
 export function openGithubOperator(
   stateDir: string,
   pin: (dir: string, settings: string) => { readRegistry(): string | undefined; close(): void },
+  state: WorkspaceFiles["state"],
 ) {
   const root = operatorInstallation(stateDir, pin);
   const check = () => {
@@ -26,7 +28,9 @@ export function openGithubOperator(
     close: root.close,
     prepare: (account: { id: number; login: string }) => {
       check();
-      return new OfficeRegistry(stateDir).prepareGithub(account, check);
+      return new OfficeRegistry(stateDir, {
+        write: registryWriter(state),
+      }).prepareGithub(account, check);
     },
   };
 }

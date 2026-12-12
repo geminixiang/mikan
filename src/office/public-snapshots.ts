@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { OfficeRegistry, officeKey, isOfficeKey } from "./index.js";
+import { OfficeRegistry, officeKey, isOfficeKey, registryWriter, workspaceFiles } from "./index.js";
 import { recordPlatformChannelKind } from "./projection.js";
 import type { Workspace, OfficeAddress, PlatformChannelKind } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
@@ -177,7 +177,8 @@ interface GithubReceipt {
   installation: string;
   control: boolean;
 }
-function githubParticipation(stateDir: string, check: () => void) {
+function githubParticipation(workspace: Workspace, check: () => void) {
+  const { stateDir } = workspace;
   return <H extends object>(lookup: (receipt: H) => GithubReceipt | undefined) =>
     function inspect(receipt: H) {
       const facts = lookup(receipt);
@@ -201,7 +202,9 @@ function githubParticipation(stateDir: string, check: () => void) {
               .find((r) => r.platform === "github" && r.conversationId === office.conversationId);
             return !row?.login || row.installation === id;
           }
-          return new OfficeRegistry(stateDir).bindGithub(office, id, facts.login);
+          return new OfficeRegistry(stateDir, {
+            write: registryWriter(workspaceFiles(workspace).state),
+          }).bindGithub(office, id, facts.login);
         },
       });
     };
@@ -382,7 +385,7 @@ export function publicOfficeSnapshots(
   const verifiers = new Map<string, Visibility>();
   const capture = snapshotCapture({ workspace, registry, check, verifiers });
   return {
-    githubParticipation: githubParticipation(workspace.stateDir, check),
+    githubParticipation: githubParticipation(workspace, check),
     ...officeHistory(workspace, registry, check),
     installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),
     installTelegramIntake: nativeIntake("telegram", workspace, intakeInstallation(registry, check)),

@@ -11,16 +11,16 @@ import {
   operatorInstallation,
 } from "../office/operator-view.js";
 import { runOfficeCommand } from "../cli/office.js";
-import { OfficeRegistry, officeKey, createOfficeAddress } from "../office/index.js";
+import { officeKey, createOfficeAddress } from "../office/index.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { createWorkspace, pinTestStateFiles, writableRegistry } from "./workspace-fixture.js";
 vi.mock("@clack/prompts", () => ({ confirm: vi.fn() }));
 const roots: string[] = [];
 const rebind = (dir: string) =>
   runOfficeCommand(["rebind-github"], () => [], {
     token: "transport-test",
-    open: () => openGithubOperator(dir, pinOperatorInstallation),
+    open: () => openGithubOperator(dir, pinOperatorInstallation, pinTestStateFiles(dir)),
   });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -116,7 +116,7 @@ describe("mikan office list", () => {
   test("prints each office key with its platform and conversation id", async () => {
     const stateDir = homeStateDir(tempRoot());
     const address = createOfficeAddress("slack", "C0123456789");
-    new OfficeRegistry(stateDir).recordOffice(address);
+    writableRegistry(stateDir).recordOffice(address);
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const root = operatorInstallation(stateDir, pinOperatorInstallation);
@@ -130,7 +130,7 @@ describe("mikan office list", () => {
 
   test("refuses to enumerate an installation owned by another UID", async () => {
     const stateDir = homeStateDir(tempRoot());
-    new OfficeRegistry(stateDir).recordOffice(createOfficeAddress("slack", "other-office"));
+    writableRegistry(stateDir).recordOffice(createOfficeAddress("slack", "other-office"));
     const root = operatorInstallation(stateDir, pinOperatorInstallation);
     vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
