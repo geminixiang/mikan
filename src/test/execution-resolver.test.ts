@@ -31,7 +31,7 @@ describe("ActorExecutionResolver", () => {
 
   test("an address without an admitted projection cannot create a foreground or job environment", async () => {
     createGlobalSettingsFile(stateDir);
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
     await expect(
       resolver.resolve({ userId: "U1", address: createOfficeAddress("slack", "C123") }),
     ).rejects.toThrow(/projection/i);
@@ -47,7 +47,7 @@ describe("ActorExecutionResolver", () => {
       JSON.stringify({ sandbox: { image: { workspaceMount: "full" } } }),
       "utf-8",
     );
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
     const decision = await withAdmittedProjection(
       workspace(),
@@ -68,7 +68,7 @@ describe("ActorExecutionResolver", () => {
     const settingsDir = join(stateDir, "conversations", C123_OFFICE);
     mkdirSync(settingsDir, { recursive: true });
     writeFileSync(join(settingsDir, "settings.json"), "{ invalid json }", "utf-8");
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
     await expect(
       withAdmittedProjection(workspace(), createOfficeAddress("slack", "C123"), (projection) =>
@@ -83,7 +83,7 @@ describe("ActorExecutionResolver", () => {
 
   test("rejects path-bearing conversation ids before reading or creating directories", () => {
     createGlobalSettingsFile(stateDir);
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
     for (const conversationId of [
       "",
@@ -105,7 +105,7 @@ describe("ActorExecutionResolver", () => {
 
   test("materializes the conversation office directory on resolve", async () => {
     createGlobalSettingsFile(stateDir);
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
     const decision = await withAdmittedProjection(
       workspace(),
@@ -118,8 +118,7 @@ describe("ActorExecutionResolver", () => {
         }),
     );
 
-    expect(decision.pathContext).toMatchObject({
-      hostWorkspaceRoot: workspaceDir,
+    expect(decision.pathContext).toEqual({
       runtimeWorkspaceRoot: "/workspace",
     });
     expect(decision.projection).toMatchObject({ visibility: "private", source: "unknown" });
@@ -128,7 +127,7 @@ describe("ActorExecutionResolver", () => {
 
   test("recreates a deleted private conversation directory on the next projection", async () => {
     createGlobalSettingsFile(stateDir);
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
     const context = { userId: "U123", address: createOfficeAddress("slack", "C123") } as const;
 
     const admit = () =>
@@ -147,7 +146,7 @@ describe("ActorExecutionResolver", () => {
     const currentWorkspace = workspace();
     const address = createOfficeAddress("slack", "C123");
     recordPlatformChannelKind(currentWorkspace.office(address), "private_channel");
-    const resolver = new ActorExecutionResolver(undefined, currentWorkspace);
+    const resolver = new ActorExecutionResolver(undefined);
 
     await expect(
       withAdmittedProjection(currentWorkspace, address, (projection) =>

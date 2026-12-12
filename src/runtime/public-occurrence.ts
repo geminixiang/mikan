@@ -14,7 +14,7 @@ type ConnectResetOffice = (
         office: { platform: PlatformName; conversationId: string };
         kind: "direct" | "shared";
         resetKey?: string;
-        installation: string;
+        installation?: string;
         sessionKey: string;
       }
     | undefined,
@@ -144,13 +144,11 @@ export function bindPublicRun<H>(
                 : bot.getMessagingInfo(),
           },
         });
-      if (!reset) return deliver();
+      if (!reset) return type === "session_view" ? undefined : deliver();
       if (!actual || typeof actual !== "object") return;
-      const enter = reset.connect((candidate) =>
-        candidate === actual
-          ? { office: address, kind, sessionKey, installation: facts.installation }
-          : undefined,
-      );
+      const installation = type === "session_view" ? undefined : facts.installation;
+      const registration = { office: address, kind, sessionKey, installation };
+      const enter = reset.connect((candidate) => (candidate === actual ? registration : undefined));
       await enter(actual, (scope) => deliver(scope.workspaceProjection()));
     };
   };

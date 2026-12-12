@@ -25,8 +25,9 @@ const trackedKeys = LEDGER.flatMap((cause) => cause.keys);
 describe("architecture.toml", () => {
   test("Sandbox alone can import the Office materializer; Run can only pass the projection", () => {
     const materializers = map.concepts.filter((c) =>
-      c.contract.includes("src/office/scope.ts#materializeWorkspace"),
+      c.contract.includes("src/office/projection.ts#materializeWorkspace"),
     );
+    expect(materializers[0]?.witness).toContain("manager-provisional; owner review pending");
     expect(materializers.map((c) => c.consumers)).toEqual([["sandbox"]]);
     expect(trackedKeys.filter((k) => k.endsWith("#materializeWorkspace"))).toEqual([]);
   });

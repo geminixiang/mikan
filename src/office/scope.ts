@@ -5,6 +5,7 @@ interface Snapshots {
     installation: string,
   ): Promise<NonNullable<Parameters<typeof pinWorkspaceMounts>[2]> & { close(): void }>;
 }
+import { registerWorkspaceProjection } from "./projection.js";
 import { pinWorkspaceMounts } from "./mount-plan.js";
 import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
 
@@ -16,8 +17,7 @@ type InstallStorage = <T>(
   execute: () => T,
 ) => T;
 
-declare const projectionBrand: unique symbol;
-export type WorkspaceProjection = Readonly<{ [projectionBrand]: true }>;
+import type { WorkspaceProjection } from "./types.js";
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
 export interface OfficeScope {
   sessionStorage(): BoundSessionStorage;
@@ -39,15 +39,6 @@ interface Execution {
 }
 const execution = new AsyncLocalStorage<Execution>();
 
-const projections = new WeakMap<
-  WorkspaceProjection,
-  ReturnType<typeof pinWorkspaceMounts>["materialize"]
->();
-export function materializeWorkspace(projection: WorkspaceProjection) {
-  const materialize = projections.get(projection);
-  if (arguments.length !== 1 || !materialize) throw new Error("Unregistered workspace projection");
-  return materialize();
-}
 export function storedOfficeRecords(
   stateDir: string,
   install: InstallStorage,
@@ -95,6 +86,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
     }
     const root = storage && pinSessionRoot(storage.stateDir, address);
     let captured: Awaited<ReturnType<Snapshots["capture"]>> | undefined;
+    let revoke: (() => void) | undefined;
     let mounts: ReturnType<typeof pinWorkspaceMounts> | undefined;
     try {
       if (storage?.workspace) {
@@ -102,7 +94,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
           captured = await storage.snapshots.capture(address, initial.installation);
         const pinned = pinWorkspaceMounts(storage.workspace, address, captured);
         mounts = pinned;
-        projections.set(projection, () => {
+        revoke = registerWorkspaceProjection(projection, () => {
           check(0);
           return pinned.materialize();
         });
@@ -146,7 +138,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
         : run());
     } finally {
       invocation.active = false;
-      projections.delete(projection);
+      revoke?.();
       captured?.close();
       mounts?.close();
       root?.close();

@@ -451,7 +451,7 @@ const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
 const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
 const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"), officeRecords);
-const noticeTransports = noticeTransportRegistry(journal);
+const noticeTransports = noticeTransportRegistry(journal, officeRecords);
 const identity = createIdentity({
   evidence: (handle) => {
     for (const lookup of evidenceLookups) {
@@ -607,7 +607,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     };
   },
   (install) => {
-    connectViewer = (source) => install(source.lookup, journal.claimPublic);
+    connectViewer = (source) => install(source.lookup, journal.claimPublic, officeRecords);
     connectPublic = (source) =>
       install(snapshots.nativeIngress(source.lookup), journal.claimPublic, officeRecords);
   },

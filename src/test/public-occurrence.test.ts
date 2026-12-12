@@ -1,5 +1,5 @@
 import { createWorkspace } from "../office/index.js";
-import { materializeWorkspace } from "../office/scope.js";
+import { materializeWorkspace } from "../office/projection.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";

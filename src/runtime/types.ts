@@ -39,7 +39,8 @@ interface LiveSource<H> {
     | undefined;
 }
 import type { BoundSessionStorage } from "../office/types.js";
-import type { OfficeView, WorkspaceProjection } from "../office/scope.js";
+import type { OfficeView } from "../office/scope.js";
+import type { WorkspaceProjection } from "../office/types.js";
 export interface ReceiptRun {
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;

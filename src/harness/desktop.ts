@@ -11,6 +11,6 @@ interface DesktopOpenerOptions {
 }
 
 export function createDesktopOpener(options: DesktopOpenerOptions): OpenDesktop {
-  const resolver = new ActorExecutionResolver(options.provisioner, options.workspace);
+  const resolver = new ActorExecutionResolver(options.provisioner);
   return async (actor) => options.desktop.start(await resolver.prepare(actor));
 }

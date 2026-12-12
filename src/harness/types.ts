@@ -11,8 +11,11 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { ConversationResponder, MessagingInfo } from "../runtime/types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
-import type { RuntimePathContext } from "../sandbox/types.js";
-import type { WorkspaceProjection, Office } from "../office/types.js";
+interface WorkspaceProjection {
+  readableConversationIds: readonly string[];
+  promptSources: { globalKnowledgeReadOnly?: boolean };
+}
+import type { Office } from "../office/types.js";
 
 import type { CompactionPolicy, ToolRegistration } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -100,7 +103,7 @@ export interface RunnerExecutionContext {
   env(): ExecutionEnv | undefined;
   jobEnv(): ExecutionEnv | undefined;
   resolveForRun(context: ActorContext): Promise<{
-    pathContext: RuntimePathContext;
+    pathContext: { runtimeWorkspaceRoot: string };
     projection: WorkspaceProjection;
   }>;
   endRun(): void;

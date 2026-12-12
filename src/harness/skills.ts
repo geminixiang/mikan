@@ -5,7 +5,7 @@ import type {
   SkillPatterns,
   SkillScope,
 } from "./types.js";
-import type { WorkspaceProjection, Office } from "../office/types.js";
+import type { Office } from "../office/types.js";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, matchesGlob, relative, sep } from "node:path";
 
@@ -123,7 +123,6 @@ export function loadOfficeSkills(options: LoadOfficeSkillsOptions): {
 export function loadMikanSkills(
   office: Office,
   workspacePath: string,
-  projection: WorkspaceProjection,
   patterns: SkillPatterns,
 ): { skills: MikanSkill[]; skippedSkillLinks: string[] } {
   const hostWorkspacePath = office.workspace.root;
@@ -132,8 +131,8 @@ export function loadMikanSkills(
       ? workspacePath + hostPath.slice(hostWorkspacePath.length)
       : hostPath;
   const loaded = loadOfficeSkills({
-    globalSkillsDir: projection.promptSources.globalSkillsDir,
-    conversationSkillsDir: projection.promptSources.conversationSkillsDir,
+    globalSkillsDir: office.workspace.skillsDir,
+    conversationSkillsDir: office.skillsDir,
     patterns,
   });
   return {

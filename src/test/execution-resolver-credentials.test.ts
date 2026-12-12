@@ -41,11 +41,7 @@ describe("ActorExecutionResolver gives no run any credential", () => {
 
   afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
 
-  const resolver = () =>
-    new ActorExecutionResolver(
-      undefined,
-      createWorkspace({ root: join(stateDir, "workspace"), stateDir }),
-    );
+  const resolver = () => new ActorExecutionResolver(undefined);
   const owner = identityFixture().person("slack", "U1");
 
   test.each([

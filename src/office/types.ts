@@ -43,7 +43,10 @@ interface WorkspacePromptSources {
   globalKnowledgeReadOnly?: boolean;
 }
 
-export interface WorkspaceProjection {
+declare const projectionBrand: unique symbol;
+export type WorkspaceProjection = Readonly<{ [projectionBrand]: true }>;
+
+export interface OfficeLayout {
   visibility: WorkspaceVisibility;
   source: "platform" | "override" | "unknown";
   mounts: ContainerMount[];

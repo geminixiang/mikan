@@ -44,7 +44,7 @@ describe("ActorExecutionResolver image mode", () => {
       const provision = vi
         .fn<DockerContainerManager["provision"]>()
         .mockRejectedValue(new Error("provisioning stops the call before docker runs"));
-      const resolver = new ActorExecutionResolver({ provision, markUsed: () => {} }, workspace());
+      const resolver = new ActorExecutionResolver({ provision, markUsed: () => {} });
 
       await withAdmittedProjection(
         workspace(),

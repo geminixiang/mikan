@@ -434,7 +434,7 @@ describe("GithubMessagingBot", () => {
         text: "reminder",
       });
       const journal = startTurnJournal(join(workingDir, "notice.sqlite"), connectOfficeRecords);
-      const ports = noticeTransportRegistry(journal);
+      const ports = noticeTransportRegistry(journal, connectOfficeRecords);
       const dispatch = vi.fn(async () => undefined);
       const scheduler = new EventScheduler(workspace, (lookup) => ports.connect(lookup, dispatch));
       const bot = new GithubMessagingBot(

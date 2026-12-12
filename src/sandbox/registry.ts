@@ -1,9 +1,8 @@
-import { createMountedRuntimePathContext, execSimple, SandboxError } from "./utils.js";
-import { GUEST_WORKSPACE_ROOT } from "./layout.js";
+import { execSimple, SandboxError } from "./utils.js";
 import { containerEngine } from "./engine.js";
 import * as log from "../log.js";
 import { publishedSandboxImage } from "./published-image.js";
-import type { RuntimePathContext, SandboxConfig } from "./types.js";
+import type { SandboxConfig } from "./types.js";
 
 const OCI_PREFIX = "oci:";
 const DEPRECATED_OCI_PREFIX = "image:";
@@ -46,8 +45,4 @@ export async function validateSandbox(config: SandboxConfig): Promise<void> {
     );
   }
   console.log(`  OCI sandbox enabled. Image: ${config.image} (engine: ${engine})`);
-}
-
-export function getSandboxPathContext(hostWorkspaceRoot: string): RuntimePathContext {
-  return createMountedRuntimePathContext(hostWorkspaceRoot, GUEST_WORKSPACE_ROOT);
 }

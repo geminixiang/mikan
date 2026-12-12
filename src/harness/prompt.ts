@@ -5,7 +5,7 @@ import type { ConversationMessage } from "../runtime/types.js";
 import type { PinnedDirectory } from "../infrastructure/types.js";
 import { formatSkillsForPrompt } from "./skills.js";
 import { SUGGESTED_REPLIES_PROMPT } from "./suggestions.js";
-import type { WorkspaceProjection, Office } from "../office/types.js";
+import type { Office } from "../office/types.js";
 import { formatHistoryLine, stripTriggerSignature } from "../sessions/history-line.js";
 import type { BuildSystemPromptOptions, ScratchListing } from "./types.js";
 
@@ -90,11 +90,10 @@ function memorySection(
   }
 }
 
-export function getMemory(projection: WorkspaceProjection): string {
-  const { globalMemoryPath, conversationMemoryPath } = projection.promptSources;
+export function getMemory(office: Office): string {
   const sections = [
-    memorySection(globalMemoryPath, "Global Workspace Memory", "workspace memory"),
-    memorySection(conversationMemoryPath, "Conversation-Specific Memory", "conversation memory"),
+    memorySection(office.workspace.memoryPath, "Global Workspace Memory", "workspace memory"),
+    memorySection(office.memoryPath, "Conversation-Specific Memory", "conversation memory"),
   ];
   const parts = sections.filter((section) => section !== undefined);
   return parts.length > 0 ? parts.join("\n\n") : "(no working memory yet)";

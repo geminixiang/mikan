@@ -24,7 +24,7 @@ test("the scheduler runs its stored occurrence and replies through the original 
     replies = vi.fn(),
     messages: ConversationMessage[] = [];
   const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
-  const ports = noticeTransportRegistry(journal);
+  const ports = noticeTransportRegistry(journal, connectOfficeRecords);
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;

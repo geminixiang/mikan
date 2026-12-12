@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { posix, join } from "node:path";
-import { materializeWorkspace } from "../office/scope.js";
+import { posix } from "node:path";
+import { materializeWorkspace } from "../office/projection.js";
 import { createContainerExecutionEnv } from "./container.js";
 import { DockerContainerManager } from "./provisioner.js";
-import { getSandboxPathContext } from "./registry.js";
+import { GUEST_WORKSPACE_ROOT } from "./layout.js";
 
 interface LaunchActor {
   address: { platform: string; conversationId: string };
@@ -15,7 +15,6 @@ interface LaunchActor {
 export class ActorExecutionResolver {
   constructor(
     private provisioner: Pick<DockerContainerManager, "provision" | "markUsed"> | undefined,
-    private workspace: { root: string },
   ) {}
   private launch(context: LaunchActor) {
     const handle = context.projection;
@@ -46,7 +45,7 @@ export class ActorExecutionResolver {
   }
   async resolve(context: LaunchActor) {
     const { key, container, own, plan, ensureReady, read } = this.launch(context);
-    const pathContext = getSandboxPathContext(this.workspace.root);
+    const pathContext = { runtimeWorkspaceRoot: GUEST_WORKSPACE_ROOT };
     const officeEnv = () => {
       read();
       return createContainerExecutionEnv({
@@ -63,13 +62,8 @@ export class ActorExecutionResolver {
     const projection = {
       visibility: "private" as const,
       source: "unknown" as const,
-      mounts: [...plan.mounts],
       readableConversationIds: [...plan.readableConversationIds],
       promptSources: {
-        conversationMemoryPath: join(own.source, "MEMORY.md"),
-        conversationSkillsDir: join(own.source, "skills"),
-        globalMemoryPath: plan.mounts[1]!.source,
-        globalSkillsDir: plan.mounts[2]!.source,
         globalKnowledgeReadOnly: true,
       },
     };

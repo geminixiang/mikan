@@ -2,12 +2,30 @@ import { dirname, join } from "node:path";
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { atomicWritePrivateFile, ensureDirExists, ensurePrivateDirExists } from "../file-guards.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
-import type { Office, PlatformChannelKind, WorkspaceProjection } from "./types.js";
+import type { Office, PlatformChannelKind, WorkspaceProjection, OfficeLayout } from "./types.js";
 import * as log from "../log.js";
 import { guestPublicOfficePath, guestWorkspacePath } from "../sandbox/layout.js";
 import type { WorkspaceVisibility } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
+import type { pinWorkspaceMounts } from "./mount-plan.js";
+const projections = new WeakMap<
+  WorkspaceProjection,
+  ReturnType<typeof pinWorkspaceMounts>["materialize"]
+>();
+export function materializeWorkspace(projection: WorkspaceProjection) {
+  const materialize = projections.get(projection);
+  if (arguments.length !== 1 || !materialize) throw new Error("Unregistered workspace projection");
+  return materialize();
+}
+export function registerWorkspaceProjection(
+  handle: WorkspaceProjection,
+  open: ReturnType<typeof pinWorkspaceMounts>["materialize"],
+) {
+  if (projections.has(handle)) throw new Error("Projection already registered");
+  projections.set(handle, open);
+  return () => projections.delete(handle);
+}
 const CHANNEL_KIND_FILE = "channel-kind";
 const CHANNEL_KINDS: readonly PlatformChannelKind[] = [
   "public_channel",
@@ -83,7 +101,7 @@ export function officeMountEntries(office: Office) {
     }),
   ]);
 }
-export function resolveWorkspaceProjection(office: Office): WorkspaceProjection {
+export function resolveWorkspaceProjection(office: Office): OfficeLayout {
   const { workspace } = office;
   const decision = resolveOfficeVisibility(office);
   const readOnlyKnowledge = decision.visibility === "private";
