@@ -190,7 +190,11 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
         },
       );
       if (expectDenial) {
-        requireWitness(!reply, "malformed OAuth denied");
+        requireWitness(
+          reply ===
+            `Couldn't start ${family} login on this installation. Ask the operator to check its setup.`,
+          "malformed OAuth produces only a safe private refusal",
+        );
         return reply;
       }
       requireWitness(

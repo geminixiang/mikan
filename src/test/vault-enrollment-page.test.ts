@@ -17,6 +17,7 @@ const pageOrigin = "https://mikan.example.com";
 interface DeliveryFixture {
   dir?: string;
   beforeSend?(): void;
+  initiationFailure?: Response;
   inspect?(port: object): void;
 }
 async function setup(service: string, identity?: string, delivery: DeliveryFixture = {}) {
@@ -51,12 +52,15 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       return data(detail);
     }
     if (path === `/v1/connections/${service}/connect`)
-      return data({
-        authorizationUrl: "https://provider.example.com/oauth",
-        status: "initiated",
-        connectionRequestId: "req-one",
-        expiresAt: new Date(600000).toISOString(),
-      });
+      return (
+        delivery.initiationFailure ??
+        data({
+          authorizationUrl: "https://provider.example.com/oauth",
+          status: "initiated",
+          connectionRequestId: "req-one",
+          expiresAt: new Date(600000).toISOString(),
+        })
+      );
     if (path === "/v1/connection-requests/req-one")
       return data({
         status: "connected",
@@ -124,6 +128,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const kernel = await mountPersonalVault({ ...opts, issueLinkToken: issueTestLink });
   onTestFinished(() => kernel.close());
   return {
+    commandReply: () => command(receipt),
     link: async () => {
       action = "enroll";
       const url = await command(receipt);
@@ -164,6 +169,19 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     poll: kernel.poll,
   };
 }
+test("OAuth initiation rejection returns only a safe reason to the verified command receipt", async () => {
+  const f = await setup("github", undefined, {
+    initiationFailure: Response.json(
+      { error: "missing provider credentials: raw-body-canary" },
+      { status: 400 },
+    ),
+  });
+  expect(await f.commandReply()).toBe(
+    "Couldn't start github login on this installation. Ask the operator to check its setup.",
+  );
+  expect(f.calls.map((call) => call.path)).toContain("/v1/connections/github/connect");
+  expect(f.notices).toEqual([]);
+});
 test("delivery adapter cannot access grant state; its only operations are next and ack", async () => {
   let bound: object | undefined;
   const f = await setup("openai", undefined, {

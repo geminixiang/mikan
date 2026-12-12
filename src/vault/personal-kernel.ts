@@ -255,7 +255,9 @@ async function issuePage(
   const apiKey = auth === "api_key";
   const link = apiKey ? undefined : await intent.start();
   const isCurrent = () => kernel.store.row(scope, family.family, "pending")?.version === nonce;
-  if ((!apiKey && !link) || !isCurrent()) return;
+  if (!isCurrent()) return;
+  if (!apiKey && !link)
+    return `Couldn't start ${family.service} login on this installation. Ask the operator to check its setup.`;
   return kernel.pages.issue({
     expiresAt,
     isCurrent,
