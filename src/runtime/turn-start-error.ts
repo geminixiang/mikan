@@ -1,5 +1,8 @@
 import { UnavailableModel } from "../harness/types.js";
 
+export const incompleteAttachmentNotice =
+  "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.";
+
 export function startFailureNotice(error: unknown): string {
   return error instanceof UnavailableModel
     ? "This conversation's model isn't available. Pick another with /pi-model or ask the operator."

@@ -120,6 +120,7 @@ async function startBot(
     connect: ReturnType<typeof receiptProbe>["connect"];
     observed: (office: string, key: string) => void;
   },
+  journalDelivery = false,
 ): Promise<StartedDiscordBot> {
   const client = new FakeDiscordClient();
   const replay = replayProbe(workspace.stateDir, handler);
@@ -128,10 +129,12 @@ async function startBot(
     claimInteraction: replay.claimInteraction,
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
     connectLive: routing?.connect,
-    connectPublic: publicTo(
-      handler,
-      routing ? { root: workspace.root, observed: routing.observed } : undefined,
-    ),
+    connectPublic: journalDelivery
+      ? replay.connectPublic
+      : publicTo(
+          handler,
+          routing ? { root: workspace.root, observed: routing.observed } : undefined,
+        ),
     token: "TEST_TOKEN",
     installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
     client,
@@ -281,7 +284,12 @@ describe("DiscordMessagingBot attachments", () => {
 
   test("an admitted message saves its attachments only into its own office", async () => {
     const handler = makeHandler();
-    const { bot, client } = await startBot(handler, workspace);
+    const { bot, client } = await startBot(handler, workspace, undefined, true);
+    const post = vi
+      .spyOn(bot, "postInThread")
+      .mockRejectedValueOnce(Error("offline"))
+      .mockResolvedValue("sent");
+    const parent = vi.spyOn(bot, "postReply");
     expect("processAttachments" in bot).toBe(false);
     expect("logBotResponse" in bot).toBe(false);
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
@@ -289,16 +297,34 @@ describe("DiscordMessagingBot attachments", () => {
       return new Response(null, { status: 404, statusText: "Not Found" });
     });
 
-    client.deliverMessage(
-      makeDiscordMessage({
-        id: "M7",
-        channelId: "C123",
-        attachments: new Map<string, DiscordAttachmentSource>([
-          ["a", { name: "clip.mov", url: "https://example.com/clip.mov" }],
-          ["b", { name: "broken.mov", url: "https://example.com/broken.mov" }],
-        ]),
-      }),
-    );
+    const deliver = (id: string, names: string[], applicationId?: string) =>
+      client.deliverMessage(
+        makeDiscordMessage({
+          id,
+          applicationId,
+          channelId: "thread",
+          channel: threadChannel("C123", "topic"),
+          attachments: new Map(
+            names.map((name) => [name, { name, url: "https://example.com/" + name }]),
+          ),
+        }),
+      );
+    for (const [id, names] of [
+      ["M7", ["clip.mov", "broken.mov"]],
+      ["M8", ["broken.mov"]],
+    ] as const) {
+      deliver(id, [...names]);
+      await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(id === "M7" ? 1 : 2));
+      expect(post.mock.calls.at(-1)).toEqual([
+        "C123",
+        "thread",
+        "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+      ]);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      if (id === "M7") deliver(id, [...names], "unverified");
+    }
+    expect(parent).not.toHaveBeenCalled();
+    deliver("M9", ["clip.mov"]);
     await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalled());
 
     expect(fetchMock).toHaveBeenCalledWith("https://example.com/clip.mov");

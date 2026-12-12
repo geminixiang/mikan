@@ -102,12 +102,28 @@ export function privateReceiptSelections<Result>(
   });
 }
 
+const personalNotices = {
+  unknown: "Check the provider state or ask the operator to reconcile the action before retrying.",
+  blocked: "Ask the operator about this action or try a supported action.",
+  absent: "Link the service with /pi-login in your verified DM, then make a new request.",
+  invalid: "Narrow the request and send it again with valid, smaller input.",
+  stale: "The action did not start. Send a new request if you still want it.",
+};
+const personalFailures = new WeakMap<Work, keyof typeof personalNotices>();
+function personalOutput(text: string) {
+  return { output: [{ type: "text" as const, text }], details: undefined };
+}
 interface SelectedActions {
+  absent?: readonly string[];
   labels: readonly string[];
   boundActions: readonly {
     label: string;
     grantGeneration: string;
-    invoke(effect: object): Promise<{ outcome: string; text: string }>;
+    invoke(effect: object): Promise<{
+      outcome: string;
+      text: string;
+      reason?: "blocked" | "stale" | "absent" | "invalid";
+    }>;
   }[];
 }
 export interface PersonalInvocation extends CurrentEngineInvocation {
@@ -270,15 +286,8 @@ interface PersonalEffect {
   current(): boolean;
   claim(): boolean;
 }
-export function personalActionKernel(
-  journal: Journal,
-  engine: PersonalInvocation,
-  openJobs?: OpenJobs,
-) {
-  const selections = privateReceiptSelections<SelectedActions>(journal, engine);
-  const effects = new WeakMap<object, PersonalEffect>();
+function effectClaims(effects: WeakMap<object, PersonalEffect>) {
   return {
-    installPrivateSelection: selections.installPrivateSelection,
     readEffectGeneration(effect: object) {
       const entry = effects.get(effect);
       return entry?.current() ? entry.readGeneration() : undefined;
@@ -294,6 +303,18 @@ export function personalActionKernel(
         ? { input: e.input, signal: e.signal }
         : undefined;
     },
+  };
+}
+export function personalActionKernel(
+  journal: Journal,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+) {
+  const selections = privateReceiptSelections<SelectedActions>(journal, engine);
+  const effects = new WeakMap<object, PersonalEffect>();
+  return {
+    ...effectClaims(effects),
+    installPrivateSelection: selections.installPrivateSelection,
     tools(run: ReceiptRun): readonly ToolRegistration[] {
       const admission = issued.get(run);
       if (!admission || admission.journal !== journal || !run.current()) return [];
@@ -306,23 +327,41 @@ export function personalActionKernel(
               description: "description" in parameters ? parameters.description : id,
               parameters,
               execute: async (args, _api, { abortSignal: signal }) => {
-                const denied = {
-                  output: [{ type: "text" as const, text: "Personal action unavailable" }],
-                  details: undefined,
-                };
                 const input = canonicalActionInput(id, args);
                 const occurrence = engine.currentOccurrence(),
                   task = engine.currentTask();
-                const current = () =>
-                  !signal?.aborted &&
+                const active = () =>
                   issued.get(run) === admission &&
                   run.current() &&
                   engine.currentOccurrence() === occurrence &&
                   engine.currentTask() === task;
-                if (!input || !occurrence || task === undefined || !current()) return denied;
-                const selected = await selections.select(run);
+                const current = () => active() && !signal?.aborted;
+                const proof = await engine.proof();
+                if (
+                  !occurrence ||
+                  task === undefined ||
+                  !active() ||
+                  proof?.occurrence !== occurrence ||
+                  proof.workId !== run.workId ||
+                  !run.engineMatches(proof.instance, proof.conversation)
+                )
+                  return personalOutput("Personal action unavailable");
+                const fail = (reason: keyof typeof personalNotices) => {
+                  if (active() && personalFailures.get(admission.work) !== "unknown")
+                    personalFailures.set(admission.work, reason);
+                  return personalOutput(personalNotices[reason]);
+                };
+                if (personalFailures.get(admission.work) === "unknown") return fail("unknown");
+                if (!current()) return fail("stale");
+                if (!input) return fail("invalid");
+                const selected = await selections.select(run).catch(() => undefined);
+                if (!current()) return fail("stale");
+                if (!selected) return fail("blocked");
                 const matches = selected.boundActions.filter((a) => a.label === id);
-                if (matches.length !== 1 || !current()) return denied;
+                if (matches.length !== 1)
+                  return fail(
+                    "absent" in selected && selected.absent?.includes(id) ? "absent" : "blocked",
+                  );
                 const action = matches[0]!;
                 const receipt = admission.work.stagePersonalOperation(
                   task,
@@ -330,13 +369,7 @@ export function personalActionKernel(
                   action.grantGeneration,
                   JSON.stringify(input),
                 );
-                if (!receipt)
-                  return {
-                    output: [
-                      { type: "text", text: "Prior dispatch may have occurred; not retrying" },
-                    ],
-                    details: undefined,
-                  };
+                if (!receipt) return fail("unknown");
                 const effect = Object.freeze({});
                 effects.set(effect, {
                   run,
@@ -349,8 +382,14 @@ export function personalActionKernel(
                 });
                 try {
                   const result = await action.invoke(effect);
-                  if (result.outcome === "ok" && current()) receipt.acknowledge();
-                  return { output: [{ type: "text", text: result.text }], details: undefined };
+                  if (result.outcome !== "ok")
+                    return fail(
+                      result.outcome === "denied" ? (result.reason ?? "blocked") : "unknown",
+                    );
+                  if (!current() || !receipt.acknowledge()) return fail("unknown");
+                  return personalOutput(result.text);
+                } catch {
+                  return fail("unknown");
                 } finally {
                   effects.delete(effect);
                 }
@@ -464,7 +503,7 @@ async function consumeReceipt({
   });
 }
 
-import { startFailureNotice } from "./turn-start-error.js";
+import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-error.js";
 export class InterruptedReceiptExecution extends Error {}
 
 type ConnectedOutbox = ReturnType<Journal["connectOutbox"]>;
@@ -479,11 +518,17 @@ async function finishExecution({ work, execute, outbox, reply }: ExecutionDelive
   try {
     result = await execute();
   } catch (error) {
-    if (!(error instanceof InterruptedReceiptExecution) && work.settle(startFailureNotice(error)))
+    const failure = personalFailures.get(work);
+    if (
+      !(error instanceof InterruptedReceiptExecution) &&
+      work.settle(failure ? personalNotices[failure] : startFailureNotice(error))
+    )
       await outbox.send(work.replyId, reply);
     throw error;
   }
-  if (result !== undefined) await work.captureAnswer();
+  const failure = personalFailures.get(work);
+  if (failure) result = personalNotices[failure];
+  else if (result !== undefined) await work.captureAnswer();
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }
 
@@ -508,6 +553,14 @@ function occurrenceCoordinates(r: {
   occurrence: string;
 }) {
   return [r.office.platform, r.installation, r.office.conversationId, r.occurrence] as const;
+}
+function frozenInput(text: string, files: ReceiptInput["attachments"]): ReceiptInput {
+  return Object.freeze({
+    text,
+    attachments: Object.freeze(
+      files.map(({ name, workspaceFile }) => Object.freeze({ name, workspaceFile })),
+    ),
+  });
 }
 export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const {
@@ -572,12 +625,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
     pending.add(occurrence);
     try {
       const attachments = await materialize();
-      const input = Object.freeze({
-        text,
-        attachments: Object.freeze(
-          attachments.map(({ name, workspaceFile }) => Object.freeze({ name, workspaceFile })),
-        ),
-      });
+      const input = frozenInput(text, attachments ?? []);
       const work = journal.start(
         {
           platform: receipt.office.platform,
@@ -592,6 +640,10 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
         input,
       );
       if (!work) return;
+      if (!attachments) {
+        if (work.settle(incompleteAttachmentNotice)) await outbox.send(work.replyId, reply);
+        return;
+      }
       enqueueReceipt({
         ...admission,
         work,
@@ -688,6 +740,10 @@ async function dispatchRegistered({
     owner.installation !== native.installation
   ) {
     work.settle();
+    return;
+  }
+  if (recovered && work.hasUnconfirmedPersonalDispatch()) {
+    if (work.settle(personalNotices.unknown)) await outbox.send(work.replyId, bound.reply);
     return;
   }
   await finishExecution({

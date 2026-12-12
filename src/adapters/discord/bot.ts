@@ -376,15 +376,18 @@ export class DiscordMessagingBot implements MessagingBot {
   async #processAttachments(
     office: DiscordReceiptOffice | undefined,
     attachments: ReadonlyMap<string, DiscordAttachmentSource>,
-  ): Promise<{ name: string; workspaceFile: string }[]> {
+    installation: string | null,
+  ): Promise<{ name: string; workspaceFile: string }[] | undefined> {
     if (!attachments.size) return [];
+    const check = () => {
+      if (this.stopped || !installation || this.botUserId !== installation)
+        throw new Error("Inactive Discord receipt");
+    };
+    check();
     if (!office) throw new Error("Discord attachments need an admitted office");
     const items: IncomingAttachment[] = [];
     for (const [nativeId, attachment] of attachments) {
-      if (!attachment.name) {
-        log.logWarning("Discord attachment missing name, skipping", attachment.url);
-        continue;
-      }
+      if (!attachment.name) return undefined;
       items.push({
         name: attachment.name,
         nativeId,
@@ -392,9 +395,8 @@ export class DiscordMessagingBot implements MessagingBot {
       });
     }
     const { saved, failed } = await office.receiveFiles(items);
-    for (const failure of failed) {
-      log.logWarning(`Failed to download Discord attachment`, `${failure.name}: ${failure.error}`);
-    }
+    check();
+    if (failed.length) return undefined;
     return [...saved];
   }
 
@@ -755,7 +757,11 @@ export class DiscordMessagingBot implements MessagingBot {
         text: cleanedText,
         thread: threadTs ?? null,
         materialize: () =>
-          this.#processAttachments(this.#office({ channel: conversationId, direct: true }), files),
+          this.#processAttachments(
+            this.#office({ channel: conversationId, direct: true }),
+            files,
+            installation,
+          ),
         replyWithButton: async (text, button) => {
           const channel = await this.fetchTextChannel(conversationId);
           if (
@@ -886,6 +892,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.#rememberConversation(msg, conversationId);
     if (isDM && (await this.#submitDirect(msg, threadTs))) return;
     const attachments = new Map(msg.attachments);
+    const installation = this.botUserId;
     const office = this.#office({ channel: conversationId, direct: isDM });
     await processMessageIntake({
       commitPublic: this.#publicReceipt?.({
@@ -900,7 +907,7 @@ export class DiscordMessagingBot implements MessagingBot {
         actor: userId,
         actorName: userName,
         text: cleanedText,
-        materialize: () => this.#processAttachments(office, attachments),
+        materialize: () => this.#processAttachments(office, attachments, installation),
         responder: createDiscordResponder(eventBase, this, office),
         bot: this,
       }),

@@ -1,5 +1,5 @@
 import { sharedReplyPeer } from "./file-outbox.js";
-import { startFailureNotice } from "./turn-start-error.js";
+import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-error.js";
 import type { PlatformName } from "../office/types.js";
 import type { ReceiptRun, PublicInput, NativeCommandSettings } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
@@ -35,6 +35,7 @@ type ConnectResetOffice = (
 type PublicFailure = (
   facts: NonNullable<ReturnType<PublicLookup<unknown>>>,
   notice?: string,
+  retry?: "native-route-only",
 ) => Promise<void>;
 type PublicClaim = (id: string, slack?: { key: string; user: string; action: boolean }) => boolean;
 export type MountPublicRun = (
@@ -359,9 +360,15 @@ export function bindPublicRun<H>(
           ? claim(deliveryId, { key: sessionKey, user: actor, action: type === "slack_action" })
           : claim(deliveryId);
       if (!admitted) return failure?.(facts);
+      const files = await facts.materialize();
+      if (!files) {
+        if (facts.nativeHumanInput)
+          await failure?.(facts, incompleteAttachmentNotice, "native-route-only");
+        return;
+      }
       try {
         if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
-        const attachments = (await facts.materialize()).map(({ name, workspaceFile }) => ({
+        const attachments = files.map(({ name, workspaceFile }) => ({
           name,
           workspaceFile,
         }));

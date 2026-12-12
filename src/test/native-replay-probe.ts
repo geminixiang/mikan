@@ -11,9 +11,12 @@ export function replayProbe(dir: string, handler: MessagingEventHandler) {
       source.lookup,
       ({ event, bot, context }) => handler.handleEvent(event, bot, context),
       journal.claimPublic,
+      undefined,
+      { failure: journal.publicFailure },
     );
   return {
     connectPublic,
+    connectOutbox: journal.connectOutbox,
     claimPersonalSlash: (installation: string, occurrence: string) =>
       journal.claimPublic(JSON.stringify(["slack-personal-command", installation, occurrence])),
     claimInteraction: (id: string) =>

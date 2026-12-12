@@ -52,7 +52,8 @@ interface LiveSource<H> {
   delivery(actual: H):
     | {
         text: string;
-        materialize(): Promise<ReceiptInput["attachments"]>;
+        /** Undefined means an admitted but incomplete batch; a stale grant rejects instead. */
+        materialize(): Promise<ReceiptInput["attachments"] | undefined>;
         thread: string | null;
         reply(text: string): Promise<void>;
         ephemeral?(text: string): Promise<void>;
@@ -314,6 +315,7 @@ export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestin
 
 export interface PublicInput {
   replyInThread?: boolean;
+  telegramTopic?: number;
   parentMessageId?: string;
   nativeHumanInput?: true;
   conversation: string;
@@ -325,7 +327,8 @@ export interface PublicInput {
   text: string;
   kind: ConversationKind;
   type: string;
-  materialize(): Promise<readonly PublishedAttachment[]>;
+  /** An incomplete batch never supplies a usable subset. */
+  materialize(): Promise<readonly PublishedAttachment[] | undefined>;
   responder: ConversationResponder;
   bot: MessagingBot;
 }

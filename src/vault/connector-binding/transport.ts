@@ -49,7 +49,14 @@ interface BoundOpenConnector {
   revoke(): Promise<void>;
 }
 
-export class OpenConnectorDenied extends Error {}
+export class OpenConnectorDenied extends Error {
+  constructor(
+    message: string,
+    readonly reason: "blocked" | "stale" | "invalid",
+  ) {
+    super(message);
+  }
+}
 
 const EXACT_ACTION_ID = /^[^\s.*]+\.[^\s*]+$/;
 const LEGACY_TOKEN_NAME = /^(?:mikan:slack:[^:]+:|mikan:github:)\S/;
@@ -845,7 +852,7 @@ export async function bindOpenConnector(
 
   async function denyRevoked(): Promise<never> {
     await revoke();
-    throw new OpenConnectorDenied("OpenConnector work is no longer authorized");
+    throw new OpenConnectorDenied("OpenConnector work is no longer authorized", "stale");
   }
 
   const call = async (
@@ -855,7 +862,8 @@ export async function bindOpenConnector(
   ): Promise<unknown> => {
     const action = actions.get(actionId);
     const token = tokens.get(actionId);
-    if (!action || !token) throw new OpenConnectorDenied("OpenConnector action is not approved");
+    if (!action || !token)
+      throw new OpenConnectorDenied("OpenConnector action is not approved", "blocked");
     const body = JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
@@ -866,12 +874,15 @@ export async function bindOpenConnector(
       },
     });
     if (Buffer.byteLength(body) > MAX_MCP_REQUEST_BYTES) {
-      throw new OpenConnectorDenied("OpenConnector effect is too large");
+      throw new OpenConnectorDenied("OpenConnector effect is too large", "invalid");
     }
     if (!authorized()) return denyRevoked();
-    if (signal?.aborted) throw new OpenConnectorDenied("OpenConnector effect was cancelled");
+    if (signal?.aborted)
+      throw new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
     await deployment.beforeDispatch();
     if (!authorized()) return denyRevoked();
+    if (signal?.aborted)
+      throw new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
     const reply = await json(await token.call(body, signal), "MCP request");
     if (authorized()) return safeMcpReply(reply, action.output);
     await revoke();

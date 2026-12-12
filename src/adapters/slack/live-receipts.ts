@@ -266,13 +266,15 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
 }
 
 function nativeFiles(value: unknown) {
-  return (Array.isArray(value) ? value : []).map((file: unknown) => {
+  const files = [];
+  for (const file of Array.isArray(value) ? value : []) {
     if (!isRecord(file) || typeof file.id !== "string" || typeof file.name !== "string")
-      throw new Error("Missing native file identity");
+      return undefined;
     const url = file.url_private_download ?? file.url_private;
-    if (typeof url !== "string") throw new Error("Missing native file URL");
-    return Object.freeze({ id: file.id, name: file.name, url });
-  });
+    if (typeof url !== "string" || !url) return undefined;
+    files.push(Object.freeze({ id: file.id, name: file.name, url }));
+  }
+  return files;
 }
 
 interface MessageListenerOptions extends Pick<
@@ -303,7 +305,7 @@ function verifiedDmFiles(
   { channel, user, ts, thread, text, privatePeer, files, origin }: VerifiedDmFiles,
 ): NativeDelivery["materialize"] {
   const actual = Object.freeze({});
-  const items = files.map(({ id, name, url }) => ({
+  const items = (files ?? []).map(({ id, name, url }) => ({
     nativeId: id,
     name,
     download: (dest: string) => {
@@ -322,19 +324,20 @@ function verifiedDmFiles(
       text,
       control: true,
       directPeer: privatePeer,
-      files: files.map((f) => f.name),
+      files: (files ?? []).map((f) => f.name),
       items,
       bot: false,
     }),
   );
   let staged: ReturnType<NativeDelivery["materialize"]> | undefined;
   return async () => {
-    if (!items.length) return [];
+    if (files && !items.length) return [];
     if (!enter || !current?.(installation) || origin !== "own_message")
       throw new Error("Inactive Slack file receipt");
+    if (!files) return undefined;
     return (staged ??= enter(actual, async (receipt) => {
       const { saved, failed } = await receipt.stageFiles();
-      if (failed.length) throw new Error("Slack attachment save failed");
+      if (failed.length) return undefined;
       return saved;
     }));
   };

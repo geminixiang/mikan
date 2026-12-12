@@ -240,6 +240,55 @@ test.each(["job", "schedule"] as const)(
   },
 );
 
+test.each(["peer-a", "reassigned"])(
+  "restart after a claimed personal write: only the original peer %s can receive reconciliation",
+  async (peer) => {
+    const initial = boot(),
+      issuer = identityFixture();
+    const actual = issuer.interaction({
+      office: { platform: "slack", conversationId: receipt.privateOfficeId },
+      installation: receipt.installation,
+      user: receipt.ownerUserId,
+      peer: receipt.privatePeerId,
+      occurrence: receipt.occurrenceId,
+    });
+    const work = initial.start({
+      ...receipt,
+      encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
+    })!;
+    expect(work.stagePersonalOperation(1, "example.write", "generation", "{}")?.claim()).toBe(true);
+    initial.close();
+    const journal = boot(),
+      reply = vi.fn(async (_text: string) => {}),
+      consume = vi.fn(async () => "misleading answer");
+    await mountLiveReceipts({
+      ...createIdentity({ evidence: () => undefined, hostRecords: journal.facts, clock: Date.now }),
+      journal,
+      source: {
+        install() {},
+        evidence: () => undefined,
+        delivery: () => undefined,
+        recovery: {
+          platform: "slack",
+          installation: receipt.installation,
+          locate: async (office, thread, occurrence) => {
+            expect([office, thread, occurrence]).toEqual(["dm-a", "thread-a", "event-a"]);
+            return { peer, reply };
+          },
+        },
+      },
+      queue: () => {},
+      consume,
+    });
+    expect(consume).not.toHaveBeenCalled();
+    expect(reply.mock.calls.map(([text]) => text)).toEqual(
+      peer === "peer-a"
+        ? ["Check the provider state or ask the operator to reconcile the action before retrying."]
+        : [],
+    );
+  },
+);
+
 test.each(["no confirmation", "wrong channel", "failed send", "unmatched engine"] as const)(
   "%s cannot publish a transcript fork",
   async (reason) => {

@@ -1,3 +1,4 @@
+import { replayProbe } from "./native-replay-probe.js";
 import { publicTo } from "./public-fixture.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,6 +115,7 @@ function createFakeWebApi(): SlackWebApi {
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
+  connectPublic?: SlackMessagingBotOptions["connectPublic"];
   reset?: (office: string, key: string) => void;
   installVisibility?: ReturnType<typeof publicOfficeSnapshots>["installSlack"];
   installReplyHistory?: SlackMessagingBotOptions["installReplyHistory"];
@@ -159,12 +161,14 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   const bot = new SlackMessagingBot(options.handler, {
     installReplyHistory: options.installReplyHistory,
     installPublicVisibility: options.installVisibility,
-    connectPublic: publicTo(
-      options.handler,
-      options.reset
-        ? { root: options.workspace.root, workspace: options.workspace, observed: options.reset }
-        : undefined,
-    ),
+    connectPublic:
+      options.connectPublic ??
+      publicTo(
+        options.handler,
+        options.reset
+          ? { root: options.workspace.root, workspace: options.workspace, observed: options.reset }
+          : undefined,
+      ),
     appToken: "xapp-test",
     botToken: "xoxb-test",
     receiptJournal: slackReceiptJournal(options.workspace.stateDir),
@@ -2392,6 +2396,47 @@ describe("SlackMessagingBot attachments", () => {
     expect(readFileSync(join(workingDir, C123_OFFICE, files![0]!.workspaceFile), "utf-8")).toBe(
       "clip",
     );
+  });
+
+  test("incomplete channel files notify the original thread without starting a turn", async ({
+    onTestFinished,
+  }) => {
+    const handler = makeHandler();
+    const probe = replayProbe(workingDir, handler);
+    onTestFinished(probe.close);
+    const { socket, web } = await startSlackHarness({
+      handler,
+      workspace,
+      connectPublic: probe.connectPublic,
+      fetch: async () => new Response("ok"),
+    });
+    for (const [ts, partial] of [
+      ["1001.0002", true],
+      ["1001.0003", false],
+    ] as const) {
+      await socket.deliver("message", {
+        ack: makeAck(),
+        event: {
+          channel_type: "channel",
+          channel: "C123",
+          user: "U123",
+          text: "<@B123> read",
+          ts,
+          thread_ts: "1000.0001",
+          files: [
+            ...(partial ? [{ name: "good", url_private: "https://files.slack.com/good" }] : []),
+            { name: "missing" },
+          ],
+        },
+      });
+      await vi.waitFor(() => expect(web.chat.postMessage).toHaveBeenCalledTimes(partial ? 1 : 2));
+      expect(vi.mocked(web.chat.postMessage).mock.calls.at(-1)?.[0]).toMatchObject({
+        channel: "C123",
+        thread_ts: "1000.0001",
+        text: "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+      });
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    }
   });
 
   test("never sends the bot token to a host outside Slack", async () => {

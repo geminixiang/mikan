@@ -10,6 +10,7 @@ interface DestinationLookup extends FileTransport {
     thread: string | null,
     occurrence: string,
     text: string,
+    topic?: "telegram-topic",
   ): Promise<void>;
 
   platform: string;
@@ -124,6 +125,8 @@ function sharedFailureReply(
 ): Reply | undefined {
   const deliver = native.deliverSharedFailure;
   if (!deliver) return;
+  if (native.platform === "telegram" && thread !== null && peer === "telegram-topic")
+    return (text) => deliver(office, thread, occurrence, text, peer);
   if (native.platform === "discord" && thread !== null) {
     if (peer === "discord-parent-message") return (text) => deliver(office, null, thread, text);
     if (peer !== "discord-thread") return;

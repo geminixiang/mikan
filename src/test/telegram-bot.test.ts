@@ -189,16 +189,16 @@ async function startBot(
   routing?: {
     connect: ReturnType<typeof receiptProbe>["connect"];
     observed: (office: string, key: string) => void;
+    public?: ReturnType<typeof replayProbe>["connectPublic"];
   },
 ): Promise<StartedTelegramBot> {
   const client = new FakeTelegramClient(api);
   const bot = new TelegramMessagingBot(handler, {
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
     connectLive: routing?.connect,
-    connectPublic: publicTo(
-      handler,
-      routing ? { root: workspace.root, observed: routing.observed } : undefined,
-    ),
+    connectPublic:
+      routing?.public ??
+      publicTo(handler, routing ? { root: workspace.root, observed: routing.observed } : undefined),
     token: "T",
     client,
   });
@@ -1038,7 +1038,64 @@ describe("TelegramMessagingBot attachments", () => {
     }
   });
 
-  test("expiry during a Telegram download returns SAVE_FAILED without publishing bytes", async () => {
+  test("a failed Telegram group download replies in its original topic rather than the main chat", async ({
+    onTestFinished,
+  }) => {
+    const handler = makeHandler(),
+      replay = replayProbe(workingDir, handler);
+    onTestFinished(replay.close);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(makeMessage({ chat: groupChat(-123) }));
+    const live = receiptProbe(workingDir);
+    let retry!: () => Promise<void>;
+    const { bot, client } = await startBot(
+      handler,
+      workspace,
+      {
+        sendMessage: send,
+        getFile: async () => {
+          throw Error("/private/path");
+        },
+      },
+      {
+        connect: (source) => {
+          retry = replay.connectOutbox(source.recovery).retry;
+          return live.connect(source);
+        },
+        observed: () => {},
+        public: replay.connectPublic,
+      },
+    );
+    try {
+      await client.deliverMessage(
+        makeMessage({
+          chat: groupChat(-123),
+          message_id: 55,
+          message_thread_id: 42,
+          is_topic_message: true,
+          text: "@mikan_bot read",
+          document: makeDocument("bad", "report.pdf"),
+        }),
+      );
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await retry();
+      expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+      expect(send.mock.calls[0]?.[0]).toBe("-123");
+      expect(send.mock.calls[0]?.[2]).toMatchObject({
+        message_thread_id: 42,
+        reply_parameters: { message_id: 55 },
+      });
+      expect(JSON.stringify(send.mock.calls[0]?.[1])).toContain(
+        "Resend the files or smaller copies",
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    } finally {
+      await bot.stop();
+    }
+  });
+  test("expiry during a Telegram download is not a reportable file failure", async () => {
     const actual = {};
     let active = true;
     let stage!: () => Promise<SavedAttachments>;
@@ -1073,34 +1130,61 @@ describe("TelegramMessagingBot attachments", () => {
     expect(
       installTelegramIntake((candidate) => (candidate === actual ? receipt : undefined))(actual),
     ).toBeTruthy();
-    const result = await stage();
+    await expect(stage()).rejects.toThrow(/inactive/i);
     const office = workspace.office(createOfficeAddress("telegram", "123"));
     expect(readdirSync(office.dir).filter((name) => name.startsWith("attachment-"))).toEqual([]);
     expect(existsSync(join(office.stateDir, "receipts"))).toBe(false);
-    expect(result).toStrictEqual({
-      saved: [],
-      failed: [{ name: "late.txt", error: "SAVE_FAILED" }],
-    });
   });
-  test("an underlying save path never reaches Telegram logs", async () => {
+  test("partial and all-failed Telegram files stop in the original DM; a fresh receipt can run", async () => {
+    const probe = receiptProbe(workingDir);
+    const send = vi.fn().mockResolvedValue(makeMessage());
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
     const canary = "/host/private/save-path-canary";
-    const { bot, client } = await startBot(makeHandler(), workspace, {
-      getFile: async () => {
-        throw new Error(canary);
+    const { bot, client } = await startBot(
+      makeHandler(),
+      workspace,
+      {
+        sendMessage: send,
+        getFile: async (id) => {
+          if (id === "broken") throw new Error(canary);
+          return { file_id: id, file_unique_id: id, file_path: "files/ok" };
+        },
       },
-    });
+      { connect: probe.connect, observed: () => {} },
+    );
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      await client.deliverMessage(makeMessage({ document: makeDocument("doc-1", "report.pdf") }));
-      await vi.waitFor(() =>
-        expect(output.mock.calls.flat().join("\n")).toContain("report.pdf: SAVE_FAILED"),
+      for (const id of [42, 43]) {
+        await client.deliverMessage(
+          makeMessage({
+            message_id: id,
+            ...(id === 43 ? { is_topic_message: true as const, message_thread_id: 7 } : {}),
+            photo: id === 42 ? [makePhotoSize("good")] : undefined,
+            document: makeDocument("broken", "report.pdf"),
+          }),
+        );
+        expect(probe.commits).toHaveLength(0);
+        expect(send.mock.calls.at(-1)).toEqual([
+          "123",
+          "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+          { ...(id === 43 ? { message_thread_id: 7 } : {}), reply_parameters: { message_id: id } },
+        ]);
+      }
+      await client.deliverMessage(
+        makeMessage({
+          message_id: 44,
+          text: "retry",
+          document: makeDocument("fixed", "report.pdf"),
+        }),
       );
+      await probe.commits.shift()!();
+      expect(probe.runs).toEqual(["retry"]);
     } finally {
       await bot.stop();
     }
     const logs = output.mock.calls.flat().join("\n");
     expect(logs).not.toContain(canary);
-    expect(logs).toContain("report.pdf: SAVE_FAILED");
+    expect(logs).not.toContain("report.pdf");
   });
   test("attachment downloads go via the bot token and write the file", async () => {
     const getFile = vi.fn<TelegramApi["getFile"]>(async (fileId) => ({

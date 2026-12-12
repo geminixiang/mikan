@@ -168,6 +168,7 @@ export function startTurnJournal<H>(
 }
 
 interface PublicFailureDestination {
+  telegramTopic?: number;
   parentMessageId?: string;
   kind: string;
   type: string;
@@ -417,6 +418,14 @@ function registrations(
 }
 function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
   return {
+    hasUnconfirmedPersonalDispatch() {
+      return (
+        current() &&
+        !!db
+          .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state='claimed' LIMIT 1")
+          .get(work)
+      );
+    },
     stagePersonalOperation(task: number, action: string, generation: string, input: string) {
       if (!current() || !Number.isSafeInteger(task) || task < 0 || !generation || !action)
         return undefined;
@@ -1007,16 +1016,26 @@ function publicFailureOutbox(
   isClosed: () => boolean,
   connectOutbox: JournalOperations["connectOutbox"],
 ) {
-  return async function (facts: PublicFailureDestination, notice?: string) {
+  return async function (
+    facts: PublicFailureDestination,
+    notice?: string,
+    retry?: "native-route-only",
+  ) {
     const { platform, installation, conversation: office, occurrence, nativeId } = facts;
-    const thread = facts.thread ?? facts.parentMessageId;
+    const thread =
+      platform === "telegram" && facts.telegramTopic !== undefined
+        ? String(facts.telegramTopic)
+        : (facts.thread ?? facts.parentMessageId);
     const delivery = JSON.stringify([platform, installation, office, nativeId]);
     if (isClosed() || !db.prepare("SELECT 1 FROM public_occurrences WHERE id=?").get(delivery))
       return;
-    const id = "public-start:" + delivery;
+    const id =
+      (retry === "native-route-only" ? "public-start:native-only:" : "public-start:") + delivery;
     const peer =
       facts.kind === "shared" && ["message", "mention"].includes(facts.type)
-        ? sharedReplyPeer(platform, facts.thread, facts.parentMessageId)
+        ? platform === "telegram" && facts.telegramTopic !== undefined
+          ? "telegram-topic"
+          : sharedReplyPeer(platform, facts.thread, facts.parentMessageId)
         : JSON.stringify([facts.kind, facts.type, facts.actor]);
     if (notice === undefined) {
       if (peer === "discord-thread" || peer === "discord-parent-message")

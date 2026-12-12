@@ -46,6 +46,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
     download: async (url, dest) => {
       const id = new URL(url).pathname.slice(1);
       downloads.push(id);
+      if (id === "broken") throw new Error("/private/download-canary");
       if (id === "second") await firstQueued;
       await writeFile(dest, id);
     },
@@ -118,7 +119,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
     },
   );
   onTestFinished(() => runtime.shutdown());
-  const deliver = (text: string, thread: string) =>
+  const deliver = (text: string, thread: string, ids = [text]) =>
     receive({
       ack: async () => {},
       body: { team_id: "install-a" },
@@ -130,11 +131,32 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
         ts: thread + ".1",
         thread_ts: thread,
         text,
-        files: [
-          { name: "report.pdf", id: text, url_private_download: `https://files.slack.com/${text}` },
-        ],
+        files: ids.map((id) => ({
+          name: `${id}.pdf`,
+          id,
+          url_private_download: id === "unavailable" ? undefined : `https://files.slack.com/${id}`,
+        })),
       },
     });
+  for (const [thread, ids] of [
+    ["300", ["good", "broken"]],
+    ["400", ["broken"]],
+    ["500", ["unavailable"]],
+  ] as const) {
+    await deliver("read", thread, [...ids]);
+    await deliver("read", thread, [...ids]);
+    expect(queued).toHaveLength(0);
+    expect(post.mock.calls.at(-1)).toEqual([
+      {
+        channel: "D1",
+        thread_ts: thread,
+        text: "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+      },
+    ]);
+  }
+  expect(post).toHaveBeenCalledTimes(3);
+  post.mockClear();
+  downloads.length = 0;
   await Promise.all([deliver("first", "100"), deliver("second", "200")]);
   await deliver("first", "100");
   expect(queued).toHaveLength(2);

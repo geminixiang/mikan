@@ -81,6 +81,7 @@ test("a cached invoker denies forgotten work and exposes no provider error body"
   forget();
   expect(await read!.invoke(effect)).toEqual({
     outcome: "denied",
+    reason: "stale",
     text: "OpenConnector work is no longer authorized",
   });
   expect(oc.dispatches).toEqual([]);

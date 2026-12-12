@@ -32,6 +32,7 @@ import { privateDatabase } from "./private-database.js";
 type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
 type BrokerSelection = Awaited<ReturnType<Selection["port"]["select"]>>;
 interface Selected {
+  readonly absent?: readonly string[];
   readonly labels: readonly string[];
   readonly boundActions: readonly (BrokerSelection["boundActions"][number] & {
     readonly grantGeneration: string;
@@ -695,24 +696,29 @@ function pollEnrollments(kernel: Kernel) {
     }
   };
 }
-function mountInvocations({
-  options,
-  store: { row, catalog, current, scopes },
-  intents,
-  deployment,
-  leases,
-}: Kernel) {
+function absentActions(store: Kernel["store"], scope: string) {
+  const enrolled = new Set(
+    store.db
+      .prepare("SELECT family FROM generations JOIN families USING(version) WHERE scope=?")
+      .all(scope)
+      .map((row) => row.family),
+  );
+  return [...store.catalog.values()].flatMap((f) =>
+    enrolled.has(f.family) ? [] : f.actions.map((a) => a.id),
+  );
+}
+function mountInvocations({ options, store, intents, deployment, leases }: Kernel) {
+  const { row, catalog, current, scopes } = store;
   options.installPrivateSelection(async (binding) => {
     const { work, owner, office } = binding;
     const scope = officeKey({ person: owner, office, peer: owner.user });
-    const live = () => current() && binding.current();
+    const live = () => current() && binding.current() && !deployment.fence.aborted;
     if (!scope || !live() || !(await binding.ownsInvocation())) return empty;
     const ownerScope = scopes.existing(owner);
-    if (!ownerScope) return empty;
     const actions = [];
     for (const family of catalog.values()) {
       const record = row(scope, family.family, "confirmed");
-      if (!record) continue;
+      if (!record || !ownerScope) continue;
       const connection: unknown = JSON.parse(record.body);
       if (!Value.Check(connectionSchema, connection)) continue;
       const [connectionId, connectionName, pinnedScope, principal] = connection;
@@ -770,7 +776,11 @@ function mountInvocations({
                   invoke: async (effect: object) =>
                     (await binding.ownsInvocation()) && live()
                       ? action.invoke(effect)
-                      : { outcome: "denied" as const, text: "Work no longer authorized" },
+                      : {
+                          outcome: "denied" as const,
+                          reason: "stale" as const,
+                          text: "Work no longer authorized",
+                        },
                 },
                 "grantGeneration",
                 { enumerable: false },
@@ -782,7 +792,9 @@ function mountInvocations({
         set.delete(lease);
       }
     }
+    if (!live()) return empty;
     return Object.freeze({
+      absent: Object.freeze(absentActions(store, scope)),
       labels: Object.freeze(actions.map((a) => a.label)),
       boundActions: Object.freeze(actions),
     });

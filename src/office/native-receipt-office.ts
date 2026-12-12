@@ -1,3 +1,4 @@
+import { saveIncomingAttachments } from "./receipt-files.js";
 import { appendBotResponseLog, type BotResponseLogEntry } from "./log.js";
 import type { IncomingAttachment, OfficeAddress, Workspace } from "./types.js";
 
@@ -31,7 +32,9 @@ export function nativeReceiptOffice(
     return Object.freeze({
       async receiveFiles(items: readonly IncomingAttachment[]) {
         check();
-        return office.receiveFiles(items);
+        const files = await saveIncomingAttachments(office, items, check);
+        check();
+        return files;
       },
       logResponse({ text, ts, threadTs, answer }: ReceiptResponse) {
         check();

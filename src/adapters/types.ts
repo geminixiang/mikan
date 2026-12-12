@@ -56,7 +56,7 @@ export interface NativeDelivery {
   ): Promise<Readonly<{ channel: string; message: string }>>;
   text: string;
   thread: string | null;
-  materialize(): Promise<readonly { name: string; workspaceFile: string }[]>;
+  materialize(): Promise<readonly { name: string; workspaceFile: string }[] | undefined>;
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
@@ -74,6 +74,7 @@ export interface NativeRecovery {
     thread: string | null,
     occurrence: string,
     text: string,
+    topic?: "telegram-topic",
   ): Promise<void>;
 
   platform: string;

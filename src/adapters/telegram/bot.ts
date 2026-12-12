@@ -177,19 +177,24 @@ export class TelegramMessagingBot implements MessagingBot {
             if (!sent.document?.file_id) throw Error("Unconfirmed Telegram document");
           };
         },
-        deliverSharedFailure: async (channel, thread, occurrence, text) => {
+        deliverSharedFailure: async (channel, thread, occurrence, text, topic) => {
+          if (topic === "telegram-topic")
+            return this.#postTopicNotice(channel, Number(thread), Number(occurrence), text);
           const sent = await this.client.api.sendMessage(channel, text, {
             reply_parameters: { message_id: Number(thread ?? occurrence) },
           });
           confirmedMessageId(Number(channel), sent);
         },
-        locate: async (channel, _thread, occurrence) => {
+        locate: async (channel, thread, occurrence) => {
+          const topic = thread?.startsWith("topic-") ? Number(thread.slice(6)) : undefined;
+          if (topic !== undefined && (!Number.isSafeInteger(topic) || topic <= 0)) return undefined;
           const chat = await this.client.api.getChat?.(channel);
           if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
           return {
             peer: String(chat.id),
             reply: async (text, confirm) => {
               const sent = await this.client.api.sendMessage(chat.id, text, {
+                ...(topic !== undefined ? { message_thread_id: topic } : {}),
                 reply_parameters: { message_id: Number(occurrence) },
               });
               if (
@@ -270,13 +275,18 @@ export class TelegramMessagingBot implements MessagingBot {
 
   async #submitDirect(
     mc: MessageContext,
-    materialize: () => Promise<SavedAttachments["saved"]>,
+    materialize: () => Promise<SavedAttachments["saved"] | undefined>,
   ): Promise<boolean> {
     if (!this.#capture || mc.chatType !== "private") return false;
     const { msg, chatId, msgId, userId, threadTs } = mc;
     if (!this.botUserId || !fromNativeHuman(msg)) return true;
     if (isOrdinaryControl(this.cleanText(mc.text))) return false;
     const copy = structuredClone(msg);
+    const topic = copy.is_topic_message ? copy.message_thread_id : undefined;
+    const target = {
+      ...(topic !== undefined ? { message_thread_id: topic } : {}),
+      reply_parameters: { message_id: copy.message_id },
+    };
     await this.#capture(
       {
         office: createOfficeAddress("telegram", chatId),
@@ -289,11 +299,11 @@ export class TelegramMessagingBot implements MessagingBot {
       },
       {
         text: this.cleanText(mc.text),
-        thread: threadTs ?? null,
+        thread: topic !== undefined ? `topic-${topic}` : (threadTs ?? null),
         materialize,
         replyWithButton: async (text, button) => {
           const posted = await this.client.api.sendMessage(chatId, text, {
-            reply_parameters: { message_id: copy.message_id },
+            ...target,
             reply_markup: {
               inline_keyboard: [
                 [{ text: button.actionId, callback_data: nativeButtonValue(button) }],
@@ -309,9 +319,7 @@ export class TelegramMessagingBot implements MessagingBot {
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
         reply: async (text, confirm) => {
-          const sent = await this.client.api.sendMessage(chatId, text, {
-            reply_parameters: { message_id: copy.message_id },
-          });
+          const sent = await this.client.api.sendMessage(chatId, text, target);
           if (
             sent?.chat &&
             String(sent.chat.id) === String(chatId) &&
@@ -334,6 +342,15 @@ export class TelegramMessagingBot implements MessagingBot {
       channels: [],
       users: [],
     };
+  }
+
+  async #postTopicNotice(channel: string, topic: number, occurrence: number, text: string) {
+    if (!Number.isSafeInteger(topic) || topic <= 0) throw new Error("Missing Telegram topic");
+    const sent = await this.client.api.sendMessage(channel, text, {
+      message_thread_id: topic,
+      reply_parameters: { message_id: occurrence },
+    });
+    confirmedMessageId(Number(channel), sent);
   }
 
   async postMessageRaw(
@@ -414,8 +431,7 @@ export class TelegramMessagingBot implements MessagingBot {
         if (!items.length) return [];
         if (!receive) throw new Error("Missing receipt file grant");
         const { saved, failed } = await receive();
-        for (const failure of failed)
-          log.logWarning("Failed to process Telegram file", `${failure.name}: ${failure.error}`);
+        if (failed.length) return undefined;
         return saved;
       },
     };
@@ -463,6 +479,13 @@ export class TelegramMessagingBot implements MessagingBot {
       return null;
     if (msg.date * 1000 < this.startupTime) return null;
     if (msg.from?.is_bot) return null;
+    if (
+      msg.is_topic_message &&
+      (!msg.message_thread_id ||
+        !Number.isSafeInteger(msg.message_thread_id) ||
+        msg.message_thread_id < 1)
+    )
+      return null;
 
     const text = msg.text ?? msg.caption ?? "";
     if (!text && !msg.document && !msg.photo) return null;
@@ -776,6 +799,11 @@ export class TelegramMessagingBot implements MessagingBot {
           text: cleanedText,
         };
 
+        const topic = mc.msg.is_topic_message ? mc.msg.message_thread_id : undefined;
+        const responder = createTelegramResponder(eventBase, this, confirm);
+        if (topic !== undefined)
+          responder.postNotice = (text) =>
+            this.#postTopicNotice(mc.chatId, topic, Number(mc.msgId), text);
         await processMessageIntake({
           eventBase,
           commitPublic: this.#publicReceipt?.({
@@ -785,12 +813,13 @@ export class TelegramMessagingBot implements MessagingBot {
             type: eventBase.type,
             occurrence: mc.msgId,
             nativeId: mc.nativeId,
+            telegramTopic: topic,
             nativeHumanInput: fromNativeHuman(mc.msg) ? true : undefined,
             actor: mc.userId,
             actorName: mc.userName,
             text: cleanedText,
             materialize,
-            responder: createTelegramResponder(eventBase, this, confirm),
+            responder,
             bot: this,
           }),
           addressed,

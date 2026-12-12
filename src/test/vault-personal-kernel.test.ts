@@ -1,3 +1,4 @@
+import { runTestTool } from "./tool-api.js";
 import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +34,7 @@ interface TaskSelection {
 }
 interface EngineFixture {
   realEffects?: boolean;
-  hooks: ReturnType<typeof personalToolInvocations>;
+  hooks: Parameters<typeof personalActionKernel>[1];
   claims: object[];
 }
 interface FixtureAccount {
@@ -69,6 +70,8 @@ async function fixture(
   const release = barrier();
   const retirements: string[] = [];
   let hold = false;
+  const writes: string[] = [];
+  let loseAck = false;
   let present = true;
   let request = 0,
     failTokenDelete = false;
@@ -129,6 +132,10 @@ async function fixture(
     }
     const before = oc.dispatches.length;
     const reply = await oc.fetch(input, init);
+    if (loseAck && oc.dispatches.length > before) {
+      writes.push("synthetic write");
+      throw new Error("lost ACK /private/provider");
+    }
     if (hold && path === "/mcp" && oc.dispatches.length > before) {
       submitted.resolve();
       await release.promise;
@@ -258,6 +265,11 @@ async function fixture(
     tools: () => kernel?.tools(work) ?? [],
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
+    messages: receipt.messages,
+    loseAck: () => {
+      loseAck = true;
+    },
+    writes,
     oc,
     retirements,
     accounts,
@@ -506,6 +518,85 @@ test("only the matching engine submission reaches OC through the pinned action r
   } finally {
     await store.close();
   }
+});
+
+test.each([
+  [
+    "lost ack",
+    "Check the provider state or ask the operator to reconcile the action before retrying.",
+  ],
+  [
+    "replay",
+    "Check the provider state or ask the operator to reconcile the action before retrying.",
+  ],
+  ["unconfirmed connection", "Ask the operator about this action or try a supported action."],
+  ["action_not_allowed", "Ask the operator about this action or try a supported action."],
+  [
+    "connection_not_found",
+    "Link the service with /pi-login in your verified DM, then make a new request.",
+  ],
+  ["not enrolled", "Link the service with /pi-login in your verified DM, then make a new request."],
+  ["invalid_input", "Narrow the request and send it again with valid, smaller input."],
+  ["too large", "Narrow the request and send it again with valid, smaller input."],
+  ["connection_not_allowed", "Ask the operator about this action or try a supported action."],
+  ["malformed", "Narrow the request and send it again with valid, smaller input."],
+  ["cancelled", "The action did not start. Send a new request if you still want it."],
+  ["wrong invocation", undefined],
+] as const)("%s: only admitted work delivers a fixed next step to its DM", async (mode, text) => {
+  const occurrence = {};
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    claims: [],
+    hooks: {
+      currentOccurrence: () => occurrence,
+      currentTask: () => 3,
+      onInvocationEnd: () => {},
+      wrap: (tool) => tool,
+      proof: async () => ({
+        occurrence,
+        workId: mode === "wrong invocation" ? "foreign" : f.work.workId,
+        instance: "engine",
+        conversation: 3,
+      }),
+    },
+  });
+  f.work.attachEngine("engine", 3);
+  if (mode !== "not enrolled") await f.enroll();
+  if (mode === "lost ack") f.loseAck();
+  else if (mode === "unconfirmed connection") f.missing();
+  else if (mode !== "replay")
+    f.oc.replies.push(
+      Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          structuredContent: {
+            ok: false,
+            error: { code: mode, message: "Bearer fake /private/provider" },
+          },
+        },
+      }),
+    );
+  const tool = f.tools().find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+  const call = () =>
+    runTestTool(
+      tool,
+      mode === "malformed"
+        ? {}
+        : { organizationIdOrSlug: mode === "too large" ? "x".repeat(256 * 1024) : "acme" },
+      { signal: mode === "cancelled" ? AbortSignal.abort() : undefined },
+    );
+  await call();
+  if (mode === "lost ack" || mode === "replay") {
+    await call();
+    expect(f.oc.dispatches).toEqual(["alice"]);
+  }
+  if (mode === "lost ack") f.rejectRevoke();
+  const completed = f.closeWork(text ? "Misleading model answer /private/provider" : undefined);
+  if (mode === "lost ack") await completed.catch(() => {});
+  else await completed;
+  expect(f.writes).toEqual(mode === "lost ack" ? ["synthetic write"] : []);
+  expect(f.messages).toEqual(text ? [{ channel: "dm-one", text }] : []);
 });
 
 test("no grant or foreign hook selects no personal action", async () => {
