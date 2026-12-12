@@ -318,7 +318,7 @@ class OfficeStorage {
   private readonly owners = new Map<ConversationId, ConversationId>();
   private readonly ownedProviderSessions = new Map<string, ConversationId>();
 
-  private constructor(private readonly path: string | null) {}
+  private constructor(readonly path: string | null) {}
 
   get harness(): Harness {
     if (!this.opened) throw new Error("Office session storage is not open");
@@ -864,7 +864,7 @@ async function admitted(
 }
 
 async function withOfficeStorage<T>(
-  office: Office,
+  office: Pick<Office, "sessionsPath">,
   read: (storage: OfficeStorage) => Promise<T>,
 ): Promise<T> {
   const storage = await OfficeStorage.acquire(office.sessionsPath);
@@ -875,6 +875,24 @@ async function withOfficeStorage<T>(
   }
 }
 
+const viewerOrigins = new WeakMap<
+  object,
+  { sessionsPath: string; key: string; instance: string; currentFile(): boolean }
+>();
+function viewerOrigin(sessionsPath: string, key: string, instance: string) {
+  const issued = Object.freeze({});
+  const file = statSync(sessionsPath, { bigint: true });
+  viewerOrigins.set(issued, {
+    sessionsPath,
+    key,
+    instance,
+    currentFile() {
+      const now = statSync(sessionsPath, { bigint: true, throwIfNoEntry: false });
+      return now?.dev === file.dev && now.ino === file.ino;
+    },
+  });
+  return issued;
+}
 interface RegisteredFork {
   readonly parentInstance: string;
   readonly entryId: string;
@@ -1301,21 +1319,41 @@ export class SessionStore implements SessionInspection {
     }
   }
 
+  static async admittedViewer(handle: BoundSessionStorage, key: string) {
+    const engine = await SessionStore.engineRegistration(handle, key);
+    const path = sessionDatabase(handle, undefined, key);
+    return engine && path ? viewerOrigin(path, key, engine.instance) : undefined;
+  }
+  async captureSessionViewer() {
+    if (!this.storage.path) return undefined;
+    const item = Object.entries(await this.storage.index()).find(
+      ([, r]) => r.conversationId === this.conversation.id,
+    );
+    return item
+      ? viewerOrigin(this.storage.path, item[0], item[1].instanceId ?? item[1].id)
+      : undefined;
+  }
   static connectVerifiedViewers<L extends object>(
-    verify: (link: L) => { office: Office; sessionKey: string } | undefined,
+    verify: (link: L) => { office?: Office; origin?: object; sessionKey: string } | undefined,
   ) {
     return function bind(link: L) {
       const issued = verify(link);
       if (arguments.length !== 1 || !issued) throw new Error("Unverified session link");
-      const { office, sessionKey: key } = issued;
+      const { sessionKey: key } = issued;
+      const pin = issued.origin && viewerOrigins.get(issued.origin);
+      if (issued.origin && (!pin || pin.key !== key))
+        throw new Error("Unverified session instance");
+      const source = pin || issued.office;
+      if (!source) throw new Error("Missing session instance");
+      const office = source;
       async function instance() {
-        if (!existsSync(office.sessionsPath)) return undefined;
+        if ((pin && !pin.currentFile()) || !existsSync(office.sessionsPath)) return undefined;
         return withOfficeStorage(office, async (storage) => {
           const row = (await storage.index())[key];
           return row && (row.instanceId ?? row.id);
         });
       }
-      const captured = instance().catch(() => undefined);
+      const captured = pin ? pin.instance : instance().catch(() => undefined);
       async function current() {
         const initial = await captured;
         return (
@@ -1383,7 +1421,7 @@ export class SessionStore implements SessionInspection {
     return SessionStore.inspectTranscript(office, key, false);
   }
   private static async inspectTranscript(
-    office: Office,
+    office: Pick<Office, "sessionsPath">,
     key: string,
     onlyCurrentInstance: boolean,
   ): Promise<SessionInspection | undefined> {

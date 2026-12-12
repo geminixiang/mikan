@@ -28,14 +28,14 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
   protected override readonly portal = "session view";
   readonly #origins = new WeakMap<
     SessionViewToken,
-    { office: SessionViewTokenCreateOptions["office"]; sessionKey: string }
+    Pick<SessionViewTokenCreateOptions, "office" | "origin" | "sessionKey">
   >();
   readonly #bind;
   constructor(
     connect: (
       verify: (
         actual: SessionViewToken,
-      ) => Pick<SessionViewTokenCreateOptions, "office" | "sessionKey"> | undefined,
+      ) => Pick<SessionViewTokenCreateOptions, "office" | "origin" | "sessionKey"> | undefined,
     ) => (actual: SessionViewToken) => {
       current(): Promise<boolean>;
       inspectSession: SessionViewToken["inspectSession"];
@@ -51,11 +51,12 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
   create(options: SessionViewTokenCreateOptions): SessionViewToken {
     const { office, sessionKey } = options;
     if (
-      office.address.platform !== options.platform ||
-      office.address.conversationId !== options.conversationId
+      office &&
+      (office.address.platform !== options.platform ||
+        office.address.conversationId !== options.conversationId)
     )
       throw new Error("Session viewer office mismatch");
-    assertSessionKeyBelongsToConversation(sessionKey, office.address.conversationId);
+    assertSessionKeyBelongsToConversation(sessionKey, options.conversationId);
 
     const valid = () => this.tokens.get(record.token) === record && Date.now() <= record.expiresAt;
     const record: SessionViewToken = this.createRecord(SESSION_VIEW_TOKEN_TTL_MS, {
@@ -67,7 +68,7 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
       inspectSession: (...args) => viewer.inspectSession(...args),
       current: async () => valid() && (await viewer.current()) && valid(),
     });
-    this.#origins.set(record, Object.freeze({ office, sessionKey }));
+    this.#origins.set(record, Object.freeze({ office, origin: options.origin, sessionKey }));
     const viewer = this.#bind(record);
     return Object.freeze(record);
   }

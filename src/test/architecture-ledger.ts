@@ -23,7 +23,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/slack/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/telegram/bot.ts -> src/office/types.ts#Workspace",
       "import src/adapters/telegram/types.ts -> src/office/types.ts#Workspace",
-      "import src/runtime/conversation-runtime.ts -> src/office/types.ts#Office",
     ],
   },
   {

@@ -29,6 +29,7 @@ import { createSlackResponder } from "../adapters/slack/context.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
 import { createRunner } from "../harness/runner.js";
 import type { RunnerFactory } from "../runtime/types.js";
+import { SessionViewCommandHandler } from "../adapters/commands/session-view.js";
 import type { PiAgentWrapper } from "../harness/types.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { continuedRunId } from "../harness/continued-run.js";
@@ -415,6 +416,38 @@ describe("ConversationRuntime handleEvent", () => {
     await runtime.shutdown();
   });
 
+  test("only the admitted command can issue its session link without selectors", async () => {
+    await createSession();
+    let issue: (() => string | undefined) | undefined;
+    const options = { ...makeRuntimeOptions(), portalBaseUrl: "https://portal.example" };
+    const handler = vi
+      .spyOn(SessionViewCommandHandler.prototype, "tryHandle")
+      .mockImplementation(async (context) => {
+        issue = context.services.issueSessionLink;
+        expect(issue).toBeTypeOf("function");
+        expect(() => Reflect.apply(issue!, undefined, ["C456"])).toThrow();
+        const session = await SessionStore.open(office, "C123");
+        try {
+          await session.reset();
+        } finally {
+          await session.close();
+        }
+        const url = new URL(issue!()!);
+        const token = options.sessionViewTokenStore.peek(url.searchParams.get("token")!)!;
+        expect(await token.current()).toBe(false);
+        await expect(token.inspectSession({ offset: 0, limit: 10 })).rejects.toThrow();
+        return true;
+      });
+    const { runtime, channelCommit } = await admittedResetRuntime(options, bot, makeResponder());
+    try {
+      await channelCommit("C123", undefined, "/session")();
+      expect(handler).toHaveBeenCalled();
+      expect(() => issue!()).toThrow(/retired|admitted/i);
+    } finally {
+      handler.mockRestore();
+      await runtime.shutdown();
+    }
+  });
   test("overflow link is lazy, pinned to the admitted actor and thread, and expires with the turn", async () => {
     const runner = fakeRunner(),
       options = makeRuntimeOptions({ runnerFactory: fakeRunnerFactory(runner) });

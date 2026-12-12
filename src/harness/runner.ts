@@ -393,6 +393,12 @@ function bindSubmissionTools(registrations: readonly ToolRegistration[], current
   );
 }
 
+function historyWriter(store: SessionStore) {
+  return Object.freeze({
+    getEntries: store.getEntries.bind(store),
+    appendEntries: store.appendEntries.bind(store),
+  });
+}
 function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
   const {
     office,
@@ -406,17 +412,13 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
     sessionManager,
     toolBindings,
   } = params;
+  const writer = historyWriter(sessionManager);
   const abort = () => session.abort();
   let active = false;
   return {
+    captureSessionViewer: () => sessionManager.captureSessionViewer(),
     compact: (instructions) => session.compact(instructions),
-    syncChatHistory: (apply) =>
-      apply(
-        Object.freeze({
-          getEntries: sessionManager.getEntries.bind(sessionManager),
-          appendEntries: sessionManager.appendEntries.bind(sessionManager),
-        }),
-      ),
+    syncChatHistory: (apply) => apply(writer),
 
     async run(message, responder, platform, { emit: publishRunEvent, dispatch }, signal) {
       if (

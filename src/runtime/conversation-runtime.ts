@@ -12,7 +12,6 @@ import type {
 } from "./types.js";
 import type { CompactOutcome } from "../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
-import type { Office } from "../office/types.js";
 import type { PiTurnExecution, RunEvent } from "../harness/types.js";
 import { isCommandText, matchCommand, slashForms } from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
@@ -241,8 +240,20 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           try {
             if (!current || (await current()))
               result = await collectedReply(
-                (turn, reply, info) =>
-                  this.executeRunner(lease.state, turn, reply, info, this.sessionLink(message)),
+                async (turn, reply, info) =>
+                  this.executeRunner(
+                    lease.state,
+                    turn,
+                    reply,
+                    info,
+                    this.sessionLink(
+                      message,
+                      this.options.portalBaseUrl
+                        ? await lease.state.controls.captureSessionViewer?.()
+                        : undefined,
+                      () => live,
+                    ),
+                  ),
                 {
                   ...message,
                   githubIssue:
@@ -634,7 +645,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               message,
               context.responder,
               context.platform,
-              this.sessionLink(admission?.viewer),
+              await this.admittedSessionLink(input, state.address, state.sessionKey),
             );
           } finally {
             await context.responder.setWorking(false);
@@ -706,6 +717,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       services: {
         ...this.commandServices,
         settings,
+        issueSessionLink:
+          matchCommand(event.text, slashForms("session")) &&
+          publicAdmission(context.message)?.admitsLinkCommand(options)
+            ? await this.admittedSessionLink(context.message, event.address, sessionKey)
+            : undefined,
         openDesktop: launch
           ? async function () {
               if (arguments.length) throw new Error("Desktop launch accepts no selector");
@@ -814,13 +830,28 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
-  private sessionLink(view: NonNullable<ReturnType<typeof publicAdmission>>["viewer"]) {
+  private async admittedSessionLink(
+    message: ConversationMessage,
+    address: OfficeAddress,
+    key: string,
+  ) {
+    const admission = publicAdmission(message);
+    if (!admission?.viewer || !this.options.portalBaseUrl) return undefined;
+    const history = admittedSessionHistory(message, address, key);
+    if (!history) return undefined;
+    const origin = await SessionStore.admittedViewer(history.sessionStorage(), key);
+    return this.sessionLink(admission.viewer, origin, () => publicAdmission(message) === admission);
+  }
+  private sessionLink(
+    view: NonNullable<ReturnType<typeof publicAdmission>>["viewer"],
+    origin: object | undefined,
+    current: () => boolean,
+  ) {
     const base = this.options.portalBaseUrl;
-    if (!view || !base) return undefined;
+    if (!view || !base || !origin) return undefined;
     const { address, sessionKey, userId, userName } = view;
-    const office: Office = this.options.workspace.office(address);
     const facts = {
-      office,
+      origin,
       sessionKey,
       platform: address.platform,
       conversationId: address.conversationId,
@@ -828,8 +859,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       platformUserName: userName,
     };
     let url: string | undefined;
-    return () =>
-      (url ??= base + "/session?token=" + this.options.sessionViewTokenStore.create(facts).token);
+    const store = this.options.sessionViewTokenStore;
+    return function issueSessionLink() {
+      if (arguments.length || !current())
+        throw new Error("Session link admission retired or selector supplied");
+      return (url ??= base + "/session?token=" + store.create(facts).token);
+    };
   }
   private async executeRunner(
     state: ConversationState,
@@ -958,6 +993,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       sessionKey,
       running: false,
       controls: Object.freeze({
+        captureSessionViewer: runner.captureSessionViewer?.bind(runner),
         compact: runner.compact.bind(runner),
         syncChatHistory: runner.syncChatHistory.bind(runner),
         dispose: runner.dispose.bind(runner),

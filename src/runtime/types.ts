@@ -136,6 +136,7 @@ export type SubmitSessionTurn = (
   signal: AbortSignal,
 ) => Promise<{ stopReason: string; errorMessage?: string }>;
 interface SessionControls {
+  captureSessionViewer?(): Promise<object | undefined>;
   compact(instructions?: string): Promise<CompactOutcome>;
   syncChatHistory(
     apply: (writer: Pick<SessionStore, "getEntries" | "appendEntries">) => Promise<void>,

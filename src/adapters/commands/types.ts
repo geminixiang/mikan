@@ -48,6 +48,7 @@ interface CommandRuntimeBridge extends RunnerCacheControl {
 }
 
 export interface CommandServices {
+  issueSessionLink?(): string | undefined;
   settings?: {
     readModel(): { provider: string; model: string; thinkingLevel: ModelThinkingLevel };
     applyModel(provider: string, model: string, thinkingLevel?: ModelThinkingLevel): boolean;

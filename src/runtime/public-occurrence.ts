@@ -84,6 +84,7 @@ function presentation(
 }
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
+  admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
   githubIssue?: object;
   blockKit?: Message["blockKit"];
@@ -153,6 +154,34 @@ interface DispatchAdmission extends ResetDelivery {
   turn: RunSessionOptions;
   dispatch: (turn: RunSessionOptions) => Promise<void>;
   requestId: string;
+}
+function linkCommandAdmission(
+  facts: DispatchAdmission["facts"],
+  origin: RunSessionOptions["event"],
+): PublicAdmission["admitsLinkCommand"] {
+  return ({ event, context }) =>
+    facts.nativeHumanInput === true &&
+    !!facts.actor &&
+    facts.type !== "session_view" &&
+    event === origin &&
+    context.responder === facts.responder &&
+    event.text === facts.text &&
+    event.user === facts.actor &&
+    event.address.platform === facts.platform &&
+    event.address.conversationId === facts.conversation;
+}
+function admittedViewer(
+  facts: DispatchAdmission["facts"],
+  address: Message["address"],
+  sessionKey: string,
+) {
+  if (facts.type === "session_view") return undefined;
+  return Object.freeze({
+    address: Object.freeze({ ...address }),
+    sessionKey,
+    userId: facts.actor,
+    userName: facts.actorName,
+  });
 }
 async function dispatchAdmitted({
   actual,
@@ -228,19 +257,12 @@ async function dispatchAdmitted({
         ...historyOperations(scope),
       });
       admissions.set(message, {
+        admitsLinkCommand: linkCommandAdmission(facts, turn.event),
         projection: message.projection,
         githubIssue: message.githubIssue,
         blockKit: message.blockKit,
         job: jobs,
-        viewer:
-          type === "session_view"
-            ? undefined
-            : {
-                address: { ...address },
-                sessionKey,
-                userId: facts.actor,
-                userName: facts.actorName,
-              },
+        viewer: admittedViewer(facts, address, sessionKey),
       });
       try {
         await dispatch({ ...turn, context: { ...turn.context, message } });

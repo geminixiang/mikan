@@ -372,6 +372,7 @@ export interface PiTurnExecution {
   ): Promise<void>;
 }
 export interface PiAgentWrapper {
+  captureSessionViewer?(): Promise<object | undefined>;
   compact(instructions?: string): Promise<CompactOutcome>;
   syncChatHistory(
     apply: (writer: Pick<SessionStore, "getEntries" | "appendEntries">) => Promise<void>,
@@ -398,14 +399,16 @@ export interface CreateRunnerOptions {
   models: MikanModels;
 }
 
-export interface SessionViewTokenCreateOptions {
+export type SessionViewTokenCreateOptions = (
+  | { office: Office; origin?: never }
+  | { origin: object; office?: never }
+) & {
   platform: PlatformName;
   platformUserId: string;
   conversationId: string;
   sessionKey: string;
-  office: Office;
   platformUserName?: string;
-}
+};
 
 export interface SessionViewTokenStoreLike {
   create(options: SessionViewTokenCreateOptions): { token: string };
