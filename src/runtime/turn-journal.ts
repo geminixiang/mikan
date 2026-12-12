@@ -106,7 +106,7 @@ export function startTurnJournal<H>(
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
   readAnswer?: ReadAnswer,
-  schedules?: ScheduleFiles,
+  connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles,
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -137,7 +137,8 @@ export function startTurnJournal<H>(
       throw error;
     }
   }
-  const records = new WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>();
+  const records = new WeakMap<object, () => OfficeRecordFacts | undefined>();
+  const schedules = connectSchedules?.((record) => records.get(record)?.());
   const bind = bindTurn(
     { db, epoch, isClosed: () => closed, transaction, schedules },
     records,
@@ -305,7 +306,7 @@ function bindTurn(
           })
         );
       },
-      ...registrations({ db, work, current, isClosed, transaction }, schedules, anchor),
+      ...registrations({ db, work, current, isClosed, transaction }, schedules, record),
       ...operationReceipts({ db, work, current, isClosed, transaction }),
       ...mutationClaims({ db, transaction, isClosed, current, work }),
     });
@@ -319,14 +320,14 @@ type BoundWorkState = Pick<JournalContext, "db" | "isClosed" | "transaction"> & 
 function registrations(
   { db, work, current, isClosed }: BoundWorkState,
   files: ScheduleFiles | undefined,
-  anchor: Anchor,
+  record: BoundHostRecord,
 ) {
   function register(timing: ScheduleTiming) {
     if (!files || !current()) return undefined;
     const label = scheduleLabel(timing.text),
       due = firstDue(timing);
     if (!label || !due) return undefined;
-    const id = files.register(anchor.platform, anchor.privateOfficeId, timing);
+    const id = files.register(record, timing);
     if (!current()) return undefined;
     db.prepare("INSERT INTO schedule_bindings VALUES(?,?,?)").run(id, work, due);
     return Object.freeze({ label });

@@ -4,7 +4,7 @@ export type ScheduleTiming =
   | { text: string; at: string }
   | { text: string; cron: string; timezone: string };
 export interface ScheduleFiles {
-  register(platform: string, office: string, timing: ScheduleTiming): string;
+  register(record: object, timing: ScheduleTiming): string;
   recover(): Map<string, ScheduleTiming & { current(): boolean }>;
 }
 export function scheduleLabel(text: string) {

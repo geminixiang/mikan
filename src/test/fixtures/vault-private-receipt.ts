@@ -15,7 +15,7 @@ export async function privateReceiptFixture(dir: string) {
     connectOfficeRecords,
     undefined,
     undefined,
-    registeredScheduleFiles(dir),
+    registeredScheduleFiles(dir, "acme", ["dm-one"]),
   );
   const postedButtons: string[] = [];
   let deliver!: (args: SlackSocketEventArgs) => unknown;

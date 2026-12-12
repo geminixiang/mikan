@@ -225,8 +225,17 @@ type PrivateTiming =
   | { text: string; at: string }
   | { text: string; cron: string; timezone: string };
 interface PrivateScheduleFilesOptions {
-  stateDir: string;
-  officeFor(platform: string, office: string): Office;
+  bind: (
+    lookup: (
+      record: object,
+    ) => { office: OfficeAddress; owner: string; peer: string; installation: string } | undefined,
+  ) => (record: object) => {
+    address: OfficeAddress;
+    publish(
+      name: string,
+      content: string,
+    ): { current(): boolean; content: string; identity: string };
+  };
   recover(): readonly {
     address: OfficeAddress;
     record: { filename: string; file: RegisteredEventFile };
@@ -234,75 +243,70 @@ interface PrivateScheduleFilesOptions {
 }
 const scheduleKey = (platform: string, office: string, id: string, identity: string) =>
   JSON.stringify([platform, office, id, identity]);
-export function personalScheduleFiles({
-  stateDir,
-  officeFor,
-  recover,
-}: PrivateScheduleFilesOptions) {
-  const root = lstatSync(stateDir, { bigint: true });
-  const rootId = `${root.dev}:${root.ino}`;
-  return {
-    register(platform: string, office: string, timing: PrivateTiming) {
-      const registrationId = randomUUID(),
-        name = `work-${registrationId}.json`;
-      const payload =
-        "at" in timing
-          ? { type: "one-shot", at: timing.at }
-          : { type: "periodic", schedule: timing.cron, timezone: timing.timezone };
-      const content =
-        JSON.stringify({
-          ...payload,
-          platform,
-          conversationId: office,
-          conversationKind: "direct",
-          text: timing.text,
-          personalSchedule: true,
-          registrationId,
-        }) + "\n";
-      const boundOffice = officeFor(platform, office);
-      const record = boundOffice.bindScheduleRecord(name);
-      const file = scheduleDirectory(officeEventsDir(boundOffice), rootId).publish(name, () =>
-        record.publish(content, true),
-      );
-      if (!file.current() || file.content !== content)
-        throw new Error("Schedule registration changed");
-      return scheduleKey(platform, office, registrationId, file.identity);
-    },
-    recover() {
-      const definitions = new Map<string, PrivateTiming & { current(): boolean }>();
-      for (const {
-        address,
-        record: { filename, file },
-      } of recover()) {
-        let record;
-        try {
-          record = parseStoredEvent(file.content, filename);
-        } catch {
-          continue;
+export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOptions) {
+  return (lookup: Parameters<typeof bind>[0]) => {
+    const forWork = bind(lookup);
+    return {
+      register(record: object, timing: PrivateTiming) {
+        const binding = forWork(record);
+        const { platform, conversationId: office } = binding.address;
+        const registrationId = randomUUID(),
+          name = `work-${registrationId}.json`;
+        const payload =
+          "at" in timing
+            ? { type: "one-shot", at: timing.at }
+            : { type: "periodic", schedule: timing.cron, timezone: timing.timezone };
+        const content =
+          JSON.stringify({
+            ...payload,
+            platform,
+            conversationId: office,
+            conversationKind: "direct",
+            text: timing.text,
+            personalSchedule: true,
+            registrationId,
+          }) + "\n";
+        const file = binding.publish(name, content);
+        if (!file.current() || file.content !== content)
+          throw new Error("Schedule registration changed");
+        return scheduleKey(platform, office, registrationId, file.identity);
+      },
+      recover() {
+        const definitions = new Map<string, PrivateTiming & { current(): boolean }>();
+        for (const {
+          address,
+          record: { filename, file },
+        } of recover()) {
+          let record;
+          try {
+            record = parseStoredEvent(file.content, filename);
+          } catch {
+            continue;
+          }
+          const { payload, personalSchedule, registrationId } = record;
+          if (
+            !personalSchedule ||
+            !registrationId ||
+            filename !== `work-${registrationId}.json` ||
+            payload.platform !== address.platform ||
+            payload.conversationId !== address.conversationId ||
+            payload.conversationKind !== "direct" ||
+            payload.type === "immediate" ||
+            !file.current()
+          )
+            continue;
+          const timing =
+            payload.type === "one-shot"
+              ? { at: payload.at }
+              : { cron: payload.schedule, timezone: payload.timezone };
+          definitions.set(
+            scheduleKey(address.platform, address.conversationId, registrationId, file.identity),
+            { ...timing, text: payload.text, current: file.current },
+          );
         }
-        const { payload, personalSchedule, registrationId } = record;
-        if (
-          !personalSchedule ||
-          !registrationId ||
-          filename !== `work-${registrationId}.json` ||
-          payload.platform !== address.platform ||
-          payload.conversationId !== address.conversationId ||
-          payload.conversationKind !== "direct" ||
-          payload.type === "immediate" ||
-          !file.current()
-        )
-          continue;
-        const timing =
-          payload.type === "one-shot"
-            ? { at: payload.at }
-            : { cron: payload.schedule, timezone: payload.timezone };
-        definitions.set(
-          scheduleKey(address.platform, address.conversationId, registrationId, file.identity),
-          { ...timing, text: payload.text, current: file.current },
-        );
-      }
-      return definitions;
-    },
+        return definitions;
+      },
+    };
   };
 }
 const issuingEvents = new WeakMap<

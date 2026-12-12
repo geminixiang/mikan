@@ -7,6 +7,27 @@ import { installSessionStorage, SessionStore } from "../sessions/session-store.j
 import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
+test("personal schedule storage cannot publish from office coordinates alone", () => {
+  const root = mkdtempSync(join(tmpdir(), "mikan-schedule-selector-"));
+  try {
+    const storage = registeredScheduleFiles(root);
+    expect(storage).not.toHaveProperty("register");
+    const record = Object.freeze({});
+    const office = { platform: "slack" as const, conversationId: "dm-a" };
+    const files = storage((handle) =>
+      handle === record
+        ? { office, owner: "a", peer: "a", installation: "not-the-registered-installation" }
+        : undefined,
+    );
+    const timing = { text: "reminder", at: "2099-01-01T00:00:00Z" };
+    expect(() => files.register(Object.freeze({}), timing)).toThrow();
+    expect(() => files.register(record, timing)).toThrow();
+    expect(files.recover().size).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test.each(["job", "schedule"])(
   "%s registration after parent exit opens only its child office",
   async (kind) => {
@@ -16,7 +37,7 @@ test.each(["job", "schedule"])(
       storedOfficeRecords(root, installSessionStorage),
       undefined,
       undefined,
-      registeredScheduleFiles(root),
+      registeredScheduleFiles(root, "acme", ["dm-a", "dm-b"]),
     );
     try {
       for (const id of ["a", "b"]) {

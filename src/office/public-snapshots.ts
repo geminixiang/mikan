@@ -15,7 +15,14 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { OfficeRegistry, officeKey, isOfficeKey, registryWriter, workspaceFiles } from "./index.js";
+import {
+  bindSchedulePublication,
+  OfficeRegistry,
+  officeKey,
+  isOfficeKey,
+  registryWriter,
+  workspaceFiles,
+} from "./index.js";
 import { recordPlatformChannelKind } from "./projection.js";
 import type { Workspace, OfficeAddress, PlatformChannelKind } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
@@ -385,6 +392,19 @@ export function publicOfficeSnapshots(
   const verifiers = new Map<string, Visibility>();
   const capture = snapshotCapture({ workspace, registry, check, verifiers });
   return {
+    schedulePublications<F>(
+      open: (dir: string, identity: string) => { publish(name: string, write: () => void): F },
+    ) {
+      return bindSchedulePublication(
+        workspace,
+        (office, installation) => {
+          check();
+          const saved = readBinding(registry, officeKey(office));
+          return saved?.kind === "direct" && saved.installation === installation;
+        },
+        open,
+      );
+    },
     githubParticipation: githubParticipation(workspace, check),
     ...officeHistory(workspace, registry, check),
     installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),

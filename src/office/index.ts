@@ -652,6 +652,50 @@ export function bindJobRecovery(workspace: Workspace) {
   });
 }
 
+export function bindSchedulePublication<F>(
+  workspace: Workspace,
+  registered: (office: OfficeAddress, installation: string) => boolean,
+  open: (dir: string, identity: string) => { publish(name: string, write: () => void): F },
+) {
+  const root = lstatSync(workspace.stateDir, { bigint: true });
+  const identity = `${root.dev}:${root.ino}`;
+  return (
+    lookup: (
+      record: object,
+    ) => { office: OfficeAddress; owner: string; peer: string; installation: string } | undefined,
+  ) =>
+    (record: object) => {
+      const facts = lookup(record);
+      if (
+        !facts ||
+        !facts.owner ||
+        facts.owner !== facts.peer ||
+        !registered(facts.office, facts.installation)
+      )
+        throw new Error("No live private schedule registration");
+      const office = workspace.office(facts.office);
+      office.ensure();
+      const files = open(join(office.stateDir, "events"), identity);
+      return Object.freeze({
+        address: office.address,
+        publish(name: string, content: string) {
+          const live = lookup(record);
+          if (
+            !live ||
+            live.installation !== facts.installation ||
+            !registered(office.address, live.installation) ||
+            live.owner !== facts.owner ||
+            live.peer !== facts.peer ||
+            !sameOffice(live.office, office.address)
+          )
+            throw new Error("Schedule registration expired");
+          const writer = office.bindScheduleRecord(name);
+          return files.publish(name, () => writer.publish(content, true));
+        },
+      });
+    };
+}
+
 interface StoredSchedule {
   readonly filename: string;
   readonly file: { readonly content: string; current(): boolean; retire(): void };

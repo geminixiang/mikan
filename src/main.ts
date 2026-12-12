@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./observability/instrument.js";
 
-import { readOfficeSchedules } from "./events/registered-file.js";
+import { readOfficeSchedules, scheduleDirectory } from "./events/registered-file.js";
 
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { scrubRunCredentials } from "./harness/execution-resolver.js";
@@ -612,13 +612,8 @@ const journal = startTurnJournal(
   readNativeEvidence,
   SessionStore.settledAnswer,
   personalScheduleFiles({
-    stateDir,
     recover: recoverSchedules,
-    officeFor(platform, conversationId) {
-      const office = workspace.office({ platform: assertPlatformName(platform), conversationId });
-      office.ensure();
-      return office;
-    },
+    bind: snapshots.schedulePublications(scheduleDirectory),
   }),
 );
 const noticeTransports = noticeTransportRegistry(journal, officeRecords);
