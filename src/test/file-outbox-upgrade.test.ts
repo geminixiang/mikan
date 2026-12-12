@@ -467,7 +467,7 @@ test("upgrade drains the original pending text and only undispatched files; ackn
     },
     "crash.csv": async (task) => {
       uploads.mockImplementationOnce(async () => {
-        journal.close(); // Receiver accepted the bytes; the process exits before recording the ack.
+        journal.close();
         return { ok: true, files: [{ ok: true, files: [{ id: "F2" }] }] };
       });
       await expect(enqueue(task, "crash.csv")).rejects.toThrow(/outcome unknown/);

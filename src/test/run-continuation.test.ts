@@ -451,7 +451,6 @@ test("a resumed Pi task cannot upload regenerated content after a lost ACK", asy
     setUploadFunction((_path, title, task) =>
       receipt.attachBytes(Buffer.from(version), "report.txt", title, task),
     );
-    // Force Pi to exercise its same-task restart path. Production attach does not request replay.
     const replayable: typeof tool = {
       ...tool,
       replay: "safe",

@@ -717,7 +717,6 @@ function insertChild(context: FireContext, a: Anchor, occurrenceId: string, text
       .run(work.anchor.workId, a.workId, a.workId);
   return work;
 }
-// A null batch reserves the verified occurrence before downloading. It is never runnable on reopen.
 type JournalInput = Readonly<{
   text: string;
   attachments: readonly Readonly<{ name: string }>[] | null;

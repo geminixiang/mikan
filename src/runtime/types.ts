@@ -53,7 +53,6 @@ interface LiveSource<H> {
     | {
         text: string;
         hasAttachments?: boolean;
-        /** Undefined means an admitted but incomplete batch; a stale grant rejects instead. */
         materialize(): Promise<ReceiptInput["attachments"] | undefined>;
         thread: string | null;
         reply(text: string): Promise<void>;
@@ -329,7 +328,6 @@ export interface PublicInput {
   text: string;
   kind: ConversationKind;
   type: string;
-  /** An incomplete batch never supplies a usable subset. */
   materialize(): Promise<readonly PublishedAttachment[] | undefined>;
   responder: ConversationResponder;
   bot: MessagingBot;

@@ -52,7 +52,6 @@ function prototypeId(
     .digest("hex");
 }
 function initializeFileRetirement(db: DatabaseSync) {
-  // The prototype hashed the work, serialized destination, metadata and bytes, but no task ID.
   if (
     !db
       .prepare("PRAGMA table_info(file_replies)")
@@ -83,7 +82,6 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       retirement.notice(id, target);
       db.prepare("DELETE FROM legacy_file_review WHERE id=?").run(id);
     } else if (status !== "acknowledged") return;
-    // Preserve the historical acknowledgement; it cannot identify a modern task.
     db.prepare("DELETE FROM legacy_file_work WHERE id=? AND work<>?").run(id, work);
   }
   function recognizeReplay(
@@ -100,7 +98,6 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       .get(work, id);
     if (!row) return;
     atomicRetirement(db, () => {
-      // admitted=1 is recorded only for the full route derived from a journaled receipt.
       if (
         retirement &&
         row.admitted === 1 &&
@@ -136,12 +133,9 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
             if (exactRoute) retire(id, work, target, row.status);
             break;
           }
-          // Dispatch erased the bytes. Fence candidate work, but a route match alone cannot authorize a notice.
           if (exactRoute) fence.run(work, id, 1);
         }
       }
-      // A newer pending task may already contain a replay of a quarantined outcome.
-      // Its payload can identify the work for a fence, not authorize a notice.
       for (const task of db
         .prepare(`SELECT json_extract(id,'$[0]') AS work,target,filename,title,content FROM file_replies
         WHERE digest IS NOT NULL AND status='pending' AND json_valid(id)`)
@@ -156,8 +150,6 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       }
       db.exec("DELETE FROM file_replies WHERE digest IS NULL");
     });
-  // Shared receipts do not supply private admission evidence. A route overlap can
-  // fence a candidate work for delivery, never authorize a reconciliation notice.
   const erasedShared = `SELECT id,target FROM legacy_file_review WHERE content IS NULL
     AND json_extract(CASE WHEN json_valid(target) THEN target END,'$.kind')='shared'`;
   db.exec(`INSERT OR IGNORE INTO legacy_file_work(work,id,admitted)
@@ -196,7 +188,6 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
     const route = routes.get(routeKey(String(row.platform), String(row.installation)));
     const upload = await route?.locateFile?.(JSON.parse(String(row.target))).catch(() => undefined);
     if (!upload || closed()) throw Error("File delivery pending: destination unavailable");
-    // Commit the uncertainty boundary before calling a non-idempotent transport.
     if (
       !db
         .prepare(

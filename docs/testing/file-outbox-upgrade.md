@@ -1,6 +1,6 @@
 # File outbox upgrade evidence
 
-**Released source, not a deployment inventory.** `git rev-parse '1.8.0^{commit}'` resolves to `3987b06781f1398a7d04a171af724bdec60e661c`. `git grep -n file_replies 1.8.0 -- src` has no matches. The tag's `src/cli/migrate.ts` runs the ordered steps in `src/migrations/index.ts` and records applied IDs in `migrations.json`. `0009-sessions-sqlite` imports session files into per-office `sessions.db`; `0013-session-usage` backfills imported usage through the session store. Neither owns a delivery outbox.
+**Released source, not a deployment inventory.** `git rev-parse '1.8.0^{commit}'` resolves to `3987b06781f1398a7d04a171af724bdec60e661c`. `git grep -n file_replies 1.8.0 -- src` has no matches. At that tag, the `migrate` CLI runs the ordered migration steps and records applied IDs in `migrations.json`. `0009-sessions-sqlite` imports session files into per-office `sessions.db`; `0013-session-usage` backfills imported usage through the session store. Neither owns a delivery outbox.
 
 `src/sessions/session-store.ts` opens those stores with `openNodeSqliteStorage`. The tag locks `@earendil-works/pi-durable` at 1.8.0. Its matching local package (`dist/storage/sqlite/{schema,migrations}.js`) owns the schema history and tables for metadata, record IDs, conversations, entries, tasks, submissions, documents and document revisions. A Pi submission is not a file delivery receipt. No sanitized deployment inventory was identified in this worktree. No production database was opened; the number of deployed prototype rows is unknown.
 

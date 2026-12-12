@@ -14,7 +14,6 @@ import { createOfficeAddress } from "../../office/index.js";
 import { SessionStore } from "../../sessions/session-store.js";
 import { createWorkspace } from "../workspace-fixture.js";
 
-/** Run the named uploads as separate Pi tasks under the admitted request. */
 export async function piFileCalls(
   dir: string,
   requestId: string,

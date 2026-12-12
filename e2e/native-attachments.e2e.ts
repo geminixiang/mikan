@@ -54,7 +54,6 @@ async function readPromptFile({ message, own, other, bytes, manager }: ReadWitne
   const resolver = new ActorExecutionResolver({
     provision: async (key, options) => {
       expect(snapshot ? key.startsWith(own.key + "-snapshot-") : key === own.key).toBe(true);
-      // Never adopt another test's container or bridge, even on an ID collision.
       for (const args of [
         ["ps", "-aq", "--filter", `name=^/${DockerContainerManager.containerName(key)}$`],
         ["network", "ls", "-q", "--filter", `name=^${DockerContainerManager.networkName(key)}$`],
@@ -144,7 +143,6 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       const dm = kind === "DM",
         bytes = dm ? png : csv,
         name = dm ? "chart.png" : "sample.csv";
-      // Docker's VM must see this directory. The Darwin system temp directory need not be shared.
       const root = mkdtempSync(
         join(realpathSync(process.env.MIKAN_TEST_FIXTURE_ROOT ?? process.cwd()), ".mikan-guest-"),
       );

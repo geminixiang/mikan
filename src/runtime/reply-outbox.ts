@@ -286,7 +286,6 @@ export function openReplyOutbox(
           if (!reply || reconciliation)
             reply = await resolveStoredReply(native, id, row, retryLater);
           if (closed || !reply) return;
-          // Like an upload, a reconciliation notice must not be repeated after an ambiguous send.
           if (
             reconciliation &&
             !db.prepare("INSERT OR IGNORE INTO legacy_notice_attempts VALUES(?)").run(id).changes

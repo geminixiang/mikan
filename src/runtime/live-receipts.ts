@@ -121,7 +121,6 @@ function terminalPersonalOutput(work: Work) {
   const reason = work.personalFailure();
   if (!reason) return;
   if (reason === "claimed") {
-    // This task was blocked; only the claimant can report a lost response.
     work.recordPersonalFailure("blocked");
     return personalOutput(personalNotices.blocked);
   }
@@ -602,7 +601,6 @@ async function admitDmInput(
   try {
     attachments = await materialize();
   } catch (error) {
-    // A rejected file grant must not use a potentially stale live reply handle.
     if (staged?.settle(incompleteAttachmentNotice)) await outbox.send(staged.replyId);
     throw error;
   }
