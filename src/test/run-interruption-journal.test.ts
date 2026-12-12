@@ -240,6 +240,73 @@ test.each(["job", "schedule"] as const)(
   },
 );
 
+test("reopen immediately after incomplete DM admission never runs the incomplete input", async () => {
+  const issuer = identityFixture();
+  const facts = {
+    office: { platform: "slack", conversationId: receipt.privateOfficeId },
+    installation: receipt.installation,
+    user: receipt.ownerUserId,
+    peer: receipt.privatePeerId,
+    occurrence: receipt.occurrenceId,
+    origin: "own_message",
+    kind: "direct",
+  } as const;
+  const broken = issuer.interaction(facts);
+  const fresh = issuer.interaction({ ...facts, occurrence: "fresh" });
+  const evidence = (actual: typeof broken) =>
+    actual === broken ? facts : { ...facts, occurrence: "fresh" };
+  const consume = vi.fn(async () => "finished");
+  const reply = vi.fn(async (_text: string) => {});
+  const locate = vi.fn(async () => ({ peer: facts.peer, reply }));
+  let receive!: (actual: typeof broken) => Promise<void>;
+  const queue: Array<() => Promise<void>> = [];
+  async function mount(journal: ReturnType<typeof boot>) {
+    await mountLiveReceipts({
+      ...createIdentity({ evidence, hostRecords: journal.facts, clock: Date.now }),
+      journal,
+      source: {
+        evidence,
+        install: (fn) => {
+          receive = fn;
+        },
+        delivery: (actual) => ({
+          text: "read",
+          thread: receipt.replyThreadId,
+          reply,
+          materialize: async () => (actual === broken ? undefined : []),
+        }),
+        recovery: { platform: receipt.platform, installation: receipt.installation, locate },
+      },
+      queue: (fn) => queue.push(fn),
+      consume,
+    });
+  }
+  const initial = boot();
+  await mount({
+    ...initial,
+    start(...args) {
+      const admitted = initial.start(...args);
+      initial.close();
+      return admitted;
+    },
+  });
+  await receive(broken);
+  expect(reply).not.toHaveBeenCalled();
+  await mount(boot());
+  await receive(broken);
+  expect(consume).not.toHaveBeenCalled();
+  expect(queue).toHaveLength(0);
+  expect(locate.mock.calls).toEqual([["dm-a", "thread-a", "event-a"]]);
+  expect(reply.mock.calls.map(([text]) => text)).toEqual([
+    "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+  ]);
+  await receive(fresh);
+  expect(queue).toHaveLength(1);
+  await queue[0]!();
+  expect(consume).toHaveBeenCalledTimes(1);
+  expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function));
+});
+
 test.each(["peer-a", "reassigned"])(
   "restart after a claimed personal write: only the original peer %s can receive reconciliation",
   async (peer) => {
@@ -261,6 +328,15 @@ test.each(["peer-a", "reassigned"])(
     const journal = boot(),
       reply = vi.fn(async (_text: string) => {}),
       consume = vi.fn(async () => "misleading answer");
+    const recovery = {
+      platform: receipt.platform,
+      installation: receipt.installation,
+      locate: async (office: string, thread: string | null, occurrence: string) => {
+        expect([office, thread, occurrence]).toEqual(["dm-a", "thread-a", "event-a"]);
+        return available ? { peer: available, reply } : undefined;
+      },
+    };
+    let available: string | undefined;
     await mountLiveReceipts({
       ...createIdentity({ evidence: () => undefined, hostRecords: journal.facts, clock: Date.now }),
       journal,
@@ -268,18 +344,16 @@ test.each(["peer-a", "reassigned"])(
         install() {},
         evidence: () => undefined,
         delivery: () => undefined,
-        recovery: {
-          platform: "slack",
-          installation: receipt.installation,
-          locate: async (office, thread, occurrence) => {
-            expect([office, thread, occurrence]).toEqual(["dm-a", "thread-a", "event-a"]);
-            return { peer, reply };
-          },
-        },
+        recovery,
       },
       queue: () => {},
       consume,
     });
+    expect(reply).not.toHaveBeenCalled();
+    available = peer;
+    const outbox = journal.connectOutbox(recovery);
+    await outbox.retry();
+    await outbox.retry();
     expect(consume).not.toHaveBeenCalled();
     expect(reply.mock.calls.map(([text]) => text)).toEqual(
       peer === "peer-a"

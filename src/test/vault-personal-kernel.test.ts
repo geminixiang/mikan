@@ -531,10 +531,7 @@ test.each([
   ],
   ["unconfirmed connection", "Ask the operator about this action or try a supported action."],
   ["action_not_allowed", "Ask the operator about this action or try a supported action."],
-  [
-    "connection_not_found",
-    "Link the service with /pi-login in your verified DM, then make a new request.",
-  ],
+  ["connection_not_found", "Ask the operator about this action or try a supported action."],
   ["not enrolled", "Link the service with /pi-login in your verified DM, then make a new request."],
   ["invalid_input", "Narrow the request and send it again with valid, smaller input."],
   ["too large", "Narrow the request and send it again with valid, smaller input."],
@@ -591,6 +588,7 @@ test.each([
     await call();
     expect(f.oc.dispatches).toEqual(["alice"]);
   }
+  if (mode === "connection_not_found") expect(f.oc.replies).toHaveLength(0);
   if (mode === "lost ack") f.rejectRevoke();
   const completed = f.closeWork(text ? "Misleading model answer /private/provider" : undefined);
   if (mode === "lost ack") await completed.catch(() => {});

@@ -122,7 +122,7 @@ interface SelectedActions {
     invoke(effect: object): Promise<{
       outcome: string;
       text: string;
-      reason?: "blocked" | "stale" | "absent" | "invalid";
+      reason?: "blocked" | "stale" | "invalid";
     }>;
   }[];
 }
@@ -638,10 +638,11 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
           encodedCause: persistenceFor(cause).encodeCause(),
         },
         input,
+        attachments ? undefined : incompleteAttachmentNotice,
       );
       if (!work) return;
       if (!attachments) {
-        if (work.settle(incompleteAttachmentNotice)) await outbox.send(work.replyId, reply);
+        await outbox.send(work.replyId, reply);
         return;
       }
       enqueueReceipt({
@@ -725,17 +726,11 @@ async function dispatchRegistered({
   const { anchor } = work;
   const registered = work.registeredInput();
   if (!recovered && !registered) throw new Error("Missing registered child input");
-  const bound = await native.locate(
-    anchor.privateOfficeId,
-    anchor.replyThreadId,
-    registered?.occurrence ?? anchor.occurrenceId,
-  );
   const owner = restore();
   if (
-    !bound ||
     !owner ||
-    bound.peer !== anchor.privatePeerId ||
-    owner.user !== bound.peer ||
+    owner.user !== anchor.ownerUserId ||
+    owner.user !== anchor.privatePeerId ||
     owner.platform !== native.platform ||
     owner.installation !== native.installation
   ) {
@@ -743,7 +738,16 @@ async function dispatchRegistered({
     return;
   }
   if (recovered && work.hasUnconfirmedPersonalDispatch()) {
-    if (work.settle(personalNotices.unknown)) await outbox.send(work.replyId, bound.reply);
+    if (work.settle(personalNotices.unknown)) await outbox.send(work.replyId);
+    return;
+  }
+  const bound = await native.locate(
+    anchor.privateOfficeId,
+    anchor.replyThreadId,
+    registered?.occurrence ?? anchor.occurrenceId,
+  );
+  if (!work.current() || !bound || bound.peer !== anchor.privatePeerId) {
+    work.settle();
     return;
   }
   await finishExecution({

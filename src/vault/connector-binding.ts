@@ -7,7 +7,7 @@ import {
 } from "./connector-binding/transport.js";
 
 interface SafeResult {
-  readonly reason?: "blocked" | "stale" | "invalid" | "absent";
+  readonly reason?: "blocked" | "stale" | "invalid";
   readonly text: string;
   readonly outcome: "ok" | "denied" | "unknown";
 }
@@ -79,12 +79,7 @@ function safeResult(value: unknown): SafeResult {
     const code = value.error.code;
     return {
       outcome: "denied",
-      reason:
-        code === "connection_not_found"
-          ? "absent"
-          : code === "invalid_input"
-            ? "invalid"
-            : "blocked",
+      reason: code === "invalid_input" ? "invalid" : "blocked",
       text: "OpenConnector refused the action",
     };
   }

@@ -629,6 +629,7 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
     receipt: Receipt,
     input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }>,
     nativeAdmission = false,
+    terminalNotice?: string,
   ) {
     const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
     const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
@@ -657,8 +658,20 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
       instance,
       original,
     );
-    db.prepare("INSERT INTO turns VALUES(?,?,?,0,NULL)").run(workId, original, epoch);
-    return bind(anchor, 0, nativeAdmission ? admittedResetKey(input.text, anchor) : undefined);
+    db.prepare("INSERT INTO turns VALUES(?,?,?,0,?)").run(
+      workId,
+      original,
+      epoch,
+      terminalNotice === undefined ? null : Date.now(),
+    );
+    const work = bind(
+      anchor,
+      0,
+      nativeAdmission ? admittedResetKey(input.text, anchor) : undefined,
+    );
+    if (terminalNotice !== undefined)
+      enqueueReply(db, work.replyId, replyDestination(db, anchor), terminalNotice);
+    return work;
   };
 }
 function reportUnobservedJobs(db: DatabaseSync) {
@@ -1116,9 +1129,10 @@ function journalOperations<H>({
         text: "",
         attachments: [],
       },
+      terminalNotice?: string,
     ) {
       if (isClosed()) return undefined;
-      return transaction(() => insert(receipt, input, true));
+      return transaction(() => insert(receipt, input, true, terminalNotice));
     },
     retireEngine(instance: string) {
       if (isClosed()) return;
