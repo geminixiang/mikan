@@ -903,6 +903,7 @@ export class DiscordMessagingBot implements MessagingBot {
         type: eventBase.type,
         occurrence: msgId,
         nativeId: msgId,
+        hasAttachments: attachments.size > 0,
         nativeHumanInput: ownHumanMessage(msg) ? true : undefined,
         actor: userId,
         actorName: userName,

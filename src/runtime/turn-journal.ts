@@ -1,5 +1,6 @@
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { registeredFileDestination } from "./conversation-runtime.js";
+import { incompleteAttachmentNotice } from "./turn-start-error.js";
 import { noticeId } from "./registered-notice.js";
 import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
@@ -159,6 +160,7 @@ export function startTurnJournal<H>(
     publicFileReceipt,
     file: outbox.file,
     connectOutbox: outbox.connect,
+    stagePublic: outbox.stagePublic,
     facts: (record) => records.get(record)?.(),
     db,
     epoch,
@@ -173,6 +175,11 @@ export function startTurnJournal<H>(
   });
 }
 
+interface SlackAdmission {
+  key: string;
+  user: string;
+  action: boolean;
+}
 interface PublicFailureDestination {
   telegramTopic?: number;
   parentMessageId?: string;
@@ -558,6 +565,7 @@ interface JournalOperations<H = unknown>
   file: ReturnType<typeof openReplyOutbox>["file"];
   readNativeClick?: ReadNativeClick<H>;
   connectOutbox: ReturnType<typeof openReplyOutbox>["connect"];
+  stagePublic: ReturnType<typeof openReplyOutbox>["stagePublic"];
   facts(record: BoundHostRecord): HostFacts | undefined;
   lease: DatabaseSync;
   markClosed(): void;
@@ -1037,6 +1045,20 @@ function admittedResetKey(text: string, anchor: Anchor) {
     : anchor.privateOfficeId;
 }
 
+function publicDestination(facts: PublicFailureDestination) {
+  const { platform, installation, conversation: office, occurrence } = facts;
+  const topic = platform === "telegram" && facts.telegramTopic !== undefined;
+  const peer =
+    facts.kind === "shared" && ["message", "mention"].includes(facts.type)
+      ? topic
+        ? "telegram-topic"
+        : sharedReplyPeer(platform, facts.thread, facts.parentMessageId)
+      : JSON.stringify([facts.kind, facts.type, facts.actor]);
+  const thread = topic
+    ? String(facts.telegramTopic)
+    : (facts.thread ?? facts.parentMessageId ?? null);
+  return { platform, installation, office, thread, occurrence, peer };
+}
 function publicFailureOutbox(
   db: DatabaseSync,
   isClosed: () => boolean,
@@ -1047,22 +1069,13 @@ function publicFailureOutbox(
     notice?: string,
     retry?: "native-route-only",
   ) {
-    const { platform, installation, conversation: office, occurrence, nativeId } = facts;
-    const thread =
-      platform === "telegram" && facts.telegramTopic !== undefined
-        ? String(facts.telegramTopic)
-        : (facts.thread ?? facts.parentMessageId);
-    const delivery = JSON.stringify([platform, installation, office, nativeId]);
+    const destination = publicDestination(facts);
+    const { platform, installation, office, peer, occurrence, thread } = destination;
+    const delivery = JSON.stringify([platform, installation, office, facts.nativeId]);
     if (isClosed() || !db.prepare("SELECT 1 FROM public_occurrences WHERE id=?").get(delivery))
       return;
     const id =
       (retry === "native-route-only" ? "public-start:native-only:" : "public-start:") + delivery;
-    const peer =
-      facts.kind === "shared" && ["message", "mention"].includes(facts.type)
-        ? platform === "telegram" && facts.telegramTopic !== undefined
-          ? "telegram-topic"
-          : sharedReplyPeer(platform, facts.thread, facts.parentMessageId)
-        : JSON.stringify([facts.kind, facts.type, facts.actor]);
     if (notice === undefined) {
       if (peer === "discord-thread" || peer === "discord-parent-message")
         db.prepare(
@@ -1074,13 +1087,7 @@ function publicFailureOutbox(
           .get(id, peer, occurrence, thread ?? null)
       )
         return;
-    } else
-      enqueueReply(
-        db,
-        id,
-        { platform, installation, office, thread: thread ?? null, peer, occurrence },
-        notice,
-      );
+    } else enqueueReply(db, id, destination, notice);
     await connectOutbox(undefined).send(id, async (text) => {
       if (!facts.responder.postNotice) throw new Error("No bound notice sender");
       await facts.responder.postNotice(text);
@@ -1092,6 +1099,7 @@ function journalOperations<H>({
   file,
   readNativeClick,
   connectOutbox,
+  stagePublic,
   schedules,
   facts,
   db,
@@ -1105,6 +1113,32 @@ function journalOperations<H>({
   const insert = turnWriter({ db, epoch, bind });
   const fireContext = { db, transaction, isClosed, insert, schedules };
   reportInterruptedFires({ db, transaction, schedules });
+  function claimPublic(id: string, slack?: SlackAdmission): boolean;
+  function claimPublic(
+    id: string,
+    slack?: SlackAdmission,
+    staging?: PublicFailureDestination,
+  ): boolean | ((complete: boolean) => boolean);
+  function claimPublic(id: string, slack?: SlackAdmission, staging?: PublicFailureDestination) {
+    if (isClosed()) return false;
+    if (slack) {
+      const row = db.prepare("SELECT route FROM slack_receipt_bindings WHERE delivery=?").get(id);
+      if (row) {
+        const [key, user, action] = JSON.parse(String(row.route));
+        if (slack.key !== key || slack.user !== user || slack.action !== (action !== null))
+          throw new Error("Mismatched Slack admission");
+      }
+    }
+    const insertOccurrence = () =>
+      db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1;
+    if (!staging) return insertOccurrence();
+    const replyId = "public-start:native-only:" + id;
+    return transaction(
+      () =>
+        insertOccurrence() &&
+        stagePublic(replyId, publicDestination(staging), incompleteAttachmentNotice),
+    );
+  }
   return Object.freeze({
     connectOutbox,
     async attachBytes(
@@ -1126,20 +1160,7 @@ function journalOperations<H>({
     ...noticeAdmissions({ db, transaction, isClosed }),
     ...slackReceiptJournal(db),
     publicFailure: publicFailureOutbox(db, isClosed, connectOutbox),
-    claimPublic(id: string, slack?: { key: string; user: string; action: boolean }) {
-      if (slack && !isClosed()) {
-        const row = db.prepare("SELECT route FROM slack_receipt_bindings WHERE delivery=?").get(id);
-        if (row) {
-          const [key, user, action] = JSON.parse(String(row.route));
-          if (slack.key !== key || slack.user !== user || slack.action !== (action !== null))
-            throw new Error("Mismatched Slack admission");
-        }
-      }
-      return (
-        !isClosed() &&
-        db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1
-      );
-    },
+    claimPublic,
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() &&

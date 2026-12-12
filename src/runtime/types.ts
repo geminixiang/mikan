@@ -314,6 +314,7 @@ export type NoticeLookup = (actual: RegisteredDestination) => NoticeRegistration
 export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestination) => Deliver;
 
 export interface PublicInput {
+  hasAttachments?: boolean;
   replyInThread?: boolean;
   telegramTopic?: number;
   parentMessageId?: string;

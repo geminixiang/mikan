@@ -37,7 +37,11 @@ type PublicFailure = (
   notice?: string,
   retry?: "native-route-only",
 ) => Promise<void>;
-type PublicClaim = (id: string, slack?: { key: string; user: string; action: boolean }) => boolean;
+type PublicClaim = (
+  id: string,
+  slack?: { key: string; user: string; action: boolean },
+  staging?: NonNullable<ReturnType<PublicLookup<unknown>>>,
+) => boolean | ((complete: boolean) => boolean);
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
@@ -319,6 +323,47 @@ interface PublicRunDelivery {
   githubCapabilities?: ReadonlySet<string>;
   failure?: PublicFailure;
 }
+async function claimAndMaterialize(
+  facts: DispatchAdmission["facts"],
+  deliveryId: string,
+  sessionKey: string,
+  claim: PublicClaim,
+  failure?: PublicFailure,
+) {
+  const { kind, platform, type, actor } = facts;
+  const admitted = claim(
+    deliveryId,
+    platform === "slack" && facts.nativeId === facts.occurrence
+      ? { key: sessionKey, user: actor, action: type === "slack_action" }
+      : undefined,
+    kind === "shared" &&
+      facts.nativeHumanInput &&
+      facts.hasAttachments &&
+      ["message", "mention"].includes(type) &&
+      ["telegram", "slack", "discord"].includes(platform)
+      ? facts
+      : undefined,
+  );
+  if (!admitted) {
+    await failure?.(facts);
+    return;
+  }
+  let files;
+  try {
+    files = await facts.materialize();
+  } catch (error) {
+    if (typeof admitted === "function") admitted(false);
+    throw error;
+  }
+  if (typeof admitted === "function" && !admitted(files !== undefined)) return;
+  if (!files && facts.nativeHumanInput)
+    await failure?.(
+      facts,
+      typeof admitted === "function" ? undefined : incompleteAttachmentNotice,
+      "native-route-only",
+    );
+  return files;
+}
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: DispatchAdmission["dispatch"],
@@ -353,17 +398,8 @@ export function bindPublicRun<H>(
         platform === "slack" && facts.nativeId === occurrence
           ? `slack:${conversation}:${occurrence}`
           : deliveryId;
-      const admitted =
-        platform === "slack" && facts.nativeId === occurrence
-          ? claim(deliveryId, { key: sessionKey, user: actor, action: type === "slack_action" })
-          : claim(deliveryId);
-      if (!admitted) return failure?.(facts);
-      const files = await facts.materialize();
-      if (!files) {
-        if (facts.nativeHumanInput)
-          await failure?.(facts, incompleteAttachmentNotice, "native-route-only");
-        return;
-      }
+      const files = await claimAndMaterialize(facts, deliveryId, sessionKey, claim, failure);
+      if (!files) return;
       try {
         if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
         const attachments = files.map(({ name, workspaceFile }) => ({

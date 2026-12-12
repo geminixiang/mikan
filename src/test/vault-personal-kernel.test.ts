@@ -537,16 +537,22 @@ test.each([
   ["too large", "Narrow the request and send it again with valid, smaller input."],
   ["connection_not_allowed", "Ask the operator about this action or try a supported action."],
   ["malformed", "Narrow the request and send it again with valid, smaller input."],
+  ["invalid then corrected", "Narrow the request and send it again with valid, smaller input."],
+  [
+    "confirmed then invalid",
+    "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
+  ],
   ["cancelled", "The action did not start. Send a new request if you still want it."],
   ["wrong invocation", undefined],
 ] as const)("%s: only admitted work delivers a fixed next step to its DM", async (mode, text) => {
   const occurrence = {};
+  let task = 3;
   const f = await fixture(undefined, undefined, {
     realEffects: true,
     claims: [],
     hooks: {
       currentOccurrence: () => occurrence,
-      currentTask: () => 3,
+      currentTask: () => task,
       onInvocationEnd: () => {},
       wrap: (tool) => tool,
       proof: async () => ({
@@ -561,7 +567,7 @@ test.each([
   if (mode !== "not enrolled") await f.enroll();
   if (mode === "lost ack") f.loseAck();
   else if (mode === "unconfirmed connection") f.missing();
-  else if (mode !== "replay")
+  else if (!["replay", "invalid then corrected", "confirmed then invalid"].includes(mode))
     f.oc.replies.push(
       Response.json({
         jsonrpc: "2.0",
@@ -583,9 +589,22 @@ test.each([
         : { organizationIdOrSlug: mode === "too large" ? "x".repeat(256 * 1024) : "acme" },
       { signal: mode === "cancelled" ? AbortSignal.abort() : undefined },
     );
+  if (mode === "invalid then corrected") {
+    await runTestTool(tool, {});
+    task++;
+  }
   await call();
+  if (mode === "invalid then corrected") expect(f.oc.dispatches).toEqual([]);
+  if (mode === "confirmed then invalid") {
+    task++;
+    await runTestTool(tool, {});
+    expect(f.oc.dispatches).toEqual(["alice"]);
+  }
   if (mode === "lost ack" || mode === "replay") {
-    await call();
+    if (mode === "lost ack") {
+      task++;
+      await runTestTool(tool, { organizationIdOrSlug: "other" });
+    } else await call();
     expect(f.oc.dispatches).toEqual(["alice"]);
   }
   if (mode === "connection_not_found") expect(f.oc.replies).toHaveLength(0);

@@ -110,6 +110,19 @@ const personalNotices = {
   stale: "The action did not start. Send a new request if you still want it.",
 };
 const personalFailures = new WeakMap<Work, keyof typeof personalNotices>();
+const confirmedActions = new WeakSet<Work>();
+function personalFailureNotice(work: Work) {
+  const reason = personalFailures.get(work);
+  if (!reason) return undefined;
+  if (reason !== "unknown" && confirmedActions.has(work))
+    return "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.";
+  return personalNotices[reason];
+}
+function recordFailure(work: Work, reason: keyof typeof personalNotices, active: boolean) {
+  if (active && (reason === "unknown" || !personalFailures.has(work)))
+    personalFailures.set(work, reason);
+  return personalOutput(personalFailureNotice(work) ?? personalNotices[reason]);
+}
 function personalOutput(text: string) {
   return { output: [{ type: "text" as const, text }], details: undefined };
 }
@@ -346,15 +359,15 @@ export function personalActionKernel(
                   !run.engineMatches(proof.instance, proof.conversation)
                 )
                   return personalOutput("Personal action unavailable");
-                const fail = (reason: keyof typeof personalNotices) => {
-                  if (active() && personalFailures.get(admission.work) !== "unknown")
-                    personalFailures.set(admission.work, reason);
-                  return personalOutput(personalNotices[reason]);
-                };
-                if (personalFailures.get(admission.work) === "unknown") return fail("unknown");
+                const fail = (reason: keyof typeof personalNotices) =>
+                  recordFailure(admission.work, reason, active());
+                const terminal = personalFailureNotice(admission.work);
+                if (terminal) return personalOutput(terminal);
                 if (!current()) return fail("stale");
                 if (!input) return fail("invalid");
                 const selected = await selections.select(run).catch(() => undefined);
+                const concurrentFailure = personalFailureNotice(admission.work);
+                if (concurrentFailure) return personalOutput(concurrentFailure);
                 if (!current()) return fail("stale");
                 if (!selected) return fail("blocked");
                 const matches = selected.boundActions.filter((a) => a.label === id);
@@ -387,6 +400,7 @@ export function personalActionKernel(
                       result.outcome === "denied" ? (result.reason ?? "blocked") : "unknown",
                     );
                   if (!current() || !receipt.acknowledge()) return fail("unknown");
+                  confirmedActions.add(admission.work);
                   return personalOutput(result.text);
                 } catch {
                   return fail("unknown");
@@ -518,16 +532,15 @@ async function finishExecution({ work, execute, outbox, reply }: ExecutionDelive
   try {
     result = await execute();
   } catch (error) {
-    const failure = personalFailures.get(work);
     if (
       !(error instanceof InterruptedReceiptExecution) &&
-      work.settle(failure ? personalNotices[failure] : startFailureNotice(error))
+      work.settle(personalFailureNotice(work) ?? startFailureNotice(error))
     )
       await outbox.send(work.replyId, reply);
     throw error;
   }
-  const failure = personalFailures.get(work);
-  if (failure) result = personalNotices[failure];
+  const failure = personalFailureNotice(work);
+  if (failure) result = failure;
   else if (result !== undefined) await work.captureAnswer();
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }

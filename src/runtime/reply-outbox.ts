@@ -142,16 +142,53 @@ function acknowledgeReply(db: DatabaseSync, id: string, message?: string) {
   else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
   db.prepare("DELETE FROM replies WHERE id=?").run(id);
 }
-export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => void) => void) {
-  db.exec(
-    `CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
-  );
+type Transaction = <T>(write: () => T) => T;
+const replyColumns =
+  "(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)";
+function publicStaging(
+  db: DatabaseSync,
+  transaction: Transaction,
+  closed: () => boolean,
+  retries: Set<() => void>,
+) {
+  const rejectStaging = `INSERT INTO replies(id,platform,installation,office,peer,thread,occurrence,text)
+    SELECT id,platform,installation,office,peer,thread,occurrence,text FROM public_staging`;
+  transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS public_staging${replyColumns}`);
+    db.exec(rejectStaging);
+    db.exec("DELETE FROM public_staging");
+  });
+  return (id: string, target: OutboundReply, notice: string) => {
+    db.prepare("INSERT INTO public_staging VALUES(?,?,?,?,?,?,?,?)").run(
+      id,
+      target.platform,
+      target.installation,
+      target.office,
+      target.peer,
+      target.thread,
+      target.occurrence,
+      notice,
+    );
+    return (complete: boolean) => {
+      if (closed()) return false;
+      const settled = transaction(() => {
+        if (!complete) db.prepare(rejectStaging + " WHERE id=?").run(id);
+        return db.prepare("DELETE FROM public_staging WHERE id=?").run(id).changes === 1;
+      });
+      if (settled && !complete) for (const schedule of retries) schedule();
+      return settled;
+    };
+  };
+}
+export function openReplyOutbox(db: DatabaseSync, transaction: Transaction) {
+  db.exec(`CREATE TABLE IF NOT EXISTS replies${replyColumns}`);
   let closed = false;
   const files = fileOutbox(db, () => closed);
   const sending = new Set<string>();
   const timers = new Set<NodeJS.Timeout>();
   const retries = new Set<() => void>();
   return {
+    stagePublic: publicStaging(db, transaction, () => closed, retries),
     async file(...args: Parameters<typeof files.enqueue>) {
       try {
         await files.enqueue(...args);

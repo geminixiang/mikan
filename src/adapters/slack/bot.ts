@@ -1323,9 +1323,8 @@ export class SlackMessagingBot implements MessagingBot {
       receipts.finish(input.id);
       return;
     }
-    if (input.delivery === "history") {
+    if (input.delivery === "history")
       log.logInfo(`[${input.channel}] Answering ${input.ts}, missed while mikan was not running`);
-    }
     const installation = this.teamId;
     await this.processSlackMessageIntake({
       event,
@@ -1337,6 +1336,7 @@ export class SlackMessagingBot implements MessagingBot {
         type: event.type,
         occurrence: input.ts,
         nativeId: input.ts,
+        hasAttachments: !!event.files?.length,
         nativeHumanInput: input.authority === "own_message" ? true : undefined,
         actor: input.user,
         actorName: this.getUser(input.user)?.userName,

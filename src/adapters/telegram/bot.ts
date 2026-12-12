@@ -427,6 +427,7 @@ export class TelegramMessagingBot implements MessagingBot {
     if (!confirm) return false;
     return {
       confirm,
+      hasAttachments: items.length > 0,
       materialize: async () => {
         if (!items.length) return [];
         if (!receive) throw new Error("Missing receipt file grant");
@@ -814,6 +815,7 @@ export class TelegramMessagingBot implements MessagingBot {
             occurrence: mc.msgId,
             nativeId: mc.nativeId,
             telegramTopic: topic,
+            hasAttachments: receipt.hasAttachments,
             nativeHumanInput: fromNativeHuman(mc.msg) ? true : undefined,
             actor: mc.userId,
             actorName: mc.userName,
