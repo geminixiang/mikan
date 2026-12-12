@@ -77,7 +77,7 @@ describe("createMikanTools bindRun", () => {
     };
     let outbox: ReturnType<typeof fileOutbox>;
     const { attach, root: workspace } = boundAttachTool((bytes, name, title, task) =>
-      outbox.enqueue("work", target, bytes, name, title, task),
+      outbox.enqueue({ work: "work", task }, target, bytes, name, title),
     );
     const file = join(workspace, officeKey(address), "report.txt");
     mkdirSync(join(workspace, officeKey(address)));

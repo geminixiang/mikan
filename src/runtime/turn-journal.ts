@@ -280,12 +280,11 @@ function receiptFileSender(
     if (arguments.length > 4) throw Error("Unexpected attachment selector");
     if (!current()) throw Error("Inactive file delivery");
     return file(
-      anchor.workId,
+      { work: anchor.workId, task },
       { ...replyDestination(db, anchor), kind: "direct" },
       content,
       filename,
       title,
-      task,
     );
   };
 }
@@ -1226,7 +1225,7 @@ function journalOperations<H>({
       if (arguments.length > 5) throw Error("Unexpected attachment selector");
       const origin = registeredFileDestination(message, publicFileReceipt?.(message));
       if (!origin) throw Error("No admitted file destination");
-      await file(origin.work, origin.target, bytes, name, title, task);
+      await file({ work: origin.work, task }, origin.target, bytes, name, title);
     },
     facts,
     ...completedJobs(fireContext),

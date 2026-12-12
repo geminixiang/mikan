@@ -275,22 +275,30 @@ test("erased shared uncertainty holds changed pending and future tasks across re
       expect.soft(upload).not.toHaveBeenCalled();
       const otherRoute = { ...shared, occurrence: "3" };
       await expect(
-        outbox.file(work, otherRoute, changed, "file.txt", undefined, task),
+        outbox.file({ work: work, task: task }, otherRoute, changed, "file.txt", undefined),
       ).rejects.toThrow(/reconciliation/);
       await expect
-        .soft(outbox.file(work, shared, changed, "file.txt", "changed again", task))
+        .soft(outbox.file({ work: work, task: task }, shared, changed, "file.txt", "changed again"))
         .rejects.toThrow(/reconciliation.*original conversation/i);
       await expect
-        .soft(outbox.file("candidate", shared, changed, "another.txt", undefined, task))
+        .soft(
+          outbox.file({ work: "candidate", task: task }, shared, changed, "another.txt", undefined),
+        )
         .rejects.toThrow(/reconciliation/);
       await expect
-        .soft(outbox.file(work, shared, old, "file.txt", undefined, task + 10))
+        .soft(outbox.file({ work: work, task: task + 10 }, shared, old, "file.txt", undefined))
         .rejects.toThrow(/reconciliation/);
       await route.retry();
       expect.soft(reply).not.toHaveBeenCalled();
       expect.soft(upload).not.toHaveBeenCalled();
       if (task === 4) {
-        await outbox.file("independent", otherRoute, changed, "ok.txt", undefined, 1);
+        await outbox.file(
+          { work: "independent", task: 1 },
+          otherRoute,
+          changed,
+          "ok.txt",
+          undefined,
+        );
         expect(upload).toHaveBeenCalledExactlyOnceWith(
           new Uint8Array(changed),
           "ok.txt",

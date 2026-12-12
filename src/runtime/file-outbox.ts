@@ -20,6 +20,10 @@ export class LegacyFileReconciliation extends Error {
   }
 }
 
+interface FileEffect {
+  work: string;
+  task: number;
+}
 interface Retirement {
   admissions(): Iterable<{ work: string; target: FileTarget }>;
   notice(id: string, target: FileTarget): void;
@@ -47,7 +51,7 @@ function prototypeId(
     .update(content)
     .digest("hex");
 }
-function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
+function initializeFileRetirement(db: DatabaseSync) {
   // The prototype hashed the work, serialized destination, metadata and bytes, but no task ID.
   if (
     !db
@@ -59,16 +63,19 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
   db.exec(`CREATE TABLE IF NOT EXISTS legacy_file_review AS SELECT * FROM file_replies WHERE 0;
     CREATE UNIQUE INDEX IF NOT EXISTS legacy_file_outcomes ON legacy_file_review(id);
     CREATE TABLE IF NOT EXISTS legacy_file_work(work TEXT NOT NULL,id TEXT NOT NULL,admitted INTEGER NOT NULL,PRIMARY KEY(work,id));`);
-  function atomic(body: () => void) {
-    db.exec("SAVEPOINT file_retirement");
-    try {
-      body();
-      db.exec("RELEASE file_retirement");
-    } catch (error) {
-      db.exec("ROLLBACK TO file_retirement; RELEASE file_retirement");
-      throw error;
-    }
+}
+function atomicRetirement(db: DatabaseSync, body: () => void) {
+  db.exec("SAVEPOINT file_retirement");
+  try {
+    body();
+    db.exec("RELEASE file_retirement");
+  } catch (error) {
+    db.exec("ROLLBACK TO file_retirement; RELEASE file_retirement");
+    throw error;
   }
+}
+function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
+  initializeFileRetirement(db);
   const fence = db.prepare("INSERT OR IGNORE INTO legacy_file_work VALUES(?,?,?)");
   function retire(id: string, work: string, target: FileTarget, status: unknown) {
     if (status === "pending" || status === "unknown") {
@@ -92,7 +99,7 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       LEFT JOIN legacy_file_work w ON w.id=r.id AND w.work=? WHERE r.id=?`)
       .get(work, id);
     if (!row) return;
-    atomic(() => {
+    atomicRetirement(db, () => {
       // admitted=1 is recorded only for the full route derived from a journaled receipt.
       if (
         retirement &&
@@ -106,7 +113,7 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
     });
   }
   if (db.prepare("SELECT 1 FROM file_replies WHERE digest IS NULL LIMIT 1").get())
-    atomic(() => {
+    atomicRetirement(db, () => {
       const admitted = Array.from(retirement?.admissions() ?? []);
       for (const row of db
         .prepare(
@@ -238,12 +245,11 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
       }
     },
     async enqueue(
-      work: string,
+      { work, task }: FileEffect,
       target: FileTarget,
       content: Uint8Array,
       filename: string,
       title: string | undefined,
-      task: number,
     ) {
       if (!work || !Number.isSafeInteger(task) || task <= 0)
         throw Error("Missing durable file identity");
