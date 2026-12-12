@@ -19,9 +19,19 @@ import { officeKey, isOfficeKey } from "./index.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
+import { pinOfficeChat } from "./chat-file.js";
+import type { ConversationLogMessage } from "./types.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
 import { publicSnapshotMount } from "./projection.js";
 
+interface HistoryListing {
+  installation: string;
+  channels: readonly {
+    id: string;
+    kind: "direct" | "shared";
+    fetch(): Promise<readonly ConversationLogMessage[]>;
+  }[];
+}
 interface Visibility {
   installation: string;
   capture(
@@ -143,6 +153,75 @@ function pinRegistry(registry: string) {
   };
 }
 
+function officeHistory(workspace: Workspace, registry: string, check: () => void) {
+  function historyHandles(source: () => HistoryListing | undefined, joined: boolean) {
+    return async function* () {
+      const listing = source();
+      if (!listing?.installation) return;
+      for (const channel of listing.channels) {
+        const address = { platform: "slack", conversationId: channel.id } as const;
+        const key = officeKey(address);
+        function matches() {
+          check();
+          const binding = readBinding(registry, key);
+          return binding?.installation === listing?.installation && binding?.kind === channel.kind;
+        }
+        if (joined) {
+          check();
+          if (
+            !bindFirst(registry, key, {
+              office: address,
+              installation: listing.installation,
+              kind: channel.kind,
+            })
+          )
+            continue;
+          workspace.office(address).ensure();
+        }
+        if (!matches()) continue;
+        const file = pinOfficeChat(workspace.root, address);
+        let active = true;
+        try {
+          yield Object.freeze({
+            async appendFetched() {
+              if (arguments.length || !active || !matches())
+                throw new Error("Invalid history operation");
+              active = false;
+              const lines = await channel.fetch();
+              if (!matches()) throw new Error("Stale history binding");
+              const seen = new Set<string>();
+              for (const raw of file.read().split("\n")) {
+                try {
+                  const ts = JSON.parse(raw).ts;
+                  if (typeof ts === "string") seen.add(ts);
+                } catch {
+                  continue;
+                }
+              }
+              let count = 0;
+              for (const entry of lines) {
+                if (!entry.ts || seen.has(entry.ts)) continue;
+                file.append(`${JSON.stringify(entry)}\n`);
+                seen.add(entry.ts);
+                count++;
+              }
+              return count;
+            },
+          });
+        } finally {
+          active = false;
+          file.close();
+        }
+      }
+    };
+  }
+  return {
+    installHistory: (source: () => HistoryListing | undefined) => historyHandles(source, false),
+    installJoinedHistory: (source: () => HistoryListing | undefined) =>
+      historyHandles(source, true),
+  };
+}
+
 export function publicOfficeSnapshots(
   workspace: Workspace,
   install: Parameters<typeof storedOfficeRecords>[1],
@@ -212,6 +291,7 @@ export function publicOfficeSnapshots(
     }
   }
   return {
+    ...officeHistory(workspace, registry, check),
     installSlack(verifier: Visibility) {
       verifiers.set(verifier.installation, verifier);
     },

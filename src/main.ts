@@ -623,6 +623,8 @@ if (hasSlack) {
     },
     connectPublic,
     installPublicVisibility: snapshots.installSlack,
+    installHistory: snapshots.installHistory,
+    installJoinedHistory: snapshots.installJoinedHistory,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
     workspace,

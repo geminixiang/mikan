@@ -101,6 +101,7 @@ async function consumeReceipt({
 }: AdmittedReceipt) {
   return work.withOffice(async (scope) => {
     const run: ReceiptRun = Object.freeze({
+      chat: scope.chat,
       sessionStorage: scope.sessionStorage,
       officeView: scope.officeView,
       workspaceProjection: scope.workspaceProjection,

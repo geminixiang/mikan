@@ -9,6 +9,8 @@ import { pinWorkspaceMounts } from "./mount-plan.js";
 import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
 
 import { pinSessionRoot } from "./session-root.js";
+import { bindChat, type BoundChat } from "./bound-chat.js";
+import { pinOfficeChat } from "./chat-file.js";
 
 type InstallStorage = <T>(
   handle: BoundSessionStorage,
@@ -20,6 +22,7 @@ declare const projectionBrand: unique symbol;
 export type WorkspaceProjection = Readonly<{ [projectionBrand]: true }>;
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
 export interface OfficeScope {
+  readonly chat: BoundChat;
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;
@@ -96,12 +99,14 @@ export function connectOfficeRecords<RecordHandle extends object>(
     const root = storage && pinSessionRoot(storage.stateDir, address);
     let captured: Awaited<ReturnType<Snapshots["capture"]>> | undefined;
     let mounts: ReturnType<typeof pinWorkspaceMounts> | undefined;
+    let chatFile: ReturnType<typeof pinOfficeChat> | undefined;
     try {
       if (storage?.workspace) {
         if (storage.snapshots && initial.installation)
           captured = await storage.snapshots.capture(address, initial.installation);
         const pinned = pinWorkspaceMounts(storage.workspace, address, captured);
         mounts = pinned;
+        chatFile = pinOfficeChat(storage.workspace.root, address);
         projections.set(projection, () => {
           check(0);
           return pinned.materialize();
@@ -111,6 +116,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
         execution.run(invocation, () =>
           consume(
             Object.freeze({
+              chat: bindChat(chatFile, () => check(0)),
               sessionStorage() {
                 check(arguments.length);
                 if (!root) throw new Error("Session storage is not installed");
@@ -147,6 +153,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
     } finally {
       invocation.active = false;
       projections.delete(projection);
+      chatFile?.close();
       captured?.close();
       mounts?.close();
       root?.close();

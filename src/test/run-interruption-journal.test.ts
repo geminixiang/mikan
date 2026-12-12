@@ -47,6 +47,36 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test("chat methods follow the live Office invocation, not the holder of a retained method", async () => {
+  const journal = boot();
+  const a = journal.start(receipt)!;
+  const b = journal.start({ ...receipt, privateOfficeId: "dm-b", occurrenceId: "event-b" })!;
+  const bounds = { offset: 0, limit: 20 };
+  await a.withOffice(async ({ chat }) => {
+    await chat.append({ text: "A" });
+    await b.withOffice(async ({ chat: other }) => {
+      await other.append({ text: "B" });
+      await expect(chat.read(bounds)).rejects.toThrow();
+      await expect(chat.append({ text: "foreign" })).rejects.toThrow();
+      expect(await other.read(bounds)).toEqual([{ text: "B" }]);
+    });
+    expect(await chat.read(bounds)).toEqual([{ text: "A" }]);
+    await expect(
+      Reflect.apply(chat.append, null, [
+        {
+          text: "forged",
+          logPath: "other",
+          sessionKey: "other",
+          attachments: [],
+          replyTo: "other",
+        },
+      ]),
+    ).rejects.toThrow();
+    a.settle();
+    await expect(chat.read(bounds)).rejects.toThrow();
+  });
+});
+
 test.each(["settlement", "reset", "epoch"] as const)(
   "retained restore loses personal authority after %s",
   (reason) => {

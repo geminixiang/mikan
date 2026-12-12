@@ -128,7 +128,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#readJsonSchemaFileIfExists",
-      "import src/adapters/slack/bot.ts -> src/file-guards.ts#readTextFileNoFollowIfExists",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#readTextFileIfExists",

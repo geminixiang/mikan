@@ -6,7 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-type OfficeScope = Pick<ReceiptRun, "officeView" | "workspaceProjection" | "sessionStorage">;
+type OfficeScope = Pick<
+  ReceiptRun,
+  "chat" | "officeView" | "workspaceProjection" | "sessionStorage"
+>;
 type EnterOffice = <T>(
   record: BoundHostRecord,
   consume: (scope: OfficeScope) => T,

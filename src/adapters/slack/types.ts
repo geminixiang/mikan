@@ -29,7 +29,19 @@ export interface SlackSocketConnection {
   disconnect(): Promise<void>;
 }
 
+interface HistoryListing {
+  installation: string;
+  channels: readonly {
+    id: string;
+    kind: "direct" | "shared";
+    fetch(): Promise<readonly { ts: string; text: string }[]>;
+  }[];
+}
 export interface SlackMessagingBotOptions {
+  installHistory?: (
+    source: () => HistoryListing | undefined,
+  ) => () => AsyncIterable<{ appendFetched(): Promise<number> }>;
+  installJoinedHistory?: SlackMessagingBotOptions["installHistory"];
   installPublicVisibility?: (port: Awaited<ReturnType<typeof slackPublicVisibility>>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;

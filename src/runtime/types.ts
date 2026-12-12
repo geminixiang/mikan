@@ -41,6 +41,12 @@ interface LiveSource<H> {
 import type { BoundSessionStorage } from "../office/types.js";
 import type { OfficeView, WorkspaceProjection } from "../office/scope.js";
 export interface ReceiptRun {
+  readonly chat: Readonly<{
+    append(entry: Readonly<{ text: string }>): Promise<void>;
+    read(
+      range: Readonly<{ offset: number; limit: number }>,
+    ): Promise<readonly Readonly<{ text: string }>[]>;
+  }>;
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;

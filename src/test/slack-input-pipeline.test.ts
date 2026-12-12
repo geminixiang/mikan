@@ -22,7 +22,8 @@ import type {
   SlackWebApi,
 } from "../adapters/slack/types.js";
 import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
-import { SessionStore } from "../sessions/session-store.js";
+import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 
 const CHANNEL = "C0123456789";
 const BOT = "UBOT";
@@ -83,6 +84,15 @@ afterEach(async () => {
 
 const office = () => workspace.office(createOfficeAddress("slack", CHANNEL));
 
+function recordPreviousInstallation() {
+  const current = office();
+  writeFileSync(
+    join(workspace.stateDir, "office-installations", current.key),
+    JSON.stringify({ office: current.address, installation: "T1", kind: "shared" }),
+    { mode: 0o600 },
+  );
+}
+
 function ago(seconds: number): string {
   seq += 1;
   return `${(Date.now() / 1000 - seconds).toFixed(3)}${String(seq).padStart(3, "0")}`;
@@ -127,7 +137,13 @@ function fakeWebApi(): SlackWebApi {
         ok: true,
         channels: args?.types === "im" ? [] : [{ id: CHANNEL, name: "general", is_member: true }],
       })),
-      info: vi.fn(async () => ({ ok: true, channel: { is_im: true, user: dmPeer } })),
+      info: vi.fn(async ({ channel }: { channel: string }) => ({
+        ok: true,
+        channel:
+          channel === CHANNEL
+            ? { id: channel, context_team_id: "T1", is_member: true }
+            : { is_im: true, user: dmPeer },
+      })),
     },
     users: {
       info: async () => ({
@@ -147,7 +163,10 @@ let dmPeer = "U1";
 async function boot(handler = makeHandler(), connectLive?: ConnectNativeSource) {
   const web = fakeWebApi();
   const socket = new FakeSlackSocket();
+  const registry = publicOfficeSnapshots(workspace, installSessionStorage);
   const bot = new SlackMessagingBot(handler, {
+    installHistory: registry.installHistory,
+    installJoinedHistory: registry.installJoinedHistory,
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace,
@@ -156,7 +175,7 @@ async function boot(handler = makeHandler(), connectLive?: ConnectNativeSource) 
     connectLive,
     connectPublic: ({ lookup }) =>
       bindPublicRun(
-        lookup,
+        registry.nativeIngress(lookup),
         async ({ event, bot: transport, context }) =>
           handler.handleEvent(event, transport, context),
         () => true,
@@ -351,27 +370,24 @@ test("a redelivered stop does not stop a run that started after it", async () =>
   expect(handler.handleStop).toHaveBeenCalledTimes(1);
 });
 
-test("after a restart only the newest mention of the last hour is answered, per session", async () => {
+test("startup records missed mentions in their original threads without admitting work", async () => {
   const first = await boot();
   const seen = said({ ts: ago(3 * 3600), user: "U1", text: "seen before the outage" });
   await first.deliver(seen).done;
+  recordPreviousInstallation();
   await first.bot.stop();
   mention("missed two hours ago", ago(2 * 3600));
   mention("missed ten minutes ago", ago(600));
-  const newest = mention("missed five minutes ago", ago(300));
+  mention("missed five minutes ago", ago(300));
   const parent = said({ ts: ago(240), user: "U1", text: "a new thread", reply_count: 1 });
   parent.thread_ts = parent.ts;
-  const inThread = mention("missed in a thread", ago(200), parent.ts);
+  mention("missed in a thread", ago(200), parent.ts);
   said({ ts: ago(100), user: "U1", text: "not for mikan" });
 
   const second = await boot();
 
-  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(2));
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  expect(runs(second.handler).map((event) => [event.text, event.requestId])).toEqual([
-    ["missed five minutes ago", `slack:${CHANNEL}:${newest.ts}`],
-    ["missed in a thread", `slack:${CHANNEL}:${inThread.ts}`],
-  ]);
+  await historyRead(second.web);
+  expect(runs(second.handler)).toEqual([]);
   expect(logged().map((entry) => entry.text)).toEqual([
     "seen before the outage",
     "missed two hours ago",
@@ -384,25 +400,23 @@ test("after a restart only the newest mention of the last hour is answered, per 
   expect(logged().find((entry) => entry.text === "a new thread")?.threadTs).toBeUndefined();
 });
 
-test("a missed mention answered from history, or posted through an app, gets no personal authority", async () => {
+test("missed mentions produce no work, while subsequent live messages enter the public handler", async () => {
   const first = await boot();
   await first.deliver(said({ ts: ago(3 * 3600), user: "U1", text: "seen before" })).done;
+  recordPreviousInstallation();
   await first.bot.stop();
   mention("missed while down", ago(300));
 
   const second = await boot();
-  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
+  await historyRead(second.web);
+  expect(second.handler.handleEvent).not.toHaveBeenCalled();
   const relayed = said({ ts: ago(0), user: "U1", bot_id: "B0E2E", text: `<@${BOT}> relayed` });
   await second.deliver(relayed).done;
   const typed = mention("typed live");
   await second.deliver(typed).done;
 
-  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(3));
-  expect(runs(second.handler).map((event) => event.text)).toEqual([
-    "missed while down",
-    "relayed",
-    "typed live",
-  ]);
+  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(2));
+  expect(runs(second.handler).map((event) => event.text)).toEqual(["relayed", "typed live"]);
 });
 
 test("a mention answered before an upgrade to receipts is not answered again", async () => {
@@ -414,7 +428,7 @@ test("a mention answered before an upgrade to receipts is not answered again", a
   );
 
   const { handler, web } = await boot();
-  await historyRead(web);
+  expect(web.conversations.history).not.toHaveBeenCalled();
 
   expect(handler.handleEvent).not.toHaveBeenCalled();
   expect(logged()).toHaveLength(1);
@@ -433,7 +447,7 @@ async function leaveUnfinished(): Promise<SlackRawMessage> {
   return queued;
 }
 
-test("a mention left queued when the process stopped runs after the restart, logged once", async () => {
+test("a queued mention stays logged once and history cannot restart its work", async () => {
   const queued = await leaveUnfinished();
   vi.spyOn(SessionStore, "hasRequest").mockImplementation(
     async (_office, _key, requestId) => requestId !== `slack:${CHANNEL}:${queued.ts}`,
@@ -441,10 +455,8 @@ test("a mention left queued when the process stopped runs after the restart, log
 
   const second = await boot();
 
-  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  expect(runs(second.handler)).toHaveLength(1);
-  expect(runs(second.handler)[0]).toMatchObject({ text: "queued behind the long job" });
+  await historyRead(second.web);
+  expect(runs(second.handler)).toEqual([]);
   expect(logged().filter((entry) => entry.ts === queued.ts)).toHaveLength(1);
 });
 
@@ -465,16 +477,21 @@ test("startup reads the replies of threads that were active in the last day", as
   await first.deliver(said({ ts: ago(7100), thread_ts: parent.ts, user: "U1", text: "a reply" }))
     .done;
   await first.bot.stop();
+  recordPreviousInstallation();
+  parent.reply_count = 2;
   const missed = mention("missed in the older thread", ago(120), parent.ts);
 
   const second = await boot();
 
-  await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
-  expect(runs(second.handler)[0]).toMatchObject({
-    text: "missed in the older thread",
-    thread_ts: parent.ts,
-    requestId: `slack:${CHANNEL}:${missed.ts}`,
-  });
+  await historyRead(second.web);
+  expect(runs(second.handler)).toEqual([]);
+  expect(logged()).toContainEqual(
+    expect.objectContaining({
+      ts: missed.ts,
+      threadTs: parent.ts,
+      text: "missed in the older thread",
+    }),
+  );
   expect(second.web.conversations.replies).toHaveBeenCalledWith(
     expect.objectContaining({ channel: CHANNEL, ts: parent.ts }),
   );
