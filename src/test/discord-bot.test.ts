@@ -438,9 +438,36 @@ describe("DiscordMessagingBot message routing", () => {
     });
   });
 
+  test.each(["missing", "unknown channel"] as const)(
+    "a %s thread never falls back to its surviving starter for notices or ordinary replies",
+    async (mode) => {
+      const handler = makeHandler();
+      const { client, bot } = await startBot(handler, workspace);
+      const parent = vi.spyOn(bot, "postReply").mockResolvedValue("wrong-destination");
+      client.deliverMessage(
+        makeDiscordMessage({
+          id: "inside",
+          channelId: "starter",
+          channel: threadChannel("C1", "topic"),
+        }),
+      );
+      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+      if (mode === "unknown channel")
+        client.channels.fetch.mockRejectedValue(
+          Object.assign(new Error("Unknown Channel"), { code: 10003 }),
+        );
+      const responder = vi.mocked(handler.handleEvent).mock.calls[0]![2].responder;
+      await expect(responder.postNotice!("notice")).rejects.toThrow();
+      await expect(responder.replaceResponse("answer", { final: true })).rejects.toThrow();
+      expect(parent).not.toHaveBeenCalled();
+    },
+  );
+
   test("shared-channel replies trigger without a mention", async () => {
     const handler = makeHandler();
-    const { client } = await startBot(handler, workspace);
+    const { client, bot } = await startBot(handler, workspace);
+    const parent = vi.spyOn(bot, "postReply").mockResolvedValue("sent");
+    const thread = vi.spyOn(bot, "postInThread");
 
     client.deliverMessage(
       makeDiscordMessage({
@@ -459,8 +486,16 @@ describe("DiscordMessagingBot message routing", () => {
       address: { conversationId: "C1" },
       sessionKey: "C1:M1",
       text: "reply without mention",
-      thread_ts: "M1",
+      thread_ts: undefined,
     });
+    const responder = vi.mocked(handler.handleEvent).mock.calls[0]![2].responder;
+    await responder.postNotice!("notice");
+    await responder.replaceResponse("answer", { final: true });
+    expect(parent.mock.calls).toEqual([
+      ["C1", "M1", "notice"],
+      ["C1", "M1", "answer"],
+    ]);
+    expect(thread).not.toHaveBeenCalled();
   });
 
   test("shared-channel top-level messages still require a mention", async () => {
@@ -545,8 +580,13 @@ describe("DiscordMessagingBot message routing", () => {
       createOfficeAddress("discord", "C1"),
       "C1",
       bot,
-      "M1",
+      expect.any(Function),
     );
+    const target = vi.mocked(handler.handleStop).mock.calls[0]![3];
+    if (typeof target !== "function") throw new Error("missing parent reply");
+    const post = vi.spyOn(bot, "postReply").mockResolvedValue("sent");
+    await target("stopped");
+    expect(post).toHaveBeenCalledExactlyOnceWith("C1", "M1", "stopped");
   });
 
   test("logs threadTs for shared channel replies", async () => {

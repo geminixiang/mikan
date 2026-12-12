@@ -3,6 +3,13 @@ import type { DatabaseSync } from "node:sqlite";
 type Confirm = (ref: { channel: string; message: string }) => void;
 type Reply = (text: string, confirm?: Confirm) => Promise<void>;
 interface DestinationLookup {
+  deliverSharedFailure?(
+    office: string,
+    thread: string | null,
+    occurrence: string,
+    text: string,
+  ): Promise<void>;
+
   platform: string;
   installation: string;
   locate(
@@ -101,6 +108,21 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
     };
   };
 }
+function sharedFailureReply(
+  native: DestinationLookup,
+  peer: unknown,
+  office: string,
+  thread: string | null,
+  occurrence: string,
+): Reply | undefined {
+  const deliver = native.deliverSharedFailure;
+  if (!deliver) return;
+  if (native.platform === "discord" && thread !== null) {
+    if (peer === "discord-parent-message") return (text) => deliver(office, null, thread, text);
+    if (peer !== "discord-thread") return;
+  } else if (peer !== "shared") return;
+  return (text) => deliver(office, thread, occurrence, text);
+}
 export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => void) => void) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
@@ -108,11 +130,13 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
   let closed = false;
   const sending = new Set<string>();
   const timers = new Set<NodeJS.Timeout>();
+  const retries = new Set<() => void>();
   return {
     close() {
       closed = true;
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      retries.clear();
     },
     connect(native: DestinationLookup | undefined) {
       let timer: NodeJS.Timeout | undefined;
@@ -142,7 +166,11 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
               typeof row.occurrence !== "string"
             )
               return;
-            reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
+            if (id.startsWith("public-start:")) {
+              reply = sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
+              if (!reply) return;
+            } else
+              reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
             if (!reply) {
               retryLater();
               return;
@@ -171,7 +199,8 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
               db.prepare("DELETE FROM replies WHERE id=?").run(id);
             });
         } catch {
-          retryLater();
+          if (native) retryLater();
+          else for (const schedule of retries) schedule();
         } finally {
           sending.delete(id);
         }
@@ -183,6 +212,7 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
           .all(native.platform, native.installation);
         for (const row of rows) if (typeof row.id === "string") await send(row.id);
       }
+      if (native) retries.add(retryLater);
       return { send, retry };
     },
   };

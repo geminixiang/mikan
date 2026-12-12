@@ -346,6 +346,14 @@ export interface BudgetStopReport {
   running: readonly ToolTiming[];
 }
 
+export class UnavailableModel extends Error {
+  constructor(provider: string, modelId: string) {
+    super(
+      `Unknown model "${provider}/${modelId}". Configure it in pi models.json or choose a registered model.`,
+    );
+  }
+}
+
 export type CompactOutcome =
   | { compacted: false }
   | { compacted: true; tokensBefore: number; tokensAfter: number };

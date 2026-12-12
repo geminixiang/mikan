@@ -59,6 +59,13 @@ export interface NativeDelivery {
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
+  deliverSharedFailure?(
+    office: string,
+    thread: string | null,
+    occurrence: string,
+    text: string,
+  ): Promise<void>;
+
   platform: string;
   installation: string;
   locate(
@@ -162,7 +169,6 @@ export interface ProgressiveRendererPlatform {
   responseErrorContext?: (
     responseId: string | null,
   ) => Omit<ChatResponseErrorContext, "operation" | "extra">;
-  notifySendFailure?: (errorMessage: string) => Promise<void>;
   post: (text: string) => Promise<string>;
   update: (id: string, text: string) => Promise<void>;
   postExtra: (text: string, responseId: string | null) => Promise<string | number | void>;
@@ -196,6 +202,7 @@ export interface MessageIntakeOptions<TEvent extends NativeEvent> {
   eventBase: TEvent;
   addressed: boolean;
   magicWord: MagicWordIntakeOptions;
+  replyToParentMessage?(text: string): Promise<string>;
   busyPolicy: "queue" | "reject";
   processAttachments: () => Promise<PublishedAttachment[]>;
   queueKey: string;

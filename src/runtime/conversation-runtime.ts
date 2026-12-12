@@ -168,7 +168,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     ) => void,
     publicIntake?: MountPublicRun,
   ) {
-    publicIntake?.((lookup, claim, bindOffice) =>
+    publicIntake?.((lookup, claim, bindOffice, failure) =>
       bindPublicRun(
         lookup,
         ({ event, bot, context }) => this.handleEvent(event, bot, context),
@@ -203,7 +203,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               run: (scope, key) => this.#resetAdmitted(scope, key),
             }
           : undefined,
-        options.githubCapabilities,
+        { githubCapabilities: options.githubCapabilities, failure },
       ),
     );
     this.commandServices = {
@@ -436,13 +436,16 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     address: OfficeAddress,
     sessionKey: string,
     bot: MessagingBot,
-    replyThreadTs?: string,
+    replyTarget?: string | ((text: string) => Promise<string>),
   ): Promise<void> {
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-    const post = (text: string) =>
-      replyThreadTs && bot.postInThread
-        ? bot.postInThread(address.conversationId, replyThreadTs, text)
-        : bot.postMessage(address.conversationId, text);
+    const post =
+      typeof replyTarget === "function"
+        ? replyTarget
+        : (text: string) =>
+            replyTarget && bot.postInThread
+              ? bot.postInThread(address.conversationId, replyTarget, text)
+              : bot.postMessage(address.conversationId, text);
     const state = this.sessions.get(address, sessionKey);
     if (!state?.running) {
       await post(formatNothingRunning(bot));

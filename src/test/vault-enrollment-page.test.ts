@@ -1,3 +1,11 @@
+import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
+import { materializeWorkspace } from "../office/projection.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
+import { InMemoryDesktopTokenStore } from "../adapters/web/desktop/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 import { issueTestLink } from "./fixtures/host-links.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -184,6 +192,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const kernel = await mountPersonalVault({ ...opts, issueLinkToken: issueTestLink });
   onTestFinished(() => kernel.close());
   return {
+    stateDir,
     commandReply: (operation = action) => {
       action = operation;
       return command(receipt);
@@ -331,6 +340,81 @@ test("OAuth initiation rejection returns only a safe reason to the verified comm
   expect(f.calls.map((call) => call.path)).toContain("/v1/connections/github/connect");
   expect(f.notices).toEqual([]);
 });
+test.each(["linked DM", "unlinked DM", "channel"])(
+  "desktop for %s uses only its office even when the command can read a public snapshot",
+  async (scenario) => {
+    const f = await setup("openai");
+    if (scenario === "linked DM") {
+      expect((await f.page(await f.link(), "apiKey=fixture")).status).toBe(200);
+      expect(f.notices).toHaveLength(1);
+    } else expect(f.notices).toHaveLength(0);
+    const workspace = createWorkspace({
+      stateDir: f.stateDir,
+      root: join(f.stateDir, "workspace"),
+    });
+    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+    snapshots.installSlack(
+      await slackPublicVisibility({
+        auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+        conversations: {
+          info: async ({ channel }) => ({
+            ok: true,
+            channel: {
+              id: channel,
+              is_channel: true,
+              is_private: false,
+              is_member: true,
+              context_team_id: "acme",
+            },
+          }),
+        },
+      }),
+    );
+    const source = publicOccurrenceFixture(() => true, snapshots, "acme");
+    await source.receipt("Cpublic", "1")();
+    const dm = scenario !== "channel";
+    const address = { platform: "slack" as const, conversationId: dm ? "dm-owner" : "Cviewer" };
+    const office = workspace.office(address);
+    const provision = vi.fn(async (key: string) => key);
+    const resolver = new ActorExecutionResolver({ provision, markUsed: vi.fn() });
+    const desktop = { start: vi.fn(async () => "ready" as const) };
+    const tokens = new InMemoryDesktopTokenStore(issueTestLink);
+    const open = tokens.bindLaunch(resolver.prepare.bind(resolver), desktop);
+    let admittedProjection: Parameters<typeof open>[0]["projection"];
+    const viewer = publicOccurrenceFixture(
+      () => true,
+      snapshots,
+      "acme",
+      async (turn) => {
+        const projection = turn.context.message.projection!;
+        expect(materializeWorkspace(projection).readableConversationIds).toEqual([
+          address.conversationId,
+          "Cpublic",
+        ]);
+        admittedProjection = projection;
+        const result = await open({ address: turn.event.address, projection });
+        if (typeof result === "string") throw Error(result);
+        expect(tokens.peek(result.token)).toMatchObject({ containerKey: office.key });
+      },
+    );
+    await viewer.receipt(address.conversationId, "2", {
+      kind: dm ? "direct" : "shared",
+      actor: "owner",
+      text: "/desktop",
+      type: dm ? "dm" : "mention",
+    })();
+    expect(desktop.start).toHaveBeenCalledWith(office.key);
+    expect(provision).toHaveBeenCalledWith(office.key, {
+      projection: admittedProjection!,
+      conversationId: address.conversationId,
+      mounts: [
+        { source: office.dir, target: "/workspace/" + office.key, readOnly: false },
+        { source: workspace.memoryPath, target: "/workspace/MEMORY.md", readOnly: true },
+        { source: workspace.skillsDir, target: "/workspace/skills", readOnly: true },
+      ],
+    });
+  },
+);
 test("delivery adapter cannot access grant state; its only operations are next and ack", async () => {
   let bound: object | undefined;
   const f = await setup("openai", undefined, {

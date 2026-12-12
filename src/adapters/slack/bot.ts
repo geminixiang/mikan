@@ -443,13 +443,14 @@ export class SlackMessagingBot implements MessagingBot {
     blocks?: object[],
   ): Promise<void> {
     return slackRetry(async () => {
-      await this.webClient.chat.postEphemeral({
+      const result = await this.webClient.chat.postEphemeral({
         channel,
         user,
         text,
         blocks: blocks as KnownBlock[] | undefined,
         thread_ts: threadTs || undefined,
       });
+      if (!result.ok) throw new Error("Slack did not accept the private reply");
     });
   }
 
@@ -789,6 +790,7 @@ export class SlackMessagingBot implements MessagingBot {
     };
 
     const responder: ConversationResponder = {
+      postNotice: respond,
       respond,
       replaceResponse: (responseText) => respond(responseText),
       respondDiagnostic: async (

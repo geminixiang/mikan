@@ -16,7 +16,7 @@ export class ActorExecutionResolver {
   constructor(
     private provisioner: Pick<DockerContainerManager, "provision" | "markUsed"> | undefined,
   ) {}
-  private launch(context: Pick<LaunchActor, "projection" | "address">) {
+  private launch(context: Pick<LaunchActor, "projection" | "address">, purpose: "desktop" | "run") {
     const handle = context.projection;
     if (!handle) throw new Error("Sandbox launch requires an admitted workspace projection");
     const read = () => materializeWorkspace(handle);
@@ -24,7 +24,7 @@ export class ActorExecutionResolver {
     const own = plan.mounts[0]!;
     const officeKey = posix.basename(own.target);
     const key =
-      plan.readableConversationIds.length === 1
+      purpose === "desktop" || plan.readableConversationIds.length === 1
         ? officeKey
         : `${officeKey}-snapshot-${createHash("sha256").update(JSON.stringify(plan.mounts)).digest("hex").slice(0, 24)}`;
     if (
@@ -37,7 +37,7 @@ export class ActorExecutionResolver {
       const current = read();
       await this.provisioner?.provision(key, {
         projection: handle,
-        mounts: [...current.mounts],
+        mounts: [...(purpose === "desktop" ? current.officeMounts : current.mounts)],
         conversationId: context.address.conversationId,
       });
       read();
@@ -74,7 +74,7 @@ export class ActorExecutionResolver {
     return { env, pathContext, projection, release };
   }
   private open(context: Pick<LaunchActor, "address" | "projection">) {
-    const { key, container, own, plan, ensureReady, read } = this.launch(context);
+    const { key, container, own, plan, ensureReady, read } = this.launch(context, "run");
     const pathContext = { runtimeWorkspaceRoot: posix.dirname(own.target) };
     const lease = new AbortController();
     const officeEnv = () => {
@@ -111,9 +111,7 @@ export class ActorExecutionResolver {
     };
   }
   async prepare(context: Pick<LaunchActor, "projection" | "address">) {
-    const launch = this.launch(context);
-    if (launch.plan.readableConversationIds.length !== 1)
-      throw new Error("A desktop cannot outlive a public snapshot lease");
+    const launch = this.launch(context, "desktop");
     await launch.ensureReady();
     return launch.key;
   }

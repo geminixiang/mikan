@@ -63,6 +63,9 @@ class ProgressiveRenderer {
 
   private createResponder(): ConversationResponder {
     return {
+      postNotice: async (text) => {
+        await this.platform.post(text);
+      },
       respond: (text) => this.respond(text),
       showsPartialAnswer: Boolean(this.platform.showsPartialAnswer || this.platform.stream),
       replaceResponse: (text, options) => this.replaceResponse(text, options),
@@ -195,15 +198,10 @@ class ProgressiveRenderer {
     extra: () => Record<string, unknown>,
   ): Promise<void> {
     const operationPromise = this.queueTail.then(work);
-    const handled = operationPromise.catch(async (err) => {
+    const handled = operationPromise.catch((err) => {
       const message = errorMessage(err);
       log.logWarning(`${this.platform.label} ${label} error`, message);
       this.reportResponseError?.(err, operation, extra());
-      if (this.platform.notifySendFailure) {
-        try {
-          await this.platform.notifySendFailure(message);
-        } catch {}
-      }
       if (label === "finalResponse") throw err;
     });
     this.queueTail = handled.catch(() => undefined);

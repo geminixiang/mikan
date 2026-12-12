@@ -84,6 +84,7 @@ export function pinWorkspaceMounts(
     const plan = Object.freeze({
       address: office.address,
       kind,
+      officeMounts: mounts,
       mounts: Object.freeze([
         ...mounts,
         ...(snapshots?.mounts ?? []).map(({ source, target }) =>

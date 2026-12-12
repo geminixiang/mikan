@@ -153,7 +153,12 @@ test.skipIf(!available)(
         await expect(get(shared.name)).rejects.toThrow();
       },
     );
-    await channel.receipt(id, "thread", "A")();
+    await channel.receipt(id, "thread", {
+      actor: "A",
+      kind: "shared",
+      text: id,
+      type: "message",
+    })();
     expect(channel.dispatched).toHaveLength(1);
     const other = await dm("DB" + suffix, "B");
     expect((await get(other.name)).stdout).toBe("owner-B");

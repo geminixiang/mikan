@@ -816,7 +816,12 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   (install) => {
     connectViewer = (source) => install(source.lookup, journal.claimPublic, officeRecords);
     connectPublic = (source) =>
-      install(snapshots.nativeIngress(source.lookup), journal.claimPublic, officeRecords);
+      install(
+        snapshots.nativeIngress(source.lookup),
+        journal.claimPublic,
+        officeRecords,
+        journal.publicFailure,
+      );
   },
 );
 

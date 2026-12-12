@@ -729,6 +729,16 @@ witness = "`harness/types.ts:366–369`; `harness-runner.test.ts`"
 tests = ["src/test/harness-runner.test.ts"]
 
 [[concepts]]
+id = "pi-unavailable-model"
+name = "Unavailable model selection"
+owner = "pi"
+meaning = "Run recognizes a missing model by its error type alone. It emits fixed guidance without provider or model identifiers and selects the already admitted reply destination; arbitrary exception text is not a user-facing reason."
+contract = ["src/harness/types.ts#UnavailableModel"]
+consumers = ["run"]
+witness = "`harness/models.ts` distinguishes lookup failure; `runtime/turn-start-error.ts` formats the notice."
+tests = ["src/test/receipt-delivery.test.ts", "src/test/public-occurrence.test.ts"]
+
+[[concepts]]
 id = "pi-run-event"
 name = "Run presentation event"
 owner = "pi"

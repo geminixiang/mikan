@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
-import { expect, test, vi } from "vitest";
+import { expect, test, vi, onTestFinished as cleanupAfterTest } from "vitest";
 import { connectPublicListener } from "../adapters/public-occurrence.js";
 import { publicAdmission, bindPublicRun } from "../runtime/public-occurrence.js";
 import type { PublicInput } from "../runtime/types.js";
@@ -23,9 +23,10 @@ function fixture(
   claim: (key: string) => boolean = () => true,
   snapshots?: ReturnType<typeof publicOfficeSnapshots>,
   installation = "T1",
-  platform: "slack" | "github" = "slack",
+  platform: "slack" | "github" | "telegram" | "discord" = "slack",
   jobs?: NonNullable<Parameters<typeof bindPublicRun>[3]>["jobs"],
   execute?: (turn: RunSessionOptions) => Promise<void>,
+  failure?: ReturnType<typeof startTurnJournal>["publicFailure"],
 ) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
@@ -52,7 +53,7 @@ function fixture(
         },
         claim,
         snapshots ? { connect: snapshots.officeRecords, jobs, run: async () => "" } : undefined,
-        new Set(["triage"] as const),
+        { githubCapabilities: new Set(["triage"] as const), failure },
       )),
     () => installation,
   );
@@ -68,6 +69,7 @@ function fixture(
       type: "message",
       materialize: async () => [],
       responder: {
+        postNotice: vi.fn(),
         respond: vi.fn(),
         replaceResponse: vi.fn(),
         respondDiagnostic: vi.fn(),
@@ -248,6 +250,65 @@ test.each(["github", "slack"] as const)(
     expect(info.diagnostics?.showUsageSummary).toBe(false);
   },
 );
+test.each(["slack", "telegram", "discord"] as const)(
+  "%s: an admitted channel setup failure replies once to the bound responder across replay",
+  async (platform) => {
+    const dir = mkdtempSync(join(tmpdir(), "public-failure-"));
+    const path = join(dir, "journal");
+    const journals: ReturnType<typeof startTurnJournal>[] = [];
+    cleanupAfterTest(() => {
+      for (const j of journals) j.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const notice = "Couldn't start; the operator has been notified";
+    const execute = vi.fn(async (turn: RunSessionOptions) => {
+      if (turn.event.address.conversationId === "C2")
+        vi.mocked(turn.context.responder.postNotice!).mockRejectedValueOnce(
+          new Error("transport offline"),
+        );
+      throw new Error("/private/setup token=secret");
+    });
+    const boot = () => {
+      const journal = startTurnJournal(path, connectOfficeRecords);
+      journals.push(journal);
+      return fixture(
+        journal.claimPublic,
+        undefined,
+        "installation",
+        platform,
+        undefined,
+        execute,
+        journal.publicFailure,
+      );
+    };
+    const first = boot();
+    await first
+      .receipt("C1", "thread")()
+      .catch(() => {});
+    expect(first.dispatched[0]?.context.responder.postNotice).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't start; the operator has been notified",
+    );
+    await first
+      .receipt("C2", "sibling")()
+      .catch(() => {});
+    journals[0]!.close();
+    const second = boot();
+    const deliverSharedFailure = vi.fn(async () => {});
+    const locate = vi.fn();
+    const route = { platform, installation: "installation", locate, deliverSharedFailure };
+    await journals[1]!.connectOutbox({ ...route, installation: "other" }).retry();
+    expect(deliverSharedFailure).not.toHaveBeenCalled();
+    const outbox = journals[1]!.connectOutbox(route);
+    await outbox.retry();
+    await outbox.retry();
+    expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith("C2", "sibling", "9", notice);
+    expect(locate).not.toHaveBeenCalled();
+    await second.receipt("C1", "thread")();
+    await second.reopen(Object.freeze({}) as PublicOccurrence)();
+    expect(execute).toHaveBeenCalledTimes(2);
+  },
+);
+
 test("a queued public occurrence rejects forged, retained, and cross-office handles", async () => {
   const { receipt, handles, dispatched, reopen } = fixture();
   const first = receipt("C1", "1"),

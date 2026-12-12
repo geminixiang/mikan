@@ -49,20 +49,24 @@ export function publicOccurrenceFixture(
               },
             }
           : undefined,
-        new Set(["triage"] as const),
+        { githubCapabilities: new Set(["triage"] as const) },
       )),
     () => installation,
   );
-  const receipt = (office: string, thread: string, actor = "actor-" + office) => {
+  const receipt = (
+    office: string,
+    thread: string,
+    command?: Pick<PublicInput, "kind" | "actor" | "text" | "type">,
+  ) => {
     const input: PublicInput = {
       conversation: office,
       thread,
       occurrence: "9",
       nativeId: "9",
-      actor,
-      text: office,
-      kind: "shared",
-      type: "message",
+      actor: command?.actor ?? "actor-" + office,
+      text: command?.text ?? office,
+      kind: command?.kind ?? "shared",
+      type: command?.type ?? "message",
       materialize: async () => [],
       responder: {
         respond: vi.fn(),
