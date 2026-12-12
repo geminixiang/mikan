@@ -343,6 +343,26 @@ async function mintScopedToken(endpoint: Endpoint, journal: Journal, action: Gra
   }
 }
 
+async function requireNoStoredConnections(endpoint: Endpoint) {
+  const rows = await json(await endpoint.admin("GET", "/api/connections"), "connection inventory");
+  if (
+    !Array.isArray(rows) ||
+    !rows.every(
+      (r: unknown) =>
+        isRecord(r) &&
+        r.virtual === true &&
+        r.default === true &&
+        r.configured === true &&
+        r.authType === "no_auth" &&
+        r.scope === undefined &&
+        typeof r.service === "string" &&
+        r.service.length > 0 &&
+        r.connectionName === "default" &&
+        r.id === r.service + ":default",
+    )
+  )
+    throw Error("OpenConnector has unknown stored connections or invalid connection inventory");
+}
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
   const journal = mintJournal(options.journalFiles, endpoint.url);
@@ -352,7 +372,9 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       "OpenConnector startup requires zero stored runtime tokens to verify independent authentication",
     );
   }
+  await requireNoStoredConnections(endpoint);
   await endpoint.checkAuthentication();
+  await requireNoStoredConnections(endpoint);
   if ((await tokenInventory(endpoint)).length) {
     throw new Error(
       "OpenConnector token inventory changed during the startup authentication check",

@@ -84,6 +84,7 @@ export function openConnectorFixture(
     const bearer = request.headers.get("authorization")?.slice("Bearer ".length) ?? "";
     if (pathname.startsWith("/api/")) {
       if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
+      if (pathname === "/api/connections" && request.method === "GET") return Response.json([]);
       if (pathname === "/api/runtime-tokens" && request.method === "POST") {
         return Response.json(mint((await request.json()) as Policy), { status: 201 });
       }
