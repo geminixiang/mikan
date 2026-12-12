@@ -170,6 +170,7 @@ export interface ConversationRuntimeOptions extends Omit<
         scope: Pick<ReceiptRun, "officeView" | "sessionStorage" | "workspaceProjection">,
       ) => Promise<R>,
     ): Promise<R>;
+    resumed(): boolean;
     current(storage: BoundSessionStorage): Promise<boolean>;
   }>;
   slackStartup?: {

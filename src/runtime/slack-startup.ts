@@ -30,6 +30,7 @@ export function installSlackStartup(
       id,
       pin,
       current,
+      resumed,
       withOffice,
     } of enumerate()) {
       assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
@@ -52,29 +53,39 @@ export function installSlackStartup(
         used = true;
         await Promise.resolve();
         if (outcome !== "accepted") return;
-        const text = await withOffice(async (scope) => {
-          const view = scope.officeView();
-          const check = () => current(scope.sessionStorage());
-          if (!(await check())) return;
-          await reply("Restarted; continuing");
-          if (!(await check())) return "Not resumed: that conversation already finished.";
-          return execute(
-            {
-              address: view.address,
-              projection: scope.workspaceProjection(),
-              sessionKey,
-              threadTs: thread,
-              requestId,
-              transcriptPin: pin,
-              id,
-              conversationKind: view.kind,
-              userId: "",
-              text: "",
-            },
-            check,
-          );
-        });
-        if (text !== undefined) await reply(text);
+        let announced = false;
+        let refusal = "Not resumed: the interrupted run did not restart.";
+        try {
+          const text = await withOffice(async (scope) => {
+            const view = scope.officeView();
+            const check = () => current(scope.sessionStorage());
+            if (!(await check())) return;
+            await reply("Restarted; continuing");
+            announced = true;
+            if (!(await check())) {
+              refusal = "Not resumed: that conversation already finished.";
+              return;
+            }
+            return execute(
+              {
+                address: view.address,
+                projection: scope.workspaceProjection(),
+                sessionKey,
+                threadTs: thread,
+                requestId,
+                transcriptPin: pin,
+                id,
+                conversationKind: view.kind,
+                userId: "",
+                text: "",
+              },
+              check,
+            );
+          });
+          if (resumed() && text !== undefined) await reply(text);
+        } finally {
+          if (announced && !resumed()) await reply(refusal);
+        }
       }
       outcome = port.admit(requestId, () => offer(commit));
     }

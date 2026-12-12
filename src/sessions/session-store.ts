@@ -912,6 +912,7 @@ interface TranscriptPin {
   task: TaskId;
 }
 const transcriptPins = new WeakMap<object, TranscriptPin>();
+const resumedTranscripts = new WeakSet<TranscriptPin>();
 async function pinnedTask(tx: Tx, conversation: ConversationId) {
   const { run } = await tx.doc(LiveDoc, conversation);
   if (!run) return;
@@ -990,6 +991,7 @@ export function interruptedTranscripts(lookup: (ref: object) => Office | undefin
             task,
           ]),
           pin,
+          resumed: () => resumedTranscripts.has(facts),
           current: async (handle: BoundSessionStorage) => {
             const path = sessionDatabase(handle, undefined, sessionKey);
             if (!path || path !== office.sessionsPath) return false;
@@ -1482,6 +1484,7 @@ export class SessionStore implements SessionInspection {
         return false;
       transcriptPins.delete(pin);
       if (!(await this.storage.continueConversation(this.conversation.id, expected))) return false;
+      resumedTranscripts.add(expected);
       await this.conversation.waitForIdle(context);
       return true;
     }

@@ -240,142 +240,165 @@ test("all tasks are pinned before enumeration yields its first transcript", asyn
   }
 });
 
-test.each(["accepted", "full", "closed", "settled", "settled during notice"] as const)(
-  "ready queue %s cannot substitute a Slack continuation or reply",
-  async (scenario) => {
-    const outcome =
-      scenario === "settled" || scenario === "settled during notice" ? "accepted" : scenario;
-    const env = setup();
-    env.office.ensure();
-    const key = "C123:1.000001";
-    await interrupt(env, [key]);
-    const workspace = createWorkspace({
-      root: join(dir, "workspace"),
-      stateDir: join(dir, "state"),
-    });
-    const commits: (() => Promise<void>)[] = [],
-      messages: ConversationMessage[] = [],
-      replies: string[] = [];
-    let ready = async () => {};
-    const bind: BindNoticeTarget = (inspect) => (actual) => {
-      const route = inspect(actual);
-      if (!route) return;
-      return {
-        kind: "shared",
-        offer(commit) {
-          commits.push(commit);
-          return outcome;
-        },
-        reply: async (text) => {
-          replies.push(route.sessionKey + ":" + text);
-          if (scenario === "settled during notice") {
-            const store = await SessionStore.open(env.office, key);
-            try {
-              env.faux.setResponses([fauxAssistantMessage("finished")]);
-              await env.wrap(store).continueInterrupted();
-            } finally {
-              await store.close();
-            }
+test.each([
+  "accepted",
+  "full",
+  "closed",
+  "settled",
+  "settled during notice",
+  "refused at resume",
+  "failed before resume",
+] as const)("ready queue %s cannot substitute a Slack continuation or reply", async (scenario) => {
+  const outcome = scenario === "full" || scenario === "closed" ? scenario : "accepted";
+  const env = setup();
+  env.office.ensure();
+  const key = "C123:1.000001";
+  await interrupt(env, [key]);
+  const workspace = createWorkspace({
+    root: join(dir, "workspace"),
+    stateDir: join(dir, "state"),
+  });
+  const commits: (() => Promise<void>)[] = [],
+    messages: ConversationMessage[] = [],
+    replies: string[] = [];
+  let ready = async () => {};
+  const bind: BindNoticeTarget = (inspect) => (actual) => {
+    const route = inspect(actual);
+    if (!route) return;
+    return {
+      kind: "shared",
+      offer(commit) {
+        commits.push(commit);
+        return outcome;
+      },
+      reply: async (text) => {
+        replies.push(route.sessionKey + ":" + text);
+        if (scenario === "settled during notice") {
+          const store = await SessionStore.open(env.office, key);
+          try {
+            env.faux.setResponses([fauxAssistantMessage("finished")]);
+            await env.wrap(store).continueInterrupted();
+          } finally {
+            await store.close();
           }
-        },
-      };
-    };
-    let admissions = 0;
-    const options = {
-      workspace,
-      ...runtimeServices(workspace.stateDir),
-      models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
-      startupTranscripts: startup(workspace),
-      slackStartup: {
-        bind,
-        install(fn: () => Promise<void>) {
-          ready = fn;
-        },
-        admit(_id: string, offer: () => QueueOutcome) {
-          const result = offer();
-          if (result === "accepted") admissions++;
-          return result;
-        },
+        }
       },
     };
-    const runtime = createConversationRuntime({
-      ...options,
-      runnerFactory: async () => ({
-        compact: async () => {
-          throw Error();
-        },
+  };
+  let admissions = 0;
+  const options = {
+    workspace,
+    ...runtimeServices(workspace.stateDir),
+    models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
+    startupTranscripts: startup(workspace),
+    slackStartup: {
+      bind,
+      install(fn: () => Promise<void>) {
+        ready = fn;
+      },
+      admit(_id: string, offer: () => QueueOutcome) {
+        const result = offer();
+        if (result === "accepted") admissions++;
+        return result;
+      },
+    },
+  };
+  const runtime = createConversationRuntime({
+    ...options,
+    runnerFactory: async () => ({
+      compact: async () => {
+        throw Error();
+      },
 
-        dispose: async () => {},
-        syncChatHistory: async () => {
-          throw Error("not transcript only");
-        },
-        run: async (message, responder) => {
-          const launch = await new ActorExecutionResolver(undefined).resolve({
-            address: message.address,
-            projection: message.projection,
-            userId: message.userId,
-          });
-          expect(launch.projection.readableConversationIds).toEqual([
-            env.office.address.conversationId,
-          ]);
-          launch.release();
-          expect(replies).toEqual([key + ":Restarted; continuing"]);
-          messages.push(message);
-          await responder.respond("answer");
-          return { stopReason: "stop" };
-        },
-      }),
-    });
-    try {
-      await Reflect.apply(ready, undefined, [key]);
-      expect(commits).toEqual([]);
-      await Promise.all([ready(), ready()]);
-      if (scenario === "settled") {
-        const store = await SessionStore.open(env.office, key);
-        env.faux.setResponses([fauxAssistantMessage("finished")]);
-        await env.wrap(store).continueInterrupted();
-        await store.close();
-      }
-      expect(commits).toHaveLength(1);
-      await Reflect.apply(commits[0]!, undefined, [{ sessionKey: "foreign" }]);
-      expect(messages).toEqual([]);
-      await commits[0]!();
-      await commits[0]!();
-      if (scenario === "accepted") {
-        expect(messages).toHaveLength(1);
-        expect(messages[0]).toMatchObject({
-          address: env.office.address,
-          sessionKey: key,
-          threadTs: "1.000001",
+      dispose: async () => {},
+      syncChatHistory: async () => {
+        throw Error("not transcript only");
+      },
+      run: async (message, responder) => {
+        const launch = await new ActorExecutionResolver(undefined).resolve({
+          address: message.address,
+          projection: message.projection,
+          userId: message.userId,
         });
-        expect(messages[0]).not.toHaveProperty("personal");
-        expect(messages[0]?.taskFence).toBeUndefined();
-        expect(replies).toEqual([key + ":Restarted; continuing", key + ":answer"]);
-        const delivered = messages[0]!;
-        await expect(
-          new ActorExecutionResolver(undefined).resolve({
-            address: delivered.address,
-            projection: delivered.projection,
-            userId: delivered.userId,
-          }),
-        ).rejects.toThrow();
-      } else {
-        expect(messages).toEqual([]);
-        expect(replies).toEqual(
-          scenario === "settled during notice"
+        expect(launch.projection.readableConversationIds).toEqual([
+          env.office.address.conversationId,
+        ]);
+        launch.release();
+        expect(replies).toEqual([key + ":Restarted; continuing"]);
+        if (scenario === "failed before resume") throw new Error("before resume");
+        if (scenario === "refused at resume") {
+          await responder.respond("not proof of resume");
+          return { stopReason: "stop" };
+        }
+        const store = await SessionStore.open(env.office, key);
+        try {
+          env.faux.setResponses([fauxAssistantMessage("finished")]);
+          await env.wrap(store).continueInterrupted({ transcriptPin: message.transcriptPin });
+        } finally {
+          await store.close();
+        }
+        messages.push(message);
+        await responder.respond("answer");
+        return { stopReason: "stop" };
+      },
+    }),
+  });
+  try {
+    await Reflect.apply(ready, undefined, [key]);
+    expect(commits).toEqual([]);
+    await Promise.all([ready(), ready()]);
+    if (scenario === "settled") {
+      const store = await SessionStore.open(env.office, key);
+      env.faux.setResponses([fauxAssistantMessage("finished")]);
+      await env.wrap(store).continueInterrupted();
+      await store.close();
+    }
+    expect(commits).toHaveLength(1);
+    await Reflect.apply(commits[0]!, undefined, [{ sessionKey: "foreign" }]);
+    expect(messages).toEqual([]);
+    if (scenario === "failed before resume")
+      await expect(commits[0]!()).rejects.toThrow("before resume");
+    else await commits[0]!();
+    await commits[0]!();
+    if (scenario === "accepted") {
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        address: env.office.address,
+        sessionKey: key,
+        threadTs: "1.000001",
+      });
+      expect(messages[0]).not.toHaveProperty("personal");
+      expect(messages[0]?.taskFence).toBeUndefined();
+      expect(replies).toEqual([key + ":Restarted; continuing", key + ":answer"]);
+      const delivered = messages[0]!;
+      await expect(
+        new ActorExecutionResolver(undefined).resolve({
+          address: delivered.address,
+          projection: delivered.projection,
+          userId: delivered.userId,
+        }),
+      ).rejects.toThrow();
+    } else {
+      expect(messages).toEqual([]);
+      expect(replies).toEqual(
+        scenario === "settled during notice"
+          ? [
+              key + ":Restarted; continuing",
+              key + ":Not resumed: that conversation already finished.",
+            ]
+          : scenario === "refused at resume" || scenario === "failed before resume"
             ? [
                 key + ":Restarted; continuing",
-                key + ":Not resumed: that conversation already finished.",
+                key + ":Not resumed: the interrupted run did not restart.",
               ]
             : [],
-        );
-      }
-      expect(admissions).toBe(outcome === "accepted" ? 1 : 0);
-    } finally {
-      await runtime.shutdown();
+      );
     }
-  },
-);
+    expect(admissions).toBe(outcome === "accepted" ? 1 : 0);
+  } finally {
+    await runtime.shutdown();
+  }
+});
 test("a run interrupted by a close continues in the same turn after reopening", async () => {
   const env = setup();
   await interrupt(env, ["C123:1.000001"]);
