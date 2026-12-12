@@ -1,5 +1,5 @@
 import { validateEventFilename } from "../../../events/index.js";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, join, matchesGlob, resolve as pathResolve, sep as pathSep } from "node:path";
 import { formatSkillsForPrompt, loadOfficeSkills, validateSkill } from "../../../harness/skills.js";
@@ -42,7 +42,7 @@ import { PRODUCT_NAME } from "../../messages.js";
 
 import type { AdminServices, EventSummary } from "./types.js";
 import { createOfficeAddress } from "../../../office/index.js";
-import type { Office, Workspace } from "../../../office/types.js";
+import type { AdminOfficeScope, Office, Workspace } from "../../../office/types.js";
 import { errorMessage } from "../../../unknown-values.js";
 
 export async function handleAdminRequest(
@@ -112,9 +112,9 @@ async function routeGetApiRequest(
     case "/admin/api/conversation-state":
       return serveConversationState(res, url, services, token);
     case "/admin/api/workspace/tree":
-      return serveWorkspaceTree(res, url, services, token);
+      return serveWorkspace(res, url, services, token, "tree");
     case "/admin/api/workspace/file":
-      return serveWorkspaceFile(res, url, services, token);
+      return serveWorkspace(res, url, services, token, "file");
     case "/admin/api/skills":
       return serveSkillsList(res, url, services, token);
     case "/admin/api/skills/file":
@@ -403,88 +403,26 @@ interface TreeNode {
   children?: TreeNode[];
 }
 
-function buildTree(startDir: string, relPrefix: string): TreeNode | null {
-  let counter = { value: 0 };
-  const walk = (dir: string, rel: string, depth: number): TreeNode | null => {
-    if (counter.value >= WORKSPACE_TREE_MAX_ENTRIES) return null;
-    let stats;
-    try {
-      stats = statSync(dir);
-    } catch {
-      return null;
+type Browser = ReturnType<AdminOfficeScope["workspaceBrowser"]>;
+function buildTree(browser: Browser, start: string): TreeNode {
+  let count = 0;
+  function walk(path: string, type: TreeNode["type"], depth: number): TreeNode {
+    count++;
+    const node: TreeNode = { name: path ? basename(path) : ".", path, type };
+    if (type !== "dir" || depth >= WORKSPACE_TREE_MAX_DEPTH) return node;
+    node.children = [];
+    for (const entry of browser
+      .list(path)
+      .toSorted((a, b) =>
+        a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1,
+      )) {
+      if (count >= WORKSPACE_TREE_MAX_ENTRIES) break;
+      const child = path ? path + "/" + entry.name : entry.name;
+      if (isWorkspacePathAllowed(child)) node.children.push(walk(child, entry.kind, depth + 1));
     }
-    const name = rel === "" ? "." : basename(rel);
-    if (!stats.isDirectory()) {
-      counter.value += 1;
-      return {
-        name,
-        path: rel,
-        type: "file",
-      };
-    }
-    counter.value += 1;
-    if (depth >= WORKSPACE_TREE_MAX_DEPTH) {
-      return { name, path: rel, type: "dir" };
-    }
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return { name, path: rel, type: "dir" };
-    }
-    const children: TreeNode[] = [];
-    for (const entry of entries.toSorted((a, b) => {
-      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    })) {
-      const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
-      if (!isWorkspacePathAllowed(childRel)) continue;
-      if (counter.value >= WORKSPACE_TREE_MAX_ENTRIES) {
-        break;
-      }
-      const node = walk(join(dir, entry.name), childRel, depth + 1);
-      if (node) children.push(node);
-    }
-    return {
-      name,
-      path: rel,
-      type: "dir",
-      children,
-    };
-  };
-  const node = walk(startDir, relPrefix, 0);
-  return node;
-}
-
-function serveWorkspaceTree(
-  res: ServerResponse,
-  url: URL,
-  services: AdminServices,
-  token: AdminToken,
-): void {
-  const office = officeFromQuery(res, services.workspace, url, token);
-  if (!office) return;
-  const convDir = office.dir;
-  if (!existsSync(convDir)) {
-    jsonRes(res, 200, { conversationId: office.address.conversationId, tree: null });
-    return;
+    return node;
   }
-  const requestedSub = (url.searchParams.get("path") ?? "").trim();
-  if (!isWorkspacePathAllowed(requestedSub)) {
-    jsonRes(res, 403, { error: "Workspace path is not exposed" });
-    return;
-  }
-  const startSafe = safeJoinUnderRoot(convDir, requestedSub);
-  if (startSafe.error) {
-    jsonRes(res, 400, { error: startSafe.error });
-    return;
-  }
-  const tree = buildTree(startSafe.absolute, requestedSub);
-  jsonRes(res, 200, {
-    conversationId: office.address.conversationId,
-    root: requestedSub || ".",
-    tree,
-  });
+  return walk(start, "dir", 0);
 }
 
 const BINARY_PROBE_BYTES = 4096;
@@ -552,30 +490,49 @@ function servePreviewFile(
   });
 }
 
-function serveWorkspaceFile(
+function serveWorkspace(
   res: ServerResponse,
   url: URL,
   services: AdminServices,
   token: AdminToken,
+  mode: "tree" | "file",
 ): void {
-  const office = officeFromQuery(res, services.workspace, url, token);
-  if (!office) return;
-  const requestedPath = (url.searchParams.get("path") ?? "").trim();
-  if (!requestedPath) {
-    jsonRes(res, 400, { error: "Missing path" });
+  const requested = url.searchParams.get("conversationId");
+  const platform = url.searchParams.get("platform");
+  const path = url.searchParams.get("path") ?? "";
+  if (
+    (requested && requested !== token.conversationId) ||
+    (platform && platform !== token.platform) ||
+    !isWorkspacePathAllowed(path)
+  ) {
+    jsonRes(res, 403, { error: "Invalid workspace scope" });
     return;
   }
-  if (!isWorkspacePathAllowed(requestedPath)) {
-    jsonRes(res, 403, { error: "Workspace path is not exposed" });
-    return;
+  try {
+    const body = services.withAdminOffice(token.token, (scope) => {
+      const browser = scope.workspaceBrowser();
+      if (mode === "tree")
+        return {
+          conversationId: token.conversationId,
+          root: path || ".",
+          tree: buildTree(browser, path),
+        };
+      const { bytes, contentType, mtime } = browser.preview(path);
+      const binary = contentType === "application/octet-stream";
+      return {
+        path,
+        size: bytes.length,
+        mtimeMs: mtime,
+        contentType,
+        binary,
+        content: binary ? null : bytes.toString("utf8"),
+      };
+    });
+    jsonRes(res, 200, body);
+  } catch (error) {
+    if (error instanceof RangeError) jsonRes(res, 413, { error: "File too large to preview" });
+    else jsonRes(res, 403, { error: "Workspace entry unavailable" });
   }
-  const convDir = office.dir;
-  const safe = safeJoinUnderRoot(convDir, requestedPath);
-  if (safe.error) {
-    jsonRes(res, 400, { error: safe.error });
-    return;
-  }
-  servePreviewFile(res, safe.absolute, { path: requestedPath }, "File not found");
 }
 
 type SkillRule = "+" | "-" | "!" | null;

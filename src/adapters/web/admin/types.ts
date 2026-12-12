@@ -1,7 +1,7 @@
 import type { MessagingBot } from "../../../runtime/types.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PlatformName } from "../../../office/types.js";
-import type { Office, Workspace } from "../../../office/types.js";
+import type { AdminOfficeScope, Office, Workspace } from "../../../office/types.js";
 import type { EventStore } from "../../../events/types.js";
 import type { InMemorySessionViewTokenStore } from "../session-view/portal.js";
 import type { TokenRecord } from "../types.js";
@@ -10,6 +10,7 @@ import type { InMemoryAdminTokenStore } from "./portal.js";
 type Applied = { ok: true; runtimeSwitched: boolean | null } | { ok: false };
 
 export interface AdminServices {
+  withAdminOffice<T>(bearer: string, use: (scope: AdminOfficeScope) => T): T;
   mutateSkill: (
     bearer: string,
     directory: string,

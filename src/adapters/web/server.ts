@@ -31,6 +31,7 @@ interface StartWebServerOptions {
   sessionViewInteractive?: SessionViewInteractiveOptions;
   adminOptions?: {
     readOffice: AdminServices["readOffice"];
+    withAdminOffice: AdminServices["withAdminOffice"];
     mutateSkill: AdminServices["mutateSkill"];
     adminTokenStore: InMemoryAdminTokenStore;
     workspace: Workspace;
@@ -97,6 +98,7 @@ export function startWebServer(options: StartWebServerOptions): Server {
           workspace: adminOptions.workspace,
           readOffice: adminOptions.readOffice,
           mutateSkill: adminOptions.mutateSkill,
+          withAdminOffice: adminOptions.withAdminOffice,
           eventStore: adminEventStore,
           officeSettings: adminOptions.officeSettings,
           botsByPlatform: adminOptions.botsByPlatform,

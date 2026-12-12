@@ -20,6 +20,7 @@ let origin: string;
 let token: string;
 
 import { mutateOfficeSkill } from "../infrastructure/skill-tree.js";
+import { withWorkspaceBrowser } from "../infrastructure/workspace-browser.js";
 import { portalOfficeAccess } from "../office/portal-view.js";
 function startServer(services: AdminServices): Promise<{ server: Server; origin: string }> {
   const instance = createServer((req, res) => {
@@ -102,9 +103,15 @@ beforeEach(async () => {
     conversationId: CONVERSATION_ID,
   }).token;
   const started = await startServer({
-    ...portalOfficeAccess(workspace, (bearer) => adminTokenStore.peek(bearer), mutateOfficeSkill, {
-      registeredModel: () => false,
-    }),
+    ...portalOfficeAccess(
+      workspace,
+      (bearer) => adminTokenStore.peek(bearer),
+      mutateOfficeSkill,
+      withWorkspaceBrowser,
+      {
+        registeredModel: () => false,
+      },
+    ),
     adminTokenStore,
     workspace,
   });

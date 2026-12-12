@@ -28,8 +28,10 @@ let workspaceDir: string;
 let server: Server;
 let origin: string;
 let token: string;
+let otherToken: string;
 
 import { mutateOfficeSkill } from "../infrastructure/skill-tree.js";
+import { withWorkspaceBrowser } from "../infrastructure/workspace-browser.js";
 import { portalOfficeAccess } from "../office/portal-view.js";
 function startServer(services: AdminServices): Promise<{ server: Server; origin: string }> {
   const instance = createServer((req, res) => {
@@ -98,10 +100,16 @@ beforeEach(async () => {
     platformUserId: "U1",
     conversationId: CONVERSATION_ID,
   }).token;
+  otherToken = adminTokenStore.create({
+    platform: "slack",
+    platformUserId: "U2",
+    conversationId: "D-OTHER",
+  }).token;
   const access = portalOfficeAccess(
     workspace,
     (bearer) => adminTokenStore.peek(bearer),
     mutateOfficeSkill,
+    withWorkspaceBrowser,
     { registeredModel: (provider, model) => provider === "acme" && model === "registered" },
   );
   const started = await startServer({
@@ -178,6 +186,40 @@ describe("Admin response metadata", () => {
     expect(response.status).toBe(200);
     expect(response.body.officeVisibility).toBe("private");
     expect([existsSync(memory), existsSync(skills)]).toEqual([false, false]);
+  });
+  test("workspace browser confines list and preview to the token's office", async () => {
+    const scratch = join(workspaceDir, officeKey(ADDRESS), "scratch");
+    const other = createOfficeAddress("slack", "D-OTHER");
+    const foreign = join(workspaceDir, officeKey(other), "scratch");
+    mkdirSync(scratch, { recursive: true });
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "foreign.txt"), "foreign office content");
+    writeFileSync(join(scratch, "mine.txt"), "own content");
+    symlinkSync(foreign, join(scratch, "foreign"));
+    const own = await get<{ content: string }>("/admin/api/workspace/file?path=scratch/mine.txt");
+    expect(own.body.content).toBe("own content");
+    const tree = await get("/admin/api/workspace/tree?path=scratch");
+    expect(JSON.stringify(tree.body)).not.toContain("foreign");
+    for (const path of [
+      "tree?path=scratch/foreign",
+      "file?path=scratch/foreign/foreign.txt",
+      "tree?path=scratch/..",
+      "file?path=scratch/../MEMORY.md",
+      "file?path=scratch/mine.txt&conversationId=D-OTHER",
+    ]) {
+      const response = await get(`/admin/api/workspace/${path}`);
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      expect(JSON.stringify(response.body)).not.toContain("foreign office content");
+      expect(JSON.stringify(response.body)).not.toContain(base);
+    }
+    const foreignRequest = (query: string) =>
+      fetch(`${origin}/admin/api/workspace/file?token=${otherToken}&${query}`);
+    expect(
+      (await foreignRequest(`conversationId=${CONVERSATION_ID}&path=scratch/mine.txt`)).status,
+    ).toBe(403);
+    const foreignPreview = await foreignRequest("path=scratch/foreign.txt");
+    expect(await foreignPreview.json()).toMatchObject({ content: "foreign office content" });
+    expect(JSON.stringify([tree.body, own.body])).not.toContain(base);
   });
   test("returns workspace tree navigation fields without unused metadata", async () => {
     const scratch = join(workspaceDir, officeKey(ADDRESS), "scratch");

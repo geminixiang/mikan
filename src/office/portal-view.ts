@@ -2,18 +2,25 @@ import { applyConversationSettings, applyOfficeVisibility } from "../settings/ap
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isThinkingLevel } from "../settings/index.js";
 import { resolveOfficeVisibility } from "./projection.js";
-import type { OfficeAddress, Workspace } from "./types.js";
+import type { AdminOfficeScope, OfficeAddress, Workspace } from "./types.js";
 import {
   officeSettingsOverrides,
   officeSkillPatterns,
   updateSkillPatterns,
 } from "../settings/index.js";
 
+type WithBrowser = <T>(
+  root: string,
+  current: () => boolean,
+  consume: (browser: ReturnType<AdminOfficeScope["workspaceBrowser"]>) => T,
+) => T;
+
 type SkillChange = { action: "save"; content: string } | { action: "delete" };
 export function portalOfficeAccess(
   workspace: Workspace,
   authenticate: (bearer: string) => OfficeAddress | undefined,
   mutate: (root: string, directory: string, change: SkillChange) => boolean,
+  withBrowser: WithBrowser,
   settings: {
     registeredModel: (provider: string, model: string) => boolean;
     runtime?: Parameters<typeof applyConversationSettings>[0];
@@ -25,6 +32,14 @@ export function portalOfficeAccess(
     return workspace.office(address);
   }
   return {
+    withAdminOffice<T>(bearer: string, consume: (scope: AdminOfficeScope) => T): T {
+      const office = authenticatedOffice(bearer);
+      return withBrowser(
+        office.dir,
+        () => authenticatedOffice(bearer) === office,
+        (browser) => consume(Object.freeze({ workspaceBrowser: () => browser })),
+      );
+    },
     officeSettings: Object.freeze({
       model(bearer: string, provider: string, model: string, thinkingLevel?: ModelThinkingLevel) {
         const office = authenticatedOffice(bearer);

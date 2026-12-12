@@ -424,6 +424,16 @@ witness = "`office/projection.ts:20–30`; `office-visibility.test.ts`"
 tests = ["src/test/office-visibility.test.ts"]
 
 [[concepts]]
+id = "office-admin-workspace-browser"
+name = "Admin OfficeScope.workspaceBrowser"
+owner = "office"
+meaning = "A verified DM admin token opens only its own office for read-only relative directory listings and size-capped previews. No host paths, link traversal or retained access."
+contract = ["src/office/types.ts#AdminOfficeScope"]
+consumers = ["edge"]
+witness = "Admin portal workspace list and preview; verified token fixes the office, not the query."
+tests = ["src/test/admin-portal-skills.test.ts"]
+
+[[concepts]]
 id = "office-office-view"
 name = "officeView"
 owner = "office"

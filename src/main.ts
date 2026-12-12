@@ -94,6 +94,7 @@ import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
 import { mutateOfficeSkill } from "./infrastructure/skill-tree.js";
+import { withWorkspaceBrowser } from "./infrastructure/workspace-browser.js";
 import { portalOfficeAccess } from "./office/portal-view.js";
 import { operatorInstallation } from "./office/operator-view.js";
 import { bindOperatorList, openGithubOperator } from "./office/operator-view.js";
@@ -944,6 +945,7 @@ const webServer = LINK_PORT
           workspace,
           (bearer) => adminTokenStore.peek(bearer),
           mutateOfficeSkill,
+          withWorkspaceBrowser,
           {
             registeredModel: (provider, model) => !!mikanModels.find(provider, model),
             runtime: handler,

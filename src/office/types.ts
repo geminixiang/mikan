@@ -41,6 +41,19 @@ export type ConversationKind = "direct" | "shared";
 
 export type PlatformName = "slack" | "discord" | "telegram" | "github";
 
+interface BrowserEntry {
+  name: string;
+  kind: "dir" | "file";
+  size: number;
+  mtime: number;
+}
+export interface AdminOfficeScope {
+  workspaceBrowser(): {
+    list(relativeDir: string): readonly BrowserEntry[];
+    preview(relativePath: string): { bytes: Buffer; contentType: string; mtime: number };
+  };
+}
+
 export interface OfficeAddress {
   readonly platform: PlatformName;
   readonly conversationId: string;
