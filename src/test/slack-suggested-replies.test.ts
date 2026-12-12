@@ -315,7 +315,6 @@ describe("suggested replies on Slack", () => {
       installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
       appToken: "test",
       botToken: "test",
-      workspace,
       receiptJournal: slackReceiptJournal(workspace.stateDir),
       webApi,
       socket,

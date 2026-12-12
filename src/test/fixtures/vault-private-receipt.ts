@@ -31,7 +31,7 @@ export async function privateReceiptFixture(dir: string) {
         deliver = listener;
       },
     },
-    publishFiles: async () => [],
+
     web: {
       auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
       users: {

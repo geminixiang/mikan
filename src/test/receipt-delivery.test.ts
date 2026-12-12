@@ -43,7 +43,7 @@ test.each(["live", "recovered", "terminal failure"] as const)(
             receive = fn;
           },
         },
-        publishFiles: async () => [],
+
         web: {
           auth: { test: async () => ({ ok: true, team_id: "T", user_id: "bot" }) },
           users: {

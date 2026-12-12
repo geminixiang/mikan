@@ -10,7 +10,7 @@ import type { MessagingEventHandler } from "../../src/runtime/types.js";
 import { assertBotTokenShape } from "./helpers/env.js";
 import { loadContextOrSkip } from "./helpers/client.js";
 import { fetchThreadMessages, postMessage } from "./helpers/slack.js";
-import { createWorkspace, slackReceiptJournal } from "../../src/test/workspace-fixture.js";
+import { slackReceiptJournal } from "../../src/test/workspace-fixture.js";
 
 const ctx = loadContextOrSkip();
 
@@ -29,7 +29,6 @@ function createRealSlackResponderBot(botClient: WebClient): SlackResponderBot {
   const realBot = new SlackMessagingBot(unusedHandler, {
     appToken: "xapp-unused",
     botToken: "xoxb-unused",
-    workspace: createWorkspace({ root: stateDir, stateDir }),
     receiptJournal: slackReceiptJournal(stateDir),
     webApi: botClient,
   });

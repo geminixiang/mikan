@@ -31,6 +31,7 @@ import type {
 import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
 import { readPlatformChannelKind } from "../office/projection.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
+import { slackTestIntake } from "./fixtures/slack-intake.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import type { SlackMessagingBotOptions } from "../adapters/slack/types.js";
 import { isRecord } from "../unknown-values.js";
@@ -155,11 +156,8 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
     connectPublic: publicTo(options.handler),
     appToken: "xapp-test",
     botToken: "xoxb-test",
-    workspace: options.workspace,
     receiptJournal: slackReceiptJournal(options.workspace.stateDir),
-    installIntake:
-      options.installIntake ??
-      publicOfficeSnapshots(options.workspace, installSessionStorage).installSlackIntake,
+    installIntake: options.installIntake ?? slackTestIntake(options.workspace, options.handler),
     installJoinedHistory: publicOfficeSnapshots(options.workspace, installSessionStorage)
       .installJoinedHistory,
     installHistory:
@@ -324,7 +322,6 @@ describe("Slack startup", () => {
         connectPublic: publicTo(makeHandler()),
         appToken: "xapp-test",
         botToken: "xoxb-test",
-        workspace,
         receiptJournal: slackReceiptJournal(workspace.stateDir),
         webApi: web,
         socket,
@@ -389,7 +386,6 @@ describe("Slack status transport", () => {
         connectPublic: publicTo(makeHandler()),
         appToken: "test",
         botToken: "test",
-        workspace: createWorkspace({ root: dir, stateDir: dir }),
         receiptJournal: slackReceiptJournal(dir),
         fetch,
       });
@@ -437,7 +433,6 @@ describe("Slack status transport", () => {
         connectPublic: publicTo(makeHandler()),
         appToken: "test",
         botToken: "test",
-        workspace: createWorkspace({ root: dir, stateDir: dir }),
         receiptJournal: slackReceiptJournal(dir),
         fetch,
       });
@@ -473,7 +468,6 @@ describe("Slack status transport", () => {
         connectPublic: publicTo(makeHandler()),
         appToken: "test",
         botToken: "test",
-        workspace: createWorkspace({ root: dir, stateDir: dir }),
         receiptJournal: slackReceiptJournal(dir),
         fetch,
       });
@@ -1143,6 +1137,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
               "readRecent",
               "requestState",
               "routing",
+              "stageFiles",
               "threadExists",
             ]);
             expect(() => Reflect.apply(handle.readRecent, null, [foreign.address])).toThrow();
@@ -2237,7 +2232,7 @@ describe("SlackMessagingBot attachments", () => {
     const { socket } = await startSlackHarness({ handler, workspace, fetch });
 
     const ack = makeAck();
-    await socket.deliver("message", {
+    const delivery = socket.deliver("message", {
       event: {
         text: "<@B123> 看這個檔案",
         channel: "C123",
@@ -2258,6 +2253,7 @@ describe("SlackMessagingBot attachments", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
 
     download.resolve(new Response("clip"));
+    await delivery;
 
     await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
     const files = vi.mocked(handler.handleEvent).mock.calls[0]?.[0].attachments;

@@ -392,6 +392,18 @@ witness = "`office/receipt-files.ts`; `incoming-attachments.test.ts`"
 tests = ["src/test/incoming-attachments.test.ts"]
 
 [[concepts]]
+id = "office-receipt-stage-files"
+name = "stageFiles"
+owner = "office"
+meaning = "Reuse C1 staging for the verified message's files. Office pins the destination, publishes once, rechecks liveness first and returns no host paths. No caller-supplied channel, files or destination."
+contract = []
+planned = ["receipt.stageFiles(): Promise<SavedAttachments>"]
+consumers = ["edge"]
+approval = "manager-provisional, owner review pending"
+witness = "Verified Slack intake → C1 receipt file publication."
+tests = ["src/test/slack-receipt-reads.test.ts", "src/test/slack-bot.test.ts"]
+
+[[concepts]]
 id = "office-saved-attachments"
 name = "SavedAttachments"
 owner = "office"

@@ -2,17 +2,21 @@ import type { NativeDelivery } from "../types.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton } from "../owner-button.js";
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
 import type { WebClient } from "@slack/web-api";
-import type { SlackSocketConnection, SlackSocketEventArgs, SlackWebApi } from "./types.js";
+import type {
+  SlackSocketConnection,
+  SlackSocketEventArgs,
+  SlackWebApi,
+  SlackMessagingBotOptions,
+} from "./types.js";
 import { isOrdinaryControl } from "../commands/manifest.js";
 import { isRecord } from "../../unknown-values.js";
 
 interface SlackReceiptTransport {
   ordinaryAction?(args: SlackSocketEventArgs): Promise<void>;
   ordinaryChannel?(args: SlackSocketEventArgs, verifiedPeer?: string): Promise<void>;
-  publishFiles(
-    channel: string,
-    files: readonly { id: string; name: string; url: string }[],
-  ): Promise<readonly { name: string; workspaceFile: string }[]>;
+  installIntake?: SlackMessagingBotOptions["installIntake"];
+  download?(url: string, destination: string): Promise<void>;
+  current?(installation: string): boolean;
   socket: Pick<SlackSocketConnection, "on">;
   web: {
     auth: SlackWebApi["auth"];
@@ -198,20 +202,70 @@ function nativeFiles(value: unknown) {
 
 interface MessageListenerOptions extends Pick<
   SlackReceiptTransport,
-  "web" | "publishFiles" | "ordinaryChannel"
+  "web" | "download" | "ordinaryChannel" | "current"
 > {
   installation: string;
   botUser: string;
+  enter: ReturnType<NonNullable<SlackMessagingBotOptions["installIntake"]>> | undefined;
+  receipts: WeakMap<
+    object,
+    NonNullable<ReturnType<Parameters<NonNullable<SlackMessagingBotOptions["installIntake"]>>[0]>>
+  >;
   capture: ActionListenerOptions["capture"];
 }
-function messageListener({
-  web,
-  publishFiles,
-  ordinaryChannel,
-  installation,
-  botUser,
-  capture,
-}: MessageListenerOptions) {
+interface VerifiedDmFiles {
+  channel: string;
+  user: string;
+  ts: string;
+  thread?: string;
+  text: string;
+  privatePeer: string;
+  files: ReturnType<typeof nativeFiles>;
+  origin: string;
+}
+function verifiedDmFiles(
+  { enter, receipts, download, current, installation }: MessageListenerOptions,
+  { channel, user, ts, thread, text, privatePeer, files, origin }: VerifiedDmFiles,
+): NativeDelivery["materialize"] {
+  const actual = Object.freeze({});
+  const items = files.map(({ id, name, url }) => ({
+    nativeId: id,
+    name,
+    download: (dest: string) => {
+      if (!download) throw new Error("No file transport");
+      return download(url, dest);
+    },
+  }));
+  receipts.set(
+    actual,
+    Object.freeze({
+      channel,
+      installation,
+      user,
+      ts,
+      thread: thread ?? undefined,
+      text,
+      control: true,
+      directPeer: privatePeer,
+      files: files.map((f) => f.name),
+      items,
+      bot: false,
+    }),
+  );
+  let staged: ReturnType<NativeDelivery["materialize"]> | undefined;
+  return async () => {
+    if (!items.length) return [];
+    if (!enter || !current?.(installation) || origin !== "own_message")
+      throw new Error("Inactive Slack file receipt");
+    return (staged ??= enter(actual, async (receipt) => {
+      const { saved, failed } = await receipt.stageFiles();
+      if (failed.length) throw new Error("Slack attachment save failed");
+      return saved;
+    }));
+  };
+}
+function messageListener(options: MessageListenerOptions) {
+  const { web, ordinaryChannel, installation, botUser, capture } = options;
   return async ({ body, event, ack }: SlackSocketEventArgs) => {
     if (
       !isRecord(body) ||
@@ -261,6 +315,16 @@ function messageListener({
       await ordinaryChannel({ body, event, ack }, privatePeer);
       return;
     }
+    const materialize = verifiedDmFiles(options, {
+      channel,
+      user,
+      ts,
+      thread: thread_ts,
+      text,
+      privatePeer,
+      files,
+      origin,
+    });
     await capture(
       {
         office: { platform: "slack", conversationId: channel },
@@ -275,7 +339,7 @@ function messageListener({
         thread,
         text,
         replyWithButton: slackButtonSender(web, channel, thread),
-        materialize: async () => (files.length ? publishFiles(channel, files) : []),
+        materialize,
         reply: slackReply(web, channel, thread),
       },
     );
@@ -285,7 +349,9 @@ function messageListener({
 export async function listenSlackReceipts({
   socket,
   web,
-  publishFiles,
+  installIntake,
+  download,
+  current,
   ordinaryChannel,
   ordinaryAction,
 }: SlackReceiptTransport) {
@@ -295,6 +361,11 @@ export async function listenSlackReceipts({
   if (!auth.ok || !installation || !botUser)
     throw new Error("Slack intake requires an authenticated installation");
   const facts = new WeakMap<VerifiedInteraction, EdgeFacts>();
+  const receipts: MessageListenerOptions["receipts"] = new WeakMap();
+  const enter = installIntake?.((actual) => {
+    const r = receipts.get(actual);
+    return r && current?.(r.installation) ? r : undefined;
+  });
   const deliveries = new WeakMap<VerifiedInteraction, Delivery>();
   let installed = false;
   return Object.freeze({
@@ -322,7 +393,17 @@ export async function listenSlackReceipts({
       }
       socket.on(
         "message",
-        messageListener({ web, publishFiles, ordinaryChannel, installation, botUser, capture }),
+        messageListener({
+          web,
+          enter,
+          receipts,
+          download,
+          current,
+          ordinaryChannel,
+          installation,
+          botUser,
+          capture,
+        }),
       );
     },
   });

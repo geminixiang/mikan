@@ -860,7 +860,6 @@ if (hasSlack) {
     installJoinedHistory: snapshots.installJoinedHistory,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
-    workspace,
     connectLive,
   });
   botsByPlatform.slack = slackMessagingBot;

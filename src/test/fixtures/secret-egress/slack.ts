@@ -88,7 +88,6 @@ async function slackClickFlow(root: string, seeds: Seed[], occurrence: "action_t
       forceStop: () => {},
     },
     {
-      workspace,
       receiptJournal: slackReceiptJournal(workspace.stateDir),
       appToken: "test",
       botToken: "test",

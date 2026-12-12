@@ -3,7 +3,6 @@ import type { NativeEvent } from "../types.js";
 import { listenSlackReceipts, verifiedPeer } from "./live-receipts.js";
 import { SlackReplyHistory } from "./reply-history.js";
 type ReplyHistory = ReturnType<SlackReplyHistory["forTarget"]>;
-import { SessionStore } from "../../sessions/session-store.js";
 import { SocketModeClient } from "@slack/socket-mode";
 import type { KnownBlock } from "@slack/types";
 import { WebAPIRateLimitedError, WebClient } from "@slack/web-api";
@@ -17,7 +16,7 @@ import type {
 } from "../../runtime/types.js";
 import type { ConversationKind, PublishedAttachment } from "../../office/types.js";
 import { createOfficeAddress } from "../../office/index.js";
-import type { Office, Workspace, PlatformChannelKind } from "../../office/types.js";
+import type { PlatformChannelKind } from "../../office/types.js";
 import { COMMAND_MANIFEST } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
 import { evaluateWithJev, JevNotConfiguredError } from "../../harness/jev.js";
@@ -52,7 +51,6 @@ import { matchMagicWord, processMessageIntake } from "../intake.js";
 import { slackPublicVisibility } from "./public-visibility.js";
 import { createSlackResponder } from "./context.js";
 import {
-  isSlackThreadSessionKey,
   resolveSlackSessionKey,
   SLACK_ACTION_TS_PREFIX,
   slackConversationKind,
@@ -259,7 +257,7 @@ export class SlackMessagingBot implements MessagingBot {
   readonly #installVisibility: SlackMessagingBotOptions["installPublicVisibility"];
   #visibility?: Awaited<ReturnType<typeof slackPublicVisibility>>;
   readonly #connectLive: SlackMessagingBotOptions["connectLive"];
-  private workspace: Workspace;
+  readonly #installIntake: SlackMessagingBotOptions["installIntake"];
   private botToken: string;
   private botUserId: string | null = null;
   private botId: string | null = null;
@@ -274,10 +272,6 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly receiptsByChannel = new Map<string, SlackReceipts>();
   private readonly joinReads = new Map<string, Promise<void>>();
   private eventScheduler: EventScheduler | null = null;
-
-  private office(channelId: string): Office {
-    return this.workspace.office(createOfficeAddress("slack", channelId));
-  }
 
   readonly #replyHistory: SlackReplyHistory;
   readonly #liveMessages = new WeakMap<
@@ -311,9 +305,12 @@ export class SlackMessagingBot implements MessagingBot {
     this.#replyHistory = new SlackReplyHistory(config.installReplyHistory, () =>
       this.stopped ? null : this.teamId,
     );
-    this.#withIntake = config.installIntake?.((actual) => this.#liveMessages.get(actual));
+    this.#withIntake = config.installIntake?.((actual) => {
+      const message = this.#liveMessages.get(actual);
+      return !this.stopped && message?.installation === this.teamId ? message : undefined;
+    });
     this.#installJoinedHistory = config.installJoinedHistory;
-    this.workspace = config.workspace;
+    this.#installIntake = config.installIntake;
     this.botToken = config.botToken;
     this.fetchFn = config.fetch ?? ((input, init) => fetch(input, init));
     this.socketClient =
@@ -707,20 +704,6 @@ export class SlackMessagingBot implements MessagingBot {
     return slackConversationKind(conversationId);
   }
 
-  private async resolveQueueKey(conversationId: string, sessionKey: string): Promise<string> {
-    if (!isSlackThreadSessionKey(sessionKey)) return sessionKey;
-    if (this.handler.isRunning(createOfficeAddress("slack", conversationId), sessionKey)) {
-      return sessionKey;
-    }
-    return (await this.hasKnownThreadSession(conversationId, sessionKey))
-      ? sessionKey
-      : conversationId;
-  }
-
-  private hasKnownThreadSession(conversationId: string, sessionKey: string): Promise<boolean> {
-    return SessionStore.exists(this.office(conversationId), sessionKey);
-  }
-
   private channelKindFor(channelId: string): PlatformChannelKind | undefined {
     if (channelId.startsWith("D")) return "im";
     const channel = this.channels.get(channelId);
@@ -898,7 +881,12 @@ export class SlackMessagingBot implements MessagingBot {
   }
   async #withControlReceipt<T>(
     entry: SlackControlEntry,
-    consume: (append: () => void, routing: SlackRouting, history: ReplyHistory) => T,
+    consume: (
+      receipt: Parameters<
+        Parameters<ReturnType<NonNullable<SlackMessagingBotOptions["installIntake"]>>>[1]
+      >[0],
+      history: ReplyHistory,
+    ) => T,
   ) {
     const installation = this.teamId;
     if (!installation || !this.#publicReceipt || !this.#withIntake) return;
@@ -920,7 +908,7 @@ export class SlackMessagingBot implements MessagingBot {
     );
     try {
       return await this.#withIntake(actual, async (scope) =>
-        consume(scope.append, scope.routing, this.#replyHistory.forTarget(scope)),
+        consume(scope, this.#replyHistory.forTarget(scope)),
       );
     } finally {
       this.#liveMessages.delete(actual);
@@ -958,8 +946,8 @@ export class SlackMessagingBot implements MessagingBot {
         user: payload.user_id,
         userName: payload.user_name ?? this.getUser(payload.user_id)?.userName,
       },
-      (append, _routing, bound) => {
-        append();
+      (receipt, bound) => {
+        receipt.append();
         return bound;
       },
     );
@@ -1064,11 +1052,9 @@ export class SlackMessagingBot implements MessagingBot {
           },
           ordinaryAction: blockAction,
           ordinaryChannel: (payload, peer) => this.#handleMessageEvent(payload, false, peer),
-          publishFiles: (channel, files) =>
-            this.processAttachments(
-              channel,
-              files.map(({ id, name, url }) => ({ id, name, url_private_download: url })),
-            ),
+          installIntake: this.#installIntake,
+          download: this.downloadSlackFile.bind(this),
+          current: (installation) => !this.stopped && this.teamId === installation,
         }),
       );
     } else {
@@ -1204,6 +1190,7 @@ export class SlackMessagingBot implements MessagingBot {
           userName: external ? name : person?.userName,
           displayName: external ? name : person?.displayName,
           files: Object.freeze((message.files ?? []).map((file) => file.name)),
+          items: this.fileItems(message.files ?? []),
         }),
       );
     }
@@ -1275,37 +1262,45 @@ export class SlackMessagingBot implements MessagingBot {
 
     const resumedRun =
       claim === "resumed" && input.delivery === "live" && receipts.decisionOf(input.id) === "run";
-    const { decision, replyMode, history } = await withIntake(input, async (scope) => {
+    const admitted = await withIntake(input, async (scope) => {
       const outcome = resumedRun
         ? ("run" as const)
         : await this.decide(input, event, scope.routing.autoReply, scope.readRecent);
       scope.append();
+      const runState =
+        outcome !== "record" && claim === "resumed" ? await scope.requestState() : "unseen";
       return {
         decision: outcome,
+        state: runState,
+        staged:
+          outcome !== "record" && runState === "unseen" && event.files?.length
+            ? await scope.stageFiles()
+            : undefined,
+        queueKey:
+          outcome !== "record" && input.thread && (await scope.threadExists())
+            ? event.sessionKey
+            : input.channel,
         replyMode: scope.routing.replyMode,
         history: this.#replyHistory.forTarget(scope),
       };
     });
+    const { decision, replyMode, history, queueKey, state, staged } = admitted;
     if (decision === "record") {
       receipts.finish(input.id, "record");
       return;
     }
 
     receipts.decide(input.id, decision, event.sessionKey);
-    if (
-      claim === "resumed" &&
-      (await SessionStore.hasRequest(this.office(input.channel), event.sessionKey, input.id))
-    ) {
-      log.logInfo(`[${input.channel}] Already answered ${input.ts}`);
+    if (state !== "unseen") {
       receipts.finish(input.id);
       return;
     }
     if (input.delivery === "history") {
       log.logInfo(`[${input.channel}] Answering ${input.ts}, missed while mikan was not running`);
     }
-    const attachmentsPromise = event.files
-      ? this.processAttachments(input.channel, event.files)
-      : Promise.resolve([]);
+    const attachmentsPromise = staged?.failed.length
+      ? Promise.reject(new Error("Slack attachment save failed"))
+      : Promise.resolve([...(staged?.saved ?? [])]);
     await this.processSlackMessageIntake({
       event,
       attachmentsPromise,
@@ -1324,7 +1319,7 @@ export class SlackMessagingBot implements MessagingBot {
         bot: this,
         responder: createSlackResponder(event, this, { replyMode, history }),
       }),
-      queueKey: await this.resolveQueueKey(input.channel, event.sessionKey),
+      queueKey,
       addressed: decision === "run",
       magicWordAddressed: addressesMikan(input),
       settle: () => receipts.finish(input.id),
@@ -1428,7 +1423,6 @@ export class SlackMessagingBot implements MessagingBot {
     userId: string,
     occurrence: string,
   ) {
-    const nativeTs = action.action_ts;
     const id = slackActionInputId(channelId, occurrence);
     const receivedAt = Date.now();
     const container = body.container ?? {};
@@ -1448,30 +1442,31 @@ export class SlackMessagingBot implements MessagingBot {
         text,
         interaction,
       },
-      (append, routing, history) => {
+      async (receipt, history) => {
         const receipts = this.receipts(channelId);
         const result = receipts.claim(
           {
             id,
-            ts: occurrence === nativeTs ? nativeTs : String(receivedAt / 1000),
+            ts: occurrence === action.action_ts ? occurrence : String(receivedAt / 1000),
             thread: threadTs,
           },
           receivedAt,
         );
-        if (result) {
-          receipts.decide(id, "run", sessionKey);
-          if (result === "new") append();
-        }
-        return result ? { claim: result, replyMode: routing.replyMode, history } : undefined;
+        if (!result) return;
+        receipts.decide(id, "run", sessionKey);
+        if (result === "new") receipt.append();
+        return {
+          state: result === "resumed" ? await receipt.requestState() : "unseen",
+          queueKey: threadTs && (await receipt.threadExists()) ? sessionKey : channelId,
+          replyMode: receipt.routing.replyMode,
+          history,
+        };
       },
     );
     if (!admitted) return;
-    const { claim, replyMode, history } = admitted;
+    const { state, queueKey, replyMode, history } = admitted;
     const receipts = this.receipts(channelId);
-    if (
-      claim !== "new" &&
-      (await SessionStore.hasRequest(this.office(channelId), sessionKey, id))
-    ) {
+    if (state !== "unseen") {
       receipts.finish(id);
       return;
     }
@@ -1508,7 +1503,7 @@ export class SlackMessagingBot implements MessagingBot {
       responder,
       bot: this,
     });
-    this.queues.get(await this.resolveQueueKey(channelId, sessionKey)).enqueue(async () => {
+    this.queues.get(queueKey).enqueue(async () => {
       try {
         if (commit) await commit();
       } finally {
@@ -1541,21 +1536,20 @@ export class SlackMessagingBot implements MessagingBot {
     }
   }
 
-  private async processAttachments(
-    channelId: string,
+  private fileItems(
     files: Array<{
       id?: string;
       name?: string;
       url_private_download?: string;
       url_private?: string;
     }>,
-  ): Promise<PublishedAttachment[]> {
+  ) {
     const items = [];
     for (const file of files) {
       const url = file.url_private_download || file.url_private;
       if (!url) continue;
       if (!file.name) {
-        throw new Error(`Attachment missing name for URL: ${url}`);
+        throw new Error("Slack attachment missing name");
       }
       items.push({
         name: file.name,
@@ -1564,15 +1558,7 @@ export class SlackMessagingBot implements MessagingBot {
       });
     }
 
-    const office = this.workspace.office(createOfficeAddress("slack", channelId));
-    const { saved, failed } = await office.receiveFiles(items);
-    const firstFailure = failed[0];
-    if (firstFailure) {
-      const { name, error } = firstFailure;
-      const errorMsg = errorMessage(error);
-      throw new Error(`Failed to download attachment ${name}: ${errorMsg}`, { cause: error });
-    }
-    return [...saved];
+    return items;
   }
 
   private async downloadSlackFile(url: string, destPath: string): Promise<void> {

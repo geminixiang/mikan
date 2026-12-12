@@ -187,7 +187,6 @@ async function boot(
     installJoinedHistory: registry.installJoinedHistory,
     appToken: "xapp-test",
     botToken: "xoxb-test",
-    workspace,
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: web,
     socket,

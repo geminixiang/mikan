@@ -7,10 +7,11 @@ import { officeFiles } from "./index.js";
 export async function saveIncomingAttachments(
   office: Office,
   items: readonly IncomingAttachment[],
+  beforePublish?: () => void,
 ): Promise<SavedAttachments> {
   if (items.length === 0) return { saved: [], failed: [] };
   try {
-    return await stageAndPublish(office, items);
+    return await stageAndPublish(office, items, beforePublish);
   } catch {
     return { saved: [], failed: items.map(({ name }) => ({ name, error: "SAVE_FAILED" })) };
   }
@@ -19,6 +20,7 @@ export async function saveIncomingAttachments(
 async function stageAndPublish(
   office: Office,
   items: readonly IncomingAttachment[],
+  beforePublish?: () => void,
 ): Promise<SavedAttachments> {
   office.ensure();
   await mkdir(office.stateDir, { recursive: true, mode: 0o700 });
@@ -39,6 +41,7 @@ async function stageAndPublish(
         failed.push({ name: item.name, error: "SAVE_FAILED" });
       }
     }
+    beforePublish?.();
     const scope = publishReceiptFiles(office, files);
     return {
       saved: scope.refs.map((ref) => ({ name: ref.name, workspaceFile: scope.workspaceFile(ref) })),

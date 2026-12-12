@@ -33,7 +33,7 @@ export async function admittedResetRuntime(
         receive = fn;
       },
     },
-    publishFiles: async () => [],
+
     web: {
       auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
       users: {

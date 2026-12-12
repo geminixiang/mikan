@@ -130,7 +130,6 @@ beforeEach(async () => {
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
     appToken: "test",
     botToken: "test",
-    workspace,
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi,
     socket,

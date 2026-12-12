@@ -11,18 +11,6 @@ export interface LedgerCause {
 
 export const LEDGER: LedgerCause[] = [
   {
-    id: "c2a-scoped-office-reference",
-    milestone: "M1-c2",
-    lead: "C2a Office",
-    reason: "Office consumers hold an Office or Workspace with selectable layout and operations",
-    exit: "Office hands off only bound views and projections",
-    keys: [
-      "import src/adapters/slack/bot.ts -> src/office/types.ts#Office",
-      "import src/adapters/slack/bot.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/slack/types.ts -> src/office/types.ts#Workspace",
-    ],
-  },
-  {
     id: "c3-turn-reconstruction",
     milestone: "M2",
     lead: "C3 Pi",
@@ -162,7 +150,6 @@ export const LEDGER: LedgerCause[] = [
     exit: "Edge inspects and controls sessions through Run's inspectSession and control",
     keys: [
       "import src/adapters/commands/types.ts -> src/harness/types.ts#CompactOutcome",
-      "import src/adapters/slack/bot.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/adapters/web/session-view/portal.ts -> src/harness/types.ts#RunEventListener",
       "import src/adapters/web/session-view/portal.ts -> src/harness/types.ts#SessionViewTokenCreateOptions",
       "import src/adapters/web/session-view/types.ts -> src/harness/run-events.ts#RunEventHub",

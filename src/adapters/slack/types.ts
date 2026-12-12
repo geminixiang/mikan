@@ -13,7 +13,7 @@ import type { PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
 import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../../office/types.js";
-import type { Workspace } from "../../office/types.js";
+import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 
 import type { slackPublicVisibility } from "./public-visibility.js";
@@ -64,6 +64,7 @@ interface LiveIntakeMessage {
   userName?: string;
   displayName?: string;
   files: readonly string[];
+  items?: readonly IncomingAttachment[];
   bot: boolean;
 }
 import type { bindSlackReceiptJournal } from "./receipts.js";
@@ -87,6 +88,7 @@ export interface SlackMessagingBotOptions {
     actual: object,
     decide: (scope: {
       routing: SlackRouting;
+      stageFiles(): Promise<SavedAttachments>;
       threadExists(): Promise<boolean>;
       requestState(): Promise<"unseen" | "admitted" | "answered">;
       append(): void;
@@ -102,7 +104,6 @@ export interface SlackMessagingBotOptions {
   connectPublic?: PublicConnection;
   appToken: string;
   botToken: string;
-  workspace: Workspace;
   webApi?: SlackWebApi;
   socket?: SlackSocketConnection;
   fetch?: typeof fetch;

@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { publishReceiptFiles } from "../office/receipt-files.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { writeFile } from "node:fs/promises";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -31,16 +32,18 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   let receive!: (args: SlackSocketEventArgs) => unknown;
   const post = vi.fn(async (_message: unknown) => ({ ok: true }));
   const downloads: string[] = [];
+  let releaseSecond!: () => void;
+  const firstQueued = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
   const source = await listenSlackReceipts({
-    publishFiles(channel, files) {
-      downloads.push(...files.map((f) => f.id));
-      const scope = publishReceiptFiles(
-        workspace.office({ platform: "slack", conversationId: channel }),
-        files.map((f) => ({ name: f.name, nativeId: f.id, bytes: Buffer.from(f.id) })),
-      );
-      return Promise.resolve(
-        scope.refs.map((ref) => ({ name: ref.name, workspaceFile: scope.workspaceFile(ref) })),
-      );
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
+    current: () => true,
+    download: async (url, dest) => {
+      const id = new URL(url).pathname.slice(1);
+      downloads.push(id);
+      if (id === "second") await firstQueued;
+      await writeFile(dest, id);
     },
     socket: {
       on(event, listener) {
@@ -99,6 +102,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
       bindAdmission: identity.bindAdmission,
       queue: (commit) => {
         queued.push(commit);
+        releaseSecond();
       },
     },
   );

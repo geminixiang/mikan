@@ -26,10 +26,6 @@ export function parseSlackSessionKey(sessionKey: string): SlackSessionRef {
   return { kind: "thread", channelId: conversationIdOf(sessionKey), threadTs };
 }
 
-export function isSlackThreadSessionKey(sessionKey: string): boolean {
-  return parseSlackSessionKey(sessionKey).kind === "thread";
-}
-
 export const SLACK_ACTION_TS_PREFIX = "action:";
 
 export function slackConversationKind(channelId: string): ConversationKind {

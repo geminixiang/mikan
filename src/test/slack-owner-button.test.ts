@@ -19,7 +19,7 @@ test("Slack owner action uses the confirmed message and never falls through to p
     socket: {
       on: (key: string, cb: (p: SlackSocketEventArgs) => unknown) => listeners.set(key, cb),
     },
-    publishFiles: async () => [],
+
     web: {
       auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
       conversations: { info: async () => ({ ok: true, channel: { is_im: true, user: "owner" } }) },

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect, vi, onTestFinished } from "vitest";
@@ -77,6 +77,48 @@ test("routing reads only the authenticated native thread; metadata, selectors an
     expect(await receipt.threadExists()).toBe(true);
   });
   await expect(stale()).rejects.toThrow();
+});
+test("staging publishes only verified receipt files once; selectors and expired receipts are refused", async () => {
+  const { actual, native, install, office } = fixture();
+  const download = vi.fn(async (path: string) => writeFileSync(path, "native bytes"));
+  const facts = { ...native, items: [{ name: "actual.txt", download }] };
+  let stale!: () => Promise<unknown>;
+  await install(facts)(actual, async (receipt) => {
+    stale = receipt.stageFiles;
+    await expect(Reflect.apply(receipt.stageFiles, receipt, ["C-other"])).rejects.toThrow();
+    const [first, again] = await Promise.all([receipt.stageFiles(), receipt.stageFiles()]);
+    expect(first).toEqual(again);
+    expect(first.saved[0]?.name).toBe("actual.txt");
+    expect(first.saved[0]?.workspaceFile).not.toContain(office.dir);
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+  await expect(stale()).rejects.toThrow();
+});
+test("expired intake cannot publish a file whose download is still in flight", async () => {
+  const { actual, install, native, office } = fixture();
+  let resumeDownload!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resumeDownload = resolve;
+  });
+  const facts = {
+    ...native,
+    items: [
+      {
+        name: "late.txt",
+        async download(path: string) {
+          await gate;
+          writeFileSync(path, "late");
+        },
+      },
+    ],
+  };
+  let result!: Promise<unknown>;
+  await install(facts)(actual, async (receipt) => {
+    result = receipt.stageFiles();
+  });
+  resumeDownload();
+  await expect(result).rejects.toThrow();
+  expect(readdirSync(office.dir).filter((name) => name.startsWith("attachment-"))).toEqual([]);
 });
 test("a native thread can match an active session without transcript creation; no native thread is always false", async () => {
   const { office, install, actual, native, active } = fixture();

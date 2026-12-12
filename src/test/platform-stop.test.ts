@@ -133,7 +133,6 @@ function slackBot(socket: SlackSocketConnection = fakeSlackSocket()): SlackMessa
     connectPublic: publicTo(fakeHandler()),
     appToken: "xapp-test",
     botToken: "xoxb-test",
-    workspace,
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     socket,
   });

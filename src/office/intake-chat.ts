@@ -2,7 +2,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { storedOfficeRecords } from "./scope.js";
 import type { BoundSessionStorage } from "./types.js";
 import { pinOfficeChat } from "./chat-file.js";
-import type { Workspace, OfficeAddress } from "./types.js";
+import { saveIncomingAttachments } from "./receipt-files.js";
+import type {
+  Workspace,
+  OfficeAddress,
+  IncomingAttachment,
+  SavedAttachments,
+  Office,
+} from "./types.js";
 
 import { slackRoutingSnapshot } from "../settings/index.js";
 import { registerSlackReplyTarget } from "./slack-reply.js";
@@ -20,6 +27,7 @@ interface SlackReceipt {
   readonly userName?: string;
   readonly displayName?: string;
   readonly files: readonly string[];
+  readonly items?: readonly IncomingAttachment[];
   readonly bot: boolean;
   readonly botId?: string;
   readonly appId?: string;
@@ -61,6 +69,9 @@ function recent(file: ReturnType<typeof pinOfficeChat>, receipt: SlackReceipt) {
       });
   }
   return lines.slice(-12);
+}
+function verifiedPeer(r: SlackReceipt) {
+  return r.control && r.directPeer && r.directPeer === r.user;
 }
 const intake = new AsyncLocalStorage<object>();
 interface ReceiptReads {
@@ -113,6 +124,26 @@ function receiptQuery<H extends object>({
 const unavailable = async (): Promise<never> => {
   throw new Error("Run receipt reads unavailable");
 };
+function receiptStaging(
+  office: Office,
+  receipt: SlackReceipt,
+  check: (n: number) => void,
+  pinned: () => void,
+) {
+  const items = (receipt.items ?? []).map((item) => Object.freeze({ ...item }));
+  let staged: Promise<SavedAttachments> | undefined;
+  function current() {
+    check(0);
+    pinned();
+  }
+  return async function stageFiles() {
+    check(arguments.length);
+    current();
+    const result = await (staged ??= saveIncomingAttachments(office, items, current));
+    current();
+    return result;
+  };
+}
 export function slackIntakeChat(
   workspace: Workspace,
   admit: (
@@ -131,6 +162,7 @@ export function slackIntakeChat(
       actual: H,
       decide: (operations: {
         routing: ReturnType<typeof slackRoutingSnapshot>;
+        stageFiles(): Promise<SavedAttachments>;
         threadExists(): Promise<boolean>;
         requestState(): Promise<"unseen" | "admitted" | "answered">;
         append(): void;
@@ -145,18 +177,14 @@ export function slackIntakeChat(
         conversationId: receipt.channel,
       } as const);
       const direct = receipt.channel.startsWith("D");
-      if (
-        direct &&
-        (!receipt.control || !receipt.directPeer || receipt.directPeer !== receipt.user)
-      )
-        throw new Error("No verified DM control peer");
+      if (direct && !verifiedPeer(receipt)) throw new Error("No verified DM control peer");
       const current = admit(address, receipt.installation, direct ? "direct" : "shared");
       if (!current) throw new Error("Foreign Slack intake office");
       const office = workspace.office(address);
       office.ensure();
       const file = pinOfficeChat(workspace.root, address);
-      let active = true,
-        appended = false;
+      let active = true;
+      let appended = false;
       function check(n: number) {
         if (
           n ||
@@ -173,6 +201,7 @@ export function slackIntakeChat(
           return decide(
             registerSlackReplyTarget(
               Object.freeze({
+                stageFiles: receiptStaging(office, receipt, check, file.check),
                 threadExists: reads?.threadExists ?? unavailable,
                 requestState: reads?.requestState ?? unavailable,
                 routing: slackRoutingSnapshot(office),
