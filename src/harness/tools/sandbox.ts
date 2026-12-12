@@ -1,8 +1,6 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import type { OfficeAddress } from "../../office/types.js";
-import type { ResourceLimits, SandboxResourceController } from "../../sandbox/types.js";
-import { officeKey } from "../../office/index.js";
+import type { ResourceLimits } from "../../sandbox/types.js";
 import { LABEL_PARAMETER } from "./host-fn-tool.js";
 
 const sandboxSchema = Type.Object({
@@ -29,58 +27,42 @@ interface SandboxToolParams {
   memory?: string;
 }
 
-interface SandboxToolContext {
-  userId: string;
-  address: OfficeAddress;
-}
-
 interface SandboxToolController {
-  resourceController?: Pick<SandboxResourceController, "getLimitStatus" | "setLimits">;
+  resourceController?: {
+    getLimitStatus(): { limits?: ResourceLimits };
+    setLimits(limits: ResourceLimits): Promise<{ limits?: ResourceLimits }>;
+  };
 }
-
-export function createSandboxTool(controller: SandboxToolController): {
-  tool: ToolRegistration<typeof sandboxSchema>;
-  setSandboxContext: (context: SandboxToolContext) => void;
-} {
-  let sandboxContext: SandboxToolContext | null = null;
-
+export function createSandboxTool(controller: SandboxToolController) {
   const tool: ToolRegistration<typeof sandboxSchema> = {
     name: "sandbox",
     executionMode: "sequential",
     description:
-      "Inspect or temporarily set CPU/memory limits for this conversation's sandbox, where runs without credentials and background jobs execute. A run with the sender's own credentials uses a separate sandbox that this tool does not change. Limits are cleared when the sandbox stops.",
+      "Inspect or temporarily set CPU/memory limits for the foreground sandbox used by this turn. Detached jobs run in separate containers. Limits are cleared when the sandbox stops.",
     parameters: sandboxSchema,
     execute: async (params: SandboxToolParams, _api, { abortSignal: signal }) => {
       if (signal?.aborted) {
         throw new Error("Operation aborted");
       }
-      if (!sandboxContext) {
-        throw new Error("Sandbox context not configured");
-      }
       if (!controller.resourceController) {
         throw new Error("Sandbox limits are not configured");
       }
 
-      const containerKey = officeKey(sandboxContext.address);
-
       if (params.action === "set") {
         const limits = normalizeLimits(params);
-        const status = await controller.resourceController.setLimits(containerKey, limits);
+        const status = await controller.resourceController.setLimits(limits);
         return textResult(
-          `Updated sandbox limits for ${containerKey}: ${formatLimits(status.limits)}. These temporary limits are cleared when the sandbox runtime stops.`,
+          `Updated sandbox limits for this sandbox: ${formatLimits(status.limits)}. These temporary limits are cleared when the sandbox runtime stops.`,
         );
       }
 
-      const status = controller.resourceController.getLimitStatus(containerKey);
-      return textResult(`Sandbox limits for ${containerKey}: ${formatLimits(status.limits)}.`);
+      const status = controller.resourceController.getLimitStatus();
+      return textResult(`Sandbox limits for this sandbox: ${formatLimits(status.limits)}.`);
     },
   };
 
   return {
     tool,
-    setSandboxContext: (context: SandboxToolContext) => {
-      sandboxContext = context;
-    },
   };
 }
 

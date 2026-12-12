@@ -141,7 +141,7 @@ export interface ConversationRuntimeOptions extends Omit<
   "runtime" | "openDesktop"
 > {
   openDesktop?(
-    target: Pick<ActorContext, "projection" | "address">,
+    target: Pick<ConversationMessage, "projection" | "address">,
   ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
   githubCapabilities?: ReadonlySet<string>;
   startupTranscripts?: () => AsyncIterable<{
@@ -363,14 +363,6 @@ export interface MessagingEventHandler {
     replyThreadTs?: string,
   ): Promise<void>;
   forceStop(address: OfficeAddress, sessionKey: string): void;
-}
-
-export interface ActorContext {
-  projection?: WorkspaceProjection;
-  address: OfficeAddress;
-  userId: string;
-  trustModel?: PlatformTrustModel;
-  personal?: PersonalRun;
 }
 
 export interface RunnerCacheControl {

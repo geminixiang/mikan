@@ -1,3 +1,4 @@
+import type { SandboxResourceController } from "./types.js";
 import { createHash } from "node:crypto";
 import { posix, join } from "node:path";
 import { materializeWorkspace } from "../office/scope.js";
@@ -44,7 +45,34 @@ export class ActorExecutionResolver {
     };
     return { key, container, own, plan, ensureReady, read };
   }
+  session(address: LaunchActor["address"], limits: SandboxResourceController) {
+    let active: ReturnType<ActorExecutionResolver["open"]> | undefined;
+    const key = () => {
+      if (!active) throw new Error("Sandbox is not active");
+      return active.currentKey();
+    };
+    return {
+      env: () => active?.env,
+      resolveForRun: async (projection: LaunchActor["projection"]) => {
+        active = undefined;
+        active = this.open({ address, projection });
+        return { projection: active.projection, pathContext: active.pathContext };
+      },
+      endRun: () => {
+        active = undefined;
+      },
+      resources: {
+        getLimitStatus: () => limits.getLimitStatus(key()),
+        setLimits: (value: Parameters<typeof limits.setLimits>[1]) =>
+          limits.setLimits(key(), value),
+      },
+    };
+  }
   async resolve(context: LaunchActor) {
+    const { env, pathContext, projection, release } = this.open(context);
+    return { env, pathContext, projection, release };
+  }
+  private open(context: Pick<LaunchActor, "address" | "projection">) {
     const { key, container, own, plan, ensureReady, read } = this.launch(context);
     const pathContext = getSandboxPathContext(this.workspace.root);
     const officeEnv = () => {
@@ -73,7 +101,16 @@ export class ActorExecutionResolver {
         globalKnowledgeReadOnly: true,
       },
     };
-    return { pathContext, projection, env: officeEnv(), release: () => {} };
+    return {
+      pathContext,
+      projection,
+      env: officeEnv(),
+      release: () => {},
+      currentKey: () => {
+        read();
+        return key;
+      },
+    };
   }
   async prepare(context: Pick<LaunchActor, "projection" | "address">) {
     const launch = this.launch(context);

@@ -70,7 +70,7 @@ function createOptions() {
   const models = MikanModels.create({ modelsJsonPath: join(dir, "models.json") });
   (models.models as MutableModels).setProvider(fauxProvider().provider);
   return {
-    execution: localExecution(office.workspace),
+    execution: localExecution(office),
     sessionKey: "C1",
     office,
     trustModel: "membership" as const,

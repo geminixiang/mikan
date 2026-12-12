@@ -1,4 +1,4 @@
-import type { Office, Workspace } from "../office/types.js";
+import type { Office } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import { SessionStore } from "../sessions/session-store.js";
@@ -14,10 +14,7 @@ import type {
   MessagingInfo,
 } from "../runtime/types.js";
 import type { PlatformName } from "../office/types.js";
-import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
-import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
-import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type {
   RunnerExecutionContext,
   PlatformToolRoles,
@@ -54,31 +51,6 @@ import {
 
 import * as log from "../log.js";
 
-function noRelease(): void {}
-
-function createRunnerExecutionContext(
-  provisioner: DockerContainerManager | undefined,
-  workspace: Workspace,
-): RunnerExecutionContext {
-  const resolver = new ActorExecutionResolver(provisioner, workspace);
-  let env: ExecutionEnv | undefined;
-  let release = noRelease;
-  return {
-    env: () => env,
-    async resolveForRun(context) {
-      release();
-      const decision = await resolver.resolve(context);
-      env = decision.env;
-      release = decision.release;
-      return {
-        pathContext: decision.pathContext,
-        projection: decision.projection,
-      };
-    },
-    endRun: () => release(),
-  };
-}
-
 interface PrepareRunParams {
   message: ConversationMessage;
   responder: ConversationResponder;
@@ -99,13 +71,7 @@ interface RunPromptContext {
 async function preparePromptContext(params: PrepareRunParams): Promise<RunPromptContext> {
   const { message, platform, office, execution, session } = params;
   const conversationId = office.address.conversationId;
-  const decision = await execution.resolveForRun({
-    projection: message.projection,
-    address: message.address,
-    userId: message.userId,
-    trustModel: platform.trustModel,
-    personal: undefined,
-  });
+  const decision = await execution.resolveForRun(message.projection);
   const { pathContext, projection } = decision;
   const memory = getMemory(projection);
   const conversationSkillLoad = loadMikanSkills(
@@ -530,8 +496,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     office,
     trustModel,
     threadSessionName,
-    provisioner,
-    resourceController,
+    execution,
     platformToolPackFactories,
   } = options;
   const conversationId = office.address.conversationId;
@@ -541,8 +506,6 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     mcpServers: trustModel === "open-trigger" ? {} : (resolvedAgentConfig.mcpServers ?? {}),
   };
 
-  const execution =
-    options.execution ?? createRunnerExecutionContext(provisioner, office.workspace);
   const toolContext: MikanToolContext = { env: execution.env };
 
   const modelRegistry = options.models;
@@ -555,7 +518,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   const toolBindings = createMikanTools(
     toolContext,
     new OfficeEventStore(office, options.eventScheduler),
-    { resourceController: resourceController ?? provisioner },
+    { resourceController: execution.resources },
     platformToolPacks,
     {
       model,

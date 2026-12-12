@@ -2,17 +2,17 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createRunner } from "../harness/runner.js";
 import type { CreateRunnerOptions, RunnerExecutionContext } from "../harness/types.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
-import type { Workspace } from "../office/types.js";
+import type { Office, Workspace } from "../office/types.js";
 import type { RunnerFactory } from "../runtime/types.js";
 import { createMountedRuntimePathContext } from "../sandbox/utils.js";
 
-export function localExecution(workspace: Workspace): RunnerExecutionContext {
+export function localExecution(office: Office): RunnerExecutionContext {
+  const workspace = office.workspace;
   const pathContext = createMountedRuntimePathContext(workspace.root, workspace.root);
   let env: NodeExecutionEnv | undefined;
   return {
     env: () => env,
-    resolveForRun: async (context) => {
-      const office = workspace.office(context.address);
+    resolveForRun: async () => {
       env = new NodeExecutionEnv({ cwd: office.dir });
       return {
         pathContext,
@@ -35,6 +35,6 @@ export function localRunnerFactory(
       office: workspace.office(address),
       models,
       platformToolPackFactories,
-      execution: localExecution(workspace),
+      execution: localExecution(workspace.office(address)),
     });
 }

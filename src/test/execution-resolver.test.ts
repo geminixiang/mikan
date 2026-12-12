@@ -30,6 +30,30 @@ describe("ActorExecutionResolver", () => {
     }
   });
 
+  test("session sandbox refuses a foreign admitted projection and retires its environment and limit authority", async () => {
+    const address = createOfficeAddress("slack", "C123");
+    const manager = new DockerContainerManager("fixture");
+    const status = vi.spyOn(manager, "getLimitStatus");
+    const execution = new ActorExecutionResolver(manager, workspace()).session(address, manager);
+    await withAdmittedProjection(
+      workspace(),
+      createOfficeAddress("slack", "C-other"),
+      async (projection) => {
+        await expect(execution.resolveForRun(projection)).rejects.toThrow(/foreign/i);
+        expect(() => execution.resources.getLimitStatus()).toThrow();
+      },
+    );
+    await withAdmittedProjection(workspace(), address, async (projection) => {
+      await execution.resolveForRun(projection);
+      expect(execution.env()).toBeDefined();
+      execution.resources.getLimitStatus();
+      expect(status).toHaveBeenCalledWith(C123_OFFICE);
+      execution.endRun();
+      expect(execution.env()).toBeUndefined();
+      expect(() => execution.resources.getLimitStatus()).toThrow();
+    });
+  });
+
   test("an address without an admitted projection cannot create a foreground or job environment", async () => {
     createGlobalSettingsFile(stateDir);
     const resolver = new ActorExecutionResolver(undefined, workspace());

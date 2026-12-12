@@ -328,10 +328,10 @@ try {
 const sessionViewTokenStore = new InMemorySessionViewTokenStore();
 const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
-const desktopLaunch = new ActorExecutionResolver(provisioner, workspace);
+const sandboxLaunch = new ActorExecutionResolver(provisioner, workspace);
 const openDesktop = desktop
-  ? async (target: Parameters<typeof desktopLaunch.prepare>[0]) =>
-      desktop.start(await desktopLaunch.prepare(target))
+  ? async (target: Parameters<typeof sandboxLaunch.prepare>[0]) =>
+      desktop.start(await sandboxLaunch.prepare(target))
   : undefined;
 const runEvents = new RunEventHub();
 const adminTokenStore = new InMemoryAdminTokenStore();
@@ -602,7 +602,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         office: workspace.office(address),
         models: mikanModels,
         eventScheduler,
-        provisioner,
+        execution: sandboxLaunch.session(address, provisioner),
         sessionView: { tokenStore: sessionViewTokenStore, portalBaseUrl: portalBaseUrl() },
         platformToolPackFactories,
       }),

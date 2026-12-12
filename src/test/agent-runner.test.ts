@@ -102,7 +102,7 @@ async function createTestRunner(
   const sessionKey = options.sessionKey ?? "C1";
 
   const runner = await createRunner({
-    execution: localExecution(office.workspace),
+    execution: localExecution(office),
     sessionKey,
     office,
     trustModel: options.trustModel ?? "membership",

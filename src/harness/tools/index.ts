@@ -1,6 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createAttachTool, normalizeAttachRuntimePath, withStagedRuntimeFile } from "./attach.js";
-import type { SandboxResourceController } from "../../sandbox/types.js";
 import type { EventStore } from "../../events/types.js";
 import { posix } from "node:path";
 import { officeKey } from "../../office/index.js";
@@ -20,9 +19,7 @@ import type { MikanToolRunContext, PlatformToolPack } from "./types.js";
 export function createMikanTools(
   toolContext: MikanToolContext,
   eventStore: EventStore,
-  sandboxController: {
-    resourceController?: Pick<SandboxResourceController, "getLimitStatus" | "setLimits">;
-  },
+  sandboxController: Parameters<typeof createSandboxTool>[0],
   platformToolPacks: readonly PlatformToolPack[] = [],
   imageGeneration?: {
     model: Model<Api>;
@@ -38,7 +35,7 @@ export function createMikanTools(
   const { tool: reactTool, setReactFunction } = createReactTool();
   const jevTool = createJevTool();
   const { tool: eventTool, setEventContext } = createEventTool(eventStore);
-  const { tool: sandboxTool, setSandboxContext } = createSandboxTool(sandboxController);
+  const { tool: sandboxTool } = createSandboxTool(sandboxController);
   const packTools = platformToolPacks.flatMap((pack) => pack.tools);
   return {
     tools: [
@@ -61,7 +58,6 @@ export function createMikanTools(
         conversationKind: message.conversationKind,
         userId,
       });
-      setSandboxContext({ address, userId });
       setUploadFunction(async (filePath, title) => {
         const runtimePath = normalizeAttachRuntimePath(
           filePath,

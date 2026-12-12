@@ -27,7 +27,7 @@ import type { PiAgentWrapper } from "../harness/types.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import { runtimeServices } from "./runtime-services.js";
-import { localRunnerFactory } from "./local-execution.js";
+import { localExecution, localRunnerFactory } from "./local-execution.js";
 
 const testAddress = createOfficeAddress("slack", "C123");
 
@@ -473,7 +473,12 @@ describe("ConversationRuntime lifecycle", () => {
     const { runtime, channelCommit } = await admittedRuntime({
       models,
       runnerFactory: async (options) => {
-        const runner = await createRunner({ ...options, office, models });
+        const runner = await createRunner({
+          ...options,
+          office,
+          models,
+          execution: localExecution(office),
+        });
         created.push(runner);
         return runner;
       },

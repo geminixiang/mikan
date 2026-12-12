@@ -1,4 +1,4 @@
-import type { ActorContext } from "../runtime/types.js";
+import type { createSandboxTool } from "./tools/sandbox.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -20,8 +20,6 @@ import type { MikanModels } from "./models.js";
 import type { SessionStore } from "../sessions/session-store.js";
 import type { ConversationMessage, PlatformTrustModel } from "../runtime/types.js";
 import type { EventScheduleSink } from "../events/types.js";
-import type { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { SandboxResourceController } from "../sandbox/types.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
 import type { PlatformName } from "../office/types.js";
 
@@ -92,7 +90,8 @@ export interface UsageReportContext {
 
 export interface RunnerExecutionContext {
   env(): ExecutionEnv | undefined;
-  resolveForRun(context: ActorContext): Promise<{
+  resources?: Parameters<typeof createSandboxTool>[0]["resourceController"];
+  resolveForRun(handle: object | undefined): Promise<{
     pathContext: RuntimePathContext;
     projection: WorkspaceProjection;
   }>;
@@ -371,9 +370,7 @@ export interface CreateRunnerOptions {
   eventScheduler?: EventScheduleSink;
   threadSessionName?: string;
   signal?: AbortSignal;
-  provisioner?: DockerContainerManager;
-  resourceController?: SandboxResourceController;
-  execution?: RunnerExecutionContext;
+  execution: RunnerExecutionContext;
   sessionView?: {
     tokenStore: SessionViewTokenStoreLike;
     portalBaseUrl?: string;
