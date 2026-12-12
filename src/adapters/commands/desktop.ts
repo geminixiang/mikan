@@ -31,6 +31,7 @@ export class DesktopCommandHandler implements CommandHandler {
     }
 
     const started = await openDesktop({
+      projection: context.projection,
       address: context.address,
       userId: context.platformUserId,
       trustModel: context.messagingInfo.trustModel,

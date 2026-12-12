@@ -99,32 +99,37 @@ async function consumeReceipt({
   input,
   consume,
 }: AdmittedReceipt) {
-  const run: ReceiptRun = Object.freeze({
-    platform: work.anchor.platform,
-    conversationId: work.anchor.privateOfficeId,
-    installation: work.anchor.installation,
-    userId: work.anchor.ownerUserId,
-    thread: work.anchor.replyThreadId,
-    occurrence: work.anchor.occurrenceId,
-    workId: work.anchor.workId,
-    sessionInstanceId: work.anchor.sessionInstanceId,
-    current: work.current,
-    owner,
-    recovered,
-    retire: work.settle,
-    claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
-    acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
-    attachEngine: work.attachEngine,
-    engineMatches: work.engineMatches,
+  return work.withOffice(async (scope) => {
+    const run: ReceiptRun = Object.freeze({
+      sessionStorage: scope.sessionStorage,
+      officeView: scope.officeView,
+      workspaceProjection: scope.workspaceProjection,
+      platform: work.anchor.platform,
+      conversationId: work.anchor.privateOfficeId,
+      installation: work.anchor.installation,
+      userId: work.anchor.ownerUserId,
+      thread: work.anchor.replyThreadId,
+      occurrence: work.anchor.occurrenceId,
+      workId: work.anchor.workId,
+      sessionInstanceId: work.anchor.sessionInstanceId,
+      current: work.current,
+      owner,
+      recovered,
+      retire: work.settle,
+      claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
+      acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
+      attachEngine: work.attachEngine,
+      engineMatches: work.engineMatches,
+    });
+    const cleanup = new Set<() => Promise<void>>();
+    issued.set(run, { journal, cleanup });
+    try {
+      return await consume(input, run);
+    } finally {
+      issued.delete(run);
+      await Promise.all([...cleanup].map((fn) => fn()));
+    }
   });
-  const cleanup = new Set<() => Promise<void>>();
-  issued.set(run, { journal, cleanup });
-  try {
-    return await consume(input, run);
-  } finally {
-    issued.delete(run);
-    await Promise.all([...cleanup].map((fn) => fn()));
-  }
 }
 
 export class InterruptedReceiptExecution extends Error {}

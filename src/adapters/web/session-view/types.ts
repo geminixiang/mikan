@@ -1,5 +1,4 @@
 import type { PublicConnection } from "../../types.js";
-import type { Office } from "../../../office/types.js";
 import type { RunEventHub } from "../../../harness/run-events.js";
 import type { MessagingEventHandler, MessagingBot } from "../../../runtime/types.js";
 import type { PlatformName } from "../../../office/types.js";
@@ -19,16 +18,6 @@ export interface SessionViewItem {
   meta?: string;
   tone?: "default" | "ok" | "err" | "muted";
   entryId?: string;
-  threads?: SessionViewRelation[];
-}
-
-export interface SessionViewRelation {
-  sessionKey: string;
-  title: string;
-  updatedAt: string;
-  entryCount: number;
-  summary?: string;
-  anchorEntryId?: string;
 }
 
 export interface SessionViewModel {
@@ -39,7 +28,6 @@ export interface SessionViewModel {
   updatedAt: string;
   entryCount: number;
   items: SessionViewItem[];
-  parent?: SessionViewRelation;
 }
 
 export interface SessionViewToken extends TokenRecord {
@@ -48,5 +36,6 @@ export interface SessionViewToken extends TokenRecord {
   platformUserName?: string;
   conversationId: string;
   sessionKey: string;
-  office: Office;
+  current(): Promise<boolean>;
+  load(): Promise<SessionViewModel>;
 }

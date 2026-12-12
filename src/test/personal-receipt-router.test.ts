@@ -5,10 +5,11 @@ import { expect, test, onTestFinished } from "vitest";
 import { createIdentity } from "../identity/index.js";
 import { connectNativeReceipts } from "../adapters/native-receipts.js";
 import { personalReceiptRouter } from "../runtime/personal-receipt-router.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 test("one native listener takes /login and forget out of ordinary work and replies only on the bound occurrence", async () => {
   const dir = mkdtempSync(join(tmpdir(), "receipt-router-"));
-  const journal = startTurnJournal(join(dir, "journal"));
+  const journal = startTurnJournal(join(dir, "journal"), connectOfficeRecords);
   onTestFinished(() => {
     journal.close();
     rmSync(dir, { recursive: true, force: true });

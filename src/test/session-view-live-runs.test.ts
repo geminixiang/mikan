@@ -1,4 +1,8 @@
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { storedOfficeRecords } from "../office/scope.js";
 import { bindPublicRun } from "../runtime/public-occurrence.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
@@ -155,7 +159,7 @@ test("a message sent through a shared session link never runs as the link's issu
     sessionKey: "C1",
     office,
   });
-  const journal = startTurnJournal(join(root, "viewer.sqlite"));
+  const journal = startTurnJournal(join(root, "viewer.sqlite"), connectOfficeRecords);
   const dispatched: ConversationEvent[] = [];
   const bot: MessagingBot = {
     start: async () => {},
@@ -183,10 +187,22 @@ test("a message sent through a shared session link never runs as the link's issu
       connectPublic: ({ lookup }) =>
         bindPublicRun(
           lookup,
-          async ({ event }) => {
+          async ({ event, context }) => {
+            const launch = await new ActorExecutionResolver(undefined).resolve(context.message);
+            expect(launch.projection.readableConversationIds).toEqual(["C1"]);
             dispatched.push(event);
           },
           journal.claimPublic,
+          {
+            connect: storedOfficeRecords(
+              office.workspace.stateDir,
+              installSessionStorage,
+              office.workspace,
+            ),
+            run: async () => {
+              throw new Error("Unexpected viewer reset");
+            },
+          },
         ),
       botsByPlatform: { slack: bot },
       runEvents: new RunEventHub(),

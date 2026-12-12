@@ -1,9 +1,10 @@
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGlobalSettingsFile } from "../settings/index.js";
-import { ActorExecutionResolver } from "../harness/execution-resolver.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { recordPlatformChannelKind } from "../office/projection.js";
 
@@ -28,6 +29,15 @@ describe("ActorExecutionResolver", () => {
     }
   });
 
+  test("an address without an admitted projection cannot create a foreground or job environment", async () => {
+    createGlobalSettingsFile(stateDir);
+    const resolver = new ActorExecutionResolver(undefined);
+    await expect(
+      resolver.resolve({ userId: "U1", address: createOfficeAddress("slack", "C123") }),
+    ).rejects.toThrow(/projection/i);
+    expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(false);
+  });
+
   test("a legacy full override never escalates to a workspace-root mount", async () => {
     createGlobalSettingsFile(stateDir);
     const conversationDir = join(workspaceDir, C123_OFFICE);
@@ -37,13 +47,20 @@ describe("ActorExecutionResolver", () => {
       JSON.stringify({ sandbox: { image: { workspaceMount: "full" } } }),
       "utf-8",
     );
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
-    const decision = await resolver.resolve({
-      userId: "U123",
-      address: createOfficeAddress("slack", "C123"),
-    });
-    expect(decision.projection.mounts.some((mount) => mount.source === workspaceDir)).toBe(false);
+    const decision = await withAdmittedProjection(
+      workspace(),
+      createOfficeAddress("slack", "C123"),
+      (projection) =>
+        resolver.resolve({
+          userId: "U123",
+          address: createOfficeAddress("slack", "C123"),
+          projection,
+        }),
+    );
+    expect(decision.projection).not.toHaveProperty("mounts");
+    expect(JSON.stringify(decision.projection)).not.toContain(workspaceDir);
   });
 
   test("fails closed when conversation settings are malformed", async () => {
@@ -51,16 +68,22 @@ describe("ActorExecutionResolver", () => {
     const settingsDir = join(stateDir, "conversations", C123_OFFICE);
     mkdirSync(settingsDir, { recursive: true });
     writeFileSync(join(settingsDir, "settings.json"), "{ invalid json }", "utf-8");
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
     await expect(
-      resolver.resolve({ userId: "U123", address: createOfficeAddress("slack", "C123") }),
+      withAdmittedProjection(workspace(), createOfficeAddress("slack", "C123"), (projection) =>
+        resolver.resolve({
+          userId: "U123",
+          address: createOfficeAddress("slack", "C123"),
+          projection,
+        }),
+      ),
     ).rejects.toThrow(/Malformed settings file/);
   });
 
   test("rejects path-bearing conversation ids before reading or creating directories", () => {
     createGlobalSettingsFile(stateDir);
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
     for (const conversationId of [
       "",
@@ -82,15 +105,20 @@ describe("ActorExecutionResolver", () => {
 
   test("materializes the conversation office directory on resolve", async () => {
     createGlobalSettingsFile(stateDir);
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
 
-    const decision = await resolver.resolve({
-      userId: "U123",
-      address: createOfficeAddress("slack", "C123"),
-    });
+    const decision = await withAdmittedProjection(
+      workspace(),
+      createOfficeAddress("slack", "C123"),
+      (projection) =>
+        resolver.resolve({
+          userId: "U123",
+          address: createOfficeAddress("slack", "C123"),
+          projection,
+        }),
+    );
 
-    expect(decision.pathContext).toMatchObject({
-      hostWorkspaceRoot: workspaceDir,
+    expect(decision.pathContext).toEqual({
       runtimeWorkspaceRoot: "/workspace",
     });
     expect(decision.projection).toMatchObject({ visibility: "private", source: "unknown" });
@@ -99,12 +127,16 @@ describe("ActorExecutionResolver", () => {
 
   test("recreates a deleted private conversation directory on the next projection", async () => {
     createGlobalSettingsFile(stateDir);
-    const resolver = new ActorExecutionResolver(undefined, workspace());
+    const resolver = new ActorExecutionResolver(undefined);
     const context = { userId: "U123", address: createOfficeAddress("slack", "C123") } as const;
 
-    await resolver.resolve(context);
+    const admit = () =>
+      withAdmittedProjection(workspace(), context.address, (projection) =>
+        resolver.resolve({ ...context, projection }),
+      );
+    await admit();
     rmSync(join(workspaceDir, C123_OFFICE), { recursive: true });
-    await resolver.resolve(context);
+    await admit();
 
     expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(true);
   });
@@ -114,8 +146,12 @@ describe("ActorExecutionResolver", () => {
     const currentWorkspace = workspace();
     const address = createOfficeAddress("slack", "C123");
     recordPlatformChannelKind(currentWorkspace.office(address), "private_channel");
-    const resolver = new ActorExecutionResolver(undefined, currentWorkspace);
+    const resolver = new ActorExecutionResolver(undefined);
 
-    await expect(resolver.resolve({ userId: "U123", address })).resolves.toBeDefined();
+    await expect(
+      withAdmittedProjection(currentWorkspace, address, (projection) =>
+        resolver.resolve({ userId: "U123", address, projection }),
+      ),
+    ).resolves.toBeDefined();
   });
 });

@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-
 import "./observability/instrument.js";
+
+import { readOfficeSchedules } from "./events/registered-file.js";
 
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { scrubRunCredentials } from "./harness/execution-resolver.js";
 import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
+import { publicOfficeSnapshots } from "./office/public-snapshots.js";
+import { installSessionStorage } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
@@ -82,10 +85,16 @@ import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
+import { pinOperatorInstallation } from "./env-manifest.js";
+import { mutateOfficeSkill } from "./infrastructure/skill-tree.js";
+import { portalOfficeAccess } from "./office/portal-view.js";
+import { operatorInstallation } from "./office/operator-view.js";
+import { bindOperatorList } from "./office/operator-view.js";
 import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import {
   createOfficeAddress,
+  bindScheduleRecovery,
   createWorkspace,
   listRegisteredOffices,
   registeredSlackAddresses,
@@ -186,7 +195,21 @@ if (plan.mode === "slack") {
 }
 
 if (plan.mode === "office") {
-  process.exit(runOfficeCommand(plan.officeArgs ?? []));
+  try {
+    const stateDir = plan.stateDir;
+    process.exit(
+      runOfficeCommand(plan.officeArgs ?? [], () => {
+        const root = operatorInstallation(stateDir, pinOperatorInstallation);
+        try {
+          return bindOperatorList(root.readRegistry)();
+        } finally {
+          root.close();
+        }
+      }),
+    );
+  } catch (error) {
+    handleStartupError(error);
+  }
 }
 
 const httpIdleTimeoutMs = configureHttpDispatcher();
@@ -213,7 +236,12 @@ if (plan.mode === "onboard") {
     const onboarding = beginOnboarding(stateDir, plan.workingDir);
     try {
       ensureSecureStateDir(stateDir);
-      code = await runOnboardCommand(stateDir);
+      const root = operatorInstallation(stateDir, pinOperatorInstallation);
+      try {
+        code = await runOnboardCommand(stateDir, root.inspectSettings);
+      } finally {
+        root.close();
+      }
       if (code === 0) onboarding.recordFreshBaseline();
     } finally {
       onboarding.release();
@@ -423,9 +451,11 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
+const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
-const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"));
-const noticeTransports = noticeTransportRegistry(journal);
+const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"), officeRecords);
+const noticeTransports = noticeTransportRegistry(journal, officeRecords);
 const identity = createIdentity({
   evidence: (handle) => {
     for (const lookup of evidenceLookups) {
@@ -539,6 +569,7 @@ let slackStartupInspect: Parameters<BindNoticeTarget>[0] | undefined;
 let slackStartupTarget: ReturnType<BindNoticeTarget> | undefined;
 process.once("exit", () => journal.close());
 let connectPublic!: PublicConnection;
+let connectViewer!: PublicConnection;
 let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
@@ -577,7 +608,8 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     platformToolPackFactories: buildPlatformToolPackFactories(),
   },
   (install) => {
-    connectLive = (source) => {
+    connectLive = (native) => {
+      const source = { ...native, evidence: snapshots.nativeIngress(native.evidence) };
       evidenceLookups.push(source.evidence);
       nativeSources.push(source);
       if (source.recovery) noticeRoutes.push(source.recovery);
@@ -596,7 +628,9 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     };
   },
   (install) => {
-    connectPublic = (source) => install(source.lookup, journal.claimPublic);
+    connectViewer = (source) => install(source.lookup, journal.claimPublic, officeRecords);
+    connectPublic = (source) =>
+      install(snapshots.nativeIngress(source.lookup), journal.claimPublic, officeRecords);
   },
 );
 
@@ -633,6 +667,7 @@ if (hasSlack) {
       if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);
     },
     connectPublic,
+    installPublicVisibility: snapshots.installSlack,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
     workspace,
@@ -696,6 +731,7 @@ if (hasDiscord) {
 let receiveGithub: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
 if (githubPolicy && GITHUB_AGENT_TOKEN) {
   botsByPlatform.github = new GithubMessagingBot(handler, {
+    connectParticipation: snapshots.githubParticipation,
     installNoticeTarget: (bind) => {
       noticeTransports.install("github", bind);
     },
@@ -719,9 +755,14 @@ const webServer = LINK_PORT
           ? personalVault.handlePage(request)
           : Promise.resolve(new Response(null, { status: 404 })),
       sessionViewTokenStore,
-      sessionViewInteractive: { connectPublic, handler, botsByPlatform, runEvents },
+      sessionViewInteractive: { connectPublic: connectViewer, handler, botsByPlatform, runEvents },
       desktop: desktop ? { tokenStore: desktopTokenStore, desktop } : undefined,
       adminOptions: {
+        ...portalOfficeAccess(
+          workspace,
+          (bearer) => adminTokenStore.peek(bearer),
+          mutateOfficeSkill,
+        ),
         adminTokenStore,
         workspace,
         runtime: handler,
@@ -789,7 +830,10 @@ async function drainConversationWork(intakeStop: Promise<void>): Promise<void> {
   if (failures.length > 0) throw new AggregateError(failures, "Failed to drain conversation work");
 }
 
-eventScheduler = new EventScheduler(workspace, connectNotices);
+eventScheduler = new EventScheduler(
+  bindScheduleRecovery(workspace, readOfficeSchedules),
+  connectNotices,
+);
 const slackMessagingBot = botsByPlatform.slack as SlackMessagingBotClass | undefined;
 if (slackMessagingBot) {
   slackMessagingBot.setEventScheduler(eventScheduler);

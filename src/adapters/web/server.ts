@@ -12,7 +12,7 @@ import * as log from "../../log.js";
 import { OfficeEventStore } from "../../events/index.js";
 import type { EventScheduleSink } from "../../events/types.js";
 import { handleAdminRequest } from "./admin/portal.js";
-import type { AdminRuntimeBridge } from "./admin/types.js";
+import type { AdminRuntimeBridge, AdminServices } from "./admin/types.js";
 import type { InMemoryAdminTokenStore } from "./admin/portal.js";
 import { readRawBody, requestBaseUrl } from "./portal-shell.js";
 import { handleSessionViewRequest } from "./session-view/portal.js";
@@ -30,6 +30,8 @@ interface StartWebServerOptions {
   sessionViewTokenStore?: InMemorySessionViewTokenStore;
   sessionViewInteractive?: SessionViewInteractiveOptions;
   adminOptions?: {
+    readOffice: AdminServices["readOffice"];
+    mutateSkill: AdminServices["mutateSkill"];
     adminTokenStore: InMemoryAdminTokenStore;
     workspace: Workspace;
     runtime?: AdminRuntimeBridge;
@@ -93,6 +95,8 @@ export function startWebServer(options: StartWebServerOptions): Server {
           adminTokenStore: adminOptions.adminTokenStore,
           portalBaseUrl: resolveLinkBaseUrl() ?? undefined,
           workspace: adminOptions.workspace,
+          readOffice: adminOptions.readOffice,
+          mutateSkill: adminOptions.mutateSkill,
           eventStore: adminEventStore,
           runtime: adminOptions.runtime,
           botsByPlatform: adminOptions.botsByPlatform,

@@ -329,7 +329,7 @@ describe("loadGlobalSettings", () => {
     expect(config.sandbox?.memory).toBe("2g");
   });
 
-  test("mcp servers merge per key: conversation overrides or disables one, keeps the rest", () => {
+  test("office MCP entries remain stored but cannot add, replace or disable runner connections", () => {
     createGlobalSettingsFile(stateDir);
     updateGlobalSettings(stateDir, {
       mcpServers: {
@@ -346,10 +346,13 @@ describe("loadGlobalSettings", () => {
     });
 
     const config = resolveConversationSettings(conversation);
-    expect(config.mcpServers?.github?.disabled).toBe(true);
-    expect(config.mcpServers?.github?.env).toBeUndefined();
-    expect(config.mcpServers?.docs?.url).toBe("https://docs.example/mcp");
-    expect(config.mcpServers?.local?.command).toBe("./bin/local-mcp");
+    expect(config.mcpServers).toEqual({
+      github: { command: "npx", args: ["-y", "server-github"], env: { TOKEN: "t" } },
+      docs: { url: "https://docs.example/mcp" },
+    });
+    expect(
+      JSON.parse(readFileSync(conversationSettingsPath(conversation), "utf8")).mcpServers.local,
+    ).toEqual({ command: "./bin/local-mcp" });
   });
 
   test("conversation slack config overrides global reply mode", () => {

@@ -2,10 +2,26 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { renderEnvFile, runOnboardWizard } from "../cli/onboard.js";
+import { pinOperatorInstallation } from "../env-manifest.js";
+import { operatorInstallation } from "../office/operator-view.js";
+import { renderEnvFile, runOnboardWizard as onboard } from "../cli/onboard.js";
 import type { OnboardIo } from "../cli/types.js";
 import { slackAppManifest } from "../adapters/slack/app-config.js";
 import type { SlackAppApi } from "../adapters/slack/types.js";
+
+async function runOnboardWizard(
+  dir: string,
+  io: OnboardIo,
+  paths?: { envFilePath: string },
+  deps?: { slackApps: SlackAppApi },
+) {
+  const root = operatorInstallation(dir, pinOperatorInstallation);
+  try {
+    return await onboard(dir, root.inspectSettings, io, paths, deps);
+  } finally {
+    root.close();
+  }
+}
 
 let dir: string;
 

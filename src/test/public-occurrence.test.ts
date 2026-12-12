@@ -1,75 +1,21 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { createWorkspace } from "../office/index.js";
+import { materializeWorkspace } from "../office/projection.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi } from "vitest";
-import { connectPublicListener } from "../adapters/public-occurrence.js";
-import { bindPublicRun } from "../runtime/public-occurrence.js";
-import type { PublicInput } from "../runtime/types.js";
+import { publicOccurrenceFixture as fixture } from "./fixtures/public-occurrence.js";
 import type { PublicOccurrence } from "../adapters/types.js";
-import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
-
-function fixture(
-  claim: (key: string) => boolean = () => true,
-  platform: "slack" | "github" = "slack",
-) {
-  let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
-  const dispatched: RunSessionOptions[] = [];
-  const handles: PublicOccurrence[] = [];
-  const bot: MessagingBot = {
-    start: async () => {},
-    stop: async () => {},
-    postMessage: async () => "1",
-    updateMessage: async () => {},
-    conversationKindOf: () => "shared",
-    getMessagingInfo: () => ({ name: "slack", channels: [], users: [], formattingGuide: "" }),
-  };
-  const bind = connectPublicListener(
-    platform,
-    (source) =>
-      (reopen = bindPublicRun<PublicOccurrence>(
-        (handle) => {
-          handles.push(handle);
-          return source.lookup(handle);
-        },
-        async (turn) => {
-          dispatched.push(turn);
-        },
-        claim,
-        new Set(["triage"] as const),
-      )),
-    () => "T1",
-  );
-  const receipt = (office: string, thread: string) => {
-    const input: PublicInput = {
-      conversation: office,
-      thread,
-      occurrence: "9",
-      nativeId: "9",
-      actor: "actor-" + office,
-      text: office,
-      kind: "shared",
-      type: "message",
-      materialize: async () => [],
-      responder: {
-        respond: vi.fn(),
-        replaceResponse: vi.fn(),
-        respondDiagnostic: vi.fn(),
-        setTyping: vi.fn(),
-        setWorking: vi.fn(),
-        uploadFile: vi.fn(),
-        deleteResponse: vi.fn(),
-      } satisfies ConversationResponder,
-      bot,
-    };
-    return bind(input);
-  };
-  return { receipt, dispatched, handles, reopen };
-}
 test.each(["github", "slack"] as const)(
   "dispatched %s presentation follows verified office, not the supplied bot",
   async (platform) => {
-    const f = fixture(undefined, platform);
+    const f = fixture(undefined, undefined, "T1", undefined, platform);
     await f.receipt("GH_acme_widgets_17", "")();
     const info = f.dispatched[0]!.context.platform;
     if (platform === "slack") {
@@ -85,6 +31,60 @@ test.each(["github", "slack"] as const)(
     expect(info.diagnostics?.showUsageSummary).toBe(false);
   },
 );
+
+test("Sandbox sees only the verified copy for this work; invalidation fences launch and closing work removes it", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "verified-projection-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
+  mkdirSync(workspace.root);
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const info = vi.fn(async ({ channel }: { channel: string }) => ({
+    ok: true,
+    channel: {
+      id: channel,
+      context_team_id: "acme",
+      is_channel: true,
+      is_member: true,
+      is_private: false,
+    },
+  }));
+  const verifier = await slackPublicVisibility({
+    auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+    conversations: { info },
+  });
+  snapshots.installSlack(verifier);
+  const source = workspace.office({ platform: "slack", conversationId: "C-src" });
+  source.ensure();
+  writeFileSync(join(source.dir, "report"), "shared");
+  const owner = fixture(() => true, snapshots, "acme");
+  await owner.receipt("C-src", "1")();
+  expect(owner.dispatched).toHaveLength(1);
+  const foreign = fixture(() => true, snapshots, "other");
+  await foreign.receipt("C-src", "2")();
+  expect(foreign.dispatched).toHaveLength(0);
+  let copy = "";
+  await withAdmittedProjection(
+    workspace,
+    { platform: "slack", conversationId: "D-viewer" },
+    async (handle) => {
+      const plan = materializeWorkspace(handle);
+      const published = plan.mounts.find((m) => m.target === `/workspace/public/${source.key}`);
+      expect(published?.readOnly).toBe(true);
+      copy = published!.source;
+      expect(copy).not.toBe(source.dir);
+      writeFileSync(join(source.dir, "report"), "private change");
+      expect(readFileSync(join(copy, "report"), "utf8")).toBe("shared");
+      verifier.invalidate();
+      expect(() => materializeWorkspace(handle)).toThrow(/stale/i);
+    },
+    snapshots,
+  );
+  expect(existsSync(copy)).toBe(false);
+  expect(info).toHaveBeenCalledTimes(2);
+});
+
 test("a queued public occurrence rejects forged, retained, and cross-office handles", async () => {
   const { receipt, handles, dispatched, reopen } = fixture();
   const first = receipt("C1", "1"),
@@ -113,7 +113,7 @@ test("a new handle after restart cannot replay the native occurrence; a differen
 }) => {
   const root = mkdtempSync(join(tmpdir(), "public-run-"));
   const path = join(root, "turns.sqlite");
-  let journal = startTurnJournal(path);
+  let journal = startTurnJournal(path, connectOfficeRecords);
   onTestFinished(() => {
     journal.close();
     rmSync(root, { recursive: true, force: true });
@@ -122,7 +122,7 @@ test("a new handle after restart cannot replay the native occurrence; a differen
   await first.receipt("office-a", "1")();
   expect(first.dispatched).toHaveLength(1);
   journal.close();
-  journal = startTurnJournal(path);
+  journal = startTurnJournal(path, connectOfficeRecords);
   const restarted = fixture(journal.claimPublic);
   await restarted.receipt("office-a", "1")();
   await restarted.receipt("office-b", "1")();

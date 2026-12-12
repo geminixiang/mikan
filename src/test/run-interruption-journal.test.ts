@@ -1,10 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createIdentity } from "../identity/index.js";
 import { identityFixture } from "./identity-fixture.js";
+import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
+import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
+import { createWorkspace } from "../office/index.js";
+import { materializeWorkspace } from "../office/projection.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
 let root: string;
@@ -22,7 +26,16 @@ const receipt = Object.freeze({
 const journals: ReturnType<typeof startTurnJournal>[] = [];
 const path = () => join(root, "host.sqlite");
 function boot() {
-  const journal = startTurnJournal(path());
+  const dir = join(root, "workspace");
+  mkdirSync(dir, { recursive: true });
+  const journal = startTurnJournal(
+    path(),
+    storedOfficeRecords(
+      root,
+      installSessionStorage,
+      createWorkspace({ root: dir, stateDir: root }),
+    ),
+  );
   journals.push(journal);
   return journal;
 }
@@ -66,6 +79,84 @@ test.each(["settlement", "reset", "epoch"] as const)(
     expect(identity.isPersonal(restoreCause())).toBe(false);
   },
 );
+
+test.each(
+  [false, true].flatMap((recovered) =>
+    ["dm-a", "dm-b"].map((secondOffice) => ({ recovered, secondOffice })),
+  ),
+)(
+  "office operations follow only the executing work (recovered=$recovered, sibling=$secondOffice)",
+  async ({ recovered, secondOffice }) => {
+    const first = boot();
+    const a = first.start(receipt)!;
+    const b = first.start({ ...receipt, occurrenceId: "event-b", privateOfficeId: secondOffice })!;
+    if (recovered) first.close();
+    const [left, right] = recovered
+      ? boot()
+          .recover()
+          .toSorted((l, r) => l.anchor.occurrenceId.localeCompare(r.anchor.occurrenceId))
+      : [a, b];
+    let foreignProjection!: ReturnType<OfficeScope["workspaceProjection"]>;
+    let foreign!: OfficeScope;
+    let file!: ReturnType<OfficeScope["sessionStorage"]>;
+    let finish!: () => void;
+    const checked = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const firstDispatch = left!.withOffice(async (own) => {
+      expect(own.officeView()).toEqual({
+        address: { platform: "slack", conversationId: "dm-a" },
+        kind: "direct",
+      });
+      const projection = own.workspaceProjection();
+      foreignProjection = projection;
+      const plan = materializeWorkspace(projection);
+      expect(plan.mounts).toHaveLength(3);
+      expect(plan.mounts.map((m) => m.readOnly)).toEqual([false, true, true]);
+      file = own.sessionStorage();
+      expect(Reflect.ownKeys(file)).toEqual([]);
+      foreign = own;
+      await checked;
+      expect(own.workspaceProjection()).toBe(projection);
+      left!.settle();
+      expect(() => own.workspaceProjection()).toThrow();
+      expect(() => materializeWorkspace(projection)).toThrow();
+    });
+
+    try {
+      await right!.withOffice(async (other) => {
+        await expect(SessionStore.engineRegistration(file, secondOffice)).rejects.toThrow();
+        await expect(
+          SessionStore.whileCheckingInterruption(file, async () => {
+            throw new Error("foreign callback invoked");
+          }),
+        ).rejects.toThrow(/outside the admitted work/);
+        expect(() => materializeWorkspace(foreignProjection)).toThrow();
+        expect(() => materializeWorkspace({ ...other.workspaceProjection() })).toThrow();
+        expect(other.officeView().address.conversationId).toBe(secondOffice);
+        expect(() => Reflect.apply(other.officeView, undefined, [foreign])).toThrow();
+        expect(() => Reflect.apply(other.workspaceProjection, undefined, [foreign])).toThrow();
+        expect(Reflect.ownKeys(other.workspaceProjection())).toEqual([]);
+        expect(() => foreign.officeView()).toThrow();
+        expect(() => foreign.workspaceProjection()).toThrow();
+      });
+    } finally {
+      finish();
+      await firstDispatch;
+    }
+  },
+);
+
+test("replacing a pinned office root invalidates its projection before launch", async () => {
+  const work = boot().start(receipt)!;
+  await work.withOffice((scope) => {
+    const projection = scope.workspaceProjection();
+    const own = materializeWorkspace(projection).mounts[0]!.source;
+    renameSync(own, own + "-old");
+    mkdirSync(own);
+    expect(() => materializeWorkspace(projection)).toThrow();
+  });
+});
 
 test("start is durable before effects; each epoch claims once and fences earlier holders", () => {
   const first = boot();

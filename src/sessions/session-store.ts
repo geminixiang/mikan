@@ -36,6 +36,7 @@ import {
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Office } from "../office/types.js";
+type BoundSessionStorage = Readonly<Record<string, never>>;
 import type {
   AttachedSessionHarness,
   ChatHistoryMessageIdentity,
@@ -970,6 +971,30 @@ export function interruptedTranscripts(lookup: (ref: object) => Office | undefin
     }
   };
 }
+const sessionFiles = new AsyncLocalStorage<{
+  handle: BoundSessionStorage;
+  existing: (resetKey?: string, key?: string, work?: string) => string | undefined;
+  resetClaimed: boolean;
+}>();
+export function installSessionStorage<T>(
+  handle: BoundSessionStorage,
+  existing: (resetKey?: string, key?: string, work?: string) => string | undefined,
+  execute: () => T,
+): T {
+  return sessionFiles.run({ handle, existing, resetClaimed: false }, execute);
+}
+function sessionDatabase(
+  handle: BoundSessionStorage,
+  resetKey?: string,
+  key?: string,
+  work?: string,
+) {
+  const active = sessionFiles.getStore();
+  if (!active || active.handle !== handle)
+    throw new Error("Session storage is outside the admitted work");
+  return active.existing(resetKey, key, work);
+}
+
 export class SessionStore implements SessionInspection {
   private mcp: McpToolsResult | undefined;
   private mutationTail: Promise<void> = Promise.resolve();
@@ -984,17 +1009,19 @@ export class SessionStore implements SessionInspection {
   ) {}
 
   static open(office: Office, key: string): Promise<SessionStore> {
-    return SessionStore.openOrCreate(office, key, (storage) => createSession(storage, key));
+    return SessionStore.openOrCreate(office.sessionsPath, key, (storage) =>
+      createSession(storage, key),
+    );
   }
 
   private static async openOrCreate(
-    office: Office,
+    path: string,
     key: string,
     create: (
       storage: OfficeStorage,
     ) => Promise<{ conversation: Conversation; record: SessionIndexRecord }>,
   ): Promise<SessionStore> {
-    const storage = await OfficeStorage.acquire(office.sessionsPath);
+    const storage = await OfficeStorage.acquire(path);
     try {
       const session = (await lookupSession(storage, key)) ?? (await create(storage));
       storage.claimWriter(session.conversation.id, key);
@@ -1059,20 +1086,55 @@ export class SessionStore implements SessionInspection {
     return new SessionStore(storage, conversation, { id: randomUUID(), createdAt: Date.now() });
   }
 
-  static async whileCheckingInterruption(office: Office, run: () => Promise<void>) {
-    if (!existsSync(office.sessionsPath)) return;
-    const storage = await OfficeStorage.acquire(office.sessionsPath, true);
+  static bindReset(handle: BoundSessionStorage, key: string) {
+    if (typeof key !== "string" || !key) throw new Error("Reset requires the admitted session");
+    sessionDatabase(handle, key);
+    const binding = sessionFiles.getStore()!;
+    if (binding.resetClaimed) throw new Error("Reset already claimed");
+    binding.resetClaimed = true;
+    let used = false;
+    return async () => {
+      if (used) throw new Error("Reset already used");
+      used = true;
+      const path = sessionDatabase(handle, key);
+      if (!path) throw new Error("Missing reset admission");
+      const session = await SessionStore.openOrCreate(path, key, (storage) =>
+        createSession(storage, key),
+      );
+      try {
+        sessionDatabase(handle, key);
+        await session.reset();
+        await session.appendCustomEntry("mikan.chat_sync", { resetAt: new Date().toISOString() });
+      } finally {
+        await session.close();
+      }
+    };
+  }
+
+  static async whileCheckingInterruption(handle: BoundSessionStorage, run: () => Promise<void>) {
+    const path = sessionDatabase(handle);
+    if (!path) return;
+    const storage = await OfficeStorage.acquire(path, true);
     try {
+      sessionDatabase(handle);
       await run();
     } finally {
       await storage.release();
     }
   }
 
-  static async engineRegistration(office: Office, key: string, interruptedWork?: string) {
-    if (!existsSync(office.sessionsPath)) return undefined;
-    return withOfficeStorage(office, (storage) =>
-      storage.harness.commit(async (tx) => {
+  static async engineRegistration(
+    handle: BoundSessionStorage,
+    key: string,
+    interruptedWork?: string,
+  ) {
+    if (!key) throw new Error("Missing session key");
+    const path = sessionDatabase(handle, undefined, key, interruptedWork);
+    if (!path) return undefined;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      sessionDatabase(handle);
+      const registration = await storage.harness.commit(async (tx) => {
         const record = (await tx.doc(SessionIndexDoc)).sessions[key];
         if (!record) return undefined;
         const conversation = record.conversationId as ConversationId;
@@ -1082,10 +1144,36 @@ export class SessionStore implements SessionInspection {
         )
           return undefined;
         return { instance: record.instanceId ?? record.id, conversation };
-      }, context),
-    );
+      }, context);
+      sessionDatabase(handle);
+      return registration;
+    } finally {
+      await storage.release();
+    }
   }
 
+  static bindViewer(office: Office, key: string) {
+    async function instance() {
+      if (!existsSync(office.sessionsPath)) return undefined;
+      return withOfficeStorage(office, async (storage) => {
+        const row = (await storage.index())[key];
+        return row && (row.instanceId ?? row.id);
+      });
+    }
+    const captured = instance().catch(() => undefined);
+    async function current() {
+      const initial = await captured;
+      return initial !== undefined && initial === (await instance());
+    }
+    return {
+      current,
+      async inspect() {
+        if (!(await current())) return undefined;
+        const snapshot = await SessionStore.inspect(office, key);
+        return (await current()) ? snapshot : undefined;
+      },
+    };
+  }
   static async exists(office: Office, key: string): Promise<boolean> {
     if (!existsSync(office.sessionsPath)) return false;
     return withOfficeStorage(office, async (storage) => (await storage.index())[key] !== undefined);

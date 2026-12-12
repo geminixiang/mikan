@@ -1,5 +1,5 @@
 import type { PlatformName } from "../office/types.js";
-import type { PublicInput } from "./types.js";
+import type { ReceiptRun, PublicInput } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import type { RunSessionOptions } from "./types.js";
@@ -7,17 +7,61 @@ import type { RunSessionOptions } from "./types.js";
 export type PublicLookup<H> = (
   actual: H,
 ) => Readonly<PublicInput & { platform: PlatformName; installation: string }> | undefined;
+type Scope = Pick<ReceiptRun, "officeView" | "sessionStorage" | "workspaceProjection">;
+type ConnectResetOffice = (
+  lookup: (record: object) =>
+    | {
+        office: { platform: PlatformName; conversationId: string };
+        kind: "direct" | "shared";
+        resetKey?: string;
+        installation?: string;
+        sessionKey: string;
+      }
+    | undefined,
+) => <T>(record: object, consume: (scope: Scope) => Promise<T>) => Promise<T>;
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
     claim: (key: string) => boolean,
+    bindOffice?: ConnectResetOffice,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
 import { githubPresentation } from "./github-presentation.js";
+interface PublicReset {
+  connect: ConnectResetOffice;
+  run: (scope: Scope, key: string) => Promise<string>;
+}
+interface ResetDelivery {
+  actual: unknown;
+  facts: NonNullable<ReturnType<PublicLookup<unknown>>>;
+  sessionKey: string;
+  reset?: PublicReset;
+}
+async function resetPublicSession({ actual, facts, sessionKey, reset }: ResetDelivery) {
+  if (
+    !reset ||
+    !actual ||
+    typeof actual !== "object" ||
+    facts.kind !== "shared" ||
+    !facts.actor ||
+    !["message", "mention", "command", "private_command", "dm"].includes(facts.type)
+  )
+    return;
+  const registration = Object.freeze({
+    office: createOfficeAddress(facts.platform, facts.conversation),
+    kind: facts.kind,
+    installation: facts.installation,
+    resetKey: sessionKey,
+    sessionKey,
+  });
+  const enter = reset.connect((candidate) => (candidate === actual ? registration : undefined));
+  await facts.responder.respond(await enter(actual, (scope) => reset.run(scope, sessionKey)));
+}
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: (turn: RunSessionOptions) => Promise<void>,
   claim: (key: string) => boolean,
+  reset?: PublicReset,
   githubCapabilities?: ReadonlySet<string>,
 ) {
   return (actual: H) => {
@@ -59,6 +103,7 @@ export function bindPublicRun<H>(
           ? `slack:${conversation}:${occurrence}`
           : deliveryId;
       if (!claim(deliveryId)) return;
+      if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
       const attachments = (await facts.materialize()).map(({ name, workspaceFile }) => ({
         name,
         workspaceFile,
@@ -87,21 +132,28 @@ export function bindPublicRun<H>(
         text,
         attachments,
       };
-      await dispatch({
-        event,
-        bot,
-        context: {
-          address,
-          message,
-          responder,
-          platform:
-            platform === "github" && kind === "shared"
-              ? githubPresentation(address.conversationId, githubCapabilities)
-              : type === "session_view"
-                ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
-                : bot.getMessagingInfo(),
-        },
-      });
+      const deliver = (projection?: ReturnType<Scope["workspaceProjection"]>) =>
+        dispatch({
+          event,
+          bot,
+          context: {
+            address,
+            message: { ...message, projection },
+            responder,
+            platform:
+              platform === "github" && kind === "shared"
+                ? githubPresentation(address.conversationId, githubCapabilities)
+                : type === "session_view"
+                  ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
+                  : bot.getMessagingInfo(),
+          },
+        });
+      if (!reset) return type === "session_view" ? undefined : deliver();
+      if (!actual || typeof actual !== "object") return;
+      const installation = type === "session_view" ? undefined : facts.installation;
+      const registration = { office: address, kind, sessionKey, installation };
+      const enter = reset.connect((candidate) => (candidate === actual ? registration : undefined));
+      await enter(actual, (scope) => deliver(scope.workspaceProjection()));
     };
   };
 }

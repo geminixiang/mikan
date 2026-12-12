@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
-import { SessionStore } from "../sessions/session-store.js";
+import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
+import { storedOfficeRecords } from "../office/scope.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
 
 let dir: string;
 let office: Office;
@@ -37,6 +39,45 @@ async function contextText(key: string): Promise<string> {
 }
 
 describe("SessionStore", () => {
+  test("only the executing work can inspect the registered database", async () => {
+    const store = await SessionStore.open(office, "C1");
+    const expected = store.getSessionId();
+    await store.close();
+    const journal = startTurnJournal(
+      join(dir, "run.sqlite"),
+      storedOfficeRecords(office.workspace.stateDir, installSessionStorage),
+    );
+    try {
+      const work = journal.start({
+        platform: "slack",
+        installation: "acme",
+        privateOfficeId: "C1",
+        privatePeerId: "peer",
+        ownerUserId: "peer",
+        occurrenceId: "message",
+        replyThreadId: null,
+        encodedCause: "fixture",
+      })!;
+      const handle = await work.withOffice(async (scope) => {
+        const storage = scope.sessionStorage();
+        expect(Reflect.ownKeys(storage)).toEqual([]);
+        await expect(SessionStore.engineRegistration(storage, "C1")).resolves.toMatchObject({
+          instance: expected,
+        });
+        return storage;
+      });
+      await expect(SessionStore.engineRegistration(handle, "C1")).rejects.toThrow();
+    } finally {
+      journal.close();
+    }
+  });
+  test("a real office is not a work-bound session storage handle", async () => {
+    await (await SessionStore.open(office, "C1")).close();
+    await expect(
+      Reflect.apply(SessionStore.engineRegistration, SessionStore, [office, "C1"]),
+    ).rejects.toThrow();
+  });
+
   test("one private storage file holds the office's sessions", async () => {
     const channel = await SessionStore.open(office, "C1");
     const thread = await SessionStore.open(office, "C1:1000.1");

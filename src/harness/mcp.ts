@@ -127,11 +127,6 @@ function carriesCredential(entry: Record<string, unknown>): boolean {
   );
 }
 
-export function mcpCommandName(command: string): string {
-  const name = command.split(/[\\/]/).at(-1) ?? "";
-  return looksLikeToken(name) ? "<redacted>" : name;
-}
-
 export function splitCredentialedMcpServers(servers: Record<string, McpServerConfig>): {
   connected: Record<string, McpServerConfig>;
   inert: string[];

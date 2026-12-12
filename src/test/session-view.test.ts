@@ -125,16 +125,33 @@ describe("session view selection", () => {
     }
   });
 
-  test("can select another session of the office repeatedly", async () => {
+  test("a sibling session needs its own token even in the same office", async () => {
     await (await SessionStore.open(office, "D123")).close();
     await (await SessionStore.open(office, "D123:1000.0001")).close();
     const tokenStore = new InMemorySessionViewTokenStore();
     const token = viewToken(tokenStore);
 
-    expect(await requestSessionPage(tokenStore, token.token, "D123:1000.0001")).toBe(200);
-    expect(await requestSessionPage(tokenStore, token.token, "D123:1000.0001")).toBe(200);
+    const sibling = viewToken(tokenStore, "D123:1000.0001");
+    expect(await requestSessionPage(tokenStore, token.token, "D123:1000.0001")).toBe(400);
+    expect(await requestSessionPage(tokenStore, sibling.token, "D123")).toBe(400);
+    expect(await requestSessionPage(tokenStore, sibling.token, "D123:1000.0001")).toBe(200);
+    expect(tokenStore.peek(token.token)).not.toHaveProperty("office");
   });
 
+  test("reset revokes the old link even when the session key is reused", async () => {
+    const session = await SessionStore.open(office, "D123");
+    const tokens = new InMemorySessionViewTokenStore();
+    try {
+      const old = viewToken(tokens);
+      expect(await old.current()).toBe(true);
+      await session.reset();
+      expect(await requestSessionPage(tokens, old.token, "D123")).toBe(400);
+      const fresh = viewToken(tokens);
+      expect(await requestSessionPage(tokens, fresh.token, "D123")).toBe(200);
+    } finally {
+      await session.close();
+    }
+  });
   test("rejects a session the office does not have", async () => {
     await (await SessionStore.open(office, "D123")).close();
     const tokenStore = new InMemorySessionViewTokenStore();
@@ -151,7 +168,7 @@ describe("loadSessionViewModel", () => {
     await sessionManager.appendMessage(makeAssistantMessage("好的，我正在查看。"));
     await sessionManager.close();
 
-    const model = await loadSessionViewModel(office, "D123");
+    const model = await loadSessionViewModel(await SessionStore.inspect(office, "D123"), "D123");
 
     expect(model.title).toContain("Session");
     expect(model.items.map((item) => item.title)).toEqual(["User", "Assistant"]);
@@ -172,7 +189,7 @@ describe("loadSessionViewModel", () => {
     });
     await sessionManager.close();
 
-    const model = await loadSessionViewModel(office, "D123");
+    const model = await loadSessionViewModel(await SessionStore.inspect(office, "D123"), "D123");
 
     expect(model.items[0]?.body).toBe('before\n\n[toolCall] search\n{\n  "q": "raw"\n}\n\nafter');
   });

@@ -191,10 +191,18 @@ async function startBot(
   handler: MessagingEventHandler,
   workspace: Workspace,
   api: Partial<TelegramApi> = {},
+  routing?: {
+    connect: ReturnType<typeof receiptProbe>["connect"];
+    observed: (office: string, key: string) => void;
+  },
 ): Promise<StartedTelegramBot> {
   const client = new FakeTelegramClient(api);
   const bot = new TelegramMessagingBot(handler, {
-    connectPublic: publicTo(handler),
+    connectLive: routing?.connect,
+    connectPublic: publicTo(
+      handler,
+      routing ? { root: workspace.root, observed: routing.observed } : undefined,
+    ),
     token: "T",
     workspace,
     client,
@@ -301,20 +309,30 @@ describe("TelegramMessagingBot /new routing", () => {
   });
 
   test.each([
-    ["private", privateChat(123), "direct"],
+    ["private", privateChat(42), "direct"],
     ["group", groupChat(123), "shared"],
-  ])("routes %s /new through the command DM gate", async (_chatType, chat, conversationKind) => {
+  ])("binds %s /new through C1 admission", async (_chatType, chat, conversationKind) => {
     const handler = makeHandler();
-    const { bot, client } = await startBot(handler, workspace);
+    const probe = receiptProbe(workingDir);
+    const observed = vi.fn();
+    const { bot, client } = await startBot(
+      handler,
+      workspace,
+      {
+        sendMessage: vi.fn().mockResolvedValue(makeMessage()),
+        sendRichMessage: vi.fn().mockResolvedValue(makeMessage()),
+      },
+      { connect: probe.connect, observed },
+    );
 
     await client.deliverCommand("new", makeMessage({ chat, text: "/new" }));
 
     expect(handler.handleNewCommand).not.toHaveBeenCalled();
-    expect(handler.handleEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationKind, text: "/new" }),
-      bot,
-      expect.any(Object),
-    );
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(probe.commits).toHaveLength(conversationKind === "direct" ? 1 : 0);
+    if (conversationKind === "shared") expect(observed).toHaveBeenCalledWith("123", "123:100");
+    else expect(observed).not.toHaveBeenCalled();
+    await bot.stop();
   });
 });
 

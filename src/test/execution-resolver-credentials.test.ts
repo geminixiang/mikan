@@ -1,3 +1,4 @@
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +14,8 @@ vi.mock("../sandbox/container.js", () => ({
   },
 }));
 
-const { ActorExecutionResolver, scrubRunCredentials } =
-  await import("../harness/execution-resolver.js");
+const { ActorExecutionResolver } = await import("../sandbox/workspace-launch.js");
+const { scrubRunCredentials } = await import("../harness/execution-resolver.js");
 const { createOfficeAddress, createWorkspace, officeKey } = await import("../office/index.js");
 const { identityFixture } = await import("./identity-fixture.js");
 
@@ -40,11 +41,7 @@ describe("ActorExecutionResolver gives no run any credential", () => {
 
   afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
 
-  const resolver = () =>
-    new ActorExecutionResolver(
-      undefined,
-      createWorkspace({ root: join(stateDir, "workspace"), stateDir }),
-    );
+  const resolver = () => new ActorExecutionResolver(undefined);
   const owner = identityFixture().person("slack", "U1");
 
   test.each([
@@ -56,15 +53,21 @@ describe("ActorExecutionResolver gives no run any credential", () => {
   ])(
     "%s runs in the office container with no environment, despite legacy grants",
     async (_case, actor) => {
-      const decision = await resolver().resolve(actor);
-      decision.jobEnv();
+      await withAdmittedProjection(
+        createWorkspace({ root: join(stateDir, "workspace"), stateDir }),
+        actor.address,
+        async (projection) => {
+          const decision = await resolver().resolve({ ...actor, projection });
+          decision.jobEnv();
 
-      expect(executions).toEqual([
-        { container: `mikan-sandbox-${officeKey(actor.address)}`, env: undefined },
-        { container: `mikan-sandbox-${officeKey(actor.address)}`, env: undefined },
-      ]);
-      expect(existsSync(join(stateDir, "run-credentials"))).toBe(false);
-      decision.release();
+          expect(executions).toEqual([
+            { container: `mikan-sandbox-${officeKey(actor.address)}`, env: undefined },
+            { container: `mikan-sandbox-${officeKey(actor.address)}`, env: undefined },
+          ]);
+          expect(existsSync(join(stateDir, "run-credentials"))).toBe(false);
+          decision.release();
+        },
+      );
     },
   );
 

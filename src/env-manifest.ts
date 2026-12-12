@@ -12,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "./unknown-values.js";
 
 export function readEnv(name: string): string | undefined {
@@ -481,7 +481,8 @@ function readPrivateRecord(dir: PinnedDir, name: string): string | undefined {
   try {
     const stat = fstatSync(fd);
     const uid = ownUid();
-    if (!stat.isFile()) throw new Error(`Expected a regular file: ${join(dir.path, name)}`);
+    if (!stat.isFile() || stat.nlink !== 1)
+      throw new Error(`Expected a single regular file: ${join(dir.path, name)}`);
     if (uid !== undefined && stat.uid !== uid) {
       throw new Error(`${join(dir.path, name)} is not owned by this user`);
     }
@@ -495,6 +496,48 @@ function readPrivateRecord(dir: PinnedDir, name: string): string | undefined {
   } finally {
     closeSync(fd);
   }
+}
+
+export function pinOperatorInstallation(stateDir: string, settingsName: string) {
+  if (
+    !settingsName ||
+    settingsName === "." ||
+    settingsName === ".." ||
+    basename(settingsName) !== settingsName
+  )
+    throw new Error("Expected a settings filename");
+  if (ownUid() === undefined) throw new Error("Cannot verify the local operator UID");
+  assertTrustedAncestors(stateDir);
+  const dir = pinDir(stateDir);
+  let open = true;
+  function checkOwner() {
+    if (!open || fstatSync(dir.fd).uid !== ownUid())
+      throw new Error("Operator installation is not current");
+    assertUnmoved(dir);
+  }
+  return Object.freeze({
+    readRegistry() {
+      checkOwner();
+      return readPrivateRecord(dir, "office-registry.json");
+    },
+    inspectSettings() {
+      checkOwner();
+      const displayPath = join(dir.path, settingsName);
+      let stat;
+      try {
+        stat = lstatSync(pinnedPath(dir, settingsName));
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+      if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== ownUid()))
+        throw new Error("Unsafe operator settings file");
+      return Object.freeze({ exists: !!stat, displayPath });
+    },
+    close() {
+      if (open) closeSync(dir.fd);
+      open = false;
+    },
+  });
 }
 
 function publishNoReplace(dir: PinnedDir, name: string, content: string): void {

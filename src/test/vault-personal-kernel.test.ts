@@ -336,9 +336,7 @@ test("a retained action checks the executing task before claiming even an inert 
     };
     await a.configure(agent, context);
     await b.configure(agent, context);
-    const registered = await SessionStore.engineRegistration(office, "dm-one");
-    expect(registered).toBeDefined();
-    expect(f.work.attachEngine(registered!.instance, registered!.conversation)).toBe(true);
+    expect(f.work.attachEngine(aStore.getSessionId(), a.id)).toBe(true);
     const first = await a.submit(
       { type: "input", requestId: f.work.workId, content: "probe" },
       context,

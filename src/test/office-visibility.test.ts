@@ -1,13 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { materializeWorkspace } from "../office/projection.js";
+import type { WorkspaceProjection } from "../office/types.js";
+import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createGlobalSettingsFile, setOfficeVisibilityOverride } from "../settings/index.js";
-import {
-  recordPlatformChannelKind,
-  resolveOfficeVisibility,
-  resolveWorkspaceProjection,
-} from "../office/projection.js";
+import { recordPlatformChannelKind, resolveOfficeVisibility } from "../office/projection.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
 
@@ -89,79 +92,101 @@ describe("resolveOfficeVisibility", () => {
   });
 });
 
-describe("resolveWorkspaceProjection", () => {
-  test("a public office: own dir rw, other public offices ro, global knowledge rw", () => {
-    const own = office("C1", "public_channel");
-    const otherPublic = office("C2", "public_channel");
-    office("D1", "im");
-
-    const projection = resolveWorkspaceProjection(own);
-
-    expect(projection.visibility).toBe("public");
-    expect(projection.promptSources).toEqual({
-      conversationMemoryPath: own.memoryPath,
-      conversationSkillsDir: own.skillsDir,
-      globalMemoryPath: workspace.memoryPath,
-      globalSkillsDir: workspace.skillsDir,
-      globalKnowledgeReadOnly: undefined,
-    });
-    expect(projection.mounts).toEqual([
-      { source: own.dir, target: `/workspace/${own.key}` },
-      { source: workspace.memoryPath, target: "/workspace/MEMORY.md" },
-      { source: workspace.skillsDir, target: "/workspace/skills" },
-      { source: otherPublic.dir, target: `/workspace/public/${otherPublic.key}`, readOnly: true },
-    ]);
-  });
-
-  test("a private office: own dir rw, public offices ro, global knowledge ro", () => {
-    const own = office("D1", "im");
-    const pub = office("C1", "public_channel");
-    office("D2", "im");
-
-    const projection = resolveWorkspaceProjection(own);
-
-    expect(projection.visibility).toBe("private");
-    expect(projection.mounts).toEqual([
-      { source: own.dir, target: `/workspace/${own.key}` },
-      { source: workspace.memoryPath, target: "/workspace/MEMORY.md", readOnly: true },
-      { source: workspace.skillsDir, target: "/workspace/skills", readOnly: true },
-      { source: pub.dir, target: `/workspace/public/${pub.key}`, readOnly: true },
-    ]);
-    expect(projection.promptSources.globalKnowledgeReadOnly).toBe(true);
-  });
-
-  test("names only the conversations whose offices it can read", () => {
-    const own = office("D1", "im");
-    office("C1", "public_channel");
-    office("G1", "private_channel");
-    office("D2", "im");
-    const hidden = office("C2", "public_channel");
-    setOfficeVisibilityOverride(hidden, "private");
-
-    expect(resolveWorkspaceProjection(own).readableConversationIds).toEqual(["D1", "C1"]);
-  });
-
-  test("an office that becomes private leaves everyone else's public mounts", () => {
-    const own = office("D1", "im");
-    const pub = office("C1", "public_channel");
-    expect(resolveWorkspaceProjection(own).mounts.map((m) => m.target)).toContain(
-      `/workspace/public/${pub.key}`,
+describe("admitted workspace projection", () => {
+  test("a persisted public label alone never exposes another office's files", async () => {
+    const viewer = office("D-viewer", "im");
+    const other = office("C-legacy", "public_channel");
+    const projection = await withAdmittedProjection(workspace, viewer.address, async (handle) =>
+      materializeWorkspace(handle),
     );
 
-    setOfficeVisibilityOverride(pub, "private");
-    expect(resolveWorkspaceProjection(own).mounts.map((m) => m.target)).not.toContain(
-      `/workspace/public/${pub.key}`,
-    );
+    expect(projection.mounts.map((mount) => mount.source)).toContain(viewer.dir);
+    expect(projection.mounts.map((mount) => mount.source)).not.toContain(other.dir);
+    expect(projection.readableConversationIds).not.toContain("C-legacy");
   });
 
-  test("a retired full override never mounts the workspace root", () => {
+  test.each(["shared", "direct"])(
+    "%s work sees its office and verified public copies, with installation knowledge read-only",
+    async (kind) => {
+      const own = office(
+        kind === "direct" ? "D1" : "C1",
+        kind === "direct" ? "im" : "public_channel",
+      );
+      const publicSource = office("C2", "public_channel"),
+        privateSource = office("G2", "private_channel"),
+        hidden = office("C3", "public_channel");
+      setOfficeVisibilityOverride(hidden, "private");
+      const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+      const verifier = await slackPublicVisibility({
+        auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+        conversations: {
+          info: async ({ channel }) => ({
+            ok: true,
+            channel: {
+              id: channel,
+              context_team_id: "acme",
+              is_channel: true,
+              is_private: channel === "G2",
+              is_member: true,
+            },
+          }),
+        },
+      });
+      snapshots.installSlack(verifier);
+      const ingress = publicOccurrenceFixture(() => true, snapshots, "acme");
+      for (const source of [publicSource, privateSource, hidden])
+        await ingress.receipt(source.address.conversationId, "1")();
+      const check = async (handle: WorkspaceProjection) => {
+        const plan = materializeWorkspace(handle);
+        expect(plan.address).toEqual(own.address);
+        expect(plan.mounts.slice(0, 3)).toEqual([
+          { source: own.dir, target: `/workspace/${own.key}`, readOnly: false },
+          { source: workspace.memoryPath, target: "/workspace/MEMORY.md", readOnly: true },
+          { source: workspace.skillsDir, target: "/workspace/skills", readOnly: true },
+        ]);
+        expect(plan.readableConversationIds).toEqual([own.address.conversationId, "C2"]);
+        expect(plan.mounts.slice(3)).toEqual([
+          expect.objectContaining({
+            target: `/workspace/public/${publicSource.key}`,
+            readOnly: true,
+          }),
+        ]);
+        expect(plan.mounts[3]?.source).not.toBe(publicSource.dir);
+        setOfficeVisibilityOverride(publicSource, "private");
+        expect(() => materializeWorkspace(handle)).toThrow(/stale/i);
+      };
+      if (kind === "direct") await withAdmittedProjection(workspace, own.address, check, snapshots);
+      else {
+        const viewer = publicOccurrenceFixture(
+          () => true,
+          snapshots,
+          "acme",
+          (turn) => check(turn.context.message.projection!),
+        );
+        await viewer.receipt(own.address.conversationId, "2")();
+        expect(viewer.dispatched).toHaveLength(1);
+      }
+      await withAdmittedProjection(
+        workspace,
+        own.address,
+        async (handle) => {
+          expect(materializeWorkspace(handle).readableConversationIds).not.toContain("C2");
+        },
+        kind === "direct" ? snapshots : undefined,
+      );
+    },
+  );
+
+  test("a retired full override never mounts the workspace root", async () => {
     const own = office("D1", "im");
     writeFileSync(
       join(own.stateDir, "settings.json"),
       JSON.stringify({ sandbox: { workspace: { doorPolicy: "trusted", layout: "full" } } }),
     );
-    const projection = resolveWorkspaceProjection(own);
+    const projection = await withAdmittedProjection(workspace, own.address, async (handle) =>
+      materializeWorkspace(handle),
+    );
     expect(projection.mounts.some((mount) => mount.source === workspace.root)).toBe(false);
-    expect(projection.visibility).toBe("private");
+    expect(projection.readableConversationIds).toEqual([own.address.conversationId]);
   });
 });

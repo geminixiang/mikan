@@ -1,7 +1,10 @@
+import { bindScheduleRecovery } from "../office/index.js";
+import { readOfficeSchedules } from "../events/registered-file.js";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect, onTestFinished, vi } from "vitest";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { createWorkspace } from "../office/index.js";
@@ -22,8 +25,8 @@ function fixture() {
   });
   function boot(ready = true) {
     close();
-    const journal = startTurnJournal(join(root, "journal.sqlite")),
-      ports = noticeTransportRegistry(journal);
+    const journal = startTurnJournal(join(root, "journal.sqlite"), connectOfficeRecords),
+      ports = noticeTransportRegistry(journal, connectOfficeRecords);
     const queue: (() => Promise<void>)[] = [];
     ports.install(
       "slack",
@@ -46,7 +49,10 @@ function fixture() {
       });
     const startTransport = () => ports.ready("slack", connect);
     if (ready) void startTransport();
-    const scheduler = new EventScheduler(workspace, connect),
+    const scheduler = new EventScheduler(
+        bindScheduleRecovery(workspace, readOfficeSchedules),
+        connect,
+      ),
       jobs = new BackgroundJobs(workspace, connect);
     close = () => {
       scheduler.stop();

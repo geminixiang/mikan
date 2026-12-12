@@ -68,6 +68,7 @@ export interface CommandServices {
 }
 
 export interface CommandContext {
+  projection?: ConversationContext["message"]["projection"];
   resetCurrentSession?: () => Promise<void>;
   bot: MessagingBot;
   responder: ConversationContext["responder"];

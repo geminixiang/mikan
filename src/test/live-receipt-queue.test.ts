@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { createWorkspace } from "../office/index.js";
 import { publishReceiptFiles } from "../office/receipt-files.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { createIdentity } from "../identity/index.js";
@@ -17,7 +19,10 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   onTestFinished,
 }) => {
   const dir = mkdtempSync(join(tmpdir(), "mikan-receipt-"));
-  const journal = startTurnJournal(join(dir, "turns.sqlite"));
+  const journal = startTurnJournal(
+    join(dir, "turns.sqlite"),
+    storedOfficeRecords(join(dir, "state"), installSessionStorage),
+  );
   onTestFinished(() => {
     journal.close();
     rmSync(dir, { force: true, recursive: true });

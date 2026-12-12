@@ -5,10 +5,11 @@ import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
 import { createIdentity } from "../../identity/index.js";
 import type { ReceiptRun } from "../../runtime/types.js";
 import { mountLiveReceipts } from "../../runtime/live-receipts.js";
+import { connectOfficeRecords } from "../../office/scope.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
 export async function privateReceiptFixture(dir: string) {
-  const journal = startTurnJournal(join(dir, "receipt.sqlite"));
+  const journal = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
   let deliver!: (args: SlackSocketEventArgs) => unknown;
   let commit!: () => Promise<void>;
   let actual!: ReceiptRun;

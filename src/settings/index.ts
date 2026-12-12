@@ -278,18 +278,19 @@ export function setSlackConversationAutoReply(office: Office, mode: SlackAutoRep
   }));
 }
 
+export function officeSettingsOverrides(office: Office): Partial<AgentConfig> {
+  return normalizeSettingsConfig(loadSettingsFile(conversationSettingsPath(office)) ?? {});
+}
+
 export function resolveConversationSettings(office: Office): AgentConfig {
   const globalConfig = loadRawGlobalSettings(office.workspace.stateDir);
-  const conversationConfig = normalizeSettingsConfig(
-    loadSettingsFile(conversationSettingsPath(office)) ?? {},
-  );
-  const mcpServers = { ...globalConfig.mcpServers, ...conversationConfig.mcpServers };
+  const conversationConfig = officeSettingsOverrides(office);
   const sandbox = mergeSandboxSettings(globalConfig.sandbox, conversationConfig.sandbox);
   return toAgentConfig({
     ...globalConfig,
     ...conversationConfig,
     sandbox,
-    ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+    mcpServers: globalConfig.mcpServers,
   });
 }
 
@@ -393,10 +394,14 @@ export function updateConversationSettings(office: Office, patch: Partial<AgentC
   );
 }
 
+export function officeSkillPatterns(office: Office): string[] {
+  return loadSettingsFile(conversationSettingsPath(office))?.skills ?? [];
+}
+
 export function loadSkillPatterns(office: Office): SkillPatterns {
   return {
     global: loadSettingsFile(globalSettingsPath(office.workspace.stateDir))?.skills ?? [],
-    conversation: loadSettingsFile(conversationSettingsPath(office))?.skills ?? [],
+    conversation: officeSkillPatterns(office),
   };
 }
 

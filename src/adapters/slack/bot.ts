@@ -16,7 +16,7 @@ import type {
   MessagingInfo,
 } from "../../runtime/types.js";
 import type { ConversationKind, OfficeAddress, PublishedAttachment } from "../../office/types.js";
-import { createOfficeAddress, listRegisteredOffices } from "../../office/index.js";
+import { createOfficeAddress } from "../../office/index.js";
 import type { Office, Workspace, PlatformChannelKind } from "../../office/types.js";
 import { COMMAND_MANIFEST } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
@@ -53,7 +53,7 @@ import {
   withRetry,
 } from "../shared.js";
 import { matchMagicWord, processMessageIntake } from "../intake.js";
-import { readPlatformChannelKind, recordPlatformChannelKind } from "../../office/projection.js";
+import { slackPublicVisibility } from "./public-visibility.js";
 import { createSlackResponder } from "./context.js";
 import {
   isSlackThreadSessionKey,
@@ -229,6 +229,8 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
+  readonly #installVisibility: SlackMessagingBotOptions["installPublicVisibility"];
+  #visibility?: Awaited<ReturnType<typeof slackPublicVisibility>>;
   readonly #connectLive: SlackMessagingBotOptions["connectLive"];
   private workspace: Workspace;
   private botToken: string;
@@ -282,6 +284,7 @@ export class SlackMessagingBot implements MessagingBot {
       : undefined;
     this.handler = handler;
     this.#connectLive = config.connectLive;
+    this.#installVisibility = config.installPublicVisibility;
     this.workspace = config.workspace;
     this.botToken = config.botToken;
     this.fetchFn = config.fetch ?? ((input, init) => fetch(input, init));
@@ -321,7 +324,6 @@ export class SlackMessagingBot implements MessagingBot {
     await Promise.all([this.fetchUsers(), this.fetchChannels()]);
     if (this.stopped) return;
     log.logInfo(`Loaded ${this.channels.size} channels, ${this.users.size} users`);
-    this.backfillChannelKinds();
 
     await this.setupEventHandlers();
 
@@ -341,6 +343,7 @@ export class SlackMessagingBot implements MessagingBot {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.#visibility?.connection(false);
     try {
       await this.socketClient.disconnect();
     } finally {
@@ -699,24 +702,6 @@ export class SlackMessagingBot implements MessagingBot {
     return undefined;
   }
 
-  private backfillChannelKinds(): void {
-    let recorded = 0;
-    for (const record of listRegisteredOffices(this.workspace.stateDir)) {
-      if (record.platform !== "slack") continue;
-      const kind = this.channelKindFor(record.conversationId);
-      if (!kind) continue;
-      try {
-        const office = this.workspace.office(record);
-        if (readPlatformChannelKind(office) === kind) continue;
-        recordPlatformChannelKind(office, kind);
-        recorded++;
-      } catch (err) {
-        log.logWarning("Failed to backfill Slack channel kind", String(err));
-      }
-    }
-    if (recorded > 0) log.logInfo(`Recorded channel kind for ${recorded} Slack offices`);
-  }
-
   private processSlackMessageIntake(options: {
     event: SlackEvent;
     attachmentsPromise: Promise<PublishedAttachment[]>;
@@ -726,14 +711,6 @@ export class SlackMessagingBot implements MessagingBot {
     magicWordAddressed: boolean;
     settle: () => void;
   }): Promise<void> {
-    const kind = this.channelKindFor(options.event.address.conversationId);
-    if (kind) {
-      try {
-        recordPlatformChannelKind(this.workspace.office(options.event.address), kind);
-      } catch (err) {
-        log.logWarning("Failed to record Slack channel kind", String(err));
-      }
-    }
     const absorbAttachmentFailure = () => {
       void options.attachmentsPromise.catch((err) => {
         log.logWarning("Failed to log Slack message", String(err));
@@ -916,16 +893,25 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   private async setupEventHandlers(): Promise<void> {
+    if (this.#installVisibility) {
+      this.#visibility = await slackPublicVisibility(this.webClient, {
+        installation: this.teamId,
+        channels: this.channels,
+      });
+      this.#installVisibility(this.#visibility);
+    }
     this.socketClient.on("error", (err: unknown) => {
       log.logWarning("Slack socket error", err ? String(err) : "");
     });
     let connectionLostAt: number | undefined;
     this.socketClient.on("close", () => {
       if (this.stopped || connectionLostAt !== undefined) return;
+      this.#visibility?.connection(false);
       connectionLostAt = Date.now();
       log.logWarning("Slack connection lost; reconnecting");
     });
     this.socketClient.on("connected", () => {
+      this.#visibility?.connection(true);
       if (connectionLostAt === undefined) return;
       const seconds = Math.round((Date.now() - connectionLostAt) / 1000);
       connectionLostAt = undefined;
@@ -943,9 +929,31 @@ export class SlackMessagingBot implements MessagingBot {
             await payload.ack();
             return;
           }
+          if (event === "message" && isRecord(payload.event) && payload.event.subtype)
+            this.#visibility?.invalidate();
           await handle(withLoggedAck(event, payload));
         }),
       );
+    if (this.#visibility)
+      for (const event of [
+        "member_joined_channel",
+        "member_left_channel",
+        "channel_archive",
+        "channel_unarchive",
+        "channel_deleted",
+        "channel_id_changed",
+        "channel_shared",
+        "channel_unshared",
+        "channel_left",
+        "group_left",
+        "channel_rename",
+        "channel_convert_to_private",
+        "channel_convert_to_public",
+      ])
+        on(event, ({ ack }) => {
+          this.#visibility?.invalidate();
+          return ack();
+        });
     on("app_mention", (payload) => this.#handleMessageEvent(payload));
     if (this.#connectLive) {
       await this.#connectLive(
@@ -1063,6 +1071,13 @@ export class SlackMessagingBot implements MessagingBot {
     const receipts = this.receipts(input.channel);
     if (input.kind === "join") {
       this.readHistoryOnJoin(input.channel, input.ts);
+      receipts.finish(input.id, "record");
+      return;
+    }
+    if (
+      input.text.trim() === "/new" &&
+      (input.delivery !== "live" || input.authority !== "own_message")
+    ) {
       receipts.finish(input.id, "record");
       return;
     }
@@ -1752,6 +1767,7 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   private async fetchChannels(): Promise<void> {
+    this.channels.clear();
     let cursor: string | undefined;
     do {
       const result = await this.webClient.conversations.list({

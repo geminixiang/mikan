@@ -1,3 +1,5 @@
+import { bindScheduleRecovery } from "../office/index.js";
+import { readOfficeSchedules } from "../events/registered-file.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,6 +7,7 @@ import { expect, test, vi } from "vitest";
 import { createWorkspace } from "../office/index.js";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { EventScheduler } from "../events/scheduler.js";
@@ -22,8 +25,8 @@ test("the scheduler runs its stored occurrence and replies through the original 
   const queues: (() => Promise<void>)[] = [],
     replies = vi.fn(),
     messages: ConversationMessage[] = [];
-  const journal = startTurnJournal(join(dir, "journal.sqlite"));
-  const ports = noticeTransportRegistry(journal);
+  const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
+  const ports = noticeTransportRegistry(journal, connectOfficeRecords);
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;
@@ -64,7 +67,10 @@ test("the scheduler runs its stored occurrence and replies through the original 
     }),
   });
   await ports.ready("slack", connect);
-  const scheduler = new EventScheduler(workspace, connect);
+  const scheduler = new EventScheduler(
+    bindScheduleRecovery(workspace, readOfficeSchedules),
+    connect,
+  );
   onTestFinished(async () => {
     scheduler.stop();
     await runtime.shutdown();

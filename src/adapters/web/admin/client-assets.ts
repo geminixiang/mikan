@@ -1,6 +1,6 @@
 import { THINKING_LEVELS } from "../../../settings/index.js";
 
-export const adminViewFunctionsScript = `    let activeConversationKey = defaultConversationKey;
+export const adminViewFunctionsScript = `    const activeConversationKey = defaultConversationKey;
     function scopeOf(key) {
       const sep = key.indexOf(':');
       return { platform: key.slice(0, sep), conversationId: key.slice(sep + 1) };
@@ -14,13 +14,6 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
       const scope = scopeOf(activeConversationKey);
       return { conversationId: scope.conversationId, platform: scope.platform };
     }
-    let availableModels = [];
-    let modelsLoaded = false;
-    let mcpPresets = [];
-    let mcpServersByScope = { conversation: {}, global: {} };
-    let pendingMcpInstall = null;
-
-
     function escHtml(str) {
       return String(str).replace(/[&<>"']/g, (c) => (
         {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]
@@ -45,13 +38,6 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
         case 'delete-event':
           void deleteEvent(target.dataset.eventName || '', target);
           break;
-        case 'select-conversation':
-          setActiveConversation(target.dataset.conversationId || '');
-          switchTab('conversation');
-          break;
-        case 'toggle-timeline-filter':
-          toggleTimelineFilter(target.dataset.filterKey || '');
-          break;
       }
     });
     async function apiGet(path) {
@@ -71,16 +57,6 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
       if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
       return data;
     }
-    async function loadModels() {
-      try {
-        const data = await apiGet('/admin/api/models');
-        availableModels = Array.isArray(data.models) ? data.models : [];
-      } catch (err) {
-        availableModels = [];
-      } finally {
-        modelsLoaded = true;
-      }
-    }
     function modelRef(provider, model) {
       return provider && model ? provider + '/' + model : '';
     }
@@ -89,72 +65,13 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
       if (slash <= 0 || slash === value.length - 1) return { provider: '', model: '' };
       return { provider: value.slice(0, slash), model: value.slice(slash + 1) };
     }
-    function renderModelOptions(currentProvider, currentModel) {
-      const current = modelRef(currentProvider, currentModel);
-      const seen = new Set();
-      const groups = {
-        available: [],
-        unverified: [],
-      };
-      if (current) {
-        seen.add(current);
-        groups.available.push('<option value="' + escAttr(current) + '">' + escHtml(current + ' (current)') + '</option>');
-      }
-      for (const model of availableModels) {
-        const ref = modelRef(model.provider, model.id);
-        if (!ref || seen.has(ref)) continue;
-        seen.add(ref);
-        const details = [model.name && model.name !== model.id ? model.name : '', model.reasoning ? 'thinking' : '', Array.isArray(model.input) && model.input.includes('image') ? 'image' : '']
-          .filter(Boolean)
-          .join(' · ');
-        const option = '<option value="' + escAttr(ref) + '">' + escHtml(details ? ref + ' — ' + details : ref) + '</option>';
-        if (model.status === 'unverified') groups.unverified.push(option);
-        else groups.available.push(option);
-      }
-      const sections = [];
-      if (groups.available.length > 0) sections.push('<optgroup label="Available">' + groups.available.join('') + '</optgroup>');
-      if (groups.unverified.length > 0) sections.push('<optgroup label="Configured but unverified">' + groups.unverified.join('') + '</optgroup>');
-      if (sections.length === 0) {
-        return '<option value="">No available models</option>';
-      }
-      return sections.join('');
-    }
-
-
-    const scopeBtns = document.querySelectorAll('.rail-scope-btn');
-    const tabPanels = document.querySelectorAll('.tab-panel');
     const railNavConversation = document.getElementById('rail-nav-conversation');
-    const railNavGlobal = document.getElementById('rail-nav-global');
-
-    function switchTab(tabId) {
-      scopeBtns.forEach((btn) => {
-        const active = btn.dataset.tab === tabId;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-selected', active ? 'true' : 'false');
-      });
-      tabPanels.forEach((panel) => panel.classList.toggle('active', panel.id === 'panel-' + tabId));
-      railNavConversation.hidden = tabId !== 'conversation';
-      railNavGlobal.hidden = tabId !== 'global';
-      if (tabId === 'global') initGlobal();
-      const firstPane = (tabId === 'global' ? railNavGlobal : railNavConversation).querySelector('.rail-link');
-      if (firstPane) selectPane(tabId, firstPane.dataset.pane);
-    }
-    scopeBtns.forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
-
-
     function paneLoader(key) {
       switch (key) {
         case 'settings': return loadSettings;
         case 'workspace': return loadWorkspace;
         case 'skills': return loadSkills;
-        case 'mcp': return loadMcpServers;
         case 'events': return loadConversationEvents;
-        case 'g-overview': return loadAllConversations;
-        case 'g-usage': return loadTokenUsage;
-        case 'g-settings': return loadGlobalSettings;
-        case 'g-mcp': return loadMcpServers;
-        case 'g-skills': return loadGlobalSkills;
-        case 'g-events': return loadEvents;
         default: return undefined;
       }
     }
@@ -169,8 +86,8 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
     }
 
     function selectPane(scope, key) {
-      const nav = scope === 'global' ? railNavGlobal : railNavConversation;
-      const panel = document.getElementById(scope === 'global' ? 'panel-global' : 'panel-conversation');
+      const nav = railNavConversation;
+      const panel = document.getElementById('panel-conversation');
       nav.querySelectorAll('.rail-link').forEach((btn) => {
         const active = btn.dataset.pane === key;
         btn.classList.toggle('active', active);
@@ -194,40 +111,10 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
     }
 
 
-    async function initConvSwitcher() {
-      const sel = document.getElementById('conv-switcher');
-      try {
-        const data = await apiGet('/admin/api/conversations');
-        sel.innerHTML = data.conversations.map((c) => {
-          const key = c.platform + ':' + c.conversationId;
-          const label = (c.label || c.conversationId) + (c.running ? ' (running)' : '');
-          const selected = key === defaultConversationKey ? ' selected' : '';
-          return '<option value="' + escAttr(key) + '"' + selected + '>' + escHtml(label) + '</option>';
-        }).join('');
-        sel.addEventListener('change', () => setActiveConversation(sel.value));
-      } catch (err) {
-      }
-    }
-
-    function setActiveConversation(key) {
-      activeConversationKey = key;
-      const sel = document.getElementById('conv-switcher');
-      if (sel && sel.value !== key) sel.value = key;
-      const activeLink = railNavConversation.querySelector('.rail-link.active');
-      ['settings', 'workspace', 'skills', 'mcp', 'events'].forEach((key) => paneLoaded.delete(key));
-      if (activeLink) ensurePaneLoaded(activeLink.dataset.pane);
-      openLogin(true);
-      openSessionView(true);
-    }
-
-
     const loadSettings = () => loadSettingsPanel('settings-content', () => '/admin/api/conversation-state?' + scopeQuery(), renderSettings);
-    const loadGlobalSettings = () => loadSettingsPanel('global-settings-content', () => '/admin/api/settings/global', renderGlobalSettings);
-
     async function loadSettingsPanel(id, path, render) {
       const container = document.getElementById(id);
       container.innerHTML = '<div class="loading-msg">Loading…</div>';
-      if (!modelsLoaded) await loadModels();
       try {
         const data = await apiGet(path());
         container.innerHTML = render(data);
@@ -256,21 +143,16 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
     function renderSettings(data) {
       const thinkingOpts = renderThinkingOptions(data.thinkingLevel);
       const replyModeOpts = renderReplyOptions(data.slack);
-      const globalReplyMode = (data.slack && data.slack.globalReplyMode) || 'top-level';
-      const globalModel = [data.globalProvider, data.globalModel].filter(Boolean).join('/');
-      const globalModelLabel = globalModel + (data.globalThinkingLevel ? ':' + data.globalThinkingLevel : '');
       return [
         '<div class="config-grid">',
           renderConfigCard('Model', [
-            '<div class="config-row config-row-stack"><label>Model</label><select id="m-model-ref">' + renderModelOptions(data.provider, data.model) + '</select></div>',
+            '<div class="config-row config-row-stack"><label>Model</label><input id="m-model-ref" placeholder="provider/model" value="' + escAttr(modelRef(data.provider,data.model)) + '"></div>',
             '<div class="config-row"><label>Thinking</label><select id="m-thinking">' + thinkingOpts + '</select></div>',
-            '<p class="muted-note">Global default: ' + escHtml(globalModelLabel) + '</p>',
           ].join(''), 'saveModel', 'Save model', 'model-save-result'),
 
           renderVisibilityCard(data),
           renderConfigCard('Slack', [
             '<div class="config-row"><label>Reply mode</label><select id="m-slack-reply-mode">' + replyModeOpts + '</select></div>',
-            '<p class="muted-note">Global default: ' + escHtml(globalReplyMode) + '</p>',
           ].join(''), 'saveSlack', 'Save Slack', 'slack-save-result'),
         '</div>',
       ].join('');
@@ -392,364 +274,6 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
       }
     }
 
-
-    async function loadScopePanels(prefix, endpoint, render) {
-      const convEl = document.getElementById(prefix + '-conv-content');
-      const globalEl = document.getElementById(prefix + '-global-content');
-      if (convEl) convEl.innerHTML = '<div class="loading-msg">Loading…</div>';
-      if (globalEl) globalEl.innerHTML = '<div class="loading-msg">Loading…</div>';
-      try {
-        const data = await apiGet('/admin/api/' + endpoint + '?' + scopeQuery());
-        render(data, convEl, globalEl);
-      } catch (err) {
-        if (convEl) convEl.innerHTML = '<div class="err-msg">' + escHtml(err.message) + '</div>';
-        if (globalEl) globalEl.innerHTML = '<div class="err-msg">' + escHtml(err.message) + '</div>';
-      }
-    }
-
-
-    function mcpMessage(scope, text, kind) {
-      const el = document.getElementById(scope === 'global' ? 'mcp-global-msg' : 'mcp-conv-msg');
-      if (!el) return;
-      el.style.display = 'block';
-      el.className = 'status-msg status-msg-' + kind;
-      el.textContent = text;
-    }
-
-    function mcpTransport(server) {
-      return server.command
-        ? server.command + (server.args && server.args.length ? ' ' + server.args.join(' ') : '')
-        : (server.url || '');
-    }
-
-    function renderMcpServer(scope, name, server) {
-      const transport = (server.command ? 'stdio: ' : 'http: ') + mcpTransport(server);
-      const keys = [];
-      if (server.envKeys && server.envKeys.length) keys.push('env: ' + server.envKeys.join(', '));
-      if (server.headerKeys && server.headerKeys.length) keys.push('headers: ' + server.headerKeys.join(', '));
-      return '<article class="mcp-preset mcp-installed-card">' +
-        '<div class="mcp-preset-top">' +
-          '<span class="mcp-preset-category">' + (server.command ? 'STDIO' : 'HTTP') + '</span>' +
-          (server.inert ? '<span class="mcp-badge mcp-badge-warn">inert</span>' : server.disabled ? '<span class="mcp-badge mcp-badge-warn">disabled</span>' : '<span class="mcp-badge mcp-badge-ok">enabled</span>') +
-        '</div>' +
-        '<h3>' + escHtml(name) + '</h3>' +
-        (server.inert ? '<p class="mcp-preset-meta">inert in 2.0: shared credentials are not supported; use per-person OpenConnector</p>' : '') +
-        '<p class="mcp-preset-meta mcp-installed-transport">' + escHtml(transport) + '</p>' +
-        (keys.length ? '<div class="mcp-preset-meta">' + escHtml(keys.join(' · ')) + '</div>' : '') +
-        '<div class="mcp-preset-actions">' +
-          '<button class="mcp-btn" data-mcp-action="test" data-mcp-scope="' + scope + '" data-mcp-name="' + escAttr(name) + '">Test</button>' +
-          '<button class="mcp-btn" data-mcp-action="toggle" data-mcp-scope="' + scope + '" data-mcp-name="' + escAttr(name) + '">' + (server.disabled ? 'Enable' : 'Disable') + '</button>' +
-          '<button class="mcp-btn mcp-btn-danger" data-mcp-action="remove" data-mcp-scope="' + scope + '" data-mcp-name="' + escAttr(name) + '">Remove</button>' +
-        '</div>' +
-      '</article>';
-    }
-
-    function renderMcpPreset(scope, preset, servers) {
-      const installed = Boolean(servers[preset.serverName]);
-      const transport = preset.server.command ? 'Runs on host' : 'Remote service';
-      return '<article class="mcp-preset">' +
-        '<div class="mcp-preset-top">' +
-          '<span class="mcp-preset-category">' + escHtml(preset.category) + '</span>' +
-          (installed ? '<span class="mcp-badge mcp-badge-ok">Installed here</span>' : '') +
-        '</div>' +
-        '<h3>' + escHtml(preset.name) + '</h3>' +
-        '<p>' + escHtml(preset.description) + '</p>' +
-        '<div class="mcp-preset-meta">' + escHtml(transport) + ' · <code>' + escHtml(preset.serverName) + '</code></div>' +
-        '<div class="mcp-preset-actions">' +
-          '<a href="' + escAttr(preset.sourceUrl) + '" target="_blank" rel="noopener">Source ↗</a>' +
-          '<button class="primary-action-btn" data-mcp-action="preset" data-mcp-scope="' + scope + '" data-mcp-preset="' + escAttr(preset.id) + '">' + (installed ? 'Review' : 'Install') + '</button>' +
-        '</div>' +
-      '</article>';
-    }
-
-    function renderMcpScope(el, scope, servers) {
-      const presets = mcpPresets.map((preset) => renderMcpPreset(scope, preset, servers)).join('');
-      const rows = Object.entries(servers).map(([name, server]) => renderMcpServer(scope, name, server)).join('');
-      el.innerHTML =
-        '<div class="mcp-market-head"><div><h3>Explore presets</h3><p>Reviewed recipes that install into this scope.</p></div><span>' + mcpPresets.length + ' available</span></div>' +
-        '<div class="mcp-preset-grid">' + presets + '</div>' +
-        '<details class="mcp-installed" open><summary>Installed in this scope</summary>' +
-          '<p class="mcp-preset-meta">mikan keeps an entry inert when it carries a credential field or an obvious token shape (a known provider prefix, a bearer, token or key=value form, or a long random string) in its arguments or URL path. A secret written any other way into a command or URL is the responsibility of the operator.</p>' +
-          '<div class="mcp-preset-grid">' +
-            rows +
-            '<button type="button" class="mcp-add-card" data-mcp-action="open-custom" data-mcp-scope="' + scope + '">' +
-              '<span class="mcp-add-card-plus">+</span><span>新增 server</span>' +
-            '</button>' +
-          '</div>' +
-        '</details>';
-    }
-
-    function renderMcpGuidedForm(scope) {
-      return '<div class="mcp-guided-grid">' +
-        '<label class="mcp-field"><span>Server 名稱</span><input id="mcp-' + scope + '-g-name" class="form-input mcp-json" placeholder="例如 github" autocomplete="off" /></label>' +
-        '<div class="mcp-transport-toggle">' +
-          '<label><input type="radio" name="mcp-' + scope + '-g-transport" value="stdio" checked /> 本機指令 (stdio)</label>' +
-          '<label><input type="radio" name="mcp-' + scope + '-g-transport" value="http" /> 遠端服務 (HTTP)</label>' +
-        '</div>' +
-        '<div id="mcp-' + scope + '-g-stdio" class="mcp-transport-fields">' +
-          '<label class="mcp-field"><span>指令</span><input id="mcp-' + scope + '-g-command" class="form-input mcp-json" placeholder="npx" autocomplete="off" /></label>' +
-          '<label class="mcp-field"><span>參數（以逗號分隔）</span><input id="mcp-' + scope + '-g-args" class="form-input mcp-json" placeholder="-y, @modelcontextprotocol/server-github" autocomplete="off" /></label>' +
-        '</div>' +
-        '<div id="mcp-' + scope + '-g-http" class="mcp-transport-fields" style="display:none">' +
-          '<label class="mcp-field"><span>URL</span><input id="mcp-' + scope + '-g-url" class="form-input mcp-json" placeholder="https://mcp.example.com/mcp" autocomplete="off" /></label>' +
-        '</div>' +
-        '<div class="mcp-kv-block">' +
-          '<div class="mcp-kv-head"><span id="mcp-' + scope + '-g-kv-label">環境變數 (env)</span><button type="button" class="mcp-btn" data-mcp-kv-add="' + scope + '">+ 新增一列</button></div>' +
-          '<div id="mcp-' + scope + '-g-kv" class="mcp-kv-rows"></div>' +
-        '</div>' +
-      '</div>';
-    }
-
-    function renderMcpKvRow() {
-      return '<div class="mcp-kv-row">' +
-        '<input class="form-input mcp-json" placeholder="KEY" data-kv-key autocomplete="off" />' +
-        '<input class="form-input mcp-json" type="password" placeholder="value" data-kv-value autocomplete="off" />' +
-        '<button type="button" class="mcp-btn mcp-btn-danger" data-mcp-kv-remove>移除</button>' +
-      '</div>';
-    }
-
-    function addMcpGuidedRow(scope) {
-      const container = document.getElementById('mcp-' + scope + '-g-kv');
-      if (container) container.insertAdjacentHTML('beforeend', renderMcpKvRow());
-    }
-
-    function updateMcpGuidedTransport(scope) {
-      const checked = document.querySelector('input[name="mcp-' + scope + '-g-transport"]:checked');
-      const transport = checked ? checked.value : 'stdio';
-      const stdioEl = document.getElementById('mcp-' + scope + '-g-stdio');
-      const httpEl = document.getElementById('mcp-' + scope + '-g-http');
-      const kvLabel = document.getElementById('mcp-' + scope + '-g-kv-label');
-      if (stdioEl) stdioEl.style.display = transport === 'stdio' ? '' : 'none';
-      if (httpEl) httpEl.style.display = transport === 'http' ? '' : 'none';
-      if (kvLabel) kvLabel.textContent = transport === 'stdio' ? '環境變數 (env)' : 'HTTP Headers';
-    }
-
-    let pendingMcpCustomScope = null;
-
-    function openMcpCustomDialog(scope) {
-      pendingMcpCustomScope = scope;
-      const content = document.getElementById('mcp-custom-dialog-content');
-      content.innerHTML =
-        '<div class="mcp-add-mode">' +
-          '<button type="button" class="mcp-mode-btn active" data-mcp-mode="guided">引導式表單</button>' +
-          '<button type="button" class="mcp-mode-btn" data-mcp-mode="json">貼上 JSON</button>' +
-        '</div>' +
-        '<div id="mcp-custom-guided-panel" class="mcp-panel">' + renderMcpGuidedForm('custom') + '</div>' +
-        '<div id="mcp-custom-json-panel" class="mcp-panel" style="display:none">' +
-          '<p class="mcp-manual-hint">貼上 MCP server 文件給的 <code>mcpServers</code> JSON，原樣保存到這個 scope。remote 走 Streamable HTTP，local 走 stdio。</p>' +
-          '<textarea id="mcp-custom-json" class="form-input mcp-json" spellcheck="false" rows="9" placeholder="' + escAttr(MCP_JSON_PLACEHOLDER) + '"></textarea>' +
-        '</div>';
-      const dialogError = document.getElementById('mcp-custom-dialog-error');
-      dialogError.style.display = 'none';
-      dialogError.textContent = '';
-      addMcpGuidedRow('custom');
-      document.getElementById('mcp-custom-dialog').showModal();
-    }
-
-    function closeMcpCustomDialog() {
-      pendingMcpCustomScope = null;
-      document.getElementById('mcp-custom-dialog').close();
-    }
-
-    function switchMcpCustomMode(mode) {
-      const guidedEl = document.getElementById('mcp-custom-guided-panel');
-      const jsonEl = document.getElementById('mcp-custom-json-panel');
-      if (guidedEl) guidedEl.style.display = mode === 'guided' ? '' : 'none';
-      if (jsonEl) jsonEl.style.display = mode === 'json' ? '' : 'none';
-      document.querySelectorAll('#mcp-custom-dialog-content [data-mcp-mode]').forEach((b) => {
-        b.classList.toggle('active', b.dataset.mcpMode === mode);
-      });
-    }
-
-    async function submitMcpCustomDialog(btn) {
-      const scope = pendingMcpCustomScope;
-      if (!scope) return;
-      const dialogError = document.getElementById('mcp-custom-dialog-error');
-      dialogError.style.display = 'none';
-      dialogError.textContent = '';
-      const jsonMode = document.getElementById('mcp-custom-json-panel').style.display !== 'none';
-      let json;
-      if (jsonMode) {
-        const raw = document.getElementById('mcp-custom-json').value.trim();
-        if (!raw) { dialogError.textContent = '請貼上 mcpServers JSON'; dialogError.style.display = 'block'; return; }
-        json = raw;
-      } else {
-        const nameEl = document.getElementById('mcp-custom-g-name');
-        const name = nameEl ? nameEl.value.trim() : '';
-        if (!name) { dialogError.textContent = '請輸入 server 名稱'; dialogError.style.display = 'block'; return; }
-        const checked = document.querySelector('input[name="mcp-custom-g-transport"]:checked');
-        const transport = checked ? checked.value : 'stdio';
-        const kv = {};
-        document.querySelectorAll('#mcp-custom-g-kv .mcp-kv-row').forEach((row) => {
-          const keyInput = row.querySelector('[data-kv-key]');
-          const valueInput = row.querySelector('[data-kv-value]');
-          const key = keyInput ? keyInput.value.trim() : '';
-          if (key) kv[key] = valueInput ? valueInput.value : '';
-        });
-        let entry;
-        if (transport === 'stdio') {
-          const commandEl = document.getElementById('mcp-custom-g-command');
-          const command = commandEl ? commandEl.value.trim() : '';
-          if (!command) { dialogError.textContent = '請輸入指令'; dialogError.style.display = 'block'; return; }
-          const argsEl = document.getElementById('mcp-custom-g-args');
-          const argsRaw = argsEl ? argsEl.value.trim() : '';
-          const args = argsRaw ? argsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
-          entry = Object.assign({ command: command }, args.length ? { args: args } : {}, Object.keys(kv).length ? { env: kv } : {});
-        } else {
-          const urlEl = document.getElementById('mcp-custom-g-url');
-          const url = urlEl ? urlEl.value.trim() : '';
-          if (!url) { dialogError.textContent = '請輸入 URL'; dialogError.style.display = 'block'; return; }
-          entry = Object.assign({ url: url }, Object.keys(kv).length ? { headers: kv } : {});
-        }
-        json = JSON.stringify({ mcpServers: { [name]: entry } });
-      }
-      btn.disabled = true;
-      btn.textContent = '儲存中…';
-      try {
-        const data = await apiPost('/admin/api/mcp-servers/mutate', {
-          action: 'import', scope: scope, json: json, ...scopeBody(),
-        });
-        const results = Array.isArray(data.results) ? data.results : [];
-        const failed = results.filter((r) => r.error).length;
-        closeMcpCustomDialog();
-        mcpMessage(scope, failed ? '已儲存，但 ' + failed + ' 個 server 連線失敗，見上方選項維護。' : '已儲存並連線成功。', failed ? 'err' : 'ok');
-        await loadMcpServers();
-      } catch (err) {
-        dialogError.textContent = err.message;
-        dialogError.style.display = 'block';
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '新增並測試連線';
-      }
-    }
-
-    const MCP_JSON_PLACEHOLDER = JSON.stringify({
-      mcpServers: {
-        browserless: {
-          type: 'http',
-          url: 'https://mcp.browserless.io/mcp',
-          headers: { Authorization: 'Bearer YOUR_API_TOKEN' },
-        },
-      },
-    }, null, 2);
-
-    const loadMcpServers = () => loadScopePanels('mcp', 'mcp-servers', (data, convEl, globalEl) => {
-      mcpPresets = Array.isArray(data.presets) ? data.presets : [];
-      mcpServersByScope = { conversation: data.conversation || {}, global: data.global || {} };
-      if (convEl) renderMcpScope(convEl, 'conversation', mcpServersByScope.conversation);
-      if (globalEl) renderMcpScope(globalEl, 'global', mcpServersByScope.global);
-    });
-
-    async function mutateMcpServer(scope, action, name, extra) {
-      mcpMessage(scope, action === 'test' ? '連線測試中…' : '儲存並測試連線中…', 'busy');
-      try {
-        const data = await apiPost('/admin/api/mcp-servers/mutate', {
-          action: action,
-          scope: scope,
-          name: name || undefined,
-          ...(extra || {}),
-          ...scopeBody(),
-        });
-        const results = Array.isArray(data.results) ? data.results : [];
-        const failed = results.filter((r) => r.error).length;
-        if (action === 'test') {
-          mcpMessage(scope, failed ? '✗ ' + name + ': ' + results[0].error : '✓ ' + name + ': ' + results[0].tools + ' tool(s)', failed ? 'err' : 'ok');
-          return;
-        }
-        if (action === 'remove' || action === 'toggle') {
-          mcpMessage(scope, '完成。新設定在下一次回應生效。', 'ok');
-        } else {
-          mcpMessage(scope, failed ? '已儲存，但 ' + failed + ' 個 server 連線失敗，見下方錯誤。' : '已儲存並連線成功。', failed ? 'err' : 'ok');
-        }
-        await loadMcpServers();
-      } catch (err) {
-        mcpMessage(scope, err.message, 'err');
-      }
-    }
-
-    function openMcpPreset(scope, presetId) {
-      const preset = mcpPresets.find((item) => item.id === presetId);
-      if (!preset) return;
-      pendingMcpInstall = { scope: scope, preset: preset };
-      const local = Boolean(preset.server.command);
-      const installed = Boolean(mcpServersByScope[scope][preset.serverName]);
-      const credentials = preset.credentials.map((credential, index) =>
-        '<label class="mcp-credential"><span>' + escHtml(credential.label) + (credential.required ? ' *' : '') + '</span>' +
-          '<input data-mcp-credential="' + index + '" type="' + (credential.secret ? 'password' : 'text') + '" autocomplete="off" />' +
-          '<small>' + escHtml(credential.description) + '</small></label>'
-      ).join('');
-      document.getElementById('mcp-dialog-title').textContent = preset.name;
-      const dialogError = document.getElementById('mcp-dialog-error');
-      dialogError.style.display = 'none';
-      dialogError.textContent = '';
-      document.getElementById('mcp-dialog-content').innerHTML =
-        '<p class="mcp-dialog-desc">' + escHtml(preset.description) + '</p>' +
-        '<div class="mcp-install-preview"><span>' + (local ? 'Host command' : 'Remote endpoint') + '</span><code>' + escHtml(mcpTransport(preset.server)) + '</code></div>' +
-        '<div class="mcp-security-note ' + (local ? 'local' : 'remote') + '">' +
-          (local
-            ? '<strong>Host code execution.</strong> This command runs outside the conversation sandbox with the mikan process user permissions.'
-            : '<strong>External service.</strong> Tool calls and selected data will be sent to this remote origin.') +
-        '</div>' +
-        (installed ? '<div class="mcp-replace-note">Installing again replaces the existing <code>' + escHtml(preset.serverName) + '</code> entry in this scope.</div>' : '') +
-        (credentials || '<p class="mcp-no-credentials">No credentials required.</p>') +
-        '<p class="mcp-secret-note">These values are stored in host-private settings and are not shown to the model or sandbox.</p>' +
-        '<a class="mcp-setup-link" href="' + escAttr(preset.setupUrl) + '" target="_blank" rel="noopener">Setup documentation ↗</a>';
-      document.getElementById('mcp-install-dialog').showModal();
-    }
-
-    function closeMcpInstall() {
-      pendingMcpInstall = null;
-      document.getElementById('mcp-install-dialog').close();
-    }
-
-    async function installMcpPreset(btn) {
-      if (!pendingMcpInstall) return;
-      const { scope, preset } = pendingMcpInstall;
-      const credentials = {};
-      document.querySelectorAll('[data-mcp-credential]').forEach((input) => {
-        const descriptor = preset.credentials[Number(input.dataset.mcpCredential)];
-        if (descriptor) credentials[descriptor.key] = input.value;
-      });
-      btn.disabled = true;
-      btn.textContent = 'Installing…';
-      try {
-        const data = await apiPost('/admin/api/mcp-servers/mutate', {
-          action: 'install', scope: scope, presetId: preset.id, credentials: credentials, ...scopeBody(),
-        });
-        closeMcpInstall();
-        const result = (Array.isArray(data.results) ? data.results : [])[0];
-        if (result && result.error) mcpMessage(scope, '✗ ' + preset.name + ' saved but failed to connect: ' + result.error, 'err');
-        else mcpMessage(scope, '✓ ' + preset.name + ' installed, ' + (result ? result.tools : 0) + ' tool(s).', 'ok');
-        await loadMcpServers();
-      } catch (err) {
-        const dialogError = document.getElementById('mcp-dialog-error');
-        dialogError.textContent = err.message;
-        dialogError.style.display = 'block';
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Install preset';
-      }
-    }
-
-    document.addEventListener('click', (event) => {
-      const modeBtn = event.target.closest('#mcp-custom-dialog-content [data-mcp-mode]');
-      if (modeBtn) { switchMcpCustomMode(modeBtn.dataset.mcpMode); return; }
-      const kvAddBtn = event.target.closest('[data-mcp-kv-add]');
-      if (kvAddBtn) { addMcpGuidedRow(kvAddBtn.dataset.mcpKvAdd); return; }
-      const kvRemoveBtn = event.target.closest('[data-mcp-kv-remove]');
-      if (kvRemoveBtn) { kvRemoveBtn.closest('.mcp-kv-row').remove(); return; }
-      const transportRadio = event.target.closest('input[name^="mcp-"][name$="-g-transport"]');
-      if (transportRadio) {
-        const match = /^mcp-(.+)-g-transport$/.exec(transportRadio.name);
-        if (match) updateMcpGuidedTransport(match[1]);
-        return;
-      }
-      const btn = event.target.closest('[data-mcp-action]');
-      if (!btn) return;
-      if (btn.dataset.mcpAction === 'open-custom') { openMcpCustomDialog(btn.dataset.mcpScope); return; }
-      if (btn.dataset.mcpAction === 'preset') { openMcpPreset(btn.dataset.mcpScope, btn.dataset.mcpPreset); return; }
-      void mutateMcpServer(btn.dataset.mcpScope, btn.dataset.mcpAction, btn.dataset.mcpName);
-    });
 
     let skillsCache = [];
     let skillsPrompt = null;
@@ -1055,252 +579,9 @@ export const adminViewFunctionsScript = `    let activeConversationKey = default
     }
 
 
-    function initGlobal() {}
-
-    async function loadAllConversations() {
-      const container = document.getElementById('all-conv-content');
-      container.innerHTML = '<div class="loading-msg">Loading…</div>';
-      try {
-        const data = await apiGet('/admin/api/conversations');
-        if (data.conversations.length === 0) {
-          container.innerHTML = '<div class="empty-state">No conversations found</div>';
-          return;
-        }
-        container.innerHTML = '<div class="conv-list">' + data.conversations.map((c) => {
-          const last = c.lastActivityAt ? new Date(c.lastActivityAt).toLocaleString() : '—';
-          return '<button class="conv-row-btn" data-admin-action="select-conversation" data-conversation-id="' + escAttr(c.conversationId) + '">' +
-            '<span class="conv-id">' + escHtml(c.label || c.conversationId) + '</span>' +
-            (c.running ? '<span class="status-pill running">running</span>' : '') +
-            '<span class="conv-last">' + escHtml(last) + '</span>' +
-          '</button>';
-        }).join('') + '</div>';
-      } catch (err) {
-        container.innerHTML = '<div class="err-msg">' + escHtml(err.message) + '</div>';
-      }
-    }
-
-    async function loadSessionUsage() {
-      const container = document.getElementById('session-usage-content');
-      container.innerHTML = '<div class="loading-msg">Loading…</div>';
-      try {
-        const data = await apiGet('/admin/api/session-usage');
-        if (data.sessions.length === 0) {
-          container.innerHTML = '<div class="empty-state">No token usage found</div>';
-          return;
-        }
-        container.innerHTML = '<div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>#</th><th>Channel</th><th>Session</th><th>Updated</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Write</th><th>Total</th><th>Cost</th></tr></thead><tbody>' +
-          data.sessions.map((s, i) => '<tr>' +
-            '<td>' + (i + 1) + '</td>' +
-            '<td>' + escHtml(s.label || s.conversationId) + '</td>' +
-            '<td><code>' + escHtml(s.sessionKey) + '</code></td>' +
-            '<td>' + escHtml(new Date(s.updatedAt).toLocaleString()) + '</td>' +
-            '<td>' + fmtNum(s.input) + '</td>' +
-            '<td>' + fmtNum(s.output) + '</td>' +
-            '<td>' + fmtNum(s.cacheRead) + '</td>' +
-            '<td>' + fmtNum(s.cacheWrite) + '</td>' +
-            '<td><strong>' + fmtNum(s.total) + '</strong></td>' +
-            '<td>' + (s.cost > 0 ? '$' + Number(s.cost).toFixed(4) : '—') + '</td>' +
-          '</tr>').join('') + '</tbody></table></div>';
-      } catch (err) {
-        container.innerHTML = '<div class="err-msg">' + escHtml(err.message) + '</div>';
-      }
-    }
-
-    function fmtNum(value) {
-      return Number(value || 0).toLocaleString('en-US');
-    }
-
-    let timelineConvLoaded = false;
-    let timelineData = null;
-    let timelineFilter = null;
-    async function ensureTimelineConvOptions() {
-      if (timelineConvLoaded) return;
-      const sel = document.getElementById('timeline-conv');
-      const prev = sel.value;
-      const data = await apiGet('/admin/api/conversations');
-      if (!data.conversations.length) {
-        sel.innerHTML = '<option value="">No conversations</option>';
-        timelineConvLoaded = true;
-        return;
-      }
-      const want = prev || defaultConversationKey;
-      sel.innerHTML = data.conversations.map((c) => {
-        const key = c.platform + ':' + c.conversationId;
-        return '<option value="' + escAttr(key) + '"' +
-          (key === want ? ' selected' : '') + '>' +
-          escHtml(c.label || c.conversationId) + '</option>';
-      }).join('');
-      timelineConvLoaded = true;
-    }
-
-    async function loadTokenUsage() {
-      loadSessionUsage();
-      timelineConvLoaded = false;
-      await loadUsageTimeline();
-    }
-
-    async function loadUsageTimeline() {
-      const container = document.getElementById('usage-timeline-content');
-      try {
-        await ensureTimelineConvOptions();
-        const conv = document.getElementById('timeline-conv').value;
-        if (!conv) {
-          container.innerHTML = '<div class="empty-state">No conversations found</div>';
-          return;
-        }
-        container.innerHTML = '<div class="loading-msg">Loading…</div>';
-        const convScope = scopeOf(conv);
-        const data = await apiGet('/admin/api/conversation-usage?conversationId=' +
-          encodeURIComponent(convScope.conversationId) +
-          '&platform=' + encodeURIComponent(convScope.platform));
-        timelineData = data;
-        container.innerHTML = renderUsageTimeline(data);
-      } catch (err) {
-        container.innerHTML = '<div class="err-msg">' + escHtml(err.message) + '</div>';
-      }
-    }
-
-    function tlCard(label, value) {
-      return '<div class="tl-card"><div class="tl-card-label">' + label +
-        '</div><div class="tl-card-value">' + value + '</div></div>';
-    }
-
-    const TL_SERIES = [
-      { key: 'cacheRead', seg: 'tl-cache-read', sw: 'sw-cache-read', label: 'Cache read' },
-      { key: 'cacheWrite', seg: 'tl-cache-write', sw: 'sw-cache-write', label: 'Cache write' },
-      { key: 'input', seg: 'tl-input', sw: 'sw-input', label: 'Input' },
-      { key: 'output', seg: 'tl-output', sw: 'sw-output', label: 'Output' },
-    ];
-
-    function toggleTimelineFilter(key) {
-      timelineFilter = timelineFilter === key ? null : key;
-      if (timelineData) {
-        document.getElementById('usage-timeline-content').innerHTML = renderUsageTimeline(timelineData);
-      }
-    }
-
-    function renderUsageTimeline(data) {
-      const buckets = data.buckets || [];
-      const totals = data.totals || { total: 0, cost: 0, cacheRead: 0 };
-      const cacheHit = totals.total > 0 ? Math.round((totals.cacheRead / totals.total) * 100) : 0;
-      const cards = '<div class="tl-cards">' +
-        tlCard('Total cost', totals.cost > 0 ? '$' + Number(totals.cost).toFixed(4) : '—') +
-        tlCard('Total tokens', fmtNum(totals.total)) +
-        tlCard('Cache hit', cacheHit + '%') +
-      '</div>';
-
-      if (totals.total === 0) {
-        const emptyNote = data.hasOlder
-          ? '<div class="tl-note">No usage in the last 14 days · earlier activity exists</div>'
-          : '<div class="empty-state">No token usage in the last 14 days</div>';
-        return cards + emptyNote;
-      }
-
-      const active = TL_SERIES.find((s) => s.key === timelineFilter) || null;
-      const valueOf = (b) => active ? (b[active.key] || 0) : b.total;
-      const max = Math.max(1, ...buckets.map(valueOf));
-      const px = (v) => Math.round((v / max) * 180);
-
-      const legend = '<div class="tl-legend">' + TL_SERIES.map((s) => {
-        const cls = 'tl-legend-item' +
-          (active && active.key === s.key ? ' active' : (active ? ' dim' : ''));
-        return '<span class="' + cls + '" data-admin-action="toggle-timeline-filter" data-filter-key="' + escAttr(s.key) + '">' +
-          '<i class="sw ' + s.sw + '"></i>' + s.label + '</span>';
-      }).join('') + '</div>';
-
-      const bars = buckets.map((b) => {
-        const val = valueOf(b);
-        const tip = active
-          ? b.date + ' · ' + active.label + ': ' + fmtNum(b[active.key] || 0) + ' tokens'
-          : b.date + ' · ' + fmtNum(b.total) + ' tokens' +
-            (b.cost > 0 ? ' · $' + Number(b.cost).toFixed(4) : '');
-        let inner;
-        if (val <= 0) {
-          inner = '<span class="tl-empty"></span>';
-        } else if (active) {
-          inner = '<span class="tl-seg ' + active.seg + '" style="height:' + px(val) + 'px"></span>';
-        } else {
-          inner = '<span class="tl-seg tl-output" style="height:' + px(b.output) + 'px"></span>' +
-            '<span class="tl-seg tl-input" style="height:' + px(b.input) + 'px"></span>' +
-            '<span class="tl-seg tl-cache-write" style="height:' + px(b.cacheWrite) + 'px"></span>' +
-            '<span class="tl-seg tl-cache-read" style="height:' + px(b.cacheRead) + 'px"></span>';
-        }
-        return '<div class="tl-bar">' +
-          '<span class="tl-tip">' + escHtml(tip) + '</span>' +
-          '<div class="tl-fill">' + inner + '</div>' +
-        '</div>';
-      }).join('');
-
-      const axis = buckets.length
-        ? '<div class="tl-axis"><span>' + escHtml(buckets[0].date.slice(5)) +
-          '</span><span>' + escHtml(buckets[buckets.length - 1].date.slice(5)) + '</span></div>'
-        : '';
-      const note = data.hasOlder
-        ? '<div class="tl-note">Showing last 14 days · earlier activity not shown</div>'
-        : '<div class="tl-note">Showing last 14 days</div>';
-      const peak = '<div class="tl-peak" style="bottom:180px"><span class="tl-peak-label">' +
-        fmtNum(max) + ' tokens</span></div>';
-      return cards + legend + '<div class="tl-chart">' + peak + bars + '</div>' + axis + note;
-    }
-
-    function renderGlobalSettings(data) {
-      const thinkingOpts = renderThinkingOptions(data.thinkingLevel);
-      const replyModeOpts = renderReplyOptions(data.slack);
-      return [
-        '<div class="config-grid">',
-          renderConfigCard('Default model', [
-            '<div class="config-row config-row-stack"><label>Model</label><select id="g-model-ref">' + renderModelOptions(data.provider, data.model) + '</select></div>',
-            '<div class="config-row"><label>Thinking</label><select id="g-thinking">' + thinkingOpts + '</select></div>',
-          ].join(''), 'saveGlobalModel', 'Save model', 'g-model-result'),
-          renderConfigCard('Sandbox limits', [
-            '<div class="config-row"><label>CPUs</label><input id="g-cpus" placeholder="0.5" value="' + escAttr(data.sandboxCpus || '') + '"></div>',
-            '<div class="config-row"><label>Memory</label><input id="g-mem" placeholder="1g" value="' + escAttr(data.sandboxMemory || '') + '"></div>',
-          ].join(''), 'saveGlobalSandbox', 'Save sandbox', 'g-sandbox-result'),
-          renderConfigCard('Slack', [
-            '<div class="config-row"><label>Reply mode</label><select id="g-slack-reply-mode">' + replyModeOpts + '</select></div>',
-          ].join(''), 'saveGlobalSlack', 'Save Slack', 'g-slack-result'),
-        '</div>',
-      ].join('');
-    }
-
-    async function saveGlobalModel(btn) {
-      const selectedModel = parseModelRef(document.getElementById('g-model-ref').value.trim());
-      const provider = selectedModel.provider;
-      const model = selectedModel.model;
-      const thinkingLevel = document.getElementById('g-thinking').value;
-      const result = document.getElementById('g-model-result');
-      if (!provider || !model) {
-        result.style.display = 'block'; result.className = 'inline-result err';
-        result.textContent = 'Provider and model are required'; return;
-      }
-      btn.disabled = true; btn.textContent = 'Saving…'; result.style.display = 'none';
-      try {
-        await apiPost('/admin/api/settings/model', { provider, model, thinkingLevel });
-        result.style.display = 'block'; result.className = 'inline-result ok'; result.textContent = 'Saved ✓';
-      } catch (err) {
-        result.style.display = 'block'; result.className = 'inline-result err'; result.textContent = err.message;
-      } finally {
-        btn.disabled = false; btn.textContent = 'Save model';
-      }
-    }
-
-    async function saveGlobalSandbox(btn) {
-      const cpus = document.getElementById('g-cpus').value.trim();
-      const memory = document.getElementById('g-mem').value.trim();
-      const result = document.getElementById('g-sandbox-result');
-      await saveSetting(btn, result, 'settings/sandbox', { cpus, memory }, 'Save sandbox');
-    }
-
-    async function saveGlobalSlack(btn) {
-      const replyMode = document.getElementById('g-slack-reply-mode').value;
-      const result = document.getElementById('g-slack-result');
-      await saveSetting(btn, result, 'settings/slack', { replyMode }, 'Save Slack');
-    }
-
   `;
 
-export const adminViewStartupScript = `    initConvSwitcher();
-    initRailNav();
+export const adminViewStartupScript = `    initRailNav();
   `;
 
 export const adminViewStyles = `

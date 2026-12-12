@@ -1,6 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { Stats } from "node:fs";
-import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import type {
   OfficeAddress,
@@ -10,7 +20,7 @@ import type {
   PlatformName,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
-import { atomicWritePrivateFile, readTextFileIfExists } from "../file-guards.js";
+import { atomicWritePrivateFile } from "../file-guards.js";
 import { isRecord } from "../unknown-values.js";
 
 export const OFFICE_LOG_FILENAME = "log.jsonl";
@@ -289,20 +299,38 @@ export class OfficeRegistry {
   }
 
   private readState(): OfficeRegistryState {
-    assertRegistryFileSafe(this.registryPath);
-    const raw = readTextFileIfExists(this.registryPath);
-    if (raw === undefined) {
-      return freezeState([]);
-    }
-
-    let value: unknown;
-    try {
-      value = JSON.parse(raw);
-    } catch (error) {
-      throw new Error(`Invalid office registry JSON at ${this.registryPath}`, { cause: error });
-    }
-    return parseState(value, this.registryPath);
+    return readRegistryState(this.registryPath);
   }
+}
+function readRegistryState(registryPath: string) {
+  let fd: number;
+  try {
+    fd = openSync(registryPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) return freezeState([]);
+    throw new Error("Cannot open office registry", { cause: error });
+  }
+  let raw: string;
+  try {
+    const stat = fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      stat.uid !== process.getuid?.() ||
+      (stat.mode & 0o022) !== 0
+    )
+      throw new Error("Unsafe office registry");
+    raw = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid office registry JSON at ${registryPath}`, { cause: error });
+  }
+  return parseRegistryState(value, registryPath);
 }
 
 function freezeState(offices: readonly OfficeRecord[]): OfficeRegistryState {
@@ -312,7 +340,7 @@ function freezeState(offices: readonly OfficeRecord[]): OfficeRegistryState {
   });
 }
 
-function parseState(value: unknown, path: string): OfficeRegistryState {
+export function parseRegistryState(value: unknown, path: string): OfficeRegistryState {
   if (!isRecord(value) || value.version !== REGISTRY_VERSION || !Array.isArray(value.offices)) {
     throw new Error(`Invalid office registry at ${path}`);
   }
@@ -348,22 +376,6 @@ function assertRegularDirectory(path: string, label: string): void {
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`${label} must be a regular directory: ${path}`);
-  }
-}
-
-function lstatIfExists(path: string): Stats | undefined {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if (isErrno(error, "ENOENT")) return undefined;
-    throw error;
-  }
-}
-
-function assertRegistryFileSafe(path: string): void {
-  const stat = lstatIfExists(path);
-  if (stat && (stat.isSymbolicLink() || !stat.isFile())) {
-    throw new Error(`Office registry must be a regular file: ${path}`);
   }
 }
 
@@ -463,6 +475,53 @@ export function registeredSlackAddresses<T>(
   };
 }
 
+interface StoredSchedule {
+  readonly filename: string;
+  readonly file: { readonly content: string; current(): boolean; retire(): void };
+}
+export function bindScheduleRecovery(
+  workspace: Workspace,
+  read: (directory: string, rootIdentity: string) => readonly StoredSchedule[],
+) {
+  const root = workspace.stateDir;
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const initial = lstatSync(root, { bigint: true });
+  if (
+    !initial.isDirectory() ||
+    initial.uid !== BigInt(process.getuid!()) ||
+    (initial.mode & 0o022n) !== 0n
+  )
+    throw new Error("Unsafe schedule installation");
+  return function recover() {
+    if (arguments.length) throw new Error("Schedule recovery takes no selector");
+    const fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const actual = fstatSync(fd, { bigint: true });
+      if (
+        actual.dev !== initial.dev ||
+        actual.ino !== initial.ino ||
+        actual.uid !== initial.uid ||
+        actual.mode !== initial.mode
+      )
+        throw new Error("Schedule installation changed");
+      const pinned =
+        process.platform === "linux"
+          ? `/proc/self/fd/${fd}`
+          : process.platform === "darwin"
+            ? `/.vol/${actual.dev}/${actual.ino}`
+            : undefined;
+      if (!pinned) throw new Error("Pinned installation unavailable");
+      const offices = readRegistryState(join(pinned, REGISTRY_FILENAME)).offices;
+      return offices.flatMap((address) =>
+        read(join(officeStateDir(root, address), "events"), `${actual.dev}:${actual.ino}`).map(
+          (record) => ({ address, record }),
+        ),
+      );
+    } finally {
+      closeSync(fd);
+    }
+  };
+}
 export function listRegisteredOffices(stateDir: string): readonly OfficeRecord[] {
   return new OfficeRegistry(stateDir).getOffices();
 }

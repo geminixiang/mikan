@@ -45,7 +45,19 @@ interface NoticeJournal {
   deferNotice(id: string, facts: NoticeRegistration, notice: Notice): boolean;
   admitNotice(id: string, offer: () => QueueOutcome): QueueOutcome;
 }
-export function noticeTransportRegistry(journal: NoticeJournal) {
+type NoticeOffice = (
+  lookup: (
+    record: RegisteredDestination,
+  ) =>
+    | { office: NoticeRoute["address"]; kind: NoticeTarget["kind"]; sessionKey: string }
+    | undefined,
+) => <T>(
+  record: RegisteredDestination,
+  consume: (scope: {
+    workspaceProjection(): NonNullable<ConversationMessage["projection"]>;
+  }) => Promise<T>,
+) => Promise<T>;
+export function noticeTransportRegistry(journal: NoticeJournal, connectOffice: NoticeOffice) {
   const readyPlatforms = new Set<PlatformName>();
   const waiting = new Map<string, Set<(outcome: QueueOutcome) => void>>();
   function waitForTransport(
@@ -88,9 +100,9 @@ export function noticeTransportRegistry(journal: NoticeJournal) {
       lookup: NoticeLookup,
       execute: (message: ConversationMessage) => Promise<string | undefined>,
     ) {
-      return bindRegisteredNotice(
+      return bindRegisteredNotice({
         lookup,
-        (actual, route) => {
+        bind: (actual, route) => {
           active.set(actual, route);
           try {
             return transports.get(route.address.platform)?.(actual);
@@ -101,20 +113,30 @@ export function noticeTransportRegistry(journal: NoticeJournal) {
         execute,
         journal,
         waitForTransport,
-      );
+        connectOffice,
+      });
     },
   };
 }
-function bindRegisteredNotice(
-  lookup: NoticeLookup,
-  bind: (actual: RegisteredDestination, route: NoticeRoute) => NoticeTarget | undefined,
-  execute: (message: ConversationMessage) => Promise<string | undefined>,
-  journal: NoticeJournal,
+interface NoticeDeliveryOptions {
+  lookup: NoticeLookup;
+  bind: (actual: RegisteredDestination, route: NoticeRoute) => NoticeTarget | undefined;
+  execute: (message: ConversationMessage) => Promise<string | undefined>;
+  journal: NoticeJournal;
   waitForTransport: (
     facts: NoticeRegistration,
     notice: Notice,
-  ) => Promise<QueueOutcome> | undefined,
-) {
+  ) => Promise<QueueOutcome> | undefined;
+  connectOffice: NoticeOffice;
+}
+function bindRegisteredNotice({
+  lookup,
+  bind,
+  execute,
+  journal,
+  waitForTransport,
+  connectOffice,
+}: NoticeDeliveryOptions) {
   return (actual: RegisteredDestination): Deliver => {
     const facts = lookup(actual);
     if (!facts) return async () => "closed";
@@ -141,16 +163,22 @@ function bindRegisteredNotice(
         used = true;
         await Promise.resolve();
         if (outcome !== "accepted" || !target) return;
-        const result = await execute({
-          address,
-          sessionKey,
-          id: occurrence,
-          requestId,
-          threadTs: thread,
-          conversationKind: target.kind,
-          userId: kind === "scheduled" ? "EVENT" : "JOB",
-          text,
-        });
+        const enter = connectOffice((candidate) =>
+          candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
+        );
+        const result = await enter(actual, (scope) =>
+          execute({
+            projection: scope.workspaceProjection(),
+            address,
+            sessionKey,
+            id: occurrence,
+            requestId,
+            threadTs: thread,
+            conversationKind: target.kind,
+            userId: kind === "scheduled" ? "EVENT" : "JOB",
+            text,
+          }),
+        );
         if (result !== undefined) await target.reply(result);
       }
       accepted = true;

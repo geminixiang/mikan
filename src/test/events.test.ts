@@ -1,5 +1,15 @@
+import { bindScheduleRecovery } from "../office/index.js";
+import { readOfficeSchedules } from "../events/registered-file.js";
 import { observeNotices, type NoticeBot } from "./notice-observer.js";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  renameSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -83,7 +93,10 @@ describe("EventScheduler", () => {
   test("asks the platform's adapter whether a conversation without a recorded kind is direct", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("discord");
     bot.conversationKindOf = (conversationId) => (conversationId === "DM123" ? "direct" : "shared");
-    const scheduler = new EventScheduler(workspace(), observeNotices({ discord: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ discord: bot }),
+    );
     scheduler.start();
     await new OfficeEventStore(office("discord", "DM123"), scheduler).create("dm.json", {
       type: "immediate",
@@ -113,16 +126,43 @@ describe("EventScheduler", () => {
         text: "x",
       }),
     );
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     scheduler.start();
     await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
     expect(existsSync(join(officeEventsDir(own), "orphan.json"))).toBe(true);
     scheduler.stop();
   });
 
+  test("recovery cannot adopt a replacement installation at the same path", async () => {
+    const { bot, enqueueEvent } = makeMessagingBot("slack");
+    office("slack", "D1");
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
+    const state = workspace().stateDir;
+    renameSync(state, state + "-old");
+    const other = office("slack", "D1");
+    const { path } = await new OfficeEventStore(other).create("now.json", {
+      type: "immediate",
+      platform: "slack",
+      conversationId: "D1",
+      text: "other installation",
+    });
+    expect(() => scheduler.start()).toThrow(/installation/i);
+    expect(enqueueEvent).not.toHaveBeenCalled();
+    expect(existsSync(path)).toBe(true);
+    scheduler.stop();
+  });
   test("fires a one-shot event whose time passed while mikan was not running", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     const own = office("slack", "D1");
     mkdirSync(officeEventsDir(own), { recursive: true });
     const path = join(officeEventsDir(own), "past.json");
@@ -147,7 +187,10 @@ describe("EventScheduler", () => {
   test("a one-shot event more than 24.8 days ahead waits for its time", async () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     scheduler.start();
     const thirtyDays = 30 * 24 * 60 * 60 * 1000;
     await new OfficeEventStore(office("slack", "D1"), scheduler).create("next-month.json", {
@@ -171,10 +214,46 @@ describe("EventScheduler", () => {
     scheduler.stop();
   });
 
+  test.each(["live", "restored"])(
+    "a replaced %s registration neither fires nor deletes the replacement",
+    async (mode) => {
+      vi.useFakeTimers();
+      const { bot, enqueueEvent } = makeMessagingBot("slack");
+      const scheduler = new EventScheduler(
+        bindScheduleRecovery(workspace(), readOfficeSchedules),
+        observeNotices({ slack: bot }),
+      );
+      const own = office("slack", "D1");
+      const store = new OfficeEventStore(own, mode === "live" ? scheduler : undefined);
+      const { path } = await store.create("later.json", {
+        type: "one-shot",
+        platform: "slack",
+        conversationId: "D1",
+        text: "old",
+        at: new Date(Date.now() + 1000).toISOString(),
+      });
+      if (mode === "restored") scheduler.start();
+      const replacement = JSON.stringify({
+        type: "immediate",
+        platform: "slack",
+        conversationId: "D1",
+        text: "new",
+      });
+      writeFileSync(path, replacement);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(enqueueEvent).not.toHaveBeenCalled();
+      expect(readFileSync(path, "utf8")).toBe(replacement);
+      scheduler.stop();
+    },
+  );
+
   test("stop cancels every pending timer and cron", async () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "D1"), scheduler);
     await store.create("later.json", {
@@ -201,7 +280,10 @@ describe("EventScheduler", () => {
 
   test("deletes a periodic event with an invalid cron schedule", async () => {
     const { bot } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "C1"), scheduler);
     await store.create("broken.json", {
@@ -219,7 +301,10 @@ describe("EventScheduler", () => {
 
   test("delivers an immediate event as a nonpersonal notice without adopting the payload user", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "C1"), scheduler);
     await store.create("deploy-reminder.json", {
@@ -254,7 +339,10 @@ describe("EventScheduler", () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
     enqueueEvent.mockReturnValue(false);
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "D1"), scheduler);
     await store.create("full.json", {
@@ -282,7 +370,10 @@ describe("EventScheduler", () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
     enqueueEvent.mockReturnValue(false);
-    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "C1"), scheduler);
     await store.create("periodic-full.json", {

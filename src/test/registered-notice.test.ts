@@ -1,6 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
+import { createWorkspace } from "../office/index.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { storedOfficeRecords, connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, onTestFinished } from "vitest";
 import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
@@ -12,12 +16,16 @@ function host() {
   const messages: ConversationMessage[] = [];
   let outcome: QueueOutcome = "accepted";
   const dir = mkdtempSync(join(tmpdir(), "notice-"));
-  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
   onTestFinished(() => {
     journal.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const transports = noticeTransportRegistry(journal);
+  const workspace = createWorkspace({ root: dir, stateDir: dir });
+  const transports = noticeTransportRegistry(
+    journal,
+    storedOfficeRecords(dir, installSessionStorage, workspace),
+  );
   transports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;
@@ -34,6 +42,11 @@ function host() {
   });
   const connect: import("../runtime/types.js").ConnectNotices = (lookup) =>
     transports.connect(lookup, async (message) => {
+      const decision = await new ActorExecutionResolver(undefined).resolve({
+        ...message,
+        projection: message.projection,
+      });
+      expect(decision.projection.readableConversationIds).toEqual([message.address.conversationId]);
       messages.push(message);
       return message.text;
     });

@@ -85,7 +85,7 @@ files = ["src/vault/"]
 id = "sandbox"
 name = "Sandbox"
 owns = "container identity, mounts, leases, process groups and cleanup"
-consumes = []
+consumes = ["office"]
 files = ["src/sandbox/"]
 
 [[blocks]]
@@ -429,22 +429,40 @@ id = "office-office-view"
 name = "officeView"
 owner = "office"
 meaning = "Bound at admission to one office. Return inert metadata or an owner-built projection for Sandbox, not `Workspace.office(any)`, source paths that can be edited into a mount, `stateDir` or `ensure()`."
-contract = []
-planned = ["officeView()"]
+contract = ["src/office/scope.ts#OfficeView"]
 consumers = ["run"]
 witness = "`office/types.ts:9–47`; `office/projection.ts:77`; `office-layout.test.ts`"
 tests = ["src/test/office-layout.test.ts"]
+
+[[concepts]]
+id = "office-session-storage"
+name = "sessionStorage"
+owner = "office"
+meaning = "Session storage for the admitted office and current work only. The holder receives no state path, file selector or authority to open another office."
+contract = ["src/office/types.ts#BoundSessionStorage"]
+consumers = ["run"]
+witness = "`office/scope.ts`; `sessions/session-store.ts`; `session-store.test.ts`"
+tests = ["src/test/session-store.test.ts", "src/test/run-interruption-journal.test.ts"]
 
 [[concepts]]
 id = "office-workspace-projection"
 name = "workspaceProjection"
 owner = "office"
 meaning = "Bound at admission to one office. Return inert metadata or an owner-built projection for Sandbox, not `Workspace.office(any)`, source paths that can be edited into a mount, `stateDir` or `ensure()`."
-contract = []
-planned = ["workspaceProjection()"]
+contract = ["src/office/types.ts#WorkspaceProjection"]
 consumers = ["run"]
 witness = "`office/types.ts:9–47`; `office/projection.ts:77`; `office-layout.test.ts`"
 tests = ["src/test/office-layout.test.ts"]
+
+[[concepts]]
+id = "office-materialize-workspace"
+name = "materializeWorkspace"
+owner = "office"
+meaning = "At foreground or job launch, Sandbox resolves only the executing work’s opaque projection to pinned bind sources, guest targets and access modes. Public sources are verified snapshots, never live offices."
+contract = ["src/office/projection.ts#materializeWorkspace"]
+consumers = ["sandbox"]
+witness = "manager-provisional; owner review pending. src/sandbox/workspace-launch.ts; src/office/projection.ts"
+tests = ["src/test/run-interruption-journal.test.ts", "src/test/execution-resolver.test.ts"]
 
 [[concepts]]
 id = "office-settings-read"

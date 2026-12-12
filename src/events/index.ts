@@ -205,6 +205,7 @@ export function upcomingRuns(schedule: string, timezone: string, count: number):
   }
 }
 
+import { registeredEventFile } from "./registered-file.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
@@ -218,7 +219,7 @@ export function officeEventsDir(office: Office): string {
 
 const issuingEvents = new WeakMap<
   EventRecord,
-  { address: OfficeAddress; registrationId: string }
+  { address: OfficeAddress; registrationId: string; file: ReturnType<typeof registeredEventFile> }
 >();
 export function takeEventRegistration(record: EventRecord) {
   const address = issuingEvents.get(record);
@@ -327,16 +328,19 @@ export class OfficeEventStore implements EventStore {
     await mkdir(this.eventsDir, { recursive: true, mode: 0o700 });
     const filePath = join(this.eventsDir, safeFilename);
     const registrationId = randomUUID();
-    atomicWritePrivateFile(filePath, JSON.stringify({ ...stored, registrationId }) + "\n");
+    const encoded = JSON.stringify({ ...stored, registrationId }) + "\n";
+    atomicWritePrivateFile(filePath, encoded);
+    const file = this.scheduler && registeredEventFile(this.eventsDir, safeFilename);
+    if (file && file.content !== encoded) throw new Error("Schedule registration was replaced");
     const fileStat = await stat(filePath);
-    if (this.scheduler) {
+    if (this.scheduler && file) {
       const record = Object.freeze({
         filename: safeFilename,
         payload: stored,
         size: fileStat.size,
         mtimeMs: fileStat.mtimeMs,
       });
-      issuingEvents.set(record, { address: this.address, registrationId });
+      issuingEvents.set(record, { address: this.address, registrationId, file });
       try {
         this.scheduler.scheduleRecord(record);
       } finally {
