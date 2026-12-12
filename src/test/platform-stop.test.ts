@@ -170,7 +170,6 @@ function githubBot(client: GithubApi = fakeGithubApi()): GithubMessagingBot {
         triggers: new Set(),
         capabilities: new Set(),
       },
-      workspace,
     },
     client,
   );

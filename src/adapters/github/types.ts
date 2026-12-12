@@ -1,6 +1,5 @@
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { NativeEvent, PublicConnection } from "../types.js";
-import type { Workspace } from "../../office/types.js";
 import type { GithubMessagingBot } from "./bot.js";
 import type { GithubClient } from "./client.js";
 
@@ -72,7 +71,6 @@ export interface GithubBotConfig {
   connectPublic?: PublicConnection;
   token: string;
   policy: GithubPolicy;
-  workspace: Workspace;
 }
 
 export interface GithubRepoRef {

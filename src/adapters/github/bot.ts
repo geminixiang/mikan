@@ -15,7 +15,7 @@ import {
   createOfficeAddress,
   parseGithubConversationId,
 } from "../../office/index.js";
-import type { Office, GithubConversationRef } from "../../office/types.js";
+import type { GithubConversationRef } from "../../office/types.js";
 import { GITHUB_ISSUE_BODY_TS, githubReviewCommentTs, parseReviewCommentTs } from "./ids.js";
 import type {
   GithubActivity,
@@ -88,7 +88,7 @@ function bodyTriggerNote(activity: GithubActivity): string | null {
 export class GithubMessagingBot implements MessagingBot {
   private readonly client: GithubApi;
   private readonly handler: MessagingEventHandler;
-  private readonly config: GithubBotConfig;
+  readonly #policy: GithubBotConfig["policy"];
   readonly ops: GithubOps;
   #identity: { login: string; installation: string } | null = null;
   private readonly queues = new MessagingQueueMap("GitHub");
@@ -124,19 +124,13 @@ export class GithubMessagingBot implements MessagingBot {
     );
     this.handler = handler;
     config.installWebhook?.((delivery) => this.#receiveVerified(delivery));
-    this.config = {
-      ...config,
-      connectPublic: undefined,
-      connectParticipation: undefined,
-      installWebhook: undefined,
-      installNoticeTarget: undefined,
-    };
+    this.#policy = config.policy;
     this.client = client ?? new GithubClient({ token: config.token });
     this.ops = new GithubOps(this.client);
   }
 
   get capabilities(): ReadonlySet<GithubCapability> {
-    return this.config.policy.capabilities;
+    return this.#policy.capabilities;
   }
 
   async start(): Promise<void> {
@@ -151,7 +145,7 @@ export class GithubMessagingBot implements MessagingBot {
     this.stopped = false;
     log.logConnected("GitHub");
     log.logInfo(
-      `GitHub bot started as @${user.login}, answering in ${this.config.policy.repos.join(", ")}`,
+      `GitHub bot started as @${user.login}, answering in ${this.#policy.repos.join(", ")}`,
     );
   }
 
@@ -293,7 +287,7 @@ export class GithubMessagingBot implements MessagingBot {
   ): Promise<void> {
     const { participating } = binding;
     const identity = this.#identity;
-    const { policy } = this.config;
+    const policy = this.#policy;
     if (activity.sender.isBot || this.isAgent(activity.sender.login)) return;
     if (!repoIsAllowed(policy, activity.repo)) return;
     const ref = { owner: activity.repo.owner, repo: activity.repo.repo, number: activity.number };
@@ -344,10 +338,6 @@ export class GithubMessagingBot implements MessagingBot {
     return (pattern ? text.replace(pattern, "") : text).trim();
   }
 
-  private office(conversationId: string): Office {
-    return this.config.workspace.office(createOfficeAddress("github", conversationId));
-  }
-
   private async hasTriggerPermission(ref: GithubConversationRef, user: string): Promise<boolean> {
     const cacheKey = `${ref.owner}/${ref.repo}#${user.toLowerCase()}`;
     const cached = this.permissionCache.get(cacheKey);
@@ -357,7 +347,7 @@ export class GithubMessagingBot implements MessagingBot {
       const role = await githubRetry(() =>
         this.client.getCollaboratorPermission(ref.owner, ref.repo, user),
       );
-      allowed = permissionMeets(this.config.policy, role);
+      allowed = permissionMeets(this.#policy, role);
     } catch (err) {
       log.logWarning(
         `GitHub: permission lookup failed for ${user} on ${ref.owner}/${ref.repo}; denying trigger`,

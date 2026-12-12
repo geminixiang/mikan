@@ -29,8 +29,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/commands/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/discord/bot.ts -> src/office/types.ts#Workspace",
       "import src/adapters/discord/types.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/github/bot.ts -> src/office/types.ts#Office",
-      "import src/adapters/github/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/slack/blockkit-ownership.ts -> src/office/types.ts#Office",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Office",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Workspace",

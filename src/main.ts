@@ -772,7 +772,6 @@ if (githubPolicy && GITHUB_AGENT_TOKEN) {
       receiveGithub = receive;
     },
     policy: githubPolicy,
-    workspace,
   });
   log.logInfo("Platform: GitHub");
 }

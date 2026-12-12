@@ -372,14 +372,25 @@ describe("GithubMessagingBot", () => {
         },
         token: AGENT_TOKEN,
         policy: makePolicy(overrides.policy),
-        workspace,
-        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installGithubIntake,
+        installIntake: registrations.installGithubIntake,
       },
       client,
     );
     if (webhook) webhooks.set(bot, webhook);
     return bot;
   }
+
+  test("the dispatched GitHub bot cannot open a caller-selected sibling office", async () => {
+    const bot = await startedBot();
+    await deliver(bot, commentDelivery("@acme-agent hello"));
+    const [, transport] = firstHandledEvent(handler);
+    const open = Reflect.get(transport, "office");
+    const foreign =
+      typeof open === "function"
+        ? Reflect.apply(open, transport, ["GH_acme_foreign_41"])
+        : undefined;
+    expect(foreign).toBeUndefined();
+  });
 
   async function startedBot(
     overrides: { handler?: MessagingEventHandler; policy?: Partial<GithubPolicy> } = {},
@@ -409,7 +420,6 @@ describe("GithubMessagingBot", () => {
         const bot = new GithubMessagingBot(
           handler,
           {
-            workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
             installIntake: publicOfficeSnapshots(
               createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
               installSessionStorage,
@@ -465,7 +475,6 @@ describe("GithubMessagingBot", () => {
         handler,
         {
           connectPublic: publicTo(handler),
-          workspace,
           token: AGENT_TOKEN,
           policy: makePolicy(),
           installNoticeTarget: (bind) => ports.install("github", bind),
