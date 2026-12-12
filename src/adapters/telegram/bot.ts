@@ -145,10 +145,11 @@ export class TelegramMessagingBot implements MessagingBot {
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
         installation: this.botUserId,
-        deliverSharedFailure: async (channel, _thread, occurrence, text) => {
-          await this.client.api.sendMessage(channel, text, {
-            reply_parameters: { message_id: Number(occurrence) },
+        deliverSharedFailure: async (channel, thread, occurrence, text) => {
+          const sent = await this.client.api.sendMessage(channel, text, {
+            reply_parameters: { message_id: Number(thread ?? occurrence) },
           });
+          confirmedMessageId(Number(channel), sent);
         },
         locate: async (channel, _thread, occurrence) => {
           const chat = await this.client.api.getChat?.(channel);
@@ -315,12 +316,6 @@ export class TelegramMessagingBot implements MessagingBot {
         ...withKeyboard(undefined, keyboard),
       );
       return confirmedMessageId(chatId, result);
-    });
-  }
-
-  async postPlainMessage(chatId: number, text: string): Promise<void> {
-    return telegramRetry(async () => {
-      await this.client.api.sendMessage(chatId, text);
     });
   }
 

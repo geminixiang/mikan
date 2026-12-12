@@ -67,8 +67,8 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
                 text: "text" in msg ? msg.text : undefined,
               });
               seen.push(isCurrent());
-              if (sent.length === 1) throw new Error("delivery unavailable");
-              return { ok: true };
+              if (sent.length === 1) return { ok: false, error: "private-transport-canary" };
+              return { ok: true, channel: msg.channel, ts: "confirmed" };
             },
           },
         },
@@ -96,8 +96,8 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
           if (mode === "terminal failure") throw new Error("/private/setup token=secret");
           if (mode === "missing model")
             MikanModels.create({ modelsJsonPath: join(root, "models.json") }).resolve(
-              "acme",
-              "retired",
+              "private-provider-canary",
+              "private-model-canary",
             );
           return "result";
         },
@@ -136,7 +136,7 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
       mode === "terminal failure"
         ? "Couldn't start; the operator has been notified"
         : mode === "missing model"
-          ? "This conversation's model `acme/retired` isn't available. Pick another with /pi-model or ask the operator."
+          ? "This conversation's model isn't available. Pick another with /pi-model or ask the operator."
           : "result";
     expect(seen).toEqual([false]);
     journals.at(-1)!.close();

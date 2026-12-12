@@ -347,10 +347,7 @@ export interface BudgetStopReport {
 }
 
 export class UnavailableModel extends Error {
-  constructor(
-    readonly provider: string,
-    readonly modelId: string,
-  ) {
+  constructor(provider: string, modelId: string) {
     super(
       `Unknown model "${provider}/${modelId}". Configure it in pi models.json or choose a registered model.`,
     );

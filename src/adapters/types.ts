@@ -169,7 +169,6 @@ export interface ProgressiveRendererPlatform {
   responseErrorContext?: (
     responseId: string | null,
   ) => Omit<ChatResponseErrorContext, "operation" | "extra">;
-  notifySendFailure?: (errorMessage: string) => Promise<void>;
   post: (text: string) => Promise<string>;
   update: (id: string, text: string) => Promise<void>;
   postExtra: (text: string, responseId: string | null) => Promise<string | number | void>;

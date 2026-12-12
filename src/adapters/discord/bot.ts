@@ -142,12 +142,8 @@ export class DiscordMessagingBot implements MessagingBot {
               platform: "discord",
               installation: this.botUserId,
               deliverSharedFailure: async (channel, thread, occurrence, text) => {
-                const candidate = thread
-                  ? await this.client.channels.fetch(thread).catch(() => null)
-                  : null;
-                const destination =
-                  candidate?.isThread() && candidate.parentId === channel ? candidate.id : channel;
-                await this.postReply(destination, occurrence, text);
+                if (thread) await this.postInThread(channel, thread, text);
+                else await this.postReply(channel, occurrence, text);
               },
               locate: async (channel, _thread, occurrence) => {
                 const dm = await this.client.channels.fetch(channel);
@@ -278,16 +274,18 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   async postInThread(channelId: string, threadOrMessageId: string, text: string): Promise<string> {
-    try {
-      const thread = await this.client.channels.fetch(threadOrMessageId);
-      if (thread && (thread.isThread() || thread.isTextBased())) {
-        return discordRetry(async () => {
-          const msg = await (thread as ThreadChannel).send(discordTextPayload(text));
-          return msg.id;
-        });
-      }
-    } catch {}
-    return this.postReply(channelId, threadOrMessageId, text);
+    const thread = await this.client.channels.fetch(threadOrMessageId).catch((err: unknown) => {
+      if (typeof err === "object" && err !== null && "code" in err && err.code === 10003)
+        return null;
+      throw err;
+    });
+    if (!thread) return this.postReply(channelId, threadOrMessageId, text);
+    if (!thread.isThread() || thread.parentId !== channelId || thread.id !== threadOrMessageId)
+      throw new Error("Discord reply thread does not match its channel");
+    return discordRetry(async () => {
+      const sent = await thread.send(discordTextPayload(text));
+      return sent.id;
+    });
   }
 
   async deleteMessageRaw(channelId: string, messageId: string): Promise<void> {
@@ -427,6 +425,7 @@ export class DiscordMessagingBot implements MessagingBot {
     };
 
     const responder: ConversationResponder = {
+      postNotice: respondPrivately,
       respond: async (text: string) => {
         await respondPrivately(text);
       },

@@ -1,3 +1,4 @@
+import { replayFailedNotice } from "./fixtures/setup-notice-retry.js";
 import { describe, expect, test, vi } from "vitest";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type { DiscordEvent, DiscordResponseBot } from "../adapters/discord/types.js";
@@ -30,6 +31,25 @@ function firstCall<T>(calls: T[], name: string): T {
   if (!call) throw new Error(`${name} was not called`);
   return call;
 }
+
+test("failed setup notice stays in its thread and is retried without posting transport details", async () => {
+  const send = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("private-transport-canary"))
+    .mockResolvedValue("101");
+  const bot = makeDiscordMessagingBot({ postInThread: send });
+  const event = makeEvent({ thread_ts: "1001" });
+  const responder = createDiscordResponder(event, bot, undefined);
+  await replayFailedNotice("discord", event.address.conversationId, "1001", responder);
+  expect(bot.postMessage).not.toHaveBeenCalled();
+  expect(send.mock.calls).toEqual(
+    Array.from({ length: 2 }, () => [
+      event.address.conversationId,
+      "1001",
+      "Couldn't start; the operator has been notified",
+    ]),
+  );
+});
 
 function makeEvent(overrides: Partial<DiscordEvent> = {}): DiscordEvent {
   return {

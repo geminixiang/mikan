@@ -69,8 +69,9 @@ function slackReply(
 ): NativeDelivery["reply"] {
   return async (text, confirm) => {
     const sent = await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text });
-    if (sent.ok && sent.channel === channel && sent.ts)
-      confirm?.({ channel: sent.channel, message: sent.ts });
+    if (!sent.ok || sent.channel !== channel || !sent.ts)
+      throw new Error("Slack did not confirm the reply in this channel");
+    confirm?.({ channel, message: sent.ts });
   };
 }
 function slackRecovery(web: SlackReceiptTransport["web"], installation: string) {

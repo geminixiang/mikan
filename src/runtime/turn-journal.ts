@@ -175,7 +175,7 @@ interface PublicFailureDestination {
   thread?: string;
   occurrence: string;
   nativeId?: string;
-  responder: { respond(text: string): Promise<void> };
+  responder: { postNotice?(text: string): Promise<void> };
 }
 interface JournalContext {
   schedules?: ScheduleFiles;
@@ -1007,7 +1007,10 @@ function publicFailureOutbox(
         { platform, installation, office, thread: thread ?? null, peer, occurrence },
         notice,
       );
-    await connectOutbox(undefined).send(id, (text) => facts.responder.respond(text));
+    await connectOutbox(undefined).send(id, async (text) => {
+      if (!facts.responder.postNotice) throw new Error("No bound notice sender");
+      await facts.responder.postNotice(text);
+    });
   };
 }
 function journalOperations<H>({

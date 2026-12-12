@@ -336,6 +336,7 @@ export interface ReplaceResponseOptions {
 }
 
 export interface ConversationResponder {
+  postNotice?(text: string): Promise<void>;
   readonly showsPartialAnswer?: boolean;
   respond(text: string): Promise<void>;
   replaceResponse(text: string, options?: ReplaceResponseOptions): Promise<void>;

@@ -57,7 +57,6 @@ export type TelegramResponseBot = Pick<
   TelegramMessagingBot,
   | "getMessagingInfo"
   | "sendTyping"
-  | "postPlainMessage"
   | "postReply"
   | "postMessageRaw"
   | "updateMessage"

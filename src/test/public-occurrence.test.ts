@@ -69,6 +69,7 @@ function fixture(
       type: "message",
       materialize: async () => [],
       responder: {
+        postNotice: vi.fn(),
         respond: vi.fn(),
         replaceResponse: vi.fn(),
         respondDiagnostic: vi.fn(),
@@ -262,7 +263,7 @@ test.each(["slack", "telegram", "discord"] as const)(
     const notice = "Couldn't start; the operator has been notified";
     const execute = vi.fn(async (turn: RunSessionOptions) => {
       if (turn.event.address.conversationId === "C2")
-        vi.mocked(turn.context.responder.respond).mockRejectedValueOnce(
+        vi.mocked(turn.context.responder.postNotice!).mockRejectedValueOnce(
           new Error("transport offline"),
         );
       throw new Error("/private/setup token=secret");
@@ -284,7 +285,7 @@ test.each(["slack", "telegram", "discord"] as const)(
     await first
       .receipt("C1", "thread")()
       .catch(() => {});
-    expect(first.dispatched[0]?.context.responder.respond).toHaveBeenCalledExactlyOnceWith(
+    expect(first.dispatched[0]?.context.responder.postNotice).toHaveBeenCalledExactlyOnceWith(
       "Couldn't start; the operator has been notified",
     );
     await first

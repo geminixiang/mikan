@@ -1,3 +1,4 @@
+import { replayFailedNotice } from "./fixtures/setup-notice-retry.js";
 import { describe, expect, test, vi } from "vitest";
 import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 import type { TelegramEvent, TelegramResponseBot } from "../adapters/telegram/types.js";
@@ -10,9 +11,7 @@ function firstCall<T>(calls: T[], name: string): T {
   return call;
 }
 
-function makeTelegramMessagingBot(
-  overrides: Partial<TelegramResponseBot> = {},
-): TelegramResponseBot {
+function makeTelegramMessagingBot(overrides: Partial<TelegramResponseBot> = {}) {
   return {
     postMessageRaw: vi.fn().mockResolvedValue(1001),
     postReply: vi.fn().mockResolvedValue(1002),
@@ -26,6 +25,26 @@ function makeTelegramMessagingBot(
     ...overrides,
   };
 }
+
+test("failed setup notice stays in its thread and is retried without posting transport details", async () => {
+  const send = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("private-transport-canary"))
+    .mockResolvedValue(101);
+  const bot = makeTelegramMessagingBot({ postReply: send });
+  const event = makeEvent({ thread_ts: "1001" });
+  const responder = createTelegramResponder(event, bot);
+  await replayFailedNotice("telegram", event.address.conversationId, "1001", responder);
+  expect(bot.postPlainMessage).not.toHaveBeenCalled();
+  expect(bot.postMessageRaw).not.toHaveBeenCalled();
+  expect(send.mock.calls).toEqual(
+    Array.from({ length: 2 }, () => [
+      123456,
+      1001,
+      "Couldn't start; the operator has been notified",
+    ]),
+  );
+});
 
 function makeEvent(overrides: Partial<TelegramEvent> = {}): TelegramEvent {
   return {
@@ -118,36 +137,19 @@ describe("respond() — non-threaded", () => {
     );
   });
 
-  test.each(["resolves", "rejects"])(
-    "recovers from a failed rich post when the plain notification %s",
-    async (notification) => {
-      const bot = makeTelegramMessagingBot({
-        postMessageRaw: vi
-          .fn()
-          .mockRejectedValueOnce(new Error("can't parse entities"))
-          .mockResolvedValue(2001),
-        postPlainMessage:
-          notification === "rejects"
-            ? vi.fn().mockRejectedValue(new Error("plain send failed"))
-            : vi.fn().mockResolvedValue(undefined),
-      });
-      const event = makeEvent({ thread_ts: undefined });
-      const responder = createTelegramResponder(event, bot);
-
-      await expect(responder.respond("first")).resolves.toBeUndefined();
-      expect(bot.postPlainMessage).toHaveBeenCalledTimes(1);
-      expect(bot.postPlainMessage).toHaveBeenCalledWith(
-        123456,
-        expect.stringContaining("can't parse entities"),
-      );
-      expect(bot.postMessageRaw).toHaveBeenCalledTimes(1);
-
-      await responder.respond("second");
-      expect(bot.postMessageRaw).toHaveBeenCalledTimes(2);
-      expect(bot.postMessageRaw).toHaveBeenLastCalledWith(123456, "first\nsecond");
-      expect(bot.postPlainMessage).toHaveBeenCalledTimes(1);
-    },
-  );
+  test("a later update can recover without publishing the transport exception", async () => {
+    const bot = makeTelegramMessagingBot({
+      postMessageRaw: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("private-transport-canary"))
+        .mockResolvedValue(2001),
+    });
+    const responder = createTelegramResponder(makeEvent(), bot);
+    await responder.respond("first");
+    await responder.respond("second");
+    expect(bot.postPlainMessage).not.toHaveBeenCalled();
+    expect(bot.postMessageRaw).toHaveBeenLastCalledWith(123456, "first\nsecond");
+  });
 });
 
 describe("respond() — threaded (reply to parent message)", () => {
