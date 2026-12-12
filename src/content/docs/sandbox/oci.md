@@ -1,40 +1,30 @@
 ---
 title: OCI sandbox
-description: Use mikan-managed per-conversation OCI containers on nerdctl, Podman, or Docker, with vault isolation.
+description: Managed OCI containers and helper verification.
 ---
 
 ```bash
 # Run mikan with managed per-conversation containers from the image
 # published for this mikan version (ghcr.io/geminixiang/mikan-sandbox:<version>);
 # mikan pulls it on start
-mikan --sandbox=oci /path/to/workspace
+mikan --sandbox=oci
 
 # Or any other image
-mikan --sandbox=oci:docker.io/library/debian:trixie-slim /path/to/workspace
+mikan --sandbox=oci:docker.io/library/debian:trixie-slim
 ```
 
 If you want to customize the image yourself, you can also build locally:
 
 ```bash
 docker build -f deploy/docker/mikan-sandbox.Dockerfile -t mikan-sandbox:latest .
-mikan --sandbox=oci:mikan-sandbox:latest /path/to/workspace
+mikan --sandbox=oci:mikan-sandbox:latest
 ```
 
 This mode was called `image:<image>` before; that spelling still works and logs a deprecation warning until the next major release.
 
-Features:
+Tools run in managed OCI containers. Linked personal credentials do not enter the sandbox as environment variables or files. See [Personal accounts](/sandbox/vault/).
 
-- the standard tool image includes Node.js 24, Chromium, CJK fonts, ffmpeg, and the pinned `agent-browser` 0.38.1 CLI, which the agent runs through `bash` to browse
-- the image installs its tools under `/usr/local` and `/opt`, never under `/root`; `npm i -g` and `uv tool install` from inside the sandbox go to `/root/.local`, which is on `PATH`; Python packages go through uv (`uv run --with <package>`), because the system pip refuses installs
-- mikan creates an isolated vault and container for each conversation
-- each container gets its own bridge network, separating direct container-to-container networking; outbound network access remains enabled
-- managed containers are created with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, and `--pids-limit=1024`
-- containers use the time zone of the host running mikan (`TZ`); the image itself sets none, so it stays UTC elsewhere
-- inside the container, workspace mounts follow the office's visibility (ADR 0008): public offices write the shared `MEMORY.md` and `skills/`, private offices read them, and no office reaches another private office
-- vault env is injected at execution time
-- vault file credentials are automatically bind-mounted into the container, at a target inferred from each file's name (see [Vault](/sandbox/vault/))
-- idle containers are checked every 10 minutes and stopped after at least 10 minutes of inactivity; depending on scan timing, stopping occurs roughly 10–20 minutes after last tracked use
-- In a verified DM or an admitted channel turn, `start_job` launches a registered job in a separate container using that office’s verified workspace mounts. Completion comes from the engine; guest `.jobs` files are not completion evidence. Channel jobs use a credentialless lease and send completion to the originating channel session.
+Managed containers mount the host’s packaged OCI helper read-only. mikan verifies the helper and the engine instance before connecting, and sends the connection secret through stdin, not argv. An existing container without the expected bind cannot start the helper. For a 1.8.x upgrade, [remove the old managed containers](/upgrade-2.0.0/#2-verify-the-old-engine-has-no-managed-containers).
 
 ## Container engine
 
@@ -53,10 +43,7 @@ An unprivileged user on rootful Docker does not work: mikan removes the containe
 
 ## Upgrading the sandbox image
 
-A managed container is disposable. Only its bind mounts (the conversation office, shared knowledge,
-and vault files) outlive it; anything written elsewhere in the container, including `/root`, package
-installs, and `/etc` edits, is discarded when the container is replaced. Keep anything durable in
-the workspace.
+Bind-mounted workspace files outlive a managed container; files elsewhere in the container do not.
 
 1. Upgrade mikan and restart it. On start mikan pulls its image in the background: with
    `--sandbox=oci`, the image published for the new mikan version; with `oci:<image>`, the same
@@ -72,32 +59,7 @@ and let containers be replaced again.
 
 ## Mounts and the conversation office
 
-The conversation's office directory is bind-mounted read-write at `/workspace/<office-key>`, where
-the office key is the `v1-<platform>-<readable-id>-<hash>` segment that also names the directory on
-the host. Every office also gets the workspace-global `MEMORY.md` and `skills/` (read-write for a
-public office, read-only for a private one) and every other public office read-only under
-`/workspace/public/<office-key>`. Nothing mounts the whole workspace root, and scheduled events stay
-host-only.
-
-When the mounts change, for example after a visibility change, the next message replaces the
-container from the current image.
-
-## Vault and container keys
-
-Credentials are keyed by **office key**: the vault directory for a conversation is
-`~/.mikan/vaults/<office-key>/`. The key is derived by hashing the platform name together with the
-platform's raw conversation id, so two platforms that happen to use the same raw id can never
-resolve each other's credentials. `mikan migrate` renames 0.5.3 vault directories, which used the raw
-conversation id, to office keys.
-
-The managed container is named `mikan-sandbox-<office-key>`, and its network
-`mikan-sandbox-net-<office-key>`.
-
-Suitable for:
-
-- multiple users sharing one mikan instance
-- per-conversation env/file credential isolation
-- managed filesystem projection
+The conversation workspace is mounted read-write. Installation-wide `MEMORY.md` and `skills/` are read-only. Other eligible public workspaces appear as read-only snapshots under `/workspace/public/<office-key>`; new work sees later changes. Private workspaces are not shared.
 
 ## Container resource limits
 

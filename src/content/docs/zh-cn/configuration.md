@@ -9,10 +9,10 @@ mikan 正常启动前需要一个全局设置文件。创建并检查一次，�
 
 ```bash
 mikan onboard
-mikan --sandbox=oci /path/to/workspace
+mikan --sandbox=oci
 ```
 
-mikan 创建缺失的 state directory 时使用 `0700` 模式。现有目录必须归当前用户所有，且不能全局可写。请将其放在工作区之外，使工具无法访问凭证或管理员设置。
+状态目录和工作区根目录必须归 daemon 用户所有，且不允许组用户或其他用户写入。
 
 ## 设置位置
 
@@ -21,15 +21,13 @@ mikan 创建缺失的 state directory 时使用 `0700` 模式。现有目录必�
 | 全局 | `~/.mikan/settings.json`                           | 所有对话必需的默认设置 |
 | 对话 | `~/.mikan/conversations/<officeKey>/settings.json` | 一个对话的部分覆盖     |
 
-对话设置以主机为准。旧版 `<workspace>/<officeKey>/settings.json` 文件会在首次访问时迁移，之后不再从沙箱可见的工作区读取。
+在主机编辑全局设置、技能、模型和安装级 MCP。私信内的 `/admin` 只能管理该私信。
 
 ### Office key
 
 每个对话都是一间**办公室**，由其平台加上该平台的原始对话 id 标识。存储路径使用由两者派生的 office key——`v1-<platform>-<readable-id>-<hash>`，例如 `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c`——因此两个恰好共用同一原始对话 id 的平台，永远无法访问彼此的文件、设置或凭证。同一个 key 同时命名工作区中的办公室目录、它的 state directory 和它的 vault。
 
 office key 无法反推回原始平台 id，因此主机会在 `~/.mikan/office-registry.json` 维护一个注册表，记录每间办公室的平台和对话 id。用 `mikan office list` 可以读取它。
-
-从以原始平台 id 存储对话的版本升级时，这些目录、vault 和 state 树会在下次启动时迁移到 office key 布局；参阅[部署](/zh-cn/deployment/#跨办公室布局迁移升级)。
 
 ## 生成的设置
 
@@ -69,7 +67,7 @@ office key 无法反推回原始平台 id，因此主机会在 `~/.mikan/office-
 
 Slack auto-reply 可通过 `/pi-auto-reply on|off|jev` 修改，并以 `slack.autoReply`（`on` 或 `jev`）保存在 `~/.mikan/conversations/<office-key>/` 下该 conversation 的 `settings.json`；`off` 会移除它。这个 key 只从 conversation 的设置读取，不会从全局设置文件读取，conversation office 中名为 `auto-reply` 的文件没有任何作用：`on` 会回应该 channel 中每条未明确 address mikan 的 human message，`jev` 则由 Jev 逐条判断消息是否在对 mikan 说话。已退役的 `autoReply` 与 `llm.autoReply` JSON 设置会被忽略，daemon 启动时会列出它们，方便删除。
 
-Office visibility 跟随 Slack 对话类型（ADR 0008）；Telegram、Discord、GitHub 的对话一律是 private。公开频道是 **public** office：其他所有 office 都能在 `/workspace/public/<office key>` 只读它，且它可以写入工作区全局的 `MEMORY.md` 与 `skills/`。私有频道、DM、群组 DM、外部共享频道，以及尚未观察到类型的对话都是 **private** office：只有自己可见，可读共享知识与 public office，但不会写回。每个 office 的挂载形状相同；没有任何布局会挂载工作区根目录。
+其他对话看到的公开工作区是工作开始时取得的只读快照。后续修改只能由下一次工作读取。私有工作区不会共享。
 
 已退役的门禁策略设置（`sandbox.workspace.doorPolicy`、`layout`、`visibility`，以及旧版 `sandbox.image.workspaceMount`）如果存在会被忽略，也不会改变投影。没有任何设置能让一个办公室访问另一个 private 办公室。
 
@@ -95,33 +93,17 @@ workspace `skills/` 与对话自己的 `skills/` 下的 skill 默认都会列进
 { "skills": ["!acme-skills/vendors/**", "+acme-skills/vendors/google-genai"] }
 ```
 
-Admin portal 的 Skills 页面会写入相同的设置：workspace 页面写入全局的 `+`/`-`，对话页面则在“继承”、`+`、`-` 之间切换。被排除的 skill 只是不列进 prompt，文件在 sandbox 中仍可读取。
-
 ## MCP servers
 
-`mcpServers` 可连接 stdio 或 Streamable HTTP MCP server，并将工具公开为 `mcp__<server>__<tool>`。MCP server 在 host 端执行或连接，`env`／`headers` 中的凭证不会暴露给模型或 sandbox。
+在主机 `settings.json` 的 `mcpServers` 中配置不含凭证的服务器。含结构化凭证字段，或在环境变量值、命令参数、URL 路径等位置有明显 token 格式的条目不会连接。通过检查也不能存放凭证。旧的对话级条目会保留，但不会连接。个人访问通过 OpenConnector 和私信中的 `/login`。关联的 token 不通过环境变量或文件交给沙箱。
 
 ```json
 {
   "mcpServers": {
-    "github": {
-      "command": "npx",
-      "args": ["-y", "package@fixed-version"],
-      "env": { "API_TOKEN": "..." }
-    },
-    "internal-docs": {
-      "url": "https://mcp.example.com/mcp",
-      "headers": { "Authorization": "Bearer ..." }
-    }
+    "acme-docs": { "url": "https://mcp.example.com/mcp" }
   }
 }
 ```
-
-每个 entry 必须只使用一种 transport：`command`（可搭配 `args`、`env`）或 `url`（可搭配 `headers`）。`disabled: true` 可在不删除设置的情况下停用 server。MCP 工具不会声明给模型：system prompt 只为每个 server 列一行（取 `description` 或 server 自身说明的第一行），模型通过 `codemode` 脚本调用工具，脚本拿到完整结果后只返回回答需要的部分。全局和对话设置按 server name 合并；对话设置可以覆盖或停用同名的全局 server，其他全局 entries 仍会保留。
-
-Admin 的 MCP 面板提供 repository-owned 的精选 Marketplace。安装前会显示完整 host command 或 remote endpoint、所需凭证、来源、目标 scope 和安全警告；确认后只会创建普通的 `mcpServers` entry。Local package 版本固定，不另建 installed database 或自动更新服务，也不把 catalog 收录视为安全认证。Local stdio preset 会在 mikan host 执行代码；remote preset 则会收到发往其工具的调用和数据。
-
-OpenConnector 是一个附带部署默认值的普通 MCP server。`OPENCONNECTOR_ENDPOINT` 指定默认的 `open-connector` server，`OPENCONNECTOR_ADMIN_TOKEN` 是 host-only 的凭证，用于为各 conversation 生成 runtime token。当 Slack 或 GitHub conversation 未在 global 或 conversation 设置中声明 `open-connector` 时，mikan 会创建名为 `mikan:slack:<workspace-id>:<channel-id>` 或 `mikan:github:<conversation-id>`（每个 issue／pull request 一个）的 token（复制当前 OpenConnector deployment 的 action／proxy policy），并以普通 `mcpServers` entry 的形式写入该 conversation 的 host-only settings。之后该 entry 会出现在 Admin MCP 面板，可像其他 server 一样测试、停用、移除，或替换为自建的 OpenConnector；移除后下次回复会重新生成默认 entry，停用则关闭集成。Admin token 只会发送到默认 endpoint 的 origin，不会进入 settings 或 sandbox。
 
 ## 平台凭证
 
@@ -138,17 +120,16 @@ OpenConnector 是一个附带部署默认值的普通 MCP server。`OPENCONNECTO
 
 ## CLI 参考
 
-| 命令或选项                                            | 用途                                                                     |
-| ----------------------------------------------------- | ------------------------------------------------------------------------ |
-| `mikan onboard`                                       | 创建必需的全局设置文件                                                   |
-| `mikan [--sandbox=<spec>] [working-directory]`        | 启动已配置的平台 bot；工作目录默认为 `~/.mikan/workspace`                |
-| `mikan env`                                           | 显示完整的环境变量清单及当前的设置状态                                   |
-| `mikan --version`                                     | 输出已安装版本                                                           |
-| `mikan --help`                                        | 显示 CLI 用法与平台令牌摘要                                              |
-| `mikan office list`                                   | 列出每个 office key 及其平台和对话 id                                    |
-| `mikan migrate [--dry-run] [--owner <id>=<platform>]` | 在 daemon 停止时应用待处理的 [State 迁移](/zh-cn/deployment/#state-迁移) |
+| 命令或选项                                     | 用途                                                      |
+| ---------------------------------------------- | --------------------------------------------------------- |
+| `mikan onboard`                                | 创建必需的全局设置文件                                    |
+| `mikan [--sandbox=<spec>] [working-directory]` | 启动已配置的平台 bot；工作目录默认为 `~/.mikan/workspace` |
+| `mikan env`                                    | 显示完整的环境变量清单及当前的设置状态                    |
+| `mikan --version`                              | 输出已安装版本                                            |
+| `mikan --help`                                 | 显示 CLI 用法与平台令牌摘要                               |
+| `mikan office list`                            | 列出每个 office key 及其平台和对话 id                     |
 
-`mikan migrate` 接受 `--workspace <dir>`，默认为 `~/.mikan/workspace`。
+升级前，请在 1.8.x 上运行 `mikan migrate`。详见 [2.0 升级指南](/upgrade-2.0.0/)。
 
 ## Observability：OTLP、Sentry 与 Phoenix
 

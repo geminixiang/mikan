@@ -11,37 +11,30 @@ change in a minor release.
 
 ## [Unreleased]
 
-### Upgrade
+## [2.0.0]
 
-2.0.0 is a major release: credentials follow the sender, and only the sender ([ADR 0037](docs/adr/0037-credentials-follow-the-sender.md)). mikan ships no compatibility code for the old shared credentials; upgrade in one step:
+### Breaking changes
 
-1. Stop mikan (`pm2 stop mikan`).
-2. Remove every mikan sandbox, because one from before 2.0.0 may still hold shared credentials in its processes, home directory, or CLI caches: `docker rm -f $(docker ps -aq --filter label=mikan.managed=true)` (use `podman` if that is your engine). Background jobs running at upgrade time end with their sandbox; mikan reports them when they reach their time limit.
-3. Back up, then remove the credentials in `vaults/shared/` and in conversation vaults on the host, remove `sandbox.defaultSharedVault` from `settings.json`, and revoke the shared account's tokens at their source.
-4. Install and start 2.0.0. Tell everyone to send `/login` to the bot in a direct message and link their own accounts; logins made before 2.0.0 do not apply. Move integrations the whole team uses to MCP servers or OpenConnector.
-
-### Added
-
-- `/login forget <service or KEY>` removes one of your own credentials from your DM vault.
+- Remove all pre-2.0 state migrations. Run `mikan migrate` on 1.8.x against the state and workspace you will use in 2.0. Startup refuses incomplete migration records. Follow the [manual upgrade guide](src/content/docs/upgrade-2.0.0.md) before starting 2.0.
+- Move personal account access into the owner’s DM. Link an account through OpenConnector; channels do not get personal credentials. Linked tokens are not passed into sandbox environment variables or files. Git and `gh` credentials inside the sandbox are not available in 2.0.0: the GitHub egress broker is pending. Linking through OpenConnector does not authenticate either CLI.
+- Replace legacy credential markers with installation-signed grants bound to platform, installation, user, and DM. Old grants are not imported; users must run `/login` again in their DMs. Old shared profiles and ad-hoc environment keys are not loaded.
+- Limit the web admin portal to the issuing DM. Edit installation-wide settings, skills, models, and MCP servers on the host.
+- Connect only credential-free operator MCP servers from installation settings. Entries carrying credentials stay stored but disconnected. Old per-conversation MCP entries stay disconnected even when credential-free. Use OpenConnector for per-person access.
+- Do not use 1.8 Slack receipts to resume in-flight Slack work. Slack history backfill still populates the chat log.
 
 ### Changed
 
-- **Breaking:** credentials follow the sender, and only the sender ([ADR 0037](docs/adr/0037-credentials-follow-the-sender.md)). One rule covers every service (GitHub, Google Workspace CLI, Google Cloud SDK, Sentry, OpenAI, Anthropic, Gemini, OpenRouter, Vercel, Cloudflare) and every other key.
-  - A run gets a service's credential only when the sender's own message started it and the sender linked that service with `/login` in a DM. Otherwise it gets none, and the agent asks the sender to DM `/login <service>`.
-  - Session links, buttons, slash commands, interactions, schedules, events, background jobs, app-posted Slack messages, Slack messages answered from history, and GitHub-triggered runs get no credentials.
-  - Conversation vaults no longer supply credentials.
-  - Personal logins are signed with a key derived from the platform's bot token. Rotating a platform's token ends that platform's logins.
-  - A login replaces the whole credential of that service; anything it did not supply is removed.
-  - A run with your credentials runs in a container for that conversation and you. Every other run and every background job runs in the conversation's container without credentials, so writes as yourself belong in a normal run.
-  - That container still shares the conversation's workspace, so code someone else there wrote can run with your credentials. Use your own credentials in conversations whose members you trust, or in your DM.
-  - Stop a background job with `touch <job dir>/stop`; its process may be in another sandbox than your shell. A stop that fails to signal is retried until the job exits.
-  - Runs triggered from GitHub are told they have no credentials: they read public code anonymously and propose changes in their reply instead of pushing.
-  - A new ad-hoc key spelled like a service id (`github`) is refused, so `/login forget <name>` always means one service.
-- **Breaking:** shared credentials are removed. `sandbox.defaultSharedVault` and the profiles under `vaults/shared/` no longer supply anything. `/login shared …`, `/login copy`, admin-portal setup links, and the copy of the shared profile into new conversations are removed. Team-wide integrations go through MCP servers or OpenConnector.
-- **Breaking:** vault files are no longer mounted. Credential files of a service (`gws.json`, `gcloud-adc.json`) are copied per run under `/run/mikan/credentials`, and the service's env keys (`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`) point to them. `.ssh`, `.kube`, `.config/gh`, and `.sentryclirc` mounts are gone; Sentry uses its env keys.
-- **Breaking:** `OAUTH_SERVICES_JSON` is removed; `/login` offers the services in the credential table.
-- The system prompt lists the sender's linked services, tells the agent to ask for `/login <service>` when one is missing, and forbids copying credentials into files.
-- Slack, Telegram, and Discord bots can look up a user's existing direct conversation without creating one.
+- Allow verified owner buttons to start work in the existing DM. Accept each button once and only for the original owner, confirmed message, and action before it expires.
+- Share eligible public workspaces as read-only snapshots taken when work starts. Later updates are visible only to new work.
+- Say when personal accounts are unavailable in `/login`. After enrollment, confirm the provider account in the DM if the provider reports its identity.
+
+### Security
+
+- Close a 1.8 privilege gap: any DM admin link could change global skills. A DM admin link can no longer change installation-wide settings.
+- Reject group- or other-writable state and workspace roots, and untrusted ancestors. Startup errors name the offending path.
+- Keep session and desktop command replies out of Office history. Redact registered link tokens on new Office log writes, including history backfill, without rewriting earlier logs.
+- Verify the mounted OCI helper on each connection. Managed containers use a read-only host mount for the packaged helper; the connection secret is passed via standard input, not as a command argument.
+- Quarantine earlier personal grants if the private signing key is missing, then generate a new key so users can link again.
 
 ## [1.8.0] - 2026-12-05
 

@@ -68,86 +68,19 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 
 相對 workspace 路徑會從 PM2 的 current working directory 解析。使用絕對路徑可避免服務移轉或重開機後，無聲地開啟另一個 workspace。
 
+全新安裝 2.0 時，使用 `mikan onboard` 建立的 `~/.mikan/workspace`。從 1.8.x 升級時，繼續使用已遷移的 workspace。
+
 ## 升級
 
-```bash
-npm i -g @geminixiang/mikan
-pm2 reload mikan
-```
-
-如果新版本有待套用的 [State 遷移](#state-遷移)，請先執行再重新載入。
-
-編輯 `~/.mikan/mikan.env` 之後，請透過 ecosystem file 重新載入，讓環境重新讀取：
-
-```bash
-pm2 reload ~/.mikan/ecosystem.config.cjs
-```
-
-<Aside type="note" title="Graceful reload">
-  隨附的 PM2 設定會在停止訊號後等待最多六分鐘才送出 SIGKILL。mikan 會立即停止接收新訊息。 Slack
-  上進行中的執行維持原樣，重啟後會在對話張貼通知並接著執行；其他平台的執行最多再跑五分鐘，
-  之後中止剩餘的執行並張貼重啟通知。最後給 observability exporters 最多五秒完成 flush 與
-  shutdown。fork 模式下的 `pm2 reload` 是先停舊、再起新，停止期間沒有任何 process 連著平台。
-</Aside>
+升級到 2.0 前，請在 1.8.x 執行 `mikan migrate`。完整切換步驟請見 [2.0 升級指南](/upgrade-2.0.0/)。遷移與切換檢查完成前，不要安裝 2.0 或重新載入 PM2。
 
 ### State 遷移
 
-會改變持久化檔案格式的版本，會附帶一個有編號的遷移。只要還有待套用的遷移，daemon 就會拒絕啟動，並印出應該執行的 `mikan migrate` 完整指令；它不會自行轉換任何檔案。已套用的遷移記錄在 `~/.mikan/migrations.json`。
-
-安裝新版本後，先檢查有沒有待套用的遷移。`--dry-run` 只會讀取，daemon 執行中也可以安全使用。如果 daemon 的 working directory 不是 `~/.mikan/workspace`，請帶入 `--workspace <dir>`：
-
-```bash
-mikan migrate --dry-run
-```
-
-如果印出 `No pending migrations.`，照上面的方式重新載入即可。否則先停止 daemon、套用遷移，再重新啟動：
-
-```bash
-pm2 stop mikan
-mikan migrate
-pm2 start mikan
-```
-
-遇到無法安全判斷的情況，遷移會停下來且不會被記錄，例如：目錄名稱同時符合多個已啟用平台（Telegram 與 Discord 同時執行時的純數字 id），或同一個對話同時存在新舊兩個名稱。錯誤訊息會列出每個路徑與處理方式。用 `--owner <conversationId>=<platform>`（可重複）指定有歧義目錄的擁有者後再執行一次；已經成功的遷移會維持已套用。
+舊版遷移只能在 1.8.x 執行。詳見[升級指南步驟 0](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)。
 
 ### 從 0.5.3 升級
 
-1.0.0 會直接在原地遷移 0.5.3 的安裝。這是唯一支援的升級路徑：只在 1.0.0 預覽版出現過的格式不會被轉換。遷移完成之前，1.0 的 daemon 不會啟動，並會印出適用於你的安裝的 `mikan migrate` 指令。
-
-1. **備份。** 停止 0.5.3 的 daemon，複製它的 state directory 與 working directory。遷移會改名兩邊的目錄。
-2. **安裝 1.0。** 需要 Node.js 24.15.0 以上：`npm i -g @geminixiang/mikan@latest`。
-3. **把狀態搬到 `~/.mikan`。** 1.0 沒有 `--state-dir`；如果 0.5.3 的狀態放在其他位置，請把該目錄搬到 `~/.mikan`，並從 process manager 執行的指令中拿掉 `--state-dir`。
-4. **使用 `oci` 沙盒。** mikan 讓每個 office 在它管理的 container 中執行，所以 host 需要 nerdctl、Podman 或 Docker。不論 0.5.3 用的是哪種沙盒，daemon 都以 `--sandbox=oci` 或 `--sandbox=oci:<image>` 啟動。
-5. **搬移 provider key。** 0.5.3 從 `~/.pi/mikan/auth.json` 讀取的 key 不會被遷移；請設定到 `~/.mikan/mikan.env`，或保留在 `models.json`。
-6. **遷移。** 傳入 0.5.3 的 working directory，先預覽再套用：
-
-   ```bash
-   mikan migrate --workspace /srv/mikan --dry-run
-   mikan migrate --workspace /srv/mikan
-   ```
-
-7. **啟動並檢查 log。** daemon 會針對每個 `settings.json` 記錄 `Settings that mikan ignores; remove them from <path>`，列出 1.0 不再讀取的 0.5.3 設定，例如 `llm.autoReply`；也會針對每個不再讀取的環境變數記錄 `Environment variable that mikan ignores`，並說明該改用什麼。請把它們刪掉；`sentry.dsn` 設定要改成 `SENTRY_DSN` 環境變數。
-
-`mikan migrate` 會：
-
-- 把對話目錄及其 vault 從原始 conversation id 改名為 office key；
-- 把每個對話的 `settings.json` 移到 `~/.mikan/conversations/<office-key>/`；
-- 把每個對話的 session 檔匯入它的 `sessions.db`，原檔保留在 `~/.mikan/conversations/<office-key>/sessions-v3/`；
-- 把 `<workspace>/events/*.json` 移到各對話僅 host 可見的事件儲存區；
-- 移除 0.5.3 的沙盒容器；下一則訊息進來時會以目前映像重建，`/root` 從空的開始；
-- 如果 mikan 還沒有 `~/.mikan/models.json`，就複製 `~/.pi/agent/models.json`（或 `$PI_CODING_AGENT_DIR/models.json`）；
-- 刪除每個對話目錄裡的 `last_prompt.jsonl` 與 `auto-reply.disabled`，1.0 不會再寫這兩個檔案。
-
-`host` 或 `container:<name>` daemon 寫下的 vault 會原樣留在 `~/.mikan/vaults`，不再被讀取。
-
-升級後使用者會注意到的變化：
-
-- 只有 `session` 與 `stop` 可以不加斜線；`new`、`model`、`auto-reply` 要用斜線形式，例如 `/pi-new`。
-- Auto-reply 只支援 Slack，接受 `on`、`off` 或 `jev`。原本設有 auto-reply 規則的頻道，現在會回覆每一則頂層訊息；可以用 `/pi-auto-reply off` 或 `jev` 縮小範圍。
-- 在沙盒裡，對話的檔案位於 `/workspace/<office-key>`。agent 在舊 session 裡引用的路徑，仍指向舊的 `/workspace/<conversation-id>`。
-- 不再載入 extension；`skills/` 目錄裡的 skill 仍會載入。
-
-[changelog](https://github.com/geminixiang/mikan/blob/main/CHANGELOG.md) 列出自 0.5.3 以來的所有變更。
+無法直接升級到 2.0。請先完成舊版本升級，再從 1.8.x 切換。
 
 ## Health endpoint
 

@@ -7,16 +7,14 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="ログインと認証情報" icon="lock">
-    `/login` は自分の API キーと OAuth サインインを保存する 15 分間有効な capability link
-    を開きます。DM/private conversation でのみ利用できます。
+    `/login`: DM で個人アカウントのサービスを確認します。
   </Card>
   <Card title="セッション" icon="open-book">
     `session` は現在の session viewer を開きます。`/new` は古い files を確認用に残したまま、 現在の
     DM session をリセットします。
   </Card>
   <Card title="管理" icon="setting">
-    `/admin` は 30 分間有効な admin portal を開きます。model、sandbox limits、office
-    visibility、reply policy、skills、events、conversation state を確認できます。
+    `/admin`: 発行元の DM のみ管理します。
   </Card>
 </CardGrid>
 
@@ -24,7 +22,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 | コマンド                                           | 用途と scope                                                                                                                                                     |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/login` / `/pi-login`                             | 15 分間有効な login/vault link を開きます。DM のみ。                                                                                                             |
+| `/login` / `/pi-login`                             | DM で個人アカウントのサービスを確認します。                                                                                                                      |
 | `session` / `/session` / `/pi-session`             | 現在の session viewer を開きます。DM のみ。                                                                                                                      |
 | `/desktop` / `/pi-desktop`                         | この会話のデスクトップへの 24 時間有効な個人リンクを開きます。sandbox のデスクトップを見る・操作する、ターミナルを開くことができます。`oci:*` が必要です。       |
 | `/new` / `/pi-new`                                 | 現在の session をリセットします。DM のみ。                                                                                                                       |
@@ -32,11 +30,11 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/model` / `/pi-model [provider/model[:thinking]]` | 現在の conversation model を表示または切り替えます。Thinking levels：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。                                 |
 | `stop` / `/stop`                                   | 一致する実行中の run を停止します。Slack では thread-local routing を正確に保つため、テキスト形式を優先してください。                                            |
 | `/pi-auto-reply <on\|off\|jev>`                    | 現在の Slack channel で、すべてのメッセージに応答する（`on`）、mention にだけ応答する（`off`）、または Jev がメッセージが mikan 宛てかを判断する（`jev`）。      |
-| `/admin` / `/pi-admin`                             | 30 分間有効な admin portal を開きます。                                                                                                                          |
+| `/admin` / `/pi-admin`                             | 発行元の DM のみ管理します。                                                                                                                                     |
 
 ### Office visibility
 
-visibility は Slack の conversation type に従います（ADR 0008）。public channel は public office で、他のすべての office が `/workspace/public/` で読み取り専用に参照でき、共有の `MEMORY.md` と `skills/` に書き込めます。private channel、DM、group DM、外部共有 channel は private office で、自分自身にだけ見えます。チャットコマンドでは変更できません。admin は admin portal（`/pi-admin`）で public channel を private office に狭めるか、その override を解除できます。Slack の conversation type より広げることはできません。背後にある `office.visibility` field は [設定](/ja/configuration/) を参照してください。
+公開 workspace は work 開始時の読み取り専用スナップショットで共有します。非公開 office は共有しません。
 
 <Aside type="note" title="プラットフォームへのコマンド登録">
   Native slash commands はプラットフォームにも登録する必要があります。コマンド一覧は
@@ -51,14 +49,7 @@ visibility は Slack の conversation type に従います（ADR 0008）。publi
 
 ## credential コマンド
 
-どちらも DM 専用です：
-
-| コマンド                             | 効果                                                                                              |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `/login`                             | 自分の credentials を保存するリンクを開きます（API キー、または GitHub・Google でのサインイン）。 |
-| `/login forget <service または KEY>` | 自分の credential を 1 つ削除します（例：`github`、`sentry`、`METABASE_API_KEY`）。               |
-
-credentials を共有する人はいません。run には送信者本人のログインだけが渡ります。チーム全体で使う連携は MCP サーバーか OpenConnector に置いてください。[Vault](/ja/sandbox/vault/) と [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md) を参照してください。
+DM で `/login` を実行してサービスを確認します。`/login <service>` で接続し、`/login forget <service>` で解除します。個人アカウントを利用できない場合は `/login` に表示されます。[個人アカウント](/ja/sandbox/vault/) を参照してください。
 
 ## Web portals
 
@@ -83,12 +74,6 @@ admin、login/vault、session portals は同じ HTTP server を使います。�
 
 </Steps>
 
-Capability URLs は bearer secrets です。共有 channels、logs、issue trackers に貼り付けないでください。Login links は 15 分後に期限切れとなり、credentials の書き込み時に消費されます。admin links は 30 分、session links は 24 時間有効です。process restart ですべての未使用 links が無効になります。
+ログインリンクは本人専用で、短時間だけ有効で、1 回しか使えません。他人のリンクを開いたり、チャネルやログで共有したりしないでください。
 
 route ごとの権限は [Portal 認証と capability モデル](/ja/portal-auth-model/) を参照してください。
-
-## OAuth flows
-
-- [GitHub](/ja/oauth/github/) <Badge text="OAuth" variant="default" />
-- [Google Workspace](/ja/oauth/google-workspace/) <Badge text="OAuth" variant="default" />
-- [Google Cloud SDK / gcloud](/ja/oauth/google-cloud-sdk/) <Badge text="OAuth" variant="default" />

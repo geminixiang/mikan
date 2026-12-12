@@ -7,15 +7,13 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="登入與憑證" icon="lock">
-    `/login` 會開啟 15 分鐘有效的 capability 連結，用來儲存你自己的 API keys 與 OAuth 登入。僅限
-    DM／私人對話使用。
+    `/login`: 在 DM 查看個人帳號服務。
   </Card>
   <Card title="工作階段" icon="open-book">
     `session` 會開啟目前的工作階段檢視器；`/new` 會重設目前的 DM 工作階段，同時保留舊檔案供檢查。
   </Card>
   <Card title="管理" icon="setting">
-    `/admin` 會開啟 30 分鐘有效的管理 portal；可在其中檢查模型、sandbox 限制、office
-    visibility、回覆 policy、skills、events 與對話狀態。
+    `/admin`: 只管理發出指令的 DM。
   </Card>
 </CardGrid>
 
@@ -23,7 +21,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 | 指令                                               | 用途與範圍                                                                                                              |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `/login` / `/pi-login`                             | 開啟 15 分鐘有效的 login/vault 連結。僅限 DM。                                                                          |
+| `/login` / `/pi-login`                             | 在 DM 查看個人帳號服務。                                                                                                |
 | `session` / `/session` / `/pi-session`             | 開啟目前的工作階段檢視器。僅限 DM。                                                                                     |
 | `/desktop` / `/pi-desktop`                         | 私下取得這個對話桌面的 24 小時連結：查看或操作 sandbox 的桌面、開終端機。需要 `oci:*`。                                 |
 | `/new` / `/pi-new`                                 | 重設目前工作階段。僅限 DM。                                                                                             |
@@ -31,11 +29,11 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/model` / `/pi-model [provider/model[:thinking]]` | 顯示或切換目前對話的模型。Thinking levels：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。                  |
 | `stop` / `/stop`                                   | 停止相符的執行中工作。在 Slack 上建議使用文字形式，讓 thread-local routing 保持準確。                                   |
 | `/pi-auto-reply <on\|off\|jev>`                    | 讓目前的 Slack channel 回覆每一則訊息（`on`）、只回覆 mention（`off`），或由 Jev 判斷訊息是否在對 mikan 說話（`jev`）。 |
-| `/admin` / `/pi-admin`                             | 開啟 30 分鐘有效的管理 portal。                                                                                         |
+| `/admin` / `/pi-admin`                             | 只管理發出指令的 DM。                                                                                                   |
 
 ### Office visibility
 
-Visibility 跟隨 Slack 對話類型（ADR 0008）：公開頻道是 public office，其他所有 office 都能在 `/workspace/public/` 唯讀它，且它可寫入共用的 `MEMORY.md` 與 `skills/`；私人頻道、DM、群組 DM 與外部共享頻道是 private office，只有自己看得到。聊天指令無法變更它。admin 可以在 admin portal（`/pi-admin`）把公開頻道縮為 private office，或清除該覆寫；不能放寬超過 Slack 對話類型。底層的 `office.visibility` 欄位請見[設定](/zh-tw/configuration/)。
+公開 workspace 以工作開始時的唯讀快照分享。私人 office 不分享。
 
 <Aside type="note" title="平台指令註冊">
   原生 slash commands 也必須向平台註冊。指令清單位於 `src/adapters/commands/manifest.ts`：Discord 的
@@ -48,14 +46,7 @@ Visibility 跟隨 Slack 對話類型（ADR 0008）：公開頻道是 public offi
 
 ## 憑證指令
 
-兩者都只能在私訊使用：
-
-| 指令                             | 效果                                                                  |
-| -------------------------------- | --------------------------------------------------------------------- |
-| `/login`                         | 開啟儲存你自己憑證的連結：API key，或用 GitHub、Google 登入。         |
-| `/login forget <service 或 KEY>` | 移除你自己的一項憑證，例如 `github`、`sentry` 或 `METABASE_API_KEY`。 |
-
-沒有人共用憑證：run 只會拿到發送者自己的登入。全團隊用的整合請放在 MCP server 或 OpenConnector。見 [Vault](/zh-tw/sandbox/vault/) 與 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)。
+在 DM 用 `/login` 查看服務、`/login <service>` 連結帳號、`/login forget <service>` 解除連結。個人帳號無法使用時，`/login` 會直接說明。詳見[個人帳號](/zh-tw/sandbox/vault/)。
 
 ## Web portals
 
@@ -80,12 +71,6 @@ Admin、login/vault 與 session portals 使用同一個 HTTP server。Production
 
 </Steps>
 
-Capability URL 是 bearer secret。請勿貼到共享頻道、日誌或 issue tracker。Login 連結會在 15 分鐘後過期，並在寫入憑證時消耗；admin 連結有效 30 分鐘；session 連結有效 24 小時。程序重新啟動會使所有尚未使用的連結失效。
+登入連結限本人、有效期短，且只能用一次。不要開別人的連結，也不要把連結貼到共享頻道或 log。
 
 各 route 權限請參閱 [Portal 驗證與 capability 模型](/zh-tw/portal-auth-model/)。
-
-## OAuth flows
-
-- [GitHub](/zh-tw/oauth/github/) <Badge text="OAuth" variant="default" />
-- [Google Workspace](/zh-tw/oauth/google-workspace/) <Badge text="OAuth" variant="default" />
-- [Google Cloud SDK / gcloud](/zh-tw/oauth/google-cloud-sdk/) <Badge text="OAuth" variant="default" />

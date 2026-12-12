@@ -9,10 +9,10 @@ description: 起動、グローバルおよび会話設定、プラットフォ�
 
 ```bash
 mikan onboard
-mikan --sandbox=oci /path/to/workspace
+mikan --sandbox=oci
 ```
 
-存在しない state directory は mode `0700` で作成されます。既存 directory は現在のユーザーが所有し、world-writable でないことが必要です。tools が認証情報や管理者設定へアクセスできないよう、workspace の外に置いてください。
+State と workspace のルートは daemon ユーザーが所有し、group や other に書き込みを許可しないでください。
 
 ## 設定の場所
 
@@ -21,15 +21,13 @@ mikan --sandbox=oci /path/to/workspace
 | Global       | `~/.mikan/settings.json`                           | すべての conversation に必須の既定値   |
 | Conversation | `~/.mikan/conversations/<officeKey>/settings.json` | 1 つの conversation 用の部分的な上書き |
 
-Conversation settings は host-authoritative です。古い `<workspace>/<officeKey>/settings.json` files は初回アクセス時に移行され、それ以降 sandbox から見える workspace では読み込まれません。
+インストール全体の設定、スキル、モデル、MCP はホストで編集してください。DM の `/admin` が管理するのはその DM だけです。
 
 ### Office key
 
 すべての conversation は _office_ であり、その platform とプラットフォームの生の conversation id の組で識別されます。ストレージの path は両者から導出した office key — `v1-<platform>-<readable-id>-<hash>`、たとえば `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c` — を使うため、生の conversation id がたまたま一致する 2 つのプラットフォームが互いの files・settings・認証情報を指すことは決してありません。同じ key が workspace 内の office directory、その state directory、その vault を指します。
 
 Office key は生のプラットフォーム id へ逆変換できないため、host は `~/.mikan/office-registry.json` に registry を保持し、各 office の platform と conversation id を記録します。読み出しには `mikan office list` を使ってください。
-
-conversation を生のプラットフォーム id 配下に保存していたリリースからアップグレードすると、それらの directory・vault・state tree は次回起動時に office key 配置へ移行されます。[デプロイ](/ja/deployment/#office-layout-migration-をまたぐアップグレード) を参照してください。
 
 ## 生成される設定
 
@@ -69,7 +67,7 @@ conversation を生のプラットフォーム id 配下に保存していたリ
 
 Slack auto-reply は `/pi-auto-reply on|off|jev` で変更し、`~/.mikan/conversations/<office-key>/` にあるその conversation の `settings.json` に `slack.autoReply`（`on` または `jev`）として保存します。`off` はそれを削除します。この key は conversation の設定からだけ読み取り、グローバル設定ファイルからは読み取りません。conversation office にある `auto-reply` という名前の file は何もしません。`on` は channel 内の mikan 宛てでない human message すべてに応答し、`jev` は message ごとに mikan 宛てかどうかを Jev が判断します。廃止済みの `autoReply` と `llm.autoReply` JSON 設定は無視され、daemon は起動時にそれらを表示するので削除できます。
 
-Office visibility は Slack の conversation type に従います（ADR 0008）。Telegram、Discord、GitHub の conversation は常に private です。public channel は **public** office です。他のすべての office が `/workspace/public/<office key>` で読み取り専用に参照でき、workspace 全体の `MEMORY.md` と `skills/` に書き込めます。private channel、DM、group DM、外部共有 channel、および種別が未観測の conversation は **private** office です。自分自身にだけ見え、共有知識と public office を読めますが書き戻しません。すべての office は同じ mount 形状を持ち、workspace root を mount する layout はありません。
+公開 workspace は別の会話から読み取り専用スナップショットとして参照されます。work 開始後の変更は次の work から見えます。非公開 workspace は共有しません。
 
 廃止された door policy 設定（`sandbox.workspace.doorPolicy`、`layout`、`visibility`、および legacy の `sandbox.image.workspaceMount`）は、存在しても無視され、projection を変えることはありません。office が別の private office に到達できるようにする設定はありません。
 
@@ -95,33 +93,17 @@ workspace の `skills/` と conversation 自身の `skills/` にある skill は
 { "skills": ["!acme-skills/vendors/**", "+acme-skills/vendors/google-genai"] }
 ```
 
-Admin portal の Skills ページは同じエントリを書き込みます。workspace ページは global に `+`/`-` を、conversation ページは継承・`+`・`-` を切り替えます。除外された skill は prompt に載らないだけで、ファイルは sandbox から読めます。
-
 ## MCP servers
 
-`mcpServers` は stdio または Streamable HTTP MCP server に接続し、tool を `mcp__<server>__<tool>` として公開します。MCP server は host 側で実行または接続され、`env`／`headers` の credential は model や sandbox に公開されません。
+ホストの `settings.json` の `mcpServers` には認証情報のないサーバーだけを設定してください。構造化された認証フィールドや、環境変数、引数、URL パスなどの明らかな形式のトークンを検出すると接続しません。検査を通っても認証情報を置いてはいけません。古い会話別エントリは保存されたまま接続されません。個人アカウントには OpenConnector と DM の `/login` を使います。連携トークンは sandbox の環境変数やファイルには渡しません。
 
 ```json
 {
   "mcpServers": {
-    "github": {
-      "command": "npx",
-      "args": ["-y", "package@fixed-version"],
-      "env": { "API_TOKEN": "..." }
-    },
-    "internal-docs": {
-      "url": "https://mcp.example.com/mcp",
-      "headers": { "Authorization": "Bearer ..." }
-    }
+    "acme-docs": { "url": "https://mcp.example.com/mcp" }
   }
 }
 ```
-
-各 entry は 1 種類の transport だけを使用します。`command` は `args`／`env`、`url` は `headers` と組み合わせられます。`disabled: true` は entry を削除せずに server を無効化します。MCP ツールはモデルに宣言されません。system prompt は各 server を 1 行（`description` または server 自身の instructions の 1 行目）だけ列挙し、モデルは `codemode` スクリプトからツールを呼び出します。スクリプトは完全な結果を受け取り、回答に必要な部分だけを返します。global と conversation の設定は server name 単位で merge され、conversation 設定は同名の global server を上書きまたは無効化し、他の global entries はそのまま残ります。
-
-Admin の MCP panel には repository-owned の curated Marketplace があります。install 前に完全な host command または remote endpoint、必要な credentials、source、target scope、security warning を表示し、確認後は通常の `mcpServers` entry だけを書き込みます。Local package version は pin され、別の installed database や automatic updater は作りません。また、catalog 掲載は security certification ではありません。Local stdio preset は mikan host 上で code を実行し、remote preset はその tool に送られた call と data を受信します。
-
-OpenConnector は deployment default を持つ通常の MCP server です。`OPENCONNECTOR_ENDPOINT` が default の `open-connector` server を指定し、`OPENCONNECTOR_ADMIN_TOKEN` は conversation ごとの runtime token を発行する host-only の credential です。Slack または GitHub の conversation が global または conversation 設定で `open-connector` を宣言していない場合、mikan は `mikan:slack:<workspace-id>:<channel-id>` または `mikan:github:<conversation-id>`（issue／pull request ごとに 1 つ）という名前の token を作成し（現在の OpenConnector deployment の action／proxy policy をコピー）、その conversation の host-only settings に通常の `mcpServers` entry として保存します。以降この entry は Admin MCP パネルに表示され、他の server と同様にテスト、無効化、削除、または self-hosted OpenConnector への置き換えができます。削除すると次の応答で default が再作成され、無効化すると統合が停止します。Admin token は default endpoint の origin にのみ送信され、settings や sandbox には入りません。
 
 ## プラットフォーム認証情報
 
@@ -138,17 +120,16 @@ OpenConnector は deployment default を持つ通常の MCP server です。`OPE
 
 ## CLI リファレンス
 
-| コマンドまたはオプション                              | 用途                                                                                                    |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `mikan onboard`                                       | 必須のグローバル設定ファイルを作成                                                                      |
-| `mikan [--sandbox=<spec>] [working-directory]`        | 設定済みの platform bots を起動。working directory の既定値は `~/.mikan/workspace`                      |
-| `mikan env`                                           | 環境変数の完全なインベントリと、現在設定されている内容を表示                                            |
-| `mikan --version`                                     | インストール済み version を表示                                                                         |
-| `mikan --help`                                        | CLI の使い方と platform-token のサマリーを表示                                                          |
-| `mikan office list`                                   | 各 office key とそのプラットフォーム・conversation id を一覧表示                                        |
-| `mikan migrate [--dry-run] [--owner <id>=<platform>]` | daemon を停止した状態で未適用の [State マイグレーション](/ja/deployment/#state-マイグレーション) を適用 |
+| コマンドまたはオプション                       | 用途                                                                               |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `mikan onboard`                                | 必須のグローバル設定ファイルを作成                                                 |
+| `mikan [--sandbox=<spec>] [working-directory]` | 設定済みの platform bots を起動。working directory の既定値は `~/.mikan/workspace` |
+| `mikan env`                                    | 環境変数の完全なインベントリと、現在設定されている内容を表示                       |
+| `mikan --version`                              | インストール済み version を表示                                                    |
+| `mikan --help`                                 | CLI の使い方と platform-token のサマリーを表示                                     |
+| `mikan office list`                            | 各 office key とそのプラットフォーム・conversation id を一覧表示                   |
 
-`mikan migrate` は `--workspace <dir>` を受け付け、既定値は `~/.mikan/workspace` です。
+アップグレード前に 1.8.x で `mikan migrate` を実行してください。[2.0 アップグレードガイド](/upgrade-2.0.0/) を参照してください。
 
 ## Observability：OTLP、Sentry、Phoenix
 

@@ -1,40 +1,32 @@
 ---
 title: OCI sandbox
-description: 使用 mikan 管理的 per-conversation OCI container（nerdctl、Podman 或 Docker）與 vault 隔離。
+description: 受管 OCI container 與 helper 驗證。
 ---
 
 ```bash
 # Run mikan with managed per-conversation containers from the image
 # published for this mikan version (ghcr.io/geminixiang/mikan-sandbox:<version>);
 # mikan pulls it on start
-mikan --sandbox=oci /path/to/workspace
+mikan --sandbox=oci
 
 # Or any other image
-mikan --sandbox=oci:docker.io/library/debian:trixie-slim /path/to/workspace
+mikan --sandbox=oci:docker.io/library/debian:trixie-slim
 ```
 
 如果你想自行客製 image，也可以本地 build：
 
 ```bash
 docker build -f deploy/docker/mikan-sandbox.Dockerfile -t mikan-sandbox:latest .
-mikan --sandbox=oci:mikan-sandbox:latest /path/to/workspace
+mikan --sandbox=oci:mikan-sandbox:latest
 ```
 
 這個模式以前叫 `image:<image>`；這種寫法在下一個主要版本之前仍然可用，並會在啟動時輸出棄用警告。
 
 特性：
 
-- 標準工具 image 內建 Node.js 24、Chromium、中日韓字型、ffmpeg，以及 agent 透過 `bash` 使用、鎖定版本的 `agent-browser` 0.38.1 CLI
-- image 內建工具安裝在 `/usr/local` 與 `/opt`，不放在 `/root`；在 sandbox 內執行 `npm i -g`、`uv tool install` 會裝到 `/root/.local`，且該目錄已在 `PATH` 中；Python 套件用 uv 管理（`uv run --with <套件>`），因為系統 pip 會拒絕安裝
-- mikan 會為每個 conversation 建立一個獨立 vault 與 container
-- 每個 container 都有自己的 bridge network，隔離直接的 container-to-container networking；outbound network access 仍保持啟用
-- 建立 managed container 時會加上 `--cap-drop=ALL`、`--security-opt=no-new-privileges` 與 `--pids-limit=1024`
-- container 使用執行 mikan 的主機時區（`TZ`）；image 本身不設定時區，其他情況下是 UTC
-- container 內的 workspace mount 跟隨該 office 的 visibility（ADR 0008）：public office 可寫入共用的 `MEMORY.md` 與 `skills/`，private office 只能讀取，且沒有任何 office 能觸及另一個 private office
-- vault env 會在執行時注入
-- vault file credential 會自動 bind mount 進 container，target 由每個檔案的名稱推斷（見 [Vault](/zh-tw/sandbox/vault/)）
-- 每 10 分鐘檢查一次閒置 containers，至少閒置 10 分鐘後停止；視掃描時間而定，約在最後一次追蹤使用後 10–20 分鐘停止
-- 在已驗證的私訊或已接納的頻道回合中，`start_job` 使用該辦公室已驗證的工作區掛載，在獨立容器執行已登記的工作。完成狀態由容器引擎回報，不採信客端的 `.jobs` 檔案。頻道工作不帶個人憑證，完成通知會回到原頻道工作階段。
+工具在受管 OCI container 裡執行。已連結的個人憑證不會透過環境變數或檔案進到 sandbox。
+
+受管 container 會唯讀掛載 host 隨套件附的 OCI helper。連線前會驗證 container instance 和 helper，連線 secret 走 stdin，不走 argv。沒有預期 mount 的舊 container 無法啟動 helper。從 1.8.x 升級請看[升級指南](/upgrade-2.0.0/)。
 
 ## 容器引擎
 
@@ -53,7 +45,7 @@ mikan 透過 docker 指令集操作容器，nerdctl（containerd）、Podman、D
 
 ## 升級沙盒映像
 
-受管 container 可以隨時拋棄。只有它的 bind mount（conversation office、共享知識與 vault 檔案）會留下；寫在 container 其他位置的東西，包括 `/root`、安裝的套件與 `/etc` 的修改，都會在 container 被替換時消失。需要保留的東西請放在 workspace。
+更換 container 後，bind mount 的 workspace 檔案會保留。
 
 1. 升級 mikan 並重新啟動。mikan 啟動時會在背景拉取映像：使用 `--sandbox=oci` 時，拉取為新版 mikan 發佈的映像；使用 `oci:<image>` 時，重新拉取同一個參照，所以 `:latest` 這類會移動的 tag 也會更新。拉取失敗會記錄警告，office 繼續使用本機的映像。
 2. 執行中的 container 不會被中斷。container 因閒置而停止後，下一則訊息會用新映像替換它（`docker rm` + `docker run`）。
@@ -63,20 +55,7 @@ mikan 透過 docker 指令集操作容器，nerdctl（containerd）、Podman、D
 
 ## Mount 與 conversation office
 
-該對話的 office 目錄會以可讀寫的方式 bind mount 在 `/workspace/<office-key>`，其中 office key 就是 `v1-<platform>-<readable-id>-<hash>` 這段、同時也是宿主機上該目錄的名稱。每個 office 也會取得 workspace 全域的 `MEMORY.md` 與 `skills/`（public office 為讀寫，private office 為唯讀），以及以唯讀方式掛在 `/workspace/public/<office-key>` 的其他每個 public office。沒有任何東西會掛載整個 workspace root，排程事件也只留在 host。
-
-mount 改變時（例如 visibility 變更之後），下一則訊息會用目前映像替換 container。
-
-## Vault key 與 container key
-
-Credentials 以 **office key** 為 key：某個對話的 vault 目錄是 `~/.mikan/vaults/<office-key>/`。這個 key 由平台名稱與該平台的原始 conversation id 一起雜湊而來，因此就算兩個平台剛好使用相同的 raw id，也絕不可能解析到對方的憑證。`mikan migrate` 會把 0.5.3 以原始 conversation id 命名的 vault 目錄改名為 office key。
-
-受管 container 名為 `mikan-sandbox-<office-key>`，其 network 則是 `mikan-sandbox-net-<office-key>`。
-
-適合：
-
-- 多使用者共用一個 mikan instance
-- 需要 per-conversation env/file credential isolation
+目前對話的 workspace 可讀寫。安裝層級的 `MEMORY.md` 和 `skills/` 唯讀。其他公開 workspace 是工作開始時的唯讀快照，要到下一次工作才看得到更新。私人 workspace 不會分享。
 
 ## 容器資源限制
 

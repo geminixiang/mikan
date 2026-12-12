@@ -72,89 +72,19 @@ working-directory 引数は任意です。指定しない場合、mikan は `~/.
 
 相対 workspace paths は PM2 の current working directory から解決されます。絶対 paths を使うと、service の移行や reboot 後に別の workspace を暗黙に開くことを防げます。
 
+新規の 2.0 インストールでは `mikan onboard` が作成した `~/.mikan/workspace` を使ってください。1.8.x から移行するときは、マイグレーション済みの workspace を引き続き使います。
+
 ## アップグレード
 
-```bash
-npm i -g @geminixiang/mikan
-pm2 reload mikan
-```
-
-新しいバージョンに未適用の [State マイグレーション](#state-マイグレーション) がある場合は、reload の前に実行してください。
-
-`~/.mikan/mikan.env` を編集した後は、環境が再読み込みされるように ecosystem file 経由で reload
-します：
-
-```bash
-pm2 reload ~/.mikan/ecosystem.config.cjs
-```
-
-<Aside type="note" title="Graceful reload">
-  同梱の PM2 設定は停止シグナル後、SIGKILL まで最大 6 分待機します。mikan は新しいメッセージの
-  受付を即座に止めます。Slack の実行中の runs はそのまま残り、再起動後に会話へ通知を投稿して
-  続きから再開します。他のプラットフォームの runs は最大 5 分完了させ、残りを中止して再起動の
-  通知を投稿します。その後 observability exporters の flush と shutdown を最大 5 秒待ちます。 fork
-  モードの `pm2 reload` は旧プロセス終了後に新プロセスを起動するため、停止中はどの
-  プロセスもプラットフォームに接続していません。
-</Aside>
+2.0 にアップグレードする前に、1.8.x で `mikan migrate` を実行してください。切り替えの手順は [2.0 アップグレードガイド](/upgrade-2.0.0/) を参照してください。マイグレーションと切り替えの確認が終わるまで、2.0 のインストールや PM2 のリロードは行わないでください。
 
 ### State マイグレーション
 
-永続化ファイルの形式を変えるリリースには、番号付きのマイグレーションが含まれます。未適用のマイグレーションがある間、daemon は起動を拒否し、実行すべき `mikan migrate` コマンドをそのまま表示します。daemon が自分でファイルを変換することはありません。適用済みのマイグレーションは `~/.mikan/migrations.json` に記録されます。
-
-新しいバージョンをインストールしたら、未適用のマイグレーションを確認します。`--dry-run` は読み取りだけなので、daemon の実行中でも安全です。daemon の working directory が `~/.mikan/workspace` でない場合は `--workspace <dir>` を指定します:
-
-```bash
-mikan migrate --dry-run
-```
-
-`No pending migrations.` と表示されたら、上の手順で reload します。そうでなければ daemon を停止し、適用してから再起動します:
-
-```bash
-pm2 stop mikan
-mikan migrate
-pm2 start mikan
-```
-
-安全に判断できない場合、マイグレーションは記録されずに停止します。たとえば、名前が複数の有効なプラットフォームに当てはまる directory（Telegram と Discord を両方動かしているときの数字だけの id）や、同じ会話が古い名前と新しい名前の両方に存在する場合です。エラーには各パスと対処方法が表示されます。曖昧な所有者は `--owner <conversationId>=<platform>`（繰り返し指定可）で指定して再実行してください。すでに成功したマイグレーションは適用済みのまま残ります。
+旧形式のマイグレーションは 1.8.x で実行してください。[アップグレードガイドの手順 0](/upgrade-2.0.0/#0-finish-state-migrations-on-18x) を参照してください。
 
 ### 0.5.3 からのアップグレード
 
-1.0.0 は 0.5.3 のインストールをその場でマイグレーションします。サポートされるアップグレードはこれだけで、1.0.0 のプレリリースにしか存在しなかった形式は変換されません。マイグレーションが済むまで 1.0 の daemon は起動せず、そのインストール用の `mikan migrate` コマンドを表示します。
-
-1. **バックアップする。** 0.5.3 の daemon を止め、state directory と working directory の両方をコピーします。マイグレーションは両方の directory を rename します。
-2. **1.0 をインストールする。** Node.js 24.15.0 以降が必要です: `npm i -g @geminixiang/mikan@latest`。
-3. **state を `~/.mikan` に移す。** 1.0 には `--state-dir` がありません。0.5.3 が state を別の場所に置いていた場合は、その directory を `~/.mikan` に移動し、process manager が実行するコマンドから `--state-dir` を外してください。
-4. **`oci` sandbox を使う。** mikan は各 office を自分で管理する container の中で動かすため、host に nerdctl、Podman、Docker のいずれかが必要です。0.5.3 がどの sandbox を使っていた場合も、daemon は `--sandbox=oci` または `--sandbox=oci:<image>` で起動します。
-5. **provider key を移す。** 0.5.3 が `~/.pi/mikan/auth.json` から読んでいた key は移行されません。`~/.mikan/mikan.env` に設定するか、`models.json` に置いてください。
-6. **マイグレーションする。** 0.5.3 の working directory を渡し、プレビューしてから適用します:
-
-   ```bash
-   mikan migrate --workspace /srv/mikan --dry-run
-   mikan migrate --workspace /srv/mikan
-   ```
-
-7. **起動してログを確認する。** daemon は各 `settings.json` について `Settings that mikan ignores; remove them from <path>` を記録し、1.0 が読まなくなった `llm.autoReply` などの 0.5.3 の設定を挙げます。読まなくなった環境変数についても、代わりの設定とともに `Environment variable that mikan ignores` を記録します。それらを削除し、`sentry.dsn` の設定は `SENTRY_DSN` に移してください。
-
-`mikan migrate` は次を行います:
-
-- conversation directory とその vault を、生の conversation id から office key へ rename する
-- 各会話の `settings.json` を `~/.mikan/conversations/<office-key>/` へ移動する
-- 各会話の session file をその `sessions.db` に取り込み、元のファイルを `~/.mikan/conversations/<office-key>/sessions-v3/` に残す
-- `<workspace>/events/*.json` を各会話の host 専用 event store へ移動する
-- 0.5.3 の sandbox container を削除する。次のメッセージで現在のイメージから空の `/root` で再作成される
-- mikan に `~/.mikan/models.json` がまだなければ、`~/.pi/agent/models.json`（または `$PI_CODING_AGENT_DIR/models.json`）をコピーする
-- 各 conversation directory から `last_prompt.jsonl` と `auto-reply.disabled` を削除する（1.0 はどちらも書き込まない）
-
-`host` または `container:<name>` の daemon が書いた vault は `~/.mikan/vaults` にそのまま残り、読み込まれなくなります。
-
-アップグレード後に利用者が気づく変化:
-
-- スラッシュなしで使えるのは `session` と `stop` だけです。`new`、`model`、`auto-reply` は `/pi-new` のようなスラッシュ形式が必要です。
-- Auto-reply は Slack 専用で、`on`、`off`、`jev` を受け付けます。auto-reply のルールを設定していたチャンネルは、すべてのトップレベルメッセージに返信するようになります。`/pi-auto-reply off` または `jev` で絞り込んでください。
-- sandbox 内では、会話のファイルは `/workspace/<office-key>` にあります。以前の session で agent が引用したパスは、古い `/workspace/<conversation-id>` を指したままです。
-- extension は読み込まれなくなりました。`skills/` directory の skill は引き続き読み込まれます。
-
-[changelog](https://github.com/geminixiang/mikan/blob/main/CHANGELOG.md) には、0.5.3 以降のすべての変更が載っています。
+2.0 へ直接アップグレードすることはできません。先に旧バージョンのアップグレードを済ませ、1.8.x から切り替えてください。
 
 ## Health endpoint
 

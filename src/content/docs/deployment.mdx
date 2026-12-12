@@ -66,126 +66,21 @@ The published `mikan-sandbox` image is a tool runtime, not a standalone mikan se
 
 The ecosystem file is supervision-only: process name, restart policy, graceful-shutdown timeout,
 the `mikan.env` loader, and the sandbox mode in `args` (run `mikan --help` for the flag
-reference). Behavior (model, sandbox limits, reply modes) stays in `~/.mikan/settings.json`. The
-working-directory argument is optional; without it mikan uses `~/.mikan/workspace` and creates it
-on first start.
+reference). Behavior (model, sandbox limits, reply modes) stays in `~/.mikan/settings.json`. Use the workspace created by `mikan onboard` (`~/.mikan/workspace`) on new 2.0 installs. For an upgraded 1.8.x install, preserve the workspace that was migrated.
 
 Relative workspace paths are resolved from PM2's current working directory. Absolute paths avoid silently opening a different workspace after service migration or reboot.
 
 ## Upgrade
 
-```bash
-npm i -g @geminixiang/mikan
-pm2 reload mikan
-```
-
-If the new version has pending [State migrations](#state-migrations), run them before reloading.
-
-After editing `~/.mikan/mikan.env`, reload through the ecosystem file so the environment is
-re-read:
-
-```bash
-pm2 reload ~/.mikan/ecosystem.config.cjs
-```
-
-<Aside type="note" title="Graceful reload">
-  The included PM2 configuration waits up to six minutes after the stop signal before SIGKILL. mikan
-  stops accepting new messages immediately. Slack runs are left as they are and continue after the
-  restart, with a notice in their conversation; runs on other platforms get up to five minutes to
-  finish, then the rest are aborted with a restart notice. Observability exporters then get up to
-  five seconds to flush and shut down. `pm2 reload` in fork mode is sequential, so the stop is also
-  a window with no process connected to the platforms.
-</Aside>
+To upgrade to 2.0, run `mikan migrate` on 1.8.x before upgrading. Follow the [2.0 upgrade guide](/upgrade-2.0.0/) for the full cutover. Do not install 2.0 or reload PM2 until the migration and cutover checks are complete.
 
 ### State migrations
 
-A release that changes the format of persisted files ships a numbered migration. The daemon refuses
-to start while one is pending and prints the exact `mikan migrate` command to run; it never converts
-files on its own. `~/.mikan/migrations.json` records which migrations have been applied.
-
-Check for pending migrations after installing a new version. `--dry-run` only reads, so it is safe
-while the daemon runs. Pass `--workspace <dir>` when the daemon's working directory is not
-`~/.mikan/workspace`:
-
-```bash
-mikan migrate --dry-run
-```
-
-If it prints `No pending migrations.`, reload as above. Otherwise stop the daemon, apply them, and
-start it again:
-
-```bash
-pm2 stop mikan
-mikan migrate
-pm2 start mikan
-```
-
-A migration stops, without being recorded, when it cannot decide safely: for example, a directory
-whose name fits several enabled platforms (bare digits with both Telegram and Discord running), or a
-conversation present under both an old and a new name. The error names each path and the fix. Name
-an ambiguous owner with `--owner <conversationId>=<platform>` (repeatable) and run again; the
-migrations that already succeeded stay applied.
+Run the legacy migrations on 1.8.x only. See [step 0 of the upgrade guide](/upgrade-2.0.0/#0-finish-state-migrations-on-18x).
 
 ### Upgrading from 0.5.3
 
-1.0.0 migrates a 0.5.3 install in place. It is the only supported upgrade: formats that existed
-only in 1.0.0 prereleases are not converted. Until the migrations run, the 1.0 daemon refuses to
-start and prints the `mikan migrate` command for your install.
-
-1. **Back up.** Stop the 0.5.3 daemon and copy both its state directory and its working
-   directory. Migrations rename directories in both.
-2. **Install 1.0.** It needs Node.js 24.15.0 or newer: `npm i -g @geminixiang/mikan@latest`.
-3. **Move state to `~/.mikan`.** 1.0 has no `--state-dir`; if 0.5.3 kept its state elsewhere,
-   move that directory to `~/.mikan`, and remove `--state-dir` from the command line your process
-   manager runs.
-4. **Use the `oci` sandbox.** mikan runs each office in a container it manages, so the host needs
-   nerdctl, Podman, or Docker. Start the daemon with `--sandbox=oci` or `--sandbox=oci:<image>`,
-   whichever sandbox 0.5.3 used.
-5. **Move provider keys.** Keys that 0.5.3 read from `~/.pi/mikan/auth.json` are not migrated;
-   set them in `~/.mikan/mikan.env`, or keep them in `models.json`.
-6. **Migrate.** Pass the 0.5.3 working directory, preview, then apply:
-
-   ```bash
-   mikan migrate --workspace /srv/mikan --dry-run
-   mikan migrate --workspace /srv/mikan
-   ```
-
-7. **Start and check the log.** For each `settings.json`, the daemon logs
-   `Settings that mikan ignores; remove them from <path>` with the 0.5.3 keys 1.0 no longer
-   reads, such as `llm.autoReply`, and `Environment variable that mikan ignores` for each
-   variable it no longer reads, with what replaces it. Remove them; move a `sentry.dsn` setting to
-   `SENTRY_DSN`.
-
-`mikan migrate`:
-
-- renames conversation directories and their vaults from raw conversation ids to office keys;
-- moves each conversation's `settings.json` into `~/.mikan/conversations/<office-key>/`;
-- imports each conversation's session files into its `sessions.db` and keeps the original files under `~/.mikan/conversations/<office-key>/sessions-v3/`;
-- moves `<workspace>/events/*.json` into each conversation's host-only event store;
-- removes the 0.5.3 sandbox containers, which are recreated from the current image on the next
-  message, with an empty `/root`;
-- copies `~/.pi/agent/models.json` (or `$PI_CODING_AGENT_DIR/models.json`) to `~/.mikan/models.json`
-  when mikan does not have one yet;
-- removes `last_prompt.jsonl` and `auto-reply.disabled` from each conversation directory, since 1.0
-  writes neither;
-- moves each Slack conversation's `auto-reply` or `auto-reply.jev` marker file into
-  `slack.autoReply` in that conversation's `settings.json`, and removes the marker.
-
-Vaults that a `host` or `container:<name>` daemon wrote are left in place under `~/.mikan/vaults`
-and are no longer read.
-
-What people notice after the upgrade:
-
-- Only `session` and `stop` work without a leading slash; `new`, `model`, and `auto-reply` need
-  their slash forms, such as `/pi-new`.
-- Auto-reply is Slack-only and takes `on`, `off`, or `jev`. A channel that had auto-reply rules
-  now replies to every top-level message; use `/pi-auto-reply off` or `jev` to narrow it.
-- Inside the sandbox, a conversation's files are at `/workspace/<office-key>`. Paths the agent
-  quoted in earlier sessions point at the old `/workspace/<conversation-id>` location.
-- Extensions are no longer loaded; skills in `skills/` directories still are.
-
-The [changelog](https://github.com/geminixiang/mikan/blob/main/CHANGELOG.md) lists every change
-since 0.5.3.
+There is no direct upgrade to 2.0. Complete the earlier release upgrades first, then follow the 1.8.x cutover above.
 
 ## Health endpoint
 

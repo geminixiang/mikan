@@ -7,15 +7,13 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="登录和凭证" icon="lock">
-    `/login` 打开一个有效期 15 分钟的 capability 链接，用于存储你自己的 API key 和 OAuth
-    登录。它仅在 DM/私聊中可用。
+    `/login`: 在私信中查看个人账户服务。
   </Card>
   <Card title="会话" icon="open-book">
     `session` 打开当前会话查看器；`/new` 重置当前 DM 会话，同时保留旧文件供检查。
   </Card>
   <Card title="管理" icon="setting">
-    `/admin` 打开有效期 30 分钟的管理 portal；可以在其中检查模型、沙箱限制、office
-    visibility、回复策略、技能、事件和对话状态。
+    `/admin`: 仅管理发出命令的私信。
   </Card>
 </CardGrid>
 
@@ -23,7 +21,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 | 命令                                               | 用途和范围                                                                                                              |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `/login` / `/pi-login`                             | 打开有效期 15 分钟的登录/vault 链接。仅限 DM。                                                                          |
+| `/login` / `/pi-login`                             | 在私信中查看个人账户服务。                                                                                              |
 | `session` / `/session` / `/pi-session`             | 打开当前会话查看器。仅限 DM。                                                                                           |
 | `/desktop` / `/pi-desktop`                         | 私下获取这个对话桌面的 24 小时链接：查看或操作 sandbox 的桌面、打开终端。需要 `oci:*`。                                 |
 | `/new` / `/pi-new`                                 | 重置当前会话。仅限 DM。                                                                                                 |
@@ -31,11 +29,11 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/model` / `/pi-model [provider/model[:thinking]]` | 显示或切换当前对话模型。思考级别：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。                           |
 | `stop` / `/stop`                                   | 停止匹配的活动运行。在 Slack 上，优先使用文本形式，以保持话题本地路由准确。                                             |
 | `/pi-auto-reply <on\|off\|jev>`                    | 让当前的 Slack channel 回复每一条消息（`on`）、只回复 mention（`off`），或由 Jev 判断消息是否在对 mikan 说话（`jev`）。 |
-| `/admin` / `/pi-admin`                             | 打开有效期 30 分钟的管理 portal。                                                                                       |
+| `/admin` / `/pi-admin`                             | 仅管理发出命令的私信。                                                                                                  |
 
 ### 办公室 visibility
 
-Visibility 跟随 Slack 对话类型（ADR 0008）：公开频道是 public office，其他所有办公室都能在 `/workspace/public/` 只读它，且它可写入共享的 `MEMORY.md` 与 `skills/`；私有频道、DM、群组 DM 与外部共享频道是 private office，只有自己可见。聊天命令不能更改它。管理员可以在 admin portal（`/pi-admin`）中把公开频道收窄为 private office，或清除该覆盖；不能放宽超过 Slack 对话类型。底层的 `office.visibility` 字段请参阅[配置](/zh-cn/configuration/)。
+公开工作区以工作开始时的只读快照共享。私有办公室不会共享。
 
 <Aside type="note" title="平台注册命令">
   原生 slash commands 也必须在平台中注册。命令清单位于 `src/adapters/commands/manifest.ts`：Discord
@@ -46,14 +44,7 @@ Visibility 跟随 Slack 对话类型（ADR 0008）：公开频道是 public offi
 
 ## 凭证命令
 
-两者都仅限私信使用：
-
-| 命令                             | 效果                                                                  |
-| -------------------------------- | --------------------------------------------------------------------- |
-| `/login`                         | 打开存储你自己凭证的链接：API key，或用 GitHub、Google 登录。         |
-| `/login forget <service 或 KEY>` | 移除你自己的一项凭证，例如 `github`、`sentry` 或 `METABASE_API_KEY`。 |
-
-没有人共用凭证：run 只会获得发送者自己的登录。全团队使用的集成请放在 MCP 服务器或 OpenConnector 中。参阅 [Vault](/zh-cn/sandbox/vault/) 和 [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)。
+在私信中使用 `/login` 查看服务、`/login <service>` 连接账户、`/login forget <service>` 断开连接。个人账户不可用时，`/login` 会明确说明。详见[个人账户](/zh-cn/sandbox/vault/)。
 
 ## Web portals
 
@@ -78,12 +69,6 @@ Visibility 跟随 Slack 对话类型（ADR 0008）：公开频道是 public offi
 
 </Steps>
 
-Capability URL 是 bearer secret。不要将其粘贴到共享频道、日志或 issue tracker 中。登录链接 15 分钟后过期，并在写入凭证时被使用；管理链接有效期为 30 分钟；会话链接有效期为 24 小时。进程重启会使所有未过期链接失效。
+登录链接仅限本人、短期有效且只能使用一次。不要打开别人的链接，也不要将链接贴到共享频道或日志。
 
 有关路由级权限，请参阅 [Portal 身份验证和 capability 模型](/zh-cn/portal-auth-model/)。
-
-## OAuth flows
-
-- [GitHub](/zh-cn/oauth/github/) <Badge text="OAuth" variant="default" />
-- [Google Workspace](/zh-cn/oauth/google-workspace/) <Badge text="OAuth" variant="default" />
-- [Google Cloud SDK / gcloud](/zh-cn/oauth/google-cloud-sdk/) <Badge text="OAuth" variant="default" />

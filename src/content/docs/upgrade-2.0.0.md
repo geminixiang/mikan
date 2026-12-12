@@ -1,0 +1,81 @@
+---
+title: Upgrade to 2.0
+slug: upgrade-2.0.0
+description: Prepare 1.8.x state, retire old sandboxes and shared credentials, and re-link personal accounts.
+---
+
+Schedule downtime. This is a manual cutover, not a rolling upgrade. Do not install or start 2.0 until the steps below say to do so.
+
+## 0. Finish state migrations on 1.8.x
+
+Confirm you are running 1.8.x. If you are on an older version, get to 1.8.x first. Version 2.0 has no legacy migration runner and refuses to start if the required migration records are missing.
+
+Record the exact state directory and workspace that the **2.0 service** will use. Then pause intake and drain work as described in [step 1](#1-drain-work), stop the old daemon and its sandboxes, and back up state and workspace. Run the following **with the 1.8.x binary and as the future daemon user**. The user determines the state directory (`~/.mikan`); substitute the exact workspace path:
+
+```bash
+mikan migrate --workspace /srv/acme/mikan/workspace
+mikan migrate --workspace /srv/acme/mikan/workspace --dry-run
+```
+
+Both commands must succeed, and the dry run must report `No pending migrations.` Check both paths again before starting 2.0. Fresh 2.0 onboarding writes the same installation ID to state and workspace; upgraded installs lack this pairing check. A successful check on a different pair does not count.
+
+Remove group and other write permission from the state directory, the workspace root, and every parent of either path that the daemon user owns. Substitute the actual paths; repeat the second command for each such parent. Do not run this recursively. Startup errors name the offending path. A writable ancestor without the sticky bit, including a root-owned ancestor, can also block startup; use a trusted path rather than changing unrelated system directories.
+
+```bash
+chmod go-w -- "$HOME/.mikan" /srv/acme/mikan/workspace
+chmod go-w -- /srv/acme/mikan
+```
+
+**Do not run `mikan migrate` on 2.0.** On an upgraded install that passes state admission, `migrate` is parsed as the workspace argument. It can start the daemon using `./migrate` as the workspace instead of running any migration.
+
+## 1. Drain work
+
+Before stopping 1.8, pause new submissions and scheduled starts. Let active runs and background jobs finish, or cancel them and confirm that they exited. Record schedules you want to recreate. Do not restart with unresolved old jobs or old queues you cannot verify.
+
+Let in-flight Slack work finish before shutting down 1.8. Version 2.0 does not use 1.8 Slack receipts as a resume point. History backfill still fills the chat log; it does not resume the work.
+
+## 2. Verify the old engine has no managed containers
+
+Keep the old service stopped. Record the engine, connection and user the old service actually used. A successful check on the wrong Docker context, socket, or nerdctl namespace does not count. Check each old engine target that could still contain legacy sandboxes. If a target is shared, confirm all managed containers belong to instances covered by the outage before running the removal.
+
+Office logs from 1.8 may contain session, desktop, or admin link URLs. Once every 1.8 daemon is stopped, those links no longer work: their tokens were kept only in the issuing process. No cleanup is required, though you can remove the URLs before sharing or exporting logs. Provider grants are separate; revoke them in [step 3](#3-retire-shared-access-and-review-settings). In 2.0, session and desktop command replies are not written to Office history, and registered link tokens are redacted on new Office log writes, including backfill. Existing logs are not rewritten.
+
+Run this Bash example with the old service's engine user and connection settings. Pick one engine line and substitute the recorded target. `rm -f` removes container-local data; it does not remove the host workspace bind.
+
+```bash
+(
+  engine=(nerdctl --address /run/containerd/containerd.sock --namespace acme-mikan)
+  # engine=(docker --context acme-mikan)
+
+  ids=$("${engine[@]}" ps -aq --filter label=mikan.managed=true) || exit 1
+  if [[ -n $ids ]]; then
+    while IFS= read -r id; do
+      [[ $id =~ ^[0-9a-f]+$ ]] || exit 1
+      "${engine[@]}" rm -f "$id" || exit 1
+    done <<< "$ids"
+  fi
+  remaining=$("${engine[@]}" ps -aq --filter label=mikan.managed=true) || exit 1
+  [[ -z $remaining ]] || { echo 'Managed containers remain' >&2; exit 1; }
+  echo 'Verified empty managed-container inventory on this target'
+)
+```
+
+Continue only after a successful empty re-list on every target. Do not pipe the listing into a count: a listing error must block the upgrade. Version 2.0 mounts the packaged OCI helper from the host read-only, verifies its bytes on startup of each connection, and sends the connection secret on standard input. A pre-existing container without the expected mount cannot start a helper; do not reuse it.
+
+## 3. Retire shared access and review settings
+
+- Keep a restricted backup of state, configuration, and workspace. Remove `sandbox.defaultSharedVault` if set, and remove the old shared profile and verified copies of its credentials from live vaults and caches. Preserve unrelated files and personal workspace data. Once you have checked other consumers, revoke the retired grants at their providers before starting 2.0. Restoring files cannot restore revoked grants.
+- Edit installation-wide settings, skills, models, and installation MCP configuration on the host. The web admin portal no longer edits those; `/admin` in a DM manages only that DM.
+- Review [installation MCP entries](/configuration/#mcp-servers). Never put credentials anywhere in an operator MCP entry. Structured credential fields and recognizable token shapes, including in arguments and URL paths, cause the entry to stay disconnected. Legacy per-conversation `mcpServers` entries also stay disconnected, even without credentials. Use OpenConnector for access to personal accounts.
+
+## 4. Start and re-link
+
+Install the approved 2.0 build and start with the reviewed service configuration. If using personal accounts, configure `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, and a public `LINK_URL` on the host. If personal accounts are unavailable, `/login` says so.
+
+Old personal logins and ad-hoc environment keys are not imported into the personal vault. Everyone who needs linked access must run `/login` again **in their DM**. Login links are short-lived, single-use, and personal. Never open someone else's link. After connecting, check the DM confirmation for the provider account if the provider reported it.
+
+Use supported OpenConnector actions for linked services, including GitHub. Linked tokens are not passed to the sandbox in environment variables or files. **Git and `gh` credentials inside the sandbox are not available in 2.0.0.** The GitHub egress broker is pending. Linking a GitHub account enables supported OpenConnector actions, not authenticated sandbox clones, pushes, or `gh` calls. Verify with a harmless supported action in a DM that the linked account works, and that the same sender in a channel cannot use it. Recreate needed schedules in the correct DM. A verified owner button can start work only in its existing DM: it must match the issuing message and action, be clicked by the owner, and be unexpired and unused.
+
+When the personal vault first starts, it generates a signing key in `~/.mikan/personal-vault/`. Include it in subsequent restricted backups of that directory. Restore the key together with the matching vault data. If the key is lost, mikan quarantines old personal grants and creates a new key; users can restore access by running `/login` again in their DMs.
+
+Public workspaces shared across conversations are read-only snapshots captured when work starts. Start new work to see later changes.

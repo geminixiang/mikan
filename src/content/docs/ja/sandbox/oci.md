@@ -1,40 +1,32 @@
 ---
 title: OCI sandbox
-description: mikan 管理の per-conversation OCI container（nerdctl、Podman、Docker）と vault 分離を使用します。
+description: 管理された OCI container と helper の検証。
 ---
 
 ```bash
 # Run mikan with managed per-conversation containers from the image
 # published for this mikan version (ghcr.io/geminixiang/mikan-sandbox:<version>);
 # mikan pulls it on start
-mikan --sandbox=oci /path/to/workspace
+mikan --sandbox=oci
 
 # Or any other image
-mikan --sandbox=oci:docker.io/library/debian:trixie-slim /path/to/workspace
+mikan --sandbox=oci:docker.io/library/debian:trixie-slim
 ```
 
 image を自分でカスタマイズしたい場合は、ローカルで build することもできます：
 
 ```bash
 docker build -f deploy/docker/mikan-sandbox.Dockerfile -t mikan-sandbox:latest .
-mikan --sandbox=oci:mikan-sandbox:latest /path/to/workspace
+mikan --sandbox=oci:mikan-sandbox:latest
 ```
 
 このモードは以前 `image:<image>` という名前でした。この書き方は次のメジャーリリースまで引き続き使え、起動時に非推奨の警告を出します。
 
 特徴：
 
-- 標準 tool image には Node.js 24、Chromium、CJK フォント、ffmpeg、および agent が `bash` から使う固定版 `agent-browser` 0.38.1 CLI が含まれます
-- image のツールは `/root` ではなく `/usr/local` と `/opt` にインストールされます。sandbox 内での `npm i -g`、`uv tool install` は `PATH` 上の `/root/.local` に入ります。Python パッケージは uv で管理します（`uv run --with <パッケージ>`）。システムの pip はインストールを拒否します
-- mikan は conversation ごとに独立した vault と container を作成します
-- 各 container は専用の Docker bridge network に接続され、container 間の直接通信が分離されます。outbound network access は引き続き有効です
-- managed container 作成時は `--cap-drop=ALL`、`--security-opt=no-new-privileges`、`--pids-limit=1024` を付けます
-- container は mikan を実行している host のタイムゾーン（`TZ`）を使います。image 自体は設定しないため、それ以外では UTC です
-- container 内の workspace mount は office の visibility（ADR 0008）に従います。public office は共有の `MEMORY.md` と `skills/` に書き込み、private office はそれらを読み取るだけで、どの office も別の private office には到達できません
-- vault env は実行時に注入されます
-- vault file credential は、各ファイル名から推定される target に従って自動で container へ bind mount されます（[Vault](/ja/sandbox/vault/) を参照）
-- idle containers は 10 分ごとに確認され、少なくとも 10 分間利用がないと停止します。scan timing により、最後に追跡された利用から約 10〜20 分後に停止します
-- 検証済みの DM と受理されたチャンネルのターンでは、`start_job` がそのオフィス用に検証されたワークスペースを別のコンテナにマウントしてジョブを実行します。終了状態はエンジンから取得し、ゲストの `.jobs` ファイルは使いません。チャンネルのジョブには個人の認証情報を渡さず、完了通知は元のチャンネルのセッションに送ります。
+ツールは管理された OCI container で実行されます。個人の連携トークンは sandbox の環境変数やファイルとして渡されません。
+
+ホストに同梱された OCI helper を読み取り専用でマウントします。接続前に実体と helper を検証し、接続用の秘密は argv ではなく標準入力で渡します。必要なマウントのない既存コンテナでは helper を起動できません。1.8.x からの移行は[アップグレードガイド](/upgrade-2.0.0/)を参照してください。
 
 ## コンテナエンジン
 
@@ -53,7 +45,7 @@ rootful な Docker を一般ユーザーで使う構成は動作しません。m
 
 ## サンドボックスイメージの更新
 
-管理下の container は使い捨てです。bind mount（conversation office、共有 knowledge、vault file）だけが残り、`/root`、インストールしたパッケージ、`/etc` の変更など container 内のそれ以外の場所に書いたものは、container が置き換えられると消えます。残したいものは workspace に置いてください。
+Bind mount された workspace のファイルは container を置き換えても残ります。
 
 1. mikan をアップグレードして再起動します。mikan は起動時にバックグラウンドでイメージを pull します。`--sandbox=oci` なら新しい mikan のバージョン用に公開されたイメージ、`oci:<image>` なら同じ参照をもう一度 pull するので、`:latest` のように動く tag も更新されます。pull に失敗すると警告を記録し、office はローカルのイメージを使い続けます。
 2. 実行中の container が中断されることはありません。idle で停止した container は、次のメッセージで新しいイメージから置き換えられます（`docker rm` + `docker run`）。
@@ -63,25 +55,7 @@ Rollback: 以前の mikan のバージョンを実行する（または以前の
 
 ## Mount と conversation office
 
-conversation の office directory は `/workspace/<office-key>` に読み書き可能で bind mount されます。
-office key は、host 上でもその directory を命名する `v1-<platform>-<readable-id>-<hash>` セグメント
-です。すべての office は workspace 全体の `MEMORY.md` と `skills/`（public office では読み書き可能、
-private office では read-only）と、他のすべての public office を `/workspace/public/<office-key>` 配下に
-read-only で受け取ります。workspace root 全体を mount するものはなく、スケジュールされた event は host
-専用のままです。
-
-mount が変わると（たとえば visibility の変更後）、次のメッセージで container が現在のイメージから置き換えられます。
-
-## Vault key と container key
-
-認証情報は **office key** で索かれます。ある conversation の vault directory は `~/.mikan/vaults/<office-key>/` です。この key は platform 名とプラットフォームの生の conversation id を一緒に hash して導出されるため、たまたま同じ生 id を使う 2 つのプラットフォームが互いの認証情報を解決することは決してありません。`mikan migrate` が、生の conversation id を使っていた 0.5.3 の vault directory を office key へ rename します。
-
-管理下の container 名は `mikan-sandbox-<office-key>`、その network は `mikan-sandbox-net-<office-key>` です。
-
-適している用途：
-
-- 複数ユーザーで 1 つの mikan instance を共有する場合
-- per-conversation の env/file credential isolation が必要な場合
+会話の workspace は読み書きできます。全体の `MEMORY.md` と `skills/` は読み取り専用です。他の公開 workspace は開始時点の読み取り専用スナップショットで、新しい work から更新が見えます。非公開の workspace は共有されません。
 
 ## コンテナリソース制限
 

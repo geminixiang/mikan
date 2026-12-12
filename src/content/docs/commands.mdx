@@ -7,16 +7,14 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="Login and credentials" icon="lock">
-    `/login` opens a 15-minute capability link to store your own API keys and OAuth sign-ins. It is
-    available only in a DM/private conversation.
+    `/login`: List personal services in your DM.
   </Card>
   <Card title="Sessions" icon="open-book">
     `session` opens the current session viewer; `/new` resets the current DM session while retaining
     old files for inspection.
   </Card>
   <Card title="Administration" icon="setting">
-    `/admin` opens the 30-minute admin portal; model, sandbox limits, office visibility, reply
-    policy, skills, events, and conversation state can be inspected there.
+    `/admin`: Manage only the issuing DM.
   </Card>
 </CardGrid>
 
@@ -24,7 +22,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 | Command                                            | Purpose and scope                                                                                                                                         |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/login` / `/pi-login`                             | Open a 15-minute login/vault link. DM only.                                                                                                               |
+| `/login` / `/pi-login`                             | List personal services in your DM.                                                                                                                        |
 | `session` / `/session` / `/pi-session`             | Open the current session viewer. DM only.                                                                                                                 |
 | `/desktop` / `/pi-desktop`                         | Open a 24-hour private link to this conversation's desktop: watch or use the sandbox's desktop and open a terminal. Needs `oci:*`.                        |
 | `/new` / `/pi-new`                                 | Reset the current session. DM only.                                                                                                                       |
@@ -32,11 +30,11 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/model` / `/pi-model [provider/model[:thinking]]` | Show or switch the current conversation model. Thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.                                |
 | `stop` / `/stop`                                   | Stop the matching active run. On Slack, prefer text form so thread-local routing stays accurate.                                                          |
 | `/pi-auto-reply <on\|off\|jev>`                    | Reply to every message in the current Slack channel (`on`), only to mentions (`off`), or when Jev judges a message addresses mikan (`jev`).               |
-| `/admin` / `/pi-admin`                             | Open the 30-minute admin portal.                                                                                                                          |
+| `/admin` / `/pi-admin`                             | Manage only the issuing DM.                                                                                                                               |
 
 ### Office visibility
 
-Visibility follows the Slack conversation type (ADR 0008): public channels are public offices, readable by every other office under `/workspace/public/` and allowed to write shared `MEMORY.md` and `skills/`; private channels, DMs, group DMs, and externally shared channels are private offices, visible only to themselves. No chat command changes it. An admin can narrow a public channel to a private office, or clear that override, in the admin portal (`/pi-admin`); nothing widens an office beyond its Slack conversation type. See [Configuration](/configuration/) for the underlying `office.visibility` field.
+Public workspaces are shared as read-only snapshots at the start of work. Private offices are not shared.
 
 <Aside type="note" title="Platform command registration">
   Native slash commands must also be registered with the platform. The command inventory lives in
@@ -50,14 +48,7 @@ Visibility follows the Slack conversation type (ADR 0008): public channels are p
 
 ## Credential commands
 
-Both are DM-only:
-
-| Command                          | Effect                                                                                     |
-| -------------------------------- | ------------------------------------------------------------------------------------------ |
-| `/login`                         | Open a link to store your own credentials: API keys or sign-in with GitHub or Google.      |
-| `/login forget <service or KEY>` | Remove one of your own credentials, for example `github`, `sentry`, or `METABASE_API_KEY`. |
-
-Nobody shares credentials: a run gets only the sender's own logins. Integrations for the whole team belong in MCP servers or OpenConnector. See [Vault](/sandbox/vault/) and [ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md).
+In your DM, use `/login` to list services, `/login <service>` to link one, or `/login forget <service>` to unlink it. If personal accounts are unavailable, `/login` says so. See [Personal accounts](/sandbox/vault/).
 
 ## Web portals
 
@@ -82,12 +73,6 @@ The admin, login/vault, and session portals use the same HTTP server. Configure 
 
 </Steps>
 
-Capability URLs are bearer secrets. Do not paste them into shared channels, logs, or issue trackers. Login links expire after 15 minutes and are consumed when credentials are written; admin links last 30 minutes; session links last 24 hours. A process restart invalidates every outstanding link.
+Login links are personal, short-lived, and single-use. Never open someone else’s link. Keep capability links out of shared channels and logs.
 
 See [Portal auth and capability model](/portal-auth-model/) for route-level permissions.
-
-## OAuth flows
-
-- [GitHub](/oauth/github/) <Badge text="OAuth" variant="default" />
-- [Google Workspace](/oauth/google-workspace/) <Badge text="OAuth" variant="default" />
-- [Google Cloud SDK / gcloud](/oauth/google-cloud-sdk/) <Badge text="OAuth" variant="default" />

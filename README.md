@@ -9,11 +9,9 @@
 
 Self-hosted AI coding agent that works in your team's chat.
 
-- **One office per conversation** — every Slack channel and DM gets its own workspace, sandbox, credentials, and memory; each thread runs as its own session.
+- **Personal space in DMs** — a direct conversation has its own workspace, sandbox, and memory. Link a personal account in your DM; channels do not get your linked credentials.
 - **Where your team already talks** — Slack, Telegram, Discord, and GitHub (experimental).
-- **Real tools, contained** — in `oci:` mode, commands run in a per-office container with credentials from that office's vault.
-
-Upgrading from 0.5.3? Follow [Upgrading from 0.5.3](src/content/docs/deployment.mdx#upgrading-from-053); `mikan migrate` converts the state in place.
+- **Real tools, contained** — commands run in an OCI sandbox. Supported personal account actions go through OpenConnector.
 
 ## Architecture
 
@@ -27,8 +25,8 @@ mikan keeps the chat record, agent session, and execution runtime separate:
 - **Chat / conversation data** is the platform-facing record: `log.jsonl`, attachments, and conversation files.
 - **Session orchestration** turns platform events into agent runs, handles top-level/thread scopes, and persists agent sessions in one host-only SQLite `sessions.db` per office under the State dir.
 - **mikan agent harness** (`src/harness/`, built on pi-durable and pi-ai) owns run preparation, authorized prompts/tools, response presentation, and native Pi session integration. Pi handles the model/tool loop, persistence, compaction, retries, and cancellation.
-- **Sandbox runtime** is where tool commands execute: host, an existing container, or a container mikan manages per office.
-- **Vault** provides runtime credentials as env vars and mounted secret files.
+- **Sandbox runtime** runs tool commands in managed containers.
+- **Vault** binds personal OpenConnector connections to the DM owner without exposing linked tokens as sandbox environment variables or files.
 
 ## Features
 
@@ -36,7 +34,7 @@ mikan keeps the chat record, agent session, and execution runtime separate:
 - **Concurrent conversations** — Slack threads, Discord replies/threads, and Telegram reply chains run as independent sessions
 - **Conversation offices** — one office directory and one sandbox runtime per conversation, with public/private visibility derived from the platform conversation type
 - **Sandbox execution** — one managed container per conversation office, on nerdctl, Podman, or Docker
-- **Credential vaults** — `/login` stores credentials under `~/.mikan` and injects env into sandbox runs
+- **Personal accounts** — run `/login` in your DM to link a supported account when OpenConnector is configured
 - **Web session viewer** — read-only web view of the current session via `session` / `/session`
 - **Persistent memory** — workspace-level and per-office `MEMORY.md`
 - **Skills** — drop CLI tools into `skills/`
@@ -57,7 +55,7 @@ That's it: `@mention` the bot in a channel or send it a DM. mikan pulls the sand
 
 Everything lives in `~/.mikan`: `settings.json` for behavior (model, sandbox limits, reply modes), `mikan.env` for secrets and platform tokens, and `ecosystem.config.cjs` for process supervision. To add another platform later, put its tokens in `mikan.env` and run `pm2 reload ~/.mikan/ecosystem.config.cjs` so pm2 rereads the file; `mikan env` lists every variable mikan reads.
 
-Upgrade with `npm i -g @geminixiang/mikan`, check `mikan migrate --dry-run` for pending State migrations, then `pm2 reload mikan`. See [the deployment guide](src/content/docs/deployment.mdx) for graceful shutdown and the health endpoint.
+For 2.0, run `mikan migrate` on 1.8.x before upgrading. Follow the [2.0 upgrade guide](src/content/docs/upgrade-2.0.0.md) before installing or starting 2.0.
 
 ## Platforms
 
@@ -70,11 +68,11 @@ Slack threads, Discord replies/threads, and Telegram reply chains are mapped to 
 
 ## Sandbox
 
-mikan runs tools in the `oci` sandbox: it starts one container and one credential vault per conversation office, and enforces office visibility. `mikan onboard` sets it up.
+mikan runs tools in the `oci` sandbox and enforces office visibility. `mikan onboard` sets it up.
 
 `host` (run directly on the machine) and `container:<name>` (one shared, existing container) were removed in 1.6.0; `oci` is the only sandbox, and mikan uses it when no `--sandbox` flag is given.
 
-Each office is **public** or **private**, following the Slack conversation type: public channels are public — every other office can read them (read-only, under `/workspace/public/`) and they may write the shared `MEMORY.md` and `skills/`. Private channels, DMs, group DMs, and externally shared channels are private — visible only to themselves, reading shared knowledge and public offices without writing back. Unknown conversation kinds are private. The admin portal can narrow a public channel; nothing can widen beyond Slack. Visibility governs data access only; execution isolation is unaffected.
+Other conversations can read eligible public workspaces through read-only snapshots under `/workspace/public/`. Snapshots are taken when work starts; later edits appear only to new work. Private offices are not shared.
 
 For routing, mounts, vault behavior, and managed container details, see [src/content/docs/sandbox.mdx](src/content/docs/sandbox.mdx).
 
@@ -82,13 +80,13 @@ For routing, mounts, vault behavior, and managed container details, see [src/con
 
 | Command                                          | Purpose                                                |
 | ------------------------------------------------ | ------------------------------------------------------ |
-| `/login` / `/pi-login`                           | Store API keys or run built-in OAuth flows             |
+| `/login` / `/pi-login`                           | Link a personal account from your DM                   |
 | `session` / `/session`                           | Open a read-only web view of the current session       |
 | `/new` / `/pi-new`                               | Reset the current session                              |
 | `/compact` / `/pi-compact`                       | Summarize older messages to free up context            |
 | `/model` / `/pi-model provider/model[:thinking]` | Switch the LLM for the current conversation            |
 | `/pi-auto-reply <on\|off\|jev>`                  | Set mention-free replies for the current Slack channel |
-| `/admin` / `/pi-admin`                           | Open the admin portal                                  |
+| `/admin` / `/pi-admin`                           | Manage only the current DM                             |
 | `stop` / `/stop`                                 | Stop the current run (works on every platform)         |
 
 `session` is the only command accepted without a leading slash. See [src/content/docs/commands.mdx](src/content/docs/commands.mdx) for the full command reference and web session viewer setup.
