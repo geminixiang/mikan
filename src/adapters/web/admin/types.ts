@@ -1,9 +1,5 @@
-import type {
-  GlobalRunnerCacheControl,
-  MessagingBot,
-  RunnerCacheControl,
-  RunningSession,
-} from "../../../runtime/types.js";
+import type { MessagingBot } from "../../../runtime/types.js";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PlatformName } from "../../../office/types.js";
 import type { Office, Workspace } from "../../../office/types.js";
 import type { EventStore } from "../../../events/types.js";
@@ -11,9 +7,7 @@ import type { InMemorySessionViewTokenStore } from "../session-view/portal.js";
 import type { TokenRecord } from "../types.js";
 import type { InMemoryAdminTokenStore } from "./portal.js";
 
-export interface AdminRuntimeBridge extends RunnerCacheControl, GlobalRunnerCacheControl {
-  getRunningSessions(): RunningSession[];
-}
+type Applied = { ok: true; runtimeSwitched: boolean | null } | { ok: false };
 
 export interface AdminServices {
   mutateSkill: (
@@ -34,7 +28,16 @@ export interface AdminServices {
   portalBaseUrl?: string;
   workspace: Workspace;
   eventStore?: (office: Office) => EventStore;
-  runtime?: AdminRuntimeBridge;
+  officeSettings: {
+    model(
+      bearer: string,
+      provider: string,
+      model: string,
+      thinking?: ModelThinkingLevel,
+    ): Applied | undefined;
+    visibility(bearer: string, value: "private" | null): Applied;
+    replyMode(bearer: string, value: "top-level" | "thread"): Applied;
+  };
   botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;
 }
 

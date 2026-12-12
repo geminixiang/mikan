@@ -101,7 +101,9 @@ beforeEach(async () => {
     conversationId: CONVERSATION_ID,
   }).token;
   const started = await startServer({
-    ...portalOfficeAccess(workspace, (bearer) => adminTokenStore.peek(bearer), mutateOfficeSkill),
+    ...portalOfficeAccess(workspace, (bearer) => adminTokenStore.peek(bearer), mutateOfficeSkill, {
+      registeredModel: () => false,
+    }),
     adminTokenStore,
     workspace,
   });

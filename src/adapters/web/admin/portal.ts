@@ -31,7 +31,6 @@ export class InMemoryAdminTokenStore extends InMemoryTokenStore<AdminToken> {
 }
 
 import { isThinkingLevel, updateSkillPatterns } from "../../../settings/index.js";
-import { applyConversationSettings, applyOfficeVisibility } from "../../../settings/apply.js";
 import {
   escapeHtml,
   jsonResponse as jsonRes,
@@ -248,7 +247,16 @@ function serveConversationModelUpdate(
   if (!office) return;
 
   try {
-    const result = applyConversationSettings(services.runtime, office, selection);
+    const result = services.officeSettings.model(
+      token.token,
+      selection.provider,
+      selection.model,
+      selection.thinkingLevel,
+    );
+    if (!result) {
+      jsonRes(res, 400, { error: "Unknown provider or model" });
+      return;
+    }
     if (!result.ok) {
       jsonRes(res, 409, {
         error: "Conversation has a running job; retry after it finishes (or /stop it).",
@@ -274,9 +282,8 @@ function serveConversationVisibilityUpdate(
   const office = officeFromBody(res, services.workspace, body, token);
   if (!office) return;
   try {
-    const result = applyOfficeVisibility(
-      services.runtime,
-      office,
+    const result = services.officeSettings.visibility(
+      token.token,
       body.visibility === "private" ? "private" : null,
     );
     if (!result.ok) {
@@ -303,9 +310,7 @@ function serveConversationSlackUpdate(
   const office = officeFromBody(res, services.workspace, body, token);
   if (!office) return;
   respondWithSettingsUpdate(res, () => {
-    applyConversationSettings(services.runtime, office, {
-      slack: { replyMode },
-    });
+    services.officeSettings.replyMode(token.token, replyMode);
     return { ok: true };
   });
 }
