@@ -12,7 +12,7 @@ config_reader = "src/env-manifest.ts"
 id = "edge"
 name = "Edge"
 owns = "transport evidence, UI, boot, offline upgrade orchestration"
-consumes = ["run", "identity", "vault", "office"]
+consumes = ["run", "identity", "office"]
 files = ["src/adapters/", "src/cli/", "src/main.ts", "src/content.config.ts"]
 
 [[blocks]]
@@ -252,7 +252,7 @@ name = "Cause"
 owner = "identity"
 meaning = "Existing C1 permission delta: opaque issuer-known value only. Remove the obsolete planned Vault caller; Vault takes receipt/work bindings, not Cause."
 contract = ["src/identity/types.ts#Cause"]
-consumers = ["edge", "run"]
+consumers = ["src/main.ts"]
 approval = "manager-provisional, owner review pending"
 witness = "`src/identity/types.ts#Cause`, issued only by `createIdentity(…)` bootstrapped in `src/main.ts`"
 tests = [
@@ -327,7 +327,7 @@ name = "Address codec"
 owner = "office"
 meaning = "Pure construction, comparison and validation. Caller may change a value because no lookup, read or write occurs."
 contract = ["src/office/index.ts#assertPlatformName"]
-consumers = ["edge", "run"]
+consumers = ["src/main.ts"]
 witness = "`office/index.ts:26–74,95–101,126`; `office-address.test.ts`"
 tests = ["src/test/office-address.test.ts"]
 
@@ -842,7 +842,7 @@ name = "Config help"
 owner = "infrastructure"
 meaning = "Static descriptions/names only. No environment lookup. Not permission to look up listed keys."
 contract = ["src/env-manifest.ts#noPlatformsMessage"]
-consumers = ["edge"]
+consumers = ["src/main.ts"]
 witness = "`env-manifest.ts:13,254–263`; `env-manifest.test.ts`"
 tests = ["src/test/env-manifest.test.ts"]
 
@@ -1186,7 +1186,7 @@ name = "Diagnostics"
 owner = "infrastructure"
 meaning = "Fixed deployment diagnostics sink. Metric names/attribution are data, never selectors for product access. No target DSN, secret material, or control of another session."
 contract = ["src/observability/index.ts#captureError"]
-consumers = ["edge", "office", "run", "pi", "vault", "sandbox"]
+consumers = ["src/main.ts"]
 witness = "`observability/index.ts:32–105,160–201`; `observability-index.test.ts`"
 tests = ["src/test/observability-index.test.ts"]
 
