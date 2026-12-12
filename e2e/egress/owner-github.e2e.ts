@@ -1,7 +1,7 @@
 import { execFile, execFileSync, fork } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, mkdirSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { promisify } from "node:util";
@@ -58,7 +58,7 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     { stdio: "ignore" },
   );
   const child = fork(
-    resolve("src/test/fixtures/open-connector/github-issuer.mjs"),
+    new URL("../../src/test/fixtures/open-connector/github-issuer.mjs", import.meta.url),
     [checkout, root],
     {
       env: { PATH: process.env.PATH, HOME: root },
