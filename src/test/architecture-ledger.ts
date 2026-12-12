@@ -35,10 +35,7 @@ export const LEDGER: LedgerCause[] = [
     lead: "8 · Office",
     reason: "Callers read/write chat by passing office or raw log/attachment shape.",
     exit: "Bound chat operations and safe attachment references; no host paths or raw store crossing.",
-    keys: [
-      "import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/sessions/chat-history-sync.ts -> src/office/log.ts#readOfficeLog",
-    ],
+    keys: ["import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog"],
   },
   {
     id: "b4-runner-composition",

@@ -392,7 +392,13 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
               message.publicJob && !message.taskFence
                 ? [...params.registrations, message.publicJob]
                 : params.registrations;
-            const boundTools = bindSubmissionTools(registrations, () => live && !signal?.aborted);
+            const history = withSecretRedaction(
+              createHistoryTool({ office, sessionKey: params.sessionKey, chat: message.chat }),
+            );
+            const boundTools = bindSubmissionTools(
+              [...registrations, history],
+              () => live && !signal?.aborted,
+            );
             return await runPreparedTurn({
               boundTools,
               signal,
@@ -454,10 +460,7 @@ async function finishRunnerCreation(params: {
     const { session, registrations } = await createRunnerAgentSession({
       model,
       agentConfig,
-      tools: [
-        ...toolBindings.tools,
-        withSecretRedaction(createHistoryTool({ office, sessionKey })),
-      ],
+      tools: toolBindings.tools,
       toolContext,
       sessionManager,
       modelRegistry,

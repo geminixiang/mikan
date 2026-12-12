@@ -1,3 +1,4 @@
+import { historyReader } from "./fixtures/history-reader.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,6 +73,7 @@ test("the run after a busy tool receives and answers the queued token, not the p
     writeFileSync(office.logPath, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
     await sync.syncSessionManager({
       office,
+      chat: historyReader(office),
       sessionKey: "C1",
       sessionManager: store,
       currentMessageId: "1000.1",
@@ -79,6 +81,7 @@ test("the run after a busy tool receives and answers the queued token, not the p
     await session.prompt(`Use busy, then reply ${busy}`);
     await sync.syncSessionManager({
       office,
+      chat: historyReader(office),
       sessionKey: "C1",
       sessionManager: store,
       currentMessageId: "1000.2",

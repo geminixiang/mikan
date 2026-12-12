@@ -1,3 +1,4 @@
+import { historyReader } from "./fixtures/history-reader.js";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,7 +48,10 @@ async function resolveScope(
   manager: ChatHistorySync,
   options: Parameters<ChatHistorySync["resolveSessionScope"]>[0],
 ): Promise<{ key: string; threadRootMessage: ThreadRootMessage | null }> {
-  const scope = await manager.resolveSessionScope(options);
+  const scope = await manager.resolveSessionScope({
+    ...options,
+    chat: options.chat ?? historyReader(options.office),
+  });
   return { key: options.sessionKey, threadRootMessage: scope.threadRootMessage };
 }
 
@@ -91,6 +95,7 @@ async function syncViaRuntimePath(
   try {
     await manager.syncSessionManager({
       office: target,
+      chat: historyReader(target),
       sessionKey,
       sessionManager: session,
       ...(currentMessageId !== undefined ? { currentMessageId } : {}),
@@ -157,6 +162,15 @@ describe("ChatHistorySync", () => {
     }
   });
 
+  test("a bootstrap with an Office address but no admitted chat reader cannot import chat bytes", async () => {
+    writeLog([{ ts: "735", text: "unadmitted bootstrap bytes" }]);
+    await new ChatHistorySync({ isCommandText }).resolveSessionScope({
+      office,
+      sessionKey: "C123",
+    });
+    expect(await readContextText("C123")).not.toContain("unadmitted bootstrap bytes");
+  });
+
   test("failed bound history read does not fall back to raw Office bytes", async () => {
     writeLog([{ ts: "root", text: "unbound bytes" }]);
     const options = {
@@ -182,8 +196,8 @@ describe("ChatHistorySync", () => {
     }
     const manager = new ChatHistorySync({ isCommandText });
 
-    await manager.resetSession({ office, sessionKey: "C123" });
-    await manager.resetSession({ office, sessionKey: "C123:1000.1" });
+    await manager.resetSession({ office, chat: historyReader(office), sessionKey: "C123" });
+    await manager.resetSession({ office, chat: historyReader(office), sessionKey: "C123:1000.1" });
 
     expect(await readContextText("C123")).not.toContain("work in C123");
     expect(await readContextText("C123:1000.1")).not.toContain("work in C123:1000.1");
@@ -203,9 +217,9 @@ describe("ChatHistorySync", () => {
     writeLog([before]);
     let now = new Date("2026-05-01T00:00:01.000Z");
     const manager = new ChatHistorySync({ isCommandText, now: () => now });
-    await manager.resolveSessionScope({ office, sessionKey: "C123" });
+    await manager.resolveSessionScope({ office, chat: historyReader(office), sessionKey: "C123" });
     now = new Date("2026-05-02T00:00:00.000Z");
-    await manager.resetSession({ office, sessionKey: "C123" });
+    await manager.resetSession({ office, chat: historyReader(office), sessionKey: "C123" });
     writeLog([
       before,
       { ...before, date: "2026-05-02T00:00:01.000Z", ts: "2000.0001", userName: "bob", user: "U2" },
@@ -235,7 +249,7 @@ describe("ChatHistorySync", () => {
       isCommandText,
       now: () => new Date("2026-05-01T00:00:10.000Z"),
     });
-    await manager.resetSession({ office, sessionKey: "C123" });
+    await manager.resetSession({ office, chat: historyReader(office), sessionKey: "C123" });
     const freshFile = "C123";
 
     appendFileSync(
@@ -285,7 +299,7 @@ describe("ChatHistorySync", () => {
       isCommandText,
       now: () => new Date("2026-05-01T00:00:10.000Z"),
     });
-    await manager.resetSession({ office, sessionKey: "C123" });
+    await manager.resetSession({ office, chat: historyReader(office), sessionKey: "C123" });
     const freshFile = "C123";
 
     appendFileSync(
@@ -316,6 +330,7 @@ describe("ChatHistorySync", () => {
 
     await manager.resolveSessionScope({
       office,
+      chat: historyReader(office),
       sessionKey: "C123",
       currentMessageId: "new-platform-id",
     });
@@ -412,6 +427,7 @@ describe("ChatHistorySync", () => {
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     }).resolveSessionScope({
       office,
+      chat: historyReader(office),
       sessionKey: "C123",
       currentMessageId: "1000.0002",
     });
@@ -480,6 +496,7 @@ describe("ChatHistorySync", () => {
     const session = await SessionStore.open(office, scope.key);
     await manager.syncSessionManager({
       office,
+      chat: historyReader(office),
       sessionKey: "C123",
       sessionManager: session,
       currentMessageId: "1000.0003",
@@ -629,7 +646,12 @@ describe("ChatHistorySync", () => {
     const sessionKey = "C123:1000.0002";
     const readParent = vi.spyOn(SessionStore, "sessionEntries");
     try {
-      await manager.resolveSessionScope({ office, sessionKey, currentMessageId: "1000.0004" });
+      await manager.resolveSessionScope({
+        office,
+        chat: historyReader(office),
+        sessionKey,
+        currentMessageId: "1000.0004",
+      });
       expect(readParent).not.toHaveBeenCalled();
     } finally {
       readParent.mockRestore();
@@ -649,7 +671,12 @@ describe("ChatHistorySync", () => {
       ["C123:1000.0002", "1000.0004"],
       ["C123:1000.0001", "1000.0006"],
     ] as const) {
-      await manager.resolveSessionScope({ office, sessionKey: key, currentMessageId: current });
+      await manager.resolveSessionScope({
+        office,
+        chat: historyReader(office),
+        sessionKey: key,
+        currentMessageId: current,
+      });
       const text = await readContextText(key);
       expect(text).not.toContain("build hash 4f2a9c");
       expect(text).not.toContain("later unrelated work");
@@ -668,7 +695,12 @@ describe("ChatHistorySync", () => {
       now: () => new Date("2026-05-01T00:00:07.000Z"),
     });
     const key = "C123:1000.0001";
-    await manager.resolveSessionScope({ office, sessionKey: key, currentMessageId: "1000.0006" });
+    await manager.resolveSessionScope({
+      office,
+      chat: historyReader(office),
+      sessionKey: key,
+      currentMessageId: "1000.0006",
+    });
     appendFileSync(
       office.logPath,
       `${JSON.stringify({
@@ -802,7 +834,11 @@ describe("ChatHistorySync", () => {
         isCommandText,
         now: () => new Date("2026-05-02T00:00:03.000Z"),
       });
-      await manager.resolveSessionScope({ office, sessionKey: "C123" });
+      await manager.resolveSessionScope({
+        office,
+        chat: historyReader(office),
+        sessionKey: "C123",
+      });
       writeLog([
         first,
         {
@@ -848,6 +884,7 @@ describe("ChatHistorySync", () => {
     });
     await manager.resolveSessionScope({
       office,
+      chat: historyReader(office),
       sessionKey: "C123",
       currentMessageId: trigger.ts,
     });
@@ -882,6 +919,7 @@ describe("ChatHistorySync", () => {
     });
     await manager.resolveSessionScope({
       office,
+      chat: historyReader(office),
       sessionKey: "C123",
       currentMessageId: trigger.ts,
     });
@@ -1020,6 +1058,7 @@ describe("ChatHistorySync", () => {
     try {
       await manager.syncSessionManager({
         office,
+        chat: historyReader(office),
         sessionKey: "C123",
         sessionManager: syncSession,
         currentMessageId: "1000.0008",
@@ -1128,7 +1167,7 @@ describe("ChatHistorySync", () => {
       isCommandText,
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     });
-    await manager.resolveSessionScope({ office, sessionKey: "C123" });
+    await manager.resolveSessionScope({ office, chat: historyReader(office), sessionKey: "C123" });
     writeLog([first, second, watermark]);
     await syncViaRuntimePath(manager, office, "C123", "C123");
     expect((await readContextText("C123")).match(/: thanks/g)).toHaveLength(2);
@@ -1284,6 +1323,7 @@ describe("ChatHistorySync", () => {
     try {
       await manager.syncSessionManager({
         office,
+        chat: historyReader(office),
         sessionKey: "C123",
         sessionManager: syncSession,
         currentMessageId: "1000.0004",
@@ -1417,6 +1457,7 @@ describe("ChatHistorySync", () => {
 
     await manager.syncSessionManager({
       office,
+      chat: historyReader(office),
       sessionKey: "C123:2000.0001",
       sessionManager: session,
       currentMessageId: "2000.0002",

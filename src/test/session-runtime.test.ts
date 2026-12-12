@@ -1,3 +1,4 @@
+import { historyReader } from "./fixtures/history-reader.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { OfficeEventStore } from "../events/index.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -567,15 +568,14 @@ describe("ConversationRuntime handleEvent", () => {
   test("reuses the cached session writer across incremental history sync", async () => {
     const { models, faux } = createFauxModels();
     faux.setResponses([fauxAssistantMessage("first reply"), fauxAssistantMessage("second reply")]);
-    const runtime = makeRuntime({ models });
+    const { channelCommit } = await admittedRuntime({ models });
     const logPath = join(conversationDir, "log.jsonl");
     writeFileSync(
       logPath,
       `${JSON.stringify({ date: new Date().toISOString(), ts: "1", user: "U2", text: "before first turn" })}\n`,
     );
 
-    const first = makeEventAndContext("2");
-    await runtime.handleEvent(first.event, bot, first.context);
+    await channelCommit("C123", undefined, "message 2")();
 
     writeFileSync(
       logPath,
@@ -595,8 +595,7 @@ describe("ConversationRuntime handleEvent", () => {
       ].join("\n") + "\n",
       { flag: "a" },
     );
-    const second = makeEventAndContext("4");
-    await runtime.handleEvent(second.event, bot, second.context);
+    await channelCommit("C123", undefined, "message 4")();
 
     const serialized = await sessionText("C123");
     expect(serialized.match(/between turns/g)).toHaveLength(1);
@@ -918,13 +917,14 @@ describe("ConversationRuntime lifecycle", () => {
       ].join("\n") + "\n",
     );
     const sync = new ChatHistorySync({ isCommandText });
-    await sync.resetSession({ office, sessionKey: "C123" });
+    await sync.resetSession({ office, chat: historyReader(office), sessionKey: "C123" });
 
     const syncOnce = async (file: string) => {
       const session = await SessionStore.open(office, file);
       try {
         await sync.syncSessionManager({
           office,
+          chat: historyReader(office),
           sessionKey: "C123",
           sessionManager: session,
         });
@@ -1080,6 +1080,7 @@ describe("ChatHistorySync session scope", () => {
 
     const sessionScope = await new ChatHistorySync({ isCommandText }).resolveSessionScope({
       office,
+      chat: historyReader(office),
       sessionKey: "C123:2000.0001",
     });
 

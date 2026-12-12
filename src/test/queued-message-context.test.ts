@@ -1,3 +1,4 @@
+import { historyReader } from "./fixtures/history-reader.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,7 +102,11 @@ function newManager(): ChatHistorySync {
 
 test("the runner can apply only the captured chat snapshot, once, without an office selector", async () => {
   writeLog(EARLIER_TURN);
-  const update = await newManager().readSessionUpdate({ office, sessionKey: SESSION_KEY });
+  const update = await newManager().readSessionUpdate({
+    office,
+    chat: historyReader(office),
+    sessionKey: SESSION_KEY,
+  });
   writeLog([QUEUED_RECORD]);
   const session = await SessionStore.open(office, SESSION_KEY);
   try {
@@ -127,6 +132,7 @@ async function syncForTurn(
   try {
     await manager.syncSessionManager({
       office,
+      chat: historyReader(office),
       sessionKey: SESSION_KEY,
       sessionManager: session,
       currentMessageId,
@@ -194,6 +200,7 @@ async function runBusyThenQueuedTurns(): Promise<string> {
   const manager = newManager();
   await manager.resolveSessionScope({
     office,
+    chat: historyReader(office),
     sessionKey: SESSION_KEY,
     currentMessageId: BUSY_RECORD.ts,
   });
@@ -285,6 +292,7 @@ describe("queued message context", () => {
     const manager = newManager();
     await manager.resolveSessionScope({
       office,
+      chat: historyReader(office),
       sessionKey: SESSION_KEY,
       currentMessageId: BUSY_RECORD.ts,
     });

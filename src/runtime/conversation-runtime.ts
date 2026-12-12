@@ -619,6 +619,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 name,
                 workspaceFile,
               })),
+              chat: admittedSessionChat(input, state.address, state.sessionKey),
               projection: admission?.projection,
               githubIssue: admission?.githubIssue,
               blockKit: admission?.blockKit,
@@ -956,6 +957,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
 function admittedSurfaces(actual: ReceiptRun) {
   return {
+    chat: { read: actual.chat.read },
     projection: actual.workspaceProjection(),
     blockKit: actual.platform === "slack" ? actual.slackBlockKitStore() : undefined,
   };

@@ -1,7 +1,7 @@
 import type { pinOfficeChat } from "./chat-file.js";
 
 type ChatLine = Readonly<{ text: string }>;
-type Bounds = Readonly<{ offset: number; limit: number }>;
+type Bounds = Readonly<{ offset: number; limit: number; omitSessionAnswers?: true }>;
 export interface BoundChat {
   append(entry: ChatLine): Promise<void>;
   read(range: Bounds): Promise<readonly ReturnType<typeof historyLine>[]>;
@@ -49,13 +49,14 @@ export function bindChat(
     async read(range: Bounds) {
       const offset = field(range, "offset"),
         limit = field(range, "limit");
+      const omitSessionAnswers = field(range, "omitSessionAnswers") === true;
       if (
         arguments.length !== 1 ||
         !Number.isSafeInteger(offset) ||
         offset < 0 ||
         !Number.isSafeInteger(limit) ||
         limit < 0 ||
-        Reflect.ownKeys(range).length !== 2 ||
+        Reflect.ownKeys(range).length !== (omitSessionAnswers ? 3 : 2) ||
         !file
       )
         throw new Error("Invalid chat range");
@@ -66,6 +67,12 @@ export function bindChat(
         if (lines.length >= limit) break;
         try {
           const row: unknown = JSON.parse(line);
+          if (
+            omitSessionAnswers &&
+            field(row, "isMessagingBot") === true &&
+            stringField(row, "sessionKey")
+          )
+            continue;
           const text = stringField(row, "text");
           if (text !== undefined && skipped++ >= offset) lines.push(historyLine(row, text));
         } catch {

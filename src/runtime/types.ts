@@ -53,7 +53,7 @@ import type { WorkspaceProjection } from "../office/types.js";
 export interface ReceiptRun {
   readonly chat: Readonly<{
     append(entry: Readonly<{ text: string }>): Promise<void>;
-    read(range: Readonly<{ offset: number; limit: number }>): Promise<
+    read(range: Readonly<{ offset: number; limit: number; omitSessionAnswers?: true }>): Promise<
       readonly Readonly<{
         text: string;
         ts: string | undefined;
@@ -289,6 +289,7 @@ export interface PublicInput {
 }
 
 export interface ConversationMessage {
+  chat?: Pick<ReceiptRun["chat"], "read">;
   githubIssue?: object;
   publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
@@ -460,6 +461,7 @@ export interface SyncChatSessionOptions extends ResolveChatSessionScopeOptions {
 }
 
 export interface ResetChatSessionOptions {
+  chat?: Pick<ReceiptRun["chat"], "read">;
   office: Office;
   sessionKey: string;
 }

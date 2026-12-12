@@ -1,3 +1,4 @@
+import { historyReader } from "./fixtures/history-reader.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,7 +73,10 @@ describe("history tool", () => {
       `${JSON.stringify({ ts: "1000.1", userName: "alice", text: "Deploy plan\nmore" })}\n`,
     );
 
-    const text = await runHistory({ office, sessionKey: thread }, { action: "sessions" });
+    const text = await runHistory(
+      { chat: historyReader(office), office, sessionKey: thread },
+      { action: "sessions" },
+    );
 
     expect(text).toContain("3 sessions");
     expect(text).toContain(`${await idOf(earlier)} (earlier session,`);
@@ -136,7 +140,7 @@ describe("history tool", () => {
     );
 
     const text = await runHistory(
-      { office, sessionKey: main },
+      { chat: historyReader(office), office, sessionKey: main },
       { action: "chat", query: "staging" },
     );
 

@@ -54,6 +54,7 @@ const historySchema = Type.Object({
 type HistoryArgs = Omit<Static<typeof historySchema>, "label">;
 
 interface HistoryScope {
+  chat?: Parameters<typeof readConversationLog>[0];
   office: Office;
   sessionKey: string;
 }
@@ -198,9 +199,9 @@ function sessionLabel(info: SessionListing, titles: ReadonlyMap<string, string>)
   return `${info.id} (${sessionKind(info)}, ${formatTime(info.createdAt)}${parent})${title ? ` ${clip(title, 120)}` : ""}`;
 }
 
-function scopeTitles(office: Office): Map<string, string> {
+async function scopeTitles(chat: HistoryScope["chat"]): Promise<Map<string, string>> {
   const titles = new Map<string, string>();
-  for (const { message } of readConversationLog(office)) {
+  for (const { message } of await readConversationLog(chat)) {
     const firstLine = message.text
       ?.split("\n")
       .find((line) => line.trim())
@@ -237,7 +238,7 @@ function resolveSession(
 async function listSessions(scope: HistoryScope, args: HistoryArgs): Promise<string> {
   const sessions = await listOfficeSessions(scope.office);
   if (sessions.length === 0) return "This conversation has no sessions yet.";
-  const titles = scopeTitles(scope.office);
+  const titles = await scopeTitles(scope.chat);
   const lines = sessions
     .map((info) => `${isScopeSession(info, scope) ? "* " : ""}${sessionLabel(info, titles)}`)
     .toReversed();
@@ -266,7 +267,7 @@ async function readSession(scope: HistoryScope, args: HistoryArgs): Promise<stri
   }
   const page = newestPage(found, args);
   return bounded(
-    `Session ${sessionLabel(info, scopeTitles(scope.office))}: ${found.length} entries; ${page.length} newest shown, oldest first.`,
+    `Session ${sessionLabel(info, await scopeTitles(scope.chat))}: ${found.length} entries; ${page.length} newest shown, oldest first.`,
     page.map(entryLine),
     args.skip ?? 0,
   );
@@ -278,7 +279,7 @@ async function searchSessions(scope: HistoryScope, args: HistoryArgs): Promise<s
   const sessions = await listOfficeSessions(scope.office);
   const selected = args.session ? resolveSession(sessions, scope, args.session) : undefined;
   if (typeof selected === "string") return selected;
-  const titles = scopeTitles(scope.office);
+  const titles = await scopeTitles(scope.chat);
   const results: Array<HistoryEntry & { session: SessionListing }> = [];
   const seen = new Set<string>();
   for (const info of selected ? [selected] : sessions.toReversed()) {
@@ -307,9 +308,9 @@ async function searchSessions(scope: HistoryScope, args: HistoryArgs): Promise<s
   );
 }
 
-function searchChat(scope: HistoryScope, args: HistoryArgs): string {
+async function searchChat(scope: HistoryScope, args: HistoryArgs): Promise<string> {
   const query = args.query?.trim().toLowerCase();
-  const lines = readConversationLog(scope.office)
+  const lines = (await readConversationLog(scope.chat))
     .map(({ message }) =>
       formatHistoryLine({
         date: message.date ? new Date(message.date) : undefined,

@@ -221,7 +221,7 @@ async function dispatchAdmitted({
         address: facts.conversation,
         platform: facts.platform,
         sessionKey,
-        chat: scope.chat,
+        chat: Object.freeze({ read: scope.chat.read }),
       });
       admissions.set(message, {
         projection: message.projection,
