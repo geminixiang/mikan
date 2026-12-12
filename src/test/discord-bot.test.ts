@@ -317,6 +317,59 @@ describe("DiscordMessagingBot message routing", () => {
     expect(event.sessionKey).toBe("C1:M1");
   });
 
+  test.each(["message", "command"] as const)(
+    "resolves a missing thread parent before %s history or dispatch",
+    async (source) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const threadId = "THREAD1";
+      const channel = { ...threadChannel("C1", "topic"), parentId: null };
+      const fetch = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("not found"))
+        .mockResolvedValueOnce({ id: threadId, isThread: () => true, parentId: null })
+        .mockResolvedValueOnce({ id: "OTHER", isThread: () => true, parentId: "C2" })
+        .mockResolvedValueOnce({ id: threadId, isThread: () => true, parentId: "C1" });
+      Object.assign(client.channels, { fetch });
+      function deliver(id: string) {
+        if (source === "message")
+          client.deliverMessage(
+            makeDiscordMessage({ id, channelId: threadId, channel, content: "thread text" }),
+          );
+        else
+          client.deliverInteraction(
+            new FakeCommandInteraction({
+              id,
+              channelId: threadId,
+              channel,
+              inGuild: true,
+              commandName: "session",
+            }),
+          );
+      }
+      for (const id of ["missing", "parentless", "foreign", "verified"]) deliver(id);
+      await bot.stop();
+      expect(fetch.mock.calls).toEqual(
+        Array.from({ length: 4 }, () => [threadId, { force: true }]),
+      );
+      expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+      expect(firstHandledEvent(handler)).toMatchObject({
+        ts: "verified",
+        address: { conversationId: "C1" },
+        thread_ts: threadId,
+      });
+      for (const rejected of [threadId, "C2"])
+        expect(existsSync(workspace.office(createOfficeAddress("discord", rejected)).logPath)).toBe(
+          false,
+        );
+      const log = readFileSync(
+        workspace.office(createOfficeAddress("discord", "C1")).logPath,
+        "utf8",
+      );
+      expect(log.trim().split("\n")).toHaveLength(1);
+    },
+  );
+
   test("uses parent channel as conversationId for Discord thread channels", async () => {
     const handler = makeHandler();
     const { client } = await startBot(handler, workspace);

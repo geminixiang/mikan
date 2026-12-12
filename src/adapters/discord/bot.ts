@@ -65,6 +65,14 @@ function discordIsRateLimited(err: Error): boolean {
 const discordRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: discordIsRateLimited });
 
+interface DiscordConversationCoordinates {
+  channelId: string;
+  inGuild: boolean;
+  isThread: boolean;
+  parentChannelId?: string | null;
+  referencedMsgId?: string;
+}
+
 export class DiscordMessagingBot implements MessagingBot {
   private client: DiscordClient;
   private handler: MessagingEventHandler;
@@ -384,31 +392,19 @@ export class DiscordMessagingBot implements MessagingBot {
     return text.replace(new RegExp(`<@!?${this.botUserId}>`, "g"), "").trim();
   }
 
-  private resolveConversationContext(input: {
-    channelId: string;
-    inGuild: boolean;
-    isThread: boolean;
-    parentChannelId?: string | null;
-    referencedMsgId?: string;
-  }): { conversationId: string; threadTs?: string } {
-    if (!input.inGuild) {
-      return {
-        conversationId: input.channelId,
-        threadTs: input.referencedMsgId,
-      };
+  async #resolveConversationContext(input: DiscordConversationCoordinates) {
+    if (!input.inGuild || !input.isThread)
+      return { conversationId: input.channelId, threadTs: input.referencedMsgId };
+    let parent = input.parentChannelId;
+    if (!parent) {
+      const channel = await this.client.channels
+        .fetch(input.channelId, { force: true })
+        .catch(() => null);
+      if (channel?.id !== input.channelId || !channel.isThread()) return undefined;
+      parent = channel.parentId;
     }
-
-    if (input.isThread) {
-      return {
-        conversationId: input.parentChannelId ?? input.channelId,
-        threadTs: input.channelId,
-      };
-    }
-
-    return {
-      conversationId: input.channelId,
-      threadTs: input.referencedMsgId,
-    };
+    if (!parent || parent === input.channelId) return undefined;
+    return { conversationId: parent, threadTs: input.channelId };
   }
 
   private createSlashCommandAdapters(
@@ -495,7 +491,7 @@ export class DiscordMessagingBot implements MessagingBot {
       (entry) => entry.discord && entry.name === interaction.commandName,
     );
     if (!manifestEntry) return;
-    const { conversationId, threadTs } = this.resolveConversationContext({
+    const context = await this.#resolveConversationContext({
       channelId: interaction.channelId,
       inGuild: interaction.inGuild(),
       isThread: interaction.channel?.isThread() ?? false,
@@ -504,6 +500,8 @@ export class DiscordMessagingBot implements MessagingBot {
           ? interaction.channel.parentId
           : null,
     });
+    if (!context) return;
+    const { conversationId, threadTs } = context;
     const sessionKey = resolveChatSessionKey({
       conversationId,
       conversationKind: isDM ? "direct" : "shared",
@@ -734,13 +732,15 @@ export class DiscordMessagingBot implements MessagingBot {
     const isMentioned = msg.mentions.users.has(this.botUserId ?? "");
     const addressed = isDM || isMentioned || isThreadReply;
 
-    const { conversationId, threadTs } = this.resolveConversationContext({
+    const context = await this.#resolveConversationContext({
       channelId: msg.channelId,
       inGuild: !isDM,
       isThread: isInThread,
       parentChannelId: "parentId" in msg.channel ? msg.channel.parentId : null,
       referencedMsgId,
     });
+    if (!context) return;
+    const { conversationId, threadTs } = context;
     const userId = msg.author.id;
     const userName = msg.author.username;
     const msgId = msg.id;
