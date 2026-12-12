@@ -1126,6 +1126,13 @@ export class SlackMessagingBot implements MessagingBot {
       receipts.finish(input.id, "record");
       return;
     }
+    if (
+      input.text.trim() === "/new" &&
+      (input.delivery !== "live" || input.authority !== "own_message")
+    ) {
+      receipts.finish(input.id, "record");
+      return;
+    }
     if (input.sender !== "human" || !input.user) {
       if (!history.logged) await this.logOtherSender(input);
       receipts.finish(input.id, "record");

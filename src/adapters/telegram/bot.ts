@@ -430,6 +430,7 @@ export class TelegramMessagingBot implements MessagingBot {
     const nativeId = telegramOccurrence(update, tappedMessage.message_id);
     if (this.#publicReceipt && !nativeId) return;
 
+    if (tapped.text.trim() === "/new") return;
     const chatId = String(tappedMessage.chat.id);
     const conversationKind = tappedMessage.chat.type === "private" ? "direct" : "shared";
     const userId = String(query.from.id);

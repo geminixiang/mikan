@@ -1,5 +1,8 @@
 import type { ContainerMount } from "../sandbox/types.js";
 
+declare const sessionStorageBrand: unique symbol;
+export type BoundSessionStorage = Readonly<{ [sessionStorageBrand]: true }>;
+
 export interface GithubConversationRef {
   owner: string;
   repo: string;

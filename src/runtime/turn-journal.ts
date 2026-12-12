@@ -6,12 +6,15 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-type OfficeScope = Pick<ReceiptRun, "officeView" | "workspaceProjection">;
+type OfficeScope = Pick<ReceiptRun, "officeView" | "workspaceProjection" | "sessionStorage">;
 type EnterOffice = <T>(
   record: BoundHostRecord,
   consume: (scope: OfficeScope) => T,
 ) => Promise<Awaited<T>>;
-type ConnectOffice = (lookup: (record: BoundHostRecord) => HostFacts | undefined) => EnterOffice;
+type OfficeRecordFacts = HostFacts & { sessionKey: string; resetKey?: string };
+type ConnectOffice = (
+  lookup: (record: BoundHostRecord) => OfficeRecordFacts | undefined,
+) => EnterOffice;
 import type { BoundHostRecord, HostFacts } from "../identity/types.js";
 
 const nonempty = Type.String({ minLength: 1 });
@@ -98,7 +101,7 @@ export function startTurnJournal(path: string, connectOffice: ConnectOffice) {
       throw error;
     }
   }
-  const records = new WeakMap<BoundHostRecord, () => HostFacts | undefined>();
+  const records = new WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>();
   const bind = bindTurn(
     { db, epoch, isClosed: () => closed, transaction },
     records,
@@ -140,10 +143,10 @@ function replyDestination(anchor: Anchor) {
 }
 function bindTurn(
   { db, epoch, isClosed, transaction }: JournalContext,
-  records: WeakMap<BoundHostRecord, () => HostFacts | undefined>,
+  records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
 ) {
-  return (anchor: Anchor, fence: number) => {
+  return (anchor: Anchor, fence: number, resetKey?: string) => {
     const work = anchor.workId;
     const replyId = randomUUID();
     const current = () =>
@@ -163,7 +166,11 @@ function bindTurn(
         peer: anchor.privatePeerId,
         occurrence: anchor.occurrenceId,
         work,
+        sessionKey: anchor.replyThreadId
+          ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+          : anchor.privateOfficeId,
         stored: anchor.encodedCause,
+        resetKey,
       };
     });
     return Object.freeze({
@@ -403,6 +410,13 @@ function noticeAdmissions({
   };
 }
 
+function admittedResetKey(text: string, anchor: Anchor) {
+  if (text.trim() !== "/new") return undefined;
+  return anchor.replyThreadId
+    ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+    : anchor.privateOfficeId;
+}
+
 function journalOperations({
   connectOutbox,
   facts,
@@ -472,7 +486,7 @@ function journalOperations({
           original,
         );
         db.prepare("INSERT INTO turns VALUES(?,?,?,0,NULL)").run(workId, original, epoch);
-        return bind(anchor, 0);
+        return bind(anchor, 0, admittedResetKey(input.text, anchor));
       });
     },
     retireEngine(instance: string) {

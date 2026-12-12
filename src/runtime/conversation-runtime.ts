@@ -135,13 +135,7 @@ export function createConversationRuntime<H, C>(
           else mountLiveReceipts({ ...intake, consume });
         }
       : undefined,
-  );
-  publicIntake?.((lookup, claim) =>
-    bindPublicRun(
-      lookup,
-      ({ event, bot, context }) => runtime.handleEvent(event, bot, context),
-      claim,
-    ),
+    publicIntake,
   );
   return runtime;
 }
@@ -158,7 +152,18 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     mount?: (
       consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<string | undefined>,
     ) => void,
+    publicIntake?: MountPublicRun,
   ) {
+    publicIntake?.((lookup, claim, bindOffice) =>
+      bindPublicRun(
+        lookup,
+        ({ event, bot, context }) => this.handleEvent(event, bot, context),
+        claim,
+        bindOffice
+          ? { connect: bindOffice, run: (scope, key) => this.#resetAdmitted(scope, key) }
+          : undefined,
+      ),
+    );
     this.commandServices = { ...options, runtime: this };
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
@@ -214,20 +219,22 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const commandReply = this.liveCommandReply(input.text, actual, address);
     if (commandReply !== undefined) return commandReply;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
-    const office = this.options.workspace.office(address);
+    if (input.text.trim() === "/new" && !actual.recovered)
+      return this.#resetAdmitted(actual, sessionKey);
+    const storage = actual.sessionStorage();
     let response: string | undefined;
     const dispatch = async () => {
       if (this.isShuttingDown || !actual.current())
         throw new Error("Private work is no longer current");
       if (actual.recovered) {
-        const engine = await SessionStore.engineRegistration(office, sessionKey, workId);
+        const engine = await SessionStore.engineRegistration(storage, sessionKey, workId);
         if (!engine || !actual.engineMatches(engine.instance, engine.conversation)) return;
       }
       const lease = await this.acquireState({ address, sessionKey, trustModel: "membership" });
       try {
         if (!actual.current()) throw new Error("Private work is no longer current");
         const engine = await SessionStore.engineRegistration(
-          office,
+          storage,
           sessionKey,
           actual.recovered ? workId : undefined,
         );
@@ -274,23 +281,26 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     };
     try {
       await this.sessions.enqueue(address, sessionKey, () =>
-        actual.recovered ? SessionStore.whileCheckingInterruption(office, dispatch) : dispatch(),
+        actual.recovered ? SessionStore.whileCheckingInterruption(storage, dispatch) : dispatch(),
       );
     } catch (error) {
-      await this.rethrowExecutionError(office, sessionKey, actual, error);
+      await this.rethrowExecutionError(sessionKey, actual, error);
     }
     return response;
   }
 
   private async rethrowExecutionError(
-    office: Office,
     sessionKey: string,
     actual: ReceiptRun,
     error: unknown,
   ): Promise<never> {
     if (actual.current())
-      await SessionStore.whileCheckingInterruption(office, async () => {
-        const pending = await SessionStore.engineRegistration(office, sessionKey, actual.workId);
+      await SessionStore.whileCheckingInterruption(actual.sessionStorage(), async () => {
+        const pending = await SessionStore.engineRegistration(
+          actual.sessionStorage(),
+          sessionKey,
+          actual.workId,
+        );
         if (pending && actual.engineMatches(pending.instance, pending.conversation))
           throw new InterruptedReceiptExecution("Pi submission is still unfinished", {
             cause: error,
@@ -360,17 +370,26 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
   }
 
-  async handleNewCommand({ bot, message }: HandleNewCommandOptions): Promise<void> {
-    const { address, sessionKey } = message;
-    assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-
-    const activeState = this.sessions.get(address, sessionKey);
-    if (activeState?.runSettlement) {
-      if (activeState.running) requestStop(activeState);
-      await activeState.runSettlement;
+  async #resetAdmitted(scope: Pick<ReceiptRun, "officeView" | "sessionStorage">, key: string) {
+    const { address } = scope.officeView();
+    const storage = scope.sessionStorage();
+    const reset = SessionStore.bindReset(storage, key);
+    const previous = await SessionStore.engineRegistration(storage, key);
+    scope.sessionStorage();
+    const state = this.sessions.get(address, key);
+    if (state?.runSettlement) {
+      if (state.running) requestStop(state);
+      await state.runSettlement;
     }
+    scope.sessionStorage();
+    if (previous) this.options.retireEngine?.(previous.instance);
+    await this.sessions.discardAndWait(address, key);
+    await reset();
+    return "Conversation reset. Send a new message to start fresh.";
+  }
 
-    await this.resetSession(address, sessionKey, bot);
+  async handleNewCommand(_options: HandleNewCommandOptions): Promise<void> {
+    throw new Error("Session reset requires an admitted /new occurrence");
   }
 
   async handleCompactCommand(options: HandleCompactCommandOptions): Promise<CompactOutcome> {
@@ -386,22 +405,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     } finally {
       lease.release();
     }
-  }
-
-  private async resetSession(
-    address: OfficeAddress,
-    sessionKey: string,
-    bot: MessagingBot,
-  ): Promise<void> {
-    const conversationId = address.conversationId;
-    const office = this.options.workspace.office(address);
-    const previous = await SessionStore.engineRegistration(office, sessionKey);
-    if (previous) this.options.retireEngine?.(previous.instance);
-    await this.sessions.discardAndWait(address, sessionKey);
-    await this.chatSessionManager.resetSession({ office, sessionKey });
-
-    log.logInfo(`[${conversationId}] Session reset: ${sessionKey}`);
-    await bot.postMessage(conversationId, "Conversation reset. Send a new message to start fresh.");
   }
 
   async handleEvent(
