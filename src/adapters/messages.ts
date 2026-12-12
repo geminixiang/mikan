@@ -41,10 +41,6 @@ export function formatRestarting(source: PlatformSource): string {
   );
 }
 
-export function formatContinuingRun(source: PlatformSource): string {
-  return formatItalic(resolvePlatformName(source), "Restarted for an update; continuing.");
-}
-
 interface FormatAlreadyWorkingOptions {
   scope?: "thread";
 }

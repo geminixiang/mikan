@@ -11,16 +11,6 @@ export interface LedgerCause {
 
 export const LEDGER: LedgerCause[] = [
   {
-    id: "attested-carrier",
-    milestone: "M1-c1",
-    lead: "8 · Identity/Edge",
-    reason: "Legacy event/message constructors accept authority labels, office and person as data.",
-    exit: "Replace cross-block event construction with verified admission or explicitly nonpersonal intake.",
-    keys: [
-      "import src/adapters/slack/context.ts -> src/runtime/conversation-input.ts#createConversationMessage",
-    ],
-  },
-  {
     id: "c2a-raw-registry-and-layout",
     milestone: "M1-c2",
     lead: "C2 Edge/Office/Run",
@@ -218,8 +208,6 @@ export const LEDGER: LedgerCause[] = [
     exit: "Run composes once and calls execute(turn, boundTools, emit, abortSignal); the driver receives no store, model catalog, vault, engine, or resolver. Pass accepted work and bounded callbacks, never broad ConversationContext.",
     keys: [
       "import src/adapters/commands/types.ts -> src/runtime/types.ts#ConversationContext",
-      "import src/adapters/slack/bot.ts -> src/runtime/types.ts#ConversationContext",
-      "import src/adapters/slack/context.ts -> src/runtime/types.ts#ConversationContext",
       "import src/harness/desktop.ts -> src/harness/execution-resolver.ts#ActorExecutionResolver",
       "import src/harness/runner.ts -> src/harness/execution-resolver.ts#ActorExecutionResolver",
       "import src/harness/runner.ts -> src/sandbox/provisioner.ts#DockerContainerManager",
@@ -438,7 +426,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/commands/types.ts -> src/harness/types.ts#CompactOutcome",
       "import src/adapters/commands/types.ts -> src/harness/types.ts#OpenDesktop",
       "import src/adapters/commands/types.ts -> src/harness/types.ts#SessionViewTokenStoreLike",
-      "import src/adapters/slack/bot.ts -> src/harness/continued-run.ts#continuedRunId",
       "import src/adapters/slack/bot.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/adapters/web/session-view/portal.ts -> src/harness/types.ts#RunEventListener",
       "import src/adapters/web/session-view/portal.ts -> src/harness/types.ts#SessionViewTokenCreateOptions",

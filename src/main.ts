@@ -8,7 +8,7 @@ import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
 import { startTurnJournal } from "./runtime/turn-journal.js";
-import type { MessagingBot } from "./runtime/types.js";
+import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
 import { parseGithubPolicy } from "./adapters/github/policy.js";
@@ -534,6 +534,9 @@ async function closePersonalVault(): Promise<void> {
 }
 
 let eventScheduler: EventScheduler | undefined;
+let slackStartupReady: (() => Promise<void>) | undefined;
+let slackStartupInspect: Parameters<BindNoticeTarget>[0] | undefined;
+let slackStartupTarget: ReturnType<BindNoticeTarget> | undefined;
 process.once("exit", () => journal.close());
 let connectPublic!: PublicConnection;
 let connectLive!: ConnectNativeSource;
@@ -543,6 +546,18 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     models: mikanModels,
     githubCapabilities: githubPolicy?.capabilities,
     startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
+    slackStartup: hasSlack
+      ? {
+          bind: (inspect) => {
+            slackStartupInspect = inspect;
+            return (actual) => slackStartupTarget?.(actual);
+          },
+          install: (ready) => {
+            slackStartupReady = ready;
+          },
+          admit: journal.admitNotice,
+        }
+      : undefined,
     notices: {
       connect: noticeTransports.connect,
       install: (connect) => {
@@ -615,6 +630,7 @@ if (hasSlack) {
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
     installNoticeTarget: (bind) => {
       noticeTransports.install("slack", bind);
+      if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);
     },
     connectPublic,
     appToken: slackAppToken,
@@ -814,6 +830,7 @@ await Promise.all(
   Object.entries(botsByPlatform).map(([platform, bot]) =>
     bot
       .start()
+      .then(() => (platform === "slack" ? slackStartupReady?.() : undefined))
       .then(() => noticeTransports.ready(assertPlatformName(platform), connectNotices))
       .catch((err) => {
         log.logWarning("Failed to start bot", errorMessage(err));

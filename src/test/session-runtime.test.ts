@@ -18,7 +18,7 @@ import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
-import { createSlackAdapters } from "../adapters/slack/context.js";
+import { createSlackResponder } from "../adapters/slack/context.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
 import { createRunner } from "../harness/runner.js";
 import type { RunnerFactory } from "../runtime/types.js";
@@ -297,8 +297,11 @@ describe("ConversationRuntime handleEvent", () => {
       uploadFile: vi.fn(),
       addReaction: vi.fn(),
     };
-    const { event } = makeEventAndContext("1000.05");
-    const context = createSlackAdapters({ ...event, channel: "C123" } as SlackEvent, slack);
+    const { event, context: base } = makeEventAndContext("1000.05");
+    const context = {
+      ...base,
+      responder: createSlackResponder({ ...event, channel: "C123" } as SlackEvent, slack),
+    };
     const done = runtime.handleEvent(event, slack, context);
     try {
       await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 200 });

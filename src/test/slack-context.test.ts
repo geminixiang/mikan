@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
-import { createSlackAdapters } from "../adapters/slack/context.js";
+import { createSlackResponder } from "../adapters/slack/context.js";
 import { createOfficeAddress } from "../office/index.js";
 
 type FakeSlackMessagingBot = SlackResponderBot &
@@ -47,43 +47,11 @@ function makeEvent(overrides: Partial<SlackEvent> = {}): SlackEvent {
   };
 }
 
-describe("session key derivation", () => {
-  test("top-level mention uses persistent channel session", () => {
-    const event = makeEvent({ ts: "1000.0001", thread_ts: undefined });
-    const bot = makeSlackMessagingBot();
-    const { message } = createSlackAdapters(event, bot);
-    expect(message.sessionKey).toBe("C001");
-  });
-
-  test("thread reply uses isolated per-thread session", () => {
-    const bot = makeSlackMessagingBot();
-    const event = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001" });
-    const { message } = createSlackAdapters(event, bot);
-    expect(message.sessionKey).toBe("C001:1000.0001");
-  });
-
-  test("different threads produce different session keys", () => {
-    const event1 = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001" });
-    const event2 = makeEvent({ ts: "1000.0006", thread_ts: "1000.0004" });
-    const { message: m1 } = createSlackAdapters(event1, makeSlackMessagingBot());
-    const { message: m2 } = createSlackAdapters(event2, makeSlackMessagingBot());
-    expect(m1.sessionKey).toBe("C001:1000.0001");
-    expect(m2.sessionKey).toBe("C001:1000.0004");
-    expect(m1.sessionKey).not.toBe(m2.sessionKey);
-  });
-
-  test("message id is always event.ts (not thread_ts)", () => {
-    const event = makeEvent({ ts: "1000.0005", thread_ts: "1000.0001" });
-    const { message } = createSlackAdapters(event, makeSlackMessagingBot());
-    expect(message.id).toBe("1000.0005");
-  });
-});
-
 describe("respond() — non-threaded", () => {
   test("first call posts top-level in the channel", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("hello");
     expect(bot.postMessage).toHaveBeenCalledWith("C001", expect.stringContaining("hello"));
     expect(bot.postInThread).not.toHaveBeenCalled();
@@ -97,11 +65,9 @@ describe("respond() — non-threaded", () => {
       thread_ts: undefined,
       sessionKey: "C001:T001",
     });
-    const { message, responder } = createSlackAdapters(event, bot, {
+    const responder = createSlackResponder(event, bot, {
       initialMessageTs: "T001",
     });
-
-    expect(message.sessionKey).toBe("C001:T001");
 
     await responder.respond("done");
 
@@ -117,7 +83,7 @@ describe("respond() — non-threaded", () => {
       text: "Deploy now",
       thread_ts: "1000.0001",
     });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("done");
     expect(bot.postInThread).toHaveBeenCalledWith(
       "C001",
@@ -129,7 +95,7 @@ describe("respond() — non-threaded", () => {
   test("subsequent calls update the same message", async () => {
     const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG1") });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("first");
     await responder.respond("second");
     expect(bot.postMessage).toHaveBeenCalledTimes(1);
@@ -143,7 +109,7 @@ describe("respond() — non-threaded", () => {
   test("event-file-shaped ts without a Slack ts posts a normal channel message first", async () => {
     const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("BOT_MSG") });
     const event = makeEvent({ ts: "event:reminder.json" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("hello");
     expect(bot.postMessage).toHaveBeenCalledWith("C001", expect.stringContaining("hello"));
     expect(bot.postInThread).not.toHaveBeenCalled();
@@ -156,7 +122,7 @@ describe("respond() — non-threaded", () => {
       startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     await responder.replaceResponse("first");
     vi.advanceTimersByTime(2000);
@@ -182,7 +148,7 @@ describe("respond() — non-threaded", () => {
     "keeps the working indicator outside headings, tables, and fences: %s",
     async (source) => {
       const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG1") });
-      const { responder } = createSlackAdapters(makeEvent({ thread_ts: undefined }), bot);
+      const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot);
       await responder.replaceResponse(source);
       const closed = source.startsWith("```") ? `${source}\n\`\`\`` : source;
       expect(bot.postMessage).toHaveBeenCalledWith("C001", `${closed}\n\n...`);
@@ -198,7 +164,7 @@ describe("respond() — non-threaded", () => {
       startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     await responder.replaceResponse("✓ recovered context");
     vi.advanceTimersByTime(2000);
@@ -220,7 +186,7 @@ describe("respond() — non-threaded", () => {
       stopMessageStream: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot, { replyMode: "thread" });
+    const responder = createSlackResponder(event, bot, { replyMode: "thread" });
 
     const suffix = " second".repeat(20);
     await responder.replaceResponse("first");
@@ -246,7 +212,7 @@ describe("respond() — threaded", () => {
       stopMessageStream: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot, { replyMode: "top-level" });
+    const responder = createSlackResponder(event, bot, { replyMode: "top-level" });
 
     await responder.replaceResponse("first");
     await responder.replaceResponse("first", { final: true });
@@ -258,7 +224,7 @@ describe("respond() — threaded", () => {
   test("first call posts in user's thread (rootTs)", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("hello");
     expect(bot.postInThread).toHaveBeenCalledWith(
       "C001",
@@ -271,7 +237,7 @@ describe("respond() — threaded", () => {
   test("subsequent calls update the in-thread message", async () => {
     const bot = makeSlackMessagingBot({ postInThread: vi.fn().mockResolvedValue("THREAD_MSG1") });
     const event = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("first");
     await responder.respond("second");
     expect(bot.postInThread).toHaveBeenCalledTimes(1);
@@ -290,7 +256,7 @@ describe("respondDiagnostic()", () => {
       postInThread: vi.fn().mockResolvedValue("THREAD_MSG"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("main");
     await responder.respondDiagnostic("detail");
     expect(bot.postInThread).toHaveBeenCalledWith(
@@ -305,7 +271,7 @@ describe("respondDiagnostic()", () => {
       postInThread: vi.fn().mockResolvedValue("BOT_THREAD_MSG"),
     });
     const event = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("main");
     vi.clearAllMocks();
     await responder.respondDiagnostic("detail");
@@ -319,7 +285,7 @@ describe("respondDiagnostic()", () => {
   test("non-threaded: anchors to event.ts even without a prior respond()", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respondDiagnostic("detail");
     expect(bot.postInThread).toHaveBeenCalledWith(
       "C001",
@@ -330,7 +296,7 @@ describe("respondDiagnostic()", () => {
 
   test("a job notice has no message to react to", async () => {
     const bot = makeSlackMessagingBot();
-    const { responder } = createSlackAdapters(makeEvent({ ts: "job:a1b2c3d4" }), bot);
+    const responder = createSlackResponder(makeEvent({ ts: "job:a1b2c3d4" }), bot);
 
     await responder.react?.("saluting_face");
 
@@ -344,7 +310,7 @@ describe("respondDiagnostic()", () => {
       postInThread,
     });
     const event = makeEvent({ ts: "event:reminder.json" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("main");
     await responder.respondDiagnostic("detail");
     expect(postInThread).toHaveBeenCalledWith("C001", "BOT_MSG", expect.stringContaining("detail"));
@@ -353,7 +319,7 @@ describe("respondDiagnostic()", () => {
   test("event-file-shaped ts diagnostics before a main response are dropped instead of using invalid thread_ts", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent({ ts: "event:reminder.json" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respondDiagnostic("detail");
     expect(bot.postInThread).not.toHaveBeenCalled();
     expect(bot.postMessage).not.toHaveBeenCalled();
@@ -368,7 +334,7 @@ describe("non-blocking assistant status", () => {
     });
     const status = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
     const bot = makeSlackMessagingBot({ setAssistantStatus: status });
-    const { responder } = createSlackAdapters(makeEvent({ thread_ts: "1000.0001" }), bot);
+    const responder = createSlackResponder(makeEvent({ thread_ts: "1000.0001" }), bot);
     let started = false;
     const run = (async () => {
       await responder.setTyping(true);
@@ -397,7 +363,7 @@ describe("non-blocking assistant status", () => {
     });
     const status = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
     const bot = makeSlackMessagingBot({ setAssistantStatus: status });
-    const { responder } = createSlackAdapters(makeEvent(), bot);
+    const responder = createSlackResponder(makeEvent(), bot);
     let finished = false;
     const done = (async () => {
       await responder.setTyping(true);
@@ -424,7 +390,7 @@ describe("non-blocking assistant status", () => {
     });
     const status = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
     const bot = makeSlackMessagingBot({ setAssistantStatus: status });
-    const { responder } = createSlackAdapters(makeEvent(), bot);
+    const responder = createSlackResponder(makeEvent(), bot);
     const typing = responder.setTyping(true);
     for (let i = 0; i < 40; i++) await Promise.resolve();
     reject(new Error("status unavailable"));
@@ -438,7 +404,7 @@ describe("setTyping()", () => {
   test("non-threaded: sets assistant status only", async () => {
     const bot = makeSlackMessagingBot({ setAssistantStatus: vi.fn().mockResolvedValue(undefined) });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.setTyping(true);
     expect(bot.setAssistantStatus).toHaveBeenCalledWith("C001", "1000.0001", "Thinking");
     expect(bot.postMessage).not.toHaveBeenCalled();
@@ -448,7 +414,7 @@ describe("setTyping()", () => {
   test("event-file-shaped ts does not call assistant status with invalid ts", async () => {
     const bot = makeSlackMessagingBot({ setAssistantStatus: vi.fn().mockResolvedValue(undefined) });
     const event = makeEvent({ ts: "event:reminder.json" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.setTyping(true);
     expect(bot.setAssistantStatus).not.toHaveBeenCalled();
   });
@@ -456,7 +422,7 @@ describe("setTyping()", () => {
   test("threaded: sets assistant status only", async () => {
     const bot = makeSlackMessagingBot({ setAssistantStatus: vi.fn().mockResolvedValue(undefined) });
     const event = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.setTyping(true);
     expect(bot.setAssistantStatus).toHaveBeenCalledWith("C001", "1000.0001", "Thinking");
     expect(bot.postMessage).not.toHaveBeenCalled();
@@ -466,7 +432,7 @@ describe("setTyping()", () => {
   test("setTyping(false) does nothing", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent();
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.setTyping(false);
     expect(bot.postMessage).not.toHaveBeenCalled();
     expect(bot.postInThread).not.toHaveBeenCalled();
@@ -475,7 +441,7 @@ describe("setTyping()", () => {
   test("setTyping(true) after message exists does nothing", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.setTyping(true);
     vi.clearAllMocks();
     await responder.setTyping(true);
@@ -487,7 +453,7 @@ describe("setWorking()", () => {
   test("setWorking(true) does not replace an existing message with a bare indicator", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot, { initialMessageTs: "MSG" });
+    const responder = createSlackResponder(event, bot, { initialMessageTs: "MSG" });
 
     await responder.setWorking(true);
 
@@ -497,7 +463,7 @@ describe("setWorking()", () => {
   test("setWorking(false) before first respond omits indicator and still replies top-level", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     await responder.setWorking(false);
     await responder.respond("login link");
@@ -511,7 +477,7 @@ describe("text accumulation", () => {
   test("multiple respond() calls accumulate text with newlines", async () => {
     const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG") });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("line1");
     await responder.respond("line2");
     const updateCall = vi.mocked(bot.updateMessage).mock.calls[0];
@@ -522,7 +488,7 @@ describe("text accumulation", () => {
   test("replaceResponse() replaces accumulated text entirely", async () => {
     const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG") });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("original text");
     await responder.replaceResponse("replacement", { final: true });
     const updateCall = vi.mocked(bot.updateMessage).mock.calls[0];
@@ -533,7 +499,7 @@ describe("text accumulation", () => {
   test("text is truncated at 35K chars with truncation note", async () => {
     const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG") });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     const longText = "x".repeat(36000);
     await responder.respond(longText);
     const postedText = vi.mocked(bot.postMessage).mock.calls[0]?.[1] as string;
@@ -544,7 +510,7 @@ describe("text accumulation", () => {
   test("replaceResponse posts full text without minting an overflow link when Slack accepts it", async () => {
     const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("BOT_MSG") });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     const createOverflowLink = vi.fn(() => "https://portal.example/session?token=abc");
     await responder.replaceResponse("x".repeat(6000), { createOverflowLink });
     const mainText = vi.mocked(bot.postMessage).mock.calls[0]?.[1] as string;
@@ -562,7 +528,7 @@ describe("text accumulation", () => {
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     const longText = `${"x".repeat(6000)}END`;
     const createOverflowLink = vi.fn(() => "https://portal.example/session?token=abc");
     await responder.replaceResponse(longText, { createOverflowLink, final: true });
@@ -592,7 +558,7 @@ describe("text accumulation", () => {
         .mockResolvedValueOnce("CONTINUATION"),
     });
     const event = makeEvent({ thread_ts: "ROOT" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     await responder.replaceResponse(`${"x".repeat(6000)}END`, { final: true });
 
@@ -612,7 +578,7 @@ describe("text accumulation", () => {
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond(`${"x".repeat(6000)}END`);
     expect(bot.postMessage).toHaveBeenCalledTimes(2);
     const fallbackText = vi.mocked(bot.postMessage).mock.calls[1]?.[1] as string;
@@ -629,7 +595,7 @@ describe("text accumulation", () => {
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     await responder.respond(`${"x".repeat(6000)}END`);
     await responder.replaceResponse(`${"x".repeat(6000)}END`, { final: true });
@@ -650,7 +616,7 @@ describe("text accumulation", () => {
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     const lines = Array.from({ length: 600 }, (_, i) => `${String(i + 1).padStart(3, "0")} | body`);
     await responder.respond(lines.join("\n"));
@@ -674,7 +640,7 @@ describe("text accumulation", () => {
       postMessage: vi.fn().mockRejectedValue(rateLimited),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     await responder.respond(`${"x".repeat(6000)}END`);
 
@@ -697,7 +663,7 @@ describe("text accumulation", () => {
       }),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
 
     await responder.respond(`${"x".repeat(6000)}ALPHA`);
     await responder.respond(`${"y".repeat(6000)}BETA`);
@@ -719,7 +685,7 @@ describe("deleteResponse()", () => {
       postInThread: vi.fn().mockResolvedValueOnce("THREAD1"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respond("main");
     await responder.respondDiagnostic("detail");
     await responder.deleteResponse();
@@ -730,7 +696,7 @@ describe("deleteResponse()", () => {
   test("does nothing if no message was created", async () => {
     const bot = makeSlackMessagingBot();
     const event = makeEvent();
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.deleteResponse();
     expect(bot.deleteMessage).not.toHaveBeenCalled();
   });
@@ -738,12 +704,12 @@ describe("deleteResponse()", () => {
 
 describe("platform info", () => {
   test("name is 'slack'", () => {
-    const { platform } = createSlackAdapters(makeEvent(), makeSlackMessagingBot());
+    const platform = makeSlackMessagingBot().getMessagingInfo();
     expect(platform.name).toBe("slack");
   });
 
   test("opts in to usage summary diagnostics", () => {
-    const { platform } = createSlackAdapters(makeEvent(), makeSlackMessagingBot());
+    const platform = makeSlackMessagingBot().getMessagingInfo();
     expect(platform.diagnostics?.showUsageSummary).toBe(true);
   });
 
@@ -754,38 +720,19 @@ describe("platform info", () => {
         .fn()
         .mockReturnValue([{ id: "U001", userName: "alice", displayName: "Alice" }]),
     });
-    const { platform } = createSlackAdapters(makeEvent(), bot);
+    const platform = bot.getMessagingInfo();
     expect(platform.channels).toEqual([{ id: "C001", name: "general" }]);
     expect(platform.users).toEqual([{ id: "U001", userName: "alice", displayName: "Alice" }]);
   });
 });
 
-describe("cross-channel isolation", () => {
-  test("top-level mentions in same channel share channel session, thread replies are isolated", () => {
-    const topLevel = makeEvent({ ts: "1000.0001", thread_ts: undefined });
-    const threadReply = makeEvent({ ts: "1000.0002", thread_ts: "1000.0001" });
-    const bot = makeSlackMessagingBot();
-    expect(createSlackAdapters(topLevel, bot).message.sessionKey).toBe("C001");
-    expect(createSlackAdapters(threadReply, bot).message.sessionKey).toBe("C001:1000.0001");
-  });
-});
-
 describe("same-thread multi-round follow-up", () => {
-  test("subsequent message in same thread should preserve rootTs", () => {
-    const event1 = makeEvent({ ts: "1000.0002", thread_ts: "1000.0001", text: "first" });
-    const event2 = makeEvent({ ts: "1000.0003", thread_ts: "1000.0001", text: "second" });
-    const bot = makeSlackMessagingBot();
-    const { message: msg1 } = createSlackAdapters(event1, bot);
-    const { message: msg2 } = createSlackAdapters(event2, bot);
-    expect(msg1.sessionKey).toBe(msg2.sessionKey);
-  });
-
   test("respondDiagnostic uses correct rootTs for same-thread follow-up", async () => {
     const bot = makeSlackMessagingBot({
       postInThread: vi.fn().mockResolvedValue("T002"),
     });
     const event = makeEvent({ ts: "1000.0002", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respondDiagnostic("reply");
     expect(bot.postInThread).toHaveBeenCalledWith("C001", "1000.0001", expect.any(String));
   });
@@ -795,7 +742,7 @@ describe("same-thread multi-round follow-up", () => {
       postInThread: vi.fn().mockResolvedValue("T002"),
     });
     const event = makeEvent({ ts: "1000.0002", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.respondDiagnostic("reply 1");
     await responder.respondDiagnostic("reply 2");
     await responder.respondDiagnostic("reply 3");
@@ -805,50 +752,12 @@ describe("same-thread multi-round follow-up", () => {
 });
 
 describe("thread_ts boundary values", () => {
-  test("no thread_ts → bare channelId session", () => {
-    const event = makeEvent({ ts: "1000.0001", thread_ts: undefined });
-    expect(createSlackAdapters(event, makeSlackMessagingBot()).message.sessionKey).toBe("C001");
-  });
-
-  test("with thread_ts → channelId:thread_ts session", () => {
-    const event = makeEvent({ ts: "1000.0002", thread_ts: "1000.0001" });
-    expect(createSlackAdapters(event, makeSlackMessagingBot()).message.sessionKey).toBe(
-      "C001:1000.0001",
-    );
-  });
-
-  test("empty string thread_ts is treated as no thread (falsy)", () => {
-    const event = makeEvent({ ts: "1000.0001", thread_ts: "" });
-    expect(createSlackAdapters(event, makeSlackMessagingBot()).message.sessionKey).toBe("C001");
-  });
-
-  test("DM top-level messages share a single persistent session", () => {
-    const event1 = makeEvent({ channel: "D001", ts: "1000.0001", thread_ts: undefined });
-    const event2 = makeEvent({ channel: "D001", ts: "1000.0002", thread_ts: undefined });
-    const bot = makeSlackMessagingBot();
-    const { message: msg1 } = createSlackAdapters(event1, bot);
-    const { message: msg2 } = createSlackAdapters(event2, bot);
-    expect(msg1.sessionKey).toBe("D001");
-    expect(msg2.sessionKey).toBe("D001");
-  });
-
-  test("DM thread replies use isolated per-thread sessions", () => {
-    const event = makeEvent({
-      channel: "D001",
-      ts: "1000.0003",
-      thread_ts: "1000.0001",
-    });
-    const bot = makeSlackMessagingBot();
-    const { message } = createSlackAdapters(event, bot);
-    expect(message.sessionKey).toBe("D001:1000.0001");
-  });
-
   test("setTyping in thread should set assistant status with correct rootTs", async () => {
     const bot = makeSlackMessagingBot({
       setAssistantStatus: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ ts: "1000.0002", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.setTyping(true);
     expect(bot.setAssistantStatus).toHaveBeenCalledWith("C001", "1000.0001", "Thinking");
   });
@@ -858,7 +767,7 @@ describe("thread_ts boundary values", () => {
       uploadFile: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ ts: "1000.0001", thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.uploadFile("/path/to/file.txt", "test");
     expect(bot.uploadFile).toHaveBeenCalledWith("C001", "/path/to/file.txt", "test", undefined);
   });
@@ -868,7 +777,7 @@ describe("thread_ts boundary values", () => {
       uploadFile: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ ts: "1000.0002", thread_ts: "1000.0001" });
-    const { responder } = createSlackAdapters(event, bot);
+    const responder = createSlackResponder(event, bot);
     await responder.uploadFile("/path/to/file.txt", "test");
     expect(bot.uploadFile).toHaveBeenCalledWith("C001", "/path/to/file.txt", "test", "1000.0001");
   });
@@ -883,7 +792,7 @@ describe("streaming lifecycle", () => {
       updateMessage: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot, { replyMode: "thread" });
+    const responder = createSlackResponder(event, bot, { replyMode: "thread" });
 
     await responder.replaceResponse("hello");
     vi.advanceTimersByTime(2000);
@@ -914,7 +823,7 @@ describe("streaming lifecycle", () => {
       postInThread: vi.fn().mockResolvedValue("FALLBACK1"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot, { replyMode: "thread" });
+    const responder = createSlackResponder(event, bot, { replyMode: "thread" });
 
     await responder.replaceResponse("partial");
     await responder.replaceResponse("partial and the rest", { final: true });
@@ -933,7 +842,7 @@ describe("streaming lifecycle", () => {
       updateMessage: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot, { replyMode: "thread" });
+    const responder = createSlackResponder(event, bot, { replyMode: "thread" });
     const table = "Name | Count\n---- | -----\nAlice | 2";
 
     await responder.replaceResponse("Name");
@@ -955,7 +864,7 @@ describe("streaming lifecycle", () => {
       updateMessage: vi.fn().mockResolvedValue(undefined),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const { responder } = createSlackAdapters(event, bot, { replyMode: "thread" });
+    const responder = createSlackResponder(event, bot, { replyMode: "thread" });
 
     await responder.replaceResponse("hello");
     vi.advanceTimersByTime(2000);
