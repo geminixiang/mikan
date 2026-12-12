@@ -66,6 +66,7 @@ interface DirectFacts {
   peer: string | null;
   user: string;
   origin: string;
+  click?: Readonly<{ channel: string; message: string; actionId: string; value: string }>;
   kind: string;
 }
 interface Binding {
@@ -132,7 +133,14 @@ function ingressOffice(facts: DirectFacts | PublicFacts | undefined) {
   if (
     direct &&
     (facts.kind !== "direct" ||
-      facts.origin !== "own_message" ||
+      !(
+        facts.origin === "own_message" ||
+        (facts.origin === "owner_action" &&
+          facts.click?.channel === facts.office.conversationId &&
+          facts.click.message &&
+          facts.click.actionId &&
+          facts.click.value)
+      ) ||
       !facts.peer ||
       facts.peer !== facts.user)
   )
@@ -446,6 +454,12 @@ export function publicOfficeSnapshots(
           kind: facts.kind === "direct" ? "direct" : "shared",
           installation: facts.installation,
         };
+        if ("office" in facts && facts.origin === "owner_action") {
+          const registered = readBinding(registry, officeKey(office));
+          return registered?.kind === "direct" && registered.installation === binding.installation
+            ? facts
+            : undefined;
+        }
         if (office.platform === "github")
           return githubBound(office, binding.installation) ? facts : undefined;
         if (!bindFirst(registry, officeKey(office), binding)) return undefined;
