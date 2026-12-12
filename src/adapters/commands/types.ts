@@ -7,7 +7,6 @@ import type { DockerContainerManager } from "../../sandbox/provisioner.js";
 import type {
   ConversationContext,
   HandleCompactCommandOptions,
-  HandleNewCommandOptions,
   MessagingInfo,
   MessagingBot,
   RunnerCacheControl,
@@ -52,7 +51,6 @@ interface AdminTokenStoreLike {
 }
 
 interface CommandRuntimeBridge extends RunnerCacheControl {
-  handleNewCommand(options: HandleNewCommandOptions): Promise<void>;
   handleCompactCommand(options: HandleCompactCommandOptions): Promise<CompactOutcome>;
 }
 
@@ -68,7 +66,6 @@ export interface CommandServices {
 }
 
 export interface CommandContext {
-  resetCurrentSession?: () => Promise<void>;
   bot: MessagingBot;
   responder: ConversationContext["responder"];
   platform: PlatformName;

@@ -474,7 +474,7 @@ describe("ConversationRuntime lifecycle", () => {
     expect(created[1]).not.toBe(oldRunner);
   });
 
-  test("new dispatched inside the session queue does not deadlock", async () => {
+  test("unadmitted DM-shaped /new cannot reset the active session", async () => {
     const { models } = createFauxModels();
     const runtime = makeRuntime({ models });
     await createSession();
@@ -486,13 +486,11 @@ describe("ConversationRuntime lifecycle", () => {
 
     await runtime.handleEvent(event, bot, context);
 
-    await vi.waitFor(() => {
-      expect(bot.postMessage).toHaveBeenCalledWith(
-        "C123",
-        "Conversation reset. Send a new message to start fresh.",
-      );
-    });
-    expect(await resetCount()).toBe(1);
+    expect(await resetCount()).toBe(0);
+    expect(bot.postMessage).not.toHaveBeenCalledWith(
+      "C123",
+      "Conversation reset. Send a new message to start fresh.",
+    );
   });
 
   test("new waits for the active run settlement before resetting and disposing", async () => {

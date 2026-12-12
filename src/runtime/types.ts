@@ -44,10 +44,11 @@ interface LiveSource<H> {
     | undefined;
 }
 export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
-import type { OfficeView, WorkspaceProjection } from "../office/scope.js";
+import type { BoundSessionStorage, OfficeView, WorkspaceProjection } from "../office/scope.js";
 export interface ReceiptRun {
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;
+  sessionStorage(): BoundSessionStorage;
   readonly owner: Person;
   readonly recovered: boolean;
   issueButton?(text: string, actionId: string): Promise<void>;
@@ -316,11 +317,6 @@ export interface HandleCompactCommandOptions {
   instructions?: string;
 }
 
-export interface HandleNewCommandOptions {
-  bot: MessagingBot;
-  message: ConversationMessage;
-}
-
 export interface MessagingEventHandler {
   isRunning(address: OfficeAddress, sessionKey: string): boolean;
   getRunningSessions(): RunningSession[];
@@ -336,7 +332,6 @@ export interface MessagingEventHandler {
     replyThreadTs?: string,
   ): Promise<void>;
   forceStop(address: OfficeAddress, sessionKey: string): void;
-  handleNewCommand(options: HandleNewCommandOptions): Promise<void>;
 }
 
 export interface ActorContext {

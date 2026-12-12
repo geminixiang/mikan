@@ -221,6 +221,7 @@ async function consumeReceipt({
     const run: ReceiptRun = Object.freeze({
       officeView: scope.officeView,
       workspaceProjection: scope.workspaceProjection,
+      sessionStorage: scope.sessionStorage,
       platform: work.anchor.platform,
       conversationId: work.anchor.privateOfficeId,
       installation: work.anchor.installation,

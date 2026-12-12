@@ -144,7 +144,7 @@ const COMMAND_TEXT_PATTERN = new RegExp(
 );
 
 const ordinaryControls = COMMAND_MANIFEST.filter(
-  (entry) => entry.name !== "admin" && entry.name !== "login",
+  (entry) => entry.name !== "admin" && entry.name !== "login" && entry.name !== "new",
 ).flatMap((entry) => commandForms(entry.name));
 export function isOrdinaryControl(text: string) {
   return (

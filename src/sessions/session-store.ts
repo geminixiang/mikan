@@ -36,6 +36,7 @@ import {
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Office } from "../office/types.js";
+import type { BoundSessionStorage } from "../office/scope.js";
 import type {
   AttachedSessionHarness,
   ChatHistoryMessageIdentity,
@@ -931,7 +932,7 @@ export class SessionStore implements SessionInspection {
     return new SessionStore(storage, conversation, { id: randomUUID(), createdAt: Date.now() });
   }
 
-  static async whileCheckingInterruption(office: Office, run: () => Promise<void>) {
+  static async whileCheckingInterruption(office: BoundSessionStorage, run: () => Promise<void>) {
     if (!existsSync(office.sessionsPath)) return;
     const storage = await OfficeStorage.acquire(office.sessionsPath, true);
     try {
@@ -941,7 +942,11 @@ export class SessionStore implements SessionInspection {
     }
   }
 
-  static async engineRegistration(office: Office, key: string, interruptedWork?: string) {
+  static async engineRegistration(
+    office: BoundSessionStorage,
+    key: string,
+    interruptedWork?: string,
+  ) {
     if (!existsSync(office.sessionsPath)) return undefined;
     return withOfficeStorage(office, (storage) =>
       storage.harness.commit(async (tx) => {
