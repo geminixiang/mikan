@@ -718,6 +718,7 @@ if (hasDiscord) {
   }
   const { DiscordMessagingBot } = await import("./adapters/discord/bot.js");
   const discordMessagingBot = new DiscordMessagingBot(handler, {
+    installIntake: snapshots.installDiscordIntake,
     installNoticeTarget: (bind) => {
       noticeTransports.install("discord", bind);
     },

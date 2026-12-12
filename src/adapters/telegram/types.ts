@@ -1,3 +1,4 @@
+import type { InstallNativeChat } from "../types.js";
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { NativeEvent, PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
@@ -43,22 +44,8 @@ export interface TelegramClient {
   on(filter: "message" | "callback_query:data", handler: TelegramUpdateHandler): unknown;
 }
 
-export interface TelegramIntakeMessage extends Pick<
-  TelegramEvent,
-  "ts" | "text" | "user" | "userName"
-> {
-  installation: string;
-  nativeId: string;
-  channel: string;
-  direct: boolean;
-  date: string;
-  thread?: string;
-  files: readonly string[];
-}
 export interface TelegramMessagingBotOptions {
-  installIntake?: (
-    lookup: (actual: object) => TelegramIntakeMessage | undefined,
-  ) => (actual: object) => boolean;
+  installIntake?: InstallNativeChat;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   token: string;

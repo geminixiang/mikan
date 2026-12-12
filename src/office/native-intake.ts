@@ -1,11 +1,12 @@
 import { pinOfficeChat } from "./chat-file.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 
-export interface TelegramChatReceipt {
+interface NativeChatReceipt {
   installation: string;
   nativeId: string;
   channel: string;
   direct: boolean;
+  peer?: string;
   user: string;
   userName?: string;
   text: string;
@@ -14,7 +15,8 @@ export interface TelegramChatReceipt {
   thread?: string;
   files: readonly string[];
 }
-export function telegramIntake(
+export function nativeIntake(
+  platform: "discord" | "telegram",
   workspace: Workspace,
   bind: (
     address: OfficeAddress,
@@ -22,7 +24,7 @@ export function telegramIntake(
     kind: "direct" | "shared",
   ) => (() => boolean) | undefined,
 ) {
-  return (lookup: (actual: object) => TelegramChatReceipt | undefined) => {
+  return (lookup: (actual: object) => NativeChatReceipt | undefined) => {
     const spent = new WeakSet<object>();
     return (actual: object) => {
       const receipt = lookup(actual);
@@ -31,11 +33,12 @@ export function telegramIntake(
         spent.has(actual) ||
         !receipt.nativeId ||
         !receipt.user ||
-        (receipt.direct && receipt.user !== receipt.channel)
+        (receipt.direct &&
+          receipt.user !== (platform === "telegram" ? receipt.channel : receipt.peer))
       )
         return false;
       spent.add(actual);
-      const address = { platform: "telegram" as const, conversationId: receipt.channel };
+      const address = { platform, conversationId: receipt.channel };
       const current = bind(address, receipt.installation, receipt.direct ? "direct" : "shared");
       if (!current) return false;
       workspace.office(address).ensure();

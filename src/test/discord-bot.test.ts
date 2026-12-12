@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { ChannelType, Collection, Events, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { MessagingEventHandler } from "../runtime/types.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { receiptProbe } from "./native-receipt-probe.js";
@@ -117,6 +119,7 @@ async function startBot(
 ): Promise<StartedDiscordBot> {
   const client = new FakeDiscordClient();
   const bot = new DiscordMessagingBot(handler, {
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
     connectLive: routing?.connect,
     connectPublic: publicTo(
       handler,
@@ -370,6 +373,41 @@ describe("DiscordMessagingBot message routing", () => {
     },
   );
 
+  test.each(["message", "command"])(
+    "a Discord thread %s cannot write to an office bound to another installation",
+    async (source) => {
+      const handler = makeHandler();
+      const { client, bot } = await startBot(handler, workspace);
+      const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+      expect(
+        registry.nativeIngress(() => ({
+          kind: "shared" as const,
+          platform: "discord",
+          conversation: "C1",
+          installation: "old-bot",
+          nativeId: "prior",
+        }))({}),
+      ).toBeDefined();
+      const channel = threadChannel("C1", "topic");
+      if (source === "command")
+        client.deliverInteraction(
+          new FakeCommandInteraction({
+            id: "I1",
+            commandName: "model",
+            channelId: "THREAD1",
+            channel,
+            inGuild: true,
+          }),
+        );
+      else client.deliverMessage(makeDiscordMessage({ channelId: "THREAD1", channel }));
+      await bot.stop();
+      expect(existsSync(workspace.office(createOfficeAddress("discord", "C1")).logPath)).toBe(
+        false,
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test("uses parent channel as conversationId for Discord thread channels", async () => {
     const handler = makeHandler();
     const { client } = await startBot(handler, workspace);
@@ -543,6 +581,7 @@ describe("DiscordMessagingBot message routing", () => {
         workspace,
         client,
         token: "test",
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
         connectPublic: probe.connectPublic,
       });
       const pending: (() => Promise<void>)[] = [];
@@ -594,6 +633,7 @@ describe("DiscordMessagingBot message routing", () => {
         workspace,
         client,
         token: "test",
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
         connectPublic: probe.connectPublic,
       });
       try {
@@ -796,6 +836,7 @@ describe("DiscordMessagingBot verified intake", () => {
     const probe = receiptProbe(workingDir);
     const client = new FakeDiscordClient();
     const bot = new DiscordMessagingBot(handler, {
+      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
       connectPublic: publicTo(handler),
       token: "TEST_TOKEN",
       workspace,

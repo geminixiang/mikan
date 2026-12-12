@@ -1,8 +1,9 @@
+import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
-import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
+import type { ConversationKind, RunAnswer } from "../../office/types.js";
+import { appendBotResponseLog } from "../../office/log.js";
 import {
   ApplicationCommandOptionType,
   ChannelType,
@@ -88,6 +89,7 @@ export class DiscordMessagingBot implements MessagingBot {
   private channels = new Map<string, { id: string; name: string }>();
   private users = new Map<string, { id: string; userName: string; displayName: string }>();
 
+  readonly #record: ReturnType<typeof connectChatReceipt>;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
     options.installNoticeTarget?.(
@@ -102,6 +104,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("discord", options.connectPublic, () => this.botUserId)
       : undefined;
+    this.#record = connectChatReceipt(options.installIntake, () => this.botUserId);
     this.handler = handler;
     this.#connect = options.connectLive;
     this.token = options.token;
@@ -318,10 +321,6 @@ export class DiscordMessagingBot implements MessagingBot {
     return Array.from(this.users.values());
   }
 
-  #logToFile(channelId: string, entry: ConversationLogMessage): void {
-    appendOfficeLog(this.workspace.office(createOfficeAddress("discord", channelId)), entry);
-  }
-
   logBotResponse(
     channelId: string,
     text: string,
@@ -516,17 +515,22 @@ export class DiscordMessagingBot implements MessagingBot {
       ? `/${interaction.commandName} ${commandArg}`
       : `/${interaction.commandName}`;
 
-    this.#logToFile(conversationId, {
-      date: new Date(interaction.createdTimestamp).toISOString(),
-      ts: interaction.id,
-      threadTs: threadTs || undefined,
-      user: interaction.user.id,
-      userName: interaction.user.username,
-      text: commandText,
-      attachments: [],
-      isMessagingBot: false,
-    });
-
+    if (
+      !this.#record({
+        nativeId: interaction.id,
+        channel: conversationId,
+        direct: isDM,
+        peer: interaction.channel?.recipientId,
+        ts: interaction.id,
+        date: new Date(interaction.createdTimestamp).toISOString(),
+        thread: threadTs,
+        user: interaction.user.id,
+        userName: interaction.user.username,
+        text: commandText,
+        files: [],
+      })
+    )
+      return;
     const responder = this.createSlashCommandAdapters(
       interaction,
       commandText,
@@ -722,6 +726,23 @@ export class DiscordMessagingBot implements MessagingBot {
     return true;
   }
 
+  #rememberConversation(msg: DiscordIncomingMessage, conversationId: string) {
+    const userId = msg.author.id,
+      userName = msg.author.username;
+    this.users.set(userId, {
+      id: userId,
+      userName,
+      displayName: msg.member?.displayName ?? userName,
+    });
+
+    if (!this.channels.has(conversationId) && "name" in msg.channel) {
+      this.channels.set(conversationId, {
+        id: conversationId,
+        name: msg.channel.name ?? conversationId,
+      });
+    }
+  }
+
   async #handleMessageCreate(msg: DiscordIncomingMessage): Promise<void> {
     if (!msg.id?.trim() || msg.createdTimestamp < this.startupTime) return;
     if (msg.author.bot) return;
@@ -745,19 +766,6 @@ export class DiscordMessagingBot implements MessagingBot {
     const userName = msg.author.username;
     const msgId = msg.id;
 
-    this.users.set(userId, {
-      id: userId,
-      userName,
-      displayName: msg.member?.displayName ?? userName,
-    });
-
-    if (!this.channels.has(conversationId) && "name" in msg.channel) {
-      this.channels.set(conversationId, {
-        id: conversationId,
-        name: msg.channel.name ?? conversationId,
-      });
-    }
-
     const conversationKind = isDM ? "direct" : "shared";
     const sessionKey = resolveChatSessionKey({
       conversationId,
@@ -780,9 +788,27 @@ export class DiscordMessagingBot implements MessagingBot {
       userName,
       text: cleanedText,
     };
+    if (isDM && (msg.author.bot !== false || msg.webhookId || msg.applicationId || msg.system))
+      return;
+    if (
+      !this.#record({
+        nativeId: msgId,
+        channel: conversationId,
+        direct: isDM,
+        peer: msg.channel.recipientId,
+        ts: msgId,
+        date: msg.createdAt.toISOString(),
+        thread: threadTs,
+        user: userId,
+        userName,
+        text: cleanedText,
+        files: Object.freeze(Array.from(msg.attachments.values(), (file) => file.name)),
+      })
+    )
+      return;
+    this.#rememberConversation(msg, conversationId);
     if (isDM && (await this.#submitDirect(msg, threadTs))) return;
-    let files: ReturnType<typeof this.processAttachments> | undefined;
-    const materialize = () => (files ??= this.processAttachments(conversationId, msg.attachments));
+    const attachments = new Map(msg.attachments);
     await processMessageIntake({
       commitPublic: this.#publicReceipt?.({
         conversation: conversationId,
@@ -794,7 +820,7 @@ export class DiscordMessagingBot implements MessagingBot {
         actor: userId,
         actorName: userName,
         text: cleanedText,
-        materialize,
+        materialize: () => this.processAttachments(conversationId, attachments),
         responder: createDiscordResponder(eventBase, this),
         bot: this,
       }),
@@ -811,8 +837,7 @@ export class DiscordMessagingBot implements MessagingBot {
         text: cleanedText,
         isMessagingBot: false,
       },
-      log: (entry) => this.#logToFile(conversationId, entry),
-      processAttachments: materialize,
+      processAttachments: async () => [],
       queueKey: sessionKey,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
       react: async (emoji) => {

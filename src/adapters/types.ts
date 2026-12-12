@@ -10,6 +10,23 @@ import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import type { PublicInput } from "../runtime/types.js";
 declare const occurrence: unique symbol;
+export interface NativeChatMessage {
+  nativeId: string;
+  channel: string;
+  direct: boolean;
+  peer?: string;
+  ts: string;
+  text: string;
+  user: string;
+  userName?: string;
+  date: string;
+  thread?: string;
+  files: readonly string[];
+}
+export type InstallNativeChat = (
+  lookup: (actual: object) => (NativeChatMessage & { installation: string }) | undefined,
+) => (actual: object) => boolean;
+
 export interface PublicOccurrence {
   readonly [occurrence]: true;
 }

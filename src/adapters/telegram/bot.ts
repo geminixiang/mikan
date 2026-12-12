@@ -1,3 +1,4 @@
+import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
@@ -9,12 +10,7 @@ import { Bot as GrammyMessagingBot, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
 import type { MessagingEventHandler, MessagingInfo, MessagingBot } from "../../runtime/types.js";
 import type { ConversationKind } from "../../office/types.js";
-import type {
-  TelegramClient,
-  TelegramEvent,
-  TelegramMessagingBotOptions,
-  TelegramIntakeMessage,
-} from "./types.js";
+import type { TelegramClient, TelegramEvent, TelegramMessagingBotOptions } from "./types.js";
 import * as log from "../../log.js";
 import { makeThreadSessionKey, resolveChatSessionKey } from "../../sessions/session-key.js";
 import {
@@ -107,10 +103,7 @@ export class TelegramMessagingBot implements MessagingBot {
   private startupTime: number = 0;
   private readonly onPollingFailure: (error: Error) => void;
 
-  readonly #receipts = new WeakMap<object, TelegramIntakeMessage>();
-  readonly #append:
-    | ReturnType<NonNullable<TelegramMessagingBotOptions["installIntake"]>>
-    | undefined;
+  readonly #record: ReturnType<typeof connectChatReceipt>;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
     options.installNoticeTarget?.(
@@ -126,8 +119,8 @@ export class TelegramMessagingBot implements MessagingBot {
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("telegram", options.connectPublic, () => this.botUserId)
       : undefined;
-    this.#append = options.installIntake?.((actual) =>
-      this.stopped ? undefined : this.#receipts.get(actual),
+    this.#record = connectChatReceipt(options.installIntake, () =>
+      this.stopped ? null : this.botUserId,
     );
     this.handler = handler;
     this.botToken = options.token;
@@ -351,17 +344,6 @@ export class TelegramMessagingBot implements MessagingBot {
       const fileContent = readFileSync(filePath);
       await this.client.api.sendDocument(parseInt(channel), new InputFile(fileContent, fileName));
     });
-  }
-
-  #record(entry: Omit<TelegramIntakeMessage, "installation">) {
-    if (!this.#append || !this.botUserId || !entry.nativeId) return false;
-    const actual = Object.freeze({});
-    this.#receipts.set(actual, Object.freeze({ ...entry, installation: this.botUserId }));
-    try {
-      return this.#append(actual);
-    } finally {
-      this.#receipts.delete(actual);
-    }
   }
 
   #recordMessage(mc: MessageContext) {
