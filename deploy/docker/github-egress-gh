@@ -1,0 +1,12 @@
+#!/bin/sh
+if [ "${MIKAN_GITHUB_COMPUTER:-}" != 1 ]; then
+  echo 'Personal GitHub access is only available in your verified DM. Move this operation to your DM.' >&2
+  exit 1
+fi
+# gh needs a nonempty login marker before it will send a request; the host discards it.
+GH_TOKEN=mikan-inert HTTPS_PROXY=http://127.0.0.1:17443 https_proxy=http://127.0.0.1:17443 NO_PROXY='' no_proxy='' /usr/bin/gh "$@"
+status=$?
+if [ "$status" -ne 0 ]; then
+  echo 'Use a canonical GitHub HTTPS remote in your verified DM. Check whether the write completed before retrying; if this persists, contact the operator.' >&2
+fi
+exit "$status"

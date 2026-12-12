@@ -388,6 +388,18 @@ export class DockerContainerManager {
       "1024",
       "--env",
       `TZ=${this.timeZone}`,
+      ...(this.github?.owner(containerKey, options)
+        ? [
+            "--env",
+            "MIKAN_GITHUB_COMPUTER=1",
+            "--env",
+            "GIT_CONFIG_COUNT=1",
+            "--env",
+            "GIT_CONFIG_KEY_0=http.https://github.com.proxy",
+            "--env",
+            "GIT_CONFIG_VALUE_0=http://127.0.0.1:17443",
+          ]
+        : []),
       ...labels,
       ...this.resourceLimitArgs(this.effectiveLimits(containerKey)),
       ...this.mountArgs([...mounts, helperMount]),

@@ -62,7 +62,7 @@ test.skipIf(!available)(
         "-subj",
         "/CN=api.github.com",
         "-addext",
-        "subjectAltName=DNS:api.github.com",
+        "subjectAltName=DNS:api.github.com,DNS:github.com",
         "-keyout",
         key,
         "-out",
@@ -204,8 +204,30 @@ test.skipIf(!available)(
       ]);
     expect((await denied()).stdout).toBe("Reconnect GitHub in your DM.\n401");
     await expect(gh(sibling!)).rejects.toMatchObject({
-      stdout: expect.stringContaining("Reconnect GitHub in your DM."),
+      stderr: expect.stringContaining("Reconnect GitHub in your DM."),
     });
+    await run("docker", [
+      "cp",
+      "deploy/docker/github-egress.gitconfig",
+      `${sibling!}:/tmp/github-egress.gitconfig`,
+    ]);
+    await expect(
+      run("docker", [
+        "exec",
+        "-e",
+        "GIT_CONFIG_SYSTEM=/tmp/github-egress.gitconfig",
+        "-e",
+        "GIT_TERMINAL_PROMPT=0",
+        "-e",
+        "GIT_SSL_CAINFO=/tmp/test-ca.crt",
+        "-e",
+        "HTTPS_PROXY=http://127.0.0.1:17443",
+        sibling!,
+        "git",
+        "ls-remote",
+        "https://github.com/acme/example.git",
+      ]),
+    ).rejects.toMatchObject({ stderr: expect.stringContaining("Reconnect GitHub in your DM.") });
     expect(otherApi).toHaveBeenCalledTimes(3);
     expect(sender).toHaveBeenCalledTimes(2);
   },

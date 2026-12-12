@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { createOpenConnectorSelection } from "./connector-binding.js";
+import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
 import { prepareOpenConnector } from "./connector-binding/transport.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -65,6 +66,7 @@ interface Family {
 }
 interface Options extends ParametersOfJournal {
   issuerIdentity: string;
+  computerAdmission?(projection: object): ComputerAdmission | undefined;
   pageOrigin: string;
   issueLinkToken: () => string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
@@ -221,7 +223,7 @@ interface Kernel {
   intents: ReturnType<typeof openConnectionIntents>;
   store: ReturnType<typeof grantStore>;
   deployment: Awaited<ReturnType<typeof prepareOpenConnector>>;
-  leases: Map<string, Set<Selection>>;
+  leases: Map<string, Set<Pick<Selection, "revoke">>>;
 }
 async function invalidate(leases: Kernel["leases"], scope: string, family: string) {
   const id = JSON.stringify([scope, family]);
@@ -744,6 +746,41 @@ export async function mountPersonalVault(options: Options) {
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
+  const computers = githubComputerBindings({
+    deployment,
+    admission: options.computerAdmission,
+    read(admission) {
+      const scope = officeKey({
+        office: admission.office,
+        person: admission.person,
+        peer: admission.person.user,
+      });
+      if (!scope) return;
+      const row = store.row(scope, "github", "linked");
+      if (!row) return;
+      const c: unknown = JSON.parse(row.body);
+      if (!Value.Check(connectionSchema, c) || c[2] !== store.scopes.existing(admission.person))
+        return;
+      return {
+        scope,
+        version: row.version,
+        connection: { id: c[0], alias: c[1], scope: c[2], principal: c[3], service: "github" },
+      };
+    },
+    track(scope, lease) {
+      const id = JSON.stringify([scope, "github"]);
+      let set = leases.get(id);
+      if (!set) {
+        set = new Set();
+        leases.set(id, set);
+      }
+      set.add(lease);
+      return () => {
+        set.delete(lease);
+        if (!set.size && leases.get(id) === set) leases.delete(id);
+      };
+    },
+  });
   const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
   function interruptEnrollment() {
     pages.clear();
@@ -761,6 +798,7 @@ export async function mountPersonalVault(options: Options) {
   mountReceipts(kernel);
   mountInvocations(kernel);
   return Object.freeze({
+    githubOwnerFor: computers.ownerFor,
     handlePage: pages.handle,
     poll: pollEnrollments(kernel),
     async close() {
@@ -768,6 +806,7 @@ export async function mountPersonalVault(options: Options) {
       pages.clear();
       notices.clear();
       kernel.outbox.close();
+      computers.close();
       store.close();
       await Promise.all(
         [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),

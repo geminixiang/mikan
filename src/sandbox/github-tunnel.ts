@@ -2,7 +2,13 @@ import { createServer as httpServer, type IncomingMessage, type ServerResponse }
 import { createServer as httpsServer } from "node:https";
 import type { Socket } from "node:net";
 import { TLSSocket } from "node:tls";
-import { type openGithubComputer, githubConnectHost } from "./github-computer.js";
+import {
+  type openGithubComputer,
+  githubConnectHost,
+  githubRetryGuidance,
+  githubRouteGuidance,
+  githubSizeGuidance,
+} from "./github-computer.js";
 type Computer = ReturnType<typeof openGithubComputer>;
 interface Leaf {
   key: Buffer;
@@ -17,12 +23,12 @@ async function receive(
 ) {
   try {
     const socket = req.socket;
-    if (
-      !(socket instanceof TLSSocket) ||
-      req.headersDistinct.host?.length !== 1 ||
-      computeSize(req) > limit
-    ) {
-      res.writeHead(400).end();
+    if (!(socket instanceof TLSSocket) || req.headersDistinct.host?.length !== 1) {
+      sendGuidance(req, res, 400, githubRouteGuidance);
+      return;
+    }
+    if (computeSize(req) > limit) {
+      sendGuidance(req, res, 413, githubSizeGuidance);
       return;
     }
     const chunks: Buffer[] = [];
@@ -30,7 +36,7 @@ async function receive(
     for await (const chunk of req) {
       size += chunk.length;
       if (size > limit) {
-        res.writeHead(413, { connection: "close" }).end();
+        sendGuidance(req, res, 413, githubSizeGuidance);
         return;
       }
       chunks.push(Buffer.from(chunk));
@@ -43,17 +49,30 @@ async function receive(
       method: req.method ?? "",
       body: Buffer.concat(chunks),
     });
-    if (reply.status === 401) {
-      res.setHeader("content-type", "text/plain; charset=utf-8");
-      res.setHeader("connection", "close");
+    if (reply.status >= 400) {
+      sendGuidance(req, res, reply.status, reply.body.toString());
+      return;
     }
+    if (reply.contentType) res.setHeader("content-type", reply.contentType);
     res
       .writeHead(reply.status, { "cache-control": "no-store", "content-length": reply.body.length })
       .end(reply.body);
   } catch {
-    if (!res.headersSent) res.writeHead(502);
-    res.end();
+    if (!res.headersSent) sendGuidance(req, res, 502, githubRetryGuidance);
+    else res.end();
   }
+}
+function sendGuidance(req: IncomingMessage, res: ServerResponse, status: number, message: string) {
+  const cli = /^(?:GitHub CLI|gh\/)/i.test(req.headers["user-agent"] ?? "");
+  const body = cli ? JSON.stringify({ message }) : message;
+  res
+    .writeHead(status, {
+      connection: "close",
+      "cache-control": "no-store",
+      "content-type": cli ? "application/json" : "text/plain; charset=utf-8",
+      "content-length": Buffer.byteLength(body),
+    })
+    .end(body);
 }
 function computeSize(req: IncomingMessage) {
   return Number(req.headers["content-length"] ?? 0);
@@ -69,9 +88,7 @@ export function githubTunnel(computer: Computer, leaf: Leaf) {
     socket.once("close", () => computer.signal.removeEventListener("abort", close));
     socket.on("error", close);
     socket.setTimeout(30_000, close);
-    const proxy = httpServer((_req, res) =>
-      res.writeHead(403, { connection: "close" }).end("HTTPS CONNECT required."),
-    );
+    const proxy = httpServer((_req, res) => sendGuidance(_req, res, 403, githubRouteGuidance));
     proxy.on("connect", (req, client, head) => {
       const endpoint = req.url ?? "";
       if (
@@ -81,7 +98,9 @@ export function githubTunnel(computer: Computer, leaf: Leaf) {
         head.length ||
         computer.signal.aborted
       ) {
-        client.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        client.end(
+          `HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(githubRouteGuidance)}\r\n\r\n${githubRouteGuidance}`,
+        );
         return;
       }
       const tls = httpsServer({ ...leaf, minVersion: "TLSv1.2" }, (message, response) => {

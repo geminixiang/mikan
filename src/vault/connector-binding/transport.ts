@@ -59,6 +59,7 @@ type StoredConnection = Parameters<
 >[0];
 export type ConnectorDeployment = Readonly<{
   [deploymentBrand]: true;
+  githubSmartHttp: boolean;
   fence: AbortSignal;
   retire(connection: StoredConnection): Promise<void>;
 }>;
@@ -130,6 +131,21 @@ function connectorEndpoint(options: ConnectorEndpoint) {
   return {
     url: url.href,
     admin,
+    runtime(path: string, init: RequestInit) {
+      return request(new URL(path, origin), init, "GitHub forwarding");
+    },
+    async githubSmartHttp() {
+      try {
+        const res = await admin("GET", "/openapi.json");
+        if (!res.ok) {
+          await res.body?.cancel();
+          return false;
+        }
+        return advertisesGithubGit(JSON.parse(await boundedReply(res)));
+      } catch {
+        return false;
+      }
+    },
     async checkAuthentication() {
       for (const token of [undefined, `oct_invalid-${randomUUID()}`]) {
         requireDenied(
@@ -166,28 +182,52 @@ function connectorEndpoint(options: ConnectorEndpoint) {
   };
 }
 
-async function boundedReply(response: Response): Promise<string> {
+const schemaField = (value: unknown, key: string) => (isRecord(value) ? value[key] : undefined);
+function advertisesGithubGit(document: unknown) {
+  const paths = schemaField(document, "paths");
+  return ["git-upload-pack", "git-receive-pack"].every((service) =>
+    [true, false].every((discovery) => {
+      const path = `/v1/git/github/{connection}/{owner}/{repo}/${discovery ? "info/refs" : service}`;
+      const type = `application/x-${service}-${discovery ? "advertisement" : "result"}`;
+      return (
+        [
+          path,
+          discovery ? "get" : "post",
+          "responses",
+          "200",
+          "content",
+          type,
+          "schema",
+          "format",
+        ].reduce<unknown>(schemaField, paths) === "binary"
+      );
+    }),
+  );
+}
+async function boundedBytes(response: Response, limit: number) {
   const reader = response.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return Buffer.alloc(0);
   let size = 0;
-  let text = "";
-  const decoder = new TextDecoder();
+  const chunks: Uint8Array[] = [];
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
+      if (done) return Buffer.concat(chunks, size);
       size += value.byteLength;
-      if (size > MAX_REPLY_BYTES) {
+      if (size > limit) {
         await reader.cancel();
         throw new Error("OpenConnector response is too large");
       }
-      text += decoder.decode(value, { stream: true });
+      chunks.push(value);
     }
   } finally {
     reader.releaseLock();
   }
 }
 
+async function boundedReply(response: Response) {
+  return (await boundedBytes(response, MAX_REPLY_BYTES)).toString();
+}
 async function json(response: Response, operation: string): Promise<unknown> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
@@ -337,7 +377,7 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
 async function mintScopedToken(
   endpoint: Endpoint,
   journal: Journal,
-  action: GrantAction,
+  action: GrantAction | { githubConnection: string },
   ownerScope: string,
 ) {
   const name = `mikan-dm:${randomUUID()}`;
@@ -345,10 +385,12 @@ async function mintScopedToken(
     name,
     scope: ownerScope,
     allowConnect: false,
-    allowedConnections: [action.connectionId],
-    allowedActions: [action.id],
-    blockedActions: [],
-    allowedProxies: [],
+    allowedConnections: [
+      "githubConnection" in action ? action.githubConnection : action.connectionId,
+    ],
+    allowedActions: "id" in action ? [action.id] : [],
+    blockedActions: "id" in action ? [] : ["*"],
+    allowedProxies: "id" in action ? [] : ["github", "github-git"],
     allowedTriggers: [],
   };
   journal.record(name, null);
@@ -372,11 +414,11 @@ async function mintScopedToken(
       !record ||
       record.scope !== ownerScope ||
       (record.allowConnect !== undefined && record.allowConnect !== false) ||
-      !sameStrings(record.blockedActions, []) ||
+      !sameStrings(record.blockedActions, policy.blockedActions) ||
       !/^oct_[A-Za-z0-9_-]+$/.test(token) ||
       !sameStrings(record.allowedConnections, policy.allowedConnections) ||
       !sameStrings(record.allowedActions, policy.allowedActions) ||
-      !sameStrings(record.allowedProxies, []) ||
+      !sameStrings(record.allowedProxies, policy.allowedProxies) ||
       !sameStrings(record.allowedTriggers, [])
     ) {
       throw new Error("OpenConnector did not issue the requested scoped token");
@@ -395,6 +437,7 @@ async function mintScopedToken(
     return {
       record,
       revoke: () => revoke(id),
+      github: (options: ComputerGithubForward) => githubRequest(endpoint, token, options),
       call: (body: string, signal?: AbortSignal) => endpoint.mcp(token, body, signal),
     };
   } catch (error) {
@@ -472,6 +515,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       "OpenConnector token inventory changed during the startup authentication check",
     );
   }
+  const githubSmartHttp = await endpoint.githubSmartHttp();
   const fence = new AbortController();
   const active = new Map<string, Record<string, unknown>>();
   let tail = Promise.resolve();
@@ -498,6 +542,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   }
 
   return {
+    githubSmartHttp,
     retire: (target: StoredConnection) =>
       serialize(async () => {
         const rows = await inspect();
@@ -529,7 +574,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         await endpoint.checkAuthentication();
       }),
     beforeDispatch: () => serialize(inspect),
-    async mint(action: GrantAction, ownerScope: string) {
+    async mint(action: GrantAction | { githubConnection: string }, ownerScope: string) {
       if (fence.signal.aborted)
         throw new Error("OpenConnector mint recovery is required before binding more work");
       return serialize(async () => {
@@ -539,6 +584,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         active.set(id, { ...token.record, lastUsedAt: undefined });
         return {
           call: token.call,
+          github: token.github,
           revoke: () =>
             serialize(async () => {
               await token.revoke();
@@ -550,6 +596,114 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   };
 }
 
+interface ComputerGithubForward {
+  deployment: ConnectorDeployment;
+  connection: StoredConnection;
+  current(): boolean;
+  verify?(): Promise<boolean>;
+  route: "git" | "api";
+  request: {
+    method: string;
+    path: string;
+    body: Buffer;
+    signal: AbortSignal;
+    beforeSend?(): Promise<boolean>;
+  };
+}
+async function githubRequest(
+  endpoint: Endpoint,
+  token: string,
+  { connection, route, request }: ComputerGithubForward,
+) {
+  const { path, method, body, signal } = request;
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  const abort = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+  if (route === "git") {
+    const m =
+      /^\/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}\.git\/(?:info\/refs\?service=(git-(?:upload|receive)-pack)|(git-(?:upload|receive)-pack))$/.exec(
+        path,
+      );
+    if (
+      !m ||
+      method !== (m[1] ? "GET" : "POST") ||
+      /^(?:\.|\.\.)$/.test(connection.id) ||
+      !/^[\w-]+$/.test(connection.id)
+    )
+      throw Error("Unsupported Git request");
+    if (m[2]) headers.set("content-type", `application/x-${m[2]}-request`);
+    const res = await endpoint.runtime(`/v1/git/github/${connection.id}${path}`, {
+      method,
+      headers,
+      body: m[2] ? new Uint8Array(body) : undefined,
+      signal: abort,
+    });
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      return { status: res.status, body: Buffer.alloc(0) };
+    }
+    const type = `application/x-${m[1] ?? m[2]}-${m[1] ? "advertisement" : "result"}`;
+    if (res.headers.get("content-type") !== type) {
+      await res.body?.cancel();
+      throw Error("Invalid Git response type");
+    }
+    return { status: 200, contentType: type, body: await boundedBytes(res, 256 * 1024 * 1024) };
+  }
+  if (!path.startsWith("/") || path.startsWith("//") || /[\\#\s]/.test(path))
+    throw Error("Unsupported API path");
+  headers.set("x-oo-connector-app-id", connection.id);
+  headers.set("content-type", "application/json");
+  const response = await endpoint.runtime("/v1/proxy/github", {
+    headers,
+    method: "POST",
+    body: JSON.stringify({
+      method,
+      endpoint: path,
+      body: body.length ? JSON.parse(body.toString()) : undefined,
+    }),
+    signal: abort,
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { status: response.status, body: Buffer.alloc(0) };
+  }
+  const result = await json(response, "GitHub response");
+  if (
+    !isRecord(result) ||
+    result.success !== true ||
+    !isRecord(result.data) ||
+    typeof result.data.status !== "number"
+  )
+    throw Error("Invalid GitHub reply");
+  return { status: result.data.status, body: Buffer.from(JSON.stringify(result.data.data) ?? "") };
+}
+export async function forwardComputerGithub(options: ComputerGithubForward) {
+  const { deployment, connection, current, request } = options;
+  const runtime = deployments.get(deployment);
+  const live = () => !deployment.fence.aborted && !request.signal.aborted && current();
+  if (!runtime || !deployment.githubSmartHttp || connection.service !== "github" || !live())
+    throw Error("No current GitHub computer");
+  const check = async () => {
+    const rows = await runtime.beforeDispatch();
+    if (!live() || !rows.some((row) => isDeepStrictEqual(row, connection)))
+      throw Error("GitHub computer grant changed");
+  };
+  await check();
+  const token = await runtime.mint({ githubConnection: connection.id }, connection.scope);
+  try {
+    await check();
+    if (
+      (options.verify && !(await options.verify())) ||
+      (request.beforeSend && !(await request.beforeSend())) ||
+      !live()
+    )
+      throw Error("GitHub computer changed before dispatch");
+    const reply = await token.github(options);
+    if (!live()) throw Error("GitHub computer grant changed");
+    return reply;
+  } finally {
+    await token.revoke();
+  }
+}
 export async function prepareOpenConnector(
   options: PrepareOpenConnectorOptions,
 ): Promise<ConnectorDeployment> {
@@ -557,6 +711,7 @@ export async function prepareOpenConnector(
   const deployment: ConnectorDeployment = Object.freeze({
     [deploymentBrand]: true as const,
     retire: runtime.retire,
+    githubSmartHttp: runtime.githubSmartHttp,
     fence: runtime.fence,
   });
   deployments.set(deployment, runtime);

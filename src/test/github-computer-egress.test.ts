@@ -52,7 +52,7 @@ test.each([300, 301, 302, 303, 304, 305, 307, 308, 399])(
     send.mockResolvedValue({ status, body: Buffer.from(canary) });
     const reply = await live.dispatch(request);
     expect(reply.status).toBe(502);
-    expect(reply.body.toString()).toBe("Unsupported redirect through sandbox egress.");
+    expect(reply.body.toString()).toContain("Check whether the write completed before retrying.");
     expect(send).toHaveBeenCalledTimes(1);
   },
 );
@@ -86,9 +86,11 @@ test("fences active connections and pending responses on forget or idle; no cach
   await entered.promise;
   grantLife.abort();
   finish.resolve();
-  expect(live.signal.aborted).toBe(true);
+  expect(live.signal.aborted).toBe(false);
   expect((await pending).body.toString()).not.toContain(canary);
-  await live.dispatch(request);
+  const retry = await live.dispatch(request);
+  expect(retry.status).toBe(401);
+  expect(retry.body.toString()).toBe("Reconnect GitHub in your DM.");
   expect(send).toHaveBeenCalledTimes(1);
 });
 test("an upstream 401 immediately fences concurrent calls without retiring the local denial transport", async () => {
@@ -124,10 +126,30 @@ test("a bridge exception becomes fixed local 401 guidance without replay or raw 
   expect(await live.dispatch(request)).toEqual(first);
   expect(send).toHaveBeenCalledOnce();
 });
+test("git push without git capability gives installation guidance, never an API call", async () => {
+  const { live, send } = rig();
+  const out = await live.dispatch({
+    ...request,
+    connect: "github.com:443",
+    authority: "github.com",
+    sni: "github.com",
+    path: "/acme/repo.git/git-receive-pack",
+  });
+  expect(out.status).toBe(422);
+  expect(out.body.toString()).toBe("Git push is not supported on this installation.");
+  expect(send).not.toHaveBeenCalled();
+});
+test("an upstream 413 advises a smaller request and checking write outcome", async () => {
+  const { live, send } = rig();
+  send.mockResolvedValue({ status: 413, body: Buffer.from("private") });
+  const out = await live.dispatch(request);
+  expect(out.status).toBe(413);
+  expect(out.body.toString()).toContain("smaller");
+  expect(out.body.toString()).not.toContain("private");
+});
 test("never substitutes the API proxy for unavailable git, uploads, raw, SSH or LFS routes", async () => {
   const { live, send } = rig();
   for (const [host, path] of [
-    ["github.com", "/acme/repo.git/git-receive-pack"],
     ["github.com", "/acme/repo.git/info/lfs/objects/batch"],
     ["uploads.github.com", "/upload"],
     ["raw.githubusercontent.com", "/acme/repo/main/file"],
@@ -140,7 +162,9 @@ test("never substitutes the API proxy for unavailable git, uploads, raw, SSH or 
       sni: host!,
       path: path!,
     });
-    expect(out.body.toString()).toBe("Not supported through sandbox egress.");
+    expect(out.body.toString()).toContain(
+      "Use a canonical GitHub HTTPS remote in your verified DM.",
+    );
   }
   expect(send).not.toHaveBeenCalled();
 });

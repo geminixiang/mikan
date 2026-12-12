@@ -20,6 +20,14 @@ try {
     new URL("../deploy/docker/github-egress-trust.Dockerfile", import.meta.url),
     join(context, "Dockerfile"),
   );
+  copyFileSync(
+    new URL("../deploy/docker/github-egress.gitconfig", import.meta.url),
+    join(context, "github-egress.gitconfig"),
+  );
+  copyFileSync(
+    new URL("../deploy/docker/github-egress-gh", import.meta.url),
+    join(context, "github-egress-gh"),
+  );
   writeFileSync(join(context, "egress-ca.der"), ca.raw);
   execFileSync(
     "docker",

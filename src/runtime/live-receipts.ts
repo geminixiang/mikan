@@ -15,6 +15,20 @@ interface ActiveReceipt {
   cleanup: Set<() => Promise<void>>;
 }
 const issued = new WeakMap<object, ActiveReceipt>();
+type Projection = ReturnType<ReceiptRun["workspaceProjection"]>;
+interface ComputerAdmission {
+  person: Person;
+  office: string;
+  verify(): Promise<boolean>;
+}
+const computerAdmissions = new WeakMap<
+  object,
+  { journal: Journal; admission: ComputerAdmission }
+>();
+export function verifiedComputerAdmission(journal: Journal, projection: object) {
+  const item = computerAdmissions.get(projection);
+  return item?.journal === journal ? item.admission : undefined;
+}
 interface CurrentEngineInvocation {
   onInvocationEnd(close: () => Promise<void>): void;
   currentOccurrence(): object | undefined;
@@ -350,6 +364,7 @@ export function personalActionKernel(
 }
 
 interface AdmittedReceipt {
+  native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
   journal: Journal;
   work: Work;
   owner: Person;
@@ -361,6 +376,7 @@ interface AdmittedReceipt {
   consume: LiveReceiptOptions<unknown, unknown>["consume"];
 }
 async function consumeReceipt({
+  native,
   journal,
   work,
   owner,
@@ -370,11 +386,34 @@ async function consumeReceipt({
   consume,
 }: AdmittedReceipt) {
   return work.withOffice(async (scope) => {
+    let projection: Projection | undefined;
+    const admission =
+      native && native.platform === owner.platform && native.installation === owner.installation
+        ? Object.freeze({
+            person: owner,
+            office: work.anchor.privateOfficeId,
+            verify: async () =>
+              (
+                await native.locate(
+                  work.anchor.privateOfficeId,
+                  work.anchor.replyThreadId,
+                  work.anchor.occurrenceId,
+                )
+              )?.peer === owner.user,
+          })
+        : undefined;
     const run: ReceiptRun = Object.freeze({
       chat: scope.chat,
       sessionStorage: scope.sessionStorage,
       officeView: scope.officeView,
-      workspaceProjection: scope.workspaceProjection,
+      workspaceProjection() {
+        const handle = scope.workspaceProjection();
+        if (admission && issued.has(run) && work.current()) {
+          projection = handle;
+          computerAdmissions.set(handle, { journal, admission });
+        }
+        return handle;
+      },
       slackBlockKitStore: scope.slackBlockKitStore,
       platform: work.anchor.platform,
       conversationId: work.anchor.privateOfficeId,
@@ -417,6 +456,7 @@ async function consumeReceipt({
     try {
       return await consume(input, run);
     } finally {
+      if (projection) computerAdmissions.delete(projection);
       issued.delete(run);
       await Promise.all([...cleanup].map((fn) => fn()));
     }
@@ -482,7 +522,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   } = options;
   const outbox = journal.connectOutbox(source.recovery);
   const pending = new Set<string>();
-  const admission = { journal, consume, queue, outbox, recovered: false };
+  const admission = { journal, consume, queue, outbox, recovered: false, native: source.recovery };
   source.install(async (actual) => {
     const delivery = source.delivery(actual);
     const receipt = source.evidence(actual);
@@ -653,6 +693,7 @@ async function dispatchRegistered({
     work,
     execute: () =>
       consumeReceipt({
+        native,
         journal,
         work,
         owner,

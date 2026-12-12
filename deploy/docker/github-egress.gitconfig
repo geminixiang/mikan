@@ -1,0 +1,2 @@
+[credential "https://github.com"]
+	helper = "!f() { if test \"$1\" = get; then echo 'Reconnect GitHub in your DM. Run /pi-login github in your verified DM or contact the operator.' >&2; echo quit=true; fi; }; f"

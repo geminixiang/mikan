@@ -42,7 +42,7 @@ export class GithubComputerProvisioning {
     if (!prior) return !!owner;
     return (
       prior.owner !== owner ||
-      prior.computer.signal.aborted ||
+      prior.computer.needsReattachment ||
       (await this.inspect(key)) !== prior.stamp
     );
   }

@@ -7,12 +7,14 @@ export interface GithubEgressRequest {
   body: Buffer;
 }
 interface UpstreamRequest {
+  beforeSend(): Promise<boolean>;
   path: string;
   method: string;
   body: Buffer;
   signal: AbortSignal;
 }
 interface UpstreamReply {
+  contentType?: string;
   status: number;
   body: Buffer;
 }
@@ -23,6 +25,7 @@ interface GithubComputerGrant {
   git?(request: UpstreamRequest): Promise<UpstreamReply>;
 }
 export interface GithubComputerOwner {
+  gitSupported?: boolean;
   signal: AbortSignal;
   current(): boolean;
   grant(): Promise<GithubComputerGrant | undefined>;
@@ -47,7 +50,13 @@ const unavailable = () =>
     401,
     "GitHub access unavailable. Use /pi-login github in your own DM or contact the operator.",
   );
-const unsupported = () => failure(422, "Not supported through sandbox egress.");
+export const githubRouteGuidance = "Use a canonical GitHub HTTPS remote in your verified DM.";
+export const githubSizeGuidance =
+  "Request too large. Check whether the write completed before retrying with a smaller request.";
+export const githubRetryGuidance =
+  "Check whether the write completed before retrying. If this persists, contact the operator.";
+const unsupported = () =>
+  failure(422, `Not supported through sandbox egress. ${githubRouteGuidance}`);
 export function githubConnectHost(authority: string) {
   const host = authority.split(":")[0]!;
   return authority === `${host}:443` && origins.has(host);
@@ -110,46 +119,60 @@ export function openGithubComputer({
     }
     if (!grantSignal) {
       grantSignal = grant.signal;
-      grantSignal.addEventListener("abort", close, { once: true, signal });
+      grantSignal.addEventListener("abort", () => fence(expired), { once: true, signal });
     }
     return true;
   };
   return {
     signal,
     close,
+    get needsReattachment() {
+      return upstreamSignal.aborted;
+    },
     async dispatch(request: GithubEgressRequest): Promise<UpstreamReply> {
       try {
         const service = route(request);
         if (!service) return unsupported();
         if (!(await present())) return refused();
         if (denial) return denial();
+        if (service === "git" && owner.gitSupported === false)
+          return failure(422, "Git push is not supported on this installation.");
         const grant = await owner.grant();
         if (!(await present())) return refused();
         if (upstreamFence.signal.aborted) return fence(expired);
-        if (!grant) return unavailable();
+        if (!grant) return grantSignal ? fence(expired) : unavailable();
         if (signal.aborted || !owner.current()) {
           close();
           return refused();
         }
         if (!watch(grant) || !grant.current()) return fence(expired);
         const forward = grant[service];
-        if (!forward) return unsupported();
+        if (!forward) return failure(422, "Git push is not supported on this installation.");
         const reply = await forward({
           method: request.method,
           path: request.path,
           body: request.body,
           signal: upstreamSignal,
+          beforeSend: async () => (await present()) && !upstreamSignal.aborted && grant.current(),
         });
         if (reply.status === 401) return fence(expired);
         if (!(await present()) || signal.aborted) return refused();
         if (upstreamFence.signal.aborted || !grant.current()) return fence(expired);
         if (reply.status >= 300 && reply.status < 400)
-          return failure(502, "Unsupported redirect through sandbox egress.");
+          return failure(502, `Redirect refused. ${githubRouteGuidance} ${githubRetryGuidance}`);
+        if (reply.status === 413) return failure(413, githubSizeGuidance);
         if (reply.status < 200 || reply.status >= 300)
-          return failure(502, "GitHub request failed.");
-        return { status: reply.status, body: reply.body };
+          return failure(502, `GitHub request failed. ${githubRetryGuidance}`);
+        const contentType =
+          service === "git" &&
+          /^application\/x-git-(?:receive|upload)-pack-(?:advertisement|result)$/.test(
+            reply.contentType ?? "",
+          )
+            ? reply.contentType
+            : undefined;
+        return { status: reply.status, body: reply.body, contentType };
       } catch {
-        return signal.aborted ? refused() : fence(unavailable);
+        return signal.aborted ? refused() : fence(denial ?? unavailable);
       }
     },
   };

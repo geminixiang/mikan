@@ -84,7 +84,8 @@ import { CHANNEL_KIND_FILE } from "./office/projection.js";
 import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "./office/receipt-files.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
-import { personalActionKernel } from "./runtime/live-receipts.js";
+import { configuredGithubEgress } from "./sandbox/github-installation.js";
+import { personalActionKernel, verifiedComputerAdmission } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
@@ -495,7 +496,12 @@ const sandboxLimits =
     ? { cpus: sandboxSettings?.cpus, memory: sandboxSettings?.memory }
     : undefined;
 
-const provisioner = new DockerContainerManager(sandbox.image, { limits: sandboxLimits });
+const provisioner = new DockerContainerManager(sandbox.image, {
+  limits: sandboxLimits,
+  githubEgress: configuredGithubEgress(join(stateDir, "github-egress"), (projection) =>
+    personalVault?.githubOwnerFor(projection),
+  ),
+});
 void provisioner.prepareImage();
 
 ensureDirExists(workspace.skillsDir);
@@ -685,6 +691,7 @@ async function startPersonalVault(): Promise<void> {
     ]);
     personalVault = await mountPersonalVault({
       issuerIdentity,
+      computerAdmission: (projection) => verifiedComputerAdmission(journal, projection),
       issueLinkToken: hostLinks.issue,
       endpoint,
       adminToken,

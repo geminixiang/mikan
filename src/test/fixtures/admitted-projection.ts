@@ -14,7 +14,10 @@ import { mountLiveReceipts } from "../../runtime/live-receipts.js";
 export async function withAdmittedProjection<T>(
   workspace: Workspace,
   address: OfficeAddress,
-  consume: (projection: WorkspaceProjection) => Promise<T>,
+  consume: (
+    projection: WorkspaceProjection,
+    journal: ReturnType<typeof startTurnJournal>,
+  ) => Promise<T>,
   snapshots?: ReturnType<typeof publicOfficeSnapshots>,
   peer = "peer",
 ) {
@@ -68,7 +71,7 @@ export async function withAdmittedProjection<T>(
         commit = fn;
       },
       consume: async (_, run) => {
-        result = await consume(run.workspaceProjection());
+        result = await consume(run.workspaceProjection(), journal);
         return undefined;
       },
     });
