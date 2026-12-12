@@ -19,6 +19,10 @@ export type PublicConnection = (source: {
   lookup: PublicLookup;
 }) => (actual: PublicOccurrence) => () => Promise<void>;
 export interface NativeDelivery {
+  replyWithButton?(
+    text: string,
+    button: Readonly<{ actionId: string; value: string }>,
+  ): Promise<Readonly<{ channel: string; message: string }>>;
   text: string;
   thread: string | null;
   materialize(): Promise<readonly { name: string; workspaceFile: string }[]>;

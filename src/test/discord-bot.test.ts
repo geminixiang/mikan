@@ -729,6 +729,59 @@ describe("DiscordMessagingBot verified intake", () => {
     return probe.commits.length;
   }
 
+  test("only the confirmed Discord DM button accepts the native click", async () => {
+    const probe = receiptProbe(workingDir, true);
+    const { bot, client } = await startBot(makeHandler(), workspace, {
+      connect: probe.connect,
+      observed: () => {},
+    });
+    const send = vi.fn().mockResolvedValue({ id: "confirmed", channelId: "DM1" });
+    Reflect.set(client.channels, "fetch", async () => ({
+      id: "DM1",
+      type: ChannelType.DM,
+      recipientId: "U1",
+      isTextBased: () => true,
+      send,
+    }));
+    try {
+      client.deliverMessage(
+        makeDiscordMessage({
+          id: "msg",
+          channelId: "DM1",
+          channel: dmChannel,
+          content: "issue",
+          mentions: noMentions,
+        }),
+      );
+      await vi.waitFor(() => expect(probe.commits).toHaveLength(1));
+      await probe.commits.shift()!();
+      expect(send).toHaveBeenCalledOnce();
+      const customId = send.mock.calls[0]![0].components[0].components[0].custom_id;
+      const tap = {
+        isChatInputCommand: () => false,
+        isButton: () => true,
+        customId,
+        id: "click",
+        applicationId: "BOT",
+        channelId: "DM1",
+        channel: dmChannel,
+        message: { id: "confirmed", channelId: "DM1", author: { id: "BOT" } },
+        user: { id: "U1", bot: false },
+        inGuild: () => false,
+        deferUpdate: async () => {},
+      };
+      client.emit(Events.InteractionCreate, {
+        ...tap,
+        message: { ...tap.message, id: "wrong" },
+        id: "other-click",
+      });
+      client.emit(Events.InteractionCreate, tap);
+      await bot.stop();
+      expect(probe.commits).toHaveLength(1);
+    } finally {
+      await bot.stop();
+    }
+  });
   test("the DM recipient's own message reaches Run as an admitted personal cause", async () => {
     const count = await admissionFor(
       makeDiscordMessage({

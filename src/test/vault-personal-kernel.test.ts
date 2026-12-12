@@ -205,6 +205,7 @@ async function fixture(
   return {
     close,
     tools: () => kernel?.tools(work) ?? [],
+    postedButtons: receipt.postedButtons,
     oc,
     holdReply: () => {
       hold = true;
@@ -387,10 +388,12 @@ test("only the matching engine submission reaches OC through the pinned action r
     const tool = f
       .tools()
       .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
-    const extension = defineExtension({ name: "personal-test", tools: [tool] });
+    const button = f.tools().find((t) => t.name === "owner_button")!;
+    const tools = [tool, button];
+    const extension = defineExtension({ name: "personal-test", tools });
     registry.install(extension);
     await conversation.configure(
-      { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools: [tool] },
+      { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools },
       context,
     );
     expect(f.work.attachEngine(store.getSessionId(), conversation.id)).toBe(true);
@@ -399,6 +402,10 @@ test("only the matching engine submission reaches OC through the pinned action r
       [f.work.workId, 1],
     ] as const) {
       faux.setResponses([
+        fauxAssistantMessage(
+          [fauxToolCall(button.name, { text: "Confirm", actionId: "approve" })],
+          { stopReason: "toolUse" },
+        ),
         fauxAssistantMessage([fauxToolCall(tool.name, { organizationIdOrSlug: "acme" })], {
           stopReason: "toolUse",
         }),
@@ -410,6 +417,7 @@ test("only the matching engine submission reaches OC through the pinned action r
       );
       await result.wait(context);
       expect(f.oc.dispatches).toHaveLength(count);
+      expect(f.postedButtons).toEqual(count ? ["dm-one"] : []);
     }
   } finally {
     await store.close();

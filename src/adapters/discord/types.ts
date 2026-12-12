@@ -75,7 +75,19 @@ export interface DiscordCommandInteraction extends DiscordIncomingInteraction {
   deferReply(options: { ephemeral: boolean }): Promise<unknown>;
 }
 
+export interface DiscordButtonInteraction extends DiscordIncomingInteraction {
+  id: string;
+  applicationId: string;
+  customId: string;
+  channelId: string;
+  channel: DiscordIncomingChannel | null;
+  user: Pick<User, "id" | "bot">;
+  message: { id: string; channelId: string; author: Pick<User, "id"> };
+  inGuild(): boolean;
+  deferUpdate(): Promise<unknown>;
+}
 export interface DiscordIncomingInteraction {
+  isButton?(): this is DiscordButtonInteraction;
   isChatInputCommand(): this is DiscordCommandInteraction;
 }
 

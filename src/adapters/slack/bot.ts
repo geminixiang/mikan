@@ -1006,6 +1006,8 @@ export class SlackMessagingBot implements MessagingBot {
           await handle(withLoggedAck(event, payload));
         }),
       );
+    const blockAction = ({ body, ack }: SlackSocketEventArgs) =>
+      this.#handleBlockAction({ body: body as SlackBlockActionBody, ack });
     on("app_mention", (payload) => this.#handleMessageEvent(payload));
     if (this.#connectLive) {
       await this.#connectLive(
@@ -1022,6 +1024,7 @@ export class SlackMessagingBot implements MessagingBot {
             conversations: this.webClient.conversations,
             chat: this.webClient.chat,
           },
+          ordinaryAction: blockAction,
           ordinaryChannel: (payload) => this.#handleMessageEvent(payload),
           publishFiles: (channel, files) =>
             this.processAttachments(
@@ -1030,13 +1033,13 @@ export class SlackMessagingBot implements MessagingBot {
             ),
         }),
       );
-    } else on("message", (payload) => this.#handleMessageEvent(payload));
+    } else {
+      on("message", (payload) => this.#handleMessageEvent(payload));
+      on("block_actions", blockAction);
+      on("interactive", blockAction);
+    }
     on("slash_commands", (payload) => this.#handleSlashCommand(payload));
     for (const event of UNUSED_AGENT_EVENTS) on(event, ({ ack }) => void ack());
-    const blockAction = ({ body, ack }: SlackSocketEventArgs) =>
-      this.#handleBlockAction({ body: body as SlackBlockActionBody, ack });
-    on("block_actions", blockAction);
-    on("interactive", blockAction);
   }
 
   private async evaluateJevAddressed(event: SlackEvent): Promise<boolean> {

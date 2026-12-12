@@ -1,4 +1,5 @@
 import { connectPublicListener } from "../public-occurrence.js";
+import { nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
@@ -27,6 +28,7 @@ import { discordTextPayload } from "./components.js";
 import type {
   DiscordAttachmentSource,
   DiscordClient,
+  DiscordButtonInteraction,
   DiscordCommandInteraction,
   DiscordEvent,
   DiscordIncomingInteraction,
@@ -459,6 +461,10 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   async #handleInteractionCreate(interaction: DiscordIncomingInteraction): Promise<void> {
+    if (interaction.isButton?.()) {
+      await this.#captureOwnerTap(interaction);
+      return;
+    }
     if (!interaction.isChatInputCommand() || !interaction.id?.trim()) return;
     const manifestEntry = COMMAND_MANIFEST.find(
       (entry) => entry.discord && entry.name === interaction.commandName,
@@ -553,6 +559,47 @@ export class DiscordMessagingBot implements MessagingBot {
     }
   }
 
+  async #captureOwnerTap(tap: DiscordButtonInteraction) {
+    const button = nativeOwnerButton(tap.customId);
+    if (!button) return;
+    await tap.deferUpdate();
+    if (
+      !this.botUserId ||
+      tap.applicationId !== this.botUserId ||
+      !this.#capture ||
+      tap.inGuild() ||
+      !tap.id.trim() ||
+      tap.channel?.type !== ChannelType.DM ||
+      tap.channel.recipientId !== tap.user.id ||
+      tap.user.bot !== false ||
+      tap.message.author.id !== this.botUserId ||
+      tap.message.channelId !== tap.channelId ||
+      !tap.message.id
+    )
+      return;
+    const channel = tap.channelId,
+      message = tap.message.id;
+    await this.#capture(
+      {
+        office: createOfficeAddress("discord", channel),
+        installation: this.botUserId,
+        peer: tap.channel.recipientId,
+        user: tap.user.id,
+        kind: "direct",
+        origin: "owner_action",
+        occurrence: tap.id,
+        click: { ...button, channel, message },
+      },
+      {
+        text: "",
+        thread: null,
+        materialize: async () => [],
+        reply: async (text) => {
+          await this.postReply(channel, message, text);
+        },
+      },
+    );
+  }
   async #admitResetInteraction(
     interaction: DiscordCommandInteraction,
     reply: (text: string) => Promise<void>,
@@ -617,6 +664,35 @@ export class DiscordMessagingBot implements MessagingBot {
         text: cleanedText,
         thread: threadTs ?? null,
         materialize: () => this.processAttachments(conversationId, files),
+        replyWithButton: async (text, button) => {
+          const channel = await this.fetchTextChannel(conversationId);
+          if (
+            channel.id !== conversationId ||
+            channel.type !== ChannelType.DM ||
+            channel.recipientId !== peer
+          )
+            throw new Error("Discord DM no longer matches");
+          const posted = await channel.send({
+            ...discordTextPayload(text),
+            reply: { messageReference: msgId },
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 2,
+                    style: 1,
+                    label: button.actionId,
+                    custom_id: nativeButtonValue(button),
+                  },
+                ],
+              },
+            ],
+          });
+          if (!posted.id || posted.channelId !== conversationId)
+            throw new Error("Discord did not confirm the owner button");
+          return { channel: posted.channelId, message: posted.id };
+        },
         reply: async (text) => {
           await this.postReply(conversationId, msgId, text);
         },

@@ -100,6 +100,57 @@ interface PersonalInvocation extends CurrentEngineInvocation {
   currentTask(): number | undefined;
   wrap(tool: ToolRegistration): ToolRegistration;
 }
+function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegistration[] {
+  const send = run.issueButton;
+  if (!send) return [];
+  return [
+    engine.wrap({
+      name: "owner_button",
+      description:
+        "Post a one-use confirmation button in this DM. A verified tap starts the named action.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", minLength: 1 },
+          actionId: { type: "string", pattern: "^[A-Za-z0-9_-]{1,24}$" },
+        },
+        required: ["text", "actionId"],
+        additionalProperties: false,
+      },
+      execute: async (args) => {
+        const task = engine.currentTask(),
+          proof = await engine.proof();
+        if (
+          task === undefined ||
+          !proof ||
+          proof.occurrence !== engine.currentOccurrence() ||
+          proof.workId !== run.workId ||
+          !issued.has(run) ||
+          !run.engineMatches(proof.instance, proof.conversation)
+        )
+          throw new Error("No active owner button admission");
+        if (
+          !args ||
+          typeof args !== "object" ||
+          Reflect.ownKeys(args).length !== 2 ||
+          !("text" in args) ||
+          typeof args.text !== "string" ||
+          !args.text ||
+          !("actionId" in args) ||
+          typeof args.actionId !== "string" ||
+          !/^[A-Za-z0-9_-]{1,24}$/.test(args.actionId)
+        )
+          throw new Error("Invalid owner button");
+        const digest = JSON.stringify(["owner-button", args.text, args.actionId]);
+        if (run.claim(task, digest) !== "claimed")
+          throw new Error("Prior button issuance not repeated");
+        await send(args.text, args.actionId);
+        if (!run.acknowledge(task, digest)) throw new Error("Button issuance outcome unknown");
+        return { output: [{ type: "text", text: "Confirmation sent" }], details: undefined };
+      },
+    }),
+  ];
+}
 export function personalActionKernel(journal: Journal, engine: PersonalInvocation) {
   const selections = privateReceiptSelections<SelectedActions>(journal, engine);
   const effects = new WeakMap<
@@ -135,62 +186,64 @@ export function personalActionKernel(journal: Journal, engine: PersonalInvocatio
       const admission = issued.get(run);
       if (!admission || admission.journal !== journal || !run.current()) return [];
       return Object.freeze(
-        Object.entries(pinnedActionInputs).map(([id, parameters]) =>
-          engine.wrap({
-            name: "personal_" + id.replaceAll(".", "_"),
-            description: "description" in parameters ? parameters.description : id,
-            parameters,
-            execute: async (args, _api, { abortSignal: signal }) => {
-              const denied = {
-                output: [{ type: "text" as const, text: "Personal action unavailable" }],
-                details: undefined,
-              };
-              const input = canonicalActionInput(id, args);
-              const occurrence = engine.currentOccurrence(),
-                task = engine.currentTask();
-              const current = () =>
-                !signal?.aborted &&
-                issued.get(run) === admission &&
-                run.current() &&
-                engine.currentOccurrence() === occurrence &&
-                engine.currentTask() === task;
-              if (!input || !occurrence || task === undefined || !current()) return denied;
-              const selected = await selections.select(run);
-              const matches = selected.boundActions.filter((a) => a.label === id);
-              if (matches.length !== 1 || !current()) return denied;
-              const action = matches[0]!;
-              const receipt = admission.work.stagePersonalOperation(
-                task,
-                id,
-                action.grantGeneration,
-                JSON.stringify(input),
-              );
-              if (!receipt)
-                return {
-                  output: [
-                    { type: "text", text: "Prior dispatch may have occurred; not retrying" },
-                  ],
+        ownerButtonTool(run, engine).concat(
+          Object.entries(pinnedActionInputs).map(([id, parameters]) =>
+            engine.wrap({
+              name: "personal_" + id.replaceAll(".", "_"),
+              description: "description" in parameters ? parameters.description : id,
+              parameters,
+              execute: async (args, _api, { abortSignal: signal }) => {
+                const denied = {
+                  output: [{ type: "text" as const, text: "Personal action unavailable" }],
                   details: undefined,
                 };
-              const effect = Object.freeze({});
-              effects.set(effect, {
-                run,
-                action: id,
-                generation: action.grantGeneration,
-                input,
-                signal,
-                current,
-                claim: receipt.claim,
-              });
-              try {
-                const result = await action.invoke(effect);
-                if (result.outcome === "ok" && current()) receipt.acknowledge();
-                return { output: [{ type: "text", text: result.text }], details: undefined };
-              } finally {
-                effects.delete(effect);
-              }
-            },
-          }),
+                const input = canonicalActionInput(id, args);
+                const occurrence = engine.currentOccurrence(),
+                  task = engine.currentTask();
+                const current = () =>
+                  !signal?.aborted &&
+                  issued.get(run) === admission &&
+                  run.current() &&
+                  engine.currentOccurrence() === occurrence &&
+                  engine.currentTask() === task;
+                if (!input || !occurrence || task === undefined || !current()) return denied;
+                const selected = await selections.select(run);
+                const matches = selected.boundActions.filter((a) => a.label === id);
+                if (matches.length !== 1 || !current()) return denied;
+                const action = matches[0]!;
+                const receipt = admission.work.stagePersonalOperation(
+                  task,
+                  id,
+                  action.grantGeneration,
+                  JSON.stringify(input),
+                );
+                if (!receipt)
+                  return {
+                    output: [
+                      { type: "text", text: "Prior dispatch may have occurred; not retrying" },
+                    ],
+                    details: undefined,
+                  };
+                const effect = Object.freeze({});
+                effects.set(effect, {
+                  run,
+                  action: id,
+                  generation: action.grantGeneration,
+                  input,
+                  signal,
+                  current,
+                  claim: receipt.claim,
+                });
+                try {
+                  const result = await action.invoke(effect);
+                  if (result.outcome === "ok" && current()) receipt.acknowledge();
+                  return { output: [{ type: "text", text: result.text }], details: undefined };
+                } finally {
+                  effects.delete(effect);
+                }
+              },
+            }),
+          ),
         ),
       );
     },
@@ -235,11 +288,16 @@ async function consumeReceipt({
       recovered,
       issueButton: sendButton
         ? async (text: string, actionId: string) => {
-            if (!issued.has(run) || !work.current() || !actionId || !text) return;
+            if (!issued.has(run) || !work.current() || !actionId || !text)
+              throw new Error("Inactive button issuance");
             const value = randomBytes(24).toString("base64url");
             const ref = await sendButton(text, { actionId, value });
-            if (issued.has(run) && ref.channel === work.anchor.privateOfficeId)
-              work.rememberButton(ref.message, actionId, value);
+            if (
+              !issued.has(run) ||
+              ref.channel !== work.anchor.privateOfficeId ||
+              !work.rememberButton(ref.message, actionId, value)
+            )
+              throw new Error("Owner button was not registered");
           }
         : undefined,
       retire: work.settle,
