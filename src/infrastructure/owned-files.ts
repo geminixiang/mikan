@@ -91,13 +91,25 @@ function isPatternPart(part: string) {
   return part === "*" || SEGMENT.test(part.endsWith("*") ? part.slice(0, -1) : part);
 }
 function matchesPart(part: string, actual: string) {
-  return part.endsWith("*") ? actual.startsWith(part.slice(0, -1)) : part === actual;
+  if (part === "*.json")
+    return (
+      actual.endsWith(".json") &&
+      !actual.includes("..") &&
+      !actual.includes("\\") &&
+      !actual.includes("\0")
+    );
+  return (
+    SEGMENT.test(actual) &&
+    (part.endsWith("*") ? actual.startsWith(part.slice(0, -1)) : part === actual)
+  );
 }
 function compile(rules: readonly Rule[], options: BindOptions) {
   return rules.map((rule) => {
     const pattern = rule.ref.split("/");
     if (
-      !pattern.every(isPatternPart) ||
+      !pattern.every((part, i) =>
+        part === "*.json" ? i === pattern.length - 1 : isPatternPart(part),
+      ) ||
       rules.some((other) => other !== rule && other.ref === rule.ref) ||
       (rule.createOnly &&
         (!options.staging ||
@@ -177,8 +189,11 @@ function replaceLeaf(
   dir: string,
   leaf: string,
   bytes: Uint8Array,
-  staging: Pinned | undefined,
-  forbidden: number,
+  {
+    staging,
+    forbidden,
+    exclusive,
+  }: { staging: Pinned | undefined; forbidden: number; exclusive: boolean },
 ) {
   const target = `${dir}/${leaf}`;
   const existing = openLeaf(target, C.O_RDONLY);
@@ -189,9 +204,9 @@ function replaceLeaf(
       closeSync(existing);
     }
   }
-  if (staging) {
-    checkDirectoryBinding(staging.root, staging.fd);
-    const temp = stage(descriptorDirectory(staging.fd), bytes);
+  if (staging || exclusive) {
+    if (staging) checkDirectoryBinding(staging.root, staging.fd);
+    const temp = stage(staging ? descriptorDirectory(staging.fd) : dir, bytes);
     try {
       linkSync(temp, target);
     } finally {
@@ -221,13 +236,11 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
   let closed = false;
   function run<T>(ref: string, mode: Mode, operate: (dir: string, leaf: string, rule: Rule) => T) {
     const parts = ref.split("/");
-    const rule = parts.every((part) => SEGMENT.test(part))
-      ? permissions.find(
-          ({ pattern }) =>
-            pattern.length === parts.length &&
-            pattern.every((part, index) => matchesPart(part, parts[index]!)),
-        )
-      : undefined;
+    const rule = permissions.find(
+      ({ pattern }) =>
+        pattern.length === parts.length &&
+        pattern.every((part, index) => matchesPart(part, parts[index]!)),
+    );
     if (closed || !rule?.modes.includes(mode))
       throw new Error("Owned file operation not permitted");
     return walk(pinned, parts, mode !== "read", (dir, leaf) => {
@@ -241,10 +254,14 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
       run(ref, "read", (dir, leaf, rule) =>
         readLeaf(`${dir}/${leaf}`, rule.maxBytes, pinned.forbidden),
       ),
-    writeAtomic: (ref: string, bytes: Uint8Array) =>
+    writeAtomic: (ref: string, bytes: Uint8Array, exclusive = false) =>
       run(ref, "writeAtomic", (dir, leaf, rule) => {
         if (bytes.byteLength > rule.maxBytes) throw new Error("Owned file write limit exceeded");
-        replaceLeaf(dir, leaf, bytes, rule.createOnly ? staging : undefined, pinned.forbidden);
+        replaceLeaf(dir, leaf, bytes, {
+          staging: rule.createOnly ? staging : undefined,
+          forbidden: pinned.forbidden,
+          exclusive,
+        });
       }),
     append: (ref: string, bytes: Uint8Array) =>
       run(ref, "append", (dir, leaf, rule) =>

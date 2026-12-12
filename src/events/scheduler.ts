@@ -1,5 +1,5 @@
 import { Cron } from "croner";
-import type { registeredEventFile } from "./registered-file.js";
+import type { RegisteredEventFile } from "./types.js";
 import type { ConnectNotices, QueueOutcome } from "../runtime/types.js";
 import { createRegistrationSource } from "../runtime/registered-notice.js";
 import * as log from "../log.js";
@@ -16,7 +16,7 @@ interface Scheduled {
   address: OfficeAddress;
   filename: string;
   registrationId: string;
-  file: Pick<ReturnType<typeof registeredEventFile>, "current" | "retire" | "registeredTime">;
+  file: Pick<RegisteredEventFile, "current" | "retire" | "registeredTime">;
   event: MikanEvent;
   timer?: NodeJS.Timeout;
   cron?: Cron;
@@ -29,7 +29,7 @@ export class EventScheduler implements EventScheduleSink {
   constructor(
     private readonly recover: () => readonly {
       address: OfficeAddress;
-      record: { filename: string; file: ReturnType<typeof registeredEventFile> };
+      record: { filename: string; file: RegisteredEventFile };
     }[],
     connect: ConnectNotices,
   ) {

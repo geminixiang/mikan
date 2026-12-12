@@ -39,7 +39,7 @@ import { GITHUB_PR_TOOL } from "./adapters/github/tools/pr.js";
 import { GITHUB_READ_TOOL } from "./adapters/github/tools/read.js";
 import { GITHUB_REVIEW_REPLY_TOOL } from "./adapters/github/tools/review-reply.js";
 import type { PlatformToolPackFactory } from "./harness/tools/types.js";
-import { OfficeEventStore, officeEventsDir, personalScheduleFiles } from "./events/index.js";
+import { OfficeEventStore, personalScheduleFiles } from "./events/index.js";
 import { createEventTool } from "./harness/tools/event.js";
 import { EventScheduler } from "./events/scheduler.js";
 import { BackgroundJobs } from "./events/jobs.js";
@@ -150,6 +150,11 @@ function pinStateFiles(stateDir: string) {
         ref: officeStateRefPattern(CHANNEL_KIND_FILE),
         modes: ["read", "writeAtomic"],
         maxBytes: 64,
+      },
+      {
+        ref: officeStateRefPattern("events/*.json"),
+        modes: ["writeAtomic"],
+        maxBytes: 1024 * 1024 * 1024,
       },
       {
         ref: officeStateRefPattern(JOB_JOURNAL_FILENAME),
@@ -568,10 +573,10 @@ const journal = startTurnJournal(
   personalScheduleFiles({
     stateDir,
     recover: recoverSchedules,
-    directory(platform, conversationId) {
+    officeFor(platform, conversationId) {
       const office = workspace.office({ platform: assertPlatformName(platform), conversationId });
       office.ensure();
-      return officeEventsDir(office);
+      return office;
     },
   }),
 );

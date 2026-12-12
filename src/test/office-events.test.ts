@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   readdirSync,
   rmSync,
   statSync,
@@ -67,6 +68,21 @@ function bot(): { bot: NoticeBot; enqueueEvent: ReturnType<typeof vi.fn> } {
 const future = () => new Date(Date.now() + 3_600_000).toISOString();
 
 describe("OfficeEventStore", () => {
+  test("a bound schedule store cannot publish into a replacement installation", async () => {
+    const own = office("slack", "C1"),
+      store = new OfficeEventStore(own);
+    const payload = {
+      type: "immediate" as const,
+      platform: "slack",
+      conversationId: "C1",
+      text: "first",
+    };
+    await store.create("first.json", payload);
+    renameSync(stateDir, stateDir + ".old");
+    mkdirSync(stateDir, { mode: 0o700 });
+    await expect(store.create("second.json", payload)).rejects.toThrow();
+    expect(existsSync(join(own.stateDir, "events", "second.json"))).toBe(false);
+  });
   test("stores events under the office state dir, never in the workspace", async () => {
     const own = office("slack", "C1");
     const store = new OfficeEventStore(own);

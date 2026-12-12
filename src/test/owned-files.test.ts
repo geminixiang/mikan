@@ -50,6 +50,25 @@ test.each(["symbolic", "hard"])("never reads through or writes to a %s link", (k
   expect(() => files.writeAtomic(ref, Buffer.from("x"))).toThrow();
   expect(readFileSync(other, "utf8")).toBe("secret");
 });
+test("a JSON leaf rule preserves legacy names without granting sibling or parent writes", () => {
+  const { root } = fixture();
+  const pin = bindOwnedFiles(root, [
+    { ref: "offices/*/events/*.json", modes: ["writeAtomic"], maxBytes: 16 },
+  ]);
+  onTestFinished(pin.close);
+  const name = "offices/acme/events/每週 report.json";
+  pin.files.writeAtomic(name, Buffer.from("first"), true);
+  expect(() => pin.files.writeAtomic(name, Buffer.from("second"), true)).toThrow();
+  expect(readFileSync(join(root, name), "utf8")).toBe("first");
+  for (const invalid of [
+    "offices/acme/events/../settings.json",
+    "offices/acme/events/data.txt",
+    "offices/acme/events/foreign\\\\name.json",
+    "offices/../events/test.json",
+  ])
+    expect(() => pin.files.writeAtomic(invalid, Buffer.from("bad"))).toThrow();
+});
+
 test("a create-only receipt leaf cannot replace an existing publication", () => {
   const { root, base } = fixture();
   const staging = join(base, "host-staging");

@@ -39,6 +39,11 @@ export function pinTestStateFiles(stateDir: string) {
         maxBytes: 64,
       },
       {
+        ref: officeStateRefPattern("events/*.json"),
+        modes: ["writeAtomic"],
+        maxBytes: 1024 * 1024 * 1024,
+      },
+      {
         ref: officeStateRefPattern(JOB_JOURNAL_FILENAME),
         modes: ["writeAtomic"],
         maxBytes: 16 * 1024 * 1024,

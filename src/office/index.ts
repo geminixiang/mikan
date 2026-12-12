@@ -205,6 +205,22 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         logPath: join(dir, OFFICE_LOG_FILENAME),
         stateDir: conversationStateDir,
         workspace,
+        bindScheduleRecord(name: string) {
+          if (
+            !name.endsWith(".json") ||
+            name.includes("/") ||
+            name.includes("\\") ||
+            name.includes("..") ||
+            name.includes("\0")
+          )
+            throw new Error("Invalid schedule record name");
+          const ref = officeStateRef(office, "events/" + name);
+          return Object.freeze({
+            publish(content: string, exclusive: boolean) {
+              files.state.writeAtomic(ref, Buffer.from(content), exclusive);
+            },
+          });
+        },
         receiveFiles: (items: readonly IncomingAttachment[]) =>
           saveIncomingAttachments(office, items),
         ensure(): string {

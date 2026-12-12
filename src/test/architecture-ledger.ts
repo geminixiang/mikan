@@ -95,14 +95,6 @@ export const LEDGER: LedgerCause[] = [
     ],
   },
   {
-    id: "work-register",
-    milestone: "M1-c5",
-    lead: "8 · Run",
-    reason: "Schedule record writes can select a filesystem destination.",
-    exit: "Only bound host registration writes the admitted work record.",
-    keys: ["import src/events/index.ts -> src/file-guards.ts#atomicWritePrivateFile"],
-  },
-  {
     id: "c3-turn-reconstruction",
     milestone: "M2",
     lead: "C3 Pi",

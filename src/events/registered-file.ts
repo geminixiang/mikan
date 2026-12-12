@@ -38,13 +38,13 @@ function underDirectory<T>(
     closeSync(fd);
   }
 }
-function pinEventDirectory(eventsDir: string, rootIdentity?: string, create = false) {
+function pinEventDirectory(eventsDir: string, rootIdentity?: string) {
   const office = dirname(eventsDir),
     family = dirname(office),
     root = dirname(family);
   const levels = [basename(family), basename(office), basename(eventsDir)];
   const identities: (string | undefined)[] = [rootIdentity];
-  return function enter<T>(consume: (dir: string) => T): T {
+  return function enter<T>(consume: (dir: string) => T, create = false): T {
     function descend(path: string, index: number): T {
       return underDirectory(path, identities[index], (pinned, id) => {
         identities[index] = id;
@@ -77,20 +77,30 @@ export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
     throw error;
   }
 }
-export function createRegisteredFile(
-  eventsDir: string,
-  root: string,
-  filename: string,
-  publish: (path: string) => void,
-) {
-  if (basename(filename) !== filename || !filename.endsWith(".json"))
-    throw new Error("Invalid schedule filename");
-  const enter = pinEventDirectory(eventsDir, root, true);
-  enter((dir) => publish(join(dir, filename)));
-  return bindFile(pinEventDirectory(eventsDir, root), filename);
-}
-export function registeredEventFile(eventsDir: string, filename: string) {
-  return bindFile(pinEventDirectory(eventsDir), filename);
+export function scheduleDirectory(eventsDir: string, rootIdentity: string) {
+  const enter = pinEventDirectory(eventsDir, rootIdentity);
+  function read(name: string) {
+    return bindFile(enter, name);
+  }
+  return {
+    read,
+    list() {
+      try {
+        return enter((dir) =>
+          readdirSync(dir, { withFileTypes: true })
+            .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+            .map((entry) => entry.name),
+        );
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw err;
+      }
+    },
+    publish(name: string, write: () => void) {
+      enter(write, true);
+      return read(name);
+    },
+  };
 }
 function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string) {
   if (basename(filename) !== filename || !filename.endsWith(".json"))
@@ -119,6 +129,8 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
       if (!matches(named)) throw new Error("Schedule record changed");
       return Object.freeze({
         content,
+        size: Number(before.size),
+        mtimeMs: Number(before.mtimeNs) / 1e6,
         registeredTime: new Date(Number(before.mtimeMs)).toISOString(),
         identity: `${before.dev}:${before.ino}:${before.ctimeNs}`,
         current() {

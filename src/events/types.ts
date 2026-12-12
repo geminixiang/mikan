@@ -2,6 +2,16 @@ import type { OfficeAddress } from "../office/types.js";
 
 export type EventPayload = EventFilePayload;
 
+export interface RegisteredEventFile {
+  readonly content: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly registeredTime: string;
+  readonly identity: string;
+  current(): boolean;
+  retire(): void;
+}
+
 export interface EventRecord {
   filename: string;
   payload: EventFilePayload;

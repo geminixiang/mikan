@@ -210,12 +210,11 @@ export function upcomingRuns(schedule: string, timezone: string, count: number):
   }
 }
 
-import { createRegisteredFile, registeredEventFile } from "./registered-file.js";
+import { scheduleDirectory } from "./registered-file.js";
+import type { RegisteredEventFile } from "./types.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWritePrivateFile } from "../file-guards.js";
 import type { Office } from "../office/types.js";
 
 export function officeEventsDir(office: Office): string {
@@ -227,17 +226,17 @@ type PrivateTiming =
   | { text: string; cron: string; timezone: string };
 interface PrivateScheduleFilesOptions {
   stateDir: string;
-  directory(platform: string, office: string): string;
+  officeFor(platform: string, office: string): Office;
   recover(): readonly {
     address: OfficeAddress;
-    record: { filename: string; file: ReturnType<typeof registeredEventFile> };
+    record: { filename: string; file: RegisteredEventFile };
   }[];
 }
 const scheduleKey = (platform: string, office: string, id: string, identity: string) =>
   JSON.stringify([platform, office, id, identity]);
 export function personalScheduleFiles({
   stateDir,
-  directory,
+  officeFor,
   recover,
 }: PrivateScheduleFilesOptions) {
   const root = lstatSync(stateDir, { bigint: true });
@@ -260,8 +259,10 @@ export function personalScheduleFiles({
           personalSchedule: true,
           registrationId,
         }) + "\n";
-      const file = createRegisteredFile(directory(platform, office), rootId, name, (path) =>
-        atomicWritePrivateFile(path, content, true),
+      const boundOffice = officeFor(platform, office);
+      const record = boundOffice.bindScheduleRecord(name);
+      const file = scheduleDirectory(officeEventsDir(boundOffice), rootId).publish(name, () =>
+        record.publish(content, true),
       );
       if (!file.current() || file.content !== content)
         throw new Error("Schedule registration changed");
@@ -306,7 +307,7 @@ export function personalScheduleFiles({
 }
 const issuingEvents = new WeakMap<
   EventRecord,
-  { address: OfficeAddress; registrationId: string; file: ReturnType<typeof registeredEventFile> }
+  { address: OfficeAddress; registrationId: string; file: RegisteredEventFile }
 >();
 export function takeEventRegistration(record: EventRecord) {
   const address = issuingEvents.get(record);
@@ -316,6 +317,7 @@ export function takeEventRegistration(record: EventRecord) {
 export class OfficeEventStore implements EventStore {
   readonly address: OfficeAddress;
   private readonly eventsDir: string;
+  private readonly records: ReturnType<typeof scheduleDirectory>;
 
   constructor(
     private readonly office: Office,
@@ -323,81 +325,68 @@ export class OfficeEventStore implements EventStore {
   ) {
     this.address = office.address;
     this.eventsDir = officeEventsDir(office);
+    const root = lstatSync(office.workspace.stateDir, { bigint: true });
+    this.records = scheduleDirectory(this.eventsDir, `${root.dev}:${root.ino}`);
   }
 
   async create(filename: string, payload: EventPayload): Promise<{ path: string; size: number }> {
     const safeFilename = validateEventFilename(filename);
     this.assertOwnPayload(payload);
-    const filePath = join(this.eventsDir, safeFilename);
-    if (existsSync(filePath)) {
-      throw new Error(`Event ${safeFilename} already exists`);
+    try {
+      return await this.writeRecord(safeFilename, payload, true);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST")
+        throw new Error(`Event ${safeFilename} already exists`, { cause: err });
+      throw err;
     }
-    return this.writeRecord(safeFilename, payload, true);
   }
-
-  async list(): Promise<Array<Omit<EventRecord, "payload"> & { payload: EventPayload | null }>> {
-    if (!existsSync(this.eventsDir)) return [];
-    const entries = await readdir(this.eventsDir, { withFileTypes: true });
-    const events = await Promise.all(
-      entries
-        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-        .map(async (entry) => {
-          try {
-            return await this.read(entry.name);
-          } catch {
-            try {
-              const fileStat = await stat(join(this.eventsDir, entry.name));
-              return {
-                filename: entry.name,
-                payload: null,
-                size: fileStat.size,
-                mtimeMs: fileStat.mtimeMs,
-              };
-            } catch {
-              return null;
-            }
-          }
-        }),
-    );
-    return events
-      .filter((event) => event !== null)
-      .toSorted((a, b) => a.filename.localeCompare(b.filename));
+  async list() {
+    return this.records
+      .list()
+      .toSorted()
+      .map((filename) => {
+        const file = this.records.read(filename);
+        let payload;
+        try {
+          payload = parseEventPayload(file.content, filename);
+        } catch {
+          payload = null;
+        }
+        return { filename, payload, size: file.size, mtimeMs: file.mtimeMs };
+      });
   }
-
-  async read(filename: string): Promise<EventRecord> {
-    const safeFilename = validateEventFilename(filename);
-    const filePath = join(this.eventsDir, safeFilename);
-    if (!existsSync(filePath)) {
-      throw new Error(`Event ${safeFilename} not found in the current office`);
+  private record(filename: string) {
+    const name = validateEventFilename(filename);
+    try {
+      return this.records.read(name);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT")
+        throw new Error(`Event ${name} not found in the current office`, { cause: err });
+      throw err;
     }
-    const [raw, fileStat] = await Promise.all([readFile(filePath, "utf-8"), stat(filePath)]);
+  }
+  async read(filename: string) {
+    const name = validateEventFilename(filename),
+      file = this.record(name);
     return {
-      filename: safeFilename,
-      payload: parseEventPayload(raw, safeFilename),
-      size: fileStat.size,
-      mtimeMs: fileStat.mtimeMs,
+      filename: name,
+      payload: parseEventPayload(file.content, name),
+      size: file.size,
+      mtimeMs: file.mtimeMs,
     };
   }
-
-  async update(filename: string, payload: EventPayload): Promise<{ path: string; size: number }> {
-    const safeFilename = validateEventFilename(filename);
+  async update(filename: string, payload: EventPayload) {
+    const name = validateEventFilename(filename);
     this.assertOwnPayload(payload);
-    if (!existsSync(join(this.eventsDir, safeFilename))) {
-      throw new Error(`Event ${safeFilename} not found in the current office`);
-    }
-    return this.writeRecord(safeFilename, payload);
+    const previous = this.record(name);
+    return this.writeRecord(name, payload, false, previous);
   }
-
-  async delete(filename: string): Promise<void> {
-    const safeFilename = validateEventFilename(filename);
-    const filePath = join(this.eventsDir, safeFilename);
-    if (!existsSync(filePath)) {
-      throw new Error(`Event ${safeFilename} not found in the current office`);
-    }
-    this.scheduler?.cancelRecord(this.address, safeFilename);
-    await rm(filePath, { force: true });
+  async delete(filename: string) {
+    const name = validateEventFilename(filename),
+      file = this.record(name);
+    this.scheduler?.cancelRecord(this.address, name);
+    file.retire();
   }
-
   private assertOwnPayload(payload: EventPayload): void {
     if (
       payload.platform !== this.address.platform ||
@@ -410,23 +399,25 @@ export class OfficeEventStore implements EventStore {
   private async writeRecord(
     safeFilename: string,
     payload: EventPayload,
-    exclusive = false,
+    exclusive: boolean,
+    previous?: RegisteredEventFile,
   ): Promise<{ path: string; size: number }> {
     const stored = Object.freeze({ ...payload });
-    await mkdir(this.eventsDir, { recursive: true, mode: 0o700 });
     const filePath = join(this.eventsDir, safeFilename);
     const registrationId = randomUUID();
     const encoded = JSON.stringify({ ...stored, registrationId }) + "\n";
-    atomicWritePrivateFile(filePath, encoded, exclusive);
-    const file = this.scheduler && registeredEventFile(this.eventsDir, safeFilename);
-    if (file && file.content !== encoded) throw new Error("Schedule registration was replaced");
-    const fileStat = await stat(filePath);
-    if (this.scheduler && file) {
+    const writer = this.office.bindScheduleRecord(safeFilename);
+    const file = this.records.publish(safeFilename, () => {
+      if (previous && !previous.current()) throw new Error("Schedule registration changed");
+      writer.publish(encoded, exclusive);
+    });
+    if (file.content !== encoded) throw new Error("Schedule registration was replaced");
+    if (this.scheduler) {
       const record = Object.freeze({
         filename: safeFilename,
         payload: stored,
-        size: fileStat.size,
-        mtimeMs: fileStat.mtimeMs,
+        size: file.size,
+        mtimeMs: file.mtimeMs,
       });
       issuingEvents.set(record, { address: this.address, registrationId, file });
       try {
@@ -435,6 +426,6 @@ export class OfficeEventStore implements EventStore {
         issuingEvents.delete(record);
       }
     }
-    return { path: filePath, size: fileStat.size };
+    return { path: filePath, size: file.size };
   }
 }
