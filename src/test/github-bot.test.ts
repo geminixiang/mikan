@@ -1,3 +1,9 @@
+import { publicTo } from "./public-fixture.js";
+import { connectOfficeRecords } from "../office/scope.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { noticeTransportRegistry } from "../runtime/registered-notice.js";
+import { EventScheduler } from "../events/scheduler.js";
+import { OfficeEventStore } from "../events/index.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -338,18 +344,30 @@ describe("GithubMessagingBot", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  const webhooks = new WeakMap<
+    GithubMessagingBot,
+    (delivery: GithubWebhookDelivery) => Promise<void>
+  >();
+
   function makeBot(
     overrides: { handler?: MessagingEventHandler; policy?: Partial<GithubPolicy> } = {},
   ) {
-    return new GithubMessagingBot(
+    let webhook: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
+    const bot = new GithubMessagingBot(
       overrides.handler ?? handler,
       {
+        connectPublic: publicTo(overrides.handler ?? handler),
+        installWebhook: (receive) => {
+          webhook = receive;
+        },
         token: AGENT_TOKEN,
         policy: makePolicy(overrides.policy),
         workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
       },
       client,
     );
+    if (webhook) webhooks.set(bot, webhook);
+    return bot;
   }
 
   async function startedBot(
@@ -361,8 +379,11 @@ describe("GithubMessagingBot", () => {
   }
 
   async function deliver(bot: GithubMessagingBot, ...deliveries: GithubWebhookDelivery[]) {
-    for (const delivery of deliveries)
-      await bot.receive({ ...delivery, guid: crypto.randomUUID() });
+    for (const delivery of deliveries) {
+      const received = { ...delivery, guid: crypto.randomUUID() };
+      const webhook = webhooks.get(bot);
+      await (webhook ? webhook(received) : bot.receive(received));
+    }
     await settleQueues();
   }
 
@@ -396,6 +417,58 @@ describe("GithubMessagingBot", () => {
           probe.close();
         }
         expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+  test.each(["restore first", "transport first"] as const)(
+    "restored GitHub notice reaches the native queue once: %s",
+    async (order) => {
+      const workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
+      const office = workspace.office(createOfficeAddress("github", CONVERSATION_ID));
+      office.ensure();
+      const store = new OfficeEventStore(office);
+      await store.create("alarm.json", {
+        type: "immediate",
+        platform: "github",
+        conversationId: CONVERSATION_ID,
+        text: "reminder",
+      });
+      const journal = startTurnJournal(join(workingDir, "notice.sqlite"), connectOfficeRecords);
+      const ports = noticeTransportRegistry(journal);
+      const dispatch = vi.fn(async () => undefined);
+      const scheduler = new EventScheduler(workspace, (lookup) => ports.connect(lookup, dispatch));
+      const bot = new GithubMessagingBot(
+        handler,
+        {
+          connectPublic: publicTo(handler),
+          workspace,
+          token: AGENT_TOKEN,
+          policy: makePolicy(),
+          installNoticeTarget: (bind) => ports.install("github", bind),
+        },
+        client,
+      );
+      const ready = async () => {
+        await bot.start();
+        await ports.ready("github", (lookup) => ports.connect(lookup, dispatch));
+      };
+      try {
+        if (order === "restore first") {
+          scheduler.start();
+          await settleQueues();
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(await store.list()).toHaveLength(1);
+          await ready();
+        } else {
+          await ready();
+          scheduler.start();
+        }
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+        await vi.waitFor(async () => expect(await store.list()).toEqual([]));
+      } finally {
+        scheduler.stop();
+        await bot.stop();
+        journal.close();
       }
     },
   );
@@ -718,28 +791,6 @@ describe("GithubMessagingBot", () => {
       await deliver(bot, commentDelivery("@acme-agent hi"));
       expect(handler.handleEvent).not.toHaveBeenCalled();
     });
-  });
-
-  test("an event that names the conversation's session runs in it", async () => {
-    const bot = await startedBot();
-
-    expect(
-      bot.enqueueEvent({
-        type: "mention",
-        address: createOfficeAddress("github", CONVERSATION_ID),
-        conversationKind: "shared",
-        ts: "job:a1b2c3d4",
-        sessionKey: CONVERSATION_ID,
-        user: "octocat",
-        text: "[job a1b2c3d4 exited 0 after 3s] make",
-      }),
-    ).toBe(true);
-    await settleQueues();
-
-    const [event, , context] = vi.mocked(handler.handleEvent).mock.calls[0]!;
-    expect(event.sessionKey).toBe(CONVERSATION_ID);
-    expect(context.message).toMatchObject({ id: "job:a1b2c3d4", sessionKey: CONVERSATION_ID });
-    expect(context.responder.react).toBeUndefined();
   });
 
   test("a triggered conversation leaves the office without a host-side clone", async () => {

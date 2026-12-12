@@ -1,8 +1,8 @@
 import { isEventRunId } from "../../events/index.js";
 import { isJobRunId } from "../../events/jobs.js";
-import type { ConversationContext } from "../../runtime/types.js";
+import type { ConversationResponder } from "../../runtime/types.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
-import { createEventMessage, persistentTopLevelSessionKey } from "../shared.js";
+import { persistentTopLevelSessionKey } from "../shared.js";
 import { DISCORD_V2_TEXT_LIMIT } from "./components.js";
 import { formatDiscordMarkdown } from "./format.js";
 import type { DiscordEvent, DiscordResponseBot } from "./types.js";
@@ -15,22 +15,16 @@ function isDiscordMessageReference(id: string | undefined): id is string {
   return typeof id === "string" && id !== "" && !isEventRunId(id) && !isJobRunId(id);
 }
 
-export function createDiscordAdapters(
+export function createDiscordResponder(
   event: DiscordEvent,
   bot: DiscordResponseBot,
-): ConversationContext {
+): ConversationResponder {
   const conversationId = event.address.conversationId;
   const channelId = conversationId;
   const threadTargetId = isDiscordMessageReference(event.thread_ts) ? event.thread_ts : undefined;
   const replyTargetId = isDiscordMessageReference(event.ts) ? event.ts : undefined;
 
-  const message = createEventMessage({
-    platform: "discord",
-    event,
-    sessionKey: persistentTopLevelSessionKey(event),
-  });
-
-  const platform = bot.getMessagingInfo();
+  const sessionKey = persistentTopLevelSessionKey(event);
 
   function postFirst(text: string): Promise<string> {
     if (threadTargetId) return bot.postInThread(channelId, threadTargetId, text);
@@ -55,12 +49,12 @@ export function createDiscordAdapters(
       platform: "discord",
       conversationId,
       channelId,
-      messageId: message.id,
-      sessionKey: message.sessionKey,
+      messageId: event.ts,
+      sessionKey,
       responseMessageId: responseId,
       threadTs: threadTargetId,
       replyTargetId,
-      conversationKind: message.conversationKind,
+      conversationKind: event.conversationKind,
     }),
     post: postFirst,
     update: (id, text) => bot.updateMessageRaw(channelId, id, text),
@@ -73,11 +67,11 @@ export function createDiscordAdapters(
     delete: (id) => bot.deleteMessageRaw(channelId, id),
     logBotResponse: (text, id) =>
       bot.logBotResponse(channelId, text, id, undefined, {
-        answer: { replyTo: message.id, sessionKey: message.sessionKey },
+        answer: { replyTo: event.ts, sessionKey },
       }),
     uploadFile: (filePath, title) => bot.uploadFile(channelId, filePath, title),
     react: replyTargetId ? (emoji) => bot.addReaction(channelId, replyTargetId, emoji) : undefined,
   });
 
-  return { address: message.address, message, responder, platform };
+  return responder;
 }

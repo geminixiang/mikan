@@ -1,15 +1,11 @@
 import type {
   PublishedAttachment,
+  ConversationKind,
   ConversationLogMessage,
   OfficeAddress,
   PlatformName,
 } from "../office/types.js";
-import type {
-  MessagingBot,
-  ConversationContext,
-  ConversationEvent,
-  MessagingEventHandler,
-} from "../runtime/types.js";
+import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
 
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import type { PublicInput } from "../runtime/types.js";
@@ -73,12 +69,6 @@ export type ChatResponseErrorReporter = (
   operation: ChatResponseErrorOperation,
   extra?: Record<string, unknown>,
 ) => void;
-
-export interface EventMessageInput {
-  platform: PlatformName;
-  event: ConversationEvent & { userName?: string };
-  sessionKey: string;
-}
 
 export interface RetryOptions {
   isRateLimited: (err: Error) => boolean;
@@ -168,7 +158,7 @@ export interface MagicWordIntakeOptions {
   scopeFallback: "top-level" | "always" | "never";
 }
 
-export interface MessageIntakeOptions<TEvent extends ConversationEvent> {
+export interface MessageIntakeOptions<TEvent extends NativeEvent> {
   eventBase: TEvent;
   addressed: boolean;
   magicWord: MagicWordIntakeOptions;
@@ -181,7 +171,6 @@ export interface MessageIntakeOptions<TEvent extends ConversationEvent> {
   react?: (emoji: string) => Promise<void>;
   handler: MessagingEventHandler;
   bot: MessagingBot;
-  createContext: (event: TEvent) => ConversationContext;
   commitPublic?: () => Promise<void>;
   deferAttachmentsUntilRun?: boolean;
 }
@@ -191,4 +180,17 @@ export interface MarkdownTable {
   rows: string[][];
   startLine: number;
   endLine: number;
+}
+
+export interface NativeEvent {
+  type: string;
+  address: OfficeAddress;
+  conversationKind: ConversationKind;
+  ts: string;
+  thread_ts?: string;
+  sessionKey?: string;
+  user: string;
+  userName?: string;
+  text: string;
+  attachments?: PublishedAttachment[];
 }

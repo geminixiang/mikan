@@ -18,8 +18,6 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 import type {
-  ConversationContext,
-  ConversationEvent,
   MessagingEventHandler,
   ConversationResponder,
   MessagingBot,
@@ -37,12 +35,8 @@ import type {
 } from "./types.js";
 import * as log from "../../log.js";
 import { createOfficeAddress } from "../../office/index.js";
-import {
-  createConversationEvent,
-  createConversationMessage,
-} from "../../runtime/conversation-input.js";
 import type { Workspace } from "../../office/types.js";
-import { resolveChatSessionKey, withScheduledEventSession } from "../../sessions/session-key.js";
+import { resolveChatSessionKey } from "../../sessions/session-key.js";
 import { formatNothingRunning } from "../messages.js";
 import {
   MessagingQueueMap,
@@ -56,7 +50,7 @@ import {
 import type { IncomingAttachment } from "../../office/types.js";
 import { COMMAND_MANIFEST, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
-import { createDiscordAdapters } from "./context.js";
+import { createDiscordResponder } from "./context.js";
 import { errorMessage } from "../../unknown-values.js";
 
 function discordIsRateLimited(err: Error): boolean {
@@ -86,6 +80,15 @@ export class DiscordMessagingBot implements MessagingBot {
 
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
+    options.installNoticeTarget?.(
+      this.queues.noticeTarget({
+        platform: "discord",
+        closed: () => this.stopped,
+        kind: this.conversationKindOf.bind(this),
+        post: this.postMessage.bind(this),
+        postInThread: this.postInThread.bind(this),
+      }),
+    );
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("discord", options.connectPublic, () => this.botUserId)
       : undefined;
@@ -208,15 +211,6 @@ export class DiscordMessagingBot implements MessagingBot {
 
   conversationKindOf(conversationId: string): ConversationKind {
     return conversationId.startsWith("DM") ? "direct" : "shared";
-  }
-
-  enqueueEvent(scheduled: ConversationEvent): boolean {
-    if (this.stopped) return false;
-    const event = withScheduledEventSession(scheduled);
-    return this.queues.get(event.address.conversationId).offerEvent(event, () => {
-      const context = createDiscordAdapters(event as DiscordEvent, this);
-      return this.handler.handleEvent(event, this, context);
-    });
   }
 
   getMessagingInfo(): MessagingInfo {
@@ -413,24 +407,9 @@ export class DiscordMessagingBot implements MessagingBot {
     commandText: string,
     sessionKey: string,
     conversationId: string,
-  ): ConversationContext {
+  ): ConversationResponder {
     const isDM = !interaction.inGuild();
-    const userId = interaction.user.id;
-    const userName = interaction.user.username;
-    const platform = this.getMessagingInfo();
     const shouldUseEphemeral = !isDM;
-
-    const message = createConversationMessage({
-      platform: "discord",
-      conversationId,
-      id: interaction.id,
-      sessionKey,
-      conversationKind: isDM ? "direct" : "shared",
-      userId,
-      userName,
-      text: commandText,
-      attachments: [],
-    });
 
     const respondPrivately = async (text: string, replace = false): Promise<void> => {
       if (interaction.replied || interaction.deferred) {
@@ -467,7 +446,7 @@ export class DiscordMessagingBot implements MessagingBot {
       deleteResponse: async () => {},
     };
 
-    return { address: message.address, message, responder, platform };
+    return responder;
   }
 
   private setupEventHandlers(): void {
@@ -521,7 +500,7 @@ export class DiscordMessagingBot implements MessagingBot {
       isMessagingBot: false,
     });
 
-    const context = this.createSlashCommandAdapters(
+    const responder = this.createSlashCommandAdapters(
       interaction,
       commandText,
       sessionKey,
@@ -536,41 +515,27 @@ export class DiscordMessagingBot implements MessagingBot {
             stopTarget,
             this,
           );
-          await context.responder.respond("Stopped the current conversation.");
+          await responder.respond("Stopped the current conversation.");
         } else {
-          await context.responder.respond(formatNothingRunning("discord"));
+          await responder.respond(formatNothingRunning("discord"));
         }
         return;
       }
 
-      const event = createConversationEvent({
-        platform: "discord",
-        type: "dm",
-        conversationId,
-        conversationKind: isDM ? "direct" : "shared",
-        ts: interaction.id,
-        thread_ts: threadTs,
-        sessionKey,
-        user: interaction.user.id,
-        text: commandText,
-        attachments: [],
-      });
-
       const commit = this.#publicReceipt?.({
         conversation: conversationId,
         thread: threadTs,
-        kind: event.conversationKind,
-        type: event.type,
+        kind: isDM ? "direct" : "shared",
+        type: "dm",
         occurrence: interaction.id,
         nativeId: interaction.id,
         actor: interaction.user.id,
         text: commandText,
         materialize: async () => [],
-        responder: context.responder,
+        responder,
         bot: this,
       });
       if (commit) await commit();
-      else await this.handler.handleEvent(event, this, context);
     } catch (err) {
       log.logWarning("Discord slash command error", errorMessage(err));
       if (!interaction.replied && !interaction.deferred) {
@@ -673,10 +638,9 @@ export class DiscordMessagingBot implements MessagingBot {
 
     const cleanedText = this.stripMessagingBotMention(msg.content);
 
-    const eventBase = createConversationEvent({
-      platform: "discord",
+    const eventBase: DiscordEvent = {
       type: isDM ? "dm" : "mention",
-      conversationId,
+      address: createOfficeAddress("discord", conversationId),
       conversationKind,
       ts: msgId,
       thread_ts: threadTs,
@@ -684,7 +648,7 @@ export class DiscordMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: cleanedText,
-    }) as DiscordEvent;
+    };
     if (isDM && (await this.#submitDirect(msg, threadTs))) return;
     let files: ReturnType<typeof this.processAttachments> | undefined;
     const materialize = () => (files ??= this.processAttachments(conversationId, msg.attachments));
@@ -700,7 +664,7 @@ export class DiscordMessagingBot implements MessagingBot {
         actorName: userName,
         text: cleanedText,
         materialize,
-        responder: createDiscordAdapters(eventBase, this).responder,
+        responder: createDiscordResponder(eventBase, this),
         bot: this,
       }),
       eventBase,
@@ -725,7 +689,6 @@ export class DiscordMessagingBot implements MessagingBot {
       },
       handler: this.handler,
       bot: this,
-      createContext: (event) => createDiscordAdapters(event, this),
     });
   }
 

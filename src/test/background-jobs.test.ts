@@ -1,3 +1,4 @@
+import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import {
   mkdirSync,
   mkdtempSync,
@@ -15,7 +16,7 @@ import { BackgroundJobs, isJobRunId, jobRunId, type JobContainers } from "../eve
 import type { BackgroundJobStart } from "../events/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
-import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import type { NativeEvent } from "../adapters/types.js";
 
 let dir: string;
 let now: number;
@@ -40,8 +41,8 @@ function office(conversationId = "D1"): Office {
 }
 
 function world(options: { limitMs?: number } = {}) {
-  const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
-  const bot: MessagingBot = {
+  const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
+  const bot: NoticeBot = {
     start: async () => {},
     stop: async () => {},
     postMessage: async () => "1",
@@ -57,7 +58,7 @@ function world(options: { limitMs?: number } = {}) {
   } satisfies JobContainers;
   const jobs = new BackgroundJobs(
     createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") }),
-    { slack: bot },
+    observeNotices({ slack: bot }),
     { containers, limitMs: options.limitMs, now: () => now },
   );
   return { jobs, enqueueEvent, containers, released };
@@ -141,21 +142,21 @@ describe("BackgroundJobs", () => {
       }),
     );
 
-    jobs.poll();
+    await jobs.poll();
     expect(enqueueEvent).not.toHaveBeenCalled();
     expect(released).toEqual([]);
 
     finish(own, "a1", 3, "line one\nline two\n", now + 65_000);
     now += 66_000;
-    jobs.poll();
-    jobs.poll();
+    await jobs.poll();
+    await jobs.poll();
 
     expect(enqueueEvent).toHaveBeenCalledTimes(1);
     expect(enqueueEvent.mock.calls[0]![0]).toEqual({
       type: "mention",
       address: own.address,
       conversationKind: "shared",
-      user: "U1",
+      user: "JOB",
       ts: "job:a1",
       thread_ts: "100.1",
       sessionKey: "C1:100.1",
@@ -177,10 +178,10 @@ describe("BackgroundJobs", () => {
     finish(own, "a1", 0, "ok\n");
     enqueueEvent.mockReturnValueOnce(false);
 
-    jobs.poll();
+    await jobs.poll();
     expect(records(own)[0]).toMatchObject({ delivered: false });
-    jobs.poll();
-    jobs.poll();
+    await jobs.poll();
+    await jobs.poll();
 
     expect(enqueueEvent).toHaveBeenCalledTimes(2);
     expect(records(own)[0]).toMatchObject({ delivered: true });
@@ -193,11 +194,11 @@ describe("BackgroundJobs", () => {
     jobDir(own, "a1");
 
     now += 59_000;
-    jobs.poll();
+    await jobs.poll();
     expect(containers.exec).not.toHaveBeenCalled();
 
     now += 1000;
-    jobs.poll();
+    await jobs.poll();
     expect(containers.exec).toHaveBeenCalledExactlyOnceWith(own.key, [
       "sh",
       "-c",
@@ -206,7 +207,7 @@ describe("BackgroundJobs", () => {
       `/workspace/${own.key}/.jobs/a1/pid`,
     ]);
     finish(own, "a1", 143);
-    jobs.poll();
+    await jobs.poll();
 
     expect(enqueueEvent).toHaveBeenCalledTimes(1);
     expect(enqueueEvent.mock.calls[0]![0].text).toMatch(
@@ -221,8 +222,8 @@ describe("BackgroundJobs", () => {
     jobs.register(own, start(own, "a1"));
     writeFileSync(join(jobDir(own, "a1"), "stop"), "");
 
-    jobs.poll();
-    jobs.poll();
+    await jobs.poll();
+    await jobs.poll();
     expect(containers.exec).toHaveBeenCalledExactlyOnceWith(own.key, [
       "sh",
       "-c",
@@ -233,7 +234,7 @@ describe("BackgroundJobs", () => {
     expect(enqueueEvent).not.toHaveBeenCalled();
 
     finish(own, "a1", 143);
-    jobs.poll();
+    await jobs.poll();
     expect(enqueueEvent.mock.calls[0]![0].text).toMatch(/^\[job a1 exited 143 /);
   });
 
@@ -244,16 +245,16 @@ describe("BackgroundJobs", () => {
     jobs.register(own, start(own, "a1"));
     writeFileSync(join(jobDir(own, "a1"), "stop"), "");
 
-    jobs.poll();
-    await vi.waitFor(() => {
-      jobs.poll();
+    await jobs.poll();
+    await vi.waitFor(async () => {
+      await jobs.poll();
       expect(containers.exec).toHaveBeenCalledTimes(2);
     });
-    jobs.poll();
+    await jobs.poll();
     expect(containers.exec).toHaveBeenCalledTimes(2);
 
     finish(own, "a1", 143);
-    jobs.poll();
+    await jobs.poll();
     expect(enqueueEvent).toHaveBeenCalledTimes(1);
   });
 
@@ -264,10 +265,10 @@ describe("BackgroundJobs", () => {
     jobs.register(own, start(own, "a1"));
     writeFileSync(join(jobDir(own, "a1"), "stop"), "");
 
-    jobs.poll();
+    await jobs.poll();
     expect(containers.exec).toHaveBeenCalledTimes(1);
     finish(own, "a1", 0);
-    jobs.poll();
+    await jobs.poll();
 
     expect(containers.exec).toHaveBeenCalledTimes(1);
     expect(enqueueEvent.mock.calls[0]![0].text).toMatch(/^\[job a1 exited 0 /);
@@ -280,7 +281,7 @@ describe("BackgroundJobs", () => {
     jobs.register(own, start(own, "a1"));
     now += 1000;
 
-    jobs.poll();
+    await jobs.poll();
 
     expect(enqueueEvent).toHaveBeenCalledTimes(1);
   });
@@ -290,10 +291,10 @@ describe("BackgroundJobs", () => {
     const { jobs, enqueueEvent } = world();
     jobs.register(own, start(own, "a1"));
     now += 2 * 60 * 60 * 1000 - 1;
-    jobs.poll();
+    await jobs.poll();
     expect(enqueueEvent).not.toHaveBeenCalled();
     now += 1;
-    jobs.poll();
+    await jobs.poll();
     expect(enqueueEvent.mock.calls[0]![0].text).toContain("the 2h 0m limit");
   });
 
@@ -306,7 +307,7 @@ describe("BackgroundJobs", () => {
       before.jobs.register(own, start(own, "done1"));
       before.jobs.register(other, start(other, "told1", { sessionKey: "D2" }));
       finish(other, "told1", 0);
-      before.jobs.poll();
+      await before.jobs.poll();
       expect(before.enqueueEvent).toHaveBeenCalledTimes(1);
       finish(own, "done1", 1, "failed while down\n");
 
@@ -315,8 +316,8 @@ describe("BackgroundJobs", () => {
       expect(after.containers.retain.mock.calls).toEqual([[own.key], [own.key]]);
       expect(after.enqueueEvent).not.toHaveBeenCalled();
 
-      after.jobs.poll();
-      after.jobs.poll();
+      await after.jobs.poll();
+      await after.jobs.poll();
       expect(after.enqueueEvent).toHaveBeenCalledTimes(1);
       expect(after.enqueueEvent.mock.calls[0]![0]).toMatchObject({
         ts: "job:done1",
@@ -325,7 +326,7 @@ describe("BackgroundJobs", () => {
       expect(after.released).toEqual([own.key]);
 
       finish(own, "run1", 0);
-      after.jobs.poll();
+      await after.jobs.poll();
       expect(after.enqueueEvent).toHaveBeenCalledTimes(2);
     });
 
@@ -340,7 +341,7 @@ describe("BackgroundJobs", () => {
 
       const after = world();
       after.jobs.restore();
-      after.jobs.poll();
+      await after.jobs.poll();
 
       expect(after.enqueueEvent).toHaveBeenCalledTimes(1);
     });
@@ -352,7 +353,7 @@ describe("BackgroundJobs", () => {
     jobs.register(own, start(own, "a1"));
     jobs.forget(own, "a1");
     now += 5000;
-    jobs.poll();
+    await jobs.poll();
 
     expect(records(own)).toEqual([]);
     expect(released).toEqual([own.key]);
@@ -364,7 +365,7 @@ describe("BackgroundJobs", () => {
     const { jobs } = world();
     jobs.register(own, start(own, "old1"));
     finish(own, "old1", 0);
-    jobs.poll();
+    await jobs.poll();
     now += 7 * 24 * 60 * 60 * 1000 + 1;
     jobs.register(own, start(own, "new1"));
 
@@ -380,7 +381,7 @@ describe("BackgroundJobs", () => {
       jobs.register(own, start(own, "a1"));
       symlinkSync(outside, join(jobDir(own, "a1"), "exit"));
 
-      jobs.poll();
+      await jobs.poll();
 
       expect(enqueueEvent).not.toHaveBeenCalled();
     });
@@ -391,7 +392,7 @@ describe("BackgroundJobs", () => {
       jobs.register(own, start(own, "a1"));
       finish(own, "a1", 0, "PRINTED BY THE JOB\n");
 
-      jobs.poll();
+      await jobs.poll();
 
       expect(enqueueEvent.mock.calls[0]![0].text).not.toContain("PRINTED BY THE JOB");
     });
@@ -406,7 +407,7 @@ describe("BackgroundJobs", () => {
       jobs.register(own, start(own, "a1"));
       mkdirSync(join(own.dir, ".jobs"));
       symlinkSync(outside, join(own.dir, ".jobs", "a1"));
-      jobs.poll();
+      await jobs.poll();
       expect(enqueueEvent).not.toHaveBeenCalled();
 
       const second = office("D2");
@@ -414,7 +415,7 @@ describe("BackgroundJobs", () => {
       mkdirSync(join(outside, "b2"));
       writeFileSync(join(outside, "b2", "exit"), "0\n");
       symlinkSync(outside, join(second.dir, ".jobs"));
-      jobs.poll();
+      await jobs.poll();
       expect(enqueueEvent).not.toHaveBeenCalled();
     });
 
@@ -433,7 +434,7 @@ describe("BackgroundJobs", () => {
       jobs.register(own, start(own, "e5"));
       mkdirSync(join(jobDir(own, "e5"), "exit"));
 
-      jobs.poll();
+      await jobs.poll();
 
       expect(enqueueEvent).not.toHaveBeenCalled();
     });

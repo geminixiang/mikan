@@ -15,13 +15,9 @@ import type {
 } from "./types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import MarkdownIt from "markdown-it";
-import type { ConversationResponder, ConversationContext } from "../../../runtime/types.js";
+import type { ConversationResponder } from "../../../runtime/types.js";
 import type { SessionViewTokenCreateOptions } from "../../../harness/types.js";
 import { createOfficeAddress } from "../../../office/index.js";
-import {
-  createConversationEvent,
-  createConversationMessage,
-} from "../../../runtime/conversation-input.js";
 import * as log from "../../../log.js";
 import {
   escapeHtml,
@@ -34,7 +30,7 @@ import { PRODUCT_NAME } from "../../messages.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { createHash } from "node:crypto";
 import { connectPublicListener } from "../../public-occurrence.js";
-import { isThreadSessionKey, threadSuffixOf } from "../../../sessions/session-key.js";
+import { threadSuffixOf } from "../../../sessions/session-key.js";
 
 const SESSION_VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -638,37 +634,6 @@ async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Pr
     platformInfo.users.find((user) => user.id === entry.platformUserId)?.displayName ||
     "unknown";
   const responder = createSilentResponder();
-  const event = createConversationEvent({
-    platform: entry.platform,
-    type: "session_view",
-    conversationId: entry.conversationId,
-    conversationKind,
-    ts,
-    user: entry.platformUserId,
-    text,
-    attachments: [],
-    sessionKey: activeSessionKey,
-    thread_ts: isThreadSessionKey(activeSessionKey) ? threadSuffixOf(activeSessionKey)! : undefined,
-  });
-  const message = createConversationMessage({
-    platform: entry.platform,
-    conversationId: entry.conversationId,
-    id: ts,
-    sessionKey: activeSessionKey,
-    conversationKind,
-    userId: entry.platformUserId,
-    userName: platformUserName,
-    text,
-    attachments: [],
-    threadTs: event.thread_ts,
-  });
-  const context: ConversationContext = {
-    address: event.address,
-    message,
-    responder,
-    platform: { ...platformInfo, diagnostics: { showUsageSummary: false } },
-  };
-
   const commit =
     interactive.connectPublic &&
     connectPublicListener(
@@ -689,7 +654,11 @@ async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Pr
       responder,
       bot,
     });
-  void (commit ? commit() : interactive.handler.handleEvent(event, bot, context)).catch((error) => {
+  if (!commit) {
+    json(res, 503, { ok: false, error: "Session view messages are unavailable." });
+    return;
+  }
+  void commit().catch((error) => {
     log.logWarning(`[${entry.conversationId}] Session view message failed`, errorMessage(error));
     reportUserFacingError(error, {
       domain: "session_view",

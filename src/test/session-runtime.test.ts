@@ -163,7 +163,6 @@ const bot: MessagingBot = {
   stop: vi.fn().mockResolvedValue(undefined),
   postMessage: vi.fn().mockResolvedValue("TS"),
   updateMessage: vi.fn().mockResolvedValue(undefined),
-  enqueueEvent: vi.fn().mockReturnValue(true),
   conversationKindOf: () => "shared",
   getMessagingInfo: vi.fn().mockReturnValue(testPlatform),
 };

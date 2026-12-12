@@ -16,8 +16,8 @@ const fixedSleepBudget: Record<string, Budget> = {
     reason: "shows a second run has not started while the first holds the session",
   },
   "src/test/slack-bot.test.ts": {
-    count: 3,
-    reason: "two windows show a redelivery and a history read start nothing more; one loop yields",
+    count: 2,
+    reason: "two windows show a redelivery and a history read start nothing more",
   },
   "src/test/slack-input-pipeline.test.ts": {
     count: 3,

@@ -31,7 +31,6 @@ function fakeBot(overrides: Partial<MessagingBot> = {}): MessagingBot {
     stop: vi.fn(async () => {}),
     postMessage: vi.fn(async () => "ts-1"),
     updateMessage: vi.fn(async () => {}),
-    enqueueEvent: vi.fn(() => true),
     conversationKindOf: () => "shared",
     getMessagingInfo: () => ({ name: "slack", formattingGuide: "", channels: [], users: [] }),
     ...overrides,

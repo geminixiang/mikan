@@ -1,10 +1,10 @@
+import { publicTo } from "./public-fixture.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Collection, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createWorkspace } from "../office/index.js";
-import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type { DiscordClient } from "../adapters/discord/types.js";
@@ -131,6 +131,7 @@ afterEach(() => {
 
 function slackBot(socket: SlackSocketConnection = fakeSlackSocket()): SlackMessagingBot {
   return new SlackMessagingBot(fakeHandler(), {
+    connectPublic: publicTo(fakeHandler()),
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace,
@@ -139,17 +140,28 @@ function slackBot(socket: SlackSocketConnection = fakeSlackSocket()): SlackMessa
 }
 
 function discordBot(client: DiscordClient = fakeDiscordClient()): DiscordMessagingBot {
-  return new DiscordMessagingBot(fakeHandler(), { token: "discord-test", workspace, client });
+  return new DiscordMessagingBot(fakeHandler(), {
+    connectPublic: publicTo(fakeHandler()),
+    token: "discord-test",
+    workspace,
+    client,
+  });
 }
 
 function telegramBot(client: TelegramClient = fakeTelegramClient()): TelegramMessagingBot {
-  return new TelegramMessagingBot(fakeHandler(), { token: "telegram-test", workspace, client });
+  return new TelegramMessagingBot(fakeHandler(), {
+    connectPublic: publicTo(fakeHandler()),
+    token: "telegram-test",
+    workspace,
+    client,
+  });
 }
 
 function githubBot(client: GithubApi = fakeGithubApi()): GithubMessagingBot {
   return new GithubMessagingBot(
     fakeHandler(),
     {
+      connectPublic: publicTo(fakeHandler()),
       token: "agent-token",
       policy: {
         repos: ["octo/widgets"],
@@ -214,23 +226,6 @@ describe("MessagingEventQueue.close", () => {
 });
 
 describe("platform stop intake", () => {
-  test("rejects scheduled events after every adapter is stopped", async () => {
-    const event = createConversationEvent({
-      platform: "slack",
-      type: "mention",
-      conversationId: "C1",
-      conversationKind: "shared",
-      user: "EVENT",
-      text: "late event",
-      ts: "event:late",
-    });
-    const bots = [slackBot(), discordBot(), telegramBot(), githubBot()];
-
-    for (const bot of bots) await bot.stop();
-
-    for (const bot of bots) expect(bot.enqueueEvent(event)).toBe(false);
-  });
-
   test("disconnects Slack Socket Mode", async () => {
     const disconnect = vi.fn(async () => {});
     const bot = slackBot(fakeSlackSocket(disconnect));

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, vi, onTestFinished } from "vitest";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
@@ -32,7 +33,7 @@ test.each(["live", "recovered", "terminal failure"] as const)(
     const sent: { channel: string; thread_ts?: string; text?: string }[] = [];
     const seen: boolean[] = [];
     async function boot() {
-      const journal = startTurnJournal(path);
+      const journal = startTurnJournal(path, connectOfficeRecords);
       journals.push(journal);
       let receive!: (args: SlackSocketEventArgs) => unknown;
       let commit!: () => Promise<void>;
@@ -79,6 +80,11 @@ test.each(["live", "recovered", "terminal failure"] as const)(
           commit = fn;
         },
         consume: async (_input, run) => {
+          expect(run.officeView()).toEqual({
+            address: { platform: "slack", conversationId: "D" },
+            kind: "direct",
+          });
+          expect(run.workspaceProjection()).toBe(run.workspaceProjection());
           isCurrent = run.current;
           consume(run.recovered);
           if (mode === "terminal failure") throw new Error("Pi execution failed");

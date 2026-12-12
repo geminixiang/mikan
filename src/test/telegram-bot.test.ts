@@ -1,3 +1,4 @@
+import { publicTo } from "./public-fixture.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +23,7 @@ import { conversationIdOf } from "../sessions/session-key.js";
 
 import { receiptProbe } from "./native-receipt-probe.js";
 import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
-import { createTelegramAdapters } from "../adapters/telegram/context.js";
+import { createTelegramResponder } from "../adapters/telegram/context.js";
 import {
   suggestedReplyKeyboard,
   tappedSuggestedReplyOf,
@@ -115,6 +116,7 @@ class FakeTelegramClient implements TelegramClient {
   private readonly commands = new Map<string, TelegramUpdateHandler>();
   private messageHandler: TelegramUpdateHandler | undefined;
   private callbackQueryHandler: TelegramUpdateHandler | undefined;
+  private nextUpdateId = 1000;
 
   constructor(api: Partial<TelegramApi> = {}) {
     this.api = {
@@ -151,21 +153,30 @@ class FakeTelegramClient implements TelegramClient {
 
   deliverCallbackQuery(callbackQuery: CallbackQuery): Promise<void> {
     if (!this.callbackQueryHandler) throw new Error("callback query handler not installed");
-    return this.callbackQueryHandler({ message: undefined, callbackQuery });
+    return this.callbackQueryHandler({
+      message: undefined,
+      callbackQuery,
+      update: { update_id: this.nextUpdateId++ },
+    });
   }
 
   deliverCommand(command: string, message: Message | undefined): Promise<void> {
     const handler = this.commands.get(command);
     if (!handler) throw new Error(`${command} handler not installed`);
-    return handler({ message, callbackQuery: undefined });
+    return handler({
+      message,
+      callbackQuery: undefined,
+      update: { update_id: this.nextUpdateId++ },
+    });
   }
 
-  deliverMessage(message: Message | undefined, update_id?: number): Promise<void> {
+  deliverMessage(message: Message | undefined, update_id?: number | null): Promise<void> {
     if (!this.messageHandler) throw new Error("message handler not installed");
+    const id = update_id === undefined ? this.nextUpdateId++ : update_id;
     const ctx = {
       message,
       callbackQuery: undefined,
-      update: update_id === undefined ? undefined : { update_id },
+      update: id === null ? undefined : { update_id: id },
     };
     return this.messageHandler(ctx);
   }
@@ -182,7 +193,12 @@ async function startBot(
   api: Partial<TelegramApi> = {},
 ): Promise<StartedTelegramBot> {
   const client = new FakeTelegramClient(api);
-  const bot = new TelegramMessagingBot(handler, { token: "T", workspace, client });
+  const bot = new TelegramMessagingBot(handler, {
+    connectPublic: publicTo(handler),
+    token: "T",
+    workspace,
+    client,
+  });
   await bot.start();
   return { bot, client };
 }
@@ -243,6 +259,7 @@ describe("TelegramMessagingBot verified intake", () => {
     const probe = receiptProbe(workingDir);
     const client = new FakeTelegramClient({});
     const bot = new TelegramMessagingBot(handler, {
+      connectPublic: publicTo(handler),
       token: "T",
       workspace: createWorkspace({ root: workingDir, stateDir: workingDir }),
       client,
@@ -317,7 +334,7 @@ describe("TelegramMessagingBot message context", () => {
 
   test("native restart replay of a Telegram update", async () => {
     const handler = makeHandler();
-    for (const update_id of [15, 15, undefined]) {
+    for (const update_id of [15, 15, null]) {
       const probe = replayProbe(workingDir, handler),
         client = new FakeTelegramClient({});
       const bot = new TelegramMessagingBot(handler, {
@@ -329,7 +346,7 @@ describe("TelegramMessagingBot message context", () => {
       try {
         await bot.start();
         await client.deliverMessage(
-          makeMessage({ message_id: update_id === undefined ? 101 : 100 }),
+          makeMessage({ message_id: update_id === null ? 101 : 100 }),
           update_id,
         );
       } finally {
@@ -557,6 +574,7 @@ describe("TelegramMessagingBot startup", () => {
     client.start = () => Promise.reject(failure);
     const onPollingFailure = vi.fn();
     const bot = new TelegramMessagingBot(makeHandler(), {
+      connectPublic: publicTo(makeHandler()),
       token: "T",
       workspace,
       client,
@@ -577,6 +595,7 @@ describe("TelegramMessagingBot startup", () => {
       });
     const onPollingFailure = vi.fn();
     const bot = new TelegramMessagingBot(makeHandler(), {
+      connectPublic: publicTo(makeHandler()),
       token: "T",
       workspace,
       client,
@@ -614,6 +633,7 @@ describe("TelegramMessagingBot attachments", () => {
       file_path: `files/${fileId}`,
     }));
     const bot = new TelegramMessagingBot(makeHandler(), {
+      connectPublic: publicTo(makeHandler()),
       token: "TEST_TOKEN",
       workspace,
       client: new FakeTelegramClient({ getFile }),
@@ -657,6 +677,7 @@ describe("TelegramMessagingBot attachments", () => {
       file_path: "photos/file_123.jpg",
     }));
     const bot = new TelegramMessagingBot(makeHandler(), {
+      connectPublic: publicTo(makeHandler()),
       token: "TEST_TOKEN",
       workspace,
       client: new FakeTelegramClient({ getFile }),
@@ -690,85 +711,6 @@ describe("TelegramMessagingBot attachments", () => {
   });
 });
 
-describe("TelegramMessagingBot scheduled events", () => {
-  let workingDir: string;
-  let workspace: Workspace;
-
-  beforeEach(() => {
-    workingDir = join(tmpdir(), `mikan-telegram-events-${Date.now()}`);
-    mkdirSync(workingDir, { recursive: true });
-    workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
-  });
-
-  afterEach(() => {
-    if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
-  });
-
-  test.each(["direct", "shared"] as const)(
-    "each fire of a %s chat's event runs in its own new session",
-    async (conversationKind) => {
-      const handler = makeHandler();
-      const { bot } = await startBot(handler, workspace);
-      const fire = () =>
-        bot.enqueueEvent(
-          createConversationEvent({
-            platform: "telegram",
-            type: "mention",
-            conversationId: "123",
-            conversationKind,
-            user: "EVENT",
-            text: "daily task",
-            ts: "event:periodic-1",
-          }),
-        );
-
-      fire();
-      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-      fire();
-      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(2));
-
-      const keys = vi
-        .mocked(handler.handleEvent)
-        .mock.calls.map(([, , context]) => context.message.sessionKey);
-      expect(keys[0]).not.toBe("123");
-      expect(conversationIdOf(keys[0]!)).toBe("123");
-      expect(keys[1]).not.toBe(keys[0]);
-    },
-  );
-  test.each([
-    { name: "a private chat", conversationId: "123", sessionKey: "123", thread: undefined },
-    { name: "a group reply chain", conversationId: "-100", sessionKey: "-100:55", thread: "55" },
-  ])("an event that names a session runs in that session: $name", async (target) => {
-    const handler = makeHandler();
-    const { bot } = await startBot(handler, workspace);
-
-    expect(
-      bot.enqueueEvent(
-        createConversationEvent({
-          platform: "telegram",
-          type: "mention",
-          conversationId: target.conversationId,
-          conversationKind: target.thread ? "shared" : "direct",
-          user: "U1",
-          text: "[job a1b2c3d4 exited 0 after 3s] make",
-          ts: "job:a1b2c3d4",
-          thread_ts: target.thread,
-          sessionKey: target.sessionKey,
-        }),
-      ),
-    ).toBe(true);
-
-    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-    const [event, , context] = vi.mocked(handler.handleEvent).mock.calls[0]!;
-    expect(event.sessionKey).toBe(target.sessionKey);
-    expect(context.message).toMatchObject({
-      id: "job:a1b2c3d4",
-      sessionKey: target.sessionKey,
-      threadTs: target.thread,
-    });
-  });
-});
-
 function tapOn(chat: Chat, keyboard: InlineKeyboardMarkup, row: number, from: User): CallbackQuery {
   const button = keyboard.inline_keyboard[row]?.[0];
   if (!button || !("callback_data" in button)) throw new Error(`no button in row ${row}`);
@@ -777,7 +719,13 @@ function tapOn(chat: Chat, keyboard: InlineKeyboardMarkup, row: number, from: Us
     from,
     chat_instance: "1",
     data: button.callback_data,
-    message: { message_id: 500, date: 1, chat, reply_markup: keyboard },
+    message: {
+      message_id: 500,
+      date: 1,
+      chat,
+      reply_markup: keyboard,
+      reply_to_message: { message_id: 41, date: 1, chat, reply_to_message: undefined },
+    },
   };
 }
 
@@ -839,10 +787,10 @@ describe("Telegram suggested replies", () => {
       user: "7",
       text: "draft",
     });
-    const { responder } = createTelegramAdapters(event as never, bot);
+    const responder = createTelegramResponder(event as never, bot);
 
     await responder.replaceResponse("Draft.", { final: true, suggestions: ["Make it shorter"] });
-    await createTelegramAdapters(event as never, bot).responder.replaceResponse("Plain.", {
+    await createTelegramResponder(event as never, bot).replaceResponse("Plain.", {
       final: true,
     });
     await bot.stop();
@@ -861,7 +809,7 @@ describe("Telegram suggested replies", () => {
     ]);
   });
 
-  test("a tap in a group becomes the tapping person's message in the reply's session", async () => {
+  test("a tap in a group becomes the tapping person's message in the session it natively replies in", async () => {
     const answerCallbackQuery = vi.fn().mockResolvedValue(true);
     const editMessageReplyMarkup = vi.fn().mockResolvedValue(true);
     const handler = makeHandler();
@@ -881,7 +829,7 @@ describe("Telegram suggested replies", () => {
       user: "8",
       conversationKind: "shared",
       sessionKey: "-100123:41",
-      thread_ts: "500",
+      thread_ts: "41",
     });
     expect(answerCallbackQuery).toHaveBeenCalledWith("cb-1");
     expect(editMessageReplyMarkup).toHaveBeenCalledWith(-100123, 500, {

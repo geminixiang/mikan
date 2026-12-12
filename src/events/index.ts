@@ -21,6 +21,7 @@ export const EventTypeSchema = Type.Union([
 ]);
 
 const EventFileSchema = Type.Object({
+  registrationId: Type.Optional(Type.String({ minLength: 1 })),
   type: Type.Optional(EventTypeSchema),
   platform: Type.Optional(Type.String()),
   conversationId: Type.Optional(Type.String()),
@@ -107,11 +108,17 @@ export function eventRunName(id: string): string | undefined {
 }
 
 export function parseEventPayload(content: string, filename: string): EventFilePayload {
+  return parseStoredEvent(content, filename).payload;
+}
+export function parseStoredEvent(content: string, filename: string) {
   const data: EventFileData = parseJsonSchemaValue(content, EventFileSchema, (detail, kind) =>
     kind === "shape"
       ? `Expected top-level JSON object in ${filename}`
       : `Malformed event file ${filename}: ${detail}`,
   );
+  return { registrationId: data.registrationId, payload: normalizeEvent(data, filename) };
+}
+function normalizeEvent(data: EventFileData, filename: string): EventFilePayload {
   const { type, conversationId, text } = data;
 
   if (!type || !conversationId || !text) {
@@ -198,6 +205,7 @@ export function upcomingRuns(schedule: string, timezone: string, count: number):
   }
 }
 
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -208,6 +216,15 @@ export function officeEventsDir(office: Office): string {
   return join(office.stateDir, "events");
 }
 
+const issuingEvents = new WeakMap<
+  EventRecord,
+  { address: OfficeAddress; registrationId: string }
+>();
+export function takeEventRegistration(record: EventRecord) {
+  const address = issuingEvents.get(record);
+  issuingEvents.delete(record);
+  return address;
+}
 export class OfficeEventStore implements EventStore {
   readonly address: OfficeAddress;
   private readonly eventsDir: string;
@@ -306,16 +323,26 @@ export class OfficeEventStore implements EventStore {
     safeFilename: string,
     payload: EventPayload,
   ): Promise<{ path: string; size: number }> {
+    const stored = Object.freeze({ ...payload });
     await mkdir(this.eventsDir, { recursive: true, mode: 0o700 });
     const filePath = join(this.eventsDir, safeFilename);
-    atomicWritePrivateFile(filePath, JSON.stringify(payload) + "\n");
+    const registrationId = randomUUID();
+    atomicWritePrivateFile(filePath, JSON.stringify({ ...stored, registrationId }) + "\n");
     const fileStat = await stat(filePath);
-    this.scheduler?.scheduleRecord(this.address, {
-      filename: safeFilename,
-      payload,
-      size: fileStat.size,
-      mtimeMs: fileStat.mtimeMs,
-    });
+    if (this.scheduler) {
+      const record = Object.freeze({
+        filename: safeFilename,
+        payload: stored,
+        size: fileStat.size,
+        mtimeMs: fileStat.mtimeMs,
+      });
+      issuingEvents.set(record, { address: this.address, registrationId });
+      try {
+        this.scheduler.scheduleRecord(record);
+      } finally {
+        issuingEvents.delete(record);
+      }
+    }
     return { path: filePath, size: fileStat.size };
   }
 }

@@ -1,4 +1,5 @@
 import { connectPublicListener } from "../public-occurrence.js";
+import type { NativeEvent } from "../types.js";
 import { listenSlackReceipts } from "./live-receipts.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
@@ -12,17 +13,12 @@ import { basename } from "node:path";
 import type {
   MessagingBot,
   ConversationContext,
-  ConversationEvent,
   MessagingEventHandler,
   ConversationResponder,
   MessagingInfo,
 } from "../../runtime/types.js";
 import type { ConversationKind, OfficeAddress, PublishedAttachment } from "../../office/types.js";
 import { createOfficeAddress, listRegisteredOffices } from "../../office/index.js";
-import {
-  createConversationEvent,
-  createConversationMessage,
-} from "../../runtime/conversation-input.js";
 import type { Office, Workspace, PlatformChannelKind } from "../../office/types.js";
 import { COMMAND_MANIFEST } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
@@ -61,13 +57,10 @@ import {
 } from "../shared.js";
 import { matchMagicWord, processMessageIntake } from "../intake.js";
 import { readPlatformChannelKind, recordPlatformChannelKind } from "../../office/projection.js";
-import { createSlackAdapters } from "./context.js";
-import { registerThreadSession } from "../../sessions/chat-history-sync.js";
+import { createSlackAdapters, createSlackResponder } from "./context.js";
 import {
   isSlackThreadSessionKey,
   parseSlackSessionKey,
-  planSlackAdapterSession,
-  planSlackEventAnchorRun,
   resolveSlackSessionKey,
   SLACK_ACTION_TS_PREFIX,
   slackConversationKind,
@@ -95,7 +88,6 @@ import {
 } from "./input.js";
 import { SlackReceipts } from "./receipts.js";
 
-const SLACK_EVENT_ANCHOR_TEXT = "Working on it...";
 const UNUSED_AGENT_EVENTS = [
   "app_home_opened",
   "app_context_changed",
@@ -278,8 +270,23 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
+  private responderFor(event: SlackEvent): ConversationResponder {
+    return createSlackResponder(event, this, {
+      replyMode: this.resolveReplyMode(event.address),
+    });
+  }
+
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
+    config.installNoticeTarget?.(
+      this.queues.noticeTarget({
+        platform: "slack",
+        closed: () => this.stopped,
+        kind: this.conversationKindOf.bind(this),
+        post: this.postMessage.bind(this),
+        postInThread: this.postInThread.bind(this),
+      }),
+    );
     this.#publicReceipt = config.connectPublic
       ? connectPublicListener("slack", config.connectPublic, () => this.teamId)
       : undefined;
@@ -680,87 +687,6 @@ export class SlackMessagingBot implements MessagingBot {
     return slackConversationKind(conversationId);
   }
 
-  enqueueEvent(event: ConversationEvent): boolean {
-    if (this.stopped) return false;
-    const conversationId = event.address.conversationId;
-    if (event.sessionKey) {
-      const session = parseSlackSessionKey(event.sessionKey);
-      const inSession = {
-        ...event,
-        thread_ts: event.thread_ts ?? (session.kind === "thread" ? session.threadTs : undefined),
-      };
-      return this.queues.get(event.sessionKey).offerEvent(event, () => this.runEvent(inSession));
-    }
-    return this.queues.get(conversationId).offerEvent(event, async () => {
-      let anchorTs: string | undefined;
-      if (!event.thread_ts) {
-        try {
-          anchorTs = await this.postMessage(conversationId, SLACK_EVENT_ANCHOR_TEXT);
-        } catch (err) {
-          log.logWarning(
-            `Failed to post Slack event anchor for ${conversationId}`,
-            errorMessage(err),
-          );
-          reportUserFacingError(err, {
-            domain: "events",
-            surface: "event_delivery",
-            operation: "slack_anchor_post",
-            severity: "error",
-            platform: "slack",
-            context: {
-              conversationId,
-              conversationKind: event.conversationKind,
-              eventTs: event.ts,
-              textLength: event.text.length,
-            },
-          });
-          throw err;
-        }
-      }
-      const eventPlan = planSlackEventAnchorRun(event, anchorTs);
-      const eventForRun = eventPlan.event;
-      if (eventPlan.initialMessageTs && eventForRun.sessionKey) {
-        await registerThreadSession({
-          office: this.office(conversationId),
-          sessionKey: eventForRun.sessionKey,
-        });
-      }
-
-      const runQueueKey = planSlackAdapterSession(eventForRun, {
-        initialMessageTs: eventPlan.initialMessageTs,
-      }).sessionKey;
-      const run = () => this.runEvent(eventForRun, eventPlan.initialMessageTs);
-      const runQueue = this.queues.get(runQueueKey);
-      if (!runQueue.enqueue(run)) {
-        await runQueue.close();
-        await run();
-      }
-    });
-  }
-
-  private runEvent(event: ConversationEvent, initialMessageTs?: string): Promise<void> {
-    const conversationId = event.address.conversationId;
-    const slackEvent = createConversationEvent({
-      platform: "slack",
-      address: event.address,
-      type: event.type as SlackEvent["type"],
-      conversationId,
-      conversationKind: event.conversationKind,
-      channel: conversationId,
-      ts: event.ts,
-      thread_ts: event.thread_ts,
-      user: event.user,
-      text: event.text,
-      attachments: event.attachments,
-      sessionKey: event.sessionKey,
-    }) as SlackEvent;
-    const context = createSlackAdapters(slackEvent, this, {
-      initialMessageTs,
-      replyMode: this.resolveReplyMode(event.address),
-    });
-    return this.handler.handleEvent(event, this, context);
-  }
-
   private async resolveQueueKey(conversationId: string, sessionKey: string): Promise<string> {
     if (!isSlackThreadSessionKey(sessionKey)) return sessionKey;
     if (this.handler.isRunning(createOfficeAddress("slack", conversationId), sessionKey)) {
@@ -875,7 +801,7 @@ export class SlackMessagingBot implements MessagingBot {
     };
     return processMessageIntake({
       commitPublic: options.commitPublic,
-      eventBase: options.event as unknown as ConversationEvent,
+      eventBase: options.event,
       addressed: options.addressed,
       magicWord: {
         addressed: options.magicWordAddressed,
@@ -890,7 +816,6 @@ export class SlackMessagingBot implements MessagingBot {
       react: (emoji) => this.addReaction(options.event.channel, options.event.ts, emoji),
       handler: this.handler,
       bot: this,
-      createContext: (event) => this.createContext(event as SlackEvent),
       deferAttachmentsUntilRun: true,
     }).then(
       (outcome) => {
@@ -906,19 +831,8 @@ export class SlackMessagingBot implements MessagingBot {
     );
   }
 
-  private createCommandAdapters(input: CommandAdapterInput): ConversationContext {
-    const { conversationId, userId, userName, text, ts, ...options } = input;
-    const message = createConversationMessage({
-      platform: "slack",
-      conversationId,
-      id: ts,
-      sessionKey: options.sessionKey ?? conversationId,
-      conversationKind: options.ephemeralChannelId ? "shared" : "direct",
-      userId,
-      userName,
-      text,
-      attachments: [],
-    });
+  private createCommandResponder(input: CommandAdapterInput): ConversationResponder {
+    const { conversationId, userId, ...options } = input;
 
     const respond = async (responseText: string, blocks?: object[]) => {
       if (options.ephemeralChannelId) {
@@ -960,12 +874,7 @@ export class SlackMessagingBot implements MessagingBot {
       deleteResponse: async () => {},
     };
 
-    return {
-      address: message.address,
-      message,
-      responder,
-      platform: this.getMessagingInfo(),
-    };
+    return responder;
   }
 
   private buildSlashCommandEvent(
@@ -977,8 +886,8 @@ export class SlackMessagingBot implements MessagingBot {
       user_name?: string;
       thread_ts?: string;
     },
-    options: { type?: ConversationEvent["type"]; includeText?: boolean; thread?: boolean } = {},
-  ): { event: ConversationEvent; context: ConversationContext } {
+    options: { type?: string; includeText?: boolean; thread?: boolean } = {},
+  ): { event: NativeEvent; responder: ConversationResponder } {
     const conversationId = payload.channel_id;
     const isDirectMessage = conversationId.startsWith("D");
     const createdAt = new Date();
@@ -1002,9 +911,8 @@ export class SlackMessagingBot implements MessagingBot {
       threadTs: threadTs || undefined,
     });
 
-    const event = createConversationEvent({
-      platform: "slack",
-      conversationId,
+    const event: NativeEvent = {
+      address: createOfficeAddress("slack", conversationId),
       type: options.type ?? (isDirectMessage ? "dm" : "mention"),
       conversationKind: isDirectMessage ? "direct" : "shared",
       ts: eventTs,
@@ -1013,9 +921,9 @@ export class SlackMessagingBot implements MessagingBot {
       attachments: [],
       thread_ts: threadTs || undefined,
       sessionKey,
-    });
+    };
 
-    const context = this.createCommandAdapters({
+    const responder = this.createCommandResponder({
       conversationId,
       userId: payload.user_id,
       userName,
@@ -1026,7 +934,7 @@ export class SlackMessagingBot implements MessagingBot {
       sessionKey,
     });
 
-    return { event, context };
+    return { event, responder };
   }
 
   async #routeSlashCommand(
@@ -1041,7 +949,7 @@ export class SlackMessagingBot implements MessagingBot {
       thread_ts?: string;
     },
   ): Promise<void> {
-    const { event, context } = this.buildSlashCommandEvent(payload, {
+    const { event, responder } = this.buildSlashCommandEvent(payload, {
       includeText: route.includeText,
       thread: route.thread,
       type: route.privateCommand
@@ -1061,11 +969,10 @@ export class SlackMessagingBot implements MessagingBot {
       actorName: payload.user_name,
       text: event.text,
       materialize: async () => [],
-      responder: context.responder,
+      responder,
       bot: this,
     });
     if (commit) await commit();
-    else await this.handler.handleEvent(event, this, context);
   }
 
   private async setupEventHandlers(): Promise<void> {
@@ -1225,10 +1132,9 @@ export class SlackMessagingBot implements MessagingBot {
       return;
     }
 
-    const event = createConversationEvent({
-      platform: "slack",
-      conversationId: input.channel,
-      type: (input.direct ? "dm" : "mention") as SlackEvent["type"],
+    const event: SlackEvent & { sessionKey: string } = {
+      address: createOfficeAddress("slack", input.channel),
+      type: input.direct ? "dm" : "mention",
       conversationKind: input.direct ? "direct" : "shared",
       ts: input.ts,
       thread_ts: input.thread,
@@ -1238,7 +1144,7 @@ export class SlackMessagingBot implements MessagingBot {
       channel: input.channel,
       files: input.message.files,
       requestId: input.id,
-    }) as SlackEvent & { sessionKey: string };
+    };
 
     const resumedRun =
       claim === "resumed" && input.delivery === "live" && receipts.decisionOf(input.id) === "run";
@@ -1277,7 +1183,7 @@ export class SlackMessagingBot implements MessagingBot {
         text: input.text,
         materialize: () => attachmentsPromise,
         bot: this,
-        responder: this.createContext(event).responder,
+        responder: this.responderFor(event),
       }),
       queueKey: await this.resolveQueueKey(input.channel, event.sessionKey),
       addressed: decision === "run",
@@ -1420,55 +1326,37 @@ export class SlackMessagingBot implements MessagingBot {
       return;
     }
 
-    const event = createConversationEvent({
-      platform: "slack",
-      conversationId: channelId,
-      type: "slack_action",
-      conversationKind: channelId.startsWith("D") ? "direct" : "shared",
+    const conversationKind = channelId.startsWith("D") ? "direct" : "shared";
+    const responder = this.responderFor({
+      address: createOfficeAddress("slack", channelId),
+      type: conversationKind === "direct" ? "dm" : "mention",
+      conversationKind,
+      channel: channelId,
       ts,
+      thread_ts: threadTs,
       user: userId,
       text,
       attachments: [],
-      thread_ts: threadTs || undefined,
       sessionKey,
       requestId: tap.id,
     });
-
-    const slackEvent: SlackEvent = {
-      ...createConversationEvent({
-        platform: "slack",
-        conversationId: channelId,
-        type: (event.conversationKind === "direct" ? "dm" : "mention") as SlackEvent["type"],
-        conversationKind: event.conversationKind,
-        ts,
-        thread_ts: threadTs,
-        user: userId,
-        text,
-        attachments: [],
-        sessionKey,
-        requestId: tap.id,
-      }),
-      channel: channelId,
-      attachments: [],
-    };
-    const context = this.createContext(slackEvent);
     const commit = this.#publicReceipt?.({
       conversation: channelId,
       thread: threadTs,
-      kind: event.conversationKind,
-      type: event.type,
+      kind: conversationKind,
+      type: "slack_action",
       occurrence: ts,
       nativeId: ts,
       actor: userId,
+      actorName: this.getUser(userId)?.userName,
       text,
       materialize: async () => [],
-      responder: context.responder,
+      responder,
       bot: this,
     });
     this.queues.get(await this.resolveQueueKey(channelId, sessionKey)).enqueue(async () => {
       try {
         if (commit) await commit();
-        else await this.handler.handleEvent(event, this, context);
       } finally {
         receipts.finish(tap.id);
       }

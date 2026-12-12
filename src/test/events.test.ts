@@ -1,8 +1,9 @@
+import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import type { NativeEvent } from "../adapters/types.js";
 import { OfficeEventStore, officeEventsDir, parseEventPayload } from "../events/index.js";
 import { EventScheduler, buildEventPrompt } from "../events/scheduler.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
@@ -16,8 +17,8 @@ vi.mock("../observability/index.js", () => ({
 const mockReportUserFacingError = vi.mocked(reportUserFacingError);
 
 function makeMessagingBot(platform: string) {
-  const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
-  const bot: MessagingBot = {
+  const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
+  const bot: NoticeBot = {
     start: async () => {},
     stop: async () => {},
     postMessage: async () => "1",
@@ -82,7 +83,7 @@ describe("EventScheduler", () => {
   test("asks the platform's adapter whether a conversation without a recorded kind is direct", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("discord");
     bot.conversationKindOf = (conversationId) => (conversationId === "DM123" ? "direct" : "shared");
-    const scheduler = new EventScheduler(workspace(), { discord: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ discord: bot }));
     scheduler.start();
     await new OfficeEventStore(office("discord", "DM123"), scheduler).create("dm.json", {
       type: "immediate",
@@ -99,7 +100,7 @@ describe("EventScheduler", () => {
     scheduler.stop();
   });
 
-  test("removes records whose platform has no configured bot", async () => {
+  test("keeps the registration when the platform has no configured notice transport", async () => {
     const { bot } = makeMessagingBot("slack");
     const own = office("discord", "CH-42");
     mkdirSync(officeEventsDir(own), { recursive: true });
@@ -112,16 +113,16 @@ describe("EventScheduler", () => {
         text: "x",
       }),
     );
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     scheduler.start();
-    expect(scheduler.scheduledCount()).toBe(0);
-    expect(existsSync(join(officeEventsDir(own), "orphan.json"))).toBe(false);
+    await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
+    expect(existsSync(join(officeEventsDir(own), "orphan.json"))).toBe(true);
     scheduler.stop();
   });
 
   test("fires a one-shot event whose time passed while mikan was not running", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     const own = office("slack", "D1");
     mkdirSync(officeEventsDir(own), { recursive: true });
     const path = join(officeEventsDir(own), "past.json");
@@ -136,7 +137,7 @@ describe("EventScheduler", () => {
       }),
     );
     scheduler.start();
-    expect(scheduler.scheduledCount()).toBe(0);
+    await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
     expect(existsSync(path)).toBe(false);
     expect(enqueueEvent).toHaveBeenCalledWith(
       expect.objectContaining({ text: expect.stringContaining("too late") }),
@@ -146,7 +147,7 @@ describe("EventScheduler", () => {
   test("a one-shot event more than 24.8 days ahead waits for its time", async () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     scheduler.start();
     const thirtyDays = 30 * 24 * 60 * 60 * 1000;
     await new OfficeEventStore(office("slack", "D1"), scheduler).create("next-month.json", {
@@ -173,7 +174,7 @@ describe("EventScheduler", () => {
   test("stop cancels every pending timer and cron", async () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "D1"), scheduler);
     await store.create("later.json", {
@@ -193,14 +194,14 @@ describe("EventScheduler", () => {
     });
     expect(scheduler.scheduledCount()).toBe(2);
     scheduler.stop();
-    expect(scheduler.scheduledCount()).toBe(0);
+    await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
     await vi.advanceTimersByTimeAsync(120_000);
     expect(enqueueEvent).not.toHaveBeenCalled();
   });
 
   test("deletes a periodic event with an invalid cron schedule", async () => {
     const { bot } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "C1"), scheduler);
     await store.create("broken.json", {
@@ -211,14 +212,14 @@ describe("EventScheduler", () => {
       schedule: "not a cron",
       timezone: "UTC",
     });
-    expect(scheduler.scheduledCount()).toBe(0);
+    await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
     expect(await store.list()).toEqual([]);
     scheduler.stop();
   });
 
-  test("delivers an immediate event as a mention with the recorded user", async () => {
+  test("delivers an immediate event as a nonpersonal notice without adopting the payload user", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("slack");
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "C1"), scheduler);
     await store.create("deploy-reminder.json", {
@@ -234,7 +235,7 @@ describe("EventScheduler", () => {
         address: { platform: "slack", conversationId: "C1" },
         type: "mention",
         conversationKind: "shared",
-        user: "U123",
+        user: "EVENT",
         ts: "event:deploy-reminder",
         text: buildEventPrompt({
           type: "immediate",
@@ -249,11 +250,11 @@ describe("EventScheduler", () => {
     scheduler.stop();
   });
 
-  test("reports a delivery failure and drops a one-shot when the queue is full", async () => {
+  test("reports queue full and keeps a one-shot until accepted on restart", async () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
     enqueueEvent.mockReturnValue(false);
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "D1"), scheduler);
     await store.create("full.json", {
@@ -269,7 +270,11 @@ describe("EventScheduler", () => {
       failure: "queue_full",
       filename: "full.json",
     });
-    expect(await store.list()).toEqual([]);
+    expect((await store.list()).map((record) => record.filename)).toEqual(["full.json"]);
+    scheduler.stop();
+    enqueueEvent.mockReturnValue(true);
+    scheduler.start();
+    await vi.waitFor(async () => expect(await store.list()).toEqual([]));
     scheduler.stop();
   });
 
@@ -277,7 +282,7 @@ describe("EventScheduler", () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");
     enqueueEvent.mockReturnValue(false);
-    const scheduler = new EventScheduler(workspace(), { slack: bot });
+    const scheduler = new EventScheduler(workspace(), observeNotices({ slack: bot }));
     scheduler.start();
     const store = new OfficeEventStore(office("slack", "C1"), scheduler);
     await store.create("periodic-full.json", {

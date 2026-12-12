@@ -1,4 +1,4 @@
-import type { ConversationEvent } from "../../runtime/types.js";
+import type { ConversationKind } from "../../office/types.js";
 import type { CommandContext } from "./types.js";
 
 async function replyDiagnosticWithContext(
@@ -75,7 +75,10 @@ export function formatCommandSummary(title: string, lines: string[]): string {
   return [`_${title}_`, ...compactLines].join("\n");
 }
 
-export function isPrivateConversation(event: ConversationEvent): boolean {
+export function isPrivateConversation(event: {
+  conversationKind: ConversationKind;
+  type: string;
+}): boolean {
   return (
     event.conversationKind === "direct" || event.type === "dm" || event.type === "private_command"
   );

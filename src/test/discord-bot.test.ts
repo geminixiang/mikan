@@ -1,3 +1,4 @@
+import { publicTo } from "./public-fixture.js";
 import { MessagingEventQueue } from "../adapters/shared.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { EventEmitter } from "node:events";
@@ -8,7 +9,6 @@ import { ChannelType, Collection, Events, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { MessagingEventHandler } from "../runtime/types.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
-import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { receiptProbe } from "./native-receipt-probe.js";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
@@ -113,7 +113,12 @@ async function startBot(
   workspace: Workspace,
 ): Promise<StartedDiscordBot> {
   const client = new FakeDiscordClient();
-  const bot = new DiscordMessagingBot(handler, { token: "TEST_TOKEN", workspace, client });
+  const bot = new DiscordMessagingBot(handler, {
+    connectPublic: publicTo(handler),
+    token: "TEST_TOKEN",
+    workspace,
+    client,
+  });
   await bot.start();
   return { bot, client };
 }
@@ -194,6 +199,7 @@ describe("DiscordMessagingBot attachments", () => {
 
   test("processAttachments waits for downloads and filters failures", async () => {
     const bot = new DiscordMessagingBot(makeHandler(), {
+      connectPublic: publicTo(makeHandler()),
       token: "TEST_TOKEN",
       workspace,
       client: new FakeDiscordClient(),
@@ -458,6 +464,7 @@ describe("DiscordMessagingBot message routing", () => {
 
   test("platform info defaults to hiding usage summary", () => {
     const bot = new DiscordMessagingBot(makeHandler(), {
+      connectPublic: publicTo(makeHandler()),
       token: "TEST_TOKEN",
       workspace,
       client: new FakeDiscordClient(),
@@ -683,85 +690,6 @@ describe("DiscordMessagingBot message routing", () => {
   });
 });
 
-describe("DiscordMessagingBot scheduled events", () => {
-  let workingDir: string;
-  let workspace: Workspace;
-
-  beforeEach(() => {
-    workingDir = join(tmpdir(), `mikan-discord-events-${Date.now()}`);
-    mkdirSync(workingDir, { recursive: true });
-    workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
-  });
-
-  afterEach(() => {
-    if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
-  });
-
-  test.each(["direct", "shared"] as const)(
-    "each fire of a %s channel's event runs in its own new session",
-    async (conversationKind) => {
-      const handler = makeHandler();
-      const { bot } = await startBot(handler, workspace);
-      const fire = () =>
-        bot.enqueueEvent(
-          createConversationEvent({
-            platform: "discord",
-            type: "mention",
-            conversationId: "C1",
-            conversationKind,
-            user: "EVENT",
-            text: "daily task",
-            ts: "event:periodic-1",
-          }),
-        );
-
-      fire();
-      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-      fire();
-      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(2));
-
-      const keys = vi
-        .mocked(handler.handleEvent)
-        .mock.calls.map(([, , context]) => context.message.sessionKey);
-      expect(keys[0]).not.toBe("C1");
-      expect(keys[0]!.startsWith("C1:")).toBe(true);
-      expect(keys[1]).not.toBe(keys[0]);
-    },
-  );
-  test.each([
-    { name: "a channel's top level", sessionKey: "C1", thread: undefined },
-    { name: "a thread", sessionKey: "C1:T9", thread: "T9" },
-  ])("an event that names a session runs in that session: $name", async (target) => {
-    const handler = makeHandler();
-    const { bot } = await startBot(handler, workspace);
-
-    expect(
-      bot.enqueueEvent(
-        createConversationEvent({
-          platform: "discord",
-          type: "mention",
-          conversationId: "C1",
-          conversationKind: "shared",
-          user: "U1",
-          text: "[job a1b2c3d4 exited 0 after 3s] make",
-          ts: "job:a1b2c3d4",
-          thread_ts: target.thread,
-          sessionKey: target.sessionKey,
-        }),
-      ),
-    ).toBe(true);
-
-    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
-    const [event, , context] = vi.mocked(handler.handleEvent).mock.calls[0]!;
-    expect(event.sessionKey).toBe(target.sessionKey);
-    expect(context.message).toMatchObject({
-      id: "job:a1b2c3d4",
-      sessionKey: target.sessionKey,
-      threadTs: target.thread,
-    });
-  });
-});
-
 describe("DiscordMessagingBot verified intake", () => {
   let workingDir: string;
   let workspace: Workspace;
@@ -781,6 +709,7 @@ describe("DiscordMessagingBot verified intake", () => {
     const probe = receiptProbe(workingDir);
     const client = new FakeDiscordClient();
     const bot = new DiscordMessagingBot(handler, {
+      connectPublic: publicTo(handler),
       token: "TEST_TOKEN",
       workspace,
       client,

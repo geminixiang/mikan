@@ -217,41 +217,45 @@ async function consumeReceipt({
   input,
   consume,
 }: AdmittedReceipt) {
-  const run: ReceiptRun = Object.freeze({
-    platform: work.anchor.platform,
-    conversationId: work.anchor.privateOfficeId,
-    installation: work.anchor.installation,
-    userId: work.anchor.ownerUserId,
-    thread: work.anchor.replyThreadId,
-    occurrence: work.anchor.occurrenceId,
-    workId: work.anchor.workId,
-    sessionInstanceId: work.anchor.sessionInstanceId,
-    current: work.current,
-    owner,
-    recovered,
-    issueButton: sendButton
-      ? async (text: string, actionId: string) => {
-          if (!issued.has(run) || !work.current() || !actionId || !text) return;
-          const value = randomBytes(24).toString("base64url");
-          const ref = await sendButton(text, { actionId, value });
-          if (issued.has(run) && ref.channel === work.anchor.privateOfficeId)
-            work.rememberButton(ref.message, actionId, value);
-        }
-      : undefined,
-    retire: work.settle,
-    claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
-    acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
-    attachEngine: work.attachEngine,
-    engineMatches: work.engineMatches,
+  return work.withOffice(async (scope) => {
+    const run: ReceiptRun = Object.freeze({
+      officeView: scope.officeView,
+      workspaceProjection: scope.workspaceProjection,
+      platform: work.anchor.platform,
+      conversationId: work.anchor.privateOfficeId,
+      installation: work.anchor.installation,
+      userId: work.anchor.ownerUserId,
+      thread: work.anchor.replyThreadId,
+      occurrence: work.anchor.occurrenceId,
+      workId: work.anchor.workId,
+      sessionInstanceId: work.anchor.sessionInstanceId,
+      current: work.current,
+      owner,
+      recovered,
+      issueButton: sendButton
+        ? async (text: string, actionId: string) => {
+            if (!issued.has(run) || !work.current() || !actionId || !text) return;
+            const value = randomBytes(24).toString("base64url");
+            const ref = await sendButton(text, { actionId, value });
+            if (issued.has(run) && ref.channel === work.anchor.privateOfficeId)
+              work.rememberButton(ref.message, actionId, value);
+          }
+        : undefined,
+      retire: work.settle,
+      claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
+      acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
+      attachEngine: work.attachEngine,
+      engineMatches: work.engineMatches,
+    });
+    const cleanup = new Set<() => Promise<void>>();
+    issued.set(run, { journal, work, cleanup });
+    try {
+      return await consume(input, run);
+    } finally {
+      issued.delete(run);
+      await Promise.all([...cleanup].map((fn) => fn()));
+    }
   });
-  const cleanup = new Set<() => Promise<void>>();
-  issued.set(run, { journal, work, cleanup });
-  try {
-    return await consume(input, run);
-  } finally {
-    issued.delete(run);
-    await Promise.all([...cleanup].map((fn) => fn()));
-  }
 }
 
 export class InterruptedReceiptExecution extends Error {}

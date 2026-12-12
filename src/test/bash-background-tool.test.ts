@@ -1,3 +1,4 @@
+import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
@@ -11,7 +12,7 @@ import type { BackgroundJobSink } from "../events/types.js";
 import { createBashBackgroundTool } from "../harness/tools/bash-background.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
-import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import type { NativeEvent } from "../adapters/types.js";
 import { runTestTool, TEST_CONTEXT } from "./tool-api.js";
 
 let dir: string;
@@ -185,9 +186,9 @@ const hasSetsid = spawnSync("sh", ["-c", "command -v setsid"]).status === 0;
 
 describe.runIf(hasSetsid)("bash_background on a local shell", () => {
   function local() {
-    const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
-    const bot = { enqueueEvent } as Pick<MessagingBot, "enqueueEvent"> as MessagingBot;
-    const jobs = new BackgroundJobs(workspace, { slack: bot });
+    const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
+    const bot = { enqueueEvent } as Partial<NoticeBot> as NoticeBot;
+    const jobs = new BackgroundJobs(workspace, observeNotices({ slack: bot }));
     const env = new NodeExecutionEnv({ cwd: workspace.root });
     const created = createBashBackgroundTool(
       { env: () => undefined, jobEnv: () => env },

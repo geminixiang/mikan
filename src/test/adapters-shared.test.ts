@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { MessagingEventHandler, RunningSession } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
 import {
-  MAX_PENDING_EVENTS,
   writeResponseToFile,
   MessagingEventQueue,
   MessagingQueueMap,
@@ -27,7 +26,6 @@ import {
 import { appendOfficeLog } from "../office/log.js";
 import { formatToolArgs } from "../harness/tool-args.js";
 import { createOfficeAddress, createWorkspace, officeKey, sameOffice } from "../office/index.js";
-import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Office } from "../office/types.js";
 
 const slack = createOfficeAddress("slack", "C123");
@@ -172,35 +170,6 @@ describe("MessagingEventQueue", () => {
     const queue = new MessagingEventQueue("test");
     await new Promise<void>((resolve) => queue.admit(async () => resolve()));
     expect(queue.admit(async () => {})).toBe("started");
-  });
-
-  test("offerEvent rejects an event once the pending events reach the limit", async () => {
-    const queue = new MessagingEventQueue("test");
-    const event = createConversationEvent({
-      platform: "slack",
-      type: "mention",
-      conversationId: "C1",
-      conversationKind: "shared",
-      user: "EVENT",
-      text: "scheduled",
-      ts: "event:1",
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const ran: number[] = [];
-
-    const accepted = Array.from({ length: MAX_PENDING_EVENTS + 2 }, (_, index) =>
-      queue.offerEvent(event, async () => {
-        ran.push(index);
-        await gate;
-      }),
-    );
-
-    expect(accepted).toEqual([...Array(MAX_PENDING_EVENTS + 1).fill(true), false]);
-    release();
-    await vi.waitFor(() => expect(ran).toHaveLength(MAX_PENDING_EVENTS + 1));
   });
 
   test("a failing job is swallowed and later jobs still run", async () => {

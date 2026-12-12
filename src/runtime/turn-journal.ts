@@ -1,3 +1,4 @@
+import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
@@ -5,6 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
+type OfficeScope = Pick<ReceiptRun, "officeView" | "workspaceProjection">;
+type EnterOffice = <T>(
+  record: BoundHostRecord,
+  consume: (scope: OfficeScope) => T,
+) => Promise<Awaited<T>>;
+type ConnectOffice = (lookup: (record: BoundHostRecord) => HostFacts | undefined) => EnterOffice;
 import type { BoundHostRecord, HostFacts } from "../identity/types.js";
 
 const nonempty = Type.String({ minLength: 1 });
@@ -51,6 +58,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE, UNIQUE(schedule,due));
   CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
+  CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS accepted_notices(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS public_occurrences(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS sessions(route TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL);
   CREATE TABLE IF NOT EXISTS inputs(ref TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
@@ -66,7 +75,11 @@ const currentRows = `FROM turns t JOIN receipts r ON r.work=t.work AND t.anchor=
   AND json_extract(t.anchor,'$.sessionInstanceId')=s.instance`;
 
 import type { NativeReceiptEvidence as ReadNativeClick } from "./types.js";
-export function startTurnJournal<H>(path: string, readNativeClick?: ReadNativeClick<H>) {
+export function startTurnJournal<H>(
+  path: string,
+  connectOffice: ConnectOffice,
+  readNativeClick?: ReadNativeClick<H>,
+) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
   try {
@@ -97,7 +110,11 @@ export function startTurnJournal<H>(path: string, readNativeClick?: ReadNativeCl
     }
   }
   const records = new WeakMap<BoundHostRecord, () => HostFacts | undefined>();
-  const bind = bindTurn({ db, epoch, isClosed: () => closed, transaction }, records);
+  const bind = bindTurn(
+    { db, epoch, isClosed: () => closed, transaction },
+    records,
+    connectOffice((record) => records.get(record)?.()),
+  );
   const outbox = openReplyOutbox(db);
   return journalOperations({
     readNativeClick,
@@ -136,6 +153,7 @@ function replyDestination(db: DatabaseSync, anchor: Anchor) {
 function bindTurn(
   { db, epoch, isClosed, transaction }: JournalContext,
   records: WeakMap<BoundHostRecord, () => HostFacts | undefined>,
+  enter: EnterOffice,
 ) {
   return (anchor: Anchor, fence: number) => {
     const work = anchor.workId;
@@ -162,6 +180,7 @@ function bindTurn(
     });
     return Object.freeze({
       record,
+      withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
       current,
       attachEngine(instance: string, conversation: number) {
@@ -686,6 +705,72 @@ function buttonClaims<H>({
     },
   };
 }
+const noticeKind = Type.Union([Type.Literal("scheduled"), Type.Literal("job-completed")]);
+const registrationSchema = Type.Object({
+  address: Type.Object({
+    platform: Type.Union([
+      Type.Literal("slack"),
+      Type.Literal("github"),
+      Type.Literal("discord"),
+      Type.Literal("telegram"),
+    ]),
+    conversationId: nonempty,
+  }),
+  sessionKey: nonempty,
+  thread: Type.Optional(nonempty),
+  fireId: nonempty,
+  occurrence: nonempty,
+  kind: noticeKind,
+});
+const noticeSchema = Type.Object({ kind: noticeKind, text: Type.String() });
+function noticeAdmissions({
+  db,
+  transaction,
+  isClosed,
+}: Pick<JournalOperations, "db" | "transaction" | "isClosed">) {
+  return {
+    deferNotice(id: string, facts: NoticeRegistration, notice: Notice) {
+      if (isClosed()) throw Error("Run journal closed");
+      if (db.prepare("SELECT 1 FROM accepted_notices WHERE id=?").get(id)) return false;
+      db.prepare("INSERT OR IGNORE INTO pending_notices VALUES(?,?,?,?)").run(
+        id,
+        facts.address.platform,
+        JSON.stringify(facts),
+        JSON.stringify(notice),
+      );
+      return true;
+    },
+    pendingNotices(platform: string) {
+      return db
+        .prepare("SELECT registration,notice FROM pending_notices WHERE platform=? ORDER BY rowid")
+        .all(platform)
+        .map((row) => {
+          const facts: unknown = JSON.parse(String(row.registration)),
+            notice: unknown = JSON.parse(String(row.notice));
+          if (
+            !Value.Check(registrationSchema, facts) ||
+            !Value.Check(noticeSchema, notice) ||
+            facts.kind !== notice.kind ||
+            facts.address.platform !== platform
+          )
+            throw Error("Invalid pending Run notice");
+          return { facts: { ...facts, thread: facts.thread }, notice };
+        });
+    },
+    admitNotice(id: string, offer: () => QueueOutcome): QueueOutcome {
+      if (isClosed()) return "closed";
+      return transaction(() => {
+        if (db.prepare("SELECT 1 FROM accepted_notices WHERE id=?").get(id)) return "accepted";
+        const outcome = offer();
+        if (outcome === "accepted") {
+          db.prepare("INSERT INTO accepted_notices VALUES(?)").run(id);
+          db.prepare("DELETE FROM pending_notices WHERE id=?").run(id);
+        }
+        return outcome;
+      });
+    },
+  };
+}
 function journalOperations<H>({
   readNativeClick,
   connectOutbox,
@@ -707,6 +792,7 @@ function journalOperations<H>({
     ...completedJobs(fireContext),
     ...dueFires(fireContext),
     ...buttonClaims({ ...fireContext, readNativeClick }),
+    ...noticeAdmissions({ db, transaction, isClosed }),
     claimPublic(id: string) {
       return (
         !isClosed() &&

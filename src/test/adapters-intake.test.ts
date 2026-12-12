@@ -1,10 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import type {
-  MessagingBot,
-  ConversationContext,
-  ConversationEvent,
-  MessagingEventHandler,
-} from "../runtime/types.js";
+import type { MessagingBot, ConversationEvent, MessagingEventHandler } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
 import { matchMagicWord, processMessageIntake } from "../adapters/intake.js";
 import type { MagicWordIntakeOptions, MessageIntakeOptions } from "../adapters/types.js";
@@ -44,33 +39,10 @@ function makeBot(): MessagingBot {
     stop: vi.fn(async () => {}),
     postMessage: vi.fn().mockResolvedValue("TS1"),
     updateMessage: vi.fn(async () => {}),
-    enqueueEvent: vi.fn(() => true),
     conversationKindOf: () => "shared",
     getMessagingInfo: () => ({ name: "slack", formattingGuide: "", channels: [], users: [] }),
   };
 }
-
-const context: ConversationContext = {
-  address,
-  message: {
-    id: "M1",
-    address,
-    sessionKey: "C1",
-    conversationKind: "shared",
-    userId: "U1",
-    text: "hello",
-  },
-  responder: {
-    respond: vi.fn(async () => {}),
-    replaceResponse: vi.fn(async () => {}),
-    respondDiagnostic: vi.fn(async () => {}),
-    setTyping: vi.fn(async () => {}),
-    setWorking: vi.fn(async () => {}),
-    uploadFile: vi.fn(async () => {}),
-    deleteResponse: vi.fn(async () => {}),
-  },
-  platform: { name: "slack", formattingGuide: "", channels: [], users: [] },
-};
 
 function makeOptions(
   overrides: Partial<MessageIntakeOptions<ConversationEvent>> = {},
@@ -86,7 +58,6 @@ function makeOptions(
     enqueue: vi.fn(),
     handler: makeHandler(),
     bot: makeBot(),
-    createContext: vi.fn().mockReturnValue(context),
     ...overrides,
   };
 }
@@ -377,12 +348,12 @@ describe("processMessageIntake", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
-  test("prepares attachments, logs, then enqueues addressed messages", async () => {
+  test("prepares attachments, logs, then enqueues the bound public commit", async () => {
     const handler = makeHandler();
     const work: Array<() => Promise<void>> = [];
     const attachments = [{ name: "a.txt", localPath: "C1/a.txt" }];
     const log = vi.fn();
-    const createContext = vi.fn().mockReturnValue(context);
+    const commitPublic = vi.fn(async () => {});
     const bot = makeBot();
 
     const outcome = await processMessageIntake(
@@ -396,27 +367,43 @@ describe("processMessageIntake", () => {
         },
         handler,
         bot,
-        createContext,
+        commitPublic,
       }),
     );
 
     expect(outcome).toBe("enqueued");
     expect(log).toHaveBeenCalledWith({ text: "hello", attachments });
     expect(work).toHaveLength(1);
-    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(commitPublic).not.toHaveBeenCalled();
 
     await work[0]!();
 
-    expect(createContext).toHaveBeenCalledWith(expect.objectContaining({ attachments }));
-    expect(handler.handleEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ attachments }),
-      bot,
-      context,
+    expect(commitPublic).toHaveBeenCalledTimes(1);
+    expect(commitPublic).toHaveBeenCalledWith();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+
+  test("without a bound public commit, queued work starts no run", async () => {
+    const handler = makeHandler();
+    const work: Array<() => Promise<void>> = [];
+
+    await processMessageIntake(
+      makeOptions({
+        enqueue: (_queueKey, queuedWork) => {
+          work.push(queuedWork);
+          return "started";
+        },
+        handler,
+      }),
     );
+    await work[0]!();
+
+    expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
   test("can defer attachment work until the queued run starts", async () => {
     const handler = makeHandler();
+    const commitPublic = vi.fn(async () => {});
     const work: Array<() => Promise<void>> = [];
     const processAttachments = vi.fn().mockResolvedValue([]);
 
@@ -429,6 +416,7 @@ describe("processMessageIntake", () => {
         },
         handler,
         deferAttachmentsUntilRun: true,
+        commitPublic,
       }),
     );
 
@@ -439,7 +427,7 @@ describe("processMessageIntake", () => {
     await work[0]!();
 
     expect(processAttachments).toHaveBeenCalledTimes(1);
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+    expect(commitPublic).toHaveBeenCalledTimes(1);
   });
 
   test("deferred busy rejection happens inside the queued work", async () => {

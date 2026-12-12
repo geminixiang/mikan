@@ -1,15 +1,14 @@
 import { Cron } from "croner";
 import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import type { ConversationKind, PlatformName } from "../office/types.js";
-import type { MessagingBot } from "../runtime/types.js";
+import type { ConnectNotices, QueueOutcome } from "../runtime/types.js";
+import { createRegistrationSource } from "../runtime/registered-notice.js";
 import * as log from "../log.js";
 import { listRegisteredOffices, officeKey } from "../office/index.js";
-import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress } from "../office/types.js";
-import { eventRunId, officeEventsDir, parseEventPayload } from "./index.js";
+import { takeEventRegistration, eventRunId, officeEventsDir, parseStoredEvent } from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
@@ -18,8 +17,8 @@ const NODE_MAX_TIMEOUT_MS = 2 ** 31 - 1;
 interface Scheduled {
   address: OfficeAddress;
   filename: string;
+  registrationId: string;
   event: MikanEvent;
-  bot: MessagingBot;
   timer?: NodeJS.Timeout;
   cron?: Cron;
 }
@@ -27,10 +26,13 @@ interface Scheduled {
 export class EventScheduler implements EventScheduleSink {
   private readonly scheduled = new Map<string, Scheduled>();
 
+  readonly #register: ReturnType<typeof createRegistrationSource>;
   constructor(
     private readonly workspace: Workspace,
-    private readonly botsByPlatform: Record<string, MessagingBot>,
-  ) {}
+    connect: ConnectNotices,
+  ) {
+    this.#register = createRegistrationSource(connect);
+  }
 
   start(): void {
     let loaded = 0;
@@ -41,8 +43,15 @@ export class EventScheduler implements EventScheduleSink {
       for (const filename of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
         const path = join(dir, filename);
         try {
-          const payload = parseEventPayload(readFileSync(path, "utf-8"), filename);
-          this.scheduleRecord(office.address, { filename, payload, size: 0, mtimeMs: 0 });
+          const { payload, registrationId } = parseStoredEvent(
+            readFileSync(path, "utf-8"),
+            filename,
+          );
+          this.#scheduleRecord(
+            office.address,
+            { filename, payload, size: 0, mtimeMs: 0 },
+            registrationId ?? "legacy",
+          );
           loaded++;
         } catch (error) {
           log.logWarning(
@@ -85,19 +94,27 @@ export class EventScheduler implements EventScheduleSink {
     return results;
   }
 
-  scheduleRecord(address: OfficeAddress, record: EventRecord): void {
+  scheduleRecord(record: EventRecord): void {
+    const issued = takeEventRegistration(record);
+    if (issued) this.#scheduleRecord(issued.address, record, issued.registrationId);
+  }
+  #scheduleRecord(address: OfficeAddress, record: EventRecord, registrationId: string): void {
     const key = this.key(address, record.filename);
     this.cancelKey(key);
-    let resolved: { event: MikanEvent; bot: MessagingBot };
+    let event: MikanEvent;
     try {
-      resolved = this.resolve(record, address);
+      event = this.resolve(record, address);
     } catch (error) {
       log.logWarning(`Rejecting event ${record.filename}`, errorMessage(error));
       this.removeFile(address, record.filename);
       return;
     }
-    const { event, bot } = resolved;
-    const entry: Scheduled = { address, filename: record.filename, event, bot };
+    const entry: Scheduled = {
+      address: Object.freeze({ ...address }),
+      filename: record.filename,
+      registrationId,
+      event,
+    };
     switch (event.type) {
       case "immediate":
         this.execute(entry);
@@ -117,9 +134,10 @@ export class EventScheduler implements EventScheduleSink {
       }
       case "periodic":
         try {
-          entry.cron = new Cron(event.schedule, { timezone: event.timezone }, () =>
-            this.execute(entry, false),
-          );
+          entry.cron = new Cron(event.schedule, { timezone: event.timezone }, (cron) => {
+            const tick = cron.currentRun();
+            if (tick) this.execute(entry, false, tick.toISOString());
+          });
         } catch (error) {
           log.logWarning(`Invalid cron schedule for ${record.filename}`, String(error));
           this.removeFile(address, record.filename);
@@ -160,51 +178,45 @@ export class EventScheduler implements EventScheduleSink {
     this.scheduled.delete(key);
   }
 
-  private resolve(
-    record: EventRecord,
-    address: OfficeAddress,
-  ): { event: MikanEvent; bot: MessagingBot } {
+  private resolve(record: EventRecord, address: OfficeAddress): MikanEvent {
     const { payload } = record;
     const platform = (payload.platform ?? address.platform).toLowerCase();
-    if (platform !== address.platform || payload.conversationId !== address.conversationId) {
+    if (platform !== address.platform || payload.conversationId !== address.conversationId)
       throw new Error("event payload does not address its owning office");
-    }
-    const bot = this.botsByPlatform[platform];
-    if (!bot) throw new Error(`no bot configured for platform '${platform}'`);
-    const conversationKind: ConversationKind =
-      payload.conversationKind ?? bot.conversationKindOf(payload.conversationId);
-    return { event: { ...payload, platform, conversationKind }, bot };
+    return { ...payload, platform, conversationKind: payload.conversationKind ?? "shared" };
   }
-
-  private execute(entry: Scheduled, deleteAfter = true): void {
-    const { event, filename, address, bot } = entry;
-    const enqueued = bot.enqueueEvent(
-      createConversationEvent({
-        platform: event.platform as PlatformName,
-        type: "mention",
-        conversationId: event.conversationId,
-        conversationKind: event.conversationKind,
-        user: event.userId ?? "EVENT",
-        text: buildEventPrompt(event),
-        ts: eventRunId(filename),
-      }),
-    );
-    if (!enqueued) {
-      log.logWarning(`Event queue full, discarded: ${filename}`);
-      this.reportQueueFull(entry, deleteAfter);
-    }
-    if (deleteAfter) this.removeFile(address, filename);
+  private execute(entry: Scheduled, deleteAfter = true, tick?: string): void {
+    const { event, address, filename } = entry,
+      key = this.key(address, filename);
+    this.scheduled.set(key, entry);
+    const deliver = this.#register({
+      address,
+      sessionKey: address.conversationId,
+      thread: undefined,
+      kind: "scheduled",
+      occurrence: eventRunId(filename),
+      fireId: JSON.stringify([filename, entry.registrationId, tick]),
+    });
+    void deliver({ kind: "scheduled", text: buildEventPrompt(event) })
+      .then((outcome) => {
+        if (this.scheduled.get(key) !== entry) return;
+        if (outcome !== "accepted") this.reportQueueFailure(entry, deleteAfter, outcome);
+        if (deleteAfter) {
+          this.scheduled.delete(key);
+          if (outcome === "accepted") this.removeFile(address, filename);
+        }
+      })
+      .catch((error) => log.logWarning("Scheduled notice delivery failed", errorMessage(error)));
   }
-
-  private reportQueueFull(entry: Scheduled, deleteAfter: boolean): void {
-    reportUserFacingError(new Error("Scheduled event delivery failed: queue full"), {
+  private reportQueueFailure(entry: Scheduled, deleteAfter: boolean, outcome: QueueOutcome): void {
+    reportUserFacingError(new Error(`Scheduled event delivery failed: queue ${outcome}`), {
       domain: "events",
       surface: "event_delivery",
       operation: "event_execute",
       severity: "error",
       platform: entry.event.platform,
       context: {
-        failure: "queue_full",
+        failure: `queue_${outcome}`,
         filename: entry.filename,
         eventType: entry.event.type,
         conversationId: entry.event.conversationId,

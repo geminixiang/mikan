@@ -1,5 +1,5 @@
 import { isJobRunId } from "../../events/jobs.js";
-import type { ConversationMessage, ConversationResponder } from "../../runtime/types.js";
+import type { ConversationResponder } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { splitText } from "../shared.js";
@@ -265,13 +265,11 @@ export function createSlackResponseContext({
   slack,
   sessionPlan,
   replyMode,
-  message,
 }: {
   event: SlackEvent;
   slack: SlackResponderBot;
   sessionPlan: SlackAdapterSessionPlan;
   replyMode: "top-level" | "thread";
-  message: ConversationMessage;
 }): ConversationResponder {
   const { rootTs, isThreaded } = sessionPlan;
   const replyInThread = Boolean(rootTs && (isThreaded || replyMode === "thread"));
@@ -309,11 +307,11 @@ export function createSlackResponseContext({
       platform: "slack",
       conversationId: event.address.conversationId,
       channelId: event.channel,
-      messageId: message.id,
-      sessionKey: message.sessionKey,
+      messageId: event.ts,
+      sessionKey: sessionPlan.sessionKey,
       responseMessageId: responseId,
       threadTs: rootTs,
-      conversationKind: message.conversationKind,
+      conversationKind: event.conversationKind,
       isThreaded,
     }),
     post: (text) =>

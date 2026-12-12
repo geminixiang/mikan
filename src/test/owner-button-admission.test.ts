@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { connectOfficeRecords } from "../office/scope.js";
 import { createIdentity } from "../identity/index.js";
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
@@ -27,7 +28,7 @@ async function fixture() {
   async function boot() {
     const facts = new WeakMap<VerifiedInteraction, Facts>();
     const evidence = (handle: VerifiedInteraction) => facts.get(handle);
-    const journal = startTurnJournal(join(root, "journal"), evidence);
+    const journal = startTurnJournal(join(root, "journal"), connectOfficeRecords, evidence);
     cleanup.push(journal.close);
     const identity = createIdentity({ evidence, clock: Date.now, hostRecords: journal.facts });
     let listener!: (h: VerifiedInteraction) => Promise<void>;

@@ -8,10 +8,10 @@ import {
   readJsonSchemaFileIfExists,
 } from "../file-guards.js";
 import type { PinnedDirectory } from "../infrastructure/types.js";
-import type { MessagingBot } from "../runtime/types.js";
+import { createRegistrationSource } from "../runtime/registered-notice.js";
+import type { ConnectNotices } from "../runtime/types.js";
 import * as log from "../log.js";
 import { listRegisteredOffices } from "../office/index.js";
-import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Office, Workspace } from "../office/types.js";
 import { errorMessage } from "../unknown-values.js";
 
@@ -111,12 +111,15 @@ export class BackgroundJobs implements BackgroundJobSink {
   private readonly limitMs: number;
   private readonly now: () => number;
   private timer: NodeJS.Timeout | undefined;
+  readonly #register: ReturnType<typeof createRegistrationSource>;
+  readonly #pending = new WeakMap<JobRecord, Promise<void>>();
 
   constructor(
     private readonly workspace: Workspace,
-    private readonly botsByPlatform: Record<string, MessagingBot>,
+    connect: ConnectNotices,
     options: BackgroundJobsOptions = {},
   ) {
+    this.#register = createRegistrationSource(connect);
     this.containers = options.containers;
     this.limitMs = options.limitMs ?? JOB_LIMIT_MS;
     this.now = options.now ?? Date.now;
@@ -173,17 +176,26 @@ export class BackgroundJobs implements BackgroundJobSink {
     this.release(office, id);
   }
 
-  poll(): void {
-    for (const entry of this.offices.values()) {
-      for (const job of entry.jobs) this.advance(entry, job);
-    }
+  async poll(): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const entry of this.offices.values())
+      for (const job of entry.jobs) {
+        if (job.delivered) continue;
+        let task = this.#pending.get(job);
+        if (!task) {
+          task = this.advance(entry, job).finally(() => this.#pending.delete(job));
+          this.#pending.set(job, task);
+        }
+        pending.push(task);
+      }
+    await Promise.all(pending);
   }
 
-  private advance(entry: OfficeJobs, job: JobRecord): void {
+  private async advance(entry: OfficeJobs, job: JobRecord): Promise<void> {
     if (job.delivered) return;
     try {
       if (!job.ended) this.check(entry, job);
-      if (job.ended) this.deliver(entry, job);
+      if (job.ended) await this.deliver(entry, job);
     } catch (error) {
       log.logWarning(`Job ${job.id} of ${entry.office.key} was not checked`, errorMessage(error));
     }
@@ -225,24 +237,18 @@ export class BackgroundJobs implements BackgroundJobSink {
     }
   }
 
-  private deliver(entry: OfficeJobs, job: JobRecord): void {
+  private async deliver(entry: OfficeJobs, job: JobRecord): Promise<void> {
     const { office } = entry;
-    const bot = this.botsByPlatform[office.address.platform];
-    if (!bot) return;
-    const accepted = bot.enqueueEvent(
-      createConversationEvent({
-        platform: office.address.platform,
-        type: job.conversationKind === "direct" ? "dm" : "mention",
-        conversationId: office.address.conversationId,
-        conversationKind: job.conversationKind,
-        user: job.userId,
-        text: this.notice(job),
-        ts: jobRunId(job.id),
-        thread_ts: job.threadTs,
-        sessionKey: job.sessionKey,
-      }),
-    );
-    if (!accepted) return;
+    const deliver = this.#register({
+      address: office.address,
+      sessionKey: job.sessionKey,
+      thread: job.threadTs,
+      kind: "job-completed",
+      occurrence: jobRunId(job.id),
+      fireId: job.id,
+    });
+    const outcome = await deliver({ kind: "job-completed", text: this.notice(job) });
+    if (outcome !== "accepted" || !entry.jobs.includes(job)) return;
     job.delivered = true;
     this.save(entry);
   }

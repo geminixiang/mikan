@@ -1,3 +1,4 @@
+import { publicTo } from "./public-fixture.js";
 import {
   mkdtempSync,
   mkdirSync,
@@ -32,6 +33,7 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationMessage } from "../runtime/types.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import type { ConnectNativeSource } from "../adapters/types.js";
 import type { Cause } from "../identity/types.js";
@@ -211,6 +213,7 @@ beforeEach(async () => {
   });
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {
+    connectPublic: publicTo(runtime),
     appToken: "test",
     botToken: "test",
     workspace,
@@ -250,7 +253,7 @@ async function dm(text: string, thread_ts?: string) {
   });
 }
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
-  const journal = startTurnJournal(join(dir, "journal.sqlite"));
+  const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
   let connectLive!: ConnectNativeSource;
   const secure = createConversationRuntime<VerifiedInteraction, Cause>(
     { workspace, models, ...services, portalBaseUrl: "https://example.com" },
@@ -279,6 +282,7 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   const sent = vi.spyOn(web.chat, "postMessage");
   const transport = new FakeSlackSocket();
   const listener = new SlackMessagingBot(secure, {
+    connectPublic: publicTo(secure),
     workspace,
     connectLive,
     socket: transport,
@@ -338,7 +342,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     };
     const open = vi.spyOn(SessionStore, "open");
     async function start() {
-      const journal = startTurnJournal(path);
+      const journal = startTurnJournal(path, connectOfficeRecords);
       const pending: Promise<void>[] = [];
       const messages: ConversationMessage[] = [];
       let connectLive!: ConnectNativeSource;
@@ -400,6 +404,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       const web = fakeSlackWebApi();
       const reply = vi.spyOn(web.chat, "postMessage");
       const listener = new SlackMessagingBot(run, {
+        connectPublic: publicTo(run),
         workspace,
         connectLive,
         socket: transport,
@@ -850,6 +855,7 @@ async function restartSlack(): Promise<SlackMessagingBot> {
     channels: (args as { types?: string }).types === "im" ? [{ id: "D123", user: "U1" }] : [],
   });
   const restarted = new SlackMessagingBot(runtime, {
+    connectPublic: publicTo(runtime),
     appToken: "test",
     botToken: "test",
     workspace,

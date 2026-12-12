@@ -93,6 +93,33 @@ async function postAbortNotice(
   bot.logBotResponse?.(conversationId, text, ts, thread);
 }
 
+async function collectedReply(runner: ConversationState["runner"], message: ConversationMessage) {
+  let response: string | undefined;
+  const platform = message.address.platform;
+  await runner.run(
+    message,
+    {
+      respond: async (text) => {
+        response = (response ?? "") + text;
+      },
+      replaceResponse: async (text) => {
+        response = text;
+      },
+      deleteResponse: async () => {
+        response = "";
+      },
+      setTyping: async () => {},
+      setWorking: async () => {},
+      respondDiagnostic: async () => {},
+      uploadFile: async () => {
+        throw new Error("No receipt-bound attachment upload");
+      },
+    },
+    { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
+  );
+  return response;
+}
+
 export function createConversationRuntime<H, C>(
   options: ConversationRuntimeOptions,
   intake?:
@@ -135,7 +162,28 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   ) {
     this.commandServices = { ...options, runtime: this };
     this.commandHandlers = defaultCommandHandlers(options.models);
+    if (options.notices) {
+      const { install, connect } = options.notices;
+      install((lookup) => connect(lookup, (message) => this.#runNotice(message)));
+    }
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
+  }
+
+  async #runNotice(message: ConversationMessage) {
+    let result: string | undefined;
+    const { address, sessionKey } = message;
+    await this.sessions.enqueue(address, sessionKey, async () => {
+      if (this.isShuttingDown) return;
+      const lease = await this.acquireState({ address, sessionKey, trustModel: "open-trigger" });
+      try {
+        await this.sessions.settle(lease.state, async () => {
+          result = await collectedReply(lease.state.runner, message);
+        });
+      } finally {
+        lease.release();
+      }
+    });
+    return result;
   }
 
   private liveCommandReply(
@@ -160,11 +208,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     input: ReceiptInput,
     actual: ReceiptRun,
   ): Promise<string | undefined> {
-    const { platform, conversationId, thread, workId, userId } = actual;
-    if (platform !== "slack" && platform !== "discord" && platform !== "telegram")
-      throw new Error("Unsupported private receipt");
-    const address = { platform, conversationId } satisfies OfficeAddress;
+    const { thread, workId, userId } = actual;
     if (!actual.current() || this.isShuttingDown) return undefined;
+    const { address } = actual.officeView();
+    const { conversationId } = address;
     const commandReply = this.liveCommandReply(input.text, actual, address);
     if (commandReply !== undefined) return commandReply;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
@@ -234,7 +281,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   throw new Error("No receipt-bound attachment upload");
                 },
               },
-              { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
+              { name: address.platform, formattingGuide: "Plain text", channels: [], users: [] },
             );
           });
         });
