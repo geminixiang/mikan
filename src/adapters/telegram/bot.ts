@@ -39,6 +39,19 @@ function telegramIsRateLimited(err: Error): boolean {
 const telegramRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: telegramIsRateLimited });
 
+function fromNativeHuman(msg: Message) {
+  return (
+    msg.from?.is_bot === false &&
+    Number.isSafeInteger(msg.from.id) &&
+    msg.from.id > 0 &&
+    !msg.via_bot &&
+    !msg.sender_chat &&
+    !msg.forward_origin &&
+    !msg.business_connection_id &&
+    (msg.chat.type !== "private" || msg.from.id === msg.chat.id)
+  );
+}
+
 function telegramOccurrence(update: number | undefined, message: number) {
   return update !== undefined &&
     Number.isSafeInteger(update) &&
@@ -213,16 +226,7 @@ export class TelegramMessagingBot implements MessagingBot {
   async #submitDirect(mc: MessageContext): Promise<boolean> {
     if (!this.#capture || mc.chatType !== "private") return false;
     const { msg, chatId, msgId, userId, threadTs } = mc;
-    if (
-      !this.botUserId ||
-      msg.from?.is_bot !== false ||
-      userId !== chatId ||
-      msg.via_bot ||
-      msg.sender_chat ||
-      msg.forward_origin ||
-      msg.business_connection_id
-    )
-      return true;
+    if (!this.botUserId || !fromNativeHuman(msg)) return true;
     if (isOrdinaryControl(this.cleanText(mc.text))) return false;
     const copy = structuredClone(msg);
     await this.#capture(
@@ -594,6 +598,7 @@ export class TelegramMessagingBot implements MessagingBot {
   }
 
   async #dispatchCommand(mc: MessageContext) {
+    if (!this.botUserId || !mc.nativeId || !fromNativeHuman(mc.msg)) return;
     const commandText = this.cleanText(mc.text);
     const event: TelegramEvent = {
       type: "command",

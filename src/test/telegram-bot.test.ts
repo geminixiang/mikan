@@ -336,6 +336,24 @@ describe("TelegramMessagingBot /new routing", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test.each(["absent sender", "on behalf of a chat", "wrong DM peer"])(
+    "a Telegram command from %s cannot be recorded or dispatched",
+    async (source) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const chat = source === "wrong DM peer" ? privateChat(123) : groupChat(-123);
+      const message = makeMessage({ chat, text: "/admin" });
+      await client.deliverCommand("admin", {
+        ...message,
+        from: source === "absent sender" ? undefined : message.from,
+        sender_chat: source === "on behalf of a chat" ? groupChat(-456) : undefined,
+      });
+      await bot.stop();
+      expect(existsSync(officeLogPath(workingDir, String(chat.id)))).toBe(false);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test.each([
     ["private", privateChat(42), "direct"],
     ["group", groupChat(123), "shared"],
