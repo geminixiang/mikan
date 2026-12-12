@@ -29,22 +29,9 @@ export const LEDGER: LedgerCause[] = [
     exit: "Callers list and open offices through Office operations; no raw registry or path helper outside Office",
     keys: [
       "import src/adapters/github/bot.ts -> src/office/index.ts#listRegisteredOffices",
-      "import src/adapters/slack/bot.ts -> src/office/index.ts#listRegisteredOffices",
       "import src/adapters/slack/jev-context.ts -> src/office/index.ts#OFFICE_LOG_FILENAME",
       "import src/events/jobs.ts -> src/office/index.ts#listRegisteredOffices",
       "import src/events/scheduler.ts -> src/office/index.ts#listRegisteredOffices",
-    ],
-  },
-  {
-    id: "c2a-office-reaches-out",
-    milestone: "M1-c2",
-    lead: "8 · Office",
-    reason:
-      "Office settings and projection use Pi, Run, and Sandbox declarations. Projection/kind facts bypass bound office.",
-    exit: "Office imports only Infrastructure. Bound kind/projection handle, no mutable host mounts.",
-    keys: [
-      "import src/adapters/slack/bot.ts -> src/office/projection.ts#readPlatformChannelKind",
-      "import src/adapters/slack/bot.ts -> src/office/projection.ts#recordPlatformChannelKind",
     ],
   },
   {

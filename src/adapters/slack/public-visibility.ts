@@ -1,15 +1,30 @@
-import type { SlackWebApi } from "./types.js";
+import type { SlackWebApi, SlackChannel } from "./types.js";
 
 interface VisibilityTransport {
   auth: SlackWebApi["auth"];
   conversations: Pick<SlackWebApi["conversations"], "info">;
 }
 
-export async function slackPublicVisibility(web: VisibilityTransport) {
+interface InstalledChannelList {
+  installation: string | null;
+  channels: ReadonlyMap<string, SlackChannel>;
+}
+export async function slackPublicVisibility(
+  web: VisibilityTransport,
+  listed?: InstalledChannelList,
+) {
   const auth = await web.auth.test();
   if (!auth.ok || !auth.team_id || !auth.user_id)
     throw new Error("Cannot verify Slack installation");
   const installation = auth.team_id;
+  const kinds = new Map<string, "im" | "private_channel" | "public_channel" | "external">();
+  if (listed?.installation === installation)
+    for (const [id, c] of listed.channels) {
+      if (c.peer) kinds.set(id, "im");
+      else if (c.isExternallyShared) kinds.set(id, "external");
+      else if (c.isPrivate !== undefined)
+        kinds.set(id, c.isPrivate ? "private_channel" : "public_channel");
+    }
   let generation = 0;
   let connected = true;
   async function isPublic(channel: string) {
@@ -32,7 +47,10 @@ export async function slackPublicVisibility(web: VisibilityTransport) {
   }
   return Object.freeze({
     installation,
+    listedKind: (channel: string) =>
+      connected && generation === 0 ? kinds.get(channel) : undefined,
     connection(active: boolean) {
+      if (connected === active) return;
       connected = active;
       generation++;
     },

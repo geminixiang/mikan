@@ -16,13 +16,15 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { officeKey, isOfficeKey } from "./index.js";
-import type { Workspace, OfficeAddress } from "./types.js";
+import { recordPlatformChannelKind } from "./projection.js";
+import type { Workspace, OfficeAddress, PlatformChannelKind } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
 import { publicSnapshotMount } from "./mount-plan.js";
 
 interface Visibility {
+  listedKind(channel: string): PlatformChannelKind | undefined;
   installation: string;
   capture(
     installation: string,
@@ -143,6 +145,17 @@ function pinRegistry(registry: string) {
   };
 }
 
+function refreshListedKind(workspace: Workspace, binding: Binding, verifier?: Visibility) {
+  if (
+    !verifier ||
+    binding.office.platform !== "slack" ||
+    binding.installation !== verifier.installation
+  )
+    return;
+  const kind = verifier.listedKind(binding.office.conversationId);
+  if (kind && (binding.kind === "direct") === (kind === "im"))
+    recordPlatformChannelKind(workspace.office(binding.office), kind);
+}
 export function publicOfficeSnapshots(
   workspace: Workspace,
   install: Parameters<typeof storedOfficeRecords>[1],
@@ -213,7 +226,13 @@ export function publicOfficeSnapshots(
   }
   return {
     installSlack(verifier: Visibility) {
+      check();
       verifiers.set(verifier.installation, verifier);
+      for (const key of readdirSync(registry)) {
+        if (!isOfficeKey(key)) continue;
+        const binding = readBinding(registry, key);
+        if (binding) refreshListedKind(workspace, binding, verifier);
+      }
     },
     nativeIngress<H, F extends DirectFacts | PublicFacts>(lookup: (actual: H) => F | undefined) {
       return (actual: H) => {
@@ -221,13 +240,14 @@ export function publicOfficeSnapshots(
         const office = ingressOffice(facts);
         if (!office || !facts) return undefined;
         check();
-        return bindFirst(registry, officeKey(office), {
+        const binding: Binding = {
           office,
           kind: facts.kind === "direct" ? "direct" : "shared",
           installation: facts.installation,
-        })
-          ? facts
-          : undefined;
+        };
+        if (!bindFirst(registry, officeKey(office), binding)) return undefined;
+        refreshListedKind(workspace, binding, verifiers.get(binding.installation));
+        return facts;
       };
     },
     officeRecords: storedOfficeRecords(workspace.stateDir, install, workspace, { capture }),

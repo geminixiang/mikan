@@ -18,7 +18,7 @@ import type {
   MessagingInfo,
 } from "../../runtime/types.js";
 import type { ConversationKind, OfficeAddress, PublishedAttachment } from "../../office/types.js";
-import { createOfficeAddress, listRegisteredOffices } from "../../office/index.js";
+import { createOfficeAddress } from "../../office/index.js";
 import type { Office, Workspace, PlatformChannelKind } from "../../office/types.js";
 import { COMMAND_MANIFEST } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
@@ -57,7 +57,6 @@ import {
 } from "../shared.js";
 import { matchMagicWord, processMessageIntake } from "../intake.js";
 import { slackPublicVisibility } from "./public-visibility.js";
-import { readPlatformChannelKind, recordPlatformChannelKind } from "../../office/projection.js";
 import { createSlackAdapters, createSlackResponder } from "./context.js";
 import {
   isSlackThreadSessionKey,
@@ -335,7 +334,6 @@ export class SlackMessagingBot implements MessagingBot {
     await Promise.all([this.fetchUsers(), this.fetchChannels()]);
     if (this.stopped) return;
     log.logInfo(`Loaded ${this.channels.size} channels, ${this.users.size} users`);
-    this.backfillChannelKinds();
 
     await this.setupEventHandlers();
     await this.continueInterruptedRuns().catch((error) => {
@@ -764,24 +762,6 @@ export class SlackMessagingBot implements MessagingBot {
     return undefined;
   }
 
-  private backfillChannelKinds(): void {
-    let recorded = 0;
-    for (const record of listRegisteredOffices(this.workspace.stateDir)) {
-      if (record.platform !== "slack") continue;
-      const kind = this.channelKindFor(record.conversationId);
-      if (!kind) continue;
-      try {
-        const office = this.workspace.office(record);
-        if (readPlatformChannelKind(office) === kind) continue;
-        recordPlatformChannelKind(office, kind);
-        recorded++;
-      } catch (err) {
-        log.logWarning("Failed to backfill Slack channel kind", String(err));
-      }
-    }
-    if (recorded > 0) log.logInfo(`Recorded channel kind for ${recorded} Slack offices`);
-  }
-
   private processSlackMessageIntake(options: {
     event: SlackEvent;
     attachmentsPromise: Promise<PublishedAttachment[]>;
@@ -791,14 +771,6 @@ export class SlackMessagingBot implements MessagingBot {
     magicWordAddressed: boolean;
     settle: () => void;
   }): Promise<void> {
-    const kind = this.channelKindFor(options.event.address.conversationId);
-    if (kind) {
-      try {
-        recordPlatformChannelKind(this.workspace.office(options.event.address), kind);
-      } catch (err) {
-        log.logWarning("Failed to record Slack channel kind", String(err));
-      }
-    }
     const absorbAttachmentFailure = () => {
       void options.attachmentsPromise.catch((err) => {
         log.logWarning("Failed to log Slack message", String(err));
@@ -982,7 +954,10 @@ export class SlackMessagingBot implements MessagingBot {
 
   private async setupEventHandlers(): Promise<void> {
     if (this.#installVisibility) {
-      this.#visibility = await slackPublicVisibility(this.webClient);
+      this.#visibility = await slackPublicVisibility(this.webClient, {
+        installation: this.teamId,
+        channels: this.channels,
+      });
       this.#installVisibility(this.#visibility);
     }
     this.socketClient.on("error", (err: unknown) => {
@@ -1852,6 +1827,7 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   private async fetchChannels(): Promise<void> {
+    this.channels.clear();
     let cursor: string | undefined;
     do {
       const result = await this.webClient.conversations.list({

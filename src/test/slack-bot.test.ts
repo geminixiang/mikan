@@ -105,7 +105,13 @@ function createFakeWebApi(): SlackWebApi {
   };
 }
 
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
+  installVisibility?: ReturnType<typeof publicOfficeSnapshots>["installSlack"];
+  ims?: SlackConversation[];
   handler: MessagingEventHandler;
   workspace: Workspace;
   auth?: { user_id: string; bot_id?: string; team_id?: string };
@@ -129,10 +135,11 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   vi.mocked(web.users.list).mockResolvedValue({ ok: true, members: options.members ?? [] });
   vi.mocked(web.conversations.list).mockImplementation(async (args) => ({
     ok: true,
-    channels: args?.types === "im" ? [] : (options.channels ?? []),
+    channels: args?.types === "im" ? (options.ims ?? []) : (options.channels ?? []),
   }));
   const socket = new FakeSlackSocket();
   const bot = new SlackMessagingBot(options.handler, {
+    installPublicVisibility: options.installVisibility,
     connectPublic: publicTo(options.handler),
     appToken: "xapp-test",
     botToken: "xoxb-test",
@@ -199,12 +206,24 @@ describe("Slack channel kind backfill", () => {
       const privateOffice = workspace.office(createOfficeAddress("slack", "CPRIV"));
       const dm = workspace.office(createOfficeAddress("slack", "D1"));
       const unknown = workspace.office(createOfficeAddress("slack", "CGONE"));
-      for (const office of [publicOffice, privateOffice, dm, unknown]) office.ensure();
+      const unbound = workspace.office(createOfficeAddress("slack", "CUNBOUND"));
+      for (const office of [publicOffice, privateOffice, dm, unknown, unbound]) office.ensure();
+      const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+      const ingress = publicOccurrenceFixture(() => true, snapshots, "acme");
+      for (const office of [publicOffice, privateOffice])
+        await ingress.receipt(office.address.conversationId, "1")();
+      await publicOccurrenceFixture(() => true, snapshots, "other").receipt("CGONE", "1")();
+      await withAdmittedProjection(workspace, dm.address, async () => {}, snapshots);
 
       const { bot } = await startSlackHarness({
         handler: makeHandler(),
         workspace,
+        auth: { user_id: "bot", team_id: "acme" },
+        installVisibility: snapshots.installSlack,
+        ims: [{ id: "D1", user: "peer" }],
         channels: [
+          { id: "CGONE", name: "foreign", is_member: true, is_private: false },
+          { id: "CUNBOUND", name: "legacy", is_member: true, is_private: false },
           { id: "CPUB", name: "pub", is_member: true, is_private: false },
           { id: "CPRIV", name: "priv", is_member: true, is_private: true },
         ],
@@ -215,6 +234,7 @@ describe("Slack channel kind backfill", () => {
       expect(readPlatformChannelKind(privateOffice)).toBe("private_channel");
       expect(readPlatformChannelKind(dm)).toBe("im");
       expect(readPlatformChannelKind(unknown)).toBeUndefined();
+      expect(readPlatformChannelKind(unbound)).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
