@@ -615,6 +615,9 @@ export class DiscordMessagingBot implements MessagingBot {
         text: "",
         thread: null,
         materialize: async () => [],
+        ephemeral: async (text) => {
+          await tap.followUp({ content: text, ephemeral: true });
+        },
         reply: async (text, confirm) => {
           await this.postReply(channel, message, text, confirm);
         },

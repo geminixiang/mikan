@@ -1044,6 +1044,7 @@ describe("DiscordMessagingBot verified intake", () => {
         user: { id: "U1", bot: false },
         inGuild: () => false,
         deferUpdate: async () => {},
+        followUp: vi.fn().mockResolvedValue(undefined),
       };
       client.emit(Events.InteractionCreate, {
         ...tap,
@@ -1051,6 +1052,15 @@ describe("DiscordMessagingBot verified intake", () => {
         id: "other-click",
       });
       client.emit(Events.InteractionCreate, tap);
+      await vi.waitFor(() => expect(probe.commits).toHaveLength(1));
+      expect(tap.followUp).not.toHaveBeenCalled();
+      client.emit(Events.InteractionCreate, { ...tap, id: "reused" });
+      await vi.waitFor(() =>
+        expect(tap.followUp).toHaveBeenCalledExactlyOnceWith({
+          ephemeral: true,
+          content: "This button is no longer available. Ask me for a new proposal.",
+        }),
+      );
       await bot.stop();
       expect(probe.commits).toHaveLength(1);
     } finally {

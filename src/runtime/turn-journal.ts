@@ -845,9 +845,9 @@ function buttonClaims<H>({
         const digest = buttonDigest(actual.click.value);
         const row = db
           .prepare(
-            `SELECT r.original FROM owner_buttons b JOIN receipts r ON r.work=b.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE b.digest=? AND b.message=? AND b.action=? AND b.expires>? AND b.consumed IS NULL`,
+            `SELECT r.original,b.expires,b.consumed FROM owner_buttons b JOIN receipts r ON r.work=b.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE b.digest=? AND b.message=? AND b.action=?`,
           )
-          .get(digest, actual.click.message, actual.click.actionId, Date.now());
+          .get(digest, actual.click.message, actual.click.actionId);
         if (typeof row?.original !== "string") return undefined;
         const a: unknown = JSON.parse(row.original);
         if (
@@ -856,9 +856,11 @@ function buttonClaims<H>({
           a.installation !== actual.installation ||
           a.privateOfficeId !== actual.office ||
           a.ownerUserId !== actual.user ||
-          a.privatePeerId !== actual.user
+          a.privatePeerId !== actual.user ||
+          typeof row.expires !== "number"
         )
           return undefined;
+        if (row.consumed !== null || row.expires <= Date.now()) return "unavailable" as const;
         const work = insertChild(
           { insert, db, transaction, isClosed },
           a,

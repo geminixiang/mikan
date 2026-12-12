@@ -460,6 +460,7 @@ function enqueueReceipt(admission: EnqueueReceipt) {
     await finishExecution({ work, execute: () => consumeReceipt(admission), outbox, reply });
   });
 }
+const STALE_BUTTON_HINT = "This button is no longer available. Ask me for a new proposal.";
 function occurrenceCoordinates(r: {
   office: { platform: string; conversationId: string };
   installation: string;
@@ -496,6 +497,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
     if (receipt.origin === "owner_action") {
       if (!receipt.click || !recoveryFor) return;
       const work = journal.consumeButton(actual);
+      if (work === "unavailable") return delivery.ephemeral?.(STALE_BUTTON_HINT);
       if (!work) return;
       const owner = causeOwner(recoveryFor(work.record).restoreCause());
       if (!owner) {

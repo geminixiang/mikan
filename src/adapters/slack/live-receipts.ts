@@ -28,7 +28,8 @@ interface SlackReceiptTransport {
     auth: SlackWebApi["auth"];
     users: Pick<WebClient["users"], "info">;
     conversations: Pick<SlackWebApi["conversations"], "info">;
-    chat: Pick<SlackWebApi["chat"], "postMessage">;
+    chat: Pick<SlackWebApi["chat"], "postMessage"> &
+      Partial<Pick<SlackWebApi["chat"], "postEphemeral">>;
   };
 }
 
@@ -202,6 +203,14 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
         text: "",
         thread,
         materialize: async () => [],
+        ephemeral: async (text) => {
+          await web.chat.postEphemeral?.({
+            channel,
+            user: peer,
+            thread_ts: thread ?? undefined,
+            text,
+          });
+        },
         reply: slackReply(web, channel, thread),
       },
     );

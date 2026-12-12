@@ -477,7 +477,7 @@ export class TelegramMessagingBot implements MessagingBot {
     return text.replace(new RegExp(`@${this.botUsername}`, "gi"), "").trim();
   }
 
-  async #captureOwnerTap(query: CallbackQuery) {
+  async #captureOwnerTap(query: CallbackQuery, ephemeral: (text: string) => Promise<void>) {
     const button = nativeOwnerButton(query.data ?? "");
     const msg = query.message;
     if (
@@ -510,6 +510,7 @@ export class TelegramMessagingBot implements MessagingBot {
         text: "",
         thread: null,
         materialize: async () => [],
+        ephemeral,
         reply: async (text, confirm) => {
           const sent = await this.client.api.sendMessage(channel, text, {
             reply_parameters: { message_id: msg.message_id },
@@ -525,8 +526,19 @@ export class TelegramMessagingBot implements MessagingBot {
     );
   }
   async #handleCallbackQuery(query: CallbackQuery, update: number | undefined): Promise<void> {
+    if (query.data?.startsWith(OWNER_BUTTON_PREFIX)) {
+      let hint: string | undefined;
+      try {
+        await this.#captureOwnerTap(query, async (text) => {
+          hint = text;
+        });
+      } finally {
+        if (hint) await this.client.api.answerCallbackQuery(query.id, { text: hint });
+        else await this.client.api.answerCallbackQuery(query.id);
+      }
+      return;
+    }
     await this.client.api.answerCallbackQuery(query.id);
-    if (query.data?.startsWith(OWNER_BUTTON_PREFIX)) return this.#captureOwnerTap(query);
     return this.#handleSuggestedReply(query, update);
   }
 

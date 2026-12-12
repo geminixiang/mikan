@@ -352,10 +352,11 @@ describe("TelegramMessagingBot verified intake", () => {
     const chat = privateChat(42);
     const msg = makeMessage({ chat, text: "issue" });
     const send = vi.fn().mockResolvedValue(makeMessage({ chat, message_id: 500 }));
+    const answerCallbackQuery = vi.fn().mockResolvedValue(true);
     const { client, bot } = await startBot(
       makeHandler(),
       createWorkspace({ root: workingDir, stateDir: workingDir }),
-      { sendMessage: send, answerCallbackQuery: async () => true },
+      { sendMessage: send, answerCallbackQuery },
       { connect: probe.connect, observed: () => {} },
     );
     try {
@@ -373,6 +374,12 @@ describe("TelegramMessagingBot verified intake", () => {
       await client.deliverCallbackQuery({ ...tap, id: "distinct-click" });
       expect(probe.commits).toHaveLength(0);
       expect(probe.runs).toEqual(["issue", "approve"]);
+      expect(answerCallbackQuery.mock.calls.filter((call) => call[1])).toEqual([
+        [
+          "distinct-click",
+          { text: "This button is no longer available. Ask me for a new proposal." },
+        ],
+      ]);
     } finally {
       await bot.stop();
     }

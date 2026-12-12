@@ -39,6 +39,7 @@ interface LiveSource<H> {
         materialize(): Promise<ReceiptInput["attachments"]>;
         thread: string | null;
         reply(text: string): Promise<void>;
+        ephemeral?(text: string): Promise<void>;
         replyWithButton?(
           text: string,
           button: Readonly<{ actionId: string; value: string }>,
