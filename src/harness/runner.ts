@@ -27,7 +27,7 @@ import type {
 import type { CreateRunnerOptions, PiAgentWrapper } from "./types.js";
 import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
-import { OfficeEventStore, eventRunName, isEventRunId } from "../events/index.js";
+import { eventRunName, isEventRunId } from "../events/index.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
 import { conversationIdOf, isThreadSessionKey } from "../sessions/session-key.js";
 import type { PlatformToolPack } from "./tools/types.js";
@@ -517,7 +517,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   const platformToolPacks = (platformToolPackFactories ?? []).map((createPack) => createPack());
   const toolBindings = createMikanTools(
     toolContext,
-    new OfficeEventStore(office, options.eventScheduler),
+    options.eventTool,
     { resourceController: execution.resources },
     platformToolPacks,
     {

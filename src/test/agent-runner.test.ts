@@ -32,6 +32,8 @@ import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../runtime/types.js";
 import { buildThreadSessionName } from "../runtime/thread-session-name.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
+import { createEventTool } from "../harness/tools/event.js";
+import { OfficeEventStore } from "../events/index.js";
 import type { CreateRunnerOptions } from "../harness/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, OfficeAddress } from "../office/types.js";
@@ -102,6 +104,7 @@ async function createTestRunner(
   const sessionKey = options.sessionKey ?? "C1";
 
   const runner = await createRunner({
+    eventTool: createEventTool(new OfficeEventStore(office)),
     execution: localExecution(office),
     sessionKey,
     office,

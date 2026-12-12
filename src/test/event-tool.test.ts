@@ -151,7 +151,9 @@ describe("createEventTool", () => {
     await expect(
       callableTool(tool).execute("call-1", { type: "immediate", text: "x" }),
     ).rejects.toThrow("Event context does not match the current office");
-    await expect(callableTool(tool).execute("call-2", { action: "list" })).resolves.toBeTruthy();
+    await expect(callableTool(tool).execute("call-2", { action: "list" })).rejects.toThrow(
+      "Event context does not match the current office",
+    );
   });
 
   test("offers no list scope, and an injected one still lists only this office", async () => {

@@ -281,5 +281,16 @@ describe("event tool over OfficeEventStore", () => {
       callableTool(tool).execute("d", { action: "delete", filename: "theirs.json" }),
     ).rejects.toThrow(/not found/);
     expect(existsSync(join(other.stateDir, "events", "theirs.json"))).toBe(true);
+    setEventContext({
+      platform: "slack",
+      conversationId: "C2",
+      conversationKind: "shared",
+      userId: "U1",
+    });
+    for (const action of ["list", "read", "delete"] as const)
+      await expect(
+        callableTool(tool).execute("foreign", { action, filename: "mine-1700000000000.json" }),
+      ).rejects.toThrow(/current office/);
+    expect(existsSync(join(own.stateDir, "events", "mine-1700000000000.json"))).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { createEventTool } from "../harness/tools/event.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
@@ -40,7 +41,7 @@ function mockEventStore(): EventStore {
 const EXEMPT_TOOL_NAMES = new Set(["event", "read", "write", "edit", "bash"]);
 
 function assembledTools() {
-  return createMikanTools({ env: () => undefined }, mockEventStore(), {}, [
+  return createMikanTools({ env: () => undefined }, createEventTool(mockEventStore()), {}, [
     createGithubToolPack(mockGithubOps(), new Set(["triage", "push"])),
   ]).tools;
 }
@@ -79,7 +80,7 @@ describe("tools that need a host capability", () => {
   test("a runner cannot expose a guest-file launcher even when supplied a legacy job sink", () => {
     const { tools } = Reflect.apply(createMikanTools, undefined, [
       { env: () => undefined },
-      mockEventStore(),
+      createEventTool(mockEventStore()),
       {},
       [],
       undefined,

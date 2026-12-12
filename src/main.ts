@@ -37,6 +37,8 @@ import { GITHUB_PR_TOOL } from "./adapters/github/tools/pr.js";
 import { GITHUB_READ_TOOL } from "./adapters/github/tools/read.js";
 import { GITHUB_REVIEW_REPLY_TOOL } from "./adapters/github/tools/review-reply.js";
 import type { PlatformToolPackFactory } from "./harness/tools/types.js";
+import { OfficeEventStore } from "./events/index.js";
+import { createEventTool } from "./harness/tools/event.js";
 import { EventScheduler } from "./events/scheduler.js";
 import { BackgroundJobs } from "./events/jobs.js";
 import * as log from "./log.js";
@@ -601,7 +603,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         ...input,
         office: workspace.office(address),
         models: mikanModels,
-        eventScheduler,
+        eventTool: createEventTool(new OfficeEventStore(workspace.office(address), eventScheduler)),
         execution: sandboxLaunch.session(address, provisioner),
         sessionView: { tokenStore: sessionViewTokenStore, portalBaseUrl: portalBaseUrl() },
         platformToolPackFactories,

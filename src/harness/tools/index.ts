@@ -1,9 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createAttachTool, normalizeAttachRuntimePath, withStagedRuntimeFile } from "./attach.js";
-import type { EventStore } from "../../events/types.js";
 import { posix } from "node:path";
 import { officeKey } from "../../office/index.js";
-import { createEventTool } from "./event.js";
+import type { createEventTool } from "./event.js";
 import { createGenerateImageTool } from "./generate-image.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { createSandboxTools } from "./pi-tools.js";
@@ -18,7 +17,7 @@ import type { MikanToolRunContext, PlatformToolPack } from "./types.js";
 
 export function createMikanTools(
   toolContext: MikanToolContext,
-  eventStore: EventStore,
+  event: ReturnType<typeof createEventTool>,
   sandboxController: Parameters<typeof createSandboxTool>[0],
   platformToolPacks: readonly PlatformToolPack[] = [],
   imageGeneration?: {
@@ -34,7 +33,7 @@ export function createMikanTools(
   const imageTool = imageGeneration ? createGenerateImageTool(imageGeneration) : undefined;
   const { tool: reactTool, setReactFunction } = createReactTool();
   const jevTool = createJevTool();
-  const { tool: eventTool, setEventContext } = createEventTool(eventStore);
+  const { tool: eventTool, setEventContext } = event;
   const { tool: sandboxTool } = createSandboxTool(sandboxController);
   const packTools = platformToolPacks.flatMap((pack) => pack.tools);
   return {

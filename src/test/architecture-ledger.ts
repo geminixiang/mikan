@@ -188,7 +188,6 @@ export const LEDGER: LedgerCause[] = [
       "Run builds the Pi runner from CreateRunnerOptions, which carries the vault, provisioner, sinks, model catalog, and resolver into the driver. Inbound context may expose responder/desktop/other authority.",
     exit: "Run composes once and calls execute(turn, boundTools, emit, abortSignal); the driver receives no store, model catalog, vault, engine, or resolver. Pass accepted work and bounded callbacks, never broad ConversationContext.",
     keys: [
-      "import src/harness/types.ts -> src/events/types.ts#EventScheduleSink",
       "import src/runtime/conversation-runtime.ts -> src/harness/types.ts#PiAgentWrapper",
       "import src/runtime/types.ts -> src/harness/types.ts#PiAgentWrapper",
     ],
@@ -258,7 +257,6 @@ export const LEDGER: LedgerCause[] = [
     exit: "Run binds scheduling and job operations as tools",
     keys: [
       "import src/harness/prompt.ts -> src/events/index.ts#eventRunName",
-      "import src/harness/runner.ts -> src/events/index.ts#OfficeEventStore",
       "import src/harness/runner.ts -> src/events/index.ts#eventRunName",
       "import src/harness/runner.ts -> src/events/index.ts#isEventRunId",
       "import src/harness/tools/event.ts -> src/events/index.ts#EventTypeSchema",
@@ -267,7 +265,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/harness/tools/event.ts -> src/events/index.ts#validateEventFilename",
       "import src/harness/tools/event.ts -> src/events/types.ts#EventPayload",
       "import src/harness/tools/event.ts -> src/events/types.ts#EventStore",
-      "import src/harness/tools/index.ts -> src/events/types.ts#EventStore",
     ],
   },
   {

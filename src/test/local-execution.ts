@@ -1,3 +1,5 @@
+import { createEventTool } from "../harness/tools/event.js";
+import { OfficeEventStore } from "../events/index.js";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createRunner } from "../harness/runner.js";
 import type { CreateRunnerOptions, RunnerExecutionContext } from "../harness/types.js";
@@ -35,6 +37,7 @@ export function localRunnerFactory(
       office: workspace.office(address),
       models,
       platformToolPackFactories,
+      eventTool: createEventTool(new OfficeEventStore(workspace.office(address))),
       execution: localExecution(workspace.office(address)),
     });
 }

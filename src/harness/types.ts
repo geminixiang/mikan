@@ -19,7 +19,7 @@ import type { TextContent } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import type { SessionStore } from "../sessions/session-store.js";
 import type { ConversationMessage, PlatformTrustModel } from "../runtime/types.js";
-import type { EventScheduleSink } from "../events/types.js";
+import type { createEventTool } from "./tools/event.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
 import type { PlatformName } from "../office/types.js";
 
@@ -367,7 +367,7 @@ export interface CreateRunnerOptions {
   sessionKey: string;
   office: Office;
   trustModel: PlatformTrustModel;
-  eventScheduler?: EventScheduleSink;
+  eventTool: ReturnType<typeof createEventTool>;
   threadSessionName?: string;
   signal?: AbortSignal;
   execution: RunnerExecutionContext;

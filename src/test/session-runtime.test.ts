@@ -1,3 +1,5 @@
+import { createEventTool } from "../harness/tools/event.js";
+import { OfficeEventStore } from "../events/index.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -477,6 +479,7 @@ describe("ConversationRuntime lifecycle", () => {
           ...options,
           office,
           models,
+          eventTool: createEventTool(new OfficeEventStore(office)),
           execution: localExecution(office),
         });
         created.push(runner);

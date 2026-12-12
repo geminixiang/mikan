@@ -1,3 +1,5 @@
+import { createEventTool } from "../harness/tools/event.js";
+import { OfficeEventStore } from "../events/index.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +72,7 @@ function createOptions() {
   const models = MikanModels.create({ modelsJsonPath: join(dir, "models.json") });
   (models.models as MutableModels).setProvider(fauxProvider().provider);
   return {
+    eventTool: createEventTool(new OfficeEventStore(office)),
     execution: localExecution(office),
     sessionKey: "C1",
     office,
