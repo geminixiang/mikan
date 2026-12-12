@@ -3,7 +3,7 @@ import { readOfficeSchedules } from "../office/registered-file.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
@@ -16,11 +16,17 @@ import type { ConnectNotices, ConversationMessage } from "../runtime/types.js";
 import { runtimeServices } from "./runtime-services.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
-test("the scheduler runs its stored notice, but a replacement installation cannot deliver files to the same channel or thread", async ({
-  onTestFinished,
-}) => {
+test.each(["original-team", "replacement-team"])(
+  "shared schedules without an installation binding cannot upload through %s",
+  checkUnboundSchedule,
+);
+
+async function checkUnboundSchedule(team: string) {
   const dir = mkdtempSync(join(tmpdir(), "notice-port-"));
-  const workspace = createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") });
+  const workspace = createWorkspace({
+    root: join(dir, "workspace"),
+    stateDir: join(dir, "state"),
+  });
   const office = workspace.office({ platform: "slack", conversationId: "C1" });
   office.ensure();
   const queues: (() => Promise<void>)[] = [],
@@ -120,7 +126,7 @@ test("the scheduler runs its stored notice, but a replacement installation canno
     occurrence: "event:threaded",
     fireId: "fire:threaded",
   })({ kind: "scheduled", text: "remind me here" });
-  installation = "replacement-team";
+  installation = team;
   journal.connectOutbox((await listen()).recovery);
   await ports.ready("slack", connect);
   expect(await threaded).toBe("accepted");
@@ -149,4 +155,4 @@ test("the scheduler runs its stored notice, but a replacement installation canno
     ["C1", undefined, "done"],
     ["C1", "123", "done"],
   ]);
-});
+}

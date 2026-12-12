@@ -7,6 +7,9 @@ import { createHash } from "node:crypto";
 import { openReplyOutbox } from "../runtime/reply-outbox.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
+import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js";
+import { mountLiveReceipts } from "../runtime/live-receipts.js";
+import { createIdentity } from "../identity/index.js";
 import { piFileCalls } from "./fixtures/pi-file-calls.js";
 import { slackFileSource } from "./fixtures/admitted-file-work.js";
 
@@ -133,14 +136,14 @@ test.each([
     }),
     upload = vi.fn(async () => {});
   const locate = vi.fn((o: string, t: string | null, n: string) => [o, t, n]);
-  const retry = (installation: string, peer: string) =>
+  const retry = (team: string, livePeer: string) =>
     j
       .connectOutbox({
         platform,
-        installation,
+        installation: team,
         locate: async (o, t, n) => {
           locate(o, t, n);
-          return { peer, reply };
+          return { peer: livePeer, reply };
         },
         locateFile: async () => upload,
       })
@@ -301,9 +304,82 @@ test("erased shared uncertainty holds changed pending and future tasks across re
   }
 });
 
-test("upgrade drains the original pending text and only undispatched files; acknowledged and uncertain uploads survive restart", async ({
-  onTestFinished,
-}) => {
+test.each(["one-shot", "periodic"])(
+  "a registered private %s fire uploads bytes once after restart",
+  async (kind) => {
+    const root = mkdtempSync(join(tmpdir(), "scheduled-file-"));
+    const boot = () =>
+      startTurnJournal(join(root, "turns.db"), connectOfficeRecords, undefined, undefined, {
+        connectSchedules: registeredScheduleFiles(root, "team", ["D1"]),
+      });
+    let journal = boot();
+    onTestFinished(() => {
+      vi.useRealTimers();
+      journal.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
+    const { listen, admit, uploads, route } = slackFileSource();
+    await admit(journal);
+    journal.close();
+    journal = boot();
+    const parent = journal.recover()[0]!;
+    const text = "send the report";
+    expect(
+      kind === "periodic"
+        ? parent.registerPeriodic({ text, cron: "* * * * *", timezone: "UTC" })
+        : parent.registerOnce({ text, at: "2030-01-01T00:01:00Z" }),
+    ).toBeDefined();
+    parent.settle();
+    journal.close();
+    journal = boot();
+    vi.setSystemTime(new Date("2030-01-01T00:01:00Z"));
+    const bytes = Buffer.from("report bytes");
+    const queued: (() => Promise<void>)[] = [];
+    async function tick(installation: string) {
+      route.installation = installation;
+      const source = await listen();
+      let fire!: () => void;
+      await mountLiveReceipts({
+        ...createIdentity({
+          evidence: source.evidence,
+          hostRecords: journal.facts,
+          clock: Date.now,
+        }),
+        journal,
+        source,
+        installRegisteredTick(fn) {
+          fire = fn;
+        },
+        queue: (fn) => queued.push(fn),
+        consume: async (input, run) => {
+          expect(input.text).toContain(text);
+          await run.attachBytes(bytes, "report.txt", undefined, 1);
+          return undefined;
+        },
+      });
+      fire();
+      fire();
+    }
+    await tick("replacement");
+    expect(queued).toHaveLength(0);
+    expect(uploads).not.toHaveBeenCalled();
+    await tick("team");
+    expect(queued).toHaveLength(1);
+    await queued[0]!();
+    await queued[0]!();
+    expect(uploads).toHaveBeenCalledExactlyOnceWith({
+      channel_id: "D1",
+      thread_ts: "1",
+      file: bytes,
+      filename: "report.txt",
+      title: undefined,
+    });
+  },
+);
+
+test("upgrade drains the original pending text and only undispatched files; acknowledged and uncertain uploads survive restart", async () => {
   const root = mkdtempSync(join(tmpdir(), "file-upgrade-")),
     path = join(root, "turns.db");
   const old = new DatabaseSync(path);

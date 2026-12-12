@@ -39,6 +39,11 @@ function telegramIsRateLimited(err: Error): boolean {
 const telegramRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: telegramIsRateLimited });
 
+function positiveMessageId(value: string | null) {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 && String(id) === value ? id : undefined;
+}
+
 function confirmedMessageId(chatId: number, sent: Pick<Message, "chat" | "message_id">): number {
   if (sent.chat?.id !== chatId || !Number.isSafeInteger(sent.message_id) || sent.message_id <= 0)
     throw new Error("Telegram did not confirm a reply in this chat");
@@ -162,19 +167,26 @@ export class TelegramMessagingBot implements MessagingBot {
               : peer !== "shared" || !["group", "supergroup", "channel"].includes(chat.type)
           )
             return;
-          const reply = Number(thread ?? occurrence);
-          if (thread && (!Number.isSafeInteger(reply) || reply <= 0)) return;
+          const inTopic = kind === "direct" && thread !== null && thread.startsWith("topic-");
+          const topic = inTopic ? positiveMessageId(thread.slice(6)) : undefined;
+          const reply = positiveMessageId(inTopic ? occurrence : (thread ?? occurrence));
+          if (!reply || (inTopic && !topic)) return;
           return async (bytes, filename) => {
             const sent = await this.client.api.sendDocument(
               chat.id,
               new InputFile(Buffer.from(bytes), filename),
               {
-                reply_parameters:
-                  Number.isSafeInteger(reply) && reply > 0 ? { message_id: reply } : undefined,
+                ...(topic !== undefined ? { message_thread_id: topic } : {}),
+                reply_parameters: { message_id: reply },
               },
             );
             confirmedMessageId(chat.id, sent);
-            if (!sent.document?.file_id) throw Error("Unconfirmed Telegram document");
+            if (
+              !sent.document?.file_id ||
+              (inTopic &&
+                (sent.message_thread_id !== topic || sent.reply_to_message?.message_id !== reply))
+            )
+              throw Error("Unconfirmed Telegram document");
           };
         },
         deliverSharedFailure: async (channel, thread, occurrence, text, topic) => {
