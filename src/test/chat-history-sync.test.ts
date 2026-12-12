@@ -124,6 +124,20 @@ describe("ChatHistorySync", () => {
     },
   );
 
+  test("a raw sessionKey attached to a chat projection cannot suppress its bot chunks", async () => {
+    const lines = ["first", " second"].map((text) =>
+      Object.freeze({ text, ts: "735", user: "bot", isMessagingBot: true, sessionKey: "foreign" }),
+    );
+    const chat = { read: vi.fn().mockResolvedValue(Object.freeze(lines)) };
+    await new ChatHistorySync({ isCommandText }).resolveSessionScope({
+      office,
+      sessionKey: "C123",
+      chat,
+    });
+    expect(await readContextText("C123")).toContain("first second");
+    expect(lines.map((line) => line.text)).toEqual(["first", " second"]);
+  });
+
   test("failed bound history read does not fall back to raw Office bytes", async () => {
     writeLog([{ ts: "root", text: "unbound bytes" }]);
     const options = {

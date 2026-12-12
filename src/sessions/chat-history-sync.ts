@@ -2,8 +2,7 @@ import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { type ImportedSessionEntry, type SessionEntry } from "./types.js";
 import type { Office } from "../office/types.js";
 import { SessionStore } from "./session-store.js";
-import type { ConversationLogMessage } from "../office/types.js";
-import { appendMatchingBotChunk, readOfficeLog } from "../office/log.js";
+import { readOfficeLog } from "../office/log.js";
 import {
   formatHistoryLine,
   stripHistoryLinePrefix,
@@ -22,12 +21,34 @@ import type {
   ResolveChatSessionScopeOptions,
   SyncChatSessionOptions,
   ThreadBootstrapWaitOptions,
-  LogRecord,
+  ReceiptRun,
   ResolvedSessionScope,
   ThreadRootMessage,
 } from "../runtime/types.js";
 import { isRecord } from "../unknown-values.js";
 
+type HistoryMessage = Awaited<ReturnType<ReceiptRun["chat"]["read"]>>[number];
+interface LogRecord {
+  index: number;
+  message: HistoryMessage;
+  sessionAnswer: boolean;
+}
+function historyRecord(line: HistoryMessage, index: number, sessionAnswer: boolean): LogRecord {
+  const { text, ts, threadTs, date, user, displayName, isMessagingBot } = line;
+  return {
+    index,
+    sessionAnswer,
+    message: {
+      text,
+      ts,
+      threadTs: threadTs === ts ? undefined : threadTs,
+      date,
+      user,
+      displayName,
+      isMessagingBot,
+    },
+  };
+}
 export async function registerThreadSession(options: RegisterThreadSessionOptions): Promise<void> {
   if (!isThreadSessionKey(options.sessionKey)) return;
   const store = await SessionStore.open(options.office, options.sessionKey);
@@ -173,14 +194,7 @@ async function bootstrapHistory({
   if (!chat) return readConversationLog(office);
   const lines = await chat.read({ offset: 0, limit: Number.MAX_SAFE_INTEGER });
   return coalesceMessagingBotLogChunks(
-    lines.map((line, index) => ({
-      index,
-      message: {
-        ...line,
-        userName: line.displayName,
-        threadTs: line.threadTs === line.ts ? undefined : line.threadTs,
-      },
-    })),
+    lines.map((line, index) => historyRecord(line, index, false)),
   );
 }
 
@@ -202,8 +216,8 @@ function selectRecentTopLevelMessages(
   },
 ): LogRecord[] {
   return selectRecentMessages(
-    recordsBeforeCurrentMessage(records, options.excludeMessageId).filter((record) =>
-      isTopLevelHistoryMessage(record.message, options),
+    recordsBeforeCurrentMessage(records, options.excludeMessageId).filter(
+      (record) => !record.sessionAnswer && isTopLevelHistoryMessage(record.message, options),
     ),
     options,
   );
@@ -217,14 +231,14 @@ function selectRecentMessages(records: LogRecord[], options: HistoryWindow): Log
 }
 
 function isTopLevelHistoryMessage(
-  message: ConversationLogMessage,
+  message: HistoryMessage,
   filter: RenderableMessageFilter,
 ): boolean {
   if (!isRenderableConversationMessage(message, filter)) return false;
   return !message.threadTs;
 }
 
-function isRecentHistoryMessage(message: ConversationLogMessage, sinceMs: number): boolean {
+function isRecentHistoryMessage(message: HistoryMessage, sinceMs: number): boolean {
   if (!message.date) return true;
   const dateMs = new Date(message.date).getTime();
   return !Number.isFinite(dateMs) || dateMs >= sinceMs;
@@ -237,7 +251,8 @@ function selectExistingSessionSyncMessages(
   const threadId = options.sessionKey ? extractSessionSuffix(options.sessionKey) : null;
   return dedupeAndSortRecords(
     recordsBeforeCurrentMessage(records, options.excludeMessageId).filter((record) => {
-      if (!isRenderableConversationMessage(record.message, options)) return false;
+      if (record.sessionAnswer || !isRenderableConversationMessage(record.message, options))
+        return false;
       if (!threadId) return !record.message.threadTs;
       return record.message.ts === threadId || record.message.threadTs === threadId;
     }),
@@ -264,11 +279,10 @@ interface RenderableMessageFilter {
 }
 
 function isRenderableConversationMessage(
-  message: ConversationLogMessage,
+  message: HistoryMessage,
   filter: RenderableMessageFilter,
 ): boolean {
   if (filter.excludeMessageId && message.ts === filter.excludeMessageId) return false;
-  if (message.isMessagingBot && message.sessionKey) return false;
   if (!message.isMessagingBot && filter.isCommandText(message.text ?? "")) return false;
   return !!message.text?.trim();
 }
@@ -455,13 +469,13 @@ function comparableSessionMessage(entry: SessionEntry): string | null {
   return `${role}:${text}`;
 }
 
-function comparableLogMessage(message: ConversationLogMessage): string | null {
+function comparableLogMessage(message: HistoryMessage): string | null {
   const text = historyMessageText(message);
   if (!text) return null;
   return `${message.isMessagingBot ? "assistant" : "user"}:${normalizeComparableText(text)}`;
 }
 
-function historyMessageText(message: ConversationLogMessage): string {
+function historyMessageText(message: HistoryMessage): string {
   const text = message.text?.trim() ?? "";
   return message.isMessagingBot ? stripTriggerSignature(text) : text;
 }
@@ -478,7 +492,7 @@ function getSessionMessageText(entry: SessionEntry): string {
 
 const normalizeComparableText = stripHistoryLinePrefix;
 
-function buildHistorySessionEntry(message: ConversationLogMessage): ImportedSessionEntry | null {
+function buildHistorySessionEntry(message: HistoryMessage): ImportedSessionEntry | null {
   const text = historyMessageText(message);
   if (!text) return null;
   return {
@@ -492,18 +506,16 @@ function buildHistorySessionEntry(message: ConversationLogMessage): ImportedSess
   };
 }
 
-function buildThreadRootSeed(
-  message: ConversationLogMessage | undefined,
-): ThreadRootMessage | null {
+function buildThreadRootSeed(message: HistoryMessage | undefined): ThreadRootMessage | null {
   if (!message) return null;
   return {
     text: message.text,
-    userName: message.userName,
+    userName: message.displayName,
     user: message.user,
   };
 }
 
-function parseMessageTimestamp(message: ConversationLogMessage): number | undefined {
+function parseMessageTimestamp(message: HistoryMessage): number | undefined {
   if (message.date) {
     const dateMs = new Date(message.date).getTime();
     if (Number.isFinite(dateMs)) return dateMs;
@@ -517,17 +529,31 @@ function parseMessageTimestamp(message: ConversationLogMessage): number | undefi
   return undefined;
 }
 
-function formatHistoryMessage(message: ConversationLogMessage): string {
+function formatHistoryMessage(message: HistoryMessage): string {
   return formatHistoryLine({
     date: message.date ? new Date(message.date) : undefined,
-    userName: message.userName || message.user,
+    userName: message.displayName || message.user,
     text: message.text?.trim() ?? "",
   });
 }
 
 export function readConversationLog(office: Office): LogRecord[] {
   return coalesceMessagingBotLogChunks(
-    readOfficeLog(office).map((message, index) => ({ message, index })),
+    readOfficeLog(office).map((row, index) =>
+      historyRecord(
+        {
+          text: row.text ?? "",
+          ts: row.ts,
+          date: row.date,
+          user: row.user,
+          displayName: row.displayName ?? row.userName,
+          threadTs: row.threadTs,
+          isMessagingBot: row.isMessagingBot,
+        },
+        index,
+        !!(row.isMessagingBot && row.sessionKey),
+      ),
+    ),
   );
 }
 
@@ -535,8 +561,19 @@ function coalesceMessagingBotLogChunks(records: LogRecord[]): LogRecord[] {
   const coalesced: LogRecord[] = [];
   for (const record of records) {
     const previous = coalesced.at(-1);
-    if (previous && appendMatchingBotChunk(previous.message, record.message)) continue;
-    coalesced.push({ ...record, message: { ...record.message } });
+    const line = record.message;
+    if (
+      previous?.message.isMessagingBot === true &&
+      line.isMessagingBot === true &&
+      line.ts &&
+      previous.message.ts === line.ts &&
+      previous.message.threadTs === line.threadTs &&
+      previous.message.user === line.user
+    ) {
+      previous.message = { ...previous.message, text: previous.message.text + line.text };
+      continue;
+    }
+    coalesced.push({ ...record });
   }
   return coalesced;
 }

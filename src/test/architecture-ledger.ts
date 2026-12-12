@@ -37,10 +37,7 @@ export const LEDGER: LedgerCause[] = [
     exit: "Bound chat operations and safe attachment references; no host paths or raw store crossing.",
     keys: [
       "import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/runtime/types.ts -> src/office/types.ts#ConversationLogMessage",
-      "import src/sessions/chat-history-sync.ts -> src/office/log.ts#appendMatchingBotChunk",
       "import src/sessions/chat-history-sync.ts -> src/office/log.ts#readOfficeLog",
-      "import src/sessions/chat-history-sync.ts -> src/office/types.ts#ConversationLogMessage",
     ],
   },
   {

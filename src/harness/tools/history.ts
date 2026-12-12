@@ -206,7 +206,7 @@ function scopeTitles(office: Office): Map<string, string> {
       .find((line) => line.trim())
       ?.trim();
     if (message.ts && firstLine) {
-      titles.set(message.ts, `[${message.userName ?? message.user ?? "unknown"}]: ${firstLine}`);
+      titles.set(message.ts, `[${message.displayName ?? message.user ?? "unknown"}]: ${firstLine}`);
     }
   }
   return titles;
@@ -313,7 +313,7 @@ function searchChat(scope: HistoryScope, args: HistoryArgs): string {
     .map(({ message }) =>
       formatHistoryLine({
         date: message.date ? new Date(message.date) : undefined,
-        userName: message.userName ?? message.user,
+        userName: message.displayName ?? message.user,
         threadTs: message.threadTs,
         text: message.text ?? "",
       }),

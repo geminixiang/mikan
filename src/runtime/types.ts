@@ -104,12 +104,7 @@ import type { PiAgentWrapper } from "../harness/types.js";
 import type { OfficeAddress } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
-import type {
-  ConversationKind,
-  PublishedAttachment,
-  ConversationLogMessage,
-  Office,
-} from "../office/types.js";
+import type { ConversationKind, PublishedAttachment, Office } from "../office/types.js";
 import type { SessionStore } from "../sessions/session-store.js";
 
 interface SessionDriverInput extends SessionStateOptions {
@@ -414,11 +409,6 @@ export interface ThreadRootMessage {
 
 export interface ResolvedSessionScope {
   threadRootMessage: ThreadRootMessage | null;
-}
-
-export interface LogRecord {
-  message: ConversationLogMessage;
-  index: number;
 }
 
 export interface ChatHistorySyncOptions {
