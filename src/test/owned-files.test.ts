@@ -53,12 +53,12 @@ test.each(["symbolic", "hard"])("never reads through or writes to a %s link", (k
 test("a JSON leaf rule preserves legacy names without granting sibling or parent writes", () => {
   const { root } = fixture();
   const pin = bindOwnedFiles(root, [
-    { ref: "offices/*/events/*.json", modes: ["writeAtomic"], maxBytes: 16 },
+    { ref: "offices/*/events/*.json", modes: ["create", "writeAtomic"], maxBytes: 16 },
   ]);
   onTestFinished(pin.close);
   const name = "offices/acme/events/每週 report.json";
-  pin.files.writeAtomic(name, Buffer.from("first"), true);
-  expect(() => pin.files.writeAtomic(name, Buffer.from("second"), true)).toThrow();
+  pin.files.create(name, Buffer.from("first"));
+  expect(() => pin.files.create(name, Buffer.from("second"))).toThrow();
   expect(readFileSync(join(root, name), "utf8")).toBe("first");
   for (const invalid of [
     "offices/acme/events/../settings.json",
@@ -73,13 +73,12 @@ test("a create-only receipt leaf cannot replace an existing publication", () => 
   const { root, base } = fixture();
   const staging = join(base, "host-staging");
   mkdirSync(staging, { mode: 0o700 });
-  const pin = bindOwnedFiles(
-    root,
-    [{ ref: "attachment", modes: ["writeAtomic"], maxBytes: 32, createOnly: true }],
-    { staging },
-  );
+  const pin = bindOwnedFiles(root, [{ ref: "attachment", modes: ["create"], maxBytes: 32 }], {
+    staging,
+  });
   onTestFinished(pin.close);
-  pin.files.writeAtomic("attachment", Buffer.from("original"));
+  pin.files.create("attachment", Buffer.from("original"));
+  expect(() => pin.files.create("attachment", Buffer.from("replacement"))).toThrow();
   expect(() => pin.files.writeAtomic("attachment", Buffer.from("replacement"))).toThrow();
   expect(readFileSync(join(root, "attachment"), "utf8")).toBe("original");
 });
@@ -203,4 +202,24 @@ test("a narrowed handle stays inside its pinned sub-root", () => {
   expect(() => a.append("log", Buffer.from("x"))).toThrow();
   expect(readFileSync(join(root, "offices", "a", "log"), "utf8")).toBe("b");
   expect(() => pin.narrow("../x")).toThrow();
+});
+
+test("main fixes each grant's disposition; the first matching grant decides", () => {
+  const { root } = fixture();
+  const pin = bindOwnedFiles(root, [
+    { ref: "events/work-*.json", modes: ["create"], maxBytes: 16 },
+    { ref: "events/*.json", modes: ["create", "writeAtomic"], maxBytes: 16 },
+  ]);
+  onTestFinished(pin.close);
+  pin.files.create("events/work-1.json", Buffer.from("run"));
+  expect(() => pin.files.create("events/work-1.json", Buffer.from("again"))).toThrow();
+  expect(() => pin.files.writeAtomic("events/work-1.json", Buffer.from("replaced"))).toThrow();
+  const write = pin.files.writeAtomic as (ref: string, bytes: Uint8Array, mode: unknown) => void;
+  expect(() => write("events/work-1.json", Buffer.from("replaced"), true)).toThrow();
+  expect(readFileSync(join(root, "events", "work-1.json"), "utf8")).toBe("run");
+  pin.files.create("events/note.json", Buffer.from("a"));
+  pin.files.writeAtomic("events/note.json", Buffer.from("b"));
+  expect(readFileSync(join(root, "events", "note.json"), "utf8")).toBe("b");
+  for (const ref of ["events/work-1.txt", "events/work-1.json/x", "events/../work-1.json"])
+    expect(() => pin.files.create(ref, Buffer.from("x"))).toThrow();
 });

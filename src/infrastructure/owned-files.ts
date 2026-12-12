@@ -19,12 +19,11 @@ import {
 } from "./directory-descriptor.js";
 import type { OwnedFileRead, OwnedFileWrite, OwnedFileAppend } from "./types.js";
 
-type Mode = "read" | "writeAtomic" | "append";
+type Mode = "read" | "create" | "writeAtomic" | "append";
 interface Rule {
   readonly ref: string;
   readonly modes: readonly Mode[];
   readonly maxBytes: number;
-  readonly createOnly?: boolean;
 }
 interface BindOptions {
   readonly staging?: string;
@@ -87,34 +86,35 @@ function stage(dir: string, bytes: Uint8Array) {
   }
   return temp;
 }
+const LEGACY_JSON_LEAF = "*.json";
 function isPatternPart(part: string) {
-  return part === "*" || SEGMENT.test(part.endsWith("*") ? part.slice(0, -1) : part);
+  const [prefix = "", suffix = "", extra] = part.split("*");
+  return extra === undefined && (part === "*" || SEGMENT.test(`${prefix}x${suffix}`));
 }
 function matchesPart(part: string, actual: string) {
-  if (part === "*.json")
+  if (part === LEGACY_JSON_LEAF)
     return (
       actual.endsWith(".json") &&
       !actual.includes("..") &&
       !actual.includes("\\") &&
       !actual.includes("\0")
     );
-  return (
-    SEGMENT.test(actual) &&
-    (part.endsWith("*") ? actual.startsWith(part.slice(0, -1)) : part === actual)
-  );
+  if (!SEGMENT.test(actual)) return false;
+  const [prefix = "", suffix] = part.split("*");
+  return suffix === undefined
+    ? part === actual
+    : actual.length >= prefix.length + suffix.length &&
+        actual.startsWith(prefix) &&
+        actual.endsWith(suffix);
 }
-function compile(rules: readonly Rule[], options: BindOptions) {
+function compile(rules: readonly Rule[]) {
   return rules.map((rule) => {
     const pattern = rule.ref.split("/");
     if (
       !pattern.every((part, i) =>
-        part === "*.json" ? i === pattern.length - 1 : isPatternPart(part),
+        part === LEGACY_JSON_LEAF ? i === pattern.length - 1 : isPatternPart(part),
       ) ||
       rules.some((other) => other !== rule && other.ref === rule.ref) ||
-      (rule.createOnly &&
-        (!options.staging ||
-          !rule.modes.includes("writeAtomic") ||
-          rule.modes.includes("append"))) ||
       !Number.isSafeInteger(rule.maxBytes) ||
       rule.maxBytes < 0 ||
       rule.maxBytes > MAX_BYTES
@@ -198,8 +198,8 @@ function replaceLeaf(
   {
     staging,
     forbidden,
-    exclusive,
-  }: { staging: Pinned | undefined; forbidden: number; exclusive: boolean },
+    create,
+  }: { staging: Pinned | undefined; forbidden: number; create: boolean },
 ) {
   const target = `${dir}/${leaf}`;
   const existing = openLeaf(target, C.O_RDONLY);
@@ -210,7 +210,7 @@ function replaceLeaf(
       closeSync(existing);
     }
   }
-  if (staging || exclusive) {
+  if (create) {
     if (staging) checkDirectoryBinding(staging.root, staging.fd);
     const temp = stage(staging ? descriptorDirectory(staging.fd) : dir, bytes);
     try {
@@ -229,8 +229,22 @@ function replaceLeaf(
   }
 }
 
+function pinnedSubRoot(prefix: string): SubRoot {
+  const head = prefix.split("/");
+  if (!head.every((part) => SEGMENT.test(part))) throw new Error("Invalid owned file sub-root");
+  let identity: string | undefined;
+  return {
+    depth: head.length,
+    check(dir) {
+      const { dev, ino } = fstatSync(dir, { bigint: true });
+      identity ??= `${dev}:${ino}`;
+      if (identity !== `${dev}:${ino}`) throw new Error("Owned file sub-root changed");
+    },
+  };
+}
+
 export function bindOwnedFiles(root: string, rules: readonly Rule[], options: BindOptions = {}) {
-  const permissions = compile(rules, options);
+  const permissions = compile(rules);
   const pinned = pin(root, options.readableByOthers ? 0o022 : 0o077);
   let staging: Pinned | undefined;
   try {
@@ -266,6 +280,26 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
       subRoot,
     );
   }
+  function write(
+    ref: string,
+    bytes: Uint8Array,
+    mode: "create" | "writeAtomic",
+    subRoot?: SubRoot,
+  ) {
+    return run(
+      ref,
+      mode,
+      (dir, leaf, rule) => {
+        if (bytes.byteLength > rule.maxBytes) throw new Error("Owned file write limit exceeded");
+        replaceLeaf(dir, leaf, bytes, {
+          staging: mode === "create" ? staging : undefined,
+          forbidden: pinned.forbidden,
+          create: mode === "create",
+        });
+      },
+      subRoot,
+    );
+  }
   function operations(scope: (ref: string) => string, subRoot?: SubRoot) {
     const files: OwnedFileRead & OwnedFileWrite & OwnedFileAppend = Object.freeze({
       read: (ref: string) =>
@@ -275,21 +309,9 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
           (dir, leaf, rule) => readLeaf(`${dir}/${leaf}`, rule.maxBytes, pinned.forbidden),
           subRoot,
         ),
-      writeAtomic: (ref: string, bytes: Uint8Array, exclusive = false) =>
-        run(
-          scope(ref),
-          "writeAtomic",
-          (dir, leaf, rule) => {
-            if (bytes.byteLength > rule.maxBytes)
-              throw new Error("Owned file write limit exceeded");
-            replaceLeaf(dir, leaf, bytes, {
-              staging: rule.createOnly ? staging : undefined,
-              forbidden: pinned.forbidden,
-              exclusive,
-            });
-          },
-          subRoot,
-        ),
+      create: (ref: string, bytes: Uint8Array) => write(scope(ref), bytes, "create", subRoot),
+      writeAtomic: (ref: string, bytes: Uint8Array) =>
+        write(scope(ref), bytes, "writeAtomic", subRoot),
       append: (ref: string, bytes: Uint8Array) =>
         run(
           scope(ref),
@@ -301,17 +323,7 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
     return files;
   }
   function narrow(prefix: string) {
-    const head = prefix.split("/");
-    if (!head.every((part) => SEGMENT.test(part))) throw new Error("Invalid owned file sub-root");
-    let identity: string | undefined;
-    return operations((ref) => `${prefix}/${ref}`, {
-      depth: head.length,
-      check(dir) {
-        const { dev, ino } = fstatSync(dir, { bigint: true });
-        identity ??= `${dev}:${ino}`;
-        if (identity !== `${dev}:${ino}`) throw new Error("Owned file sub-root changed");
-      },
-    });
+    return operations((ref) => `${prefix}/${ref}`, pinnedSubRoot(prefix));
   }
   return {
     files: operations((ref) => ref),

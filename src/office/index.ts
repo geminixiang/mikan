@@ -235,8 +235,11 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
             throw new Error("Invalid schedule record name");
           const ref = "events/" + name;
           return Object.freeze({
-            publish(content: string, exclusive: boolean) {
-              officeFiles(office).state.writeAtomic(ref, Buffer.from(content), exclusive);
+            create(content: string) {
+              officeFiles(office).state.create(ref, Buffer.from(content));
+            },
+            replace(content: string) {
+              officeFiles(office).state.writeAtomic(ref, Buffer.from(content));
             },
           });
         },
@@ -690,7 +693,7 @@ export function bindSchedulePublication<F>(
           )
             throw new Error("Schedule registration expired");
           const writer = office.bindScheduleRecord(name);
-          return files.publish(name, () => writer.publish(content, true));
+          return files.publish(name, () => writer.create(content));
         },
       });
     };

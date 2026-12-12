@@ -434,7 +434,8 @@ export class OfficeEventStore implements EventStore {
     const writer = this.office.bindScheduleRecord(safeFilename);
     const file = this.records.publish(safeFilename, () => {
       if (previous && !previous.current()) throw new Error("Schedule registration changed");
-      writer.publish(encoded, exclusive);
+      if (exclusive) writer.create(encoded);
+      else writer.replace(encoded);
     });
     if (file.content !== encoded) throw new Error("Schedule registration was replaced");
     if (this.scheduler) {

@@ -59,7 +59,7 @@ export function publishReceiptFiles(office: Office, files: readonly NativeFile[]
   for (const [index, ref] of captured.refs.entries()) {
     const leaf = ref.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "file";
     const path = `${PUBLISHED_ATTACHMENT_PREFIX}${receipt}-${index}-${leaf}`;
-    chat.writeAtomic(path, captured.bytes(ref));
+    chat.create(path, captured.bytes(ref));
     names.set(ref, path);
   }
   return Object.freeze({

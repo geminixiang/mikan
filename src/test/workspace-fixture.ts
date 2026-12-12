@@ -53,9 +53,8 @@ export function createWorkspace(options: { root: string; stateDir: string }) {
       { ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 },
       {
         ref: ["*", `${PUBLISHED_ATTACHMENT_PREFIX}*`].join("/"),
-        modes: ["writeAtomic"],
+        modes: ["create"],
         maxBytes: 1024 * 1024 * 1024,
-        createOnly: true,
       },
     ],
     publicationStaging(options.root),
@@ -68,8 +67,13 @@ export function createWorkspace(options: { root: string; stateDir: string }) {
     },
     { ref: officeStateRefPattern(CHANNEL_KIND_FILE), modes: ["read", "writeAtomic"], maxBytes: 64 },
     {
+      ref: officeStateRefPattern("events/work-*.json"),
+      modes: ["create"],
+      maxBytes: 1024 * 1024 * 1024,
+    },
+    {
       ref: officeStateRefPattern("events/*.json"),
-      modes: ["writeAtomic"],
+      modes: ["create", "writeAtomic"],
       maxBytes: 1024 * 1024 * 1024,
     },
     {
@@ -114,7 +118,7 @@ const unbound = () => {
   throw new Error("This test workspace has no storage");
 };
 export function layoutWorkspace(options: { root: string; stateDir: string }) {
-  const files = { read: unbound, writeAtomic: unbound, append: unbound };
+  const files = { read: unbound, create: unbound, writeAtomic: unbound, append: unbound };
   return createBoundWorkspace({
     ...options,
     files: {

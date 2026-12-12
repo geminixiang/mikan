@@ -27,7 +27,10 @@ export interface Office {
   readonly logPath: string;
   readonly stateDir: string;
   readonly workspace: Workspace;
-  bindScheduleRecord(name: string): { publish(content: string, exclusive: boolean): void };
+  bindScheduleRecord(name: string): {
+    create(content: string): void;
+    replace(content: string): void;
+  };
   receiveFiles(items: readonly IncomingAttachment[]): Promise<SavedAttachments>;
   ensure(): string;
 }

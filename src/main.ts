@@ -170,8 +170,13 @@ function pinOfficeStateFiles(stateDir: string) {
         maxBytes: 64,
       },
       {
+        ref: officeStateRefPattern("events/work-*.json"),
+        modes: ["create"],
+        maxBytes: 1024 * 1024 * 1024,
+      },
+      {
         ref: officeStateRefPattern("events/*.json"),
-        modes: ["writeAtomic"],
+        modes: ["create", "writeAtomic"],
         maxBytes: 1024 * 1024 * 1024,
       },
       {
@@ -226,9 +231,8 @@ function pinChatFiles(workingDir: string) {
       { ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 },
       {
         ref: ["*", `${PUBLISHED_ATTACHMENT_PREFIX}*`].join("/"),
-        modes: ["writeAtomic"],
+        modes: ["create"],
         maxBytes: 1024 * 1024 * 1024,
-        createOnly: true,
       },
     ],
     { readableByOthers: true, staging: publicationStaging(workingDir) },

@@ -122,6 +122,22 @@ describe("OfficeEventStore", () => {
     expect((await store.read("edit.json")).payload.text).toBe("registered");
   });
 
+  test("the event tool cannot replace a Run schedule record", async () => {
+    const own = office("slack", "C1"),
+      store = new OfficeEventStore(own);
+    const payload = {
+      type: "immediate" as const,
+      platform: "slack",
+      conversationId: "C1",
+      text: "registered by Run",
+    };
+    await store.create("work-0001.json", payload);
+    await expect(
+      store.update("work-0001.json", { ...payload, text: "replaced by the model" }),
+    ).rejects.toThrow();
+    expect((await store.read("work-0001.json")).payload.text).toBe("registered by Run");
+  });
+
   test("create refuses to overwrite an existing filename", async () => {
     const store = new OfficeEventStore(office("slack", "C1"));
     const payload = {
