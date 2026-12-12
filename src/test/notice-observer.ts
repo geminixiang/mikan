@@ -1,5 +1,9 @@
 import type { ConnectNotices, MessagingBot } from "../runtime/types.js";
-export function observeNotices(bots: Record<string, MessagingBot>): ConnectNotices {
+import type { NativeEvent } from "../adapters/types.js";
+
+export type NoticeBot = MessagingBot & { enqueueEvent(event: NativeEvent): boolean };
+
+export function observeNotices(bots: Record<string, NoticeBot>): ConnectNotices {
   return (lookup) => (actual) => {
     const route = lookup(actual);
     return async (notice) => {

@@ -273,7 +273,6 @@ export interface MessagingBot {
     threadTs?: string,
     extra?: { answer?: RunAnswer },
   ): void;
-  enqueueEvent(event: ConversationEvent): boolean;
   conversationKindOf(conversationId: string): ConversationKind;
   getMessagingInfo(): MessagingInfo;
   postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;

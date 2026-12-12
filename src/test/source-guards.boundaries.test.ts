@@ -58,7 +58,6 @@ const officeAgentFileReference =
 const sources = scanSourceTree();
 const productionFiles = sources.filter((source) => isProductionFile(source.file));
 const productionDoubleAssertionBudget: Record<string, number> = {
-  "src/adapters/slack/bot.ts": 1,
   "src/adapters/web/session-view/portal.ts": 1,
 };
 

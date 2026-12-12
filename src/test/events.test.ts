@@ -1,9 +1,9 @@
-import { observeNotices } from "./notice-observer.js";
+import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import type { NativeEvent } from "../adapters/types.js";
 import { OfficeEventStore, officeEventsDir, parseEventPayload } from "../events/index.js";
 import { EventScheduler, buildEventPrompt } from "../events/scheduler.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
@@ -17,8 +17,8 @@ vi.mock("../observability/index.js", () => ({
 const mockReportUserFacingError = vi.mocked(reportUserFacingError);
 
 function makeMessagingBot(platform: string) {
-  const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
-  const bot: MessagingBot = {
+  const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
+  const bot: NoticeBot = {
     start: async () => {},
     stop: async () => {},
     postMessage: async () => "1",

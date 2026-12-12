@@ -1,10 +1,9 @@
 import { assertSessionKeyBelongsToConversation } from "../sessions/session-key.js";
-import type { ConversationEvent } from "../runtime/types.js";
 import { formatAlreadyWorking, formatNothingRunning } from "./messages.js";
 import { resolveOnlyScopedStopTarget, resolveStopTarget } from "./shared.js";
 import * as log from "../log.js";
 import { errorMessage } from "../unknown-values.js";
-import type { MessageIntakeOptions, MessageIntakeOutcome } from "./types.js";
+import type { MessageIntakeOptions, MessageIntakeOutcome, NativeEvent } from "./types.js";
 
 const QUEUED_REACTION = "hourglass_flowing_sand";
 
@@ -12,7 +11,7 @@ export function matchMagicWord(text: string): "stop" | null {
   return /^\/?stop(?:@\w+)?$/i.test(text.trim()) ? "stop" : null;
 }
 
-export async function processMessageIntake<TEvent extends ConversationEvent>(
+export async function processMessageIntake<TEvent extends NativeEvent>(
   options: MessageIntakeOptions<TEvent>,
 ): Promise<MessageIntakeOutcome> {
   const conversationId = options.eventBase.address.conversationId;
@@ -30,7 +29,7 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
     return "not-triggered";
   }
 
-  function prepareEvent(attachments: NonNullable<ConversationEvent["attachments"]>): TEvent {
+  function prepareEvent(attachments: NonNullable<NativeEvent["attachments"]>): TEvent {
     const event = { ...options.eventBase, attachments } as TEvent;
     options.log?.({ ...options.logEntryBase, attachments });
     return event;
@@ -43,10 +42,8 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
     return true;
   }
 
-  function dispatch(event: TEvent): Promise<void> {
-    if (options.commitPublic) return options.commitPublic();
-    const context = options.createContext(event);
-    return options.handler.handleEvent(event, options.bot, context);
+  function dispatch(_event: TEvent): Promise<void> {
+    return options.commitPublic ? options.commitPublic() : Promise.resolve();
   }
 
   function admit(work: () => Promise<void>): void {
@@ -79,7 +76,7 @@ export async function processMessageIntake<TEvent extends ConversationEvent>(
   return "enqueued";
 }
 
-async function handleStopMagicWord<TEvent extends ConversationEvent>(
+async function handleStopMagicWord<TEvent extends NativeEvent>(
   options: MessageIntakeOptions<TEvent>,
 ): Promise<void> {
   const { handler, bot, eventBase, magicWord } = options;

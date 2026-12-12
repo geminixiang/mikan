@@ -1,3 +1,4 @@
+import { publicTo } from "./public-fixture.js";
 import {
   mkdtempSync,
   mkdirSync,
@@ -211,6 +212,7 @@ beforeEach(async () => {
   });
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {
+    connectPublic: publicTo(runtime),
     appToken: "test",
     botToken: "test",
     workspace,
@@ -279,6 +281,7 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   const sent = vi.spyOn(web.chat, "postMessage");
   const transport = new FakeSlackSocket();
   const listener = new SlackMessagingBot(secure, {
+    connectPublic: publicTo(secure),
     workspace,
     connectLive,
     socket: transport,
@@ -400,6 +403,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       const web = fakeSlackWebApi();
       const reply = vi.spyOn(web.chat, "postMessage");
       const listener = new SlackMessagingBot(run, {
+        connectPublic: publicTo(run),
         workspace,
         connectLive,
         socket: transport,
@@ -850,6 +854,7 @@ async function restartSlack(): Promise<SlackMessagingBot> {
     channels: (args as { types?: string }).types === "im" ? [{ id: "D123", user: "U1" }] : [],
   });
   const restarted = new SlackMessagingBot(runtime, {
+    connectPublic: publicTo(runtime),
     appToken: "test",
     botToken: "test",
     workspace,

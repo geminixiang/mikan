@@ -1,8 +1,24 @@
-import type { ConversationContext } from "../../runtime/types.js";
+import type { ConversationContext, ConversationResponder } from "../../runtime/types.js";
 import { createConversationMessage } from "../../runtime/conversation-input.js";
 import type { SlackEvent, SlackAdapterOptions, SlackResponderBot } from "./types.js";
 import { createSlackResponseContext } from "./response-lifecycle.js";
 import { planSlackAdapterSession } from "./session.js";
+
+export function createSlackResponder(
+  event: SlackEvent,
+  slack: SlackResponderBot,
+  adapterOptions: SlackAdapterOptions = {},
+): ConversationResponder {
+  const sessionPlan = planSlackAdapterSession(event, {
+    initialMessageTs: adapterOptions.initialMessageTs,
+  });
+  return createSlackResponseContext({
+    event,
+    slack,
+    sessionPlan,
+    replyMode: adapterOptions.replyMode ?? "top-level",
+  });
+}
 
 export function createSlackAdapters(
   event: SlackEvent,
@@ -12,8 +28,6 @@ export function createSlackAdapters(
   const sessionPlan = planSlackAdapterSession(event, {
     initialMessageTs: adapterOptions.initialMessageTs,
   });
-  const user = slack.getUser(event.user);
-
   const message = createConversationMessage({
     platform: "slack",
     conversationId: event.address.conversationId,
@@ -22,22 +36,16 @@ export function createSlackAdapters(
     sessionKey: sessionPlan.sessionKey,
     conversationKind: event.conversationKind,
     userId: event.user,
-    userName: user?.userName,
+    userName: slack.getUser(event.user)?.userName,
     text: event.text,
     attachments: event.attachments,
     threadTs: event.thread_ts,
     requestId: event.requestId,
   });
-
-  const platform = slack.getMessagingInfo();
-
-  const responder = createSlackResponseContext({
-    event,
-    slack,
-    sessionPlan,
-    replyMode: adapterOptions.replyMode ?? "top-level",
+  return {
+    address: message.address,
     message,
-  });
-
-  return { address: message.address, message, responder, platform };
+    responder: createSlackResponder(event, slack, adapterOptions),
+    platform: slack.getMessagingInfo(),
+  };
 }

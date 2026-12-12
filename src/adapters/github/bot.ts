@@ -1,19 +1,14 @@
 import { connectPublicListener } from "../public-occurrence.js";
 import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
-import type {
-  MessagingBot,
-  MessagingEventHandler,
-  MessagingInfo,
-  ConversationEvent,
-} from "../../runtime/types.js";
+import type { MessagingBot, MessagingEventHandler, MessagingInfo } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { resolveChatSessionKey } from "../../sessions/session-key.js";
 import { MessagingQueueMap, splitText } from "../shared.js";
 import { matchMagicWord, processMessageIntake } from "../intake.js";
 import { readGithubActivity } from "./activity.js";
 import { GithubClient, GITHUB_MAX_COMMENT_LENGTH, githubRetry } from "./client.js";
-import { createGithubAdapters } from "./context.js";
+import { createGithubResponder } from "./context.js";
 import { GithubOps } from "./github-ops.js";
 import { permissionMeets, repoIsAllowed, userIsAllowed } from "./policy.js";
 import {
@@ -23,7 +18,6 @@ import {
   parseGithubConversationId,
   sameOffice,
 } from "../../office/index.js";
-import { createConversationEvent } from "../../runtime/conversation-input.js";
 import type { Office, GithubConversationRef } from "../../office/types.js";
 import { GITHUB_ISSUE_BODY_TS, githubReviewCommentTs, parseReviewCommentTs } from "./ids.js";
 import type {
@@ -189,14 +183,6 @@ export class GithubMessagingBot implements MessagingBot {
 
   conversationKindOf(): ConversationKind {
     return "shared";
-  }
-
-  enqueueEvent(event: ConversationEvent): boolean {
-    if (this.stopped) return false;
-    return this.queues.get(event.address.conversationId).offerEvent(event, () => {
-      const context = createGithubAdapters(event as GithubEvent, this);
-      return this.handler.handleEvent(event, this, context);
-    });
   }
 
   getMessagingInfo(): MessagingInfo {
@@ -385,17 +371,16 @@ export class GithubMessagingBot implements MessagingBot {
       ? await this.formatReviewMessage(item.ref, item.review, cleanedText)
       : cleanedText;
 
-    const eventBase = createConversationEvent({
-      platform: "github",
+    const eventBase: GithubEvent = {
       type: item.ts === GITHUB_ISSUE_BODY_TS ? "issue" : "message",
-      conversationId,
+      address: createOfficeAddress("github", conversationId),
       conversationKind: "shared",
       ts: item.ts,
       sessionKey,
       user: item.user,
       userName: item.user,
       text: messageText,
-    }) as GithubEvent;
+    };
 
     await processMessageIntake({
       eventBase,
@@ -410,7 +395,7 @@ export class GithubMessagingBot implements MessagingBot {
         text: messageText,
         materialize: async () => [],
         bot: this,
-        responder: createGithubAdapters(eventBase, this).responder,
+        responder: createGithubResponder(eventBase, this),
       }),
       addressed: true,
       magicWord: { text: cleanedText, addressed: item.addressed, scopeFallback: "never" },
@@ -437,7 +422,6 @@ export class GithubMessagingBot implements MessagingBot {
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
       handler: this.handler,
       bot: this,
-      createContext: (event) => createGithubAdapters(event, this),
     });
   }
 

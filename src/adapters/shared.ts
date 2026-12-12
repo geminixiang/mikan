@@ -3,24 +3,18 @@ import { rm } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import type {
-  BindNoticeTarget,
-  ConversationEvent,
-  ConversationMessage,
-  MessagingEventHandler,
-} from "../runtime/types.js";
+import type { BindNoticeTarget, MessagingEventHandler } from "../runtime/types.js";
 import type { OfficeAddress } from "../office/types.js";
 import { sameOffice } from "../office/index.js";
-import { createConversationMessage } from "../runtime/conversation-input.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import * as log from "../log.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type {
   ChatResponseErrorContext,
   ChatResponseErrorReporter,
-  EventMessageInput,
   RetryOptions,
   ResolveStopTargetInput,
+  NativeEvent,
   QueueAdmission,
 } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
@@ -57,24 +51,7 @@ function reportChatResponseError(err: unknown, context: ChatResponseErrorContext
   });
 }
 
-export function createEventMessage(input: EventMessageInput): ConversationMessage {
-  const { platform, event, sessionKey } = input;
-  return createConversationMessage({
-    platform,
-    conversationId: event.address.conversationId,
-    address: event.address,
-    id: event.ts,
-    sessionKey,
-    conversationKind: event.conversationKind,
-    userId: event.user,
-    userName: event.userName,
-    text: event.text,
-    attachments: event.attachments,
-    threadTs: event.thread_ts,
-  });
-}
-
-export function persistentTopLevelSessionKey(event: ConversationEvent): string {
+export function persistentTopLevelSessionKey(event: NativeEvent): string {
   return (
     event.sessionKey ??
     resolveChatSessionKey({
@@ -114,7 +91,7 @@ export class MessagingIntakeTracker {
   }
 }
 
-export const MAX_PENDING_EVENTS = 5;
+const MAX_PENDING_EVENTS = 5;
 
 export class MessagingEventQueue {
   private queue: Array<() => Promise<void>> = [];
@@ -145,17 +122,6 @@ export class MessagingEventQueue {
     if (this.queue.length >= MAX_PENDING_EVENTS) return "full" as const;
     this.enqueue(commit);
     return "accepted" as const;
-  }
-
-  offerEvent(event: ConversationEvent, work: () => Promise<void>): boolean {
-    const conversationId = event.address.conversationId;
-    const preview = event.text.substring(0, 50);
-    if (this.queue.length >= MAX_PENDING_EVENTS) {
-      log.logWarning(`Event queue full for ${conversationId}, discarding: ${preview}`);
-      return false;
-    }
-    log.logInfo(`Enqueueing event for ${conversationId}: ${preview}`);
-    return this.enqueue(work);
   }
 
   close(): Promise<void> {

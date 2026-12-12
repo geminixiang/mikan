@@ -1,4 +1,4 @@
-import { observeNotices } from "./notice-observer.js";
+import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import {
   mkdirSync,
   mkdtempSync,
@@ -16,7 +16,7 @@ import { BackgroundJobs, isJobRunId, jobRunId, type JobContainers } from "../eve
 import type { BackgroundJobStart } from "../events/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office } from "../office/types.js";
-import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import type { NativeEvent } from "../adapters/types.js";
 
 let dir: string;
 let now: number;
@@ -41,8 +41,8 @@ function office(conversationId = "D1"): Office {
 }
 
 function world(options: { limitMs?: number } = {}) {
-  const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
-  const bot: MessagingBot = {
+  const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
+  const bot: NoticeBot = {
     start: async () => {},
     stop: async () => {},
     postMessage: async () => "1",

@@ -1,3 +1,4 @@
+import { publicTo } from "./public-fixture.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ vi.mock("../harness/jev.js", async () => {
   const actual = await vi.importActual<typeof import("../harness/jev.js")>("../harness/jev.js");
   return { ...actual, evaluateWithJev: (...args: unknown[]) => evaluateWithJevMock(...args) };
 });
-import type { ConversationContext, MessagingEventHandler } from "../runtime/types.js";
+import type { MessagingEventHandler } from "../runtime/types.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 
@@ -54,7 +55,10 @@ function makeHandler(): MessagingEventHandler {
   };
 }
 
+const TEAM_ID = "T0123456789";
+
 class FakeSlackSocket implements SlackSocketConnection {
+  private triggers = 0;
   private readonly listeners = new Map<string, Array<(args: SlackSocketEventArgs) => unknown>>();
 
   on(event: string, listener: (args: SlackSocketEventArgs) => unknown): this {
@@ -67,7 +71,10 @@ class FakeSlackSocket implements SlackSocketConnection {
   async disconnect(): Promise<void> {}
 
   async deliver(event: string, args: SlackSocketEventArgs): Promise<void> {
-    await Promise.all((this.listeners.get(event) ?? []).map((listener) => listener(args)));
+    const body = isRecord(args.body) ? args.body : {};
+    const native = event === "slash_commands" ? { trigger_id: `trigger-${++this.triggers}` } : {};
+    const delivered = { ...args, body: { team_id: TEAM_ID, ...native, ...body } };
+    await Promise.all((this.listeners.get(event) ?? []).map((listener) => listener(delivered)));
   }
 }
 
@@ -117,7 +124,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   const web = createFakeWebApi();
   vi.mocked(web.auth.test).mockResolvedValue({
     ok: true,
-    ...(options.auth ?? { user_id: "B123" }),
+    ...(options.auth ?? { user_id: "B123", team_id: TEAM_ID }),
   });
   vi.mocked(web.users.list).mockResolvedValue({ ok: true, members: options.members ?? [] });
   vi.mocked(web.conversations.list).mockImplementation(async (args) => ({
@@ -126,6 +133,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   }));
   const socket = new FakeSlackSocket();
   const bot = new SlackMessagingBot(options.handler, {
+    connectPublic: publicTo(options.handler),
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace: options.workspace,
@@ -245,7 +253,11 @@ describe("Slack workspace ID", () => {
       );
       await known.bot.stop();
 
-      const unknown = await startSlackHarness({ handler: makeHandler(), workspace });
+      const unknown = await startSlackHarness({
+        handler: makeHandler(),
+        workspace,
+        auth: { user_id: "B123" },
+      });
       expect(warnings).toHaveBeenCalledWith(
         "Slack did not return a workspace ID",
         "direct messages get no personal credentials",
@@ -268,6 +280,7 @@ describe("Slack startup", () => {
       vi.mocked(web.users.list).mockResolvedValue({ ok: true, members: [] });
       vi.mocked(web.conversations.list).mockResolvedValue({ ok: true, channels: [] });
       const bot = new SlackMessagingBot(makeHandler(), {
+        connectPublic: publicTo(makeHandler()),
         appToken: "xapp-test",
         botToken: "xoxb-test",
         workspace,
@@ -331,6 +344,7 @@ describe("Slack status transport", () => {
           }),
       );
       const bot = new SlackMessagingBot(makeHandler(), {
+        connectPublic: publicTo(makeHandler()),
         appToken: "test",
         botToken: "test",
         workspace: createWorkspace({ root: dir, stateDir: dir }),
@@ -377,6 +391,7 @@ describe("Slack status transport", () => {
       });
       const posts = () => fetch.mock.calls.filter(([url]) => apiMethod(url) === "chat.postMessage");
       const bot = new SlackMessagingBot(makeHandler(), {
+        connectPublic: publicTo(makeHandler()),
         appToken: "test",
         botToken: "test",
         workspace: createWorkspace({ root: dir, stateDir: dir }),
@@ -411,6 +426,7 @@ describe("Slack status transport", () => {
         .mockResolvedValueOnce(new Response("", { status: 500 }))
         .mockResolvedValueOnce(slackResponse({ ok: true, ts: "2" }));
       const bot = new SlackMessagingBot(makeHandler(), {
+        connectPublic: publicTo(makeHandler()),
         appToken: "test",
         botToken: "test",
         workspace: createWorkspace({ root: dir, stateDir: dir }),
@@ -1195,164 +1211,6 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
-  test("Slack events create a top-level anchor and run under that thread session", async () => {
-    const handler = makeHandler();
-    const handled = new Promise<void>((resolve, reject) => {
-      handler.handleEvent = vi.fn(async (event, _calledMessagingBot, context) => {
-        try {
-          expect(event).toMatchObject({
-            address: { conversationId: "C123" },
-            sessionKey: "C123:2000.0001",
-            ts: "event:deploy-reminder",
-          });
-          expect(context.message.sessionKey).toBe("C123:2000.0001");
-          await context.responder.respond("event done");
-          resolve();
-        } catch (err) {
-          reject(err);
-        }
-      });
-    });
-
-    const { bot } = createSlackHarness({ handler, workspace });
-    const postMessage = vi.spyOn(bot, "postMessage").mockResolvedValue("2000.0001");
-    const updateMessage = vi.spyOn(bot, "updateMessage").mockResolvedValue(undefined);
-
-    expect(
-      bot.enqueueEvent({
-        type: "mention",
-        address: createOfficeAddress("slack", "C123"),
-        conversationKind: "shared",
-        ts: "event:deploy-reminder",
-        user: "EVENT",
-        text: "Deploy in 10 minutes",
-      }),
-    ).toBe(true);
-
-    await Promise.race([
-      handled,
-      new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error("Slack event was not handled")), 1000);
-      }),
-    ]);
-
-    expect(postMessage).toHaveBeenCalledTimes(1);
-    expect(postMessage).toHaveBeenCalledWith("C123", "Working on it...");
-    expect(updateMessage).toHaveBeenCalledWith(
-      "C123",
-      "2000.0001",
-      expect.stringContaining("event done"),
-    );
-    expect(
-      await SessionStore.exists(
-        workspace.office(createOfficeAddress("slack", "C123")),
-        "C123:2000.0001",
-      ),
-    ).toBe(true);
-  });
-
-  test.each([
-    { name: "a DM's top level", sessionKey: "D123", thread: undefined, named: undefined },
-    { name: "a thread", sessionKey: "C123:1000.0001", thread: "1000.0001", named: "1000.0001" },
-    {
-      name: "a thread its session key alone names",
-      sessionKey: "C123:2000.0001",
-      thread: "2000.0001",
-      named: undefined,
-    },
-  ])("an event that names a session runs in $name without an anchor", async (target) => {
-    const handler = makeHandler();
-    const handled = deferred<ConversationContext>();
-    handler.handleEvent = vi.fn(async (_event, _bot, context) => {
-      await context.responder.respond("job answer");
-      handled.resolve(context);
-    });
-    const { bot } = createSlackHarness({ handler, workspace });
-    const postMessage = vi.spyOn(bot, "postMessage").mockResolvedValue("3000.0001");
-    const postInThread = vi.spyOn(bot, "postInThread").mockResolvedValue("3000.0002");
-    vi.spyOn(bot, "updateMessage").mockResolvedValue(undefined);
-    vi.spyOn(bot, "tryReserveStreamStart").mockReturnValue(false);
-    const conversationId = target.sessionKey.split(":")[0]!;
-
-    expect(
-      bot.enqueueEvent({
-        type: "dm",
-        address: createOfficeAddress("slack", conversationId),
-        conversationKind: "direct",
-        ts: "job:a1b2c3d4",
-        thread_ts: target.named,
-        sessionKey: target.sessionKey,
-        user: "U123",
-        text: "[job a1b2c3d4 exited 0 after 3s] make",
-      }),
-    ).toBe(true);
-
-    const context = await handled.promise;
-    expect(context.message).toMatchObject({
-      id: "job:a1b2c3d4",
-      sessionKey: target.sessionKey,
-      threadTs: target.thread,
-      userId: "U123",
-    });
-    expect(handler.handleEvent).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ sessionKey: target.sessionKey, ts: "job:a1b2c3d4" }),
-      bot,
-      context,
-    );
-    const answers = target.thread ? postInThread : postMessage;
-    const elsewhere = target.thread ? postMessage : postInThread;
-    expect(answers.mock.calls.map((call) => call.slice(0, target.thread ? 2 : 1))).toEqual([
-      target.thread ? [conversationId, target.thread] : [conversationId],
-    ]);
-    expect(answers.mock.calls[0]!.at(target.thread ? 2 : 1)).toContain("job answer");
-    expect(elsewhere).not.toHaveBeenCalled();
-  });
-
-  test("an event that names a session waits for that session's running turn", async () => {
-    const handler = makeHandler();
-    const firstStarted = deferred();
-    const release = deferred();
-    handler.handleEvent = vi.fn(async (event) => {
-      if (event.ts === "job:a1b2c3d4") return;
-      firstStarted.resolve();
-      await release.promise;
-    });
-    const { bot, socket } = await startSlackHarness({ handler, workspace });
-
-    await socket.deliver("message", {
-      event: {
-        text: "long work",
-        channel: "D123",
-        user: "U123",
-        ts: "1000.0001",
-        channel_type: "im",
-      },
-      ack: makeAck(),
-    });
-    await firstStarted.promise;
-    expect(
-      bot.enqueueEvent({
-        type: "dm",
-        address: createOfficeAddress("slack", "D123"),
-        conversationKind: "direct",
-        ts: "job:a1b2c3d4",
-        sessionKey: "D123",
-        user: "U123",
-        text: "[job a1b2c3d4 exited 0 after 3s] make",
-      }),
-    ).toBe(true);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
-
-    release.resolve();
-    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(handler.handleEvent).mock.calls[1]![0]).toMatchObject({
-      ts: "job:a1b2c3d4",
-      sessionKey: "D123",
-    });
-    await bot.stop();
-  });
-
   test("postInThread wraps text in a markdown block", async () => {
     const { bot, web } = createSlackHarness({ handler: makeHandler(), workspace });
 
@@ -1366,126 +1224,12 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
   });
 
-  test("Slack events report anchor failures instead of creating legacy event sessions", async () => {
-    const handler = makeHandler();
-    const { bot } = createSlackHarness({ handler, workspace });
-
-    const postMessage = vi
-      .spyOn(bot, "postMessage")
-      .mockRejectedValueOnce(new Error("anchor failed"));
-    const updateMessage = vi.spyOn(bot, "updateMessage").mockResolvedValue(undefined);
-
-    expect(
-      bot.enqueueEvent({
-        type: "mention",
-        address: createOfficeAddress("slack", "C123"),
-        conversationKind: "shared",
-        ts: "event:deploy-reminder",
-        user: "EVENT",
-        text: "Deploy in 10 minutes",
-      }),
-    ).toBe(true);
-
-    for (let i = 0; i < 10 && postMessage.mock.calls.length === 0; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-
-    expect(postMessage).toHaveBeenNthCalledWith(1, "C123", "Working on it...");
-    expect(handler.handleEvent).not.toHaveBeenCalled();
-    expect(updateMessage).not.toHaveBeenCalled();
-    expect(existsSync(workspace.office(createOfficeAddress("slack", "C123")).sessionsPath)).toBe(
-      false,
-    );
-  });
-
-  test("Slack event anchor thread replies queue behind the event anchor run", async () => {
-    const handler = makeHandler();
-    let releaseEventRun!: () => void;
-    const eventRunCanFinish = new Promise<void>((resolve) => {
-      releaseEventRun = resolve;
-    });
-    let resolveEventHandled!: () => void;
-    let rejectEventHandled!: (err: unknown) => void;
-    const eventHandled = new Promise<void>((resolve, reject) => {
-      resolveEventHandled = resolve;
-      rejectEventHandled = reject;
-    });
-    let eventRunFinished = false;
-    handler.handleEvent = vi.fn(async (event, _calledMessagingBot, context) => {
-      try {
-        expect(event).toMatchObject({
-          address: { conversationId: "C123" },
-          sessionKey: "C123:2000.0001",
-        });
-        expect(context.message.sessionKey).toBe("C123:2000.0001");
-        resolveEventHandled();
-        await eventRunCanFinish;
-        eventRunFinished = true;
-      } catch (err) {
-        rejectEventHandled(err);
-      }
-    });
-
-    const { bot, socket } = await startSlackHarness({ handler, workspace });
-    vi.spyOn(bot, "postMessage").mockResolvedValue("2000.0001");
-    vi.spyOn(bot, "updateMessage").mockResolvedValue(undefined);
-
-    expect(
-      bot.enqueueEvent({
-        type: "mention",
-        address: createOfficeAddress("slack", "C123"),
-        conversationKind: "shared",
-        ts: "event:deploy-reminder",
-        user: "EVENT",
-        text: "Deploy in 10 minutes",
-      }),
-    ).toBe(true);
-
-    await Promise.race([
-      eventHandled,
-      new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error("Slack event was not handled")), 1000);
-      }),
-    ]);
-
-    expect(
-      await SessionStore.exists(
-        workspace.office(createOfficeAddress("slack", "C123")),
-        "C123:2000.0001",
-      ),
-    ).toBe(true);
-    expect(eventRunFinished).toBe(false);
-    const ack = makeAck();
-
-    await socket.deliver("message", {
-      event: {
-        text: "thread follow-up",
-        channel: "C123",
-        user: "U123",
-        ts: "2001.0001",
-        thread_ts: "2000.0001",
-        channel_type: "channel",
-      },
-      ack,
-    });
-
-    expect(ack).toHaveBeenCalled();
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
-
-    releaseEventRun();
-    await eventHandled;
-    await bot.stop();
-
-    expect(eventRunFinished).toBe(true);
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
-  });
-
   test("external Slack app bot messages are logged but do not trigger mikan", async () => {
     const handler = makeHandler();
     const { bot, socket } = await startSlackHarness({
       handler,
       workspace,
-      auth: { user_id: "U_MIKAN", bot_id: "B_MIKAN" },
+      auth: { user_id: "U_MIKAN", bot_id: "B_MIKAN", team_id: TEAM_ID },
     });
 
     const ack = makeAck();
@@ -2020,7 +1764,11 @@ describe("SlackMessagingBot backfill", () => {
 
   test("mikan joining a channel also records the replies of earlier threads", async () => {
     const handler = makeHandler();
-    const harness = await startSlackHarness({ handler, workspace, auth: { user_id: "B123" } });
+    const harness = await startSlackHarness({
+      handler,
+      workspace,
+      auth: { user_id: "B123", team_id: TEAM_ID },
+    });
     vi.mocked(harness.web.conversations.history).mockResolvedValue({
       ok: true,
       messages: [
@@ -2068,7 +1816,11 @@ describe("SlackMessagingBot backfill", () => {
 
   test("mikan joining a channel records the channel's earlier messages once", async () => {
     const handler = makeHandler();
-    const harness = await startSlackHarness({ handler, workspace, auth: { user_id: "B123" } });
+    const harness = await startSlackHarness({
+      handler,
+      workspace,
+      auth: { user_id: "B123", team_id: TEAM_ID },
+    });
     vi.mocked(harness.web.conversations.history).mockResolvedValue({
       ok: true,
       messages: [{ user: "U1", text: "before the invite", ts: "1000.0001" }],
@@ -2117,7 +1869,11 @@ describe("SlackMessagingBot backfill", () => {
       `${JSON.stringify({ ts: "1000.0003", threadTs: "1000.0001", user: "U1", text: "reply delivered live" })}\n`,
     );
     const handler = makeHandler();
-    const harness = await startSlackHarness({ handler, workspace, auth: { user_id: "B123" } });
+    const harness = await startSlackHarness({
+      handler,
+      workspace,
+      auth: { user_id: "B123", team_id: TEAM_ID },
+    });
     const channel = [
       { user: "U1", text: "the parent", ts: "1000.0001", thread_ts: "1000.0001", reply_count: 1 },
       { user: "U1", text: "another earlier", ts: "1000.0002" },

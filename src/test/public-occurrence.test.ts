@@ -18,7 +18,6 @@ function fixture(claim: (key: string) => boolean = () => true) {
     stop: async () => {},
     postMessage: async () => "1",
     updateMessage: async () => {},
-    enqueueEvent: () => false,
     conversationKindOf: () => "shared",
     getMessagingInfo: () => ({ name: "slack", channels: [], users: [], formattingGuide: "" }),
   };

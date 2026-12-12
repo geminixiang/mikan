@@ -1,4 +1,4 @@
-import { observeNotices } from "./notice-observer.js";
+import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import { createContainerExecutionEnv } from "../sandbox/container.js";
 import { containerEngine } from "../sandbox/engine.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import type { NativeEvent } from "../adapters/types.js";
 import { runTestTool } from "./tool-api.js";
 
 const ENGINE = containerEngine();
@@ -87,11 +87,11 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
     const name = DockerContainerManager.containerName(office.key);
     const sandbox = new DockerContainerManager(IMAGE, { execFileImpl: promisify(execFile) });
     let now = Date.now();
-    const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
+    const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
     const jobs = new BackgroundJobs(
       workspace,
       observeNotices({
-        slack: { enqueueEvent } as Pick<MessagingBot, "enqueueEvent"> as MessagingBot,
+        slack: { enqueueEvent } as Partial<NoticeBot> as NoticeBot,
       }),
       { containers: sandbox, limitMs: 60_000, now: () => now },
     );

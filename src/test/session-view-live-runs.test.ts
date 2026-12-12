@@ -162,7 +162,6 @@ test("a message sent through a shared session link never runs as the link's issu
     stop: async () => {},
     postMessage: async () => "1",
     updateMessage: async () => {},
-    enqueueEvent: () => true,
     conversationKindOf: () => "shared",
     getMessagingInfo: () => ({ name: "slack", formattingGuide: "", channels: [], users: [] }),
   };

@@ -1,9 +1,9 @@
-import { observeNotices } from "./notice-observer.js";
+import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import type { NativeEvent } from "../adapters/types.js";
 import { OfficeEventStore } from "../events/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { createEventTool } from "../harness/tools/event.js";
@@ -37,8 +37,8 @@ function office(platform: "slack" | "discord", conversationId: string): Office {
   return value;
 }
 
-function bot(): { bot: MessagingBot; enqueueEvent: ReturnType<typeof vi.fn> } {
-  const enqueueEvent = vi.fn<(event: ConversationEvent) => boolean>().mockReturnValue(true);
+function bot(): { bot: NoticeBot; enqueueEvent: ReturnType<typeof vi.fn> } {
+  const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
   return {
     enqueueEvent,
     bot: {
@@ -180,7 +180,7 @@ describe("EventScheduler", () => {
 
     expect(enqueueEvent).toHaveBeenCalledTimes(2);
     const targets = enqueueEvent.mock.calls
-      .map(([event]) => (event as ConversationEvent).address.conversationId)
+      .map(([event]) => (event as NativeEvent).address.conversationId)
       .toSorted();
     expect(targets).toEqual(["C1", "C2"]);
     expect(readdirSync(join(c1.stateDir, "events"))).toEqual([]);

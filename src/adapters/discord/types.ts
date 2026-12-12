@@ -1,5 +1,5 @@
 import type { BindNoticeTarget } from "../../runtime/types.js";
-import type { PublicConnection } from "../types.js";
+import type { NativeEvent, PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
 import type {
   ApplicationCommandDataResolvable,
@@ -12,11 +12,10 @@ import type {
   MessageReference,
   User,
 } from "discord.js";
-import type { ConversationEvent } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { DiscordMessagingBot } from "./bot.js";
 
-export interface DiscordEvent extends ConversationEvent {
+export interface DiscordEvent extends NativeEvent {
   type: "mention" | "dm";
   userName?: string;
 }

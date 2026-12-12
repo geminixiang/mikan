@@ -1,3 +1,5 @@
+import { isRecord } from "../unknown-values.js";
+import { publicTo } from "./public-fixture.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -126,6 +128,7 @@ class FakeSlackSocket implements SlackSocketConnection {
   async disconnect(): Promise<void> {}
 
   async deliver(event: string, args: Partial<SlackSocketEventArgs>): Promise<void> {
+    args = { ...args, body: { team_id: "T1", ...(isRecord(args.body) ? args.body : {}) } };
     const full: SlackSocketEventArgs = { ack: async () => {}, ...args };
     await Promise.all((this.listeners.get(event) ?? []).map((listener) => listener(full)));
   }
@@ -249,7 +252,7 @@ describe("suggested replies on Slack", () => {
       return { ok: true, ts };
     };
     const webApi: SlackWebApi = {
-      auth: { test: async () => ({ ok: true, user_id: "BOT" }) },
+      auth: { test: async () => ({ ok: true, user_id: "BOT", team_id: "T1" }) },
       chat: {
         postMessage: async (args) =>
           record(args, `1700000002.${String(++sequence).padStart(6, "0")}`),
@@ -285,6 +288,7 @@ describe("suggested replies on Slack", () => {
     });
     socket = new FakeSlackSocket();
     bot = new SlackMessagingBot(runtime, {
+      connectPublic: publicTo(runtime),
       appToken: "test",
       botToken: "test",
       workspace,

@@ -6,20 +6,11 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Bot as GrammyMessagingBot, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
-import type {
-  ConversationEvent,
-  MessagingEventHandler,
-  MessagingInfo,
-  MessagingBot,
-} from "../../runtime/types.js";
+import type { MessagingEventHandler, MessagingInfo, MessagingBot } from "../../runtime/types.js";
 import type { ConversationKind } from "../../office/types.js";
 import type { TelegramClient, TelegramEvent, TelegramMessagingBotOptions } from "./types.js";
 import * as log from "../../log.js";
-import {
-  makeThreadSessionKey,
-  resolveChatSessionKey,
-  withScheduledEventSession,
-} from "../../sessions/session-key.js";
+import { makeThreadSessionKey, resolveChatSessionKey } from "../../sessions/session-key.js";
 import {
   MessagingQueueMap,
   MessagingIntakeTracker,
@@ -30,14 +21,13 @@ import {
 import type { IncomingAttachment } from "../../office/types.js";
 import { COMMAND_MANIFEST, telegramCommandMenu, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
-import { createTelegramAdapters } from "./context.js";
+import { createTelegramResponder } from "./context.js";
 import {
   tappedKeyboard,
   tappedSuggestedReplyOf,
   TELEGRAM_TAP_TS_PREFIX,
 } from "./suggested-replies.js";
 import { createOfficeAddress } from "../../office/index.js";
-import { createConversationEvent } from "../../runtime/conversation-input.js";
 import type { Workspace } from "../../office/types.js";
 import { errorMessage } from "../../unknown-values.js";
 
@@ -252,15 +242,6 @@ export class TelegramMessagingBot implements MessagingBot {
     return true;
   }
 
-  enqueueEvent(scheduled: ConversationEvent): boolean {
-    if (this.stopped) return false;
-    const event = withScheduledEventSession(scheduled);
-    return this.queues.get(event.address.conversationId).offerEvent(event, () => {
-      const context = createTelegramAdapters(event as TelegramEvent, this);
-      return this.handler.handleEvent(event, this, context);
-    });
-  }
-
   getMessagingInfo(): MessagingInfo {
     return {
       name: "telegram",
@@ -464,10 +445,9 @@ export class TelegramMessagingBot implements MessagingBot {
       ? makeThreadSessionKey(chatId, tapped.sessionSuffix)
       : chatId;
 
-    const eventBase = createConversationEvent({
-      platform: "telegram",
+    const eventBase: TelegramEvent = {
       type: "message",
-      conversationId: chatId,
+      address: createOfficeAddress("telegram", chatId),
       conversationKind,
       ts,
       thread_ts: threadTs,
@@ -475,7 +455,7 @@ export class TelegramMessagingBot implements MessagingBot {
       user: userId,
       userName,
       text: tapped.text,
-    }) as TelegramEvent;
+    };
 
     await processMessageIntake({
       eventBase,
@@ -490,7 +470,7 @@ export class TelegramMessagingBot implements MessagingBot {
         actorName: userName,
         text: tapped.text,
         materialize: async () => [],
-        responder: createTelegramAdapters(eventBase, this).responder,
+        responder: createTelegramResponder(eventBase, this),
         bot: this,
       }),
       addressed: true,
@@ -511,7 +491,6 @@ export class TelegramMessagingBot implements MessagingBot {
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
       handler: this.handler,
       bot: this,
-      createContext: (event) => createTelegramAdapters(event, this),
     });
 
     try {
@@ -529,10 +508,9 @@ export class TelegramMessagingBot implements MessagingBot {
 
   async #dispatchCommand(mc: MessageContext) {
     const commandText = this.cleanText(mc.text);
-    const event = createConversationEvent({
-      platform: "telegram",
+    const event: TelegramEvent = {
       type: "command",
-      conversationId: mc.chatId,
+      address: createOfficeAddress("telegram", mc.chatId),
       conversationKind: mc.conversationKind,
       ts: mc.msgId,
       thread_ts: mc.threadTs,
@@ -541,7 +519,7 @@ export class TelegramMessagingBot implements MessagingBot {
       userName: mc.userName,
       text: commandText,
       attachments: [],
-    }) as TelegramEvent;
+    };
     this.logToFile(mc.chatId, {
       date: new Date(mc.msg.date * 1000).toISOString(),
       ts: mc.msgId,
@@ -552,7 +530,7 @@ export class TelegramMessagingBot implements MessagingBot {
       attachments: [],
       isMessagingBot: false,
     });
-    const context = createTelegramAdapters(event, this);
+    const responder = createTelegramResponder(event, this);
     const commit = this.#publicReceipt?.({
       conversation: mc.chatId,
       thread: mc.threadTs,
@@ -564,11 +542,10 @@ export class TelegramMessagingBot implements MessagingBot {
       actorName: mc.userName,
       text: commandText,
       materialize: async () => [],
-      responder: context.responder,
+      responder,
       bot: this,
     });
     if (commit) await commit();
-    else await this.handler.handleEvent(event, this, context);
   }
 
   private setupEventHandlers(): void {
@@ -603,10 +580,9 @@ export class TelegramMessagingBot implements MessagingBot {
         const addressedToMessagingBot = this.isAddressedToMessagingBot(mc.text, mc.chatType);
         const addressed = mc.chatType === "private" || addressedToMessagingBot;
 
-        const eventBase = createConversationEvent({
-          platform: "telegram",
+        const eventBase: TelegramEvent = {
           type: "message",
-          conversationId: mc.chatId,
+          address: createOfficeAddress("telegram", mc.chatId),
           conversationKind: mc.conversationKind,
           ts: mc.msgId,
           thread_ts: mc.threadTs,
@@ -614,7 +590,7 @@ export class TelegramMessagingBot implements MessagingBot {
           user: mc.userId,
           userName: mc.userName,
           text: cleanedText,
-        }) as TelegramEvent;
+        };
 
         let files: ReturnType<typeof this.processAttachments> | undefined;
         const materialize = () => (files ??= this.processAttachments(mc.chatId, mc.msg));
@@ -631,7 +607,7 @@ export class TelegramMessagingBot implements MessagingBot {
             actorName: mc.userName,
             text: cleanedText,
             materialize,
-            responder: createTelegramAdapters(eventBase, this).responder,
+            responder: createTelegramResponder(eventBase, this),
             bot: this,
           }),
           addressed,
@@ -655,7 +631,6 @@ export class TelegramMessagingBot implements MessagingBot {
           enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
           handler: this.handler,
           bot: this,
-          createContext: (event) => createTelegramAdapters(event, this),
         });
       }),
     );

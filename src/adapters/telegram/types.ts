@@ -1,13 +1,12 @@
 import type { BindNoticeTarget } from "../../runtime/types.js";
-import type { PublicConnection } from "../types.js";
+import type { NativeEvent, PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
 import type { Api, BotError } from "grammy";
 import type { CallbackQuery, Message } from "grammy/types";
-import type { ConversationEvent } from "../../runtime/types.js";
 import type { Workspace } from "../../office/types.js";
 import type { TelegramMessagingBot } from "./bot.js";
 
-export interface TelegramEvent extends ConversationEvent {
+export interface TelegramEvent extends NativeEvent {
   type: "message" | "command";
   userName?: string;
 }
