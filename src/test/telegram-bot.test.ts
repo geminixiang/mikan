@@ -264,6 +264,37 @@ describe("TelegramMessagingBot verified intake", () => {
     rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test.each([123, 456])(
+    "reply confirmed in chat %i only appends in the admitted chat",
+    async (returnedChat) => {
+      const handler = makeHandler();
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      const { client, bot } = await startBot(handler, workspace, {
+        sendRichMessage: vi
+          .fn()
+          .mockResolvedValue(makeMessage({ message_id: 735, chat: privateChat(returnedChat) })),
+      });
+      try {
+        await client.deliverMessage(makeMessage());
+        const context = vi.mocked(handler.handleEvent).mock.calls[0]?.[2];
+        expect(context).toBeDefined();
+        const final = context!.responder.replaceResponse("outbound text", { final: true });
+        if (returnedChat === 123) await final;
+        else await final.catch(() => {});
+        const rows = readFileSync(officeLogPath(workingDir, "123"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+          .filter((row) => row.isMessagingBot);
+        expect(rows.map((row) => [row.ts, row.text])).toEqual(
+          returnedChat === 123 ? [["735", "outbound text"]] : [],
+        );
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+
   async function admitted(message: Message) {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
@@ -879,7 +910,7 @@ describe("Telegram suggested replies", () => {
   });
 
   test("the final reply is sent with the keyboard and a reply without suggestions as before", async () => {
-    const sendRichMessage = vi.fn().mockResolvedValue({ message_id: 500 });
+    const sendRichMessage = vi.fn().mockResolvedValue(makeMessage({ message_id: 500 }));
     const handler = makeHandler();
     const { bot } = await startBot(handler, workspace, { sendRichMessage });
     const event = createConversationEvent({

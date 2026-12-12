@@ -40,6 +40,12 @@ function telegramIsRateLimited(err: Error): boolean {
 const telegramRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: telegramIsRateLimited });
 
+function confirmedMessageId(chatId: number, sent: Pick<Message, "chat" | "message_id">): number {
+  if (sent.chat?.id !== chatId || !Number.isSafeInteger(sent.message_id) || sent.message_id <= 0)
+    throw new Error("Telegram did not confirm a reply in this chat");
+  return sent.message_id;
+}
+
 function fromNativeHuman(msg: Message) {
   return (
     msg.from?.is_bot === false &&
@@ -304,7 +310,7 @@ export class TelegramMessagingBot implements MessagingBot {
         richMessage(text),
         ...withKeyboard(undefined, keyboard),
       );
-      return result.message_id;
+      return confirmedMessageId(chatId, result);
     });
   }
 
@@ -326,7 +332,7 @@ export class TelegramMessagingBot implements MessagingBot {
         richMessage(text),
         ...withKeyboard({ reply_parameters: { message_id: replyToMessageId } }, keyboard),
       );
-      return result.message_id;
+      return confirmedMessageId(chatId, result);
     });
   }
 
