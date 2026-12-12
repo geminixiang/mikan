@@ -70,7 +70,7 @@ describe("ActorExecutionResolver image mode", () => {
               { source: join(tmpDir, "skills"), target: "/workspace/skills", readOnly: true },
             ],
           });
-          expect(decision.env.id).toBe(`container:mikan-sandbox-${D123_OFFICE}`);
+          expect(decision.env.id).toMatch(/^sandbox:[a-f0-9]{64}$/);
           expect(decision.env.cwd).toBe(`/workspace/${D123_OFFICE}`);
         },
       );

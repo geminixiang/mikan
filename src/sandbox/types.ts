@@ -12,6 +12,7 @@ interface SandboxEnvOptions {
 }
 
 export interface ContainerExecutionEnvOptions extends SandboxEnvOptions {
+  lease?: AbortSignal;
   container: string;
   engine?: string;
 }

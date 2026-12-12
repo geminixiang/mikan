@@ -1,3 +1,4 @@
+import { TEST_CONTEXT } from "./tool-api.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,6 +52,38 @@ describe("ActorExecutionResolver", () => {
       execution.endRun();
       expect(execution.env()).toBeUndefined();
       expect(() => execution.resources.getLimitStatus()).toThrow();
+    });
+  });
+
+  test("release revokes only the captured foreground environment, even while its Office projection is still live", async () => {
+    const address = createOfficeAddress("slack", "C123"),
+      manager = new DockerContainerManager("fixture");
+    const provision = vi
+      .spyOn(manager, "provision")
+      .mockRejectedValue(Error("fixture reached engine"));
+    const resolver = new ActorExecutionResolver(manager);
+    await withAdmittedProjection(workspace(), address, async (projection) => {
+      const actor = { address, projection, userId: "U1" };
+      const a = await resolver.resolve(actor),
+        b = await resolver.resolve(actor);
+      const retained = a.env.exec.bind(a.env);
+      await a.release();
+      const denied = await retained("true", undefined, TEST_CONTEXT);
+      expect(denied.ok).toBe(false);
+      expect(provision).not.toHaveBeenCalled();
+      await b.env.exec("true", undefined, TEST_CONTEXT);
+      expect(provision).toHaveBeenCalledTimes(1);
+      await b.release();
+      const session = resolver.session(address, manager);
+      await session.resolveForRun(projection);
+      const old = session.env()!;
+      await session.resolveForRun(projection);
+      await old.exec("true", undefined, TEST_CONTEXT);
+      expect(provision).toHaveBeenCalledTimes(1);
+      const next = session.env()!;
+      session.endRun();
+      await next.exec("true", undefined, TEST_CONTEXT);
+      expect(provision).toHaveBeenCalledTimes(1);
     });
   });
 

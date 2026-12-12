@@ -179,6 +179,15 @@ for (const backend of backends) {
 }
 
 describe("container ExecutionEnv without a backend", () => {
+  test("the execution port does not expose the daemon connection or an engine container name", () => {
+    const env = createContainerExecutionEnv({
+      container: "engine-instance-fixture",
+      cwd: "/workspace",
+    });
+    expect(Reflect.ownKeys(env)).not.toContain("connection");
+    expect(env).not.toHaveProperty("connection");
+    expect(env.id).not.toContain("engine-instance-fixture");
+  });
   test("names one file namespace per container", () => {
     const first = createContainerExecutionEnv({ container: "c", cwd: "/a", engine: "docker" });
     const second = createContainerExecutionEnv({ container: "c", cwd: "/b", engine: "docker" });

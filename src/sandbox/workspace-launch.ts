@@ -52,11 +52,13 @@ export class ActorExecutionResolver {
     return {
       env: () => active?.env,
       resolveForRun: async (projection: LaunchActor["projection"]) => {
+        active?.release();
         active = undefined;
         active = this.open({ address, projection });
         return { projection: active.projection, pathContext: active.pathContext };
       },
       endRun: () => {
+        active?.release();
         active = undefined;
       },
       resources: {
@@ -73,9 +75,11 @@ export class ActorExecutionResolver {
   private open(context: Pick<LaunchActor, "address" | "projection">) {
     const { key, container, own, plan, ensureReady, read } = this.launch(context);
     const pathContext = { runtimeWorkspaceRoot: posix.dirname(own.target) };
+    const lease = new AbortController();
     const officeEnv = () => {
       read();
       return createContainerExecutionEnv({
+        lease: lease.signal,
         container,
         cwd: own.target,
         env: undefined,
@@ -98,7 +102,7 @@ export class ActorExecutionResolver {
       pathContext,
       projection,
       env: officeEnv(),
-      release: () => {},
+      release: () => lease.abort(new Error("Sandbox lease released")),
       currentKey: () => {
         read();
         return key;

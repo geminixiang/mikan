@@ -41,39 +41,6 @@ async function deployDaemon(engine: string, container: string): Promise<string> 
   return path;
 }
 
-interface ContainerConnection {
-  connection: Connection;
-  ensureReady: () => Promise<void>;
-}
-
-const connections = new Map<string, ContainerConnection>();
-
-function containerConnection(
-  configuredEngine: string | undefined,
-  container: string,
-  ensureReady: () => Promise<void>,
-): Connection {
-  const key = `${configuredEngine ?? ""}\0${container}`;
-  const existing = connections.get(key);
-  if (existing) {
-    existing.ensureReady = ensureReady;
-    return existing.connection;
-  }
-  const entry: ContainerConnection = {
-    ensureReady,
-    connection: new Connection({
-      command: async () => {
-        await entry.ensureReady();
-        const engine = configuredEngine ?? containerEngine();
-        return [engine, "exec", "-i", container, await deployDaemon(engine, container)];
-      },
-      onLog: (text) => log.logWarning(`Sandbox ${container}`, text.trim()),
-    }),
-  };
-  connections.set(key, entry);
-  return entry.connection;
-}
-
 const PATH_ONLY = new Set<PropertyKey>(["absolutePath", "joinPath"]);
 
 function readiedEnv(
@@ -81,16 +48,11 @@ function readiedEnv(
   ensureReady: () => Promise<void>,
   markUsed: () => void,
 ): ExecutionEnv {
-  let ready: Promise<void> | undefined;
   const before = async () => {
-    ready ??= ensureReady().catch((error: unknown) => {
-      ready = undefined;
-      throw error;
-    });
-    await ready;
+    await ensureReady();
     markUsed();
   };
-  return new Proxy(env, {
+  const guarded = new Proxy(env, {
     get(target, property, receiver) {
       const value: unknown = Reflect.get(target, property, receiver);
       if (typeof value !== "function") return value;
@@ -111,19 +73,81 @@ function readiedEnv(
       };
     },
   });
+  return Object.freeze({
+    id: env.id,
+    get cwd() {
+      return env.cwd;
+    },
+    set cwd(path: string) {
+      env.cwd = path;
+    },
+    absolutePath: guarded.absolutePath,
+    joinPath: guarded.joinPath,
+    readTextFile: guarded.readTextFile,
+    openTextLineReader: guarded.openTextLineReader,
+    readTextLines: guarded.readTextLines,
+    readBinaryFile: guarded.readBinaryFile,
+    openBinaryReader: guarded.openBinaryReader,
+    writeFile: guarded.writeFile,
+    appendFile: guarded.appendFile,
+    truncateFile: guarded.truncateFile,
+    flushFile: guarded.flushFile,
+    flushDir: guarded.flushDir,
+    renameFile: guarded.renameFile,
+    fileInfo: guarded.fileInfo,
+    listDir: guarded.listDir,
+    listFiles: guarded.listFiles,
+    openDirReader: guarded.openDirReader,
+    watch: guarded.watch,
+    canonicalPath: guarded.canonicalPath,
+    exists: guarded.exists,
+    createDir: guarded.createDir,
+    remove: guarded.remove,
+    createTempDir: guarded.createTempDir,
+    createTempFile: guarded.createTempFile,
+    cleanup: guarded.cleanup,
+    exec: guarded.exec,
+  });
 }
 
 export function createContainerExecutionEnv(options: ContainerExecutionEnvOptions): ExecutionEnv {
-  const ensureReady =
+  let ready: Promise<void> | undefined;
+  const provision =
     options.ensureReady ??
     (() => ensureContainerRunning(options.container, options.engine ?? containerEngine()));
+  const ensureReady = async () => {
+    options.lease?.throwIfAborted();
+    ready ??= provision().catch((error: unknown) => {
+      ready = undefined;
+      throw error;
+    });
+    await ready;
+    options.lease?.throwIfAborted();
+  };
+  const connection = new Connection({
+    command: async () => {
+      await ensureReady();
+      const engine = options.engine ?? containerEngine();
+      const daemon = await deployDaemon(engine, options.container);
+      options.lease?.throwIfAborted();
+      return [engine, "exec", "-i", options.container, daemon];
+    },
+    onLog: (text) => log.logWarning("Sandbox", text.trim()),
+  });
+  if (options.lease?.aborted) connection.close();
+  else options.lease?.addEventListener("abort", () => connection.close(), { once: true });
   const env = new RemoteExecutionEnv({
-    connection: containerConnection(options.engine, options.container, ensureReady),
-    id: `container:${options.container}`,
+    connection,
+    id: `sandbox:${createHash("sha256")
+      .update(JSON.stringify([options.engine ?? null, options.container]))
+      .digest("hex")}`,
     cwd: options.cwd,
     shellEnv: options.env,
   });
-  return readiedEnv(env, ensureReady, options.markUsed ?? (() => {}));
+  return readiedEnv(env, ensureReady, () => {
+    options.lease?.throwIfAborted();
+    options.markUsed?.();
+  });
 }
 
 async function ensureContainerRunning(container: string, engine: string): Promise<void> {
