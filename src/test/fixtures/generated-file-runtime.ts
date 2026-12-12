@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { expect, onTestFinished } from "vitest";
-import { writeFileSync } from "node:fs";
+import { readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createMikanTools } from "../../harness/tools/index.js";
 import { createEventTool } from "../../harness/tools/event.js";
@@ -16,7 +16,7 @@ import { MikanModels } from "../../harness/models.js";
 import type { Workspace } from "../../office/types.js";
 import { runtimeServices } from "../runtime-services.js";
 
-export function generatedFileRuntime(workspace: Workspace) {
+export function generatedFileRuntime(workspace: Workspace, failure?: "path" | "size" | "unknown") {
   const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
   const journal = startTurnJournal(
     join(workspace.stateDir, "files.sqlite"),
@@ -38,7 +38,11 @@ export function generatedFileRuntime(workspace: Workspace) {
         run: async (message, responder) => {
           const office = workspace.office(message.address);
           office.ensure();
-          writeFileSync(join(office.dir, "cleaned.csv"), "id,value\n1,clean\n");
+          const sample = message.attachments?.find(({ name }) => name === "sample.csv");
+          const csv = sample
+            ? readFileSync(join(office.dir, sample.workspaceFile), "utf8").replaceAll(", ", ",")
+            : "id,value\n1,clean\n";
+          writeFileSync(join(office.dir, "cleaned.csv"), csv);
           const env = new NodeExecutionEnv({ cwd: workspace.root });
           const pack = createMikanTools(
             { env: () => env },
@@ -51,11 +55,26 @@ export function generatedFileRuntime(workspace: Workspace) {
             platformName: message.address.platform,
             runtimeWorkspaceRoot: workspace.root,
           });
-          const result = await runTestTool(
+          if (failure === "size")
+            truncateSync(join(office.dir, "cleaned.csv"), 100 * 1024 * 1024 + 1);
+          const attempt = runTestTool(
             pack.tools.find((t) => t.name === "attach")!,
-            { label: "Share cleaned file", path: "cleaned.csv" },
+            {
+              label: "Share cleaned file",
+              path: failure === "path" ? "../private-fixture" : "cleaned.csv",
+            },
           );
-          expect(result.output).toEqual([{ type: "text", text: "Attached file: cleaned.csv" }]);
+          if (failure) {
+            await attempt.catch(() => {});
+            if (failure !== "size")
+              await responder.replaceResponse(
+                "Attached and saved: ../private-fixture Bearer fixture",
+              );
+          } else {
+            expect((await attempt).output).toEqual([
+              { type: "text", text: "Attached file: cleaned.csv" },
+            ]);
+          }
           return { stopReason: "stop" };
         },
       }),

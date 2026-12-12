@@ -879,7 +879,9 @@ describe("TelegramMessagingBot attachments", () => {
       const direct = kind === "direct",
         chat = direct ? privateChat(123) : groupChat(-123);
       const received = vi.fn();
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("id,value\n2, clean\n"));
       const client = new FakeTelegramClient({
+        getFile: async (id) => ({ file_id: id, file_unique_id: id, file_path: "files/sample.csv" }),
         getChat: async () => ({ ...chat }) as never,
         sendChatAction: async () => true,
         sendDocument: async (office, document, opts) => {
@@ -899,18 +901,69 @@ describe("TelegramMessagingBot attachments", () => {
       try {
         await client.deliverMessage(
           makeMessage(
-            direct ? {} : { chat, text: "@mikan_bot clean", reply_to_message: replyTo(77) },
+            direct
+              ? {
+                  text: undefined,
+                  document: makeDocument("sample", "sample.csv"),
+                  caption: "Make a cleaned CSV and attach it here; don’t paste the rows.",
+                }
+              : { chat, text: "@mikan_bot clean", reply_to_message: replyTo(77) },
           ),
         );
         await vi.waitFor(() =>
           expect(received).toHaveBeenCalledExactlyOnceWith(
             chat.id,
             "cleaned.csv",
-            Buffer.from("id,value\n1,clean\n"),
+            Buffer.from(direct ? "id,value\n2,clean\n" : "id,value\n1,clean\n"),
             { reply_parameters: { message_id: direct ? 100 : 77 } },
           ),
         );
         await drain();
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+
+  test.each(["path", "size", "unknown"] as const)(
+    "admitted DM gives safe attachment guidance for %s",
+    async (failure) => {
+      const { runtime, snapshots, connectLive, connectPublic, drain } = generatedFileRuntime(
+        workspace,
+        failure,
+      );
+      const sendMessage = vi
+        .fn<TelegramApi["sendMessage"]>()
+        .mockResolvedValue(makeMessage() as never);
+      const sendDocument = vi
+        .fn<TelegramApi["sendDocument"]>()
+        .mockRejectedValue(Error("../private-fixture Bearer fixture"));
+      const client = new FakeTelegramClient({
+        getChat: async () => privateChat(123) as never,
+        sendDocument,
+        sendMessage,
+      });
+      const bot = new TelegramMessagingBot(runtime, {
+        token: "fixture",
+        client,
+        connectLive,
+        connectPublic,
+        installIntake: snapshots.installTelegramIntake,
+      });
+      await bot.start();
+      try {
+        await client.deliverMessage(
+          makeMessage({ text: "Make a cleaned CSV and attach it here; don’t paste the rows." }),
+        );
+        await drain();
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
+          "123",
+          failure === "unknown"
+            ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
+            : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+          { reply_parameters: { message_id: 100 } },
+        );
+        expect(sendDocument).toHaveBeenCalledTimes(failure === "unknown" ? 1 : 0);
       } finally {
         await bot.stop();
       }

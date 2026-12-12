@@ -104,6 +104,7 @@ type ReplyPort = Pick<
   RunSessionOptions["context"]["responder"],
   "respond" | "replaceResponse" | "respondDiagnostic" | "react" | "showsPartialAnswer"
 > & {
+  attachmentRefused?: () => void;
   uploadFile?: RunSessionOptions["context"]["responder"]["uploadFile"];
   attachBytes?: ReceiptRun["attachBytes"];
 };
@@ -381,6 +382,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
           response = await executeTurnOutput(actual.current, async (emit) => {
+            let refused = false,
+              unconfirmed = false;
             await this.executeRunner(
               lease.state,
               message,
@@ -388,10 +391,27 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 respond: (text) => emit({ kind: "partial", text }),
                 replaceResponse: (text) => emit({ kind: "answer", text }),
                 respondDiagnostic: async () => {},
-                attachBytes: actual.attachBytes,
+                attachmentRefused: () => {
+                  refused = true;
+                },
+                attachBytes: async (...args) => {
+                  try {
+                    await actual.attachBytes(...args);
+                  } catch (error) {
+                    unconfirmed = true;
+                    throw error;
+                  }
+                },
               },
               { name: address.platform, formattingGuide: "Plain text", channels: [], users: [] },
             );
+            if (unconfirmed || refused)
+              await emit({
+                kind: "answer",
+                text: unconfirmed
+                  ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
+                  : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+              });
           });
         });
       } finally {
@@ -921,6 +941,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         }
       : undefined;
     const sink = {
+      attachmentRefused: responder.attachmentRefused,
       eventSessionLink: message.id.startsWith("event:") ? link : undefined,
       showsPartialAnswer: responder.showsPartialAnswer,
       respond: duringTurn(responder.respond),

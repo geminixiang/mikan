@@ -86,5 +86,14 @@ export async function readRuntimeFile(
   runtimePath: string,
 ): Promise<Uint8Array> {
   if (!env) throw new Error("No execution environment: the run has not resolved its sandbox");
-  return getOrThrow(await env.readBinaryFile(runtimePath, BACKGROUND_CONTEXT));
+  const reader = getOrThrow(
+    await env.openBinaryReader(runtimePath, { noFollow: true }, BACKGROUND_CONTEXT),
+  );
+  try {
+    const { size } = getOrThrow(await reader.info(BACKGROUND_CONTEXT));
+    if (size > 100 * 1024 * 1024) throw new Error("Attachment exceeds 100 MiB");
+    return getOrThrow(await reader.read(0, size, BACKGROUND_CONTEXT));
+  } finally {
+    await reader.close(BACKGROUND_CONTEXT);
+  }
 }
