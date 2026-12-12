@@ -81,7 +81,9 @@ async function post<T = ErrorBody>(path: string, body: object): Promise<JsonResp
   return readJsonResponse<T>(response);
 }
 
+let displayPatterns: string[] | undefined;
 beforeEach(async () => {
+  displayPatterns = undefined;
   base = mkdtempSync(join(realpathSync(homedir()), ".mikan-admin-skills-"));
   const stateDir = join(base, "state");
   workspaceDir = join(base, "workspace");
@@ -95,10 +97,18 @@ beforeEach(async () => {
     platformUserId: "U1",
     conversationId: CONVERSATION_ID,
   }).token;
+  const access = portalOfficeAccess(
+    workspace,
+    (bearer) => adminTokenStore.peek(bearer),
+    mutateOfficeSkill,
+    { registeredModel: (provider, model) => provider === "acme" && model === "registered" },
+  );
   const started = await startServer({
-    ...portalOfficeAccess(workspace, (bearer) => adminTokenStore.peek(bearer), mutateOfficeSkill, {
-      registeredModel: (provider, model) => provider === "acme" && model === "registered",
-    }),
+    ...access,
+    readOffice(bearer) {
+      const view = access.readOffice(bearer);
+      return { ...view, patterns: displayPatterns ?? view.patterns };
+    },
     adminTokenStore,
     workspace,
   });
@@ -539,6 +549,24 @@ describe("Admin skill enablement", () => {
       state: "inherit",
     });
     expect(skillStates(result.body).alpha).toEqual([true, null, null]);
+  });
+
+  test("a portal toggle changes one skill without importing patterns from its display snapshot", async () => {
+    displayPatterns = ["-foreign"];
+    const result = await post("/admin/api/skills/toggle", {
+      conversationId: CONVERSATION_ID,
+      scope: "conversation",
+      source: "conversation",
+      directory: "beta",
+      state: "unload",
+    });
+    expect(result.status).toBe(200);
+    const office = createWorkspace({ root: workspaceDir, stateDir: join(base, "state") }).office(
+      ADDRESS,
+    );
+    expect(JSON.parse(readFileSync(join(office.stateDir, "settings.json"), "utf8")).skills).toEqual(
+      ["-beta"],
+    );
   });
 
   test("rejects an unknown skill or state", async () => {

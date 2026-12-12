@@ -108,7 +108,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/github/policy.ts -> src/settings/index.ts#GithubSettings",
       "import src/adapters/slack/bot.ts -> src/settings/index.ts#resolveConversationSettings",
       "import src/adapters/slack/bot.ts -> src/settings/index.ts#slackConversationAutoReplyMode",
-      "import src/adapters/web/admin/portal.ts -> src/settings/index.ts#updateSkillPatterns",
     ],
   },
   {

@@ -30,7 +30,7 @@ export class InMemoryAdminTokenStore extends InMemoryTokenStore<AdminToken> {
   }
 }
 
-import { isThinkingLevel, updateSkillPatterns } from "../../../settings/index.js";
+import { isThinkingLevel } from "../../../settings/index.js";
 import {
   escapeHtml,
   jsonResponse as jsonRes,
@@ -650,7 +650,7 @@ function serveSkillToggle(
     return;
   }
   const state = typeof body.state === "string" ? body.state : "";
-  if (!["inherit", "load", "unload"].includes(state)) {
+  if (state !== "inherit" && state !== "load" && state !== "unload") {
     jsonRes(res, 400, { error: "Invalid scope or state" });
     return;
   }
@@ -661,11 +661,7 @@ function serveSkillToggle(
     jsonRes(res, 404, { error: "Skill not found" });
     return;
   }
-  const patterns = services
-    .readOffice(token.token)
-    .patterns.filter((pattern) => pattern.slice(1) !== skill.directory);
-  if (state !== "inherit") patterns.push(`${state === "load" ? "+" : "-"}${skill.directory}`);
-  updateSkillPatterns(office, "conversation", patterns);
+  services.officeSettings.skill(token.token, skill.directory, state);
   jsonRes(res, 200, officeSkillListing(office, services.readOffice(token.token).patterns));
 }
 
