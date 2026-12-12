@@ -88,7 +88,7 @@ function createFakeWebApi(): SlackWebApi {
   return {
     auth: { test: vi.fn(async () => ({ ok: true, user_id: "B123" })) },
     chat: {
-      postMessage: vi.fn(async () => ({ ok: true, ts: "2000.0001" })),
+      postMessage: vi.fn(async ({ channel }) => ({ ok: true, channel, ts: "2000.0001" })),
       postEphemeral: vi.fn(async () => ({ ok: true })),
       update: vi.fn(async () => ({ ok: true })),
       delete: vi.fn(async () => ({ ok: true })),
@@ -424,7 +424,7 @@ describe("Slack status transport", () => {
       const sent: string[] = [];
       const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
         if (apiMethod(url) !== "assistant.threads.setStatus") {
-          return slackResponse({ ok: true, ts: "2" });
+          return slackResponse({ ok: true, channel: "C1", ts: "2" });
         }
         const params = formBody(init);
         const status = params.get("status") ?? "";
@@ -468,7 +468,7 @@ describe("Slack status transport", () => {
         .mockResolvedValueOnce(new Response("", { status: 429, headers: { "retry-after": "60" } }))
         .mockResolvedValueOnce(slackResponse({ ok: true }))
         .mockResolvedValueOnce(new Response("", { status: 500 }))
-        .mockResolvedValueOnce(slackResponse({ ok: true, ts: "2" }));
+        .mockResolvedValueOnce(slackResponse({ ok: true, channel: "C1", ts: "2" }));
       const bot = new SlackMessagingBot(makeHandler(), {
         connectPublic: publicTo(makeHandler()),
         appToken: "test",

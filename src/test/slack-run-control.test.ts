@@ -909,7 +909,7 @@ async function restartSlack(): Promise<SlackMessagingBot> {
   api.chat.postMessage = async (args) => {
     const { thread_ts: thread, text } = args as { thread_ts?: string; text?: string };
     trace.push(`post:${thread ?? "channel"}:${text ?? ""}`);
-    return { ok: true, ts: eventTs() };
+    return { ok: true, channel: args.channel, ts: eventTs() };
   };
   api.conversations.list = async (args) => ({
     ok: true,

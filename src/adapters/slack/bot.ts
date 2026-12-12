@@ -413,7 +413,9 @@ export class SlackMessagingBot implements MessagingBot {
         ...withSuggestedReplies(renderSlackBlocks(this.resolveMentions(text)), suggestions),
       };
       const result = await this.webClient.chat.postMessage(payload);
-      return result.ts as string;
+      if (!result.ok || result.channel !== channel || !result.ts)
+        throw new Error("Slack did not confirm the reply in this channel");
+      return result.ts;
     });
   }
 

@@ -262,12 +262,12 @@ describe("suggested replies on Slack", () => {
     (models.models as MutableModels).setProvider(faux.provider);
     writes = [];
     rejectWrite = () => false;
-    const record = (write: Write, ts: string) => {
+    const record = (write: Write & { channel: string }, ts: string) => {
       if (rejectWrite(write)) {
         throw Object.assign(new Error("invalid_blocks"), { data: { error: "invalid_blocks" } });
       }
       writes.push({ ...write, ts });
-      return { ok: true, ts };
+      return { ok: true, channel: write.channel, ts };
     };
     const webApi: SlackWebApi = {
       auth: { test: async () => ({ ok: true, user_id: "BOT", team_id: "T1" }) },

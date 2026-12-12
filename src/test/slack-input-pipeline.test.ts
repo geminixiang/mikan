@@ -115,7 +115,12 @@ function fakeWebApi(): SlackWebApi {
   const ok = vi.fn(async () => ({ ok: true }));
   return {
     auth: { test: vi.fn(async () => ({ ok: true, user_id: BOT, team_id: "T1" })) },
-    chat: { postMessage: ok, postEphemeral: ok, update: ok, delete: ok },
+    chat: {
+      postMessage: async ({ channel }) => ({ ok: true, channel, ts: ago(0) }),
+      postEphemeral: ok,
+      update: ok,
+      delete: ok,
+    },
     conversations: {
       open: ok,
       history: vi.fn(async (args) => ({
@@ -240,6 +245,26 @@ test("a channel mention runs once under its occurrence ID, however Slack deliver
   });
   expect(logged().filter((entry) => entry.ts === message.ts)).toHaveLength(1);
 });
+
+test.each([CHANNEL, "C2000000000"])(
+  "reply history is authorized only by same-channel confirmation (returned %s)",
+  async (channel) => {
+    const { handler, deliver, web } = await boot();
+    const ts = "2345.001";
+    web.chat.postMessage = vi.fn().mockResolvedValue({ ok: true, channel, ts });
+    await deliver(mention("please reply")).done;
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+    const context = vi.mocked(handler.handleEvent).mock.calls[0]![2]!;
+    const reply = context.responder.replaceResponse("canonical reply", { final: true });
+    if (channel === CHANNEL) await reply;
+    else await reply.catch(() => {});
+    expect(
+      logged()
+        .filter((row) => row.text === "canonical reply")
+        .map((row) => row.ts),
+    ).toEqual(channel === CHANNEL ? [ts] : []);
+  },
+);
 
 test("a cross-installation app mention never enters public Run", async () => {
   const { handler, socket } = await boot();
