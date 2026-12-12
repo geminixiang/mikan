@@ -942,10 +942,10 @@ tests = ["src/test/file-guards.test.ts"]
 id = "infrastructure-owned-files-read"
 name = "ownedFiles.read"
 owner = "infrastructure"
-meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+meaning = "Main prebinds distinct roots, modes and dispositions per resource. Before effects recheck descriptor identity, owner and mode; deny links, escape, foreign roots and mode changes. Preserve the existing Vault grant."
 contract = ["src/infrastructure/types.ts#OwnedFileRead"]
-consumers = ["vault"]
-witness = "Manager-approved provisionally, owner review pending. Vault's pinned file policy; no raw path, root or mode selection"
+consumers = ["vault", "office", "edge"]
+witness = "Manager-provisional; owner review pending. Office: host registry, admitted office log, private receipt and separately bound office or operator settings. Edge: exact Slack Block Kit ownership record or receipt journal."
 tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
@@ -955,7 +955,7 @@ owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
 contract = []
 planned = ["ownedFiles.read(relativeRef)"]
-consumers = ["edge", "office", "run", "pi", "sandbox"]
+consumers = ["run", "pi", "sandbox"]
 witness = "Planned bound port; not an import permission for these callers"
 tests = ["src/test/owned-files.test.ts"]
 
@@ -963,10 +963,10 @@ tests = ["src/test/owned-files.test.ts"]
 id = "infrastructure-owned-files-write-atomic"
 name = "ownedFiles.writeAtomic"
 owner = "infrastructure"
-meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+meaning = "Main prebinds distinct roots, modes and dispositions per resource. Before effects recheck descriptor identity, owner and mode; deny links, escape, foreign roots and mode changes. Preserve the existing Vault grant."
 contract = ["src/infrastructure/types.ts#OwnedFileWrite"]
-consumers = ["vault"]
-witness = "Manager-approved provisionally, owner review pending. Vault's pinned file policy; no raw path, root or mode selection"
+consumers = ["vault", "office", "edge"]
+witness = "Manager-provisional; owner review pending. Office: registry, platform-kind metadata, private receipt payload/manifest, scoped settings; global memory initialization and guest receipt publication are create-only. Edge: update/prune bound Slack records; authenticated admin skill saves only inside the bound office skill tree, never global."
 tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
@@ -976,7 +976,7 @@ owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
 contract = []
 planned = ["ownedFiles.writeAtomic(relativeRef, bytes)"]
-consumers = ["edge", "office", "run", "pi", "sandbox"]
+consumers = ["run", "pi", "sandbox"]
 witness = "Planned bound port; not an import permission for these callers"
 tests = ["src/test/owned-files.test.ts"]
 
@@ -984,10 +984,10 @@ tests = ["src/test/owned-files.test.ts"]
 id = "infrastructure-owned-files-append"
 name = "ownedFiles.append"
 owner = "infrastructure"
-meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
+meaning = "Main prebinds distinct roots, modes and dispositions per resource. Before effects recheck descriptor identity, owner and mode; deny links, escape, foreign roots and mode changes. Preserve the existing Vault grant."
 contract = ["src/infrastructure/types.ts#OwnedFileAppend"]
-consumers = ["vault"]
-witness = "Manager-approved provisionally, owner review pending. Vault's pinned file policy; no raw path, root or mode selection"
+consumers = ["vault", "office", "edge"]
+witness = "Manager-provisional; owner review pending. Office: admitted office log only. Edge: verified installation/office Slack receipt journal only."
 tests = ["src/test/owned-files.test.ts"]
 
 [[concepts]]
@@ -997,7 +997,7 @@ owner = "infrastructure"
 meaning = "Root and read/write mode pinned by owner/bootstrap before handoff; only caller's resource, no escape or symlink following. Offline migration gets a separately authorized offline tree. Reuse existing filesystem primitives privately; an unrestricted path-taking function is not this bound contract."
 contract = []
 planned = ["ownedFiles.append(relativeRef, bytes)"]
-consumers = ["edge", "office", "run", "pi", "sandbox"]
+consumers = ["run", "pi", "sandbox"]
 witness = "Planned bound port; not an import permission for these callers"
 tests = ["src/test/owned-files.test.ts"]
 

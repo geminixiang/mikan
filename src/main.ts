@@ -612,7 +612,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     workspace,
     models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
-    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
+    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts, officeRecords),
     slackStartup: hasSlack
       ? {
           bind: (inspect) => {
@@ -800,7 +800,6 @@ if (githubPolicy && GITHUB_AGENT_TOKEN) {
       receiveGithub = receive;
     },
     policy: githubPolicy,
-    workspace,
   });
   log.logInfo("Platform: GitHub");
 }

@@ -8,6 +8,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
@@ -16,7 +17,12 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { runtimeServices } from "./runtime-services.js";
 import type { BindNoticeTarget, ConversationMessage, QueueOutcome } from "../runtime/types.js";
 import { registeredSlackAddresses } from "../office/index.js";
-import { interruptedTranscripts, SessionStore } from "../sessions/session-store.js";
+import { storedOfficeRecords } from "../office/scope.js";
+import {
+  installSessionStorage,
+  interruptedTranscripts,
+  SessionStore,
+} from "../sessions/session-store.js";
 
 let dir: string;
 beforeEach(() => {
@@ -82,6 +88,12 @@ async function interrupt(env: ReturnType<typeof setup>, keys: readonly string[])
   await Promise.all(pending.map(({ run }) => run));
 }
 
+function scopes(workspace: Office["workspace"]) {
+  return storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace);
+}
+function startup(workspace: Office["workspace"]) {
+  return registeredSlackAddresses(workspace, interruptedTranscripts, scopes(workspace));
+}
 async function collect<T>(items: AsyncIterable<T>) {
   const values: T[] = [];
   for await (const item of items) values.push(item);
@@ -103,18 +115,20 @@ test("startup enumeration cannot switch installation or consume a foreign Office
     (lookup) =>
       async function* (ref) {
         const office = lookup(ref);
-        if (office) yield office.address.conversationId;
+        if (office) yield { sessionKey: office.address.conversationId };
       },
+    scopes(env.office.workspace),
   );
   expect(await collect(Reflect.apply(enumerate, undefined, [foreign]))).toEqual([]);
-  expect(await collect(enumerate())).toEqual(["C123"]);
+  expect((await collect(enumerate())).map((record) => record.sessionKey)).toEqual(["C123"]);
   let read!: ReturnType<typeof interruptedTranscripts>;
   const own = registeredSlackAddresses(
     env.office.workspace,
     (lookup) => (read = interruptedTranscripts(lookup)),
+    scopes(env.office.workspace),
   );
   await collect(own());
-  const other = registeredSlackAddresses(foreign, () => read);
+  const other = registeredSlackAddresses(foreign, () => read, scopes(foreign));
   expect(await collect(other())).toEqual([]);
   expect(await collect(read(otherOffice))).toEqual([]);
 });
@@ -124,7 +138,7 @@ test("a replacement task under the same session key cannot resume using the orig
   env.office.ensure();
   const key = "C123:1.000001";
   await interrupt(env, [key]);
-  const source = registeredSlackAddresses(env.office.workspace, interruptedTranscripts);
+  const source = startup(env.office.workspace);
   const [first] = await collect(source());
   expect(first).toBeDefined();
   const store = await SessionStore.open(env.office, key);
@@ -151,9 +165,7 @@ test.each([true, false])(
     env.office.ensure();
     const keys = ["C123:1.000001", "C123:2.000002"];
     await interrupt(env, keys);
-    const [pa, pb] = await collect(
-      registeredSlackAddresses(env.office.workspace, interruptedTranscripts)(),
-    );
+    const [pa, pb] = await collect(startup(env.office.workspace)());
     const a = await SessionStore.open(env.office, pa!.sessionKey),
       b = await SessionStore.open(env.office, pb!.sessionKey);
     try {
@@ -179,7 +191,7 @@ test.each([true, false])(
           expect(replacement).toBeDefined();
           expect(replacement!.taskId).not.toBe(before);
         }, BACKGROUND_CONTEXT);
-      expect(await pa!.current()).toBe(!replace);
+      expect(await pa!.withOffice((scope) => pa!.current(scope.sessionStorage()))).toBe(!replace);
       const result = await Promise.all([waiting, b.continueInterruptedRun(pb!.pin)]);
       expect(resume).toHaveBeenCalledTimes(replace ? 0 : 1);
       expect(result).toEqual([!replace, !replace]);
@@ -195,7 +207,7 @@ test("all tasks are pinned before enumeration yields its first transcript", asyn
   env.office.ensure();
   const keys = ["C123:1.000001", "C123:2.000002"];
   await interrupt(env, keys);
-  const source = registeredSlackAddresses(env.office.workspace, interruptedTranscripts)();
+  const source = startup(env.office.workspace)();
   const first = await source.next();
   if (first.done) throw Error("expected first transcript");
   const other = keys.find((key) => key !== first.value.sessionKey)!;
@@ -215,7 +227,9 @@ test("all tasks are pinned before enumeration yields its first transcript", asyn
     const second = await source.next();
     if (second.done) throw Error("lost the original snapshot");
     expect(second.value.sessionKey).toBe(other);
-    expect(await second.value.current()).toBe(false);
+    expect(
+      await second.value.withOffice((scope) => second.value.current(scope.sessionStorage())),
+    ).toBe(false);
     expect(await stores[1]!.continueInterruptedRun(second.value.pin)).toBe(false);
   } finally {
     b!.abort();
@@ -260,7 +274,7 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
       workspace,
       ...runtimeServices(workspace.stateDir),
       models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
-      startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
+      startupTranscripts: startup(workspace),
       slackStartup: {
         bind,
         install(fn: () => Promise<void>) {
@@ -285,6 +299,15 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
           throw Error("not transcript only");
         },
         run: async (message, responder) => {
+          const launch = await new ActorExecutionResolver(undefined).resolve({
+            address: message.address,
+            projection: message.projection,
+            userId: message.userId,
+          });
+          expect(launch.projection.readableConversationIds).toEqual([
+            env.office.address.conversationId,
+          ]);
+          launch.release();
           messages.push(message);
           await responder.respond("answer");
           return { stopReason: "stop" };
@@ -316,6 +339,14 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
         expect(messages[0]).not.toHaveProperty("personal");
         expect(messages[0]?.taskFence).toBeUndefined();
         expect(replies).toEqual([key + ":answer"]);
+        const delivered = messages[0]!;
+        await expect(
+          new ActorExecutionResolver(undefined).resolve({
+            address: delivered.address,
+            projection: delivered.projection,
+            userId: delivered.userId,
+          }),
+        ).rejects.toThrow();
       } else expect(messages).toEqual([]);
       expect(admissions).toBe(outcome === "accepted" ? 1 : 0);
     } finally {
