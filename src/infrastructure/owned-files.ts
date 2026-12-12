@@ -28,7 +28,7 @@ interface Rule {
 }
 interface BindOptions {
   readonly staging?: string;
-  readonly guestShared?: boolean;
+  readonly readableByOthers?: boolean;
 }
 interface Pinned {
   readonly root: string;
@@ -204,7 +204,7 @@ function replaceLeaf(
 
 export function bindOwnedFiles(root: string, rules: readonly Rule[], options: BindOptions = {}) {
   const permissions = compile(rules, options);
-  const pinned = pin(root, options.guestShared ? 0o022 : 0o077);
+  const pinned = pin(root, options.readableByOthers ? 0o022 : 0o077);
   let staging: Pinned | undefined;
   try {
     if (options.staging) staging = pin(options.staging, 0o077);

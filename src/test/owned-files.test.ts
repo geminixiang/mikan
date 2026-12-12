@@ -85,11 +85,11 @@ test("replacing the root cannot retarget a live port", () => {
   expect(readFileSync(join(root, "journal"), "utf8")).toBe("replacement");
 });
 
-function tree(options: { guestShared?: boolean } = {}) {
+function tree(options: { readableByOthers?: boolean } = {}) {
   const base = mkdtempSync(join(realpathSync(tmpdir()), "mikan-tree-"));
   onTestFinished(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, "root");
-  mkdirSync(root, { mode: options.guestShared ? 0o755 : 0o700 });
+  mkdirSync(root, { mode: options.readableByOthers ? 0o755 : 0o700 });
   const pin = bindOwnedFiles(
     root,
     [{ ref: "offices/*/log", modes: ["read", "append", "writeAtomic"], maxBytes: 64 }],
@@ -138,8 +138,8 @@ test.each([0o777, 0o775])(
   },
 );
 
-test("a guest-shared root accepts 0755 but still refuses group or world write", () => {
-  const { root, files } = tree({ guestShared: true });
+test("a readable-by-others root accepts 0755 but still refuses group or world write", () => {
+  const { root, files } = tree({ readableByOthers: true });
   files.append("offices/a/log", Buffer.from("x"));
   expect(files.read("offices/a/log")?.toString()).toBe("x");
   chmodSync(root, 0o777);
@@ -148,5 +148,5 @@ test("a guest-shared root accepts 0755 but still refuses group or world write", 
   onTestFinished(() => rmSync(join(writable, ".."), { recursive: true, force: true }));
   mkdirSync(writable, { mode: 0o777 });
   chmodSync(writable, 0o777);
-  expect(() => bindOwnedFiles(writable, [], { guestShared: true })).toThrow();
+  expect(() => bindOwnedFiles(writable, [], { readableByOthers: true })).toThrow();
 });
