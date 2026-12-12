@@ -536,8 +536,9 @@ const guards: FactOwnerGuard[] = [
   },
   {
     id: "job-directory-name",
-    owner: "JOBS_DIR_NAME in src/events/jobs.ts",
-    ownerFiles: ["src/events/jobs.ts"],
+    owner:
+      "No production reader of the retired guest job directory; job completion belongs to the engine",
+    ownerFiles: [],
     find: literalsMatching(/^(?:\S*\/)?\.jobs$/, literalEndings),
     copies: [
       'const path = join(office.dir, ".jobs");',

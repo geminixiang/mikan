@@ -32,8 +32,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/web/server.ts -> src/office/types.ts#Office",
       "import src/adapters/web/server.ts -> src/office/types.ts#Workspace",
       "import src/events/index.ts -> src/office/types.ts#Office",
-      "import src/events/jobs.ts -> src/office/types.ts#Office",
-      "import src/events/types.ts -> src/office/types.ts#Office",
       "import src/runtime/conversation-runtime.ts -> src/office/types.ts#Office",
       "import src/runtime/types.ts -> src/office/types.ts#Office",
       "import src/sessions/chat-history-sync.ts -> src/office/types.ts#Office",
@@ -85,20 +83,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/github/policy.ts -> src/settings/index.ts#GithubSettings",
       "import src/adapters/slack/bot.ts -> src/settings/index.ts#resolveConversationSettings",
       "import src/adapters/slack/bot.ts -> src/settings/index.ts#slackConversationAutoReplyMode",
-    ],
-  },
-  {
-    id: "b3-job-process-files",
-    milestone: "M1-c4",
-    lead: "167 + 8 · Sandbox",
-    reason:
-      "The job tool writes the job directory and registers jobs directly with Run's job monitor. Process files or raw staging bypass work-bound execution.",
-    exit: "Jobs start through a bound officeLease.startJob, and the tool no longer writes the job directory. Remove staging; bind job spool and process controls to one instance.",
-    keys: [
-      "import src/events/jobs.ts -> src/file-guards.ts#atomicWritePrivateFile",
-      "import src/events/jobs.ts -> src/file-guards.ts#pinDirectoryNoFollow",
-      "import src/events/jobs.ts -> src/file-guards.ts#readSmallTextFileNoFollowIfExists",
-      "import src/events/jobs.ts -> src/infrastructure/types.ts#PinnedDirectory",
     ],
   },
   {

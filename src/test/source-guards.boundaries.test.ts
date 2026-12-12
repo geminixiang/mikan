@@ -473,7 +473,7 @@ const rules: BoundaryRule[] = [
   },
   {
     id: "events-imports-nothing-from-sandbox",
-    rule: "src/events/ takes its container operations as a port (JobContainers) from the composition root and imports nothing from src/sandbox/, so the scheduler and job watcher run without a container engine",
+    rule: "src/events/ delivers scheduled and recovered notices without a container engine; job process control belongs to Sandbox",
     appliesTo: (file) => isProductionFile(file) && file.startsWith("src/events/"),
     violates: (file, source) =>
       referencesResolvingTo(file, source, (resolved) => resolved.startsWith("src/sandbox/")),

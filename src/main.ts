@@ -454,9 +454,7 @@ const connectNotices: ConnectNotices = (lookup) => (actual) => {
   if (!installNotices) return async () => "closed";
   return installNotices(lookup)(actual);
 };
-const backgroundJobs = new BackgroundJobs(bindJobRecovery(workspace), connectNotices, {
-  containers: provisioner,
-});
+const backgroundJobs = new BackgroundJobs(bindJobRecovery(workspace), connectNotices);
 
 if (provisioner) {
   await provisioner.reconcile(workspace.root);

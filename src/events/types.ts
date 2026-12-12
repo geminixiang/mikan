@@ -1,5 +1,4 @@
-import type { ConversationKind, OfficeAddress } from "../office/types.js";
-import type { Office } from "../office/types.js";
+import type { OfficeAddress } from "../office/types.js";
 
 export type EventPayload = EventFilePayload;
 
@@ -81,20 +80,4 @@ export interface PeriodicEventInfo {
   text: string;
   schedule: string;
   nextRun: string | null;
-}
-
-export interface BackgroundJobStart {
-  id: string;
-  command: string;
-  label: string;
-  sessionKey: string;
-  threadTs: string | undefined;
-  userId: string;
-  conversationKind: ConversationKind;
-  guestDir: string;
-}
-
-export interface BackgroundJobSink {
-  register(office: Office, job: BackgroundJobStart): void;
-  forget(office: Office, id: string): void;
 }

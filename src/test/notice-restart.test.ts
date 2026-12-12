@@ -8,6 +8,7 @@ import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { EventScheduler } from "../events/scheduler.js";
+import { writeLegacyJob } from "./fixtures/legacy-job-journal.js";
 import { BackgroundJobs } from "../events/jobs.js";
 import { OfficeEventStore } from "../events/index.js";
 import { createWorkspace } from "./workspace-fixture.js";
@@ -77,21 +78,10 @@ test.each(["before commit", "after commit"] as const)(
       text: "remind",
     };
     const { path: eventFile } = await store.create("alarm.json", payload);
-    const jobFile = join(office.stateDir, "jobs.json");
-    const staleEvent = readFileSync(eventFile);
-    first.jobs.register(office, {
-      id: "a1",
-      command: "true",
-      label: "test",
-      sessionKey: "C1",
-      threadTs: undefined,
-      userId: "u",
-      conversationKind: "shared",
-      guestDir: "/workspace/.jobs/a1",
-    });
-    const staleJob = readFileSync(jobFile);
-    mkdirSync(join(office.dir, ".jobs", "a1"), { recursive: true });
-    writeFileSync(join(office.dir, ".jobs", "a1", "exit"), "0");
+    const jobFile = writeLegacyJob(office, "a1");
+    const staleEvent = readFileSync(eventFile),
+      staleJob = readFileSync(jobFile);
+    first.jobs.restore();
     first.scheduler.start();
     await first.jobs.poll();
     expect(first.queue).toHaveLength(2);
