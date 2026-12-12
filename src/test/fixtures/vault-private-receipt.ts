@@ -6,10 +6,17 @@ import { createIdentity } from "../../identity/index.js";
 import type { ReceiptRun } from "../../runtime/types.js";
 import { mountLiveReceipts } from "../../runtime/live-receipts.js";
 import { connectOfficeRecords } from "../../office/scope.js";
+import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
 export async function privateReceiptFixture(dir: string) {
-  const journal = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
+  const journal = startTurnJournal(
+    join(dir, "receipt.sqlite"),
+    connectOfficeRecords,
+    undefined,
+    undefined,
+    registeredScheduleFiles(dir),
+  );
   const postedButtons: string[] = [];
   let deliver!: (args: SlackSocketEventArgs) => unknown;
   let commit!: () => Promise<void>;

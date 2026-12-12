@@ -58,10 +58,9 @@ describe("ActorExecutionResolver gives no run any credential", () => {
         actor.address,
         async (projection) => {
           const decision = await resolver().resolve({ ...actor, projection });
-          decision.jobEnv();
+          expect(decision).not.toHaveProperty("jobEnv");
 
           expect(executions).toEqual([
-            { container: `mikan-sandbox-${officeKey(actor.address)}`, env: undefined },
             { container: `mikan-sandbox-${officeKey(actor.address)}`, env: undefined },
           ]);
           expect(existsSync(join(stateDir, "run-credentials"))).toBe(false);

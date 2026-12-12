@@ -3,6 +3,7 @@ import {
   constants,
   fstatSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -37,7 +38,7 @@ function underDirectory<T>(
     closeSync(fd);
   }
 }
-function pinEventDirectory(eventsDir: string, rootIdentity?: string) {
+function pinEventDirectory(eventsDir: string, rootIdentity?: string, create = false) {
   const office = dirname(eventsDir),
     family = dirname(office),
     root = dirname(family);
@@ -47,6 +48,8 @@ function pinEventDirectory(eventsDir: string, rootIdentity?: string) {
     function descend(path: string, index: number): T {
       return underDirectory(path, identities[index], (pinned, id) => {
         identities[index] = id;
+        if (create && index < levels.length)
+          mkdirSync(join(pinned, levels[index]!), { recursive: true, mode: 0o700 });
         return index === levels.length
           ? consume(pinned)
           : descend(join(pinned, levels[index]!), index + 1);
@@ -73,6 +76,18 @@ export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+}
+export function createRegisteredFile(
+  eventsDir: string,
+  root: string,
+  filename: string,
+  publish: (path: string) => void,
+) {
+  if (basename(filename) !== filename || !filename.endsWith(".json"))
+    throw new Error("Invalid schedule filename");
+  const enter = pinEventDirectory(eventsDir, root, true);
+  enter((dir) => publish(join(dir, filename)));
+  return bindFile(pinEventDirectory(eventsDir, root), filename);
 }
 export function registeredEventFile(eventsDir: string, filename: string) {
   return bindFile(pinEventDirectory(eventsDir), filename);
@@ -104,6 +119,7 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
       if (!matches(named)) throw new Error("Schedule record changed");
       return Object.freeze({
         content,
+        identity: `${before.dev}:${before.ino}:${before.ctimeNs}`,
         current() {
           try {
             return enter(matches);

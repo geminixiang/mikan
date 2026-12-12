@@ -133,6 +133,23 @@ describe("RunEventHub", () => {
     expect(otherOffice).toEqual([]);
   });
 
+  test("a retained publisher cannot emit from a sibling execution or after its run ends", async () => {
+    const hub = new RunEventHub();
+    const events: RunEvent[] = [];
+    hub.subscribe(office, "C1", (e) => events.push(e));
+    let saved!: (e: RunEvent) => void;
+    const event: RunEvent = { type: "run_ended" };
+    await hub.withPublisher(office, "C1", async (emit) => {
+      saved = emit;
+      await hub.withPublisher(office, "C1:thread", async () => {
+        saved(event);
+      });
+      Reflect.apply(emit, undefined, [event, "other-session"]);
+      emit(event);
+    });
+    saved(event);
+    expect(events).toEqual([event]);
+  });
   test("stops delivering after unsubscribe", () => {
     const hub = new RunEventHub();
     const seen: RunEvent[] = [];

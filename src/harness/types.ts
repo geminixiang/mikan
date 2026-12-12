@@ -1,5 +1,4 @@
-import type { ActorContext } from "../runtime/types.js";
-import type { OfficeAddress } from "../office/types.js";
+import type { createSandboxTool } from "./tools/sandbox.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -22,15 +21,8 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { TextContent } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import type { SessionStore } from "../sessions/session-store.js";
-import type {
-  ConversationMessage,
-  PlatformTrustModel,
-  ResolvedSessionScope,
-} from "../runtime/types.js";
-import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
-import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
-import type { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { SandboxResourceController } from "../sandbox/types.js";
+import type { ConversationMessage, PlatformTrustModel } from "../runtime/types.js";
+import type { createEventTool } from "./tools/event.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
 import type { PlatformName } from "../office/types.js";
 
@@ -51,7 +43,7 @@ export interface BuildSystemPromptOptions {
 }
 
 export interface RunnerSessionState {
-  responder: ConversationResponder | null;
+  responder: TurnResponder | null;
   logCtx: {
     conversationId: string;
     userName?: string;
@@ -91,7 +83,7 @@ export interface RunnerSessionState {
 export interface UsageReportContext {
   session: MikanAgentSession;
   runState: RunnerSessionState;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   platform: MessagingInfo;
   model: Model<Api>;
   sessionConversation: string;
@@ -101,8 +93,8 @@ export interface UsageReportContext {
 
 export interface RunnerExecutionContext {
   env(): ExecutionEnv | undefined;
-  jobEnv(): ExecutionEnv | undefined;
-  resolveForRun(context: ActorContext): Promise<{
+  resources?: Parameters<typeof createSandboxTool>[0]["resourceController"];
+  resolveForRun(handle: object | undefined): Promise<{
     pathContext: { runtimeWorkspaceRoot: string };
     projection: WorkspaceProjection;
   }>;
@@ -115,7 +107,7 @@ export interface RunPresentation {
 }
 
 export interface RunPresentationContext {
-  responder: ConversationResponder;
+  responder: TurnResponder;
   sessionConversation: string;
   userName: string | undefined;
   sessionUuid: string;
@@ -138,7 +130,6 @@ export interface SessionEventHandlerParams {
 
 export interface FinalizeRunResponseOptions {
   triggerSessionLink?: string;
-  createOverflowLink?: () => string;
   platform?: string;
   model?: Model<Api>;
   sessionConversation?: string;
@@ -263,10 +254,6 @@ export type RunEvent =
 
 export type RunEventListener = (event: RunEvent) => void;
 
-export interface RunEventPublisher {
-  publish(address: OfficeAddress, sessionKey: string, event: RunEvent): void;
-}
-
 export interface SubagentHost {
   instructions(): string;
   acquireSlot(signal?: AbortSignal): Promise<() => void>;
@@ -274,7 +261,6 @@ export interface SubagentHost {
 
 export interface MikanToolContext {
   env(): ExecutionEnv | undefined;
-  jobEnv(): ExecutionEnv | undefined;
   subagents?: SubagentHost;
 }
 
@@ -364,15 +350,29 @@ export type CompactOutcome =
   | { compacted: false }
   | { compacted: true; tokensBefore: number; tokensAfter: number };
 
+export type TurnResponder = Pick<
+  ConversationResponder,
+  "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
+> & {
+  eventSessionLink?: () => string;
+  replaceResponse(
+    text: string,
+    options?: { final?: boolean; suggestions?: readonly string[] },
+  ): Promise<void>;
+  attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
+};
 export interface PiAgentWrapper {
   compact(instructions?: string): Promise<CompactOutcome>;
-  syncChatHistory(currentMessageId?: string): Promise<void>;
+  syncChatHistory(
+    apply: (writer: Pick<SessionStore, "getEntries" | "appendEntries">) => Promise<void>,
+  ): Promise<void>;
   run(
     message: ConversationMessage,
-    responder: ConversationResponder,
+    responder: TurnResponder,
     platform: MessagingInfo,
+    publishRunEvent?: RunEventListener,
+    signal?: AbortSignal,
   ): Promise<{ stopReason: string; errorMessage?: string }>;
-  abort(): void;
   dispose(): Promise<void>;
 }
 
@@ -380,21 +380,12 @@ export interface CreateRunnerOptions {
   sessionKey: string;
   office: Office;
   trustModel: PlatformTrustModel;
-  eventScheduler?: EventScheduleSink;
-  backgroundJobs?: BackgroundJobSink;
-  sessionScope: ResolvedSessionScope;
-  chatHistory: ChatHistorySync;
+  eventTool: ReturnType<typeof createEventTool>;
+  threadSessionName?: string;
   signal?: AbortSignal;
-  provisioner?: DockerContainerManager;
-  resourceController?: SandboxResourceController;
-  execution?: RunnerExecutionContext;
-  sessionView?: {
-    tokenStore: SessionViewTokenStoreLike;
-    portalBaseUrl?: string;
-  };
+  execution: RunnerExecutionContext;
   platformToolPackFactories?: readonly PlatformToolPackFactory[];
   models: MikanModels;
-  runEvents?: RunEventPublisher;
 }
 
 export interface SessionViewTokenCreateOptions {

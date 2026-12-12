@@ -1,5 +1,4 @@
 import { describe, expect, test, vi } from "vitest";
-import { createOfficeAddress, officeKey } from "../office/index.js";
 import { createSandboxTool } from "../harness/tools/sandbox.js";
 import { callableTool } from "./tool-api.js";
 
@@ -14,14 +13,13 @@ describe("createSandboxTool", () => {
     const setLimits = vi.fn().mockResolvedValue({
       limits: { cpus: "2", memory: "4g" },
     });
-    const { tool, setSandboxContext } = createSandboxTool({
+    const { tool } = createSandboxTool({
       resourceController: {
         getLimitStatus: vi.fn(),
         setLimits,
       },
     });
 
-    setSandboxContext({ address: createOfficeAddress("slack", "C123"), userId: "U123" });
     const result = await callableTool(tool).execute("tool-call", {
       label: "test",
       action: "set",
@@ -29,7 +27,7 @@ describe("createSandboxTool", () => {
       memory: "4g",
     });
 
-    expect(setLimits).toHaveBeenCalledWith(officeKey(createOfficeAddress("slack", "C123")), {
+    expect(setLimits).toHaveBeenCalledWith({
       cpus: "2",
       memory: "4g",
     });
@@ -43,20 +41,19 @@ describe("createSandboxTool", () => {
     const getLimitStatus = vi.fn().mockReturnValue({
       limits: { cpus: "0.5", memory: "1g" },
     });
-    const { tool, setSandboxContext } = createSandboxTool({
+    const { tool } = createSandboxTool({
       resourceController: {
         getLimitStatus,
         setLimits: vi.fn(),
       },
     });
 
-    setSandboxContext({ address: createOfficeAddress("slack", "C123"), userId: "U123" });
     const result = await callableTool(tool).execute("tool-call", {
       label: "test",
       action: "status",
     });
 
-    expect(getLimitStatus).toHaveBeenCalledWith(officeKey(createOfficeAddress("slack", "C123")));
+    expect(getLimitStatus).toHaveBeenCalledWith();
     expect(result.content[0]).toMatchObject({
       type: "text",
       text: expect.stringContaining("CPU 0.5 / Memory 1g"),
@@ -67,14 +64,13 @@ describe("createSandboxTool", () => {
     const setLimits = vi.fn().mockResolvedValue({
       limits: { cpus: "2", memory: "4g" },
     });
-    const { tool, setSandboxContext } = createSandboxTool({
+    const { tool } = createSandboxTool({
       resourceController: {
         getLimitStatus: vi.fn(),
         setLimits,
       },
     });
 
-    setSandboxContext({ address: createOfficeAddress("slack", "C123"), userId: "U123" });
     await callableTool(tool).execute("tool-call", {
       label: "test",
       action: "set",
@@ -82,35 +78,28 @@ describe("createSandboxTool", () => {
       memory: "4g",
     });
 
-    expect(setLimits).toHaveBeenCalledWith(officeKey(createOfficeAddress("slack", "C123")), {
+    expect(setLimits).toHaveBeenCalledWith({
       cpus: "2",
       memory: "4g",
     });
   });
 
-  test("requires sandbox context before execution", async () => {
-    const { tool } = createSandboxTool({
-      resourceController: {
-        getLimitStatus: vi.fn(),
-        setLimits: vi.fn(),
-      },
-    });
-
+  test("requires a bound resource lease", async () => {
+    const { tool } = createSandboxTool({});
     await expect(
-      callableTool(tool).execute("tool-call", { label: "test", action: "status" }),
-    ).rejects.toThrow("Sandbox context not configured");
+      callableTool(tool).execute("call", { label: "status", action: "status" }),
+    ).rejects.toThrow("Sandbox limits are not configured");
   });
 
   test("rejects limit values containing shell metacharacters", async () => {
     const setLimits = vi.fn();
-    const { tool, setSandboxContext } = createSandboxTool({
+    const { tool } = createSandboxTool({
       resourceController: {
         getLimitStatus: vi.fn(),
         setLimits,
       },
     });
 
-    setSandboxContext({ address: createOfficeAddress("slack", "C123"), userId: "U123" });
     await expect(
       callableTool(tool).execute("tool-call", {
         label: "test",
@@ -122,14 +111,13 @@ describe("createSandboxTool", () => {
   });
 
   test("rejects set without limits", async () => {
-    const { tool, setSandboxContext } = createSandboxTool({
+    const { tool } = createSandboxTool({
       resourceController: {
         getLimitStatus: vi.fn(),
         setLimits: vi.fn(),
       },
     });
 
-    setSandboxContext({ address: createOfficeAddress("slack", "C123"), userId: "U123" });
     await expect(
       callableTool(tool).execute("tool-call", { label: "test", action: "set" }),
     ).rejects.toThrow("action=set requires cpus and/or memory");

@@ -26,6 +26,7 @@ const NO_PLATFORM_TOOLS: PlatformToolRoles = {
 };
 
 function makeResponder(): ConversationResponder & {
+  attachBytes(): Promise<void>;
   replaceResponse: ReturnType<typeof vi.fn>;
   respond: ReturnType<typeof vi.fn>;
   respondDiagnostic: ReturnType<typeof vi.fn>;
@@ -37,6 +38,7 @@ function makeResponder(): ConversationResponder & {
     respondDiagnostic: vi.fn().mockResolvedValue(undefined),
     setTyping: vi.fn().mockResolvedValue(undefined),
     setWorking: vi.fn().mockResolvedValue(undefined),
+    attachBytes: async () => {},
     uploadFile: vi.fn().mockResolvedValue(undefined),
     deleteResponse: vi.fn().mockResolvedValue(undefined),
     react: vi.fn().mockResolvedValue(undefined),

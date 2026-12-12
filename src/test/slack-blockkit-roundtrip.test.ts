@@ -107,8 +107,7 @@ beforeEach(async () => {
     workspace,
     models,
     ...runtimeServices(stateDir),
-    runnerFactory: localRunnerFactory,
-    platformToolPackFactories: [
+    runnerFactory: localRunnerFactory(workspace, models, [
       () =>
         createSlackToolPack({
           postBlocks: async (conversationId, { text, blocks, threadTs }) => {
@@ -125,7 +124,7 @@ beforeEach(async () => {
             bot.ownsBlockKitMessage(conversationId, ts, threadTs),
           resolveMentions: (text) => bot.resolveMentions(text),
         }),
-    ],
+    ]),
   });
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {

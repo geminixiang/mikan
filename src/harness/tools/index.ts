@@ -1,12 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { createAttachTool, normalizeAttachRuntimePath, withStagedRuntimeFile } from "./attach.js";
-import type { SandboxResourceController } from "../../sandbox/types.js";
-import type { EventStore, BackgroundJobSink } from "../../events/types.js";
+import { createAttachTool, normalizeAttachRuntimePath, readRuntimeFile } from "./attach.js";
 import { posix } from "node:path";
 import { officeKey } from "../../office/index.js";
-import type { Office } from "../../office/types.js";
-import { createBashBackgroundTool } from "./bash-background.js";
-import { createEventTool } from "./event.js";
+import type { createEventTool } from "./event.js";
 import { createGenerateImageTool } from "./generate-image.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { createSandboxTools } from "./pi-tools.js";
@@ -21,17 +17,14 @@ import type { MikanToolRunContext, PlatformToolPack } from "./types.js";
 
 export function createMikanTools(
   toolContext: MikanToolContext,
-  eventStore: EventStore,
-  sandboxController: {
-    resourceController?: Pick<SandboxResourceController, "getLimitStatus" | "setLimits">;
-  },
+  event: ReturnType<typeof createEventTool>,
+  sandboxController: Parameters<typeof createSandboxTool>[0],
   platformToolPacks: readonly PlatformToolPack[] = [],
   imageGeneration?: {
     model: Model<Api>;
     getApiKey: () => Promise<string | undefined>;
     outputDir: string;
   },
-  backgroundJobs?: { sink: BackgroundJobSink; office: Office },
 ): {
   tools: ToolRegistration[];
   bindRun: (ctx: MikanToolRunContext) => void;
@@ -40,16 +33,12 @@ export function createMikanTools(
   const imageTool = imageGeneration ? createGenerateImageTool(imageGeneration) : undefined;
   const { tool: reactTool, setReactFunction } = createReactTool();
   const jevTool = createJevTool();
-  const { tool: eventTool, setEventContext } = createEventTool(eventStore);
-  const { tool: sandboxTool, setSandboxContext } = createSandboxTool(sandboxController);
-  const jobTool = backgroundJobs
-    ? createBashBackgroundTool(toolContext, backgroundJobs.sink, backgroundJobs.office)
-    : undefined;
+  const { tool: eventTool, setEventContext } = event;
+  const { tool: sandboxTool } = createSandboxTool(sandboxController);
   const packTools = platformToolPacks.flatMap((pack) => pack.tools);
   return {
     tools: [
       ...createSandboxTools(),
-      ...(jobTool ? [jobTool.tool] : []),
       eventTool,
       sandboxTool,
       attachTool,
@@ -68,25 +57,19 @@ export function createMikanTools(
         conversationKind: message.conversationKind,
         userId,
       });
-      setSandboxContext({ address, userId });
-      jobTool?.setRunContext({
-        sessionKey: message.sessionKey,
-        threadTs: message.threadTs,
-        userId,
-        conversationKind: message.conversationKind,
-        runtimeWorkspaceRoot,
-      });
       setUploadFunction(async (filePath, title) => {
         const runtimePath = normalizeAttachRuntimePath(
           filePath,
           runtimeWorkspaceRoot,
           posix.join(runtimeWorkspaceRoot, officeKey(address)),
         );
-        await withStagedRuntimeFile(toolContext.env(), runtimePath, (stagedPath) =>
-          responder.uploadFile(stagedPath, title),
+        await responder.attachBytes(
+          await readRuntimeFile(toolContext.env(), runtimePath),
+          posix.basename(runtimePath),
+          title,
         );
       });
-      imageTool?.setUploadFunction((hostPath, title) => responder.uploadFile(hostPath, title));
+      imageTool?.setUploadFunction((content, name) => responder.attachBytes(content, name, name));
       setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
       for (const pack of platformToolPacks) {
         pack.bindRun({

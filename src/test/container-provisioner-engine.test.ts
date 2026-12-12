@@ -1,4 +1,3 @@
-import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,15 +5,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, test, vi } from "vitest";
-import { BackgroundJobs } from "../events/jobs.js";
-import { createBashBackgroundTool } from "../harness/tools/bash-background.js";
 import * as log from "../log.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
-import { createContainerExecutionEnv } from "../sandbox/container.js";
 import { containerEngine } from "../sandbox/engine.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { NativeEvent } from "../adapters/types.js";
-import { runTestTool } from "./tool-api.js";
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 
 const ENGINE = containerEngine();
 const IMAGE = "docker.io/library/debian:trixie-slim";
@@ -75,93 +70,45 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
     }
   }, 180_000);
 
-  test("a background job runs in the office's container, is read from the host, and is killed at its limit", async () => {
+  test("a registered job survives the projection scope and reports its engine exit rather than guest files", async () => {
     const workspace = createWorkspace({
       root: join(root, "jobs-workspace"),
       stateDir: join(root, "jobs-state"),
     });
     mkdirSync(workspace.root, { recursive: true });
-    const conversationId = `DBGJOB${randomUUID().slice(0, 6).toUpperCase()}`;
-    const office = workspace.office(createOfficeAddress("slack", conversationId));
-    office.ensure();
-    const name = DockerContainerManager.containerName(office.key);
-    const sandbox = new DockerContainerManager(IMAGE, { execFileImpl: promisify(execFile) });
-    let now = Date.now();
-    const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
-    const jobs = new BackgroundJobs(
-      workspace,
-      observeNotices({
-        slack: { enqueueEvent } as Partial<NoticeBot> as NoticeBot,
-      }),
-      { containers: sandbox, limitMs: 60_000, now: () => now },
-    );
-    const sleeping = () =>
-      Number(
-        inContainer(
-          name,
-          "grep -l '^Name:.sleep$' /proc/[0-9]*/status 2>/dev/null | xargs -r grep -L '^State:.Z' 2>/dev/null | wc -l",
-        ),
-      );
-    const logs = vi.spyOn(log, "logInfo").mockImplementation(() => {});
+    const address = createOfficeAddress("slack", "D123");
+    const office = workspace.office(address);
+    const sandbox = new DockerContainerManager(IMAGE, {
+      engine: ENGINE,
+      execFileImpl: promisify(execFile),
+    });
+    const work = {},
+      complete = vi.fn(() => true);
+    const opened = await withAdmittedProjection(workspace, address, async (projection) => {
+      const jobs = sandbox.projectedJobs(projection, {
+        work,
+        currentWork: async () => work,
+        register: () => ({ complete }),
+      });
+      try {
+        await jobs.lease.startJob(
+          "mkdir -p .jobs/test; echo 0 > .jobs/test/exit; while [ ! -f released ]; do sleep 0.1; done; exit 4",
+        );
+        return jobs;
+      } catch (e) {
+        await jobs.close();
+        throw e;
+      }
+    });
     try {
-      await sandbox.provision(office.key, {
-        mounts: [{ source: office.dir, target: `/workspace/${office.key}` }],
-      });
-      const env = createContainerExecutionEnv({
-        container: name,
-        cwd: "/workspace",
-        engine: ENGINE,
-      });
-      const { tool, setRunContext } = createBashBackgroundTool(
-        { env: () => undefined, jobEnv: () => env },
-        jobs,
-        office,
-      );
-      setRunContext({
-        sessionKey: conversationId,
-        threadTs: undefined,
-        userId: "U1",
-        conversationKind: "direct",
-        runtimeWorkspaceRoot: "/workspace",
-      });
-
-      await runTestTool(
-        tool,
-        { label: "quick", command: "echo from-job; exit 4" },
-        { memos: new Map() },
-      );
+      expect(complete).not.toHaveBeenCalled();
+      writeFileSync(join(office.dir, "released"), "");
       await vi.waitFor(
-        async () => {
-          jobs.poll();
-          expect(enqueueEvent).toHaveBeenCalledTimes(1);
-        },
-        { timeout: 20_000, interval: 100 },
+        () => expect(complete.mock.calls).toEqual([[{ status: "exited", exitCode: 4 }]]),
+        { timeout: 20000 },
       );
-      expect(enqueueEvent.mock.calls[0]![0]).toMatchObject({ sessionKey: conversationId });
-      expect(enqueueEvent.mock.calls[0]![0].text).toMatch(
-        /^\[job \w+ exited 4 after \d+s\] echo from-job; exit 4\nIts output is in \/workspace\/\S+\/log; read it with bash\.$/,
-      );
-
-      const idle = sleeping();
-      await runTestTool(
-        tool,
-        { label: "slow", command: "sleep 300 & sleep 301" },
-        { memos: new Map() },
-      );
-      await vi.waitFor(() => expect(sleeping()).toBe(idle + 2), { timeout: 10_000, interval: 100 });
-      now += 60_000;
-      jobs.poll();
-
-      expect(enqueueEvent).toHaveBeenCalledTimes(2);
-      expect(enqueueEvent.mock.calls[1]![0].text).toMatch(/ended without an exit code/);
-      await vi.waitFor(() => expect(sleeping()).toBe(idle), { timeout: 10_000, interval: 100 });
     } finally {
-      logs.mockRestore();
-      spawnSync(ENGINE, ["kill", name], { stdio: "ignore" });
-      spawnSync(ENGINE, ["rm", "-f", name], { stdio: "ignore" });
-      spawnSync(ENGINE, ["network", "rm", DockerContainerManager.networkName(office.key)], {
-        stdio: "ignore",
-      });
+      await opened.close();
     }
-  }, 180_000);
+  }, 180000);
 });

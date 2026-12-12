@@ -12,7 +12,7 @@ import type {
   UsageReportContext,
 } from "./types.js";
 import type { MikanAgentSession } from "./session.js";
-import type { ConversationResponder } from "../runtime/types.js";
+import type { TurnResponder } from "./types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
 import {
   addLifecycleEvent,
@@ -170,7 +170,7 @@ function formatResponseWithToolProgress(text: string, runState: RunnerSessionSta
 }
 
 async function replaceResponseWithToolProgress(
-  responder: ConversationResponder,
+  responder: TurnResponder,
   runState: RunnerSessionState,
 ): Promise<void> {
   const view = formatResponseWithToolProgress(runState.answerText || runState.notice, runState);
@@ -178,7 +178,7 @@ async function replaceResponseWithToolProgress(
 }
 
 async function finalizeErrorResponse(
-  responder: ConversationResponder,
+  responder: TurnResponder,
   runState: RunnerSessionState,
   options?: FinalizeRunResponseOptions,
 ): Promise<void> {
@@ -223,7 +223,7 @@ async function finalizeErrorResponse(
 }
 
 export async function finalizeRunResponse(
-  responder: ConversationResponder,
+  responder: TurnResponder,
   session: MikanAgentSession,
   runState: RunnerSessionState,
   options?: FinalizeRunResponseOptions,
@@ -243,7 +243,7 @@ export async function finalizeRunResponse(
 }
 
 async function publishFinalResponse(
-  responder: ConversationResponder,
+  responder: TurnResponder,
   runState: RunnerSessionState,
   finalText: string,
   options?: FinalizeRunResponseOptions,
@@ -256,7 +256,6 @@ async function publishFinalResponse(
       options?.triggerSessionLink,
     );
     await responder.replaceResponse(formatResponseWithToolProgress(finalResponse, runState), {
-      createOverflowLink: options?.createOverflowLink,
       final: true,
       suggestions: suggestions.length > 0 ? suggestions : undefined,
     });
@@ -390,7 +389,7 @@ interface RunObserverContext {
 
 interface FrontProjectionContext {
   runState: RunnerSessionState;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   logCtx: NonNullable<RunnerSessionState["logCtx"]>;
   queue: NonNullable<RunnerSessionState["queue"]>;
 }

@@ -60,12 +60,13 @@ function sessionAnswering(text: string): MikanAgentSession {
 
 function makeResponder() {
   const replaceResponse = vi.fn<ConversationResponder["replaceResponse"]>(async () => undefined);
-  const responder: ConversationResponder = {
+  const responder: ConversationResponder & { attachBytes(): Promise<void> } = {
     replaceResponse,
     respond: async () => undefined,
     respondDiagnostic: async () => undefined,
     setTyping: async () => undefined,
     setWorking: async () => undefined,
+    attachBytes: async () => {},
     uploadFile: async () => undefined,
     deleteResponse: async () => undefined,
   };
@@ -86,7 +87,6 @@ describe("the final response", () => {
     expect(replaceResponse).toHaveBeenCalledExactlyOnceWith(
       "Here is the draft.\n\n_Triggered by @alice_",
       {
-        createOverflowLink: undefined,
         final: true,
         suggestions: ["Make it shorter", "More formal"],
       },
@@ -100,7 +100,7 @@ describe("the final response", () => {
 
     expect(replaceResponse.mock.calls[0]).toStrictEqual([
       "Paris.",
-      { createOverflowLink: undefined, final: true, suggestions: undefined },
+      { final: true, suggestions: undefined },
     ]);
   });
 });

@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -38,6 +47,7 @@ function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
     ),
     undefined,
     readAnswer,
+    registeredScheduleFiles(root),
   );
   journals.push(journal);
   return journal;
@@ -48,6 +58,29 @@ beforeEach(() => {
 afterEach(() => {
   for (const journal of journals.splice(0)) journal.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+test("replacing a registered schedule file after queue admission cannot start personal work", () => {
+  const journal = boot(),
+    parent = journal.start(receipt)!;
+  expect(
+    parent.registerOnce({ text: "private reminder", at: new Date(0).toISOString() }),
+  ).toBeDefined();
+  parent.settle();
+  const [fire] = journal.acceptDueFires();
+  expect(fire).toBeDefined();
+  const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
+  const dir = join(
+    workspace.office({ platform: "slack", conversationId: "dm-a" }).stateDir,
+    "events",
+  );
+  const names = readdirSync(dir).filter((n) => n.endsWith(".json"));
+  expect(names).toHaveLength(1);
+  const file = join(dir, names[0]!);
+  const content = readFileSync(file);
+  renameSync(file, file + ".old");
+  writeFileSync(file, content);
+  expect(fire!.start()).toBeUndefined();
 });
 
 test("chat methods follow the live Office invocation, not the holder of a retained method", async () => {
@@ -268,6 +301,31 @@ test("a fork point is available only for the confirmed reply in the admitted off
   expect(
     next.start({ ...receipt, occurrenceId: "after-restart", replyThreadId: "sent" })!.forkPoint(),
   ).toEqual({ parentInstance: "parent-instance", entryId: "parent-session:7" });
+});
+
+test("unobserved channel jobs restart as nonpersonal notices without creating a DM turn", () => {
+  const original = boot();
+  const target = {
+    address: { platform: "slack" as const, conversationId: "C-channel" },
+    thread: "12",
+    sessionKey: "C-channel:12",
+    occurrence: "job:fixture",
+    fireId: "fixture",
+    kind: "job-completed" as const,
+  };
+  expect(original.registerPublicJob("launch", target, "check")).toBe(true);
+  expect(original.registerPublicJob("launch", target, "substitute")).toBe(false);
+  original.close();
+  const restarted = boot();
+  expect(restarted.finishPublicJob("launch", "late exit")).toBe(false);
+  expect(restarted.acceptCompletedJobs()).toEqual([]);
+  expect(restarted.recover()).toEqual([]);
+  expect(restarted.pendingNotices("slack")).toEqual([
+    {
+      facts: target,
+      notice: { kind: "job-completed", text: "Job check: Interrupted; outcome unknown" },
+    },
+  ]);
 });
 
 test("a restarted daemon reports an unobserved job as unknown without creating personal work", async () => {

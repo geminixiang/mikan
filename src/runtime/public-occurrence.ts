@@ -2,7 +2,7 @@ import type { PlatformName } from "../office/types.js";
 import type { ReceiptRun, PublicInput } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
-import type { RunSessionOptions } from "./types.js";
+import type { ConversationRuntimeOptions, RunSessionOptions } from "./types.js";
 
 export type PublicLookup<H> = (
   actual: H,
@@ -28,6 +28,7 @@ export type MountPublicRun = (
 ) => void;
 import { githubPresentation } from "./github-presentation.js";
 interface PublicReset {
+  jobs?: ConversationRuntimeOptions["publicJobs"];
   connect: ConnectResetOffice;
   run: (scope: Scope, key: string) => Promise<string>;
 }
@@ -67,6 +68,82 @@ function presentation(
   return facts.type === "session_view"
     ? { ...info, diagnostics: { showUsageSummary: false } }
     : info;
+}
+type Message = RunSessionOptions["context"]["message"];
+interface PublicAdmission {
+  projection: NonNullable<Message["projection"]>;
+  job?: Message["publicJob"];
+  viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
+}
+const admissions = new WeakMap<Message, PublicAdmission>();
+export function publicAdmission(message: Message) {
+  return admissions.get(message);
+}
+interface DispatchAdmission extends ResetDelivery {
+  turn: RunSessionOptions;
+  dispatch: (turn: RunSessionOptions) => Promise<void>;
+  requestId: string;
+}
+async function dispatchAdmitted({
+  actual,
+  facts,
+  sessionKey,
+  reset,
+  turn,
+  dispatch,
+  requestId,
+}: DispatchAdmission) {
+  const { address } = turn.context;
+  const { kind, type, thread } = facts;
+  if (!reset) return type === "session_view" ? undefined : dispatch(turn);
+  if (!actual || typeof actual !== "object") return;
+  const enter = reset.connect((candidate) =>
+    candidate === actual
+      ? {
+          office: address,
+          kind,
+          sessionKey,
+          installation: type === "session_view" ? undefined : facts.installation,
+        }
+      : undefined,
+  );
+  let live = true;
+  try {
+    await enter(actual, async (scope) => {
+      const message = { ...turn.context.message, projection: scope.workspaceProjection() };
+      const jobs =
+        kind === "shared" && type !== "session_view"
+          ? reset.jobs?.({
+              address,
+              sessionKey,
+              thread,
+              requestId,
+              current: () => live,
+              withOffice: (fn) => enter(actual, fn),
+            })
+          : undefined;
+      admissions.set(message, {
+        projection: message.projection,
+        job: jobs,
+        viewer:
+          type === "session_view"
+            ? undefined
+            : {
+                address: { ...address },
+                sessionKey,
+                userId: facts.actor,
+                userName: facts.actorName,
+              },
+      });
+      try {
+        await dispatch({ ...turn, context: { ...turn.context, message } });
+      } finally {
+        admissions.delete(message);
+      }
+    });
+  } finally {
+    live = false;
+  }
 }
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
@@ -143,23 +220,24 @@ export function bindPublicRun<H>(
         text,
         attachments,
       };
-      const deliver = (projection?: ReturnType<Scope["workspaceProjection"]>) =>
-        dispatch({
+      await dispatchAdmitted({
+        actual,
+        facts,
+        sessionKey,
+        reset,
+        requestId,
+        dispatch,
+        turn: {
           event,
           bot,
           context: {
             address,
-            message: { ...message, projection },
+            message,
             responder,
             platform: presentation(facts, githubCapabilities),
           },
-        });
-      if (!reset) return type === "session_view" ? undefined : deliver();
-      if (!actual || typeof actual !== "object") return;
-      const installation = type === "session_view" ? undefined : facts.installation;
-      const registration = { office: address, kind, sessionKey, installation };
-      const enter = reset.connect((candidate) => (candidate === actual ? registration : undefined));
-      await enter(actual, (scope) => deliver(scope.workspaceProjection()));
+        },
+      });
     };
   };
 }

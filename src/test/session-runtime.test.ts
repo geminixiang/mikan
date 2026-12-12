@@ -1,3 +1,5 @@
+import { createEventTool } from "../harness/tools/event.js";
+import { OfficeEventStore } from "../events/index.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,7 +29,7 @@ import type { PiAgentWrapper } from "../harness/types.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import { runtimeServices } from "./runtime-services.js";
-import { localRunnerFactory } from "./local-execution.js";
+import { localExecution, localRunnerFactory } from "./local-execution.js";
 
 const testAddress = createOfficeAddress("slack", "C123");
 
@@ -60,11 +62,13 @@ interface MakeRuntimeOptions {
 function makeRuntimeOptions(options: MakeRuntimeOptions = {}) {
   const stateDir = join(workingDir, "state");
   const workspace = createWorkspace({ root: workingDir, stateDir });
+  const models =
+    options.models ?? MikanModels.create({ modelsJsonPath: join(stateDir, "models.json") });
   return {
     workspace,
     ...runtimeServices(stateDir),
-    runnerFactory: options.runnerFactory ?? localRunnerFactory,
-    models: options.models ?? MikanModels.create({ modelsJsonPath: join(stateDir, "models.json") }),
+    runnerFactory: options.runnerFactory ?? localRunnerFactory(workspace, models),
+    models,
   };
 }
 
@@ -179,7 +183,6 @@ function fakeRunner(): PiAgentWrapper {
   return {
     run: vi.fn().mockResolvedValue({ stopReason: "stop" }),
     syncChatHistory: vi.fn(),
-    abort: vi.fn(),
     dispose: vi.fn().mockResolvedValue(undefined),
     compact: vi.fn().mockResolvedValue({ compacted: false }),
   };
@@ -329,6 +332,117 @@ describe("ConversationRuntime handleEvent", () => {
     }
   });
 
+  test("turn presentation cannot control the adapter lifecycle or publish after settlement", async () => {
+    const runner = fakeRunner();
+    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    const { event, context } = makeEventAndContext("1000.001");
+    await runtime.runSession({ event, bot, context });
+    const [, sink] = vi.mocked(runner.run).mock.calls[0]!;
+    expect(sink).not.toHaveProperty("setWorking");
+    expect(sink).not.toHaveProperty("setTyping");
+    expect(sink).not.toHaveProperty("deleteResponse");
+    await expect(sink.replaceResponse("late")).rejects.toThrow(/retired/i);
+    expect(context.responder.replaceResponse).not.toHaveBeenCalled();
+    await runtime.shutdown();
+  });
+
+  test("driver cannot inject an overflow callback into the adapter", async () => {
+    const runner = fakeRunner();
+    const foreign = vi.fn(() => "https://foreign.example");
+    vi.mocked(runner.run).mockImplementation(async (_message, sink) => {
+      await Reflect.apply(sink.replaceResponse, sink, [
+        "answer",
+        { final: true, createOverflowLink: foreign },
+      ]);
+      return { stopReason: "stop" };
+    });
+    const { event, context } = makeEventAndContext("1000.009");
+    vi.mocked(context.responder.replaceResponse).mockImplementation(async (_text, options) => {
+      options?.createOverflowLink?.();
+    });
+    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    await runtime.runSession({ event, context, bot });
+    expect(context.responder.replaceResponse).toHaveBeenCalledOnce();
+    expect(foreign).not.toHaveBeenCalled();
+    await runtime.shutdown();
+  });
+
+  test("overflow link is lazy, pinned to the admitted actor and thread, and expires with the turn", async () => {
+    const runner = fakeRunner(),
+      options = makeRuntimeOptions({ runnerFactory: fakeRunnerFactory(runner) });
+    const reply = makeResponder(),
+      create = vi.spyOn(options.sessionViewTokenStore, "create");
+    let retained: (() => string) | undefined;
+    vi.mocked(reply.replaceResponse).mockImplementation(async (_text, opts) => {
+      retained = opts?.createOverflowLink;
+      expect(retained).toBeDefined();
+      expect(retained!()).toBe(retained!());
+    });
+    vi.mocked(runner.run).mockImplementation(async (message, sink) => {
+      message.userId = "other";
+      message.sessionKey = "other";
+      await sink.replaceResponse("answer", { final: true });
+      return { stopReason: "stop" };
+    });
+    const { runtime, channelCommit } = await admittedResetRuntime(
+      { ...options, portalBaseUrl: "https://portal.example" },
+      bot,
+      reply,
+    );
+    await channelCommit("C123", "1000.5", "hello")();
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        platform: "slack",
+        platformUserId: "peer",
+        conversationId: "C123",
+        sessionKey: "C123:1000.5",
+      }),
+    );
+    expect(() => retained!()).toThrow(/retired/i);
+    await runtime.shutdown();
+  });
+
+  test("driver uploads bytes, never a selected host path", async () => {
+    const runner = fakeRunner();
+    const { event, context } = makeEventAndContext("1000.002");
+    let staged = "";
+    vi.mocked(context.responder.uploadFile).mockImplementation(async (path, title) => {
+      staged = path;
+      expect(readFileSync(path, "utf8")).toBe("payload");
+      expect(title).toBe("Report");
+    });
+    vi.mocked(runner.run).mockImplementation(async (_message, sink) => {
+      expect(sink).not.toHaveProperty("uploadFile");
+      await expect(sink.attachBytes(new Uint8Array(), "../outside", "x")).rejects.toThrow();
+      await sink.attachBytes(Buffer.from("payload"), "report.txt", "Report");
+      return { stopReason: "stop" };
+    });
+    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    await runtime.runSession({ event, bot, context });
+    expect(context.responder.uploadFile).toHaveBeenCalledOnce();
+    expect(existsSync(staged)).toBe(false);
+    await runtime.shutdown();
+  });
+
+  test("runner construction cannot read another office through the history service or inspect the thread root record", async () => {
+    const runner = fakeRunner();
+    const create = fakeRunnerFactory(runner);
+    const runtime = makeRuntime({ runnerFactory: create });
+    const { event, context } = makeEventAndContext("1000.81");
+    await runtime.handleEvent(event, bot, context);
+    expect(create).toHaveBeenCalledOnce();
+    const [options] = create.mock.calls[0]!;
+    expect(options).not.toHaveProperty("chatHistory");
+    expect(options).not.toHaveProperty("sessionScope");
+    expect(Object.keys(options).toSorted()).toEqual([
+      "address",
+      "sessionKey",
+      "signal",
+      "threadSessionName",
+      "trustModel",
+    ]);
+  });
+
   test("waits for chat history persistence before the agent run", async () => {
     const runner = fakeRunner();
     const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
@@ -452,7 +566,13 @@ describe("ConversationRuntime lifecycle", () => {
     const { runtime, channelCommit } = await admittedRuntime({
       models,
       runnerFactory: async (options) => {
-        const runner = await createRunner(options);
+        const runner = await createRunner({
+          ...options,
+          office,
+          models,
+          eventTool: createEventTool(new OfficeEventStore(office)),
+          execution: localExecution(office),
+        });
         created.push(runner);
         return runner;
       },
@@ -524,7 +644,7 @@ describe("ConversationRuntime lifecycle", () => {
     await vi.waitFor(() => expect(runner.run).toHaveBeenCalledOnce());
 
     const reset = channelReset();
-    await vi.waitFor(() => expect(runner.abort).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(vi.mocked(runner.run).mock.calls[0]?.[4]?.aborted).toBe(true));
 
     expect(await resetCount()).toBe(0);
     expect(runner.dispose).not.toHaveBeenCalled();
@@ -682,15 +802,17 @@ describe("ConversationRuntime lifecycle", () => {
     await run;
   });
 
-  test("a continued run does not sync chat history into the interrupted turn", async () => {
+  test("a public message ID cannot skip history sync or smuggle a transcript pin", async () => {
     const runner = fakeRunner();
     const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
     const { event, context } = makeEventAndContext(continuedRunId("C123"));
-
+    context.message.transcriptPin = {};
+    Object.assign(context.message, { unregisteredService: vi.fn() });
     await runtime.handleEvent(event, bot, context);
-
-    expect(runner.run).toHaveBeenCalledOnce();
-    expect(runner.syncChatHistory).not.toHaveBeenCalled();
+    expect(runner.syncChatHistory).toHaveBeenCalledOnce();
+    const turn = vi.mocked(runner.run).mock.calls[0]![0];
+    expect(turn.transcriptPin).toBeUndefined();
+    expect(turn).not.toHaveProperty("unregisteredService");
   });
 
   test("new creates a clean session immediately without changing memory", async () => {

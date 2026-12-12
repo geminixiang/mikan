@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createEventTool } from "../harness/tools/event.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -6,7 +7,7 @@ import type { EventStore } from "../events/types.js";
 import { createMikanTools } from "../harness/tools/index.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import type { ConversationResponder } from "../runtime/types.js";
+import type { TurnResponder } from "../harness/types.js";
 import { runTestTool } from "./tool-api.js";
 
 const address = createOfficeAddress("slack", "C1");
@@ -28,17 +29,17 @@ function eventStore(): EventStore {
   };
 }
 
-function boundAttachTool(uploadFile: ConversationResponder["uploadFile"]) {
+function boundAttachTool(attachBytes: TurnResponder["attachBytes"]) {
   root = mkdtempSync(join(tmpdir(), "mikan-bind-run-"));
   const env = new NodeExecutionEnv({ cwd: root });
   const { tools, bindRun } = createMikanTools(
-    { env: () => env, jobEnv: () => env },
-    eventStore(),
+    { env: () => env },
+    createEventTool(eventStore()),
     {},
   );
   bindRun({
     message: { address, sessionKey: "C1", conversationKind: "shared", userId: "U1" },
-    responder: { uploadFile } as Pick<ConversationResponder, "uploadFile"> as ConversationResponder,
+    responder: { attachBytes } as TurnResponder,
     platformName: "slack",
     runtimeWorkspaceRoot: root,
   });
@@ -50,8 +51,8 @@ function boundAttachTool(uploadFile: ConversationResponder["uploadFile"]) {
 describe("createMikanTools bindRun", () => {
   test("attach uploads a staged copy of a workspace file through the run's responder", async () => {
     let uploaded: { content: string; title?: string } | undefined;
-    const { attach, root: workspace } = boundAttachTool(async (path, title) => {
-      uploaded = { content: readFileSync(path, "utf8"), title };
+    const { attach, root: workspace } = boundAttachTool(async (bytes, _name, title) => {
+      uploaded = { content: Buffer.from(bytes).toString("utf8"), title };
     });
     const conversationDir = join(workspace, officeKey(address));
     mkdirSync(conversationDir);

@@ -38,6 +38,8 @@ import { GITHUB_PR_TOOL } from "./adapters/github/tools/pr.js";
 import { GITHUB_READ_TOOL } from "./adapters/github/tools/read.js";
 import { GITHUB_REVIEW_REPLY_TOOL } from "./adapters/github/tools/review-reply.js";
 import type { PlatformToolPackFactory } from "./harness/tools/types.js";
+import { OfficeEventStore, officeEventsDir, personalScheduleFiles } from "./events/index.js";
+import { createEventTool } from "./harness/tools/event.js";
 import { EventScheduler } from "./events/scheduler.js";
 import { BackgroundJobs } from "./events/jobs.js";
 import * as log from "./log.js";
@@ -102,7 +104,9 @@ import {
   assertPlatformName,
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
-import { noticeTransportRegistry } from "./runtime/registered-notice.js";
+import { createRunner } from "./harness/runner.js";
+import { publicOfficeJobs } from "./runtime/public-job.js";
+import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices } from "./runtime/types.js";
 import { createConversationRuntime } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
@@ -359,10 +363,10 @@ try {
 const sessionViewTokenStore = new InMemorySessionViewTokenStore();
 const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
-const desktopLaunch = new ActorExecutionResolver(provisioner);
+const sandboxLaunch = new ActorExecutionResolver(provisioner);
 const openDesktop = desktop
-  ? async (target: Parameters<typeof desktopLaunch.prepare>[0]) =>
-      desktop.start(await desktopLaunch.prepare(target))
+  ? async (target: Parameters<typeof sandboxLaunch.prepare>[0]) =>
+      desktop.start(await sandboxLaunch.prepare(target))
   : undefined;
 const runEvents = new RunEventHub();
 const adminTokenStore = new InMemoryAdminTokenStore();
@@ -471,11 +475,21 @@ function readNativeEvidence(handle: VerifiedInteraction) {
   }
   return undefined;
 }
+const recoverSchedules = bindScheduleRecovery(workspace, readOfficeSchedules);
 const journal = startTurnJournal(
   join(stateDir, "run-journal.sqlite"),
   officeRecords,
   readNativeEvidence,
   SessionStore.settledAnswer,
+  personalScheduleFiles({
+    stateDir,
+    recover: recoverSchedules,
+    directory(platform, conversationId) {
+      const office = workspace.office({ platform: assertPlatformName(platform), conversationId });
+      office.ensure();
+      return officeEventsDir(office);
+    },
+  }),
 );
 const noticeTransports = noticeTransportRegistry(journal, officeRecords);
 const identity = createIdentity({
@@ -583,6 +597,7 @@ async function closePersonalVault(): Promise<void> {
   personalVaultFiles = undefined;
 }
 
+const platformToolPackFactories = buildPlatformToolPackFactories();
 let eventScheduler: EventScheduler | undefined;
 let slackStartupReady: (() => Promise<void>) | undefined;
 let slackStartupInspect: Parameters<BindNoticeTarget>[0] | undefined;
@@ -595,7 +610,7 @@ let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     workspace,
-    models: mikanModels,
+    models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
     startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
     slackStartup: hasSlack
@@ -617,17 +632,30 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
       },
     },
     retireEngine: journal.retireEngine,
+    publicJobs: publicOfficeJobs({
+      engine: personalToolInvocations(),
+      open: provisioner.projectedJobs.bind(provisioner),
+      read: SessionStore.engineRegistration,
+      register: journal.registerPublicJob,
+      finish: journal.finishPublicJob,
+      delivery: createRegistrationSource(connectNotices),
+    }),
     personalTools: personalSelections.tools,
-    eventScheduler: () => eventScheduler,
-    backgroundJobs,
-    provisioner,
+    runnerFactory: ({ address, ...input }) =>
+      createRunner({
+        ...input,
+        office: workspace.office(address),
+        models: mikanModels,
+        eventTool: createEventTool(new OfficeEventStore(workspace.office(address), eventScheduler)),
+        execution: sandboxLaunch.session(address, provisioner),
+        platformToolPackFactories,
+      }),
     sessionViewTokenStore,
     desktopTokenStore,
     openDesktop,
     adminTokenStore,
-    runEvents,
+    withRunPublisher: runEvents.withPublisher.bind(runEvents),
     portalBaseUrl: portalBaseUrl(),
-    platformToolPackFactories: buildPlatformToolPackFactories(),
   },
   (install) => {
     connectLive = (native) => {
@@ -786,7 +814,12 @@ const webServer = LINK_PORT
           ? personalVault.handlePage(request)
           : Promise.resolve(new Response(null, { status: 404 })),
       sessionViewTokenStore,
-      sessionViewInteractive: { connectPublic: connectViewer, handler, botsByPlatform, runEvents },
+      sessionViewInteractive: {
+        connectPublic: connectViewer,
+        handler,
+        botsByPlatform,
+        runEvents: { subscribe: runEvents.subscribe.bind(runEvents) },
+      },
       desktop: desktop ? { tokenStore: desktopTokenStore, desktop } : undefined,
       adminOptions: {
         ...portalOfficeAccess(
@@ -861,10 +894,7 @@ async function drainConversationWork(intakeStop: Promise<void>): Promise<void> {
   if (failures.length > 0) throw new AggregateError(failures, "Failed to drain conversation work");
 }
 
-eventScheduler = new EventScheduler(
-  bindScheduleRecovery(workspace, readOfficeSchedules),
-  connectNotices,
-);
+eventScheduler = new EventScheduler(recoverSchedules, connectNotices);
 const slackMessagingBot = botsByPlatform.slack as SlackMessagingBotClass | undefined;
 if (slackMessagingBot) {
   slackMessagingBot.setEventScheduler(eventScheduler);

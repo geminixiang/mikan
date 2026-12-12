@@ -10,11 +10,9 @@ import type {
   HandleCompactCommandOptions,
   RunningSession,
 } from "./types.js";
-import { officeKey } from "../office/index.js";
 import type { CompactOutcome } from "../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Office } from "../office/types.js";
-import { createRunner } from "../harness/runner.js";
 import type { PiAgentWrapper } from "../harness/types.js";
 import { isCommandText, matchCommand, slashForms } from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
@@ -44,8 +42,9 @@ import {
   formatStopping,
 } from "../adapters/messages.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
+import { buildThreadSessionName } from "./thread-session-name.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
-import { bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
+import { publicAdmission, bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
 import { installSlackStartup } from "./slack-startup.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
 
@@ -59,14 +58,14 @@ import type {
 } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { isContinuedRunId } from "../harness/continued-run.js";
+import { withTurnAttachment } from "./turn-attachment.js";
 
 type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
 
 function requestStop(state: ConversationRuntimeState): void {
   state.retireActiveWork?.();
   state.stopRequested = true;
-  state.runner.abort();
+  state.turnCancellation?.abort();
 }
 
 async function postAbortNotice(
@@ -88,34 +87,26 @@ async function postAbortNotice(
   else await bot.postMessage(conversationId, text);
 }
 
-function runReceiptOutput(
-  runner: ConversationState["runner"],
+type ReplyPort = Pick<
+  RunSessionOptions["context"]["responder"],
+  | "respond"
+  | "replaceResponse"
+  | "respondDiagnostic"
+  | "uploadFile"
+  | "react"
+  | "showsPartialAnswer"
+>;
+async function collectedReply(
+  run: (
+    message: ConversationMessage,
+    responder: ReplyPort,
+    platform: RunSessionOptions["context"]["platform"],
+  ) => Promise<RunResult>,
   message: ConversationMessage,
-  current: ReceiptRun["current"],
 ) {
-  return executeTurnOutput(current, async (emit) => {
-    await runner.run(
-      message,
-      {
-        respond: (text) => emit({ kind: "partial", text }),
-        replaceResponse: (text) => emit({ kind: "answer", text }),
-        deleteResponse: () => emit({ kind: "answer", text: "" }),
-        setTyping: async () => {},
-        setWorking: async () => {},
-        respondDiagnostic: async () => {},
-        uploadFile: async () => {
-          throw new Error("No receipt-bound attachment upload");
-        },
-      },
-      { name: message.address.platform, formattingGuide: "Plain text", channels: [], users: [] },
-    );
-  });
-}
-
-async function collectedReply(runner: ConversationState["runner"], message: ConversationMessage) {
   let response: string | undefined;
   const platform = message.address.platform;
-  await runner.run(
+  await run(
     message,
     {
       respond: async (text) => {
@@ -124,11 +115,6 @@ async function collectedReply(runner: ConversationState["runner"], message: Conv
       replaceResponse: async (text) => {
         response = text;
       },
-      deleteResponse: async () => {
-        response = "";
-      },
-      setTyping: async () => {},
-      setWorking: async () => {},
       respondDiagnostic: async () => {},
       uploadFile: async () => {
         throw new Error("No receipt-bound attachment upload");
@@ -180,7 +166,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         ({ event, bot, context }) => this.handleEvent(event, bot, context),
         claim,
         bindOffice
-          ? { connect: bindOffice, run: (scope, key) => this.#resetAdmitted(scope, key) }
+          ? {
+              connect: bindOffice,
+              jobs: options.publicJobs,
+              run: (scope, key) => this.#resetAdmitted(scope, key),
+            }
           : undefined,
         options.githubCapabilities,
       ),
@@ -217,7 +207,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       try {
         await this.sessions.settle(lease.state, async () => {
           if (!current || (await current()))
-            result = await collectedReply(lease.state.runner, message);
+            result = await collectedReply(
+              (turn, reply, info) =>
+                this.executeRunner(lease.state, turn, reply, info, this.sessionLink(message)),
+              message,
+            );
         });
       } finally {
         lease.release();
@@ -289,7 +283,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         const message: ConversationMessage = {
           projection: actual.workspaceProjection(),
           id: actual.occurrence,
-          personal: registered ? { vaultKey: officeKey(address), owner: actual.owner } : undefined,
           taskFence:
             registered && engine
               ? {
@@ -315,7 +308,21 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
-          response = await runReceiptOutput(lease.state.runner, message, actual.current);
+          response = await executeTurnOutput(actual.current, async (emit) => {
+            await this.executeRunner(
+              lease.state,
+              message,
+              {
+                respond: (text) => emit({ kind: "partial", text }),
+                replaceResponse: (text) => emit({ kind: "answer", text }),
+                respondDiagnostic: async () => {},
+                uploadFile: async () => {
+                  throw new Error("No receipt-bound attachment upload");
+                },
+              },
+              { name: address.platform, formattingGuide: "Plain text", channels: [], users: [] },
+            );
+          });
         });
       } finally {
         lease.state.retireActiveWork = undefined;
@@ -505,7 +512,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         currentMessageId: event.ts,
         trustModel: context.platform.trustModel ?? "membership",
       });
-      if (!isContinuedRunId(event.ts)) await lease.state.runner.syncChatHistory(event.ts);
+      const update = this.chatSessionManager.readSessionUpdate({
+        office: this.options.workspace.office(event.address),
+        sessionKey,
+        currentMessageId: event.ts,
+      });
+      await lease.state.runner.syncChatHistory(update);
       return lease;
     } catch (err) {
       lease?.release();
@@ -541,16 +553,36 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           await context.responder.setTyping(true);
           await context.responder.setWorking(true);
           try {
-            const message = {
-              ...context.message,
-              personal: undefined,
-              taskFence: undefined,
+            const input = context.message;
+            const admission = publicAdmission(input);
+            const message: ConversationMessage = {
+              id: input.id,
+              address: { ...state.address },
+              sessionKey: state.sessionKey,
+              conversationKind: input.conversationKind,
+              userId: input.userId,
+              userName: input.userName,
+              text: input.text,
+              threadTs: input.threadTs,
+              requestId: input.requestId,
+              attachments: input.attachments?.map(({ name, workspaceFile }) => ({
+                name,
+                workspaceFile,
+              })),
+              projection: admission?.projection,
+              publicJob: admission?.job,
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
                 data: { messageId: context.message.id, userId: context.message.userId },
               },
             };
-            return await state.runner.run(message, context.responder, context.platform);
+            return await this.executeRunner(
+              state,
+              message,
+              context.responder,
+              context.platform,
+              this.sessionLink(admission?.viewer),
+            );
           } finally {
             await context.responder.setWorking(false);
           }
@@ -719,31 +751,88 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
+  private sessionLink(view: NonNullable<ReturnType<typeof publicAdmission>>["viewer"]) {
+    const base = this.options.portalBaseUrl;
+    if (!view || !base) return undefined;
+    const { address, sessionKey, userId, userName } = view;
+    const office = this.options.workspace.office(address);
+    const facts = {
+      office,
+      sessionKey,
+      platform: address.platform,
+      conversationId: address.conversationId,
+      platformUserId: userId,
+      platformUserName: userName,
+    };
+    let url: string | undefined;
+    return () =>
+      (url ??= base + "/session?token=" + this.options.sessionViewTokenStore.create(facts).token);
+  }
+  private async executeRunner(
+    state: ConversationState,
+    message: ConversationMessage,
+    responder: ReplyPort,
+    platform: RunSessionOptions["context"]["platform"],
+    viewLink?: () => string,
+  ) {
+    let live = true;
+    const duringTurn =
+      <A extends unknown[]>(send: (...args: A) => Promise<void>) =>
+      async (...args: A) => {
+        if (!live || state.stopRequested) throw new Error("Turn presentation retired");
+        await send.apply(responder, args);
+      };
+    const link = viewLink
+      ? function () {
+          if (arguments.length || !live || state.stopRequested)
+            throw new Error("Session link retired");
+          return viewLink();
+        }
+      : undefined;
+    const sink = {
+      eventSessionLink: message.id.startsWith("event:") ? link : undefined,
+      showsPartialAnswer: responder.showsPartialAnswer,
+      respond: duringTurn(responder.respond),
+      replaceResponse: duringTurn(
+        (text: string, options?: { final?: boolean; suggestions?: readonly string[] }) =>
+          responder.replaceResponse(text, {
+            final: options?.final,
+            suggestions: options?.suggestions,
+            createOverflowLink: options?.final ? link : undefined,
+          }),
+      ),
+      respondDiagnostic: duringTurn(responder.respondDiagnostic),
+      attachBytes: duringTurn((content: Uint8Array, filename: string, title?: string) =>
+        withTurnAttachment(content, filename, (path) =>
+          duringTurn(responder.uploadFile)(path, title),
+        ),
+      ),
+      react: responder.react ? duringTurn(responder.react) : undefined,
+    };
+    const signal = state.turnCancellation?.signal;
+    if (!signal) throw new Error("No active turn");
+    const bind = this.options.withRunPublisher;
+    try {
+      return await (bind
+        ? bind(state.address, state.sessionKey, (emit) =>
+            state.runner.run(message, sink, platform, emit, signal),
+          )
+        : state.runner.run(message, sink, platform, undefined, signal));
+    } finally {
+      live = false;
+    }
+  }
   private async createCurrentRunner(
     options: SessionStateOptions,
     sessionScope: Awaited<ReturnType<ChatHistorySync["resolveSessionScope"]>>,
     signal: AbortSignal,
   ): Promise<PiAgentWrapper> {
-    const runnerFactory = this.options.runnerFactory ?? createRunner;
-    return runnerFactory({
+    return this.options.runnerFactory({
+      address: options.address,
       sessionKey: options.sessionKey,
-      office: this.options.workspace.office(options.address),
       trustModel: options.trustModel,
-      eventScheduler: this.options.eventScheduler?.(),
-      backgroundJobs: this.options.backgroundJobs,
-      sessionScope,
-      chatHistory: this.chatSessionManager,
       signal,
-      provisioner: this.options.provisioner,
-      sessionView: this.options.sessionViewTokenStore
-        ? {
-            tokenStore: this.options.sessionViewTokenStore,
-            portalBaseUrl: this.options.portalBaseUrl,
-          }
-        : undefined,
-      platformToolPackFactories: this.options.platformToolPackFactories,
-      models: this.options.models,
-      runEvents: this.options.runEvents,
+      threadSessionName: buildThreadSessionName(sessionScope.threadRootMessage),
     });
   }
 

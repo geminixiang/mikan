@@ -1,12 +1,20 @@
 import { bindScheduleRecovery } from "../office/index.js";
 import { readOfficeSchedules } from "../events/registered-file.js";
 import { observeNotices, type NoticeBot } from "./notice-observer.js";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { NativeEvent } from "../adapters/types.js";
-import { OfficeEventStore } from "../events/index.js";
+import { OfficeEventStore, takeEventRegistration } from "../events/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
@@ -74,6 +82,29 @@ describe("OfficeEventStore", () => {
     expect((await store.list()).map((event) => event.filename)).toEqual(["reminder.json"]);
   });
 
+  test("legacy notice files remain readable and stay file-backed across an explicit update", async () => {
+    const own = office("slack", "C1");
+    const eventsDir = join(own.stateDir, "events");
+    mkdirSync(eventsDir, { recursive: true, mode: 0o700 });
+    const payload = {
+      type: "immediate" as const,
+      platform: "slack",
+      conversationId: "C1",
+      text: "legacy",
+    };
+    const store = new OfficeEventStore(own);
+    for (const name of ["keep.json", "edit.json"])
+      writeFileSync(join(eventsDir, name), JSON.stringify(payload));
+    expect((await store.read("edit.json")).payload.text).toBe("legacy");
+    await expect(store.create("edit.json", payload)).rejects.toThrow(/already exists/);
+    await store.update("edit.json", { ...payload, text: "registered" });
+    expect(existsSync(join(eventsDir, "edit.json"))).toBe(true);
+    expect((await store.list()).map((r) => r.payload?.text)).toEqual(["registered", "legacy"]);
+    await store.delete("keep.json");
+    expect(existsSync(join(eventsDir, "keep.json"))).toBe(false);
+    expect((await store.read("edit.json")).payload.text).toBe("registered");
+  });
+
   test("create refuses to overwrite an existing filename", async () => {
     const store = new OfficeEventStore(office("slack", "C1"));
     const payload = {
@@ -82,7 +113,11 @@ describe("OfficeEventStore", () => {
       conversationId: "C1",
       text: "x",
     };
-    await store.create("dup.json", payload);
+    const attempts = await Promise.allSettled([
+      store.create("dup.json", payload),
+      store.create("dup.json", payload),
+    ]);
+    expect(attempts.filter((x) => x.status === "fulfilled")).toHaveLength(1);
     await expect(store.create("dup.json", payload)).rejects.toThrow(/already exists/);
   });
 
@@ -103,6 +138,27 @@ describe("OfficeEventStore", () => {
     expect((await store.read("retry.json")).payload.text).toBe("retry");
   });
 
+  test("a stale completion cannot delete a replacement registered under the same alias", async () => {
+    let retire: (() => void) | undefined;
+    const store = new OfficeEventStore(office("slack", "C1"), {
+      scheduleRecord(record) {
+        const issued = takeEventRegistration(record);
+        retire ??= issued?.file.retire;
+      },
+      cancelRecord() {},
+    });
+    const payload = {
+      type: "immediate" as const,
+      platform: "slack",
+      conversationId: "C1",
+      text: "first",
+    };
+    await store.create("same.json", payload);
+    await store.update("same.json", { ...payload, text: "second" });
+    expect(retire).toBeDefined();
+    retire!();
+    expect((await store.read("same.json")).payload.text).toBe("second");
+  });
   test("one office cannot see or touch another office's events", async () => {
     const a = new OfficeEventStore(office("slack", "C1"));
     const b = new OfficeEventStore(office("slack", "C2"));

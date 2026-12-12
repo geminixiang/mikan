@@ -2,22 +2,13 @@ import type { Office } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import { SessionStore } from "../sessions/session-store.js";
-import type { ThreadRootMessage } from "../runtime/types.js";
 import { MikanAgentSession, DEFAULT_EVENT_BUDGET } from "./session.js";
 import { createMikanTools } from "./tools/index.js";
 import { createHistoryTool } from "./tools/history.js";
 import { withSecretRedaction } from "./tools/secret-redaction.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type {
-  ConversationMessage,
-  ConversationResponder,
-  MessagingInfo,
-} from "../runtime/types.js";
-import type { PlatformName } from "../office/types.js";
-import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
-import type { DockerContainerManager } from "../sandbox/provisioner.js";
-import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import type { ConversationMessage, MessagingInfo } from "../runtime/types.js";
 import type {
   RunnerExecutionContext,
   PlatformToolRoles,
@@ -27,15 +18,13 @@ import type {
   RunnerSessionState,
   MikanToolContext,
 } from "./types.js";
-import type { CreateRunnerOptions, PiAgentWrapper } from "./types.js";
+import type { TurnResponder, CreateRunnerOptions, PiAgentWrapper } from "./types.js";
 import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
-import { OfficeEventStore, eventRunName, isEventRunId } from "../events/index.js";
+import { eventRunName, isEventRunId } from "../events/index.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
-import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import { conversationIdOf, isThreadSessionKey } from "../sessions/session-key.js";
 import type { PlatformToolPack } from "./tools/types.js";
-import { isContinuedRunId } from "./continued-run.js";
 import { loadMikanSkills } from "./skills.js";
 import {
   buildPromptPayload,
@@ -55,53 +44,9 @@ import {
 
 import * as log from "../log.js";
 
-function noRelease(): void {}
-
-function createRunnerExecutionContext(
-  provisioner: DockerContainerManager | undefined,
-): RunnerExecutionContext {
-  const resolver = new ActorExecutionResolver(provisioner);
-  let env: ExecutionEnv | undefined;
-  let jobEnv: (() => ExecutionEnv) | undefined;
-  let release = noRelease;
-  return {
-    env: () => env,
-    jobEnv: () => jobEnv?.(),
-    async resolveForRun(context) {
-      release();
-      const decision = await resolver.resolve(context);
-      env = decision.env;
-      jobEnv = decision.jobEnv;
-      release = decision.release;
-      return {
-        pathContext: decision.pathContext,
-        projection: decision.projection,
-      };
-    },
-    endRun: () => release(),
-  };
-}
-
-const THREAD_SESSION_NAME_MAX_CHARS = 80;
-
-function buildThreadSessionName(message: ThreadRootMessage | null): string | undefined {
-  const firstLine = message?.text
-    ?.split("\n")
-    .map((line) => line.trim())
-    .find(Boolean);
-  if (!firstLine) return undefined;
-  const chars = Array.from(firstLine);
-  const title =
-    chars.length > THREAD_SESSION_NAME_MAX_CHARS
-      ? `${chars.slice(0, THREAD_SESSION_NAME_MAX_CHARS).join("")}…`
-      : firstLine;
-  const userLabel = message?.userName || message?.user || "unknown";
-  return `[${userLabel}]: ${title}`;
-}
-
 interface PrepareRunParams {
   message: ConversationMessage;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   platform: MessagingInfo;
   office: Office;
   execution: RunnerExecutionContext;
@@ -119,13 +64,7 @@ interface RunPromptContext {
 async function preparePromptContext(params: PrepareRunParams): Promise<RunPromptContext> {
   const { message, platform, office, execution, session } = params;
   const conversationId = office.address.conversationId;
-  const decision = await execution.resolveForRun({
-    projection: message.projection,
-    address: message.address,
-    userId: message.userId,
-    trustModel: platform.trustModel,
-    personal: undefined,
-  });
+  const decision = await execution.resolveForRun(message.projection);
   const { pathContext, projection } = decision;
   const memory = getMemory(office);
   const conversationSkillLoad = loadMikanSkills(
@@ -192,12 +131,11 @@ async function rollbackRunnerResource(label: string, cleanup: () => Promise<void
 async function openRunnerSessionManager(params: {
   office: Office;
   sessionKey: string;
-  threadRootMessage: ThreadRootMessage | null;
+  threadSessionName?: string;
 }) {
-  const { office, sessionKey, threadRootMessage } = params;
+  const { office, sessionKey, threadSessionName } = params;
   const sessionManager = await SessionStore.open(office, sessionKey);
   try {
-    const threadSessionName = buildThreadSessionName(threadRootMessage);
     if (
       isThreadSessionKey(sessionKey) &&
       threadSessionName &&
@@ -234,19 +172,17 @@ async function createRunnerAgentSession(params: {
 }
 
 interface PreparedTurnParams {
+  signal?: AbortSignal;
   prepared: PreparedRunContext;
   presentation: RunPresentation;
   message: ConversationMessage;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   platform: MessagingInfo;
   runState: RunnerSessionState;
   session: MikanAgentSession;
   model: Model<Api>;
   agentConfig: ReturnType<typeof resolveConversationSettings>;
   sessionUuid: string;
-  conversationId: string;
-  office: Office;
-  sessionView: CreateRunnerOptions["sessionView"];
 }
 
 async function driveSession(
@@ -254,7 +190,7 @@ async function driveSession(
   message: ConversationMessage,
   prepared: PreparedRunContext,
 ): Promise<void> {
-  if (message.taskFence?.resume || isContinuedRunId(message.id)) {
+  if (message.taskFence?.resume || message.transcriptPin !== undefined) {
     await session.continueInterrupted({
       taskFence: message.taskFence,
       transcriptPin: message.transcriptPin,
@@ -262,6 +198,7 @@ async function driveSession(
     return;
   }
   await session.prompt(prepared.userMessage, {
+    publicJob: message.publicJob,
     images: prepared.imageAttachments.length > 0 ? prepared.imageAttachments : undefined,
     budget: isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined,
     requestId: message.requestId,
@@ -284,9 +221,6 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
     model,
     agentConfig,
     sessionUuid,
-    conversationId,
-    office,
-    sessionView,
   } = params;
   if (runState.logCtx) {
     log.logAgentRunStart(runState.logCtx, model.provider, model.id, model.name);
@@ -315,34 +249,13 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
   if (message.turnEntry) {
     await session.sessionStore.appendCustomEntry(message.turnEntry.type, message.turnEntry.data);
   }
+  if (params.signal?.aborted) return { stopReason: "aborted" };
   await driveSession(session, message, prepared);
   await presentation.wait();
   if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";
 
-  const sessionViewTokenStore = sessionView?.tokenStore;
-  const sessionViewPortalBaseUrl = sessionView?.portalBaseUrl;
-  let sessionViewLink: string | undefined;
-  const createSessionViewLink =
-    sessionViewTokenStore && sessionViewPortalBaseUrl
-      ? () => {
-          if (!sessionViewLink) {
-            const token = sessionViewTokenStore.create({
-              platform: platform.name as PlatformName,
-              platformUserId: message.userId,
-              conversationId,
-              sessionKey: message.sessionKey,
-              office,
-              platformUserName: message.userName,
-            });
-            sessionViewLink = `${sessionViewPortalBaseUrl}/session?token=${token.token}`;
-          }
-          return sessionViewLink;
-        }
-      : undefined;
-
   await finalizeRunResponse(responder, session, runState, {
-    triggerSessionLink: isEventRunId(message.id) ? createSessionViewLink?.() : undefined,
-    createOverflowLink: createSessionViewLink,
+    triggerSessionLink: isEventRunId(message.id) ? responder.eventSessionLink?.() : undefined,
     platform: platform.name,
     model,
     sessionConversation: prepared.sessionConversation,
@@ -367,19 +280,14 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
 type MikanToolBindings = ReturnType<typeof createMikanTools>;
 
 interface RunnerInterfaceParams {
-  conversationId: string;
-  sessionKey: string;
   office: Office;
   sessionUuid: string;
-  sessionView: CreateRunnerOptions["sessionView"];
-  runEvents: CreateRunnerOptions["runEvents"];
   runState: RunnerSessionState;
   execution: RunnerExecutionContext;
   session: MikanAgentSession;
   model: Model<Api>;
   agentConfig: ReturnType<typeof resolveConversationSettings>;
   sessionManager: SessionStore;
-  chatSessionManager: ChatHistorySync;
   toolBindings: MikanToolBindings;
 }
 
@@ -402,84 +310,74 @@ async function publishRunLifecycle<T>(
 
 function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
   const {
-    conversationId,
-    sessionKey,
     office,
     sessionUuid,
-    sessionView,
-    runEvents,
+
     runState,
     execution,
     session,
     model,
     agentConfig,
     sessionManager,
-    chatSessionManager,
     toolBindings,
   } = params;
-  const publishRunEvent: RunEventListener | undefined = runEvents
-    ? (event) => runEvents.publish(office.address, sessionKey, event)
-    : undefined;
-  let stopped = false;
+  const abort = () => session.abort();
   return {
     compact: (instructions) => session.compact(instructions),
-    async syncChatHistory(currentMessageId?: string): Promise<void> {
-      await chatSessionManager.syncSessionManager({
-        office,
-        sessionKey,
-        sessionManager,
-        currentMessageId,
-      });
-    },
+    syncChatHistory: (apply) =>
+      apply(
+        Object.freeze({
+          getEntries: sessionManager.getEntries.bind(sessionManager),
+          appendEntries: sessionManager.appendEntries.bind(sessionManager),
+        }),
+      ),
 
-    async run(message, responder, platform) {
-      stopped = false;
-      let presentation: RunPresentation | undefined;
-      return publishRunLifecycle(publishRunEvent, message, async () => {
-        try {
-          const prepared = await prepareRunContext({
-            message,
-            responder,
-            platform,
-            office,
-            execution,
-            session,
-            bindTools: toolBindings.bindRun,
-          });
-          if (stopped) return { stopReason: "aborted" };
-          presentation = activateRunPresentation(runState, {
-            responder,
-            sessionConversation: prepared.sessionConversation,
-            userName: message.userName,
-            sessionUuid,
-            triggerAttribution: prepared.triggerAttribution,
-            publishRunEvent,
-          });
-          return await runPreparedTurn({
-            prepared,
-            presentation,
-            message,
-            responder,
-            platform,
-            runState,
-            session,
-            model,
-            agentConfig,
-            sessionUuid,
-            conversationId,
-            office,
-            sessionView,
-          });
-        } finally {
-          presentation?.dispose();
-          execution.endRun();
-        }
-      });
-    },
-
-    abort(): void {
-      stopped = true;
-      session.abort();
+    async run(message, responder, platform, publishRunEvent, signal) {
+      if (signal?.aborted) return { stopReason: "aborted" };
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        let presentation: RunPresentation | undefined;
+        return await publishRunLifecycle(publishRunEvent, message, async () => {
+          try {
+            const prepared = await prepareRunContext({
+              message,
+              responder,
+              platform,
+              office,
+              execution,
+              session,
+              bindTools: toolBindings.bindRun,
+            });
+            if (signal?.aborted) return { stopReason: "aborted" };
+            presentation = activateRunPresentation(runState, {
+              responder,
+              sessionConversation: prepared.sessionConversation,
+              userName: message.userName,
+              sessionUuid,
+              triggerAttribution: prepared.triggerAttribution,
+              publishRunEvent,
+            });
+            return await runPreparedTurn({
+              signal,
+              prepared,
+              presentation,
+              message,
+              responder,
+              platform,
+              runState,
+              session,
+              model,
+              agentConfig,
+              sessionUuid,
+            });
+          } finally {
+            presentation?.dispose();
+            execution.endRun();
+          }
+        });
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
     },
 
     async dispose(): Promise<void> {
@@ -490,7 +388,6 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
 
 async function finishRunnerCreation(params: {
   options: CreateRunnerOptions;
-  conversationId: string;
   execution: RunnerExecutionContext;
   model: Model<Api>;
   modelRegistry: MikanModels;
@@ -502,7 +399,7 @@ async function finishRunnerCreation(params: {
 }): Promise<PiAgentWrapper> {
   const {
     options,
-    conversationId,
+
     execution,
     model,
     modelRegistry,
@@ -512,7 +409,7 @@ async function finishRunnerCreation(params: {
     platformToolRoles,
     toolContext,
   } = params;
-  const { sessionKey, office, sessionView, chatHistory, runEvents } = options;
+  const { sessionKey, office } = options;
   try {
     const sessionUuid = sessionManager.getSessionId();
     const session = await createRunnerAgentSession({
@@ -534,19 +431,15 @@ async function finishRunnerCreation(params: {
     attachSessionEventHandlers({ session, runState, model, agentConfig, platformToolRoles });
 
     return createRunnerInterface({
-      conversationId,
-      sessionKey,
       office,
       sessionUuid,
-      sessionView,
-      runEvents,
+
       runState,
       execution,
       session,
       model,
       agentConfig,
       sessionManager,
-      chatSessionManager: chatHistory,
       toolBindings,
     });
   } catch (error) {
@@ -561,20 +454,17 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     sessionKey,
     office,
     trustModel,
-    sessionScope,
-    provisioner,
-    resourceController,
+    threadSessionName,
+    execution,
     platformToolPackFactories,
   } = options;
-  const conversationId = office.address.conversationId;
   const resolvedAgentConfig = resolveConversationSettings(office);
   const agentConfig = {
     ...resolvedAgentConfig,
     mcpServers: trustModel === "open-trigger" ? {} : (resolvedAgentConfig.mcpServers ?? {}),
   };
 
-  const execution = options.execution ?? createRunnerExecutionContext(provisioner);
-  const toolContext: MikanToolContext = { env: execution.env, jobEnv: execution.jobEnv };
+  const toolContext: MikanToolContext = { env: execution.env };
 
   const modelRegistry = options.models;
   if (modelRegistry.getError()) {
@@ -585,26 +475,24 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   const platformToolPacks = (platformToolPackFactories ?? []).map((createPack) => createPack());
   const toolBindings = createMikanTools(
     toolContext,
-    new OfficeEventStore(office, options.eventScheduler),
-    { resourceController: resourceController ?? provisioner },
+    options.eventTool,
+    { resourceController: execution.resources },
     platformToolPacks,
     {
       model,
       getApiKey: () => modelRegistry.getApiKeyForProvider(model.provider),
       outputDir: office.dir,
     },
-    options.backgroundJobs ? { sink: options.backgroundJobs, office } : undefined,
   );
 
-  const { threadRootMessage } = sessionScope;
   const sessionManager = await openRunnerSessionManager({
     office,
     sessionKey,
-    threadRootMessage,
+    threadSessionName,
   });
   return finishRunnerCreation({
     options,
-    conversationId,
+
     execution,
     model,
     modelRegistry,

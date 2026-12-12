@@ -1,3 +1,5 @@
+import type { publicOfficeJobs } from "./public-job.js";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
 import type { Person, BoundHostRecord } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
@@ -96,13 +98,10 @@ export interface LiveReceiptOptions<H, C> {
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
-import type { RunEventPublisher } from "../harness/types.js";
-import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
-import type { CreateRunnerOptions, PiAgentWrapper } from "../harness/types.js";
+import type { PiAgentWrapper } from "../harness/types.js";
 import type { OfficeAddress } from "../office/types.js";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
-import type { MikanModels } from "../harness/models.js";
-import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type {
   ConversationKind,
   PublishedAttachment,
@@ -111,7 +110,11 @@ import type {
 } from "../office/types.js";
 import type { SessionStore } from "../sessions/session-store.js";
 
-export type RunnerFactory = (options: CreateRunnerOptions) => Promise<PiAgentWrapper>;
+interface SessionDriverInput extends SessionStateOptions {
+  threadSessionName?: string;
+  signal: AbortSignal;
+}
+export type RunnerFactory = (options: SessionDriverInput) => Promise<PiAgentWrapper>;
 
 export interface SessionLifecycleOptions {
   maxSessions?: number;
@@ -121,6 +124,7 @@ export interface SessionLifecycleOptions {
 
 export interface ConversationRuntimeState {
   retireActiveWork?: () => void;
+  turnCancellation?: AbortController;
   address: OfficeAddress;
   sessionKey: string;
   running: boolean;
@@ -151,9 +155,8 @@ export interface ConversationRuntimeOptions extends Omit<
   CommandServices,
   "runtime" | "openDesktop"
 > {
-  provisioner?: CreateRunnerOptions["provisioner"];
   openDesktop?(
-    target: Pick<ActorContext, "projection" | "address">,
+    target: Pick<ConversationMessage, "projection" | "address">,
   ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
   githubCapabilities?: ReadonlySet<string>;
   startupTranscripts?: () => AsyncIterable<{
@@ -177,13 +180,15 @@ export interface ConversationRuntimeOptions extends Omit<
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
+  publicJobs?: ReturnType<typeof publicOfficeJobs>;
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
-  models: MikanModels;
-  eventScheduler?: () => EventScheduleSink | undefined;
-  backgroundJobs?: BackgroundJobSink;
-  platformToolPackFactories?: readonly PlatformToolPackFactory[];
-  runnerFactory?: RunnerFactory;
-  runEvents?: RunEventPublisher;
+  models: { find(provider: string, id: string): Model<Api> | undefined };
+  runnerFactory: RunnerFactory;
+  withRunPublisher?<T>(
+    address: OfficeAddress,
+    key: string,
+    execute: (emit: NonNullable<Parameters<PiAgentWrapper["run"]>[3]>) => Promise<T>,
+  ): Promise<T>;
 }
 
 export interface ConversationRuntime
@@ -241,6 +246,7 @@ export interface PublicInput {
 }
 
 export interface ConversationMessage {
+  publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
   id: string;
   address: OfficeAddress;
@@ -252,7 +258,6 @@ export interface ConversationMessage {
   attachments?: { name: string; workspaceFile: string }[];
   threadTs?: string;
   requestId?: string;
-  personal?: PersonalRun;
   taskFence?: TaskFence;
   transcriptPin?: object;
   turnEntry?: TurnEntry;
@@ -261,11 +266,6 @@ export interface ConversationMessage {
 interface TurnEntry {
   type: string;
   data: Readonly<Record<string, string>>;
-}
-
-interface PersonalRun {
-  vaultKey: string;
-  owner: Person;
 }
 
 export interface ReplaceResponseOptions {
@@ -367,14 +367,6 @@ export interface MessagingEventHandler {
   forceStop(address: OfficeAddress, sessionKey: string): void;
 }
 
-export interface ActorContext {
-  projection?: WorkspaceProjection;
-  address: OfficeAddress;
-  userId: string;
-  trustModel?: PlatformTrustModel;
-  personal?: PersonalRun;
-}
-
 export interface RunnerCacheControl {
   refreshConversation(address: OfficeAddress): boolean;
 }
@@ -426,7 +418,7 @@ export interface ResolveChatSessionScopeOptions {
 export interface SyncChatSessionOptions {
   office: Office;
   sessionKey: string;
-  sessionManager: SessionStore;
+  sessionManager: Pick<SessionStore, "getEntries" | "appendEntries">;
   currentMessageId?: string;
 }
 

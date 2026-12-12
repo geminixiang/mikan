@@ -96,7 +96,7 @@ interface SelectedActions {
     invoke(effect: object): Promise<{ outcome: string; text: string }>;
   }[];
 }
-interface PersonalInvocation extends CurrentEngineInvocation {
+export interface PersonalInvocation extends CurrentEngineInvocation {
   currentTask(): number | undefined;
   wrap(tool: ToolRegistration): ToolRegistration;
 }
@@ -151,7 +151,7 @@ function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegis
     }),
   ];
 }
-type OpenJobs = (
+export type OpenJobs = (
   projection: ReturnType<ReceiptRun["workspaceProjection"]>,
   registration: {
     work: object;

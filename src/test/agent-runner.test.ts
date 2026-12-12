@@ -34,10 +34,10 @@ import { loadSkillsFromDir } from "../harness/skills.js";
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../runtime/types.js";
-import { isCommandText } from "../adapters/commands/manifest.js";
-import { ChatHistorySync } from "../sessions/chat-history-sync.js";
+import { buildThreadSessionName } from "../runtime/thread-session-name.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
-import type { CreateRunnerOptions } from "../harness/types.js";
+import { createEventTool } from "../harness/tools/event.js";
+import { OfficeEventStore } from "../events/index.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, OfficeAddress } from "../office/types.js";
 import { localExecution } from "./local-execution.js";
@@ -87,9 +87,7 @@ async function createTestRunner(
     mcpServers?: Record<string, McpServerConfig>;
     operatorMcp?: boolean;
     address?: OfficeAddress;
-    sessionView?: CreateRunnerOptions["sessionView"];
     platformToolPackFactories?: readonly PlatformToolPackFactory[];
-    runEvents?: CreateRunnerOptions["runEvents"];
     sessionKey?: string;
     threadRootMessage?: ThreadRootMessage;
     prepareOffice?: (office: Office) => Promise<void>;
@@ -107,21 +105,20 @@ async function createTestRunner(
   const sessionKey = options.sessionKey ?? "C1";
 
   const runner = await createRunner({
-    execution: localExecution(office.workspace),
+    eventTool: createEventTool(new OfficeEventStore(office)),
+    execution: localExecution(office),
     sessionKey,
     office,
     trustModel: options.trustModel ?? "membership",
-    sessionScope: { threadRootMessage: options.threadRootMessage ?? null },
-    chatHistory: new ChatHistorySync({ isCommandText }),
+    threadSessionName: buildThreadSessionName(options.threadRootMessage ?? null),
     models,
-    sessionView: options.sessionView,
     platformToolPackFactories: options.platformToolPackFactories ?? [],
-    runEvents: options.runEvents,
   });
   return { runner, faux, office, sessionKey };
 }
 
 function makeResponder(): ConversationResponder & {
+  attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
   respond: ReturnType<typeof vi.fn>;
   replaceResponse: ReturnType<typeof vi.fn>;
   respondDiagnostic: ReturnType<typeof vi.fn>;
@@ -133,6 +130,7 @@ function makeResponder(): ConversationResponder & {
     respondDiagnostic: vi.fn().mockResolvedValue(undefined),
     setTyping: vi.fn().mockResolvedValue(undefined),
     setWorking: vi.fn().mockResolvedValue(undefined),
+    attachBytes: async () => {},
     uploadFile: vi.fn().mockResolvedValue(undefined),
     deleteResponse: vi.fn().mockResolvedValue(undefined),
   };
@@ -408,10 +406,12 @@ describe("PiAgentWrapper.run", () => {
     runEvents.subscribe(createOfficeAddress("slack", "C1"), "C1:2000.1", (event) =>
       otherSession.push(event),
     );
-    const { runner, faux } = await createTestRunner({ runEvents });
+    const { runner, faux } = await createTestRunner();
     faux.setResponses([fauxAssistantMessage("hello from the agent")]);
 
-    await runner.run(makeMessage({ text: "say hello" }), makeResponder(), platform);
+    await runEvents.withPublisher(createOfficeAddress("slack", "C1"), "C1", (emit) =>
+      runner.run(makeMessage({ text: "say hello" }), makeResponder(), platform, emit),
+    );
 
     expect(published[0]).toEqual({ type: "run_started", userName: "alice", text: "say hello" });
     expect(published).toContainEqual(
@@ -425,10 +425,14 @@ describe("PiAgentWrapper.run", () => {
     const runEvents = new RunEventHub();
     const published: RunEvent[] = [];
     runEvents.subscribe(createOfficeAddress("slack", "C1"), "C1", (event) => published.push(event));
-    const { runner, faux } = await createTestRunner({ runEvents });
+    const { runner, faux } = await createTestRunner();
     faux.setResponses([]);
 
-    await runner.run(makeMessage(), makeResponder(), platform).catch(() => undefined);
+    await runEvents
+      .withPublisher(createOfficeAddress("slack", "C1"), "C1", (emit) =>
+        runner.run(makeMessage(), makeResponder(), platform, emit),
+      )
+      .catch(() => undefined);
 
     expect(published[0]?.type).toBe("run_started");
     expect(published.at(-1)?.type).toBe("run_ended");
@@ -453,8 +457,8 @@ describe("PiAgentWrapper.run", () => {
     ]);
     let uploadedContent: string | undefined;
     const responder = makeResponder();
-    responder.uploadFile = vi.fn(async (stagedPath: string) => {
-      uploadedContent = readFileSync(stagedPath, "utf-8");
+    responder.attachBytes = vi.fn(async (content: Uint8Array) => {
+      uploadedContent = new TextDecoder().decode(content);
     });
 
     const result = await runner.run(
@@ -464,7 +468,12 @@ describe("PiAgentWrapper.run", () => {
     );
 
     expect(result.stopReason).toBe("stop");
-    expect(responder.uploadFile).toHaveBeenCalledWith(expect.any(String), "report.html");
+    expect(responder.attachBytes).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      "report.html",
+      "report.html",
+    );
+    expect(responder.uploadFile).not.toHaveBeenCalled();
     expect(uploadedContent).toBe("<h1>Report</h1>");
   });
 
@@ -531,6 +540,36 @@ describe("PiAgentWrapper.run", () => {
     expect(responder.respondDiagnostic).toHaveBeenCalledWith(
       expect.stringContaining("provider exploded"),
       { style: "error" },
+    );
+  });
+
+  test("a stop delivered before Pi starts cannot be lost or cancel a later turn", async () => {
+    const { runner, faux } = await createTestRunner();
+    const stopped = new AbortController();
+    stopped.abort();
+    faux.setResponses([fauxAssistantMessage("next only")]);
+    const events = vi.fn();
+    expect(
+      await runner.run(makeMessage(), makeResponder(), platform, events, stopped.signal),
+    ).toEqual({ stopReason: "aborted" });
+    expect(events).not.toHaveBeenCalled();
+    const next = makeResponder();
+    await runner.run(makeMessage({ id: "next" }), next, platform);
+    expect(next.replaceResponse).toHaveBeenCalledWith(
+      expect.stringContaining("next only"),
+      expect.anything(),
+    );
+  });
+
+  test("continuation-shaped message IDs without an issued recovery pin are ordinary prompts", async () => {
+    const { runner, faux } = await createTestRunner();
+    faux.setResponses([fauxAssistantMessage("fresh turn")]);
+    const reply = makeResponder();
+    await runner.run(makeMessage({ id: "continue:C1" }), reply, platform);
+    expect(faux.state.callCount).toBe(1);
+    expect(reply.replaceResponse).toHaveBeenCalledWith(
+      expect.stringContaining("fresh turn"),
+      expect.anything(),
     );
   });
 
@@ -643,10 +682,8 @@ describe("PiAgentWrapper.run", () => {
   ])(
     "preserves session-link behavior for $id with '$answer' (error: $error)",
     async ({ id, answer, error, tokens, linked, attribution }) => {
-      const create = vi.fn(() => ({ token: "test-session-token" }));
-      const { runner, faux } = await createTestRunner({
-        sessionView: { tokenStore: { create }, portalBaseUrl: "https://portal.example" },
-      });
+      const create = vi.fn(() => "https://portal.example/session?token=test-session-token");
+      const { runner, faux } = await createTestRunner();
       faux.setResponses([
         fauxAssistantMessage(
           answer,
@@ -655,7 +692,7 @@ describe("PiAgentWrapper.run", () => {
       ]);
       const responder = makeResponder();
       try {
-        await runner.run(makeMessage({ id }), responder, platform);
+        await runner.run(makeMessage({ id }), { ...responder, eventSessionLink: create }, platform);
         expect(create).toHaveBeenCalledTimes(tokens);
         const finalText = String(responder.replaceResponse.mock.calls.at(-1)?.[0] ?? "");
         const sessionLink = "session: https://portal.example/session?token=test-session-token";
@@ -672,13 +709,7 @@ describe("PiAgentWrapper.run", () => {
           expect(diagnostics.some((text) => text.includes(sessionLink))).toBe(false);
         }
         if (linked) {
-          expect(create).toHaveBeenCalledWith(
-            expect.objectContaining({
-              platformUserId: "U1",
-              conversationId: "C1",
-              sessionKey: "C1",
-            }),
-          );
+          expect(create).toHaveBeenCalledWith();
         }
       } finally {
         await runner.dispose();

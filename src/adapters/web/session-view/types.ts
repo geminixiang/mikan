@@ -8,7 +8,7 @@ export interface SessionViewInteractiveOptions {
   connectPublic?: PublicConnection;
   handler: MessagingEventHandler;
   botsByPlatform: Partial<Record<string, MessagingBot>>;
-  runEvents: RunEventHub;
+  runEvents: Pick<RunEventHub, "subscribe">;
 }
 
 export interface SessionViewItem {

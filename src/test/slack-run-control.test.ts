@@ -222,7 +222,9 @@ beforeEach(async () => {
       admit: (_id, offer) => offer(),
     },
     runnerFactory: async (options) => {
-      const runner = await localRunnerFactory(options);
+      const runner = await localRunnerFactory(workspace, models, [
+        () => ({ tools: [tool], bindRun: () => {} }),
+      ])(options);
       const run = runner.run.bind(runner);
       runner.run = (message, ...rest) => {
         ranMessages.push(message);
@@ -230,7 +232,6 @@ beforeEach(async () => {
       };
       return runner;
     },
-    platformToolPackFactories: [() => ({ tools: [tool], bindRun: () => {} })],
   });
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {
@@ -280,7 +281,13 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   );
   let connectLive!: ConnectNativeSource;
   const secure = createConversationRuntime<VerifiedInteraction, Cause>(
-    { workspace, models, ...services, portalBaseUrl: "https://example.com" },
+    {
+      workspace,
+      models,
+      ...services,
+      runnerFactory: localRunnerFactory(workspace, models),
+      portalBaseUrl: "https://example.com",
+    },
     (install) => {
       connectLive = (source) => {
         const issuer = createIdentity({
@@ -379,7 +386,23 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
           models,
           ...services,
           runnerFactory: async (options) => {
-            const agent = await localRunnerFactory(options);
+            const agent = await localRunnerFactory(workspace, models, [
+              () => ({
+                tools: [
+                  slow,
+                  {
+                    name: "after_resume",
+                    description: "Read-only recovery fixture",
+                    parameters: Type.Object({}),
+                    execute: async () => {
+                      invocations.push("fresh");
+                      return { output: [{ type: "text" as const, text: "ok" }], details: {} };
+                    },
+                  },
+                ],
+                bindRun: () => {},
+              }),
+            ])(options);
             const call = agent.run.bind(agent);
             agent.run = (message, ...args) => {
               messages.push(message);
@@ -387,23 +410,6 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
             };
             return agent;
           },
-          platformToolPackFactories: [
-            () => ({
-              tools: [
-                slow,
-                {
-                  name: "after_resume",
-                  description: "Read-only recovery fixture",
-                  parameters: Type.Object({}),
-                  execute: async () => {
-                    invocations.push("fresh");
-                    return { output: [{ type: "text" as const, text: "ok" }], details: {} };
-                  },
-                },
-              ],
-              bindRun: () => {},
-            }),
-          ],
         },
         (install) => {
           connectLive = (source) => {
@@ -467,7 +473,17 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     });
     await vi.waitFor(() => expect(invocations).toEqual(["first"]));
     const original = first.messages[0]!;
-    expect(original.personal?.owner.user).toBe("U1");
+    expect(original).not.toHaveProperty("personal");
+    const evidence = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(
+        evidence
+          .prepare("SELECT json_extract(anchor,'$.ownerUserId') AS owner FROM turns WHERE work=?")
+          .get(original.requestId!),
+      ).toEqual({ owner: "U1" });
+    } finally {
+      evidence.close();
+    }
     expect(original.taskFence?.current()).toBe(true);
     first.journal.close();
     await (await open.mock.results.at(-1)!.value).close();
@@ -503,7 +519,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       expect(invocations).toEqual(["first", "fresh"]);
       expect(second.messages).toHaveLength(1);
       expect(second.messages[0]?.requestId).toBe(original.requestId);
-      expect(second.messages[0]?.personal?.owner.user).toBe("U1");
+      expect(second.messages[0]).not.toHaveProperty("personal");
       expect(second.messages[0]?.taskFence?.current()).toBe(false);
       expect(second.reply).toHaveBeenCalledTimes(1);
     } finally {
@@ -569,7 +585,7 @@ test.each(["input and attachment", "reply destination"] as const)(
     };
     await run(original, carrier, { ...otherContext, message });
     expect(ranMessages.at(-1)?.text).toBe(otherContext.message.text);
-    expect(ranMessages.at(-1)?.personal).toBeUndefined();
+    expect(ranMessages.at(-1)).not.toHaveProperty("personal");
   },
 );
 
@@ -853,7 +869,7 @@ test("a session-key record and transcript cannot authorize a continued run", asy
   recordInterruptedTurn(sessionKey, "U1");
 
   const message = await continuedMessage();
-  expect(message.personal).toBeUndefined();
+  expect(message).not.toHaveProperty("personal");
 });
 
 test("a continued run without a host record has no personal credentials, whatever the transcript says", async () => {
@@ -864,7 +880,7 @@ test("a continued run without a host record has no personal credentials, whateve
   });
 
   const message = await continuedMessage();
-  expect(message.personal).toBeUndefined();
+  expect(message).not.toHaveProperty("personal");
 });
 
 test("a host record that disagrees with its stored cause grants nothing", async () => {
@@ -873,7 +889,7 @@ test("a host record that disagrees with its stored cause grants nothing", async 
   recordInterruptedTurn(sessionKey, "U2");
 
   const message = await continuedMessage();
-  expect(message.personal).toBeUndefined();
+  expect(message).not.toHaveProperty("personal");
 });
 
 async function restartSlack(): Promise<SlackMessagingBot> {

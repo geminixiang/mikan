@@ -568,9 +568,9 @@ interface StoredSchedule {
   readonly filename: string;
   readonly file: { readonly content: string; current(): boolean; retire(): void };
 }
-export function bindScheduleRecovery(
+export function bindScheduleRecovery<T extends StoredSchedule>(
   workspace: Workspace,
-  read: (directory: string, rootIdentity: string) => readonly StoredSchedule[],
+  read: (directory: string, rootIdentity: string) => readonly T[],
 ) {
   const root = workspace.stateDir;
   mkdirSync(root, { recursive: true, mode: 0o700 });

@@ -779,7 +779,7 @@ meaning = "Channel/group chat and public reads only. No personal account, privat
 contract = []
 planned = ["publicReads() → publicView"]
 consumers = ["run"]
-witness = "`harness/tools/bash-background.ts`; `container-execution-env.test.ts`, `background-jobs.test.ts`"
+witness = "src/sandbox/workspace-launch.ts; src/test/container-execution-env.test.ts"
 tests = ["src/test/container-execution-env.test.ts", "src/test/background-jobs.test.ts"]
 
 [[concepts]]
@@ -812,8 +812,8 @@ meaning = "Start in this owner's private space with use of its bound accounts. H
 contract = []
 planned = ["dmLease.startJob(command) → jobHandle"]
 consumers = ["run"]
-witness = "`events/jobs.ts:190–217`; `harness/tools/bash-background.ts:17–26`; `background-jobs.test.ts`"
-tests = ["src/test/background-jobs.test.ts"]
+witness = "src/sandbox/job-lease.ts; src/sandbox/provisioner.ts"
+tests = ["src/test/sandbox-job-lease.test.ts"]
 
 [[concepts]]
 id = "sandbox-job-handle-signal"
@@ -823,8 +823,8 @@ meaning = "Start in this owner's private space with use of its bound accounts. H
 contract = []
 planned = ["jobHandle.signal(action) → result"]
 consumers = ["run"]
-witness = "`events/jobs.ts:190–217`; `harness/tools/bash-background.ts:17–26`; `background-jobs.test.ts`"
-tests = ["src/test/background-jobs.test.ts"]
+witness = "src/sandbox/job-lease.ts; src/sandbox/provisioner.ts"
+tests = ["src/test/sandbox-job-lease.test.ts"]
 
 [[concepts]]
 id = "infrastructure-load-deployment-config"

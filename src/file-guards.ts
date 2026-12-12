@@ -4,6 +4,7 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -188,11 +189,19 @@ export function parseJsonSchemaValue<T extends TSchema>(
 
 const PRIVATE_FILE_MODE = 0o600;
 
-export function atomicWritePrivateFile(targetPath: string, content: string | Uint8Array): void {
-  replacePrivateFile(targetPath, (fd) => writeFileSync(fd, content));
+export function atomicWritePrivateFile(
+  targetPath: string,
+  content: string | Uint8Array,
+  exclusive = false,
+): void {
+  replacePrivateFile(targetPath, (fd) => writeFileSync(fd, content), exclusive);
 }
 
-function replacePrivateFile(targetPath: string, write: (fd: number) => void): void {
+function replacePrivateFile(
+  targetPath: string,
+  write: (fd: number) => void,
+  exclusive = false,
+): void {
   const dir = dirname(targetPath);
   const tmpPath = join(
     dir,
@@ -209,7 +218,10 @@ function replacePrivateFile(targetPath: string, write: (fd: number) => void): vo
     } finally {
       closeSync(fd);
     }
-    renameSync(tmpPath, targetPath);
+    if (exclusive) {
+      linkSync(tmpPath, targetPath);
+      unlinkSync(tmpPath);
+    } else renameSync(tmpPath, targetPath);
   } catch (err) {
     try {
       unlinkSync(tmpPath);

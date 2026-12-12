@@ -1,9 +1,16 @@
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
+import { noticeId } from "./registered-notice.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
-import { periodicRegistration, advancePeriodic } from "./periodic-schedules.js";
+import {
+  firstDue,
+  scheduleLabel,
+  advancePeriodic,
+  type ScheduleTiming,
+  type ScheduleFiles,
+} from "./periodic-schedules.js";
 import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -67,11 +74,11 @@ function openPrivate(path: string) {
 const schema = `
   CREATE TABLE IF NOT EXISTS registered_origins(child TEXT PRIMARY KEY,root TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
-  CREATE TABLE IF NOT EXISTS personal_schedules(id TEXT PRIMARY KEY, work TEXT NOT NULL, label TEXT NOT NULL, text TEXT NOT NULL, due TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS periodic_rules(schedule TEXT PRIMARY KEY,cron TEXT NOT NULL,timezone TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE, UNIQUE(schedule,due));
+  CREATE TABLE IF NOT EXISTS schedule_bindings(id TEXT PRIMARY KEY,work TEXT NOT NULL,due TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE,label TEXT NOT NULL, UNIQUE(schedule,due));
   CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
+  CREATE TABLE IF NOT EXISTS public_jobs(id TEXT PRIMARY KEY,target TEXT NOT NULL,command TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS accepted_notices(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS public_occurrences(id TEXT PRIMARY KEY);
@@ -99,6 +106,7 @@ export function startTurnJournal<H>(
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
   readAnswer?: ReadAnswer,
+  schedules?: ScheduleFiles,
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -131,7 +139,7 @@ export function startTurnJournal<H>(
   }
   const records = new WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>();
   const bind = bindTurn(
-    { db, epoch, isClosed: () => closed, transaction },
+    { db, epoch, isClosed: () => closed, transaction, schedules },
     records,
     connectOffice((record) => records.get(record)?.()),
     readAnswer,
@@ -139,6 +147,7 @@ export function startTurnJournal<H>(
   const outbox = openReplyOutbox(db, transaction);
   return journalOperations({
     readNativeClick,
+    schedules,
     connectOutbox: outbox.connect,
     facts: (record) => records.get(record)?.(),
     db,
@@ -155,6 +164,7 @@ export function startTurnJournal<H>(
 }
 
 interface JournalContext {
+  schedules?: ScheduleFiles;
   db: DatabaseSync;
   epoch: string;
   isClosed(): boolean;
@@ -203,7 +213,7 @@ function officeAdmission(
   return record;
 }
 function bindTurn(
-  { db, epoch, isClosed, transaction }: JournalContext,
+  { db, epoch, isClosed, transaction, schedules }: JournalContext,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
   readAnswer?: ReadAnswer,
@@ -295,7 +305,7 @@ function bindTurn(
           })
         );
       },
-      ...registrations({ db, work, current, isClosed, transaction }),
+      ...registrations({ db, work, current, isClosed, transaction }, schedules, anchor),
       ...operationReceipts({ db, work, current, isClosed, transaction }),
       ...mutationClaims({ db, transaction, isClosed, current, work }),
     });
@@ -306,7 +316,21 @@ type BoundWorkState = Pick<JournalContext, "db" | "isClosed" | "transaction"> & 
   work: string;
   current(): boolean;
 };
-function registrations({ db, work, current, isClosed, transaction }: BoundWorkState) {
+function registrations(
+  { db, work, current, isClosed }: BoundWorkState,
+  files: ScheduleFiles | undefined,
+  anchor: Anchor,
+) {
+  function register(timing: ScheduleTiming) {
+    if (!files || !current()) return undefined;
+    const label = scheduleLabel(timing.text),
+      due = firstDue(timing);
+    if (!label || !due) return undefined;
+    const id = files.register(anchor.platform, anchor.privateOfficeId, timing);
+    if (!current()) return undefined;
+    db.prepare("INSERT INTO schedule_bindings VALUES(?,?,?)").run(id, work, due);
+    return Object.freeze({ label });
+  }
   return {
     rememberButton(message: string, action: string, value: string) {
       if (!current() || !message || !action || !value) return false;
@@ -349,26 +373,10 @@ function registrations({ db, work, current, isClosed, transaction }: BoundWorkSt
       });
     },
     registerPeriodic(input: { text: string; cron: string; timezone: string }) {
-      return current() ? transaction(() => periodicRegistration(db, work, input)) : undefined;
+      return register(input);
     },
     registerOnce(input: { text: string; at: string }) {
-      if (
-        !current() ||
-        typeof input.text !== "string" ||
-        typeof input.at !== "string" ||
-        !Number.isFinite(Date.parse(input.at))
-      )
-        return undefined;
-      const label = [...input.text.trim().replace(/\s+/gu, " ")].slice(0, 60).join("");
-      if (!label) return undefined;
-      db.prepare("INSERT INTO personal_schedules VALUES(?,?,?,?,?)").run(
-        randomUUID(),
-        work,
-        label,
-        input.text,
-        new Date(input.at).toISOString(),
-      );
-      return Object.freeze({ label });
+      return register(input);
     },
   };
 }
@@ -622,31 +630,38 @@ function reportUnobservedJobs(db: DatabaseSync) {
     );
   }
 }
-function reportOfflineTicks(db: DatabaseSync, now: Date) {
+function reportOfflineTicks(db: DatabaseSync, now: Date, files?: ScheduleFiles) {
   const rows = db
     .prepare(
-      `SELECT s.id,s.due,s.label,r.original FROM periodic_rules p JOIN personal_schedules s ON s.id=p.schedule JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=?`,
+      `SELECT s.id,s.due,r.original FROM schedule_bindings s JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=?`,
     )
     .all(now.toISOString());
+  const defs = rows.length ? files?.recover() : undefined;
   for (const row of rows) {
+    const rule = defs?.get(String(row.id));
+    if (!rule || !("cron" in rule) || !rule.current()) continue;
     const a: unknown = JSON.parse(String(row.original));
     if (!Value.Check(anchorSchema, a)) throw new Error("Invalid periodic schedule registration");
-    const missed = advancePeriodic(db, String(row.id), String(row.due), now)!;
+    const missed = advancePeriodic(db, String(row.id), rule, String(row.due), now)!;
     enqueueReply(
       db,
       `offline:${row.id}:${row.due}`,
       replyDestination(db, a),
-      `Missed ${missed.count} runs of ${row.label} while offline; next run at ${missed.next}`,
+      `Missed ${missed.count} runs of ${scheduleLabel(rule.text)} while offline; next run at ${missed.next}`,
     );
   }
 }
-function reportInterruptedFires({ db, transaction }: Pick<JournalContext, "db" | "transaction">) {
+function reportInterruptedFires({
+  db,
+  transaction,
+  schedules,
+}: Pick<JournalContext, "db" | "transaction" | "schedules">) {
   transaction(() => {
     reportUnobservedJobs(db);
-    reportOfflineTicks(db, new Date());
+    reportOfflineTicks(db, new Date(), schedules);
     const unfinished = db
       .prepare(
-        `SELECT f.id,f.child,f.phase,f.due,s.label,r.original FROM schedule_fires f JOIN personal_schedules s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
+        `SELECT f.id,f.child,f.phase,f.due,f.label,r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
       )
       .all();
     for (const row of unfinished) {
@@ -702,63 +717,75 @@ function completedJobs({ db, isClosed, transaction, insert }: FireContext) {
     },
   };
 }
-function dueFires({ db, isClosed, transaction, insert }: FireContext) {
+function dueFires({
+  db,
+  isClosed,
+  transaction,
+  insert,
+  schedules,
+}: FireContext & { schedules?: ScheduleFiles }) {
   return {
     acceptDueFires(source?: Installation) {
       if (isClosed()) return [];
-      return transaction(() =>
-        db
+      return transaction(() => {
+        const rows = db
           .prepare(
-            `SELECT s.id,s.due FROM personal_schedules s JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=? AND NOT EXISTS(SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due) AND ${matchesInstallation}`,
+            `SELECT s.id,s.due FROM schedule_bindings s JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=? AND NOT EXISTS(SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due) AND ${matchesInstallation}`,
           )
           .all(
             new Date().toISOString(),
             source?.platform ?? null,
             source?.platform ?? null,
             source?.installation ?? null,
-          )
-          .map((row) => {
-            const id = randomUUID();
-            db.prepare("INSERT INTO schedule_fires VALUES(?,?,?,'queued',NULL)").run(
-              id,
-              row.id!,
-              row.due!,
-            );
-            advancePeriodic(db, String(row.id), String(row.due), new Date(String(row.due)));
-            return Object.freeze({
-              start() {
-                if (arguments.length || isClosed()) return undefined;
-                return transaction(() => {
-                  const registered = db
-                    .prepare(
-                      `SELECT r.original,s.text FROM schedule_fires f JOIN personal_schedules s ON s.id=f.schedule JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE f.id=? AND f.phase='queued'`,
-                    )
-                    .get(id);
-                  if (
-                    !registered ||
-                    typeof registered.original !== "string" ||
-                    typeof registered.text !== "string"
+          );
+        const defs = rows.length ? schedules?.recover() : undefined;
+        return rows.flatMap((row) => {
+          const key = String(row.id),
+            rule = defs?.get(key);
+          if (!rule?.current()) return [];
+          const id = JSON.stringify([key, row.due]);
+          db.prepare("INSERT INTO schedule_fires VALUES(?,?,?,'queued',NULL,?)").run(
+            id,
+            row.id!,
+            row.due!,
+            scheduleLabel(rule.text),
+          );
+          advancePeriodic(db, key, rule, String(row.due), new Date(String(row.due)));
+          return Object.freeze({
+            start() {
+              if (arguments.length || isClosed()) return undefined;
+              return transaction(() => {
+                const registered = db
+                  .prepare(
+                    `SELECT r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE f.id=? AND f.phase='queued'`,
                   )
-                    return undefined;
-                  const a: unknown = JSON.parse(registered.original);
-                  if (!Value.Check(anchorSchema, a)) return undefined;
-                  const work = insertChild(
-                    { insert, db, transaction, isClosed },
-                    a,
-                    `schedule:${id}`,
-                    registered.text,
+                  .get(id);
+                if (
+                  !registered ||
+                  typeof registered.original !== "string" ||
+                  !rule.current() ||
+                  !schedules?.recover().get(key)?.current()
+                )
+                  return undefined;
+                const a: unknown = JSON.parse(registered.original);
+                if (!Value.Check(anchorSchema, a)) return undefined;
+                const work = insertChild(
+                  { insert, db, transaction, isClosed },
+                  a,
+                  `schedule:${id}`,
+                  rule.text,
+                );
+                if (work)
+                  db.prepare("UPDATE schedule_fires SET phase='started',child=? WHERE id=?").run(
+                    work.anchor.workId,
+                    id,
                   );
-                  if (work)
-                    db.prepare("UPDATE schedule_fires SET phase='started',child=? WHERE id=?").run(
-                      work.anchor.workId,
-                      id,
-                    );
-                  return work;
-                });
-              },
-            });
-          }),
-      );
+                return work;
+              });
+            },
+          });
+        });
+      });
     },
   };
 }
@@ -846,7 +873,38 @@ function noticeAdmissions({
   transaction,
   isClosed,
 }: Pick<JournalOperations, "db" | "transaction" | "isClosed">) {
+  function finishPublicJob(id: string, text: string) {
+    if (isClosed()) return false;
+    return transaction(() => {
+      const row = db
+        .prepare("UPDATE public_jobs SET finished=1 WHERE id=? AND finished=0 RETURNING target")
+        .get(id);
+      if (!row) return false;
+      const facts: unknown = JSON.parse(String(row.target));
+      if (!Value.Check(registrationSchema, facts))
+        throw new Error("Invalid public job registration");
+      const target = { ...facts, thread: facts.thread };
+      db.prepare("INSERT INTO pending_notices VALUES(?,?,?,?)").run(
+        noticeId(target),
+        target.address.platform,
+        JSON.stringify(target),
+        JSON.stringify({ kind: "job-completed", text }),
+      );
+      return true;
+    });
+  }
+  for (const row of db.prepare("SELECT id,command FROM public_jobs WHERE finished=0").all())
+    finishPublicJob(String(row.id), `Job ${row.command}: Interrupted; outcome unknown`);
   return {
+    registerPublicJob(id: string, facts: NoticeRegistration, command: string) {
+      return (
+        !isClosed() &&
+        db
+          .prepare("INSERT OR IGNORE INTO public_jobs(id,target,command) VALUES(?,?,?)")
+          .run(id, JSON.stringify(facts), command).changes === 1
+      );
+    },
+    finishPublicJob,
     deferNotice(id: string, facts: NoticeRegistration, notice: Notice) {
       if (isClosed()) throw Error("Run journal closed");
       if (db.prepare("SELECT 1 FROM accepted_notices WHERE id=?").get(id)) return false;
@@ -900,6 +958,7 @@ function admittedResetKey(text: string, anchor: Anchor) {
 function journalOperations<H>({
   readNativeClick,
   connectOutbox,
+  schedules,
   facts,
   db,
   epoch,
@@ -910,8 +969,8 @@ function journalOperations<H>({
   bind,
 }: JournalOperations<H>) {
   const insert = turnWriter({ db, epoch, bind });
-  const fireContext = { db, transaction, isClosed, insert };
-  reportInterruptedFires({ db, transaction });
+  const fireContext = { db, transaction, isClosed, insert, schedules };
+  reportInterruptedFires({ db, transaction, schedules });
   return Object.freeze({
     connectOutbox,
     facts,

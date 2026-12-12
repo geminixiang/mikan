@@ -30,7 +30,7 @@ function setup() {
     stateDir: join(dir, "state"),
   }).office(createOfficeAddress("slack", KEY));
   const wrap = (store: SessionStore) => {
-    const toolContext: MikanToolContext = { env: () => undefined, jobEnv: () => undefined };
+    const toolContext: MikanToolContext = { env: () => undefined };
     const session = new MikanAgentSession({
       model: faux.getModel() as Model<Api>,
       models,

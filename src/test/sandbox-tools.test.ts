@@ -249,7 +249,7 @@ test("bash keeps the durable tool contract when a session runs it", async () => 
       models,
       sessionStore: store,
       tools: createSandboxTools(),
-      toolContext: { env: () => env, jobEnv: () => env },
+      toolContext: { env: () => env },
       thinkingLevel: "off",
       systemPrompt: "prompt",
     });

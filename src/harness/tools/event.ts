@@ -100,6 +100,11 @@ export function createEventTool(eventStore: EventStore): {
       if (!eventContext) {
         throw new Error("Event context not configured");
       }
+      if (
+        eventStore.address.platform !== eventContext.platform ||
+        eventStore.address.conversationId !== eventContext.conversationId
+      )
+        throw new Error("Event context does not match the current office");
       return runEventAction(eventStore, params, eventContext);
     },
   };
@@ -146,12 +151,7 @@ async function writeEvent(
   context: EventToolContext,
 ): Promise<EventToolResult> {
   const payload = buildToolEventPayload(params, context);
-  if (
-    eventStore.address.platform !== context.platform ||
-    eventStore.address.conversationId !== context.conversationId
-  ) {
-    throw new Error("Event context does not match the current office");
-  }
+
   const filename =
     action === "update"
       ? requireFilename(params)

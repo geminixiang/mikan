@@ -72,11 +72,11 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
       workspace,
       ...runtimeServices(workspace.stateDir),
       models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
-      runnerFactory: async ({ office }) => ({
+      runnerFactory: async ({ address }) => ({
         compact: async () => {
           throw new Error("unexpected compact");
         },
-        abort: () => {},
+
         dispose: async () => {},
         syncChatHistory: async () => {},
         run: async (message, responder) => {
@@ -85,7 +85,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
           const path = payload.userMessage.match(/<attachments>\n([^\n]+)\n<\/attachments>/)?.[1];
           if (!path) throw new Error("missing prompt file");
           await responder.respond(
-            message.text + ":" + readFileSync(join(office.dir, path), "utf8"),
+            message.text + ":" + readFileSync(join(workspace.office(address).dir, path), "utf8"),
           );
           return { stopReason: "stop" };
         },

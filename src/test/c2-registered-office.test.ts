@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect } from "vitest";
@@ -13,6 +14,9 @@ test.each(["job", "schedule"])(
     const journal = startTurnJournal(
       join(root, "run.sqlite"),
       storedOfficeRecords(root, installSessionStorage),
+      undefined,
+      undefined,
+      registeredScheduleFiles(root),
     );
     try {
       for (const id of ["a", "b"]) {

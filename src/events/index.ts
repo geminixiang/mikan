@@ -21,6 +21,7 @@ export const EventTypeSchema = Type.Union([
 ]);
 
 const EventFileSchema = Type.Object({
+  personalSchedule: Type.Optional(Type.Boolean()),
   registrationId: Type.Optional(Type.String({ minLength: 1 })),
   type: Type.Optional(EventTypeSchema),
   platform: Type.Optional(Type.String()),
@@ -116,7 +117,11 @@ export function parseStoredEvent(content: string, filename: string) {
       ? `Expected top-level JSON object in ${filename}`
       : `Malformed event file ${filename}: ${detail}`,
   );
-  return { registrationId: data.registrationId, payload: normalizeEvent(data, filename) };
+  return {
+    personalSchedule: data.personalSchedule === true,
+    registrationId: data.registrationId,
+    payload: normalizeEvent(data, filename),
+  };
 }
 function normalizeEvent(data: EventFileData, filename: string): EventFilePayload {
   const { type, conversationId, text } = data;
@@ -205,9 +210,9 @@ export function upcomingRuns(schedule: string, timezone: string, count: number):
   }
 }
 
-import { registeredEventFile } from "./registered-file.js";
+import { createRegisteredFile, registeredEventFile } from "./registered-file.js";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicWritePrivateFile } from "../file-guards.js";
@@ -217,6 +222,88 @@ export function officeEventsDir(office: Office): string {
   return join(office.stateDir, "events");
 }
 
+type PrivateTiming =
+  | { text: string; at: string }
+  | { text: string; cron: string; timezone: string };
+interface PrivateScheduleFilesOptions {
+  stateDir: string;
+  directory(platform: string, office: string): string;
+  recover(): readonly {
+    address: OfficeAddress;
+    record: { filename: string; file: ReturnType<typeof registeredEventFile> };
+  }[];
+}
+const scheduleKey = (platform: string, office: string, id: string, identity: string) =>
+  JSON.stringify([platform, office, id, identity]);
+export function personalScheduleFiles({
+  stateDir,
+  directory,
+  recover,
+}: PrivateScheduleFilesOptions) {
+  const root = lstatSync(stateDir, { bigint: true });
+  const rootId = `${root.dev}:${root.ino}`;
+  return {
+    register(platform: string, office: string, timing: PrivateTiming) {
+      const registrationId = randomUUID(),
+        name = `work-${registrationId}.json`;
+      const payload =
+        "at" in timing
+          ? { type: "one-shot", at: timing.at }
+          : { type: "periodic", schedule: timing.cron, timezone: timing.timezone };
+      const content =
+        JSON.stringify({
+          ...payload,
+          platform,
+          conversationId: office,
+          conversationKind: "direct",
+          text: timing.text,
+          personalSchedule: true,
+          registrationId,
+        }) + "\n";
+      const file = createRegisteredFile(directory(platform, office), rootId, name, (path) =>
+        atomicWritePrivateFile(path, content, true),
+      );
+      if (!file.current() || file.content !== content)
+        throw new Error("Schedule registration changed");
+      return scheduleKey(platform, office, registrationId, file.identity);
+    },
+    recover() {
+      const definitions = new Map<string, PrivateTiming & { current(): boolean }>();
+      for (const {
+        address,
+        record: { filename, file },
+      } of recover()) {
+        let record;
+        try {
+          record = parseStoredEvent(file.content, filename);
+        } catch {
+          continue;
+        }
+        const { payload, personalSchedule, registrationId } = record;
+        if (
+          !personalSchedule ||
+          !registrationId ||
+          filename !== `work-${registrationId}.json` ||
+          payload.platform !== address.platform ||
+          payload.conversationId !== address.conversationId ||
+          payload.conversationKind !== "direct" ||
+          payload.type === "immediate" ||
+          !file.current()
+        )
+          continue;
+        const timing =
+          payload.type === "one-shot"
+            ? { at: payload.at }
+            : { cron: payload.schedule, timezone: payload.timezone };
+        definitions.set(
+          scheduleKey(address.platform, address.conversationId, registrationId, file.identity),
+          { ...timing, text: payload.text, current: file.current },
+        );
+      }
+      return definitions;
+    },
+  };
+}
 const issuingEvents = new WeakMap<
   EventRecord,
   { address: OfficeAddress; registrationId: string; file: ReturnType<typeof registeredEventFile> }
@@ -245,7 +332,7 @@ export class OfficeEventStore implements EventStore {
     if (existsSync(filePath)) {
       throw new Error(`Event ${safeFilename} already exists`);
     }
-    return this.writeRecord(safeFilename, payload);
+    return this.writeRecord(safeFilename, payload, true);
   }
 
   async list(): Promise<Array<Omit<EventRecord, "payload"> & { payload: EventPayload | null }>> {
@@ -323,13 +410,14 @@ export class OfficeEventStore implements EventStore {
   private async writeRecord(
     safeFilename: string,
     payload: EventPayload,
+    exclusive = false,
   ): Promise<{ path: string; size: number }> {
     const stored = Object.freeze({ ...payload });
     await mkdir(this.eventsDir, { recursive: true, mode: 0o700 });
     const filePath = join(this.eventsDir, safeFilename);
     const registrationId = randomUUID();
     const encoded = JSON.stringify({ ...stored, registrationId }) + "\n";
-    atomicWritePrivateFile(filePath, encoded);
+    atomicWritePrivateFile(filePath, encoded, exclusive);
     const file = this.scheduler && registeredEventFile(this.eventsDir, safeFilename);
     if (file && file.content !== encoded) throw new Error("Schedule registration was replaced");
     const fileStat = await stat(filePath);

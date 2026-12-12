@@ -165,6 +165,37 @@ test("per-prompt tools and system prompt update through Pi without leaking to la
   expect(faux.state.callCount).toBe(3);
 });
 
+test("a retained native tool registration cannot dispatch after its prompt or during the next prompt", async () => {
+  const { faux, file, wrap } = setup();
+  const session = wrap(await openSessionAt(file));
+  let retained: (() => Promise<unknown>) | undefined;
+  const effect = vi.fn();
+  const tool: ToolRegistration = {
+    name: "capture",
+    description: "capture the installed registration",
+    parameters: { type: "object" },
+    execute: async (args, api, ctx) => {
+      effect();
+      const registered = api.registry.tools().find((entry) => entry.tool.name === "capture")!.tool;
+      retained = () => registered.execute(args, api, ctx);
+      return { output: [], details: undefined };
+    },
+  };
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("capture", {}), { stopReason: "toolUse" }),
+    fauxAssistantMessage("first"),
+    async () => {
+      await expect(retained!()).rejects.toThrow(/retired/i);
+      return fauxAssistantMessage("second");
+    },
+  ]);
+  await session.prompt("first", { tools: [tool] });
+  expect(retained).toBeDefined();
+  await expect(retained!()).rejects.toThrow(/retired/i);
+  await session.prompt("second", { tools: [tool] });
+  expect(effect).toHaveBeenCalledOnce();
+});
+
 test("codemode filters nested results and obeys per-prompt grants", async () => {
   const { faux, file, wrap } = setup();
   const invoke = vi.fn(async () => ({

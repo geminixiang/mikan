@@ -116,6 +116,7 @@ export class SessionLifecycle {
     this.leases.set(id, (this.leases.get(id) ?? 0) + 1);
     state.running = true;
     state.stopRequested = false;
+    state.turnCancellation = new AbortController();
     state.startedAt = this.now();
     state.lastActivityAt = this.now();
 
@@ -134,7 +135,10 @@ export class SessionLifecycle {
     id: string,
   ): void {
     this.settlementSessions.delete(settlement);
-    if (state.runSettlement === settlement) state.runSettlement = undefined;
+    if (state.runSettlement === settlement) {
+      state.runSettlement = undefined;
+      state.turnCancellation = undefined;
+    }
     state.running = false;
     state.startedAt = 0;
     state.lastAccessedAt = this.now();
@@ -339,7 +343,7 @@ export class SessionLifecycle {
       for (const state of this.runningStates()) {
         if (state.detachOnShutdown) continue;
         state.shutdownAborted = true;
-        state.runner.abort();
+        state.turnCancellation?.abort();
       }
       await this.waitForActiveWork(Date.now() + 5_000, 100);
       if (this.activeWorkCount() > 0) {

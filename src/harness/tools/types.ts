@@ -1,7 +1,8 @@
 import type { BlockList } from "node:net";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TSchema } from "typebox";
-import type { ConversationMessage, ConversationResponder } from "../../runtime/types.js";
+import type { TurnResponder } from "../types.js";
+import type { ConversationMessage } from "../../runtime/types.js";
 
 interface PlatformToolRunContext {
   conversationId: string;
@@ -22,7 +23,7 @@ export interface MikanToolRunContext {
     ConversationMessage,
     "address" | "sessionKey" | "conversationKind" | "userId" | "threadTs"
   >;
-  responder: ConversationResponder;
+  responder: TurnResponder;
   platformName: string;
   runtimeWorkspaceRoot: string;
 }

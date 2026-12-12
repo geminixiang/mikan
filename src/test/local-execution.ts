@@ -1,18 +1,19 @@
+import { createEventTool } from "../harness/tools/event.js";
+import { OfficeEventStore } from "../events/index.js";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createRunner } from "../harness/runner.js";
-import type { RunnerExecutionContext } from "../harness/types.js";
-import type { Workspace } from "../office/types.js";
+import type { CreateRunnerOptions, RunnerExecutionContext } from "../harness/types.js";
+import type { Office, Workspace } from "../office/types.js";
 import type { RunnerFactory } from "../runtime/types.js";
 import { createMountedRuntimePathContext } from "../sandbox/utils.js";
 
-export function localExecution(workspace: Workspace): RunnerExecutionContext {
+export function localExecution(office: Office): RunnerExecutionContext {
+  const workspace = office.workspace;
   const pathContext = createMountedRuntimePathContext(workspace.root, workspace.root);
   let env: NodeExecutionEnv | undefined;
   return {
     env: () => env,
-    jobEnv: () => env,
-    resolveForRun: async (context) => {
-      const office = workspace.office(context.address);
+    resolveForRun: async () => {
       env = new NodeExecutionEnv({ cwd: office.dir });
       return {
         pathContext,
@@ -27,5 +28,18 @@ export function localExecution(workspace: Workspace): RunnerExecutionContext {
   };
 }
 
-export const localRunnerFactory: RunnerFactory = (options) =>
-  createRunner({ ...options, execution: localExecution(options.office.workspace) });
+export function localRunnerFactory(
+  workspace: Workspace,
+  models: CreateRunnerOptions["models"],
+  platformToolPackFactories?: CreateRunnerOptions["platformToolPackFactories"],
+): RunnerFactory {
+  return ({ address, ...input }) =>
+    createRunner({
+      ...input,
+      office: workspace.office(address),
+      models,
+      platformToolPackFactories,
+      eventTool: createEventTool(new OfficeEventStore(workspace.office(address))),
+      execution: localExecution(workspace.office(address)),
+    });
+}

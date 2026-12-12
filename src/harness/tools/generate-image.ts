@@ -40,9 +40,9 @@ interface CreateGenerateImageToolOptions {
 
 export function createGenerateImageTool(options: CreateGenerateImageToolOptions): {
   tool: ToolRegistration<typeof schema>;
-  setUploadFunction: (fn: (hostPath: string, title?: string) => Promise<void>) => void;
+  setUploadFunction: (fn: (content: Uint8Array, name: string) => Promise<void>) => void;
 } {
-  let uploadFn: ((hostPath: string, title?: string) => Promise<void>) | null = null;
+  let uploadFn: ((content: Uint8Array, name: string) => Promise<void>) | null = null;
 
   return {
     tool: {
@@ -51,7 +51,8 @@ export function createGenerateImageTool(options: CreateGenerateImageToolOptions)
         "Generate an image with the configured model provider and attach it to the response.",
       parameters: schema,
       execute: async (params, _api, { abortSignal: signal }) => {
-        if (!uploadFn) throw new Error("Upload function not configured");
+        const send = uploadFn;
+        if (!send) throw new Error("Upload function not configured");
         if (!options.model.baseUrl)
           throw new Error("Image generation requires a configured model baseUrl");
         const apiKey = await options.getApiKey();
@@ -88,8 +89,9 @@ export function createGenerateImageTool(options: CreateGenerateImageToolOptions)
 
         const fileName = `generated-${randomUUID()}.png`;
         const filePath = join(options.outputDir, fileName);
-        await writeFile(filePath, Buffer.from(encoded, "base64"));
-        await uploadFn(filePath, fileName);
+        const image = Buffer.from(encoded, "base64");
+        await writeFile(filePath, image, { flag: "wx", mode: 0o600 });
+        await send(image, fileName);
 
         return {
           output: [{ type: "text" as const, text: `Generated and attached image: ${fileName}` }],

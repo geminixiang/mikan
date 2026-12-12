@@ -43,7 +43,11 @@ export class EventScheduler implements EventScheduleSink {
       record: { filename, file },
     } of this.recover()) {
       try {
-        const { payload, registrationId } = parseStoredEvent(file.content, filename);
+        const { payload, registrationId, personalSchedule } = parseStoredEvent(
+          file.content,
+          filename,
+        );
+        if (personalSchedule) continue;
         this.#scheduleRecord(
           address,
           { filename, payload, size: 0, mtimeMs: 0 },
