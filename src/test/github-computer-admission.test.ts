@@ -12,17 +12,13 @@ test("only an actively admitted own-DM projection binds a computer; recheck uses
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const workspace = createWorkspace({ root: join(root, "work"), stateDir: join(root, "state") });
   const address = { platform: "slack" as const, conversationId: "Dfixture" };
-  const result = await withAdmittedProjection(
-    workspace,
-    address,
-    async (handle, journal) => {
-      const admission = verifiedComputerAdmission(journal, handle);
-      expect(admission?.person.user).toBe("peer");
-      expect(admission?.office).toBe(address.conversationId);
-      expect(await admission?.verify()).toBe(true);
-      return { handle, admission, journal };
-    },
-  );
-  expect(verifiedComputerAdmission(result.journal,result.handle)).toBeUndefined();
+  const result = await withAdmittedProjection(workspace, address, async (handle, journal) => {
+    const admission = verifiedComputerAdmission(journal, handle);
+    expect(admission?.person.user).toBe("peer");
+    expect(admission?.office).toBe(address.conversationId);
+    expect(await admission?.verify()).toBe(true);
+    return { handle, admission, journal };
+  });
+  expect(verifiedComputerAdmission(result.journal, result.handle)).toBeUndefined();
   expect(await result.admission?.verify()).toBe(true);
 });
