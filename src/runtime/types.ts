@@ -244,7 +244,6 @@ export interface ConversationMessage {
   attachments?: { name: string; workspaceFile: string }[];
   threadTs?: string;
   requestId?: string;
-  personal?: PersonalRun;
   taskFence?: TaskFence;
   transcriptPin?: object;
   turnEntry?: TurnEntry;
@@ -253,11 +252,6 @@ export interface ConversationMessage {
 interface TurnEntry {
   type: string;
   data: Readonly<Record<string, string>>;
-}
-
-interface PersonalRun {
-  vaultKey: string;
-  owner: Person;
 }
 
 export interface ReplaceResponseOptions {

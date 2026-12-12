@@ -256,7 +256,6 @@ async function publishFinalResponse(
       options?.triggerSessionLink,
     );
     await responder.replaceResponse(formatResponseWithToolProgress(finalResponse, runState), {
-      createOverflowLink: options?.createOverflowLink,
       final: true,
       suggestions: suggestions.length > 0 ? suggestions : undefined,
     });

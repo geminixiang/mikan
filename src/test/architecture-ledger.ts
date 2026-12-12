@@ -208,7 +208,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/harness/prompt.ts -> src/sessions/history-line.ts#stripTriggerSignature",
       "import src/harness/run-events.ts -> src/office/types.ts#OfficeAddress",
       "import src/harness/runner.ts -> src/office/types.ts#Office",
-      "import src/harness/runner.ts -> src/office/types.ts#PlatformName",
       "import src/harness/runner.ts -> src/runtime/types.ts#ConversationMessage",
       "import src/harness/runner.ts -> src/runtime/types.ts#MessagingInfo",
       "import src/harness/runner.ts -> src/sessions/session-key.ts#conversationIdOf",
@@ -293,7 +292,6 @@ export const LEDGER: LedgerCause[] = [
     reason: "Run reads and writes Pi's session store class and imported entry format directly",
     exit: "Run reads transcripts through inspect and binds sessions without the store class",
     keys: [
-      "import src/runtime/conversation-runtime.ts -> src/harness/continued-run.ts#isContinuedRunId",
       "import src/runtime/conversation-runtime.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/runtime/types.ts -> src/sessions/session-store.ts#SessionStore",
       "import src/sessions/chat-history-sync.ts -> src/sessions/session-store.ts#SessionStore",

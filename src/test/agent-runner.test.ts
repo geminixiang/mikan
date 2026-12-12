@@ -34,7 +34,6 @@ import { buildThreadSessionName } from "../runtime/thread-session-name.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { OfficeEventStore } from "../events/index.js";
-import type { CreateRunnerOptions } from "../harness/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, OfficeAddress } from "../office/types.js";
 import { localExecution } from "./local-execution.js";
@@ -83,7 +82,6 @@ async function createTestRunner(
     trustModel?: "membership" | "open-trigger";
     mcpServers?: Record<string, McpServerConfig>;
     address?: OfficeAddress;
-    sessionView?: CreateRunnerOptions["sessionView"];
     platformToolPackFactories?: readonly PlatformToolPackFactory[];
     sessionKey?: string;
     threadRootMessage?: ThreadRootMessage;
@@ -111,7 +109,6 @@ async function createTestRunner(
     trustModel: options.trustModel ?? "membership",
     threadSessionName: buildThreadSessionName(options.threadRootMessage ?? null),
     models,
-    sessionView: options.sessionView,
     platformToolPackFactories: options.platformToolPackFactories ?? [],
   });
   return { runner, faux, office, sessionKey };
@@ -559,6 +556,18 @@ describe("PiAgentWrapper.run", () => {
     );
   });
 
+  test("continuation-shaped message IDs without an issued recovery pin are ordinary prompts", async () => {
+    const { runner, faux } = await createTestRunner();
+    faux.setResponses([fauxAssistantMessage("fresh turn")]);
+    const reply = makeResponder();
+    await runner.run(makeMessage({ id: "continue:C1" }), reply, platform);
+    expect(faux.state.callCount).toBe(1);
+    expect(reply.replaceResponse).toHaveBeenCalledWith(
+      expect.stringContaining("fresh turn"),
+      expect.anything(),
+    );
+  });
+
   test("run state resets between runs on the same runner", async () => {
     const { runner, faux } = await createTestRunner();
     faux.setResponses([
@@ -668,10 +677,8 @@ describe("PiAgentWrapper.run", () => {
   ])(
     "preserves session-link behavior for $id with '$answer' (error: $error)",
     async ({ id, answer, error, tokens, linked, attribution }) => {
-      const create = vi.fn(() => ({ token: "test-session-token" }));
-      const { runner, faux } = await createTestRunner({
-        sessionView: { tokenStore: { create }, portalBaseUrl: "https://portal.example" },
-      });
+      const create = vi.fn(() => "https://portal.example/session?token=test-session-token");
+      const { runner, faux } = await createTestRunner();
       faux.setResponses([
         fauxAssistantMessage(
           answer,
@@ -680,7 +687,7 @@ describe("PiAgentWrapper.run", () => {
       ]);
       const responder = makeResponder();
       try {
-        await runner.run(makeMessage({ id }), responder, platform);
+        await runner.run(makeMessage({ id }), { ...responder, eventSessionLink: create }, platform);
         expect(create).toHaveBeenCalledTimes(tokens);
         const finalText = String(responder.replaceResponse.mock.calls.at(-1)?.[0] ?? "");
         const sessionLink = "session: https://portal.example/session?token=test-session-token";
@@ -697,13 +704,7 @@ describe("PiAgentWrapper.run", () => {
           expect(diagnostics.some((text) => text.includes(sessionLink))).toBe(false);
         }
         if (linked) {
-          expect(create).toHaveBeenCalledWith(
-            expect.objectContaining({
-              platformUserId: "U1",
-              conversationId: "C1",
-              sessionKey: "C1",
-            }),
-          );
+          expect(create).toHaveBeenCalledWith();
         }
       } finally {
         await runner.dispose();

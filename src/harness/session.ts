@@ -260,6 +260,7 @@ export class MikanAgentSession {
     };
     let runFailure: { error: unknown } | undefined;
     let watch: ConversationWatch | undefined;
+    let acceptingTools = true;
     let status: SessionRunStatus = "completed";
     try {
       if (!(await this.checkCallBudget())) return;
@@ -275,32 +276,36 @@ export class MikanAgentSession {
       const base = options?.tools ?? this.options.tools;
       const tools = options?.publicJob && !options.taskFence ? [...base, options.publicJob] : base;
       const fence = options?.taskFence;
-      const guarded = fence
-        ? tools.map((tool) => ({
-            ...tool,
-            execute: async (...args: Parameters<typeof tool.execute>) => {
-              const [, api, callContext] = args;
-              if (
-                !fence.current() ||
-                !(await this.sessionStore.ownsToolInvocation(fence, api, callContext)) ||
-                !fence.current()
-              )
-                throw new Error("Tool invocation is not owned by current work");
-              const digest = createHash("sha256")
-                .update(JSON.stringify([tool.name, args[0]]))
-                .digest("hex");
-              if (fence.claim(api.taskId, digest) !== "claimed")
-                throw new Error(
-                  "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
-                );
-              const result = await tool.execute(...args);
-              if (!fence.acknowledge(api.taskId, digest))
-                throw new Error("Work retired during tool dispatch");
-              return result;
-            },
-          }))
-        : tools;
-      await this.installRunTools(attached, [...guarded, ...(fence?.personalTools ?? [])]);
+      const bind = (tool: ToolRegistration, claim: typeof fence): ToolRegistration => ({
+        ...tool,
+        execute: async (...args: Parameters<typeof tool.execute>) => {
+          const current = () => acceptingTools && !this.runAborted;
+          if (!current()) throw new Error("Turn tool registration retired");
+          if (!claim) return tool.execute(...args);
+          const [, api, callContext] = args;
+          if (
+            !claim.current() ||
+            !(await this.sessionStore.ownsToolInvocation(claim, api, callContext)) ||
+            !claim.current() ||
+            !current()
+          )
+            throw new Error("Tool invocation is not owned by current work");
+          const digest = createHash("sha256")
+            .update(JSON.stringify([tool.name, args[0]]))
+            .digest("hex");
+          if (claim.claim(api.taskId, digest) !== "claimed")
+            throw new Error(
+              "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
+            );
+          const result = await tool.execute(...args);
+          if (!claim.acknowledge(api.taskId, digest))
+            throw new Error("Work retired during tool dispatch");
+          return result;
+        },
+      });
+      const bound = tools.map((tool) => bind(tool, fence));
+      for (const tool of fence?.personalTools ?? []) bound.push(bind(tool, undefined));
+      await this.installRunTools(attached, bound);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);
@@ -317,6 +322,7 @@ export class MikanAgentSession {
       status = "failed";
       throw error;
     } finally {
+      acceptingTools = false;
       if (status !== "failed" && this.runAborted) status = "aborted";
       await this.cleanupRun(runFailure, watch, status);
     }

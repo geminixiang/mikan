@@ -346,6 +346,62 @@ describe("ConversationRuntime handleEvent", () => {
     await runtime.shutdown();
   });
 
+  test("driver cannot inject an overflow callback into the adapter", async () => {
+    const runner = fakeRunner();
+    const foreign = vi.fn(() => "https://foreign.example");
+    vi.mocked(runner.run).mockImplementation(async (_message, sink) => {
+      await Reflect.apply(sink.replaceResponse, sink, [
+        "answer",
+        { final: true, createOverflowLink: foreign },
+      ]);
+      return { stopReason: "stop" };
+    });
+    const { event, context } = makeEventAndContext("1000.009");
+    vi.mocked(context.responder.replaceResponse).mockImplementation(async (_text, options) => {
+      options?.createOverflowLink?.();
+    });
+    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    await runtime.runSession({ event, context, bot });
+    expect(context.responder.replaceResponse).toHaveBeenCalledOnce();
+    expect(foreign).not.toHaveBeenCalled();
+    await runtime.shutdown();
+  });
+
+  test("overflow link is lazy, pinned to the admitted actor and thread, and expires with the turn", async () => {
+    const runner = fakeRunner(),
+      options = makeRuntimeOptions({ runnerFactory: fakeRunnerFactory(runner) });
+    const reply = makeResponder(),
+      create = vi.spyOn(options.sessionViewTokenStore, "create");
+    let retained: (() => string) | undefined;
+    vi.mocked(reply.replaceResponse).mockImplementation(async (_text, opts) => {
+      retained = opts?.createOverflowLink;
+      expect(retained).toBeDefined();
+      expect(retained!()).toBe(retained!());
+    });
+    vi.mocked(runner.run).mockImplementation(async (message, sink) => {
+      message.userId = "other";
+      message.sessionKey = "other";
+      await sink.replaceResponse("answer", { final: true });
+      return { stopReason: "stop" };
+    });
+    const { runtime, channelCommit } = await admittedResetRuntime(
+      { ...options, portalBaseUrl: "https://portal.example" },
+      bot,
+      reply,
+    );
+    await channelCommit("C123", "1000.5", "hello")();
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        platform: "slack",
+        platformUserId: "peer",
+        conversationId: "C123",
+        sessionKey: "C123:1000.5",
+      }),
+    );
+    expect(() => retained!()).toThrow(/retired/i);
+    await runtime.shutdown();
+  });
+
   test("driver uploads bytes, never a selected host path", async () => {
     const runner = fakeRunner();
     const { event, context } = makeEventAndContext("1000.002");
@@ -694,15 +750,17 @@ describe("ConversationRuntime lifecycle", () => {
     await run;
   });
 
-  test("a continued run does not sync chat history into the interrupted turn", async () => {
+  test("a public message ID cannot skip history sync or smuggle a transcript pin", async () => {
     const runner = fakeRunner();
     const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
     const { event, context } = makeEventAndContext(continuedRunId("C123"));
-
+    context.message.transcriptPin = {};
+    Object.assign(context.message, { unregisteredService: vi.fn() });
     await runtime.handleEvent(event, bot, context);
-
-    expect(runner.run).toHaveBeenCalledOnce();
-    expect(runner.syncChatHistory).not.toHaveBeenCalled();
+    expect(runner.syncChatHistory).toHaveBeenCalledOnce();
+    const turn = vi.mocked(runner.run).mock.calls[0]![0];
+    expect(turn.transcriptPin).toBeUndefined();
+    expect(turn).not.toHaveProperty("unregisteredService");
   });
 
   test("new creates a clean session immediately without changing memory", async () => {

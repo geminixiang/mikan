@@ -127,7 +127,6 @@ export interface SessionEventHandlerParams {
 
 export interface FinalizeRunResponseOptions {
   triggerSessionLink?: string;
-  createOverflowLink?: () => string;
   platform?: string;
   model?: Model<Api>;
   sessionConversation?: string;
@@ -350,8 +349,15 @@ export type CompactOutcome =
 
 export type TurnResponder = Pick<
   ConversationResponder,
-  "respond" | "replaceResponse" | "respondDiagnostic" | "react" | "showsPartialAnswer"
-> & { attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void> };
+  "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
+> & {
+  eventSessionLink?: () => string;
+  replaceResponse(
+    text: string,
+    options?: { final?: boolean; suggestions?: readonly string[] },
+  ): Promise<void>;
+  attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
+};
 export interface PiAgentWrapper {
   compact(instructions?: string): Promise<CompactOutcome>;
   syncChatHistory(
@@ -375,10 +381,6 @@ export interface CreateRunnerOptions {
   threadSessionName?: string;
   signal?: AbortSignal;
   execution: RunnerExecutionContext;
-  sessionView?: {
-    tokenStore: SessionViewTokenStoreLike;
-    portalBaseUrl?: string;
-  };
   platformToolPackFactories?: readonly PlatformToolPackFactory[];
   models: MikanModels;
 }

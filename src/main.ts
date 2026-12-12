@@ -605,7 +605,6 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         models: mikanModels,
         eventTool: createEventTool(new OfficeEventStore(workspace.office(address), eventScheduler)),
         execution: sandboxLaunch.session(address, provisioner),
-        sessionView: { tokenStore: sessionViewTokenStore, portalBaseUrl: portalBaseUrl() },
         platformToolPackFactories,
       }),
     sessionViewTokenStore,

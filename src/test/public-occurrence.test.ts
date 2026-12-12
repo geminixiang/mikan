@@ -11,7 +11,7 @@ import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi } from "vitest";
 import { connectPublicListener } from "../adapters/public-occurrence.js";
-import { admittedPublicJob, bindPublicRun } from "../runtime/public-occurrence.js";
+import { publicAdmission, bindPublicRun } from "../runtime/public-occurrence.js";
 import type { PublicInput } from "../runtime/types.js";
 import type { PublicOccurrence } from "../adapters/types.js";
 import { publicOfficeJobs } from "../runtime/public-job.js";
@@ -121,8 +121,8 @@ test("Sandbox sees only the verified copy for this work; invalidation fences lau
     "slack",
     () => launch,
     async ({ context }) => {
-      expect(context.message.personal).toBeUndefined();
-      expect(admittedPublicJob(context.message)).toBe(launch);
+      expect(context.message).not.toHaveProperty("personal");
+      expect(publicAdmission(context.message)?.job).toBe(launch);
     },
   );
   await owner.receipt("C-src", "1")();
@@ -201,7 +201,7 @@ test("admitted channel launches once on its credentialless projection and delive
     "slack",
     tools,
     async ({ context }) => {
-      const tool = admittedPublicJob(context.message)!;
+      const tool = publicAdmission(context.message)!.job!;
       retained = tool;
       await expect(runTestTool(tool, { command: "echo hello" })).rejects.toThrow();
       expect(engine).not.toHaveBeenCalled();
@@ -301,5 +301,5 @@ test("Run derives the session and request from the receipt; queue cannot substit
   await second();
   expect(dispatched.map((x) => x.context.message.sessionKey)).toEqual(["C1:1", "C1:2"]);
   expect(dispatched[0]?.context.message.requestId).toBeTruthy();
-  expect(dispatched[0]?.context.message.personal).toBeUndefined();
+  expect(dispatched[0]?.context.message).not.toHaveProperty("personal");
 });

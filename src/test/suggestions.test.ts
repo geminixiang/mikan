@@ -87,7 +87,6 @@ describe("the final response", () => {
     expect(replaceResponse).toHaveBeenCalledExactlyOnceWith(
       "Here is the draft.\n\n_Triggered by @alice_",
       {
-        createOverflowLink: undefined,
         final: true,
         suggestions: ["Make it shorter", "More formal"],
       },
@@ -101,7 +100,7 @@ describe("the final response", () => {
 
     expect(replaceResponse.mock.calls[0]).toStrictEqual([
       "Paris.",
-      { createOverflowLink: undefined, final: true, suggestions: undefined },
+      { final: true, suggestions: undefined },
     ]);
   });
 });

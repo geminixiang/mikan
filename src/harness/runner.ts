@@ -9,7 +9,6 @@ import { withSecretRedaction } from "./tools/secret-redaction.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ConversationMessage, MessagingInfo } from "../runtime/types.js";
-import type { PlatformName } from "../office/types.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import type {
   RunnerExecutionContext,
@@ -27,7 +26,6 @@ import { eventRunName, isEventRunId } from "../events/index.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
 import { conversationIdOf, isThreadSessionKey } from "../sessions/session-key.js";
 import type { PlatformToolPack } from "./tools/types.js";
-import { isContinuedRunId } from "./continued-run.js";
 import { loadMikanSkills } from "./skills.js";
 import {
   buildPromptPayload,
@@ -187,9 +185,6 @@ interface PreparedTurnParams {
   model: Model<Api>;
   agentConfig: ReturnType<typeof resolveConversationSettings>;
   sessionUuid: string;
-  conversationId: string;
-  office: Office;
-  sessionView: CreateRunnerOptions["sessionView"];
 }
 
 async function driveSession(
@@ -197,7 +192,7 @@ async function driveSession(
   message: ConversationMessage,
   prepared: PreparedRunContext,
 ): Promise<void> {
-  if (message.taskFence?.resume || isContinuedRunId(message.id)) {
+  if (message.taskFence?.resume || message.transcriptPin !== undefined) {
     await session.continueInterrupted({
       taskFence: message.taskFence,
       transcriptPin: message.transcriptPin,
@@ -228,9 +223,6 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
     model,
     agentConfig,
     sessionUuid,
-    conversationId,
-    office,
-    sessionView,
   } = params;
   if (runState.logCtx) {
     log.logAgentRunStart(runState.logCtx, model.provider, model.id, model.name);
@@ -264,30 +256,8 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
   await presentation.wait();
   if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";
 
-  const sessionViewTokenStore = sessionView?.tokenStore;
-  const sessionViewPortalBaseUrl = sessionView?.portalBaseUrl;
-  let sessionViewLink: string | undefined;
-  const createSessionViewLink =
-    sessionViewTokenStore && sessionViewPortalBaseUrl
-      ? () => {
-          if (!sessionViewLink) {
-            const token = sessionViewTokenStore.create({
-              platform: platform.name as PlatformName,
-              platformUserId: message.userId,
-              conversationId,
-              sessionKey: message.sessionKey,
-              office,
-              platformUserName: message.userName,
-            });
-            sessionViewLink = `${sessionViewPortalBaseUrl}/session?token=${token.token}`;
-          }
-          return sessionViewLink;
-        }
-      : undefined;
-
   await finalizeRunResponse(responder, session, runState, {
-    triggerSessionLink: isEventRunId(message.id) ? createSessionViewLink?.() : undefined,
-    createOverflowLink: createSessionViewLink,
+    triggerSessionLink: isEventRunId(message.id) ? responder.eventSessionLink?.() : undefined,
     platform: platform.name,
     model,
     sessionConversation: prepared.sessionConversation,
@@ -312,10 +282,8 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
 type MikanToolBindings = ReturnType<typeof createMikanTools>;
 
 interface RunnerInterfaceParams {
-  conversationId: string;
   office: Office;
   sessionUuid: string;
-  sessionView: CreateRunnerOptions["sessionView"];
   runState: RunnerSessionState;
   execution: RunnerExecutionContext;
   session: MikanAgentSession;
@@ -344,10 +312,9 @@ async function publishRunLifecycle<T>(
 
 function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
   const {
-    conversationId,
     office,
     sessionUuid,
-    sessionView,
+
     runState,
     execution,
     session,
@@ -404,9 +371,6 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
               model,
               agentConfig,
               sessionUuid,
-              conversationId,
-              office,
-              sessionView,
             });
           } finally {
             presentation?.dispose();
@@ -426,7 +390,6 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
 
 async function finishRunnerCreation(params: {
   options: CreateRunnerOptions;
-  conversationId: string;
   execution: RunnerExecutionContext;
   model: Model<Api>;
   modelRegistry: MikanModels;
@@ -438,7 +401,7 @@ async function finishRunnerCreation(params: {
 }): Promise<PiAgentWrapper> {
   const {
     options,
-    conversationId,
+
     execution,
     model,
     modelRegistry,
@@ -448,7 +411,7 @@ async function finishRunnerCreation(params: {
     platformToolRoles,
     toolContext,
   } = params;
-  const { sessionKey, office, sessionView } = options;
+  const { sessionKey, office } = options;
   try {
     const sessionUuid = sessionManager.getSessionId();
     const session = await createRunnerAgentSession({
@@ -470,10 +433,9 @@ async function finishRunnerCreation(params: {
     attachSessionEventHandlers({ session, runState, model, agentConfig, platformToolRoles });
 
     return createRunnerInterface({
-      conversationId,
       office,
       sessionUuid,
-      sessionView,
+
       runState,
       execution,
       session,
@@ -498,7 +460,6 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     execution,
     platformToolPackFactories,
   } = options;
-  const conversationId = office.address.conversationId;
   const resolvedAgentConfig = resolveConversationSettings(office);
   const agentConfig = {
     ...resolvedAgentConfig,
@@ -533,7 +494,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   });
   return finishRunnerCreation({
     options,
-    conversationId,
+
     execution,
     model,
     modelRegistry,

@@ -96,6 +96,6 @@ test("the scheduler runs its stored occurrence and replies through the original 
     userId: "EVENT",
     text: expect.stringContaining("remind me"),
   });
-  expect(messages[0]?.personal).toBeUndefined();
+  expect(messages[0]).not.toHaveProperty("personal");
   expect(replies).toHaveBeenCalledExactlyOnceWith("C1", "done");
 });

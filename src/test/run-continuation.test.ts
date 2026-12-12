@@ -313,7 +313,7 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
           sessionKey: key,
           threadTs: "1.000001",
         });
-        expect(messages[0]?.personal).toBeUndefined();
+        expect(messages[0]).not.toHaveProperty("personal");
         expect(messages[0]?.taskFence).toBeUndefined();
         expect(replies).toEqual([key + ":answer"]);
       } else expect(messages).toEqual([]);

@@ -472,7 +472,17 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     });
     await vi.waitFor(() => expect(invocations).toEqual(["first"]));
     const original = first.messages[0]!;
-    expect(original.personal?.owner.user).toBe("U1");
+    expect(original).not.toHaveProperty("personal");
+    const evidence = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(
+        evidence
+          .prepare("SELECT json_extract(anchor,'$.ownerUserId') AS owner FROM turns WHERE work=?")
+          .get(original.requestId!),
+      ).toEqual({ owner: "U1" });
+    } finally {
+      evidence.close();
+    }
     expect(original.taskFence?.current()).toBe(true);
     first.journal.close();
     await (await open.mock.results.at(-1)!.value).close();
@@ -508,7 +518,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       expect(invocations).toEqual(["first", "fresh"]);
       expect(second.messages).toHaveLength(1);
       expect(second.messages[0]?.requestId).toBe(original.requestId);
-      expect(second.messages[0]?.personal?.owner.user).toBe("U1");
+      expect(second.messages[0]).not.toHaveProperty("personal");
       expect(second.messages[0]?.taskFence?.current()).toBe(false);
       expect(second.reply).toHaveBeenCalledTimes(1);
     } finally {
@@ -574,7 +584,7 @@ test.each(["input and attachment", "reply destination"] as const)(
     };
     await run(original, carrier, { ...otherContext, message });
     expect(ranMessages.at(-1)?.text).toBe(otherContext.message.text);
-    expect(ranMessages.at(-1)?.personal).toBeUndefined();
+    expect(ranMessages.at(-1)).not.toHaveProperty("personal");
   },
 );
 
@@ -857,7 +867,7 @@ test("a session-key record and transcript cannot authorize a continued run", asy
   recordInterruptedTurn(sessionKey, "U1");
 
   const message = await continuedMessage();
-  expect(message.personal).toBeUndefined();
+  expect(message).not.toHaveProperty("personal");
 });
 
 test("a continued run without a host record has no personal credentials, whatever the transcript says", async () => {
@@ -868,7 +878,7 @@ test("a continued run without a host record has no personal credentials, whateve
   });
 
   const message = await continuedMessage();
-  expect(message.personal).toBeUndefined();
+  expect(message).not.toHaveProperty("personal");
 });
 
 test("a host record that disagrees with its stored cause grants nothing", async () => {
@@ -877,7 +887,7 @@ test("a host record that disagrees with its stored cause grants nothing", async 
   recordInterruptedTurn(sessionKey, "U2");
 
   const message = await continuedMessage();
-  expect(message.personal).toBeUndefined();
+  expect(message).not.toHaveProperty("personal");
 });
 
 async function restartSlack(): Promise<SlackMessagingBot> {

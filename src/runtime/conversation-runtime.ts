@@ -10,7 +10,6 @@ import type {
   HandleCompactCommandOptions,
   RunningSession,
 } from "./types.js";
-import { officeKey } from "../office/index.js";
 import type { CompactOutcome } from "../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Office } from "../office/types.js";
@@ -45,7 +44,7 @@ import {
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { buildThreadSessionName } from "./thread-session-name.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
-import { admittedPublicJob, bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
+import { publicAdmission, bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
 import { installSlackStartup } from "./slack-startup.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
 
@@ -60,7 +59,6 @@ import type {
 import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { withTurnAttachment } from "./turn-attachment.js";
-import { isContinuedRunId } from "../harness/continued-run.js";
 
 type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
 
@@ -214,7 +212,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       try {
         await this.sessions.settle(lease.state, async () => {
           if (!current || (await current()))
-            result = await collectedReply(this.executeRunner.bind(this, lease.state), message);
+            result = await collectedReply(
+              (turn, reply, info) =>
+                this.executeRunner(lease.state, turn, reply, info, this.sessionLink(message)),
+              message,
+            );
         });
       } finally {
         lease.release();
@@ -281,7 +283,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         const message: ConversationMessage = {
           projection: actual.workspaceProjection(),
           id: actual.occurrence,
-          personal: registered ? { vaultKey: officeKey(address), owner: actual.owner } : undefined,
           taskFence:
             registered && engine
               ? {
@@ -516,14 +517,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         currentMessageId: event.ts,
         trustModel: context.platform.trustModel ?? "membership",
       });
-      if (!isContinuedRunId(event.ts)) {
-        const update = this.chatSessionManager.readSessionUpdate({
-          office: this.options.workspace.office(event.address),
-          sessionKey,
-          currentMessageId: event.ts,
-        });
-        await lease.state.runner.syncChatHistory(update);
-      }
+      const update = this.chatSessionManager.readSessionUpdate({
+        office: this.options.workspace.office(event.address),
+        sessionKey,
+        currentMessageId: event.ts,
+      });
+      await lease.state.runner.syncChatHistory(update);
       return lease;
     } catch (err) {
       lease?.release();
@@ -559,17 +558,36 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           await context.responder.setTyping(true);
           await context.responder.setWorking(true);
           try {
-            const message = {
-              ...context.message,
-              personal: undefined,
-              taskFence: undefined,
-              publicJob: admittedPublicJob(context.message),
+            const input = context.message;
+            const admission = publicAdmission(input);
+            const message: ConversationMessage = {
+              id: input.id,
+              address: { ...state.address },
+              sessionKey: state.sessionKey,
+              conversationKind: input.conversationKind,
+              userId: input.userId,
+              userName: input.userName,
+              text: input.text,
+              threadTs: input.threadTs,
+              requestId: input.requestId,
+              attachments: input.attachments?.map(({ name, workspaceFile }) => ({
+                name,
+                workspaceFile,
+              })),
+              projection: admission?.projection,
+              publicJob: admission?.job,
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
                 data: { messageId: context.message.id, userId: context.message.userId },
               },
             };
-            return await this.executeRunner(state, message, context.responder, context.platform);
+            return await this.executeRunner(
+              state,
+              message,
+              context.responder,
+              context.platform,
+              this.sessionLink(admission?.viewer),
+            );
           } finally {
             await context.responder.setWorking(false);
           }
@@ -738,11 +756,29 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
+  private sessionLink(view: NonNullable<ReturnType<typeof publicAdmission>>["viewer"]) {
+    const base = this.options.portalBaseUrl;
+    if (!view || !base) return undefined;
+    const { address, sessionKey, userId, userName } = view;
+    const office = this.options.workspace.office(address);
+    const facts = {
+      office,
+      sessionKey,
+      platform: address.platform,
+      conversationId: address.conversationId,
+      platformUserId: userId,
+      platformUserName: userName,
+    };
+    let url: string | undefined;
+    return () =>
+      (url ??= base + "/session?token=" + this.options.sessionViewTokenStore.create(facts).token);
+  }
   private async executeRunner(
     state: ConversationState,
     message: ConversationMessage,
     responder: ReplyPort,
     platform: RunSessionOptions["context"]["platform"],
+    viewLink?: () => string,
   ) {
     let live = true;
     const duringTurn =
@@ -751,10 +787,25 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         if (!live || state.stopRequested) throw new Error("Turn presentation retired");
         await send.apply(responder, args);
       };
+    const link = viewLink
+      ? function () {
+          if (arguments.length || !live || state.stopRequested)
+            throw new Error("Session link retired");
+          return viewLink();
+        }
+      : undefined;
     const sink = {
+      eventSessionLink: message.id.startsWith("event:") ? link : undefined,
       showsPartialAnswer: responder.showsPartialAnswer,
       respond: duringTurn(responder.respond),
-      replaceResponse: duringTurn(responder.replaceResponse),
+      replaceResponse: duringTurn(
+        (text: string, options?: { final?: boolean; suggestions?: readonly string[] }) =>
+          responder.replaceResponse(text, {
+            final: options?.final,
+            suggestions: options?.suggestions,
+            createOverflowLink: options?.final ? link : undefined,
+          }),
+      ),
       respondDiagnostic: duringTurn(responder.respondDiagnostic),
       attachBytes: duringTurn((content: Uint8Array, filename: string, title?: string) =>
         withTurnAttachment(content, filename, (path) =>

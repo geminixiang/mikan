@@ -70,9 +70,14 @@ function presentation(
     : info;
 }
 type Message = RunSessionOptions["context"]["message"];
-const admittedJobs = new WeakMap<Message, NonNullable<Message["publicJob"]>>();
-export function admittedPublicJob(message: Message) {
-  return admittedJobs.get(message);
+interface PublicAdmission {
+  projection: NonNullable<Message["projection"]>;
+  job?: Message["publicJob"];
+  viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
+}
+const admissions = new WeakMap<Message, PublicAdmission>();
+export function publicAdmission(message: Message) {
+  return admissions.get(message);
 }
 interface DispatchAdmission extends ResetDelivery {
   turn: RunSessionOptions;
@@ -112,11 +117,23 @@ async function dispatchAdmitted({
               withOffice: (fn) => enter(actual, fn),
             })
           : undefined;
-      if (jobs) admittedJobs.set(message, jobs);
+      admissions.set(message, {
+        projection: message.projection,
+        job: jobs,
+        viewer:
+          type === "session_view"
+            ? undefined
+            : {
+                address: { ...address },
+                sessionKey,
+                userId: facts.actor,
+                userName: facts.actorName,
+              },
+      });
       try {
         await dispatch({ ...turn, context: { ...turn.context, message } });
       } finally {
-        admittedJobs.delete(message);
+        admissions.delete(message);
       }
     });
   } finally {
