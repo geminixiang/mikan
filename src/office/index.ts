@@ -153,9 +153,13 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
   new Set(["skills", "events", "agents", "MEMORY.md"]),
 );
 
+type OfficeStateFiles = OwnedFileRead & OwnedFileWrite;
+type OfficeChatFiles = OwnedFileRead & OwnedFileAppend & OwnedFileWrite;
 export interface WorkspaceFiles {
-  readonly state: OwnedFileRead & OwnedFileWrite;
-  readonly chat: OwnedFileRead & OwnedFileAppend & OwnedFileWrite;
+  readonly registry: OwnedFileRead & OwnedFileWrite;
+  readonly globalSettings: OwnedFileRead & OwnedFileWrite;
+  officeState(key: string): OfficeStateFiles;
+  officeChat(key: string): OfficeChatFiles;
 }
 interface CreateWorkspaceOptions {
   root: string;
@@ -163,13 +167,22 @@ interface CreateWorkspaceOptions {
   files: WorkspaceFiles;
 }
 const boundFiles = new WeakMap<Workspace, WorkspaceFiles>();
-export function workspaceFiles(workspace: Workspace): WorkspaceFiles {
+const officeStorage = new WeakMap<Office, { state: OfficeStateFiles; chat: OfficeChatFiles }>();
+function bound(workspace: Workspace) {
   const files = boundFiles.get(workspace);
   if (!files) throw new Error("Workspace storage is not bound");
   return files;
 }
-export const officeStateRef = (office: Office, leaf: string) =>
-  `${OFFICE_STATE_DIRNAME}/${office.key}/${leaf}`;
+export function workspaceFiles(workspace: Workspace) {
+  const { registry, globalSettings } = bound(workspace);
+  return { registry, globalSettings };
+}
+export function officeFiles(office: Office) {
+  const files = officeStorage.get(office);
+  if (!files) throw new Error("Office storage is not bound");
+  return files;
+}
+export const officeStateSubRoot = (key: string) => [OFFICE_STATE_DIRNAME, key].join("/");
 export const officeStateRefPattern = (leaf: string) => [OFFICE_STATE_DIRNAME, "*", leaf].join("/");
 export const registryWriter = (state: OwnedFileWrite) => (content: string) =>
   state.writeAtomic(REGISTRY_FILENAME, Buffer.from(content));
@@ -214,10 +227,10 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
             name.includes("\0")
           )
             throw new Error("Invalid schedule record name");
-          const ref = officeStateRef(office, "events/" + name);
+          const ref = "events/" + name;
           return Object.freeze({
             publish(content: string, exclusive: boolean) {
-              files.state.writeAtomic(ref, Buffer.from(content), exclusive);
+              officeFiles(office).state.writeAtomic(ref, Buffer.from(content), exclusive);
             },
           });
         },
@@ -225,7 +238,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
           saveIncomingAttachments(office, items),
         ensure(): string {
           if (!recorded.has(key)) {
-            registry ??= new OfficeRegistry(stateDir, { write: registryWriter(files.state) });
+            registry ??= new OfficeRegistry(stateDir, { write: registryWriter(files.registry) });
             registry.recordOffice(normalized);
             recorded.add(key);
           }
@@ -233,6 +246,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
           return dir;
         },
       });
+      officeStorage.set(office, { state: files.officeState(key), chat: files.officeChat(key) });
       offices.set(key, office);
       return office;
     },
@@ -624,10 +638,7 @@ export function bindJobRecovery(workspace: Workspace) {
     recoveryRegistry: (root) => readRegistryState(join(root, REGISTRY_FILENAME)).offices,
     officeKey,
     replaceJournal: (key, content) =>
-      workspaceFiles(workspace).state.writeAtomic(
-        [OFFICE_STATE_DIRNAME, key, JOB_JOURNAL_FILENAME].join("/"),
-        Buffer.from(content),
-      ),
+      bound(workspace).officeState(key).writeAtomic(JOB_JOURNAL_FILENAME, Buffer.from(content)),
   });
 }
 

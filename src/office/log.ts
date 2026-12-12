@@ -1,5 +1,5 @@
 import { parseJsonValue } from "../file-guards.js";
-import { OFFICE_LOG_FILENAME, workspaceFiles } from "./index.js";
+import { OFFICE_LOG_FILENAME, officeFiles } from "./index.js";
 import * as log from "../log.js";
 import type { ConversationLogMessage, PlatformName, RunAnswer } from "./types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
@@ -34,10 +34,7 @@ export function appendMatchingBotChunk(
 
 export function appendOfficeLog(office: Office, entry: ConversationLogMessage): void {
   office.ensure();
-  workspaceFiles(office.workspace).chat.append(
-    `${office.key}/${OFFICE_LOG_FILENAME}`,
-    Buffer.from(`${JSON.stringify(entry)}\n`),
-  );
+  officeFiles(office).chat.append(OFFICE_LOG_FILENAME, Buffer.from(`${JSON.stringify(entry)}\n`));
 }
 
 export function appendBotResponseLog(office: Office, response: BotResponseLogEntry): void {
@@ -58,7 +55,7 @@ export function appendBotResponseLog(office: Office, response: BotResponseLogEnt
 }
 
 export function readOfficeLog(office: Office): ConversationLogMessage[] {
-  const bytes = workspaceFiles(office.workspace).chat.read(`${office.key}/${OFFICE_LOG_FILENAME}`);
+  const bytes = officeFiles(office).chat.read(OFFICE_LOG_FILENAME);
   if (bytes === undefined) return [];
   const raw = Buffer.from(bytes).toString("utf8");
   const entries: ConversationLogMessage[] = [];

@@ -4,7 +4,7 @@ import { Value } from "typebox/value";
 import { join } from "node:path";
 import { parseJsonSchemaValue } from "../file-guards.js";
 import type { OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
-import { officeStateRef, workspaceFiles } from "../office/index.js";
+import { officeFiles, workspaceFiles } from "../office/index.js";
 
 export const SETTINGS_FILENAME = "settings.json";
 
@@ -123,13 +123,13 @@ function globalFile({ stateDir, files }: SettingsStore): SettingsFile {
 function officeGlobalFile(office: Office): SettingsFile {
   return globalFile({
     stateDir: office.workspace.stateDir,
-    files: workspaceFiles(office.workspace).state,
+    files: workspaceFiles(office.workspace).globalSettings,
   });
 }
 function officeFile(office: Office): SettingsFile {
   return {
-    files: workspaceFiles(office.workspace).state,
-    ref: officeStateRef(office, SETTINGS_FILENAME),
+    files: officeFiles(office).state,
+    ref: SETTINGS_FILENAME,
     path: join(office.stateDir, SETTINGS_FILENAME),
   };
 }

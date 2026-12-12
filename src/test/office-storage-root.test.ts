@@ -87,3 +87,17 @@ test("a symlinked office registry is not replaced through", () => {
   expect(() => workspace.office({ platform: "slack", conversationId: "D3" }).ensure()).toThrow();
   expect(readFileSync(outside, "utf8")).toBe("outside");
 });
+
+test("an office's storage refuses a sibling office's directory swapped into its place", () => {
+  const { base, victim, attacker } = offices();
+  appendOfficeLog(attacker, { text: "attacker" });
+  recordPlatformChannelKind(attacker, "public_channel");
+  renameSync(victim.dir, join(base, "victim-dir"));
+  renameSync(attacker.dir, victim.dir);
+  expect(() => readOfficeLog(victim)).toThrow();
+  expect(() => appendOfficeLog(victim, { text: "misrouted" })).toThrow();
+  renameSync(victim.stateDir, join(base, "victim-state"));
+  renameSync(attacker.stateDir, victim.stateDir);
+  expect(() => recordPlatformChannelKind(victim, "private_channel")).toThrow();
+  expect(readFileSync(join(victim.stateDir, "channel-kind"), "utf8")).toBe("public_channel\n");
+});

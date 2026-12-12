@@ -17,7 +17,7 @@ export function operatorInstallation<T>(
 export function openGithubOperator(
   stateDir: string,
   pin: (dir: string, settings: string) => { readRegistry(): string | undefined; close(): void },
-  state: WorkspaceFiles["state"],
+  registry: WorkspaceFiles["registry"],
 ) {
   const root = operatorInstallation(stateDir, pin);
   const check = () => {
@@ -29,7 +29,7 @@ export function openGithubOperator(
     prepare: (account: { id: number; login: string }) => {
       check();
       return new OfficeRegistry(stateDir, {
-        write: registryWriter(state),
+        write: registryWriter(registry),
       }).prepareGithub(account, check);
     },
   };

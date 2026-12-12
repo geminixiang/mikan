@@ -104,6 +104,7 @@ import {
   bindJobRecovery,
   OFFICE_LOG_FILENAME,
   officeStateRefPattern,
+  officeStateSubRoot,
   REGISTRY_FILENAME,
   bindScheduleRecovery,
   createWorkspace,
@@ -135,12 +136,25 @@ const WORLD_WRITABLE_MODE = 0o002;
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 5 * 60_000;
 const SETTINGS_MAX_BYTES = 1024 * 1024;
 
-function pinStateFiles(stateDir: string) {
+const READABLE = { readableByOthers: true };
+function pinRegistryFiles(stateDir: string) {
+  return bindOwnedFiles(
+    realpathSync(stateDir),
+    [{ ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: 16 * 1024 * 1024 }],
+    READABLE,
+  );
+}
+function pinGlobalSettings(stateDir: string) {
+  return bindOwnedFiles(
+    realpathSync(stateDir),
+    [{ ref: SETTINGS_FILENAME, modes: ["read", "writeAtomic"], maxBytes: SETTINGS_MAX_BYTES }],
+    READABLE,
+  );
+}
+function pinOfficeStateFiles(stateDir: string) {
   return bindOwnedFiles(
     realpathSync(stateDir),
     [
-      { ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: 16 * 1024 * 1024 },
-      { ref: SETTINGS_FILENAME, modes: ["read", "writeAtomic"], maxBytes: SETTINGS_MAX_BYTES },
       {
         ref: officeStateRefPattern(SETTINGS_FILENAME),
         modes: ["read", "writeAtomic"],
@@ -167,8 +181,22 @@ function pinStateFiles(stateDir: string) {
         maxBytes: 1024 * 1024 * 1024,
       },
     ],
-    { readableByOthers: true },
+    READABLE,
   );
+}
+function pinWorkspaceFiles(
+  stateDir: string,
+  workingDir: string,
+  globalSettings: ReturnType<typeof pinGlobalSettings>,
+) {
+  const offices = pinOfficeStateFiles(stateDir);
+  const chat = pinChatFiles(workingDir);
+  return {
+    registry: pinRegistryFiles(stateDir).files,
+    globalSettings: globalSettings.files,
+    officeState: (key: string) => offices.narrow(officeStateSubRoot(key)),
+    officeChat: (key: string) => chat.narrow(key),
+  };
 }
 function publicationStaging(workingDir: string) {
   const staging = join(realpathSync(workingDir), ".mikan-staging");
@@ -281,7 +309,7 @@ if (plan.mode === "office") {
         {
           token: GITHUB_AGENT_TOKEN,
           open: () => {
-            const files = pinStateFiles(stateDir);
+            const files = pinRegistryFiles(stateDir);
             const operator = openGithubOperator(stateDir, pinOperatorInstallation, files.files);
             return {
               ...operator,
@@ -324,7 +352,7 @@ if (plan.mode === "onboard") {
     try {
       ensureSecureStateDir(stateDir);
       const root = operatorInstallation(stateDir, pinOperatorInstallation);
-      const state = pinStateFiles(stateDir);
+      const state = pinGlobalSettings(stateDir);
       try {
         code = await runOnboardCommand({ stateDir, files: state.files }, root.inspectSettings);
       } finally {
@@ -355,14 +383,14 @@ ensureSecureStateDir(stateDir);
 if (!plan.workingDirExplicit) {
   ensureDirExists(workingDir);
 }
-let stateFiles: ReturnType<typeof pinStateFiles>;
+let globalSettingsFiles: ReturnType<typeof pinGlobalSettings>;
 try {
   assertStateDirOutsideWorkspace(stateDir, workingDir);
-  stateFiles = pinStateFiles(stateDir);
+  globalSettingsFiles = pinGlobalSettings(stateDir);
 } catch (error) {
   handleStartupError(error);
 }
-const settingsStore = { stateDir, files: stateFiles.files };
+const settingsStore = { stateDir, files: globalSettingsFiles.files };
 
 const hasSlack = platformIsActive("slack");
 const hasTelegram = platformIsActive("telegram");
@@ -395,7 +423,7 @@ try {
   workspace = createWorkspace({
     root: workingDir,
     stateDir,
-    files: { state: stateFiles.files, chat: pinChatFiles(workingDir).files },
+    files: pinWorkspaceFiles(stateDir, workingDir, globalSettingsFiles),
   });
 } catch (error) {
   handleStartupError(error);

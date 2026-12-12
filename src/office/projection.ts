@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { officeStateRef, workspaceFiles } from "./index.js";
+import { officeFiles } from "./index.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
 import type { Office, PlatformChannelKind, WorkspaceProjection } from "./types.js";
 import * as log from "../log.js";
@@ -34,18 +34,13 @@ const CHANNEL_KINDS: readonly PlatformChannelKind[] = [
 
 export function recordPlatformChannelKind(office: Office, kind: PlatformChannelKind): void {
   if (readPlatformChannelKind(office) === kind) return;
-  workspaceFiles(office.workspace).state.writeAtomic(
-    officeStateRef(office, CHANNEL_KIND_FILE),
-    Buffer.from(kind + "\n"),
-  );
+  officeFiles(office).state.writeAtomic(CHANNEL_KIND_FILE, Buffer.from(kind + "\n"));
 }
 
 export function readPlatformChannelKind(office: Office): PlatformChannelKind | undefined {
   let raw: string | undefined;
   try {
-    const bytes = workspaceFiles(office.workspace).state.read(
-      officeStateRef(office, CHANNEL_KIND_FILE),
-    );
+    const bytes = officeFiles(office).state.read(CHANNEL_KIND_FILE);
     raw = bytes && Buffer.from(bytes).toString("utf8");
   } catch (err) {
     log.logWarning(

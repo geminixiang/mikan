@@ -203,7 +203,7 @@ function githubParticipation(workspace: Workspace, check: () => void) {
             return !row?.login || row.installation === id;
           }
           return new OfficeRegistry(stateDir, {
-            write: registryWriter(workspaceFiles(workspace).state),
+            write: registryWriter(workspaceFiles(workspace).registry),
           }).bindGithub(office, id, facts.login);
         },
       });

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import type { Office, IncomingAttachment, SavedAttachments } from "./types.js";
-import { officeStateRef, workspaceFiles } from "./index.js";
+import { officeFiles } from "./index.js";
 
 export async function saveIncomingAttachments(
   office: Office,
@@ -54,12 +54,12 @@ export function publishReceiptFiles(office: Office, files: readonly NativeFile[]
   office.ensure();
   const captured = captureReceiptFiles(office, files);
   const names = new WeakMap<ScopedAttachment, string>();
-  const { chat } = workspaceFiles(office.workspace);
+  const { chat } = officeFiles(office);
   const receipt = randomUUID();
   for (const [index, ref] of captured.refs.entries()) {
     const leaf = ref.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "file";
     const path = `${PUBLISHED_ATTACHMENT_PREFIX}${receipt}-${index}-${leaf}`;
-    chat.writeAtomic(`${office.key}/${path}`, captured.bytes(ref));
+    chat.writeAtomic(path, captured.bytes(ref));
     names.set(ref, path);
   }
   return Object.freeze({
@@ -73,10 +73,9 @@ export function publishReceiptFiles(office: Office, files: readonly NativeFile[]
 }
 
 export function captureReceiptFiles(office: Office, files: readonly NativeFile[]) {
-  const { state } = workspaceFiles(office.workspace);
+  const { state } = officeFiles(office);
   const receipt = randomUUID();
-  const stored = (leaf: string) =>
-    officeStateRef(office, [RECEIPT_STORE_DIRNAME, receipt, leaf].join("/"));
+  const stored = (leaf: string) => [RECEIPT_STORE_DIRNAME, receipt, leaf].join("/");
   const members = new WeakMap<ScopedAttachment, string>();
   const manifest = files.map((file) => {
     const id = randomUUID();

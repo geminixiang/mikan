@@ -7,6 +7,7 @@ import {
   OFFICE_LOG_FILENAME,
   OfficeRegistry,
   officeStateRefPattern,
+  officeStateSubRoot,
   REGISTRY_FILENAME,
   registryWriter,
 } from "../office/index.js";
@@ -17,47 +18,22 @@ import { SETTINGS_FILENAME } from "../settings/index.js";
 
 const pins: { close(): void }[] = [];
 afterAll(() => {
-  for (const pin of pins.splice(0)) pin.close();
+  for (const bound of pins.splice(0)) bound.close();
 });
 const SETTINGS_MAX_BYTES = 1024 * 1024;
 
+function pin(root: string, rules: Parameters<typeof bindOwnedFiles>[1], staging?: string) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const bound = bindOwnedFiles(realpathSync(root), rules, { readableByOthers: true, staging });
+  pins.push(bound);
+  return bound;
+}
+
 export function pinTestStateFiles(stateDir: string) {
-  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  const pin = bindOwnedFiles(
-    realpathSync(stateDir),
-    [
-      { ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: 16 * 1024 * 1024 },
-      { ref: SETTINGS_FILENAME, modes: ["read", "writeAtomic"], maxBytes: SETTINGS_MAX_BYTES },
-      {
-        ref: officeStateRefPattern(SETTINGS_FILENAME),
-        modes: ["read", "writeAtomic"],
-        maxBytes: SETTINGS_MAX_BYTES,
-      },
-      {
-        ref: officeStateRefPattern(CHANNEL_KIND_FILE),
-        modes: ["read", "writeAtomic"],
-        maxBytes: 64,
-      },
-      {
-        ref: officeStateRefPattern("events/*.json"),
-        modes: ["writeAtomic"],
-        maxBytes: 1024 * 1024 * 1024,
-      },
-      {
-        ref: officeStateRefPattern(JOB_JOURNAL_FILENAME),
-        modes: ["writeAtomic"],
-        maxBytes: 16 * 1024 * 1024,
-      },
-      {
-        ref: officeStateRefPattern([RECEIPT_STORE_DIRNAME, "*", "*"].join("/")),
-        modes: ["read", "writeAtomic"],
-        maxBytes: 1024 * 1024 * 1024,
-      },
-    ],
-    { readableByOthers: true },
-  );
-  pins.push(pin);
-  return pin.files;
+  return pin(stateDir, [
+    { ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: 16 * 1024 * 1024 },
+    { ref: SETTINGS_FILENAME, modes: ["read", "writeAtomic"], maxBytes: SETTINGS_MAX_BYTES },
+  ]).files;
 }
 
 function publicationStaging(root: string) {
@@ -68,8 +44,8 @@ function publicationStaging(root: string) {
 
 export function createWorkspace(options: { root: string; stateDir: string }) {
   mkdirSync(options.root, { recursive: true, mode: 0o700 });
-  const chat = bindOwnedFiles(
-    realpathSync(options.root),
+  const chat = pin(
+    options.root,
     [
       { ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 },
       {
@@ -79,12 +55,40 @@ export function createWorkspace(options: { root: string; stateDir: string }) {
         createOnly: true,
       },
     ],
-    { readableByOthers: true, staging: publicationStaging(options.root) },
+    publicationStaging(options.root),
   );
-  pins.push(chat);
+  const offices = pin(options.stateDir, [
+    {
+      ref: officeStateRefPattern(SETTINGS_FILENAME),
+      modes: ["read", "writeAtomic"],
+      maxBytes: SETTINGS_MAX_BYTES,
+    },
+    { ref: officeStateRefPattern(CHANNEL_KIND_FILE), modes: ["read", "writeAtomic"], maxBytes: 64 },
+    {
+      ref: officeStateRefPattern("events/*.json"),
+      modes: ["writeAtomic"],
+      maxBytes: 1024 * 1024 * 1024,
+    },
+    {
+      ref: officeStateRefPattern(JOB_JOURNAL_FILENAME),
+      modes: ["writeAtomic"],
+      maxBytes: 16 * 1024 * 1024,
+    },
+    {
+      ref: officeStateRefPattern([RECEIPT_STORE_DIRNAME, "*", "*"].join("/")),
+      modes: ["read", "writeAtomic"],
+      maxBytes: 1024 * 1024 * 1024,
+    },
+  ]);
+  const operator = pinTestStateFiles(options.stateDir);
   return createBoundWorkspace({
     ...options,
-    files: { state: pinTestStateFiles(options.stateDir), chat: chat.files },
+    files: {
+      registry: operator,
+      globalSettings: operator,
+      officeState: (key) => offices.narrow(officeStateSubRoot(key)),
+      officeChat: (key) => chat.narrow(key),
+    },
   });
 }
 
@@ -100,7 +104,15 @@ const unbound = () => {
 };
 export function layoutWorkspace(options: { root: string; stateDir: string }) {
   const files = { read: unbound, writeAtomic: unbound, append: unbound };
-  return createBoundWorkspace({ ...options, files: { state: files, chat: files } });
+  return createBoundWorkspace({
+    ...options,
+    files: {
+      registry: files,
+      globalSettings: files,
+      officeState: () => files,
+      officeChat: () => files,
+    },
+  });
 }
 
 export function settingsStore(stateDir: string) {
