@@ -14,9 +14,20 @@ function routeKey(platform: string, installation: string) {
 
 export function fileOutbox(db: DatabaseSync, closed: () => boolean) {
   db.exec(
-    `CREATE TABLE IF NOT EXISTS file_replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,target TEXT NOT NULL,filename TEXT NOT NULL,title TEXT,content BLOB,status TEXT NOT NULL CHECK(status IN ('pending','unknown','acknowledged')));
+    `CREATE TABLE IF NOT EXISTS file_replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,target TEXT NOT NULL,filename TEXT NOT NULL,title TEXT,content BLOB,digest TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','unknown','acknowledged')));
      CREATE INDEX IF NOT EXISTS pending_file_replies ON file_replies(platform,installation) WHERE status='pending';`,
   );
+  // Prototype rows cannot be attributed to a work/task: their IDs hashed the payload.
+  if (
+    !db
+      .prepare("PRAGMA table_info(file_replies)")
+      .all()
+      .some((col) => col.name === "digest")
+  )
+    db.exec("ALTER TABLE file_replies ADD COLUMN digest TEXT");
+  const legacyDeliveries = db
+    .prepare("SELECT 1 FROM file_replies WHERE digest IS NULL LIMIT 1")
+    .get();
   const routes = new Map<string, FileTransport>();
   async function send(id: string) {
     const row = db.prepare("SELECT * FROM file_replies WHERE id=?").get(id);
@@ -77,8 +88,11 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean) {
       target: FileTarget,
       content: Uint8Array,
       filename: string,
-      title?: string,
+      title: string | undefined,
+      task: number,
     ) {
+      if (!work || !Number.isSafeInteger(task) || task <= 0)
+        throw Error("Missing durable file identity");
       validateAttachment(content, filename);
       if (closed()) throw Error("File outbox closed");
       const { platform, installation, office, thread, peer, occurrence, kind } = target;
@@ -91,13 +105,18 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean) {
         occurrence,
         kind,
       });
-      const id = createHash("sha256")
-        .update(JSON.stringify([work, dest, filename, title]))
+      const id = JSON.stringify([work, task]);
+      const digest = createHash("sha256")
+        .update(JSON.stringify([filename, title]))
         .update(content)
         .digest("hex");
+      if (legacyDeliveries) throw Error("Legacy file deliveries require reconciliation");
       db.prepare(
-        "INSERT INTO file_replies VALUES(?,?,?,?,?,?,?,'pending') ON CONFLICT(id) DO NOTHING",
-      ).run(id, target.platform, target.installation, dest, filename, title ?? null, content);
+        "INSERT INTO file_replies(id,platform,installation,target,filename,title,content,digest,status) VALUES(?,?,?,?,?,?,?,?,'pending') ON CONFLICT(id) DO NOTHING",
+      ).run(id, platform, installation, dest, filename, title ?? null, content, digest);
+      const prior = db.prepare("SELECT target,digest FROM file_replies WHERE id=?").get(id);
+      if (prior?.target !== dest || prior.digest !== digest)
+        throw Error("File effect changed on replay");
       await send(id);
     },
   };

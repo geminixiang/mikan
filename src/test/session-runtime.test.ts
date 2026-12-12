@@ -494,8 +494,8 @@ describe("ConversationRuntime handleEvent", () => {
     });
     vi.mocked(runner.run).mockImplementation(async (_message, sink) => {
       expect(sink).not.toHaveProperty("uploadFile");
-      await expect(sink.attachBytes(new Uint8Array(), "../outside", "x")).rejects.toThrow();
-      await sink.attachBytes(Buffer.from("payload"), "report.txt", "Report");
+      await expect(sink.attachBytes(new Uint8Array(), "../outside", "x", 1)).rejects.toThrow();
+      await sink.attachBytes(Buffer.from("payload"), "report.txt", "Report", 1);
       return { stopReason: "stop" };
     });
     const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });

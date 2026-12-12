@@ -140,7 +140,12 @@ export type SubmitSessionTurn = (
       text: string,
       options?: Pick<ReplaceResponseOptions, "final" | "suggestions">,
     ): Promise<void>;
-    attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
+    attachBytes(
+      content: Uint8Array,
+      filename: string,
+      title: string | undefined,
+      task: number,
+    ): Promise<void>;
     eventSessionLink?: () => string;
   },
   display: Pick<

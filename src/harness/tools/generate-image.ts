@@ -40,9 +40,11 @@ interface CreateGenerateImageToolOptions {
 
 export function createGenerateImageTool(options: CreateGenerateImageToolOptions): {
   tool: ToolRegistration<typeof schema>;
-  setUploadFunction: (fn: (content: Uint8Array, name: string) => Promise<void>) => void;
+  setUploadFunction: (
+    fn: (content: Uint8Array, name: string, task: number) => Promise<void>,
+  ) => void;
 } {
-  let uploadFn: ((content: Uint8Array, name: string) => Promise<void>) | null = null;
+  let uploadFn: ((content: Uint8Array, name: string, task: number) => Promise<void>) | null = null;
 
   return {
     tool: {
@@ -50,7 +52,7 @@ export function createGenerateImageTool(options: CreateGenerateImageToolOptions)
       description:
         "Generate an image with the configured model provider and attach it to the response.",
       parameters: schema,
-      execute: async (params, _api, { abortSignal: signal }) => {
+      execute: async (params, api, { abortSignal: signal }) => {
         const send = uploadFn;
         if (!send) throw new Error("Upload function not configured");
         if (!options.model.baseUrl)
@@ -91,7 +93,7 @@ export function createGenerateImageTool(options: CreateGenerateImageToolOptions)
         const filePath = join(options.outputDir, fileName);
         const image = Buffer.from(encoded, "base64");
         await writeFile(filePath, image, { flag: "wx", mode: 0o600 });
-        await send(image, fileName);
+        await send(image, fileName, api.taskId);
 
         return {
           output: [{ type: "text" as const, text: `Generated and attached image: ${fileName}` }],

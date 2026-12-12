@@ -913,9 +913,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
   private fileSender(work: string | undefined, target: FileTarget): ReceiptRun["attachBytes"] {
     const file = this.options.file;
-    return async (bytes, name, title) => {
+    return async (bytes, name, title, task) => {
       if (!work || !file) throw Error("No admitted file destination");
-      await file(work, target, bytes, name, title);
+      await file(work, target, bytes, name, title, task);
     };
   }
 

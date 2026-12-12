@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, vi } from "vitest";
+import { fileOutbox } from "../runtime/file-outbox.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
@@ -16,6 +17,39 @@ const target = {
   occurrence: "2",
   thread: "1",
 };
+test("prototype rows drain only from pending and block new unidentified replays", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(
+      "CREATE TABLE file_replies(id TEXT PRIMARY KEY,platform TEXT,installation TEXT,target TEXT,filename TEXT,title TEXT,content BLOB,status TEXT)",
+    );
+    for (const status of ["pending", "unknown", "acknowledged"]) {
+      db.prepare("INSERT INTO file_replies VALUES(?,?,?,?,?,?,?,?)").run(
+        status,
+        target.platform,
+        target.installation,
+        JSON.stringify(target),
+        "old.txt",
+        null,
+        Buffer.from("old"),
+        status,
+      );
+    }
+    const files = fileOutbox(db, () => false),
+      upload = vi.fn(async () => {});
+    const native = { ...target, locateFile: async () => upload };
+    files.connect(native);
+    await files.retry(native, () => {});
+    await files.retry(native, () => {});
+    await expect(
+      files.enqueue("work", target, Buffer.from("new"), "new.txt", undefined, 1),
+    ).rejects.toThrow(/reconciliation/);
+    expect(upload).toHaveBeenCalledTimes(1);
+  } finally {
+    db.close();
+  }
+});
+
 test("upgrade drains the original pending text and only undispatched files; acknowledged and uncertain uploads survive restart", async ({
   onTestFinished,
 }) => {
@@ -33,7 +67,8 @@ test("upgrade drains the original pending text and only undispatched files; ackn
     rmSync(root, { force: true, recursive: true });
   });
   const bytes = Buffer.from("id,value\n1,clean\n");
-  const enqueue = (name: string) => journal.file("work", target, bytes, name);
+  const enqueue = (task: number, name: string) =>
+    journal.file("work", target, bytes, name, undefined, task);
   let installation = "other-team",
     peer = "U1",
     interrupt = false;
@@ -62,8 +97,8 @@ test("upgrade drains the original pending text and only undispatched files; ackn
     });
     return journal.connectOutbox(slack.recovery);
   }
-  await expect(enqueue("../escape")).rejects.toThrow("Invalid turn attachment");
-  await expect(enqueue("cleaned.csv")).rejects.toThrow(/pending/);
+  await expect(enqueue(1, "../escape")).rejects.toThrow("Invalid turn attachment");
+  await expect(enqueue(1, "cleaned.csv")).rejects.toThrow(/pending/);
   await (await connect()).retry();
   installation = "team";
   peer = "foreign";
@@ -85,7 +120,7 @@ test("upgrade drains the original pending text and only undispatched files; ackn
     }),
   );
   interrupt = true;
-  await expect(enqueue("unknown.csv")).rejects.toMatchObject({
+  await expect(enqueue(2, "unknown.csv")).rejects.toMatchObject({
     message: "Upload outcome unknown; not retrying",
   });
   await second.retry();
@@ -93,13 +128,14 @@ test("upgrade drains the original pending text and only undispatched files; ackn
     journal.close(); // Receiver accepted the bytes; the process exits before recording the ack.
     return { ok: true, files: [{ ok: true, files: [{ id: "F2" }] }] };
   });
-  await expect(enqueue("crash.csv")).rejects.toThrow(/outcome unknown/);
+  await expect(enqueue(3, "crash.csv")).rejects.toThrow(/outcome unknown/);
   journal = boot();
   interrupt = false;
   await (await connect()).retry();
-  await enqueue("cleaned.csv");
-  await expect(enqueue("unknown.csv")).rejects.toThrow(/outcome unknown/);
-  await expect(enqueue("crash.csv")).rejects.toThrow(/outcome unknown/);
+  await enqueue(1, "cleaned.csv");
+  await expect(enqueue(2, "unknown.csv")).rejects.toThrow(/outcome unknown/);
+  await expect(enqueue(3, "crash.csv")).rejects.toThrow(/outcome unknown/);
+  await expect(enqueue(NaN, "unowned.csv")).rejects.toThrow(/identity/);
   expect(uploads).toHaveBeenCalledTimes(3);
   expect(post).toHaveBeenCalledTimes(1);
 });

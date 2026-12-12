@@ -236,7 +236,7 @@ function receiptFileSender(
   current: () => boolean,
   file: JournalOperations["file"],
 ) {
-  return (content: Uint8Array, filename: string, title?: string) => {
+  return (content: Uint8Array, filename: string, title: string | undefined, task: number) => {
     if (!current()) throw Error("Inactive file delivery");
     return file(
       anchor.workId,
@@ -244,6 +244,7 @@ function receiptFileSender(
       content,
       filename,
       title,
+      task,
     );
   };
 }

@@ -96,7 +96,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
           const payload = await buildPromptPayload(message);
           const path = payload.userMessage.match(/<attachments>\n([^\n]+)\n<\/attachments>/)?.[1];
           if (!path) throw new Error("missing prompt file");
-          await responder.attachBytes(Buffer.from(message.text), "cleaned.csv");
+          await responder.attachBytes(Buffer.from(message.text), "cleaned.csv", undefined, 1);
           await responder.respond(
             message.text + ":" + readFileSync(join(workspace.office(address).dir, path), "utf8"),
           );

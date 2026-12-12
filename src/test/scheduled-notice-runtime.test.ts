@@ -78,7 +78,7 @@ test("the scheduler runs its stored occurrence and replies through the original 
       syncChatHistory: async () => {},
       run: async (message, responder) => {
         messages.push(message);
-        await responder.attachBytes(Buffer.from("clean"), "cleaned.csv");
+        await responder.attachBytes(Buffer.from("clean"), "cleaned.csv", undefined, 1);
         await responder.respond("done");
         return { stopReason: "stop" };
       },

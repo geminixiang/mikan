@@ -1,3 +1,6 @@
+import { DatabaseSync } from "node:sqlite";
+import { fileOutbox } from "../runtime/file-outbox.js";
+import { createAttachTool } from "../harness/tools/attach.js";
 import { mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -421,6 +424,95 @@ test("a run interrupted by a close continues in the same turn after reopening", 
   expect(seen.match(/long work/g)).toHaveLength(1);
   expect(session.getLastRunStats().status).toBe("completed");
   expect((await SessionStore.inspectExecution(env.office, "C123:1.000001")).open).toBe(false);
+});
+
+test("a resumed Pi task cannot upload regenerated content after a lost ACK", async () => {
+  const { office, wrap, faux } = setup();
+  const key = "C123:1.000001",
+    work = "admitted-work";
+  const target = {
+    platform: "slack",
+    installation: "team",
+    office: "C123",
+    thread: null,
+    kind: "shared" as const,
+    peer: "shared",
+    occurrence: "1",
+  };
+  const upload = vi.fn(async () => {}).mockRejectedValueOnce(Error("lost ACK"));
+  let markAttempted!: () => void;
+  const attempted = new Promise<void>((resolve) => {
+    markAttempted = resolve;
+  });
+  const outcomes: string[] = [];
+  function boot(recovered: boolean) {
+    const db = new DatabaseSync(join(dir, "files.sqlite"));
+    const files = fileOutbox(db, () => false);
+    files.connect({ ...target, locateFile: async () => upload });
+    const { tool, setUploadFunction } = createAttachTool();
+    const version = recovered ? "regenerated" : "first";
+    setUploadFunction((_path, title, task) =>
+      files.enqueue(work, target, Buffer.from(version), "report.txt", title, task),
+    );
+    // Force Pi to exercise its same-task restart path. Production attach does not request replay.
+    const replayable: typeof tool = {
+      ...tool,
+      replay: "safe",
+      execute: async (args, api, ctx) => {
+        try {
+          return await tool.execute({ ...args, title: version }, api, ctx);
+        } catch (error) {
+          outcomes.push(String(error));
+          if (!recovered) {
+            markAttempted();
+            await new Promise<void>((resolve) =>
+              ctx.abortSignal?.addEventListener("abort", () => resolve(), { once: true }),
+            );
+          }
+          throw error;
+        }
+      },
+    };
+    return { db, tools: [replayable] };
+  }
+  const call = () =>
+    fauxAssistantMessage(fauxToolCall("attach", { path: "report.txt", label: "share" }), {
+      stopReason: "toolUse",
+    });
+  let session = await SessionStore.open(office, key),
+    fixture = boot(false);
+  try {
+    faux.setResponses([call()]);
+    const run = wrap(session)
+      .prompt("share", { tools: fixture.tools, requestId: work })
+      .catch(() => undefined);
+    await attempted;
+    await session.close();
+    await run;
+    fixture.db.close();
+    fixture = boot(true);
+    await SessionStore.continueInterrupted(office);
+    session = await SessionStore.open(office, key);
+    let countAfterReplay: number | undefined;
+    faux.setResponses([
+      () => {
+        countAfterReplay = upload.mock.calls.length;
+        return call();
+      },
+      call(),
+      fauxAssistantMessage("done"),
+    ]);
+    await wrap(session).continueInterrupted({ tools: fixture.tools });
+    expect(outcomes).toEqual([
+      expect.stringContaining("outcome unknown"),
+      expect.stringContaining("changed on replay"),
+    ]);
+    expect(countAfterReplay).toBe(1);
+    expect(upload).toHaveBeenCalledTimes(3);
+  } finally {
+    await session.close();
+    fixture.db.close();
+  }
 });
 
 test("every interrupted run of an office continues, even when another session sends first", async () => {
