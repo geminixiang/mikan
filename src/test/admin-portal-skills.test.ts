@@ -4,11 +4,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -27,7 +28,8 @@ let server: Server;
 let origin: string;
 let token: string;
 
-import { portalSettingsView } from "../office/portal-view.js";
+import { mutateOfficeSkill } from "../infrastructure/skill-tree.js";
+import { portalOfficeAccess } from "../office/portal-view.js";
 function startServer(services: AdminServices): Promise<{ server: Server; origin: string }> {
   const instance = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -80,7 +82,7 @@ async function post<T = ErrorBody>(path: string, body: object): Promise<JsonResp
 }
 
 beforeEach(async () => {
-  base = mkdtempSync(join(tmpdir(), "mikan-admin-skills-"));
+  base = mkdtempSync(join(realpathSync(homedir()), ".mikan-admin-skills-"));
   const stateDir = join(base, "state");
   workspaceDir = join(base, "workspace");
   mkdirSync(stateDir, { recursive: true });
@@ -94,7 +96,7 @@ beforeEach(async () => {
     conversationId: CONVERSATION_ID,
   }).token;
   const started = await startServer({
-    readOffice: portalSettingsView(workspace, (bearer) => adminTokenStore.peek(bearer)),
+    ...portalOfficeAccess(workspace, (bearer) => adminTokenStore.peek(bearer), mutateOfficeSkill),
     adminTokenStore,
     workspace,
   });
@@ -378,6 +380,28 @@ describe("Admin skills mutation API", () => {
     });
     expect(response.status).toBe(400);
   });
+
+  test.each(["save", "delete"])(
+    "%s refuses a replaced office ancestor and preserves the outside skill",
+    async (action) => {
+      const office = join(workspaceDir, officeKey(ADDRESS));
+      const outside = join(base, "outside");
+      writeSkill(join(outside, "skills"), "sample", "sample");
+      const file = join(outside, "skills", "sample", "SKILL.md");
+      const before = readFileSync(file);
+      rmSync(office, { recursive: true });
+      symlinkSync(outside, office);
+      const response = await post("/admin/api/skills/mutate", {
+        action,
+        source: "conversation",
+        directory: "sample",
+        description: "updated",
+        content: "changed",
+      });
+      expect(response.status).toBe(500);
+      expect(readFileSync(file)).toEqual(before);
+    },
+  );
 
   test("refuses to write through a symlinked skill directory", async () => {
     const skillsDir = join(workspaceDir, officeKey(ADDRESS), "skills");

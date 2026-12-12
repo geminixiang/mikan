@@ -1,16 +1,7 @@
 import { validateEventFilename } from "../../../events/index.js";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, join, matchesGlob, resolve as pathResolve, sep as pathSep } from "node:path";
-import { atomicWritePrivateFile } from "../../../file-guards.js";
 import { formatSkillsForPrompt, loadOfficeSkills, validateSkill } from "../../../harness/skills.js";
 import { SessionStore } from "../../../sessions/session-store.js";
 import type { EventStore } from "../../../events/types.js";
@@ -725,12 +716,6 @@ async function serveSkillMutation(
     jsonRes(res, 403, { error: "Office skills only" });
     return;
   }
-  const resolved = { root: office.skillsDir, source: "conversation" };
-  if ("error" in resolved) {
-    jsonRes(res, 400, { error: resolved.error });
-    return;
-  }
-
   const directory = typeof body.directory === "string" ? body.directory.trim() : "";
   if (!directory || !SKILL_DIRECTORY_PATTERN.test(directory)) {
     jsonRes(res, 400, {
@@ -738,24 +723,16 @@ async function serveSkillMutation(
     });
     return;
   }
-  const safe = safeJoinUnderRoot(resolved.root, directory);
-  if (safe.error) {
-    jsonRes(res, 400, { error: safe.error });
-    return;
-  }
-
   if (action === "delete") {
-    if (!existsSync(join(safe.absolute, "SKILL.md"))) {
-      jsonRes(res, 404, { error: "Skill not found" });
-      return;
-    }
     try {
-      rmSync(safe.absolute, { recursive: true, force: true });
+      if (!services.mutateSkill(token.token, directory, { action })) {
+        jsonRes(res, 404, { error: "Skill not found" });
+        return;
+      }
+      jsonRes(res, 200, { ok: true });
     } catch (err) {
       jsonRes(res, 500, { error: errorMessage(err) });
-      return;
     }
-    jsonRes(res, 200, { ok: true });
     return;
   }
 
@@ -773,19 +750,18 @@ async function serveSkillMutation(
   }
 
   try {
-    if (existsSync(safe.absolute) && lstatSync(safe.absolute).isSymbolicLink()) {
-      throw new Error("Refusing to write through a symlinked skill directory");
-    }
-    mkdirSync(safe.absolute, { recursive: true });
     const frontmatter = ["---", `name: ${name}`, `description: ${description}`, "---", ""].join(
       "\n",
     );
-    atomicWritePrivateFile(join(safe.absolute, "SKILL.md"), frontmatter + content.trim() + "\n");
+    services.mutateSkill(token.token, directory, {
+      action,
+      content: frontmatter + content.trim() + "\n",
+    });
   } catch (err) {
     jsonRes(res, 500, { error: errorMessage(err) });
     return;
   }
-  jsonRes(res, 200, { ok: true, name, directory, source: resolved.source });
+  jsonRes(res, 200, { ok: true, name, directory, source: "conversation" });
 }
 
 export async function listOfficeEvents(store: EventStore): Promise<EventSummary[]> {

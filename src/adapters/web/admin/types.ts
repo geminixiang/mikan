@@ -16,6 +16,11 @@ export interface AdminRuntimeBridge extends RunnerCacheControl, GlobalRunnerCach
 }
 
 export interface AdminServices {
+  mutateSkill: (
+    bearer: string,
+    directory: string,
+    change: { action: "save"; content: string } | { action: "delete" },
+  ) => boolean;
   readOffice: (bearer: string) => {
     provider?: string;
     model?: string;

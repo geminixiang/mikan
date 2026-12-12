@@ -85,7 +85,8 @@ import { personalToolInvocations } from "./sessions/session-store.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
-import { portalSettingsView } from "./office/portal-view.js";
+import { mutateOfficeSkill } from "./infrastructure/skill-tree.js";
+import { portalOfficeAccess } from "./office/portal-view.js";
 import { operatorInstallation } from "./office/operator-view.js";
 import { bindOperatorList } from "./office/operator-view.js";
 import { runOfficeCommand } from "./cli/office.js";
@@ -735,7 +736,11 @@ const webServer = LINK_PORT
       sessionViewInteractive: { connectPublic: connectViewer, handler, botsByPlatform, runEvents },
       desktop: desktop ? { tokenStore: desktopTokenStore, desktop } : undefined,
       adminOptions: {
-        readOffice: portalSettingsView(workspace, (bearer) => adminTokenStore.peek(bearer)),
+        ...portalOfficeAccess(
+          workspace,
+          (bearer) => adminTokenStore.peek(bearer),
+          mutateOfficeSkill,
+        ),
         adminTokenStore,
         workspace,
         runtime: handler,
