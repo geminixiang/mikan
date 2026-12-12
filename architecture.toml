@@ -435,6 +435,16 @@ witness = "`office/types.ts:9–47`; `office/projection.ts:77`; `office-layout.t
 tests = ["src/test/office-layout.test.ts"]
 
 [[concepts]]
+id = "office-session-storage"
+name = "sessionStorage"
+owner = "office"
+meaning = "Session storage for the admitted office and current work only. The holder receives no state path, file selector or authority to open another office."
+contract = ["src/office/types.ts#BoundSessionStorage"]
+consumers = ["run"]
+witness = "`office/scope.ts`; `sessions/session-store.ts`; `session-store.test.ts`"
+tests = ["src/test/session-store.test.ts", "src/test/run-interruption-journal.test.ts"]
+
+[[concepts]]
 id = "office-workspace-projection"
 name = "workspaceProjection"
 owner = "office"

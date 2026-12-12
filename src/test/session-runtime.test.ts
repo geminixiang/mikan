@@ -17,6 +17,7 @@ import type {
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
+import { admittedResetRuntime } from "./fixtures/admitted-reset.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { createSlackAdapters } from "../adapters/slack/context.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
@@ -56,15 +57,22 @@ interface MakeRuntimeOptions {
   runnerFactory?: RunnerFactory;
 }
 
-function makeRuntime(options: MakeRuntimeOptions = {}) {
+function makeRuntimeOptions(options: MakeRuntimeOptions = {}) {
   const stateDir = join(workingDir, "state");
   const workspace = createWorkspace({ root: workingDir, stateDir });
-  return createConversationRuntime({
+  return {
     workspace,
     ...runtimeServices(stateDir),
     runnerFactory: options.runnerFactory ?? localRunnerFactory,
     models: options.models ?? MikanModels.create({ modelsJsonPath: join(stateDir, "models.json") }),
-  });
+  };
+}
+
+function makeRuntime(options: MakeRuntimeOptions = {}) {
+  return createConversationRuntime(makeRuntimeOptions(options));
+}
+function admittedRuntime(options: MakeRuntimeOptions = {}) {
+  return admittedResetRuntime(makeRuntimeOptions(options), bot, makeResponder());
 }
 
 function fakeRunnerFactory(runner: PiAgentWrapper) {
@@ -177,26 +185,34 @@ function fakeRunner(): PiAgentWrapper {
   };
 }
 
-function newCommandOptions() {
-  return {
-    bot,
-    message: {
-      address: testAddress,
-      id: "memory:C123",
-      sessionKey: "C123",
-      conversationKind: "direct" as const,
-      userId: "U1",
-      userName: "alice",
-      text: "/new",
-    },
-  };
-}
-
 async function sessionText(key: string): Promise<string> {
   return JSON.stringify(await (await SessionStore.inspect(office, key))?.getEntries());
 }
 
 describe("ConversationRuntime handleEvent", () => {
+  test("a channel /new commit cannot take another office or sibling session", async () => {
+    const { channelCommit } = await admittedRuntime();
+    await createSession();
+    const foreign = channelCommit("C456");
+    await Reflect.apply(foreign, undefined, [testAddress]);
+    expect(bot.postMessage).not.toHaveBeenCalled();
+    await foreign();
+    expect(bot.postMessage).toHaveBeenCalledWith("C456", expect.stringContaining("reset"));
+    expect(await resetCount()).toBe(0);
+    const thread = channelCommit("C123", "1000.1");
+    await Reflect.apply(thread, undefined, ["C123"]);
+    await thread();
+    expect(await resetCount("C123:1000.1")).toBe(1);
+    expect(await resetCount()).toBe(0);
+  });
+
+  test("an unadmitted /new cannot reset another office's session", async () => {
+    const runtime = makeRuntime();
+    await createSession();
+    expect(runtime).not.toHaveProperty("handleNewCommand");
+    expect(await resetCount()).toBe(0);
+  });
+
   test("single-flights concurrent runner creation for one runtime key", async () => {
     const runner = fakeRunner();
     let releaseCreate!: () => void;
@@ -483,9 +499,7 @@ describe("ConversationRuntime lifecycle", () => {
     event.text = "/new";
     context.message.conversationKind = "direct";
     context.message.text = "/new";
-
     await runtime.handleEvent(event, bot, context);
-
     expect(await resetCount()).toBe(0);
     expect(bot.postMessage).not.toHaveBeenCalledWith(
       "C123",
@@ -501,12 +515,14 @@ describe("ConversationRuntime lifecycle", () => {
       await runGate;
       return { stopReason: "stop" };
     });
-    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    const { runtime, channelReset } = await admittedRuntime({
+      runnerFactory: fakeRunnerFactory(runner),
+    });
     const { event, context } = makeEventAndContext("1000.2");
     const run = runtime.handleEvent(event, bot, context);
     await vi.waitFor(() => expect(runner.run).toHaveBeenCalledOnce());
 
-    const reset = runtime.handleNewCommand(newCommandOptions());
+    const reset = channelReset();
     await vi.waitFor(() => expect(runner.abort).toHaveBeenCalledOnce());
 
     expect(await resetCount()).toBe(0);
@@ -626,13 +642,15 @@ describe("ConversationRuntime lifecycle", () => {
 
   test("new creates a clean session immediately without changing memory", async () => {
     const runner = fakeRunner();
-    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    const { runtime, dmReset } = await admittedRuntime({
+      runnerFactory: fakeRunnerFactory(runner),
+    });
     const materialize = makeEventAndContext("2");
     await runtime.handleEvent(materialize.event, bot, materialize.context);
     const memoryPath = join(conversationDir, "MEMORY.md");
     writeFileSync(memoryPath, "stable anchor\n");
 
-    await runtime.handleNewCommand(newCommandOptions());
+    await dmReset();
 
     expect(await resetCount()).toBe(1);
     expect(readFileSync(memoryPath, "utf-8")).toBe("stable anchor\n");
@@ -644,9 +662,9 @@ describe("ConversationRuntime lifecycle", () => {
   });
 
   test("new can reset an unmaterialized session without creating a runner", async () => {
-    const runtime = makeRuntime();
+    const { runtime, channelReset } = await admittedRuntime();
 
-    await runtime.handleNewCommand(newCommandOptions());
+    await channelReset();
 
     expect(await resetCount()).toBe(1);
     expect(runtime.getRunningSessions()).toEqual([]);
@@ -709,10 +727,10 @@ describe("ConversationRuntime lifecycle", () => {
 
   test("new resets an idle session immediately", async () => {
     const { models } = createFauxModels();
-    const runtime = makeRuntime({ models });
+    const { dmReset } = await admittedRuntime({ models });
     await createSession();
 
-    await runtime.handleNewCommand(newCommandOptions());
+    await dmReset();
 
     await vi.waitFor(() => {
       expect(bot.postMessage).toHaveBeenCalledWith(
@@ -732,7 +750,7 @@ describe("ConversationRuntime lifecycle", () => {
       return { stopReason: "stop" };
     });
     const topLevelRunner = fakeRunner();
-    const runtime = makeRuntime({
+    const { runtime, channelReset } = await admittedRuntime({
       runnerFactory: vi.fn<RunnerFactory>(async (options) =>
         options.sessionKey === "C123" ? topLevelRunner : threadRunner,
       ),
@@ -747,7 +765,7 @@ describe("ConversationRuntime lifecycle", () => {
     const threadRun = runtime.handleEvent(thread.event, bot, thread.context);
     await vi.waitFor(() => expect(threadRunner.run).toHaveBeenCalledOnce());
 
-    await runtime.handleNewCommand(newCommandOptions());
+    await channelReset();
     const next = makeEventAndContext("1000.6");
     await runtime.handleEvent(next.event, bot, next.context);
 

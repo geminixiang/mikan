@@ -2,14 +2,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect } from "vitest";
-import { connectOfficeRecords, type OfficeScope } from "../office/scope.js";
+import { installSessionStorage, SessionStore } from "../sessions/session-store.js";
+import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
 test.each(["job", "schedule"])(
   "%s registration after parent exit opens only its child office",
   async (kind) => {
     const root = mkdtempSync(join(tmpdir(), "mikan-registered-office-"));
-    const journal = startTurnJournal(join(root, "run.sqlite"), connectOfficeRecords);
+    const journal = startTurnJournal(
+      join(root, "run.sqlite"),
+      storedOfficeRecords(root, installSessionStorage),
+    );
     try {
       for (const id of ["a", "b"]) {
         const parent = journal.start({
@@ -28,7 +32,7 @@ test.each(["job", "schedule"])(
           expect(completion.complete({ status: "exited", exitCode: 0 })).toBe(true);
         } else {
           parent.registerOnce({
-            text: "check inventory",
+            text: "/new",
             at: new Date(Date.now() - 1000).toISOString(),
           });
           parent.settle();
@@ -57,6 +61,9 @@ test.each(["job", "schedule"])(
       try {
         await b!.withOffice((scope) => {
           expect(scope.officeView().address.conversationId).toBe("dm-b");
+          expect(() => SessionStore.bindReset(scope.sessionStorage(), "dm-b")).toThrow(
+            "No reset admission",
+          );
           expect(Reflect.ownKeys(scope.workspaceProjection())).toEqual([]);
           expect(() => foreign.officeView()).toThrow();
           expect(() => foreign.workspaceProjection()).toThrow();

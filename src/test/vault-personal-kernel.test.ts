@@ -343,9 +343,7 @@ test("a retained action checks the executing task before claiming even an inert 
     };
     await a.configure(agent, context);
     await b.configure(agent, context);
-    const registered = await SessionStore.engineRegistration(office, "dm-one");
-    expect(registered).toBeDefined();
-    expect(f.work.attachEngine(registered!.instance, registered!.conversation)).toBe(true);
+    expect(f.work.attachEngine(aStore.getSessionId(), a.id)).toBe(true);
     const first = await a.submit(
       { type: "input", requestId: f.work.workId, content: "probe" },
       context,
@@ -395,8 +393,7 @@ test("only the matching engine submission reaches OC through the pinned action r
       { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools: [tool] },
       context,
     );
-    const reg = await SessionStore.engineRegistration(office, "dm-one");
-    expect(f.work.attachEngine(reg!.instance, reg!.conversation)).toBe(true);
+    expect(f.work.attachEngine(store.getSessionId(), conversation.id)).toBe(true);
     for (const [requestId, count] of [
       ["wrong", 0],
       [f.work.workId, 1],

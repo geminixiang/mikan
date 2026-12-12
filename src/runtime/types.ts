@@ -44,8 +44,10 @@ interface LiveSource<H> {
     | undefined;
 }
 export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
-import type { BoundSessionStorage, OfficeView, WorkspaceProjection } from "../office/scope.js";
+import type { BoundSessionStorage } from "../office/types.js";
+import type { OfficeView, WorkspaceProjection } from "../office/scope.js";
 export interface ReceiptRun {
+  sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;
   sessionStorage(): BoundSessionStorage;

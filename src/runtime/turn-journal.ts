@@ -6,12 +6,15 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-type OfficeScope = Pick<ReceiptRun, "officeView" | "workspaceProjection">;
+type OfficeScope = Pick<ReceiptRun, "officeView" | "workspaceProjection" | "sessionStorage">;
 type EnterOffice = <T>(
   record: BoundHostRecord,
   consume: (scope: OfficeScope) => T,
 ) => Promise<Awaited<T>>;
-type ConnectOffice = (lookup: (record: BoundHostRecord) => HostFacts | undefined) => EnterOffice;
+type OfficeRecordFacts = HostFacts & { sessionKey: string; resetKey?: string };
+type ConnectOffice = (
+  lookup: (record: BoundHostRecord) => OfficeRecordFacts | undefined,
+) => EnterOffice;
 import type { BoundHostRecord, HostFacts } from "../identity/types.js";
 
 const nonempty = Type.String({ minLength: 1 });
@@ -109,7 +112,7 @@ export function startTurnJournal<H>(
       throw error;
     }
   }
-  const records = new WeakMap<BoundHostRecord, () => HostFacts | undefined>();
+  const records = new WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>();
   const bind = bindTurn(
     { db, epoch, isClosed: () => closed, transaction },
     records,
@@ -152,10 +155,10 @@ function replyDestination(db: DatabaseSync, anchor: Anchor) {
 }
 function bindTurn(
   { db, epoch, isClosed, transaction }: JournalContext,
-  records: WeakMap<BoundHostRecord, () => HostFacts | undefined>,
+  records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
 ) {
-  return (anchor: Anchor, fence: number) => {
+  return (anchor: Anchor, fence: number, resetKey?: string) => {
     const work = anchor.workId;
     const replyId = randomUUID();
     const current = () =>
@@ -175,7 +178,11 @@ function bindTurn(
         peer: anchor.privatePeerId,
         occurrence: originOccurrence(db, work) ?? anchor.occurrenceId,
         work,
+        sessionKey: anchor.replyThreadId
+          ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+          : anchor.privateOfficeId,
         stored: anchor.encodedCause,
+        resetKey,
       };
     });
     return Object.freeze({
@@ -500,6 +507,7 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
   return function insert(
     receipt: Receipt,
     input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }>,
+    nativeAdmission = false,
   ) {
     const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
     const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
@@ -529,7 +537,7 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
       original,
     );
     db.prepare("INSERT INTO turns VALUES(?,?,?,0,NULL)").run(workId, original, epoch);
-    return bind(anchor, 0);
+    return bind(anchor, 0, nativeAdmission ? admittedResetKey(input.text, anchor) : undefined);
   };
 }
 function reportInterruptedFires({ db, transaction }: Pick<JournalContext, "db" | "transaction">) {
@@ -771,6 +779,14 @@ function noticeAdmissions({
     },
   };
 }
+
+function admittedResetKey(text: string, anchor: Anchor) {
+  if (text.trim() !== "/new") return undefined;
+  return anchor.replyThreadId
+    ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+    : anchor.privateOfficeId;
+}
+
 function journalOperations<H>({
   readNativeClick,
   connectOutbox,
@@ -815,7 +831,7 @@ function journalOperations<H>({
       },
     ) {
       if (isClosed()) return undefined;
-      return transaction(() => insert(receipt, input));
+      return transaction(() => insert(receipt, input, true));
     },
     retireEngine(instance: string) {
       if (isClosed()) return;

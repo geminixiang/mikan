@@ -1,12 +1,29 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ConversationKind, OfficeAddress } from "./types.js";
+import type { BoundSessionStorage, ConversationKind, OfficeAddress } from "./types.js";
+
+import { pinSessionRoot } from "./session-root.js";
+
+type InstallStorage = <T>(
+  handle: BoundSessionStorage,
+  existingDatabase: (resetKey?: string, key?: string, work?: string) => string | undefined,
+  execute: () => T,
+) => T;
 
 declare const projectionBrand: unique symbol;
 export type WorkspaceProjection = Readonly<{ [projectionBrand]: true }>;
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
 export interface OfficeScope {
+  sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;
+}
+
+interface OfficeFacts {
+  office: OfficeAddress;
+  kind?: ConversationKind;
+  resetKey?: string;
+  sessionKey?: string;
+  work?: string;
 }
 
 interface Execution {
@@ -14,8 +31,14 @@ interface Execution {
 }
 const execution = new AsyncLocalStorage<Execution>();
 
+export function storedOfficeRecords(stateDir: string, install: InstallStorage) {
+  return <H extends object>(lookup: (record: H) => OfficeFacts | undefined) =>
+    connectOfficeRecords(lookup, { stateDir, install });
+}
+
 export function connectOfficeRecords<RecordHandle extends object>(
-  lookup: (record: RecordHandle) => { office: OfficeAddress } | undefined,
+  lookup: (record: RecordHandle) => OfficeFacts | undefined,
+  storage?: { stateDir: string; install: InstallStorage },
 ) {
   return async function withRecord<T>(
     record: RecordHandle,
@@ -27,8 +50,9 @@ export function connectOfficeRecords<RecordHandle extends object>(
       platform: initial.office.platform,
       conversationId: initial.office.conversationId,
     });
-    const view = Object.freeze({ address, kind: "direct" as const });
+    const view = Object.freeze({ address, kind: initial.kind ?? "direct" });
     const projection = Object.freeze({}) as WorkspaceProjection;
+    const handle = Object.freeze({}) as BoundSessionStorage;
     const invocation = { active: true };
     function check(argumentCount: number) {
       const current = lookup(record);
@@ -42,23 +66,48 @@ export function connectOfficeRecords<RecordHandle extends object>(
       )
         throw new Error("Office operation is outside the admitted work");
     }
+    const root = storage && pinSessionRoot(storage.stateDir, address);
     try {
-      return await execution.run(invocation, () =>
-        consume(
-          Object.freeze({
-            officeView() {
-              check(arguments.length);
-              return view;
+      const run = () =>
+        execution.run(invocation, () =>
+          consume(
+            Object.freeze({
+              sessionStorage() {
+                check(arguments.length);
+                if (!root) throw new Error("Session storage is not installed");
+                return handle;
+              },
+              officeView() {
+                check(arguments.length);
+                return view;
+              },
+              workspaceProjection() {
+                check(arguments.length);
+                return projection;
+              },
+            }),
+          ),
+        );
+      return await (root && storage
+        ? storage.install(
+            handle,
+            (resetKey, key, work) => {
+              check(0);
+              if (
+                (key !== undefined && key !== initial.sessionKey) ||
+                (work !== undefined && work !== initial.work)
+              )
+                throw new Error("Foreign session or work registration");
+              if (resetKey !== undefined && (!resetKey || initial.resetKey !== resetKey))
+                throw new Error("No reset admission for this session");
+              return root.existingDatabase(resetKey !== undefined);
             },
-            workspaceProjection() {
-              check(arguments.length);
-              return projection;
-            },
-          }),
-        ),
-      );
+            run,
+          )
+        : run());
     } finally {
       invocation.active = false;
+      root?.close();
     }
   };
 }

@@ -5,7 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createIdentity } from "../identity/index.js";
 import { identityFixture } from "./identity-fixture.js";
-import { connectOfficeRecords, type OfficeScope } from "../office/scope.js";
+import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
+import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
 let root: string;
@@ -23,7 +24,7 @@ const receipt = Object.freeze({
 const journals: ReturnType<typeof startTurnJournal>[] = [];
 const path = () => join(root, "host.sqlite");
 function boot() {
-  const journal = startTurnJournal(path(), connectOfficeRecords);
+  const journal = startTurnJournal(path(), storedOfficeRecords(root, installSessionStorage));
   journals.push(journal);
   return journal;
 }
@@ -160,6 +161,7 @@ test.each(
           .toSorted((l, r) => l.anchor.occurrenceId.localeCompare(r.anchor.occurrenceId))
       : [a, b];
     let foreign!: OfficeScope;
+    let file!: ReturnType<OfficeScope["sessionStorage"]>;
     let finish!: () => void;
     const checked = new Promise<void>((resolve) => {
       finish = resolve;
@@ -170,6 +172,8 @@ test.each(
         kind: "direct",
       });
       const projection = own.workspaceProjection();
+      file = own.sessionStorage();
+      expect(Reflect.ownKeys(file)).toEqual([]);
       foreign = own;
       await checked;
       expect(own.workspaceProjection()).toBe(projection);
@@ -178,7 +182,13 @@ test.each(
     });
 
     try {
-      await right!.withOffice((other) => {
+      await right!.withOffice(async (other) => {
+        await expect(SessionStore.engineRegistration(file, secondOffice)).rejects.toThrow();
+        await expect(
+          SessionStore.whileCheckingInterruption(file, async () => {
+            throw new Error("foreign callback invoked");
+          }),
+        ).rejects.toThrow(/outside the admitted work/);
         expect(other.officeView().address.conversationId).toBe(secondOffice);
         expect(() => Reflect.apply(other.officeView, undefined, [foreign])).toThrow();
         expect(() => Reflect.apply(other.workspaceProjection, undefined, [foreign])).toThrow();

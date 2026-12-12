@@ -46,7 +46,6 @@ function makeHandler(running: Array<{ address: OfficeAddress; sessionKey: string
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   } satisfies MessagingEventHandler;
 }
 

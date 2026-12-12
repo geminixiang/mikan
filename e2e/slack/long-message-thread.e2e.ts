@@ -19,7 +19,6 @@ const unusedHandler: MessagingEventHandler = {
   handleEvent: async () => {},
   handleStop: async () => {},
   forceStop: () => {},
-  handleNewCommand: async () => {},
 };
 
 const unused = () => Promise.reject(new Error("not used by the long-message E2E"));

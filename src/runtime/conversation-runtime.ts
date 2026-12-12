@@ -135,13 +135,7 @@ export function createConversationRuntime<H, C>(
           else mountLiveReceipts({ ...intake, consume });
         }
       : undefined,
-  );
-  publicIntake?.((lookup, claim) =>
-    bindPublicRun(
-      lookup,
-      ({ event, bot, context }) => runtime.handleEvent(event, bot, context),
-      claim,
-    ),
+    publicIntake,
   );
   return runtime;
 }
@@ -158,7 +152,18 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     mount?: (
       consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<string | undefined>,
     ) => void,
+    publicIntake?: MountPublicRun,
   ) {
+    publicIntake?.((lookup, claim, bindOffice) =>
+      bindPublicRun(
+        lookup,
+        ({ event, bot, context }) => this.handleEvent(event, bot, context),
+        claim,
+        bindOffice
+          ? { connect: bindOffice, run: (scope, key) => this.#resetAdmitted(scope, key) }
+          : undefined,
+      ),
+    );
     this.commandServices = { ...options, runtime: this };
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
@@ -214,6 +219,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const commandReply = this.liveCommandReply(input.text, actual, address);
     if (commandReply !== undefined) return commandReply;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
+    if (input.text.trim() === "/new" && !actual.recovered)
+      return this.#resetAdmitted(actual, sessionKey);
     const storage = actual.sessionStorage();
     let response: string | undefined;
     const dispatch = async () => {
@@ -294,20 +301,23 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         actual.recovered ? SessionStore.whileCheckingInterruption(storage, dispatch) : dispatch(),
       );
     } catch (error) {
-      await this.rethrowExecutionError(storage, sessionKey, actual, error);
+      await this.rethrowExecutionError(sessionKey, actual, error);
     }
     return response;
   }
 
   private async rethrowExecutionError(
-    storage: ReturnType<ReceiptRun["sessionStorage"]>,
     sessionKey: string,
     actual: ReceiptRun,
     error: unknown,
   ): Promise<never> {
     if (actual.current())
-      await SessionStore.whileCheckingInterruption(storage, async () => {
-        const pending = await SessionStore.engineRegistration(storage, sessionKey, actual.workId);
+      await SessionStore.whileCheckingInterruption(actual.sessionStorage(), async () => {
+        const pending = await SessionStore.engineRegistration(
+          actual.sessionStorage(),
+          sessionKey,
+          actual.workId,
+        );
         if (pending && actual.engineMatches(pending.instance, pending.conversation))
           throw new InterruptedReceiptExecution("Pi submission is still unfinished", {
             cause: error,
@@ -377,6 +387,24 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
   }
 
+  async #resetAdmitted(scope: Pick<ReceiptRun, "officeView" | "sessionStorage">, key: string) {
+    const { address } = scope.officeView();
+    const storage = scope.sessionStorage();
+    const reset = SessionStore.bindReset(storage, key);
+    const previous = await SessionStore.engineRegistration(storage, key);
+    scope.sessionStorage();
+    const state = this.sessions.get(address, key);
+    if (state?.runSettlement) {
+      if (state.running) requestStop(state);
+      await state.runSettlement;
+    }
+    scope.sessionStorage();
+    if (previous) this.options.retireEngine?.(previous.instance);
+    await this.sessions.discardAndWait(address, key);
+    await reset();
+    return "Conversation reset. Send a new message to start fresh.";
+  }
+
   async handleCompactCommand(options: HandleCompactCommandOptions): Promise<CompactOutcome> {
     const { address, sessionKey, platform, instructions } = options;
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
@@ -407,7 +435,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const { event } = options;
     if (
       matchCommand(event.text, slashForms("new"), { stripMention: true }) ||
-      matchCommand(context.message.text, slashForms("new"), { stripMention: true })
+      matchCommand(options.context.message.text, slashForms("new"), { stripMention: true })
     )
       return;
     const conversationId = event.address.conversationId;

@@ -102,7 +102,6 @@ function buildContext(args: BuildContextArgs): CommandContext & {
   const services: CommandServices = {
     workspace: testWorkspace("/tmp/no-such-working-dir"),
     runtime: {
-      handleNewCommand: vi.fn(),
       handleCompactCommand: vi.fn().mockResolvedValue({ compacted: false }),
       refreshConversation: vi.fn().mockReturnValue(true),
     },
@@ -112,7 +111,6 @@ function buildContext(args: BuildContextArgs): CommandContext & {
     ...args.services,
   };
   return {
-    resetCurrentSession: vi.fn(async () => {}),
     bot: args.bot ?? fakeMessagingBot(),
     responder,
     platform: args.platform ?? "slack",
@@ -520,11 +518,10 @@ describe("NewCommandHandler", () => {
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(ctx.responder.responses[0]).toContain("只能在與機器人的私訊");
-    expect(ctx.services.runtime?.handleNewCommand).not.toHaveBeenCalled();
+    expect(ctx.responder.responses[0]).toContain("verified conversation occurrence");
   });
 
-  test("resets the active private session", async () => {
+  test("rejects unadmitted private session resets", async () => {
     const ctx = buildContext({
       commandText: "/new",
       privateConversation: true,
@@ -532,7 +529,7 @@ describe("NewCommandHandler", () => {
     });
 
     expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(ctx.resetCurrentSession).toHaveBeenCalledExactlyOnceWith();
+    expect(ctx.responder.responses[0]).toContain("verified conversation occurrence");
   });
 });
 

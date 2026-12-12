@@ -7,7 +7,8 @@ import { scrubRunCredentials } from "./harness/execution-resolver.js";
 import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
-import { connectOfficeRecords } from "./office/scope.js";
+import { storedOfficeRecords } from "./office/scope.js";
+import { installSessionStorage } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
@@ -433,7 +434,7 @@ function readNativeEvidence(handle: VerifiedInteraction) {
 }
 const journal = startTurnJournal(
   join(stateDir, "run-journal.sqlite"),
-  connectOfficeRecords,
+  storedOfficeRecords(stateDir, installSessionStorage),
   readNativeEvidence,
 );
 const noticeTransports = noticeTransportRegistry(journal);
@@ -585,7 +586,12 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     };
   },
   (install) => {
-    connectPublic = (source) => install(source.lookup, journal.claimPublic);
+    connectPublic = (source) =>
+      install(
+        source.lookup,
+        journal.claimPublic,
+        storedOfficeRecords(stateDir, installSessionStorage),
+      );
   },
 );
 

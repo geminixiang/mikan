@@ -28,7 +28,6 @@ function makeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -76,7 +75,7 @@ class FakeCommandInteraction implements DiscordCommandInteraction {
   readonly channelId: string;
   readonly channel: DiscordIncomingChannel | null;
   readonly createdTimestamp = Date.now();
-  readonly user = { id: "U1", username: "alice" };
+  readonly user = { id: "U1", username: "alice", bot: false };
   readonly options = { getString: (_name: string): string | null => null };
   readonly replied = false;
   readonly deferred = false;
@@ -111,10 +110,18 @@ interface StartedDiscordBot {
 async function startBot(
   handler: MessagingEventHandler,
   workspace: Workspace,
+  routing?: {
+    connect: ReturnType<typeof receiptProbe>["connect"];
+    observed: (office: string, key: string) => void;
+  },
 ): Promise<StartedDiscordBot> {
   const client = new FakeDiscordClient();
   const bot = new DiscordMessagingBot(handler, {
-    connectPublic: publicTo(handler),
+    connectLive: routing?.connect,
+    connectPublic: publicTo(
+      handler,
+      routing ? { root: workspace.root, observed: routing.observed } : undefined,
+    ),
     token: "TEST_TOKEN",
     workspace,
     client,
@@ -616,7 +623,11 @@ describe("DiscordMessagingBot message routing", () => {
 
   test("/new slash command resets the resolved session and acknowledges", async () => {
     const handler = makeHandler();
-    const { bot, client } = await startBot(handler, workspace);
+    const probe = receiptProbe(workingDir);
+    const { bot, client } = await startBot(handler, workspace, {
+      connect: probe.connect,
+      observed: vi.fn(),
+    });
     const interaction = new FakeCommandInteraction({
       id: "I3",
       commandName: "new",
@@ -628,19 +639,19 @@ describe("DiscordMessagingBot message routing", () => {
     client.deliverInteraction(interaction);
     await bot.stop();
 
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(handler.handleEvent).mock.calls[0]?.[0]).toMatchObject({
-      address: { conversationId: "DM1" },
-      conversationKind: "direct",
-      sessionKey: "DM1",
-      text: "/new",
-    });
+    expect(probe.commits).toHaveLength(1);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(interaction.reply).not.toHaveBeenCalled();
   });
 
-  test("/new slash command in a guild routes through the command DM gate", async () => {
+  test("/new slash command in a guild enters its verified public occurrence", async () => {
     const handler = makeHandler();
-    const { bot, client } = await startBot(handler, workspace);
+    const probe = receiptProbe(workingDir);
+    const observed = vi.fn();
+    const { bot, client } = await startBot(handler, workspace, {
+      connect: probe.connect,
+      observed,
+    });
 
     client.deliverInteraction(
       new FakeCommandInteraction({
@@ -653,12 +664,9 @@ describe("DiscordMessagingBot message routing", () => {
     );
     await bot.stop();
 
-    expect(handler.handleNewCommand).not.toHaveBeenCalled();
-    expect(handler.handleEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationKind: "shared", text: "/new" }),
-      bot,
-      expect.any(Object),
-    );
+    expect(observed).toHaveBeenCalledWith("C1", "C1");
+    expect(probe.commits).toHaveLength(0);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
   test("/stop slash command targets the thread session and acknowledges", async () => {

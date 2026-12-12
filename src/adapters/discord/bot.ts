@@ -507,6 +507,12 @@ export class DiscordMessagingBot implements MessagingBot {
       conversationId,
     );
     try {
+      if (isDM && commandText === "/new") {
+        await this.#admitResetInteraction(interaction, async (text) => {
+          await responder.respond(text);
+        });
+        return;
+      }
       if (manifestEntry.magicWord) {
         const stopTarget = this.resolveStopTarget(conversationId, sessionKey);
         if (stopTarget) {
@@ -547,6 +553,32 @@ export class DiscordMessagingBot implements MessagingBot {
     }
   }
 
+  async #admitResetInteraction(
+    interaction: DiscordCommandInteraction,
+    reply: (text: string) => Promise<void>,
+  ) {
+    const peer = interaction.channel?.recipientId;
+    if (
+      !this.#capture ||
+      !this.botUserId ||
+      interaction.channel?.type !== ChannelType.DM ||
+      interaction.user.bot !== false ||
+      peer !== interaction.user.id
+    )
+      return;
+    await this.#capture(
+      {
+        office: createOfficeAddress("discord", interaction.channelId),
+        installation: this.botUserId,
+        user: interaction.user.id,
+        peer,
+        kind: "direct",
+        occurrence: interaction.id,
+        origin: "own_message",
+      },
+      { text: "/new", thread: null, materialize: async () => [], reply },
+    );
+  }
   async #submitDirect(msg: DiscordIncomingMessage, threadTs: string | undefined) {
     if (!this.#capture) return false;
     const installation = this.botUserId,

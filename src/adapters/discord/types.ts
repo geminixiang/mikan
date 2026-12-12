@@ -63,7 +63,7 @@ export interface DiscordCommandInteraction extends DiscordIncomingInteraction {
   commandName: string;
   channelId: string;
   createdTimestamp: number;
-  user: Pick<User, "id" | "username">;
+  user: Pick<User, "id" | "username" | "bot">;
   channel: DiscordIncomingChannel | null;
   options: { getString(name: string): string | null };
   replied: boolean;

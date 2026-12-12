@@ -527,7 +527,6 @@ export const LEDGER: LedgerCause[] = [
     exit: "Run hands off bound admission and control commands",
     keys: [
       "import src/adapters/commands/types.ts -> src/runtime/types.ts#HandleCompactCommandOptions",
-      "import src/adapters/commands/types.ts -> src/runtime/types.ts#HandleNewCommandOptions",
       "import src/adapters/commands/types.ts -> src/runtime/types.ts#MessagingBot",
       "import src/adapters/discord/bot.ts -> src/runtime/types.ts#MessagingBot",
       "import src/adapters/discord/bot.ts -> src/runtime/types.ts#MessagingEventHandler",
