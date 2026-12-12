@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { createWorkspace } from "../office/index.js";
+import { materializeWorkspace } from "../office/scope.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { connectOfficeRecords } from "../office/scope.js";
@@ -10,7 +16,11 @@ import type { PublicInput } from "../runtime/types.js";
 import type { PublicOccurrence } from "../adapters/types.js";
 import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
 
-function fixture(claim: (key: string) => boolean = () => true) {
+function fixture(
+  claim: (key: string) => boolean = () => true,
+  snapshots?: ReturnType<typeof publicOfficeSnapshots>,
+  installation = "T1",
+) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
   const handles: PublicOccurrence[] = [];
@@ -28,14 +38,14 @@ function fixture(claim: (key: string) => boolean = () => true) {
       (reopen = bindPublicRun<PublicOccurrence>(
         (handle) => {
           handles.push(handle);
-          return source.lookup(handle);
+          return snapshots ? snapshots.nativeIngress(source.lookup)(handle) : source.lookup(handle);
         },
         async (turn) => {
           dispatched.push(turn);
         },
         claim,
       )),
-    () => "T1",
+    () => installation,
   );
   const receipt = (office: string, thread: string) => {
     const input: PublicInput = {
@@ -63,6 +73,59 @@ function fixture(claim: (key: string) => boolean = () => true) {
   };
   return { receipt, dispatched, handles, reopen };
 }
+test("Sandbox sees only the verified copy for this work; invalidation fences launch and closing work removes it", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "verified-projection-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
+  mkdirSync(workspace.root);
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const info = vi.fn(async ({ channel }: { channel: string }) => ({
+    ok: true,
+    channel: {
+      id: channel,
+      context_team_id: "acme",
+      is_channel: true,
+      is_member: true,
+      is_private: false,
+    },
+  }));
+  const verifier = await slackPublicVisibility({
+    auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+    conversations: { info },
+  });
+  snapshots.installSlack(verifier);
+  const source = workspace.office({ platform: "slack", conversationId: "C-src" });
+  source.ensure();
+  writeFileSync(join(source.dir, "report"), "shared");
+  const owner = fixture(() => true, snapshots, "acme");
+  await owner.receipt("C-src", "1")();
+  expect(owner.dispatched).toHaveLength(1);
+  const foreign = fixture(() => true, snapshots, "other");
+  await foreign.receipt("C-src", "2")();
+  expect(foreign.dispatched).toHaveLength(0);
+  let copy = "";
+  await withAdmittedProjection(
+    workspace,
+    { platform: "slack", conversationId: "D-viewer" },
+    async (handle) => {
+      const plan = materializeWorkspace(handle);
+      const published = plan.mounts.find((m) => m.target === `/workspace/public/${source.key}`);
+      expect(published?.readOnly).toBe(true);
+      copy = published!.source;
+      expect(copy).not.toBe(source.dir);
+      writeFileSync(join(source.dir, "report"), "private change");
+      expect(readFileSync(join(copy, "report"), "utf8")).toBe("shared");
+      verifier.invalidate();
+      expect(() => materializeWorkspace(handle)).toThrow(/stale/i);
+    },
+    snapshots,
+  );
+  expect(existsSync(copy)).toBe(false);
+  expect(info).toHaveBeenCalledTimes(2);
+});
+
 test("a queued public occurrence rejects forged, retained, and cross-office handles", async () => {
   const { receipt, handles, dispatched, reopen } = fixture();
   const first = receipt("C1", "1"),

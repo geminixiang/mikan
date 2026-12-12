@@ -446,7 +446,7 @@ describe("ConversationRuntime lifecycle", () => {
   test("global refresh defers invalidation until the busy conversation settles", async () => {
     const { models, faux } = createFauxModels();
     const created: PiAgentWrapper[] = [];
-    const runtime = makeRuntime({
+    const { runtime, channelCommit } = await admittedRuntime({
       models,
       runnerFactory: async (options) => {
         const runner = await createRunner(options);
@@ -466,8 +466,7 @@ describe("ConversationRuntime lifecycle", () => {
       fauxAssistantMessage("second"),
     ]);
 
-    const first = makeEventAndContext("1000.0");
-    const firstDone = runtime.handleEvent(first.event, bot, first.context);
+    const firstDone = channelCommit(testAddress.conversationId, undefined, "hello")();
     await vi.waitFor(() => expect(started).toBe(true));
 
     expect(created).toHaveLength(1);
@@ -483,8 +482,7 @@ describe("ConversationRuntime lifecycle", () => {
     expect(dispose).toHaveBeenCalledOnce();
     expect(created).toHaveLength(1);
 
-    const second = makeEventAndContext("1000.1");
-    await runtime.handleEvent(second.event, bot, second.context);
+    await channelCommit(testAddress.conversationId, undefined, "hello again")();
 
     expect(created).toHaveLength(2);
     expect(created[1]).not.toBe(oldRunner);

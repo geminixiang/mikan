@@ -21,7 +21,7 @@ export async function admittedResetRuntime(
   responder: ConversationResponder,
 ) {
   const root = options.workspace.stateDir;
-  const office = storedOfficeRecords(root, installSessionStorage);
+  const office = storedOfficeRecords(root, installSessionStorage, options.workspace);
   const journal = startTurnJournal(join(root, "reset-journal.sqlite"), office);
   onTestFinished(() => journal.close());
   let receive!: (event: SlackSocketEventArgs) => unknown;
@@ -72,7 +72,7 @@ export async function admittedResetRuntime(
   );
   const channel = connectPublicListener("slack", connect, () => "acme");
   let sequence = 0;
-  function channelCommit(conversation = "C123", thread?: string) {
+  function channelCommit(conversation = "C123", thread?: string, text = "/new") {
     const id = `2000.${++sequence}`;
     return channel({
       conversation,
@@ -80,14 +80,14 @@ export async function admittedResetRuntime(
       occurrence: id,
       nativeId: id,
       actor: "peer",
-      text: "/new",
+      text,
       kind: "shared",
       type: "message",
       materialize: async () => [],
       responder: {
         ...responder,
-        respond: async (text) => {
-          await bot.postMessage(conversation, text);
+        respond: async (reply) => {
+          await bot.postMessage(conversation, reply);
         },
       },
       bot,

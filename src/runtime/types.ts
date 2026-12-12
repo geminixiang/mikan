@@ -205,6 +205,7 @@ export interface PublicInput {
 }
 
 export interface ConversationMessage {
+  projection?: WorkspaceProjection;
   id: string;
   address: OfficeAddress;
   sessionKey: string;
@@ -337,6 +338,7 @@ export interface MessagingEventHandler {
 }
 
 export interface ActorContext {
+  projection?: WorkspaceProjection;
   address: OfficeAddress;
   userId: string;
   trustModel?: PlatformTrustModel;

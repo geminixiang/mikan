@@ -1,5 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { BoundSessionStorage, ConversationKind, OfficeAddress } from "./types.js";
+interface Snapshots {
+  capture(
+    view: OfficeAddress,
+    installation: string,
+  ): Promise<NonNullable<Parameters<typeof pinWorkspaceMounts>[2]> & { close(): void }>;
+}
+import { pinWorkspaceMounts } from "./mount-plan.js";
+import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
 
 import { pinSessionRoot } from "./session-root.js";
 
@@ -19,6 +26,7 @@ export interface OfficeScope {
 }
 
 interface OfficeFacts {
+  installation?: string;
   office: OfficeAddress;
   kind?: ConversationKind;
   resetKey?: string;
@@ -31,14 +39,33 @@ interface Execution {
 }
 const execution = new AsyncLocalStorage<Execution>();
 
-export function storedOfficeRecords(stateDir: string, install: InstallStorage) {
+const projections = new WeakMap<
+  WorkspaceProjection,
+  ReturnType<typeof pinWorkspaceMounts>["materialize"]
+>();
+export function materializeWorkspace(projection: WorkspaceProjection) {
+  const materialize = projections.get(projection);
+  if (arguments.length !== 1 || !materialize) throw new Error("Unregistered workspace projection");
+  return materialize();
+}
+export function storedOfficeRecords(
+  stateDir: string,
+  install: InstallStorage,
+  workspace?: Workspace,
+  snapshots?: Snapshots,
+) {
   return <H extends object>(lookup: (record: H) => OfficeFacts | undefined) =>
-    connectOfficeRecords(lookup, { stateDir, install });
+    connectOfficeRecords(lookup, { stateDir, install, workspace, snapshots });
 }
 
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
-  storage?: { stateDir: string; install: InstallStorage },
+  storage?: {
+    stateDir: string;
+    install: InstallStorage;
+    workspace?: Workspace;
+    snapshots?: Snapshots;
+  },
 ) {
   return async function withRecord<T>(
     record: RecordHandle,
@@ -67,7 +94,19 @@ export function connectOfficeRecords<RecordHandle extends object>(
         throw new Error("Office operation is outside the admitted work");
     }
     const root = storage && pinSessionRoot(storage.stateDir, address);
+    let captured: Awaited<ReturnType<Snapshots["capture"]>> | undefined;
+    let mounts: ReturnType<typeof pinWorkspaceMounts> | undefined;
     try {
+      if (storage?.workspace) {
+        if (storage.snapshots && initial.installation)
+          captured = await storage.snapshots.capture(address, initial.installation);
+        const pinned = pinWorkspaceMounts(storage.workspace, address, captured);
+        mounts = pinned;
+        projections.set(projection, () => {
+          check(0);
+          return pinned.materialize();
+        });
+      }
       const run = () =>
         execution.run(invocation, () =>
           consume(
@@ -107,6 +146,9 @@ export function connectOfficeRecords<RecordHandle extends object>(
         : run());
     } finally {
       invocation.active = false;
+      projections.delete(projection);
+      captured?.close();
+      mounts?.close();
       root?.close();
     }
   };

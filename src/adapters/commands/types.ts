@@ -66,6 +66,7 @@ export interface CommandServices {
 }
 
 export interface CommandContext {
+  projection?: ConversationContext["message"]["projection"];
   bot: MessagingBot;
   responder: ConversationContext["responder"];
   platform: PlatformName;

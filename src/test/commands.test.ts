@@ -1,3 +1,4 @@
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -589,7 +590,11 @@ describe("DesktopCommandHandler", () => {
       services,
     });
 
-    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(
+      await withAdmittedProjection(services.workspace, ctx.address, (projection) =>
+        handler.tryHandle({ ...ctx, projection }),
+      ),
+    ).toBe(true);
 
     const key = officeKey(createOfficeAddress("slack", "D123"));
     expect(provision).toHaveBeenCalledWith(
@@ -616,7 +621,11 @@ describe("DesktopCommandHandler", () => {
     });
     const ctx = buildContext({ commandText: "/pi-desktop", privateConversation: true, services });
 
-    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(
+      await withAdmittedProjection(services.workspace, ctx.address, (projection) =>
+        handler.tryHandle({ ...ctx, projection }),
+      ),
+    ).toBe(true);
 
     expect(created).toEqual([]);
     expect(ctx.responder.responses.join("\n")).toMatch(/older sandbox image/);
@@ -642,7 +651,11 @@ describe("DesktopCommandHandler", () => {
     const { services } = desktopServices(async () => ({ stdout: "" }), false);
     const ctx = buildContext({ commandText: "/pi-desktop", privateConversation: true, services });
 
-    expect(await handler.tryHandle(ctx)).toBe(true);
+    expect(
+      await withAdmittedProjection(services.workspace, ctx.address, (projection) =>
+        handler.tryHandle({ ...ctx, projection }),
+      ),
+    ).toBe(true);
 
     expect(ctx.responder.responses.join("\n")).toMatch(/could not start/);
   });

@@ -1,9 +1,10 @@
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGlobalSettingsFile } from "../settings/index.js";
-import { ActorExecutionResolver } from "../harness/execution-resolver.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
 import { recordPlatformChannelKind } from "../office/projection.js";
 
@@ -28,6 +29,15 @@ describe("ActorExecutionResolver", () => {
     }
   });
 
+  test("an address without an admitted projection cannot create a foreground or job environment", async () => {
+    createGlobalSettingsFile(stateDir);
+    const resolver = new ActorExecutionResolver(undefined, workspace());
+    await expect(
+      resolver.resolve({ userId: "U1", address: createOfficeAddress("slack", "C123") }),
+    ).rejects.toThrow(/projection/i);
+    expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(false);
+  });
+
   test("a legacy full override never escalates to a workspace-root mount", async () => {
     createGlobalSettingsFile(stateDir);
     const conversationDir = join(workspaceDir, C123_OFFICE);
@@ -39,10 +49,16 @@ describe("ActorExecutionResolver", () => {
     );
     const resolver = new ActorExecutionResolver(undefined, workspace());
 
-    const decision = await resolver.resolve({
-      userId: "U123",
-      address: createOfficeAddress("slack", "C123"),
-    });
+    const decision = await withAdmittedProjection(
+      workspace(),
+      createOfficeAddress("slack", "C123"),
+      (projection) =>
+        resolver.resolve({
+          userId: "U123",
+          address: createOfficeAddress("slack", "C123"),
+          projection,
+        }),
+    );
     expect(decision.projection.mounts.some((mount) => mount.source === workspaceDir)).toBe(false);
   });
 
@@ -54,7 +70,13 @@ describe("ActorExecutionResolver", () => {
     const resolver = new ActorExecutionResolver(undefined, workspace());
 
     await expect(
-      resolver.resolve({ userId: "U123", address: createOfficeAddress("slack", "C123") }),
+      withAdmittedProjection(workspace(), createOfficeAddress("slack", "C123"), (projection) =>
+        resolver.resolve({
+          userId: "U123",
+          address: createOfficeAddress("slack", "C123"),
+          projection,
+        }),
+      ),
     ).rejects.toThrow(/Malformed settings file/);
   });
 
@@ -84,10 +106,16 @@ describe("ActorExecutionResolver", () => {
     createGlobalSettingsFile(stateDir);
     const resolver = new ActorExecutionResolver(undefined, workspace());
 
-    const decision = await resolver.resolve({
-      userId: "U123",
-      address: createOfficeAddress("slack", "C123"),
-    });
+    const decision = await withAdmittedProjection(
+      workspace(),
+      createOfficeAddress("slack", "C123"),
+      (projection) =>
+        resolver.resolve({
+          userId: "U123",
+          address: createOfficeAddress("slack", "C123"),
+          projection,
+        }),
+    );
 
     expect(decision.pathContext).toMatchObject({
       hostWorkspaceRoot: workspaceDir,
@@ -102,9 +130,13 @@ describe("ActorExecutionResolver", () => {
     const resolver = new ActorExecutionResolver(undefined, workspace());
     const context = { userId: "U123", address: createOfficeAddress("slack", "C123") } as const;
 
-    await resolver.resolve(context);
+    const admit = () =>
+      withAdmittedProjection(workspace(), context.address, (projection) =>
+        resolver.resolve({ ...context, projection }),
+      );
+    await admit();
     rmSync(join(workspaceDir, C123_OFFICE), { recursive: true });
-    await resolver.resolve(context);
+    await admit();
 
     expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(true);
   });
@@ -116,6 +148,10 @@ describe("ActorExecutionResolver", () => {
     recordPlatformChannelKind(currentWorkspace.office(address), "private_channel");
     const resolver = new ActorExecutionResolver(undefined, currentWorkspace);
 
-    await expect(resolver.resolve({ userId: "U123", address })).resolves.toBeDefined();
+    await expect(
+      withAdmittedProjection(currentWorkspace, address, (projection) =>
+        resolver.resolve({ userId: "U123", address, projection }),
+      ),
+    ).resolves.toBeDefined();
   });
 });

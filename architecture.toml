@@ -85,7 +85,7 @@ files = ["src/vault/"]
 id = "sandbox"
 name = "Sandbox"
 owns = "container identity, mounts, leases, process groups and cleanup"
-consumes = []
+consumes = ["office"]
 files = ["src/sandbox/"]
 
 [[blocks]]
@@ -453,6 +453,16 @@ contract = ["src/office/scope.ts#WorkspaceProjection"]
 consumers = ["run"]
 witness = "`office/types.ts:9–47`; `office/projection.ts:77`; `office-layout.test.ts`"
 tests = ["src/test/office-layout.test.ts"]
+
+[[concepts]]
+id = "office-materialize-workspace"
+name = "materializeWorkspace"
+owner = "office"
+meaning = "At foreground or job launch, Sandbox resolves only the executing work’s opaque projection to pinned bind sources, guest targets and access modes. Public sources are verified snapshots, never live offices."
+contract = ["src/office/scope.ts#materializeWorkspace"]
+consumers = ["sandbox"]
+witness = "src/sandbox/workspace-launch.ts; src/office/scope.ts"
+tests = ["src/test/run-interruption-journal.test.ts", "src/test/execution-resolver.test.ts"]
 
 [[concepts]]
 id = "office-settings-read"

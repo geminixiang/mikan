@@ -1,8 +1,9 @@
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ActorExecutionResolver } from "../harness/execution-resolver.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
@@ -45,23 +46,34 @@ describe("ActorExecutionResolver image mode", () => {
         .mockRejectedValue(new Error("provisioning stops the call before docker runs"));
       const resolver = new ActorExecutionResolver({ provision, markUsed: () => {} }, workspace());
 
-      const decision = await resolver.resolve({
-        userId: "U123",
-        address: createOfficeAddress("slack", "D123"),
-      });
-      const ran = await decision.env.exec("pwd", undefined, BACKGROUND_CONTEXT);
-      expect(ran.ok ? "ran" : ran.error.message).toContain("provisioning stops the call");
+      await withAdmittedProjection(
+        workspace(),
+        createOfficeAddress("slack", "D123"),
+        async (projection) => {
+          const decision = await resolver.resolve({
+            projection,
+            userId: "U123",
+            address: createOfficeAddress("slack", "D123"),
+          });
+          const ran = await decision.env.exec("pwd", undefined, BACKGROUND_CONTEXT);
+          expect(ran.ok ? "ran" : ran.error.message).toContain("provisioning stops the call");
 
-      expect(provision).toHaveBeenCalledWith(D123_OFFICE, {
-        conversationId: "D123",
-        mounts: [
-          { source: join(tmpDir, D123_OFFICE), target: `/workspace/${D123_OFFICE}` },
-          { source: join(tmpDir, "MEMORY.md"), target: "/workspace/MEMORY.md", readOnly: true },
-          { source: join(tmpDir, "skills"), target: "/workspace/skills", readOnly: true },
-        ],
-      });
-      expect(decision.env.id).toBe(`container:mikan-sandbox-${D123_OFFICE}`);
-      expect(decision.env.cwd).toBe(`/workspace/${D123_OFFICE}`);
+          expect(provision).toHaveBeenCalledWith(D123_OFFICE, {
+            conversationId: "D123",
+            mounts: [
+              {
+                source: join(tmpDir, D123_OFFICE),
+                target: `/workspace/${D123_OFFICE}`,
+                readOnly: false,
+              },
+              { source: join(tmpDir, "MEMORY.md"), target: "/workspace/MEMORY.md", readOnly: true },
+              { source: join(tmpDir, "skills"), target: "/workspace/skills", readOnly: true },
+            ],
+          });
+          expect(decision.env.id).toBe(`container:mikan-sandbox-${D123_OFFICE}`);
+          expect(decision.env.cwd).toBe(`/workspace/${D123_OFFICE}`);
+        },
+      );
     },
   );
 });

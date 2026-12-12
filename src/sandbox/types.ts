@@ -71,11 +71,3 @@ export interface DockerContainerManagerOptions {
   execFileImpl?: DockerExecFile;
   timeZone?: string;
 }
-
-export interface ExecutionPlan {
-  credentialKey: string;
-  resourceKey: string;
-  container: string;
-  env?: Record<string, string>;
-  mounts: ContainerMount[];
-}

@@ -74,6 +74,29 @@ function readablePublicOffices(self: Office): Office[] {
     .toSorted((a, b) => a.key.localeCompare(b.key));
 }
 
+export function publicSnapshotMount(key: string, source: string, conversationId: string) {
+  return Object.freeze({
+    source,
+    target: guestPublicOfficePath(key),
+    conversationId,
+    readOnly: true as const,
+  });
+}
+export function officeMountEntries(office: Office) {
+  return Object.freeze([
+    Object.freeze({ source: office.dir, target: guestWorkspacePath(office.key), readOnly: false }),
+    Object.freeze({
+      source: office.workspace.memoryPath,
+      target: guestWorkspacePath("MEMORY.md"),
+      readOnly: true,
+    }),
+    Object.freeze({
+      source: office.workspace.skillsDir,
+      target: guestWorkspacePath("skills"),
+      readOnly: true,
+    }),
+  ]);
+}
 export function resolveWorkspaceProjection(office: Office): WorkspaceProjection {
   const { workspace } = office;
   const decision = resolveOfficeVisibility(office);

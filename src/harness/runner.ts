@@ -15,7 +15,7 @@ import type {
   MessagingInfo,
 } from "../runtime/types.js";
 import type { PlatformName } from "../office/types.js";
-import { ActorExecutionResolver } from "./execution-resolver.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { RuntimePathContext } from "../sandbox/types.js";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -122,6 +122,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
   const { message, platform, office, execution, session } = params;
   const conversationId = office.address.conversationId;
   const decision = await execution.resolveForRun({
+    projection: message.projection,
     address: message.address,
     userId: message.userId,
     trustModel: platform.trustModel,
