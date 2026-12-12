@@ -49,7 +49,7 @@ export function publicOccurrenceFixture(
               },
             }
           : undefined,
-        new Set(["triage"] as const),
+        { githubCapabilities: new Set(["triage"] as const) },
       )),
     () => installation,
   );

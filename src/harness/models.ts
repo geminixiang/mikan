@@ -1,3 +1,4 @@
+import { UnavailableModel } from "./types.js";
 import { join } from "node:path";
 import {
   createProvider,
@@ -239,9 +240,7 @@ export class MikanModels {
   resolve(provider: string, modelId: string): Model<Api> {
     const model = this.find(provider, modelId);
     if (model) return model;
-    throw new Error(
-      `Unknown model "${provider}/${modelId}". Configure it in pi models.json or choose a registered model.`,
-    );
+    throw new UnavailableModel(provider, modelId);
   }
 
   async getAvailable(): Promise<Model<Api>[]> {

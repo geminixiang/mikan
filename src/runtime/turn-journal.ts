@@ -165,6 +165,18 @@ export function startTurnJournal<H>(
   });
 }
 
+interface PublicFailureDestination {
+  kind: string;
+  type: string;
+  actor: string;
+  platform: string;
+  installation: string;
+  conversation: string;
+  thread?: string;
+  occurrence: string;
+  nativeId?: string;
+  responder: { respond(text: string): Promise<void> };
+}
 interface JournalContext {
   schedules?: ScheduleFiles;
   db: DatabaseSync;
@@ -966,6 +978,38 @@ function admittedResetKey(text: string, anchor: Anchor) {
     : anchor.privateOfficeId;
 }
 
+function publicFailureOutbox(
+  db: DatabaseSync,
+  isClosed: () => boolean,
+  connectOutbox: JournalOperations["connectOutbox"],
+) {
+  return async function (facts: PublicFailureDestination, notice?: string) {
+    const { platform, installation, conversation: office, thread, occurrence, nativeId } = facts;
+    const delivery = JSON.stringify([platform, installation, office, nativeId]);
+    if (isClosed() || !db.prepare("SELECT 1 FROM public_occurrences WHERE id=?").get(delivery))
+      return;
+    const id = "public-start:" + delivery;
+    const peer =
+      facts.kind === "shared" && ["message", "mention"].includes(facts.type)
+        ? "shared"
+        : JSON.stringify([facts.kind, facts.type, facts.actor]);
+    if (notice === undefined) {
+      if (
+        !db
+          .prepare("SELECT 1 FROM replies WHERE id=? AND peer=? AND occurrence=? AND thread IS ?")
+          .get(id, peer, occurrence, thread ?? null)
+      )
+        return;
+    } else
+      enqueueReply(
+        db,
+        id,
+        { platform, installation, office, thread: thread ?? null, peer, occurrence },
+        notice,
+      );
+    await connectOutbox(undefined).send(id, (text) => facts.responder.respond(text));
+  };
+}
 function journalOperations<H>({
   readNativeClick,
   connectOutbox,
@@ -990,6 +1034,7 @@ function journalOperations<H>({
     ...buttonClaims({ ...fireContext, readNativeClick }),
     ...noticeAdmissions({ db, transaction, isClosed }),
     ...slackReceiptJournal(db),
+    publicFailure: publicFailureOutbox(db, isClosed, connectOutbox),
     claimPublic(id: string, slack?: { key: string; user: string; action: boolean }) {
       if (slack && !isClosed()) {
         const row = db.prepare("SELECT route FROM slack_receipt_bindings WHERE delivery=?").get(id);

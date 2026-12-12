@@ -7,10 +7,11 @@ import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
+import { MikanModels } from "../harness/models.js";
 import { createIdentity } from "../identity/index.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 
-test.each(["live", "recovered", "terminal failure"] as const)(
+test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
   "%s delivery retries without leaving execution current",
   async (mode) => {
     const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
@@ -92,7 +93,12 @@ test.each(["live", "recovered", "terminal failure"] as const)(
           expect(run.workspaceProjection()).toBe(run.workspaceProjection());
           isCurrent = run.current;
           consume(run.recovered);
-          if (mode === "terminal failure") throw new Error("Pi execution failed");
+          if (mode === "terminal failure") throw new Error("/private/setup token=secret");
+          if (mode === "missing model")
+            MikanModels.create({ modelsJsonPath: join(root, "models.json") }).resolve(
+              "acme",
+              "retired",
+            );
           return "result";
         },
       });
@@ -126,23 +132,17 @@ test.each(["live", "recovered", "terminal failure"] as const)(
       await second.ready.catch(() => {});
     }
     expect(unsettled()).toBe(0);
-    if (mode === "terminal failure") {
-      expect(isCurrent()).toBe(false);
-      first.journal.close();
-      await (
-        await boot()
-      ).ready;
-      expect(sent).toEqual([]);
-      expect(consume.mock.calls).toEqual([[false]]);
-      return;
-    }
+    const text =
+      mode === "terminal failure"
+        ? "Couldn't start; the operator has been notified"
+        : mode === "missing model"
+          ? "This conversation's model `acme/retired` isn't available. Pick another with /pi-model or ask the operator."
+          : "result";
     expect(seen).toEqual([false]);
     journals.at(-1)!.close();
     const retry = await boot();
     await retry.ready;
-    expect(sent).toEqual(
-      Array.from({ length: 2 }, () => ({ channel: "D", thread_ts: "1", text: "result" })),
-    );
+    expect(sent).toEqual(Array.from({ length: 2 }, () => ({ channel: "D", thread_ts: "1", text })));
     expect(seen).toEqual([false, false]);
     expect(consume.mock.calls).toEqual([[mode === "recovered"]]);
     retry.journal.close();

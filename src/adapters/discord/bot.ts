@@ -141,6 +141,14 @@ export class DiscordMessagingBot implements MessagingBot {
             this.#capture = await connectNativeReceipts(this.#connect, {
               platform: "discord",
               installation: this.botUserId,
+              deliverSharedFailure: async (channel, thread, occurrence, text) => {
+                const candidate = thread
+                  ? await this.client.channels.fetch(thread).catch(() => null)
+                  : null;
+                const destination =
+                  candidate?.isThread() && candidate.parentId === channel ? candidate.id : channel;
+                await this.postReply(destination, occurrence, text);
+              },
               locate: async (channel, _thread, occurrence) => {
                 const dm = await this.client.channels.fetch(channel);
                 if (dm?.id !== channel || dm.type !== ChannelType.DM || !dm.recipientId)

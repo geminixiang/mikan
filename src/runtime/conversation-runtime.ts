@@ -168,7 +168,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     ) => void,
     publicIntake?: MountPublicRun,
   ) {
-    publicIntake?.((lookup, claim, bindOffice) =>
+    publicIntake?.((lookup, claim, bindOffice, failure) =>
       bindPublicRun(
         lookup,
         ({ event, bot, context }) => this.handleEvent(event, bot, context),
@@ -203,7 +203,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               run: (scope, key) => this.#resetAdmitted(scope, key),
             }
           : undefined,
-        options.githubCapabilities,
+        { githubCapabilities: options.githubCapabilities, failure },
       ),
     );
     this.commandServices = {

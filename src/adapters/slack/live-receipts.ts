@@ -77,6 +77,16 @@ function slackRecovery(web: SlackReceiptTransport["web"], installation: string) 
   return {
     platform: "slack",
     installation,
+    async deliverSharedFailure(
+      channel: string,
+      thread: string | null,
+      occurrence: string,
+      text: string,
+    ) {
+      const sent = await web.chat.postMessage({ channel, thread_ts: thread ?? occurrence, text });
+      if (!sent.ok || sent.channel !== channel || !sent.ts)
+        throw new Error("Slack did not confirm the setup notice");
+    },
     async locate(channel: string, thread: string | null) {
       const peer = await verifiedPeer({ web, installation, channel });
       if (!peer) return undefined;

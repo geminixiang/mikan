@@ -145,6 +145,11 @@ export class TelegramMessagingBot implements MessagingBot {
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
         installation: this.botUserId,
+        deliverSharedFailure: async (channel, _thread, occurrence, text) => {
+          await this.client.api.sendMessage(channel, text, {
+            reply_parameters: { message_id: Number(occurrence) },
+          });
+        },
         locate: async (channel, _thread, occurrence) => {
           const chat = await this.client.api.getChat?.(channel);
           if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;

@@ -59,6 +59,13 @@ export interface NativeDelivery {
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
+  deliverSharedFailure?(
+    office: string,
+    thread: string | null,
+    occurrence: string,
+    text: string,
+  ): Promise<void>;
+
   platform: string;
   installation: string;
   locate(
