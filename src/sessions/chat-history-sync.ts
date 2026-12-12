@@ -154,60 +154,9 @@ export class ChatHistorySync {
     };
     const threadRecords = selectExistingSessionSyncMessages(records, filter);
     const lastMessageId = latestSyncMessageId(records, filter);
-    const cause = findRunCause(records, threadId);
-    if (cause && cause.sessionKey !== options.sessionKey) {
-      const parentEntries = await SessionStore.sessionEntries(options.office, cause.sessionKey);
-      const at = parentEntries && runEnd(parentEntries, cause.messageId);
-      const forked =
-        at !== undefined &&
-        (await SessionStore.forkRun(options.office, options.sessionKey, cause.sessionKey, at, [
-          ...threadRecords.flatMap((record): ImportedSessionEntry[] => {
-            if (record.message.ts === threadId) return [];
-            const entry = buildHistorySessionEntry(record.message);
-            return entry ? [entry] : [];
-          }),
-          {
-            type: "custom",
-            customType: CHAT_SYNC_CUSTOM_TYPE,
-            data: { lastMessageId },
-            timestamp: Date.now(),
-          },
-        ]));
-      if (forked) return { threadRootMessage };
-    }
     await bootstrapSessionFromLog(options, threadRecords, lastMessageId);
     return { threadRootMessage };
   }
-}
-
-function isTurnEntry(entry: SessionEntry, messageId?: string): boolean {
-  if (entry.type !== "custom" || entry.customType !== RUN_CAUSE_CUSTOM_TYPE) return false;
-  const data = entry.data;
-  return messageId === undefined || (isRecord(data) && data.messageId === messageId);
-}
-
-function runEnd(entries: readonly SessionEntry[], messageId: string): string | undefined {
-  const start = entries.findLastIndex((entry) => isTurnEntry(entry, messageId));
-  if (start < 0) return undefined;
-  const next = entries.findIndex((entry, index) => index > start && isTurnEntry(entry));
-  const run = entries.slice(start, next < 0 ? undefined : next);
-  const answer = run.findLast(
-    (entry) => entry.type === "message" && entry.message.role === "assistant",
-  );
-  return (answer ?? run.at(-1))?.id;
-}
-
-function findRunCause(
-  records: LogRecord[],
-  threadId: string,
-): { sessionKey: string; messageId: string } | undefined {
-  const root = findLogRecordById(records, threadId)?.message;
-  if (!root) return undefined;
-  const answer = root.isMessagingBot
-    ? root
-    : records.find((record) => record.message.replyTo === threadId)?.message;
-  if (!answer?.replyTo || !answer.sessionKey) return undefined;
-  return { sessionKey: answer.sessionKey, messageId: answer.replyTo };
 }
 
 function findLogRecordById(records: LogRecord[], messageId: string): LogRecord | undefined {
