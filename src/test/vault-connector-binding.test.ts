@@ -59,6 +59,25 @@ test.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("do not publish a selection or leave a mint when pinned metadata is unavailable", async () => {
+  const { options, fetch, oc } = await setup();
+  const id = "sentry.list_organization_integrations";
+  fetch.mockImplementation((u, i) =>
+    String(u).endsWith("/v1/actions/" + id)
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : oc.fetch(u, i),
+  );
+  const grant = { ...alice, actions: [{ ...alice.actions[0]!, id }] };
+  await expect(bindOpenConnector({ ...options, currentGrant: () => grant })).rejects.toThrow(
+    "metadata changed",
+  );
+  expect(oc.dispatches).toEqual([]);
+  const inventory = await oc.fetch(endpoint.replace("/mcp", "/api/runtime-tokens"), {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  expect(await inventory.json()).toEqual([]);
+});
+
 test("Vault rejects an expanded Sentry configuration request even in a claimed input", async () => {
   const { options, oc } = await setup();
   const id = "sentry.list_organization_integrations";

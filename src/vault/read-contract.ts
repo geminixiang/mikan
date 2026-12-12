@@ -1,5 +1,6 @@
 import { isRecord } from "../unknown-values.js";
-import { matchesReadMetadata } from "./catalog-admission.js";
+import { matchesReadMetadata, pilotLimits } from "./read-metadata.js";
+import { pinnedReadMetadata } from "./pinned-read-metadata.js";
 
 export function refused(): never {
   throw Error("Personal read unavailable");
@@ -40,7 +41,7 @@ export function text(value: unknown, bytes = 256) {
     : value;
 }
 export function page<T>(value: unknown, project: (v: Record<string, unknown>) => T) {
-  if (!Array.isArray(value) || value.length > 50) return refused();
+  if (!Array.isArray(value) || value.length > pilotLimits.listRows) return refused();
   return value.map((v) => project(record(v)));
 }
 // A request/response codec, not a transport or grant. Validate observed issuer metadata
@@ -54,11 +55,14 @@ export function plan(
   if (!matchesReadMetadata(id, metadata)) return refused();
   return Object.freeze({
     id,
+    revision: pinnedReadMetadata.revision,
+    principalClass: "personal" as const,
+    effect: "read" as const,
     input: Object.freeze(args),
     project: (data: unknown) => {
       const safe = project(record(data)),
         encoded = JSON.stringify(safe);
-      if (!encoded || Buffer.byteLength(encoded) > 32768) return refused();
+      if (!encoded || Buffer.byteLength(encoded) > pilotLimits.bytes) return refused();
       return safe;
     },
   });

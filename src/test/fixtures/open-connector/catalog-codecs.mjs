@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import {
-  mailboxReads as mail,
-  calendarReads as cal,
-  driveReads as drive,
-} from "../../../vault/google-reads.ts";
-import { repositoryReads } from "../../../vault/repository-reads.ts";
-import { sentryReads } from "../../../vault/sentry-reads.ts";
-import { datasetReads, savedCardMetadata } from "../../../vault/data-reads.ts";
+import { catalogFamilies as families } from "../../../vault/catalog-families.ts";
+const mail = families.gmail.candidate,
+  cal = families.googlecalendar.candidate,
+  drive = families.googledrive.candidate;
 
 // Validate every compiled request with the tag's own validator. Responses here are
 // projection fixtures, not substitutes for the executor/actor witnesses in catalog-resources.
@@ -28,11 +24,11 @@ export async function witnessCodecs(load) {
       data: serializeRuntimeAction(await providers.get(family).getAction(id)),
     };
   }
-  const repo = repositoryReads("acme", "demo", "a".repeat(40)),
-    sentry = sentryReads("acme", "17", "701"),
-    bq = datasetReads("project-example", "approved", "events"),
+  const repo = families.github.candidate("acme", "demo", "a".repeat(40)),
+    sentry = families.sentry.candidate("acme", "17", "701"),
+    bq = families.google_bigquery.candidate("project-example", "approved", "events"),
     stamp = "2026-01-01T00:00:00Z",
-    cards = savedCardMetadata(1, 2, 3, stamp);
+    cards = families.metabase.candidate(1, 2, 3, stamp);
   const message = {
     messageId: "101",
     threadId: "201",

@@ -158,6 +158,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     if (
       path === "/v1/connections" ||
       path === "/v1/actions" ||
+      path.startsWith("/v1/actions/") ||
       path.startsWith("/v1/git/") ||
       !path.startsWith("/v1/")
     )

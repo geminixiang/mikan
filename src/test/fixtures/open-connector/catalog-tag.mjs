@@ -91,6 +91,29 @@ try {
       };
     }
   }
+  const drive = await load("providers/googledrive/executors.ts");
+  const exported = await drive.executors["googledrive.files.export"](
+    { fileId: "fixture", mimeType: "text/plain", includeSharedDrives: false },
+    {
+      getCredential: async () => ({
+        authType: "oauth2",
+        profile: { accountId: "101" },
+        accessToken: "fixture",
+        tokenType: "Bearer",
+      }),
+    },
+  );
+  assert.equal(exported.ok, false);
+  assert.match(exported.error.message, /requires local transit file storage/);
+  const { provider: metabase } = await load("providers/metabase/definition.ts");
+  assert.deepEqual(
+    metabase.actions
+      .filter((a) => a.name.includes("card"))
+      .map((a) => a.name)
+      .toSorted(),
+    ["get_card", "list_cards"],
+  );
+  assert.equal(metabase.actions.find((a) => a.name === "call_tool").operationType, "destructive");
   await witnessPrincipals(load);
   await witnessResources(load);
   await witnessQuery(load);

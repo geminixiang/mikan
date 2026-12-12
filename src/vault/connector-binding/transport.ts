@@ -1,12 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
-import {
-  catalogAllows,
-  matchesReadMetadata,
-  pinnedAction,
-  validReadInput,
-} from "../catalog-admission.js";
+import { catalogAllows, validReadInput } from "../catalog-admission.js";
+import { matchesReadMetadata, pinnedAction, pilotLimits } from "../read-metadata.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
 type OutputField = "boolean" | "number" | readonly string[];
@@ -838,6 +834,13 @@ export async function prepareOpenConnector(
 }
 
 function verifiedActions(grant: ConnectorGrant): Map<string, GrantAction> | undefined {
+  if (
+    !grant.version ||
+    !/^p2:[a-f0-9]{64}$/.test(grant.ownerScope) ||
+    !grant.connectionIds.length ||
+    !grant.actions.length
+  )
+    return undefined;
   const connectionIds = new Set(grant.connectionIds);
   if ([...connectionIds].some((id) => !id || id !== id.trim())) return undefined;
   const actions = new Map<string, GrantAction>();
@@ -904,13 +907,7 @@ export async function bindOpenConnector(
 ): Promise<BoundOpenConnector | undefined> {
   const readGrant = options.currentGrant ?? (() => undefined);
   const grant = currentSnapshot(readGrant);
-  if (
-    !grant?.version ||
-    !/^p2:[a-f0-9]{64}$/.test(grant.ownerScope) ||
-    !grant.connectionIds.length ||
-    !grant.actions.length
-  )
-    return undefined;
+  if (!grant) return undefined;
   const actions = verifiedActions(grant);
   if (!actions) return undefined;
   const deployment = deployments.get(options.deployment);
@@ -938,7 +935,13 @@ export async function bindOpenConnector(
   try {
     for (const action of actions.values()) {
       if (!authorized()) break;
-      tokens.set(action.id, await deployment.mint(action, pinned.ownerScope));
+      const token = await deployment.mint(action, pinned.ownerScope);
+      tokens.set(action.id, token);
+      await verifyReadMetadata(
+        action.id,
+        token,
+        AbortSignal.any([AbortSignal.timeout(10_000), deployment.fence]),
+      );
     }
   } catch (error) {
     await revoke();
@@ -967,7 +970,7 @@ export async function bindOpenConnector(
       throw new OpenConnectorDenied("OpenConnector action is not approved", "blocked");
     if (!authorized()) return denyRevoked();
     const deadline = AbortSignal.any([
-      AbortSignal.timeout(30_000),
+      AbortSignal.timeout(pilotLimits.timeoutMs),
       lifetime.signal,
       options.deployment.fence,
     ]);
@@ -979,7 +982,7 @@ export async function bindOpenConnector(
     if (signal?.aborted)
       throw new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
     const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
-    const reply = await json(await token.call(body, stop), "MCP request", 32 * 1024, stop);
+    const reply = await json(await token.call(body, stop), "MCP request", pilotLimits.bytes, stop);
     if (authorized() && !stop.aborted) return safeMcpReply(reply, action.output);
     await revoke();
     throw new Error("OpenConnector work ended after submission");
