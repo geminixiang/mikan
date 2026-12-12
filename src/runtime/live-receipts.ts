@@ -452,17 +452,18 @@ function occurrenceCoordinates(r: {
 }) {
   return [r.office.platform, r.installation, r.office.conversationId, r.occurrence] as const;
 }
-export function mountLiveReceipts<H, C>({
-  source,
-  journal,
-  attestDM,
-  bindAdmission,
-  persistenceFor,
-  causeOwner,
-  recoveryFor,
-  queue,
-  consume,
-}: LiveReceiptOptions<H, C>) {
+export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
+  const {
+    source,
+    journal,
+    attestDM,
+    bindAdmission,
+    persistenceFor,
+    causeOwner,
+    recoveryFor,
+    queue,
+    consume,
+  } = options;
   const outbox = journal.connectOutbox(source.recovery);
   const pending = new Set<string>();
   const admission = { journal, consume, queue, outbox, recovered: false };
@@ -545,60 +546,104 @@ export function mountLiveReceipts<H, C>({
       pending.delete(occurrence);
     }
   });
-  return outbox
-    .retry()
-    .then(() => recoverRegistered({ source, journal, recoveryFor, causeOwner, consume }, outbox));
+  return mountRegisteredWork(options, outbox);
 }
-
-function recoverRegistered<H, C>(
+function mountRegisteredWork<H, C>(
   {
     source,
     journal,
     recoveryFor,
     causeOwner,
     consume,
-  }: Pick<
-    LiveReceiptOptions<H, C>,
-    "source" | "journal" | "recoveryFor" | "causeOwner" | "consume"
-  >,
+    queue,
+    installRegisteredTick,
+  }: LiveReceiptOptions<H, C>,
   outbox: ConnectedOutbox,
 ) {
   const native = source.recovery;
-  if (!native || !recoveryFor) return Promise.resolve();
-  return Promise.all(
-    journal.recover(native.platform, native.installation).map(async (work) => {
-      const { anchor } = work;
-      const bound = await native.locate(
-        anchor.privateOfficeId,
-        anchor.replyThreadId,
-        anchor.occurrenceId,
-      );
-      const owner = causeOwner(recoveryFor(work.record).restoreCause());
-      if (
-        !bound ||
-        !owner ||
-        bound.peer !== anchor.privatePeerId ||
-        owner.user !== bound.peer ||
-        owner.platform !== native.platform ||
-        owner.installation !== native.installation
-      ) {
-        work.settle();
-        return;
+  if (!native || !recoveryFor) return outbox.retry();
+  const dispatch = (work: Work, recovered: boolean) =>
+    dispatchRegistered({
+      work,
+      recovered,
+      native,
+      restore: () => causeOwner(recoveryFor(work.record).restoreCause()),
+      journal,
+      consume,
+      outbox,
+    });
+  return outbox.retry().then(async () => {
+    await Promise.all(
+      journal.recover(native.platform, native.installation).map((work) => dispatch(work, true)),
+    );
+    installRegisteredTick?.(() => {
+      for (const job of journal.acceptCompletedJobs(native)) {
+        let started = false;
+        queue(async function () {
+          if (arguments.length || started || !job.current()) return;
+          started = true;
+          await dispatch(job, false);
+        });
       }
-      await finishExecution({
+      for (const fire of journal.acceptDueFires(native))
+        queue(async function () {
+          if (arguments.length) return;
+          const work = fire.start();
+          if (work) await dispatch(work, false);
+        });
+    });
+  });
+}
+
+interface RegisteredDispatch extends Pick<
+  AdmittedReceipt,
+  "work" | "recovered" | "journal" | "consume"
+> {
+  native: NonNullable<LiveReceiptOptions<unknown, unknown>["source"]["recovery"]>;
+  restore(): Person | undefined;
+  outbox: ConnectedOutbox;
+}
+async function dispatchRegistered({
+  work,
+  recovered,
+  native,
+  restore,
+  journal,
+  consume,
+  outbox,
+}: RegisteredDispatch) {
+  const { anchor } = work;
+  const registered = work.registeredInput();
+  if (!recovered && !registered) throw new Error("Missing registered child input");
+  const bound = await native.locate(
+    anchor.privateOfficeId,
+    anchor.replyThreadId,
+    registered?.occurrence ?? anchor.occurrenceId,
+  );
+  const owner = restore();
+  if (
+    !bound ||
+    !owner ||
+    bound.peer !== anchor.privatePeerId ||
+    owner.user !== bound.peer ||
+    owner.platform !== native.platform ||
+    owner.installation !== native.installation
+  ) {
+    work.settle();
+    return;
+  }
+  await finishExecution({
+    work,
+    execute: () =>
+      consumeReceipt({
+        journal,
         work,
-        execute: () =>
-          consumeReceipt({
-            journal,
-            work,
-            owner,
-            recovered: true,
-            input: { text: "", attachments: [] },
-            consume,
-          }),
-        outbox,
-        reply: bound.reply,
-      });
-    }),
-  ).then(() => {});
+        owner,
+        recovered,
+        input: { text: recovered ? "" : registered!.text, attachments: [] },
+        consume,
+      }),
+    outbox,
+    reply: bound.reply,
+  });
 }

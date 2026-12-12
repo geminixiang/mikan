@@ -9,6 +9,7 @@ import { SessionStore, installSessionStorage } from "../sessions/session-store.j
 import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
 import { createWorkspace } from "../office/index.js";
 import { materializeWorkspace } from "../office/scope.js";
+import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
 let root: string;
@@ -80,6 +81,86 @@ test.each(["settlement", "reset", "epoch"] as const)(
   },
 );
 
+test.each(["job", "schedule"] as const)(
+  "queued %s runs once with the registered DM input and reply",
+  async (kind) => {
+    const initial = boot(),
+      issuer = identityFixture();
+    const actual = issuer.interaction({
+      office: { platform: "slack", conversationId: receipt.privateOfficeId },
+      installation: receipt.installation,
+      user: receipt.ownerUserId,
+      peer: receipt.privatePeerId,
+      occurrence: receipt.occurrenceId,
+    });
+    const parent = initial.start({
+      ...receipt,
+      encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
+    })!;
+    const cmd = "check inventory";
+    const job = kind === "job" ? parent.registerJob(cmd) : undefined;
+    if (!job) parent.registerOnce({ text: cmd, at: new Date(0).toISOString() });
+    parent.settle();
+    job?.complete({ status: "exited", exitCode: 0 });
+    initial.close();
+    const journal = boot(),
+      identity = createIdentity({
+        evidence: () => undefined,
+        hostRecords: journal.facts,
+        clock: Date.now,
+      });
+    let tick!: () => void;
+    const queued: Array<() => Promise<void>> = [];
+    const consumed: string[] = [];
+    const replies: string[] = [];
+    await mountLiveReceipts({
+      ...identity,
+      journal,
+      source: {
+        install() {},
+        evidence: () => undefined,
+        delivery: () => undefined,
+        recovery: {
+          platform: receipt.platform,
+          installation: receipt.installation,
+          async locate(office, thread, occurrence) {
+            expect([office, thread, occurrence]).toEqual([
+              receipt.privateOfficeId,
+              receipt.replyThreadId,
+              receipt.occurrenceId,
+            ]);
+            return {
+              peer: receipt.privatePeerId,
+              async reply(text) {
+                replies.push(text);
+              },
+            };
+          },
+        },
+      },
+      installRegisteredTick(fn) {
+        tick = fn;
+      },
+      queue: (fn) => queued.push(fn),
+      consume: async (input, run) => {
+        expect(run.recovered).toBe(false);
+        expect(run.owner.user).toBe(receipt.privatePeerId);
+        consumed.push(input.text);
+        return "finished";
+      },
+    });
+    tick();
+    tick();
+    expect(queued).toHaveLength(1);
+    await Reflect.apply(queued[0]!, undefined, [{ office: "other" }]);
+    expect(consumed).toEqual([]);
+    await Promise.all([queued[0]!(), queued[0]!()]);
+    expect(consumed).toHaveLength(1);
+    expect(consumed[0]).toContain(cmd);
+    expect(replies).toEqual(["finished"]);
+  },
+);
+
 test("a restarted daemon reports an unobserved job as unknown without creating personal work", async () => {
   const original = boot();
   const parent = original.start(receipt)!;
@@ -124,6 +205,11 @@ test("a job completion uses its registered parent after foreground exit and cann
   );
   expect(journal.acceptCompletedJobs()).toEqual([]);
   expect(job.complete({ status: "exited", exitCode: 0 })).toBe(true);
+  expect(
+    Reflect.apply(journal.acceptCompletedJobs, undefined, [
+      { platform: receipt.platform, installation: "another installation" },
+    ]),
+  ).toEqual([]);
   const [child] = journal.acceptCompletedJobs();
   expect(child?.anchor.privateOfficeId).toBe(receipt.privateOfficeId);
   expect(child?.anchor.ownerUserId).toBe(receipt.ownerUserId);
@@ -144,6 +230,11 @@ test.each(["queued", "started", "settled"] as const)(
     });
     expect(registration?.label).toBe("check inventory " + "x".repeat(44));
     work.settle();
+    expect(
+      Reflect.apply(first.acceptDueFires, undefined, [
+        { platform: receipt.platform, installation: "another installation" },
+      ]),
+    ).toEqual([]);
     const [fire] = first.acceptDueFires();
     expect(fire).toBeDefined();
     if (phase !== "queued") {

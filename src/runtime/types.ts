@@ -50,7 +50,6 @@ export interface ReceiptRun {
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;
   workspaceProjection(): WorkspaceProjection;
-  sessionStorage(): BoundSessionStorage;
   readonly owner: Person;
   readonly recovered: boolean;
   issueButton?(text: string, actionId: string): Promise<void>;
@@ -77,6 +76,7 @@ export interface LiveReceiptOptions<H, C> {
   persistenceFor(cause: C): Readonly<{ encodeCause(): string }>;
   causeOwner(cause: C): Person | undefined;
   recoveryFor?(record: BoundHostRecord): { restoreCause(): C };
+  installRegisteredTick?(tick: () => void): void;
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }

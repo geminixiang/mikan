@@ -549,6 +549,7 @@ let eventScheduler: EventScheduler | undefined;
 process.once("exit", () => journal.close());
 let connectPublic!: PublicConnection;
 let connectViewer!: PublicConnection;
+const registeredTicks = new Set<NodeJS.Timeout>();
 let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
@@ -587,6 +588,9 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         causeOwner: identity.causeOwner,
         persistenceFor: identity.persistenceFor,
         recoveryFor: identity.recoveryFor,
+        installRegisteredTick(tick) {
+          registeredTicks.add(setInterval(tick, 1000).unref());
+        },
         queue: (commit) => {
           void commit().catch((error) => log.logWarning("Live receipt run failed", String(error)));
         },
@@ -808,6 +812,8 @@ const shutdown = createProcessShutdownHandler({
       {
         name: "event scheduler",
         run: async () => {
+          for (const timer of registeredTicks) clearInterval(timer);
+          registeredTicks.clear();
           eventScheduler?.stop();
           backgroundJobs.stop();
         },

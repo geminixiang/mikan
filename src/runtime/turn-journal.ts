@@ -166,6 +166,11 @@ function bindTurn(
       !!db
         .prepare(`SELECT 1 ${currentRows} AND t.work=? AND t.holder=? AND t.fence=?`)
         .get(work, epoch, fence);
+    const engineMatches = (instance: string, conversation: number) =>
+      current() &&
+      !!db
+        .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
+        .get(work, instance, conversation);
     const record = Object.freeze({}) as BoundHostRecord;
     records.set(record, () => {
       const platform = anchor.platform;
@@ -189,6 +194,7 @@ function bindTurn(
       record,
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
+      registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),
       current,
       attachEngine(instance: string, conversation: number) {
         if (!instance || !Number.isSafeInteger(conversation) || conversation < 0 || !current())
@@ -200,19 +206,10 @@ function bindTurn(
             instance,
             conversation,
           );
-          return !!db
-            .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
-            .get(work, instance, conversation);
+          return engineMatches(instance, conversation);
         });
       },
-      engineMatches(instance: string, conversation: number) {
-        return (
-          current() &&
-          !!db
-            .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
-            .get(work, instance, conversation)
-        );
-      },
+      engineMatches,
       resetSession() {
         return (
           !isClosed() &&
@@ -473,6 +470,14 @@ function recoverRecords({
 function buttonDigest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
+function registeredInput(db: DatabaseSync, anchor: Anchor) {
+  const occurrence = originOccurrence(db, anchor.workId);
+  if (!occurrence) return undefined;
+  const text = db
+    .prepare("SELECT json_extract(content,'$.text') AS text FROM inputs WHERE ref=? AND work=?")
+    .get(anchor.inputRef, anchor.workId)?.text;
+  return typeof text === "string" ? { occurrence, text } : undefined;
+}
 function originOccurrence(db: DatabaseSync, work: string) {
   const row = db
     .prepare(
@@ -592,16 +597,18 @@ function reportInterruptedFires({ db, transaction }: Pick<JournalContext, "db" |
 type FireContext = Pick<JournalContext, "db" | "isClosed" | "transaction"> & {
   insert: ReturnType<typeof turnWriter>;
 };
+type Installation = Readonly<{ platform: string; installation: string }>;
+const matchesInstallation = `(? IS NULL OR (json_extract(r.original,'$.platform')=? AND json_extract(r.original,'$.installation')=?))`;
 function completedJobs({ db, isClosed, transaction, insert }: FireContext) {
   return {
-    acceptCompletedJobs() {
+    acceptCompletedJobs(source?: Installation) {
       if (isClosed()) return [];
       return transaction(() =>
         db
           .prepare(
-            `SELECT j.id,j.command,j.outcome,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE j.outcome IS NOT NULL AND json_extract(j.outcome,'$.status')!='unknown' AND j.child IS NULL`,
+            `SELECT j.id,j.command,j.outcome,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE j.outcome IS NOT NULL AND json_extract(j.outcome,'$.status')!='unknown' AND j.child IS NULL AND ${matchesInstallation}`,
           )
-          .all()
+          .all(source?.platform ?? null, source?.platform ?? null, source?.installation ?? null)
           .flatMap((j) => {
             const a: unknown = JSON.parse(String(j.original));
             if (!Value.Check(anchorSchema, a)) return [];
@@ -624,14 +631,19 @@ function completedJobs({ db, isClosed, transaction, insert }: FireContext) {
 }
 function dueFires({ db, isClosed, transaction, insert }: FireContext) {
   return {
-    acceptDueFires() {
+    acceptDueFires(source?: Installation) {
       if (isClosed()) return [];
       return transaction(() =>
         db
           .prepare(
-            `SELECT s.id,s.due FROM personal_schedules s JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=? AND NOT EXISTS(SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due)`,
+            `SELECT s.id,s.due FROM personal_schedules s JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=? AND NOT EXISTS(SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due) AND ${matchesInstallation}`,
           )
-          .all(new Date().toISOString())
+          .all(
+            new Date().toISOString(),
+            source?.platform ?? null,
+            source?.platform ?? null,
+            source?.installation ?? null,
+          )
           .map((row) => {
             const id = randomUUID();
             db.prepare("INSERT INTO schedule_fires VALUES(?,?,?,'queued',NULL)").run(
