@@ -93,7 +93,6 @@ function presentation(
 }
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
-  readonly fileTarget?: FileTarget;
   readonly slackDelivery?: string;
   admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
@@ -163,7 +162,7 @@ export function publicAdmission(message: Message) {
 }
 interface DispatchAdmission extends ResetDelivery {
   turn: RunSessionOptions;
-  dispatch: (turn: RunSessionOptions) => Promise<void>;
+  dispatch: (turn: RunSessionOptions, file?: FileTarget) => Promise<void>;
   requestId: string;
 }
 function linkCommandAdmission(
@@ -194,7 +193,7 @@ function admittedViewer(
     userName: facts.actorName,
   });
 }
-function fileTarget(facts: DispatchAdmission["facts"]): PublicAdmission["fileTarget"] {
+function fileTarget(facts: DispatchAdmission["facts"]): FileTarget | undefined {
   if (
     !["dm", "message", "mention", "slack_action"].includes(facts.type) ||
     !["slack", "telegram", "discord"].includes(facts.platform)
@@ -296,7 +295,6 @@ async function dispatchAdmitted({
         ...historyOperations(scope),
       });
       admissions.set(message, {
-        fileTarget: fileTarget(facts),
         slackDelivery: slackDelivery(facts),
         admitsLinkCommand: linkCommandAdmission(facts, turn.event),
         projection: message.projection,
@@ -306,7 +304,7 @@ async function dispatchAdmitted({
         viewer: admittedViewer(facts, address, sessionKey),
       });
       try {
-        await dispatch({ ...turn, context: { ...turn.context, message } });
+        await dispatch({ ...turn, context: { ...turn.context, message } }, fileTarget(facts));
       } finally {
         chatReaders.delete(message);
         commands.delete(message);
@@ -323,7 +321,7 @@ interface PublicRunDelivery {
 }
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
-  dispatch: (turn: RunSessionOptions) => Promise<void>,
+  dispatch: DispatchAdmission["dispatch"],
   claim: PublicClaim,
   reset?: PublicReset,
   { githubCapabilities, failure }: PublicRunDelivery = {},

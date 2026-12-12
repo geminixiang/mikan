@@ -58,15 +58,13 @@ type ConversationState = ConversationRuntimeState;
 
 import type {
   RunSessionOptions,
+  FileTarget,
   ConversationRuntime,
   ConversationRuntimeOptions,
-  FileTarget,
   SessionStateOptions,
 } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { sharedReplyPeer } from "./file-outbox.js";
-import { withTurnAttachment } from "./turn-attachment.js";
 
 import type { SubmitSessionTurn } from "./types.js";
 type RunResult = Awaited<ReturnType<SubmitSessionTurn>>;
@@ -103,11 +101,7 @@ interface RunnerPresentation {
 type ReplyPort = Pick<
   RunSessionOptions["context"]["responder"],
   "respond" | "replaceResponse" | "respondDiagnostic" | "react" | "showsPartialAnswer"
-> & {
-  attachmentRefused?: () => void;
-  uploadFile?: RunSessionOptions["context"]["responder"]["uploadFile"];
-  attachBytes?: ReceiptRun["attachBytes"];
-};
+> & { attachmentRefused?: () => void };
 async function collectedReply(
   run: (
     message: ConversationMessage,
@@ -115,7 +109,6 @@ async function collectedReply(
     platform: RunSessionOptions["context"]["platform"],
   ) => Promise<RunResult>,
   message: ConversationMessage,
-  attachBytes?: ReceiptRun["attachBytes"],
 ) {
   let response: string | undefined;
   const platform = message.address.platform;
@@ -129,11 +122,27 @@ async function collectedReply(
         response = text;
       },
       respondDiagnostic: async () => {},
-      attachBytes,
     },
     { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
   );
   return response;
+}
+
+const fileOrigins = new WeakMap<
+  object,
+  {
+    runtime: ConversationRuntime;
+    receipt: object;
+    destination: { work: string; target: Readonly<FileTarget> };
+  }
+>();
+export function publicFileReceipt(runtime: ConversationRuntime, message: object) {
+  const origin = fileOrigins.get(message);
+  return origin?.runtime === runtime ? origin.receipt : undefined;
+}
+export function registeredFileDestination(message: object, receipt: object | undefined) {
+  const origin = fileOrigins.get(message);
+  return origin && origin.receipt === receipt ? origin.destination : undefined;
 }
 
 export function createConversationRuntime<H, C>(
@@ -175,7 +184,23 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     publicIntake?.((lookup, claim, bindOffice, failure) =>
       bindPublicRun(
         lookup,
-        ({ event, bot, context }) => this.handleEvent(event, bot, context),
+        async ({ event, bot, context }, target) => {
+          const message = context.message;
+          if (target && message.requestId)
+            fileOrigins.set(message, {
+              runtime: this,
+              receipt: Object.freeze({}),
+              destination: Object.freeze({
+                work: message.requestId,
+                target: Object.freeze(target),
+              }),
+            });
+          try {
+            await this.handleEvent(event, bot, context);
+          } finally {
+            fileOrigins.delete(message);
+          }
+        },
         claim,
         bindOffice
           ? {
@@ -221,11 +246,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
       const { install, connect } = options.notices;
-      install((lookup) =>
-        connect(lookup, (message, installation) =>
-          this.#runNotice(message, undefined, installation),
-        ),
-      );
+      install((lookup) => connect(lookup, (message) => this.#runNotice(message)));
     }
     if (options.slackStartup && options.startupTranscripts)
       installSlackStartup(options.startupTranscripts, options.slackStartup, (message, current) =>
@@ -234,11 +255,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
   }
 
-  async #runNotice(
-    message: ConversationMessage,
-    current?: () => Promise<boolean>,
-    installation?: string,
-  ) {
+  async #runNotice(message: ConversationMessage, current?: () => Promise<boolean>) {
     let result: string | undefined;
     const { address, sessionKey } = message;
     await this.sessions.enqueue(address, sessionKey, async () => {
@@ -270,17 +287,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                         )
                       : undefined,
                 },
-                installation && message.conversationKind === "shared"
-                  ? this.fileSender(message.requestId, {
-                      platform: address.platform,
-                      installation,
-                      office: address.conversationId,
-                      thread: message.threadTs ?? null,
-                      occurrence: null,
-                      kind: "shared",
-                      peer: sharedReplyPeer(address.platform, message.threadTs),
-                    })
-                  : undefined,
               );
           } finally {
             live = false;
@@ -381,38 +387,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
-          response = await executeTurnOutput(actual.current, async (emit) => {
-            let refused = false,
-              unconfirmed = false;
-            await this.executeRunner(
-              lease.state,
-              message,
-              {
-                respond: (text) => emit({ kind: "partial", text }),
-                replaceResponse: (text) => emit({ kind: "answer", text }),
-                respondDiagnostic: async () => {},
-                attachmentRefused: () => {
-                  refused = true;
-                },
-                attachBytes: async (...args) => {
-                  try {
-                    await actual.attachBytes(...args);
-                  } catch (error) {
-                    unconfirmed = true;
-                    throw error;
-                  }
-                },
-              },
-              { name: address.platform, formattingGuide: "Plain text", channels: [], users: [] },
-            );
-            if (unconfirmed || refused)
-              await emit({
-                kind: "answer",
-                text: unconfirmed
-                  ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
-                  : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
-              });
-          });
+          response = await this.runReceiptReply(lease.state, message, actual);
         });
       } finally {
         lease.state.retireActiveWork = undefined;
@@ -427,6 +402,47 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       await this.rethrowExecutionError(sessionKey, actual, error);
     }
     return response;
+  }
+
+  private runReceiptReply(
+    state: ConversationState,
+    message: ConversationMessage,
+    actual: ReceiptRun,
+  ) {
+    return executeTurnOutput(actual.current, async (emit) => {
+      let refused = false,
+        unconfirmed = false;
+      await this.executeRunner(
+        state,
+        message,
+        {
+          respond: (text) => emit({ kind: "partial", text }),
+          replaceResponse: (text) => emit({ kind: "answer", text }),
+          respondDiagnostic: async () => {},
+          attachmentRefused: () => {
+            refused = true;
+          },
+        },
+        { name: message.address.platform, formattingGuide: "Plain text", channels: [], users: [] },
+        {
+          attachBytes: async (...args) => {
+            try {
+              await actual.attachBytes(...args);
+            } catch (error) {
+              unconfirmed = true;
+              throw error;
+            }
+          },
+        },
+      );
+      if (unconfirmed || refused)
+        await emit({
+          kind: "answer",
+          text: unconfirmed
+            ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
+            : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+        });
+    });
   }
 
   private async rethrowExecutionError(
@@ -688,8 +704,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             };
             return await this.executeRunner(state, message, context.responder, context.platform, {
               viewLink: await this.admittedSessionLink(input, state.address, state.sessionKey),
-              attachBytes: admission?.fileTarget
-                ? this.fileSender(input.requestId, admission.fileTarget)
+              attachBytes: publicFileReceipt(this, input)
+                ? this.options.attachBytes?.bind(undefined, input)
                 : undefined,
             });
           } finally {
@@ -911,20 +927,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       return (url ??= base + "/session?token=" + store.create(facts).token);
     };
   }
-  private fileSender(work: string | undefined, target: FileTarget): ReceiptRun["attachBytes"] {
-    const file = this.options.file;
-    return async (bytes, name, title, task) => {
-      if (!work || !file) throw Error("No admitted file destination");
-      await file(work, target, bytes, name, title, task);
-    };
-  }
-
   private async executeRunner(
     state: ConversationState,
     message: ConversationMessage,
     responder: ReplyPort,
     platform: RunSessionOptions["context"]["platform"],
-    { viewLink, attachBytes = responder.attachBytes }: RunnerPresentation = {},
+    { viewLink, attachBytes }: RunnerPresentation = {},
   ) {
     let live = true;
     const duringTurn =
@@ -956,10 +964,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       respondDiagnostic: duringTurn(responder.respondDiagnostic),
       attachBytes: duringTurn(
         attachBytes ??
-          (async (content: Uint8Array, filename: string, title?: string) => {
-            const upload = responder.uploadFile;
-            if (!upload) throw Error("No admitted file destination");
-            await withTurnAttachment(content, filename, (path) => duringTurn(upload)(path, title));
+          (async () => {
+            throw Error("No admitted file destination");
           }),
       ),
       react: responder.react ? duringTurn(responder.react) : undefined,

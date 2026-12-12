@@ -6,7 +6,8 @@ import { expect, test, vi } from "vitest";
 import { fileOutbox } from "../runtime/file-outbox.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
-import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
+import { piFileCalls } from "./fixtures/pi-file-calls.js";
+import { slackFileSource } from "./fixtures/admitted-file-work.js";
 
 const target = {
   platform: "slack",
@@ -67,74 +68,83 @@ test("upgrade drains the original pending text and only undispatched files; ackn
     rmSync(root, { force: true, recursive: true });
   });
   const bytes = Buffer.from("id,value\n1,clean\n");
-  const enqueue = (task: number, name: string) =>
-    journal.file("work", target, bytes, name, undefined, task);
-  let installation = "other-team",
-    peer = "U1",
-    interrupt = false;
-  const uploads = vi.fn(async (_file: unknown) => {
-    if (interrupt) throw Error("/private/path bearer fixture");
-    return { ok: true, files: [{ ok: true, files: [{ id: "F1" }] }] };
-  });
-  const post = vi.fn(async () => ({ ok: true, channel: "D1", ts: "3" }));
-  async function connect() {
-    const slack = await listenSlackReceipts({
-      socket: { on: () => {} },
-      web: {
-        auth: { test: async () => ({ ok: true, team_id: installation, user_id: "bot" }) },
-        users: {
-          info: async () => ({
-            ok: true,
-            user: { id: peer, team_id: installation, is_bot: false, is_app_user: false },
-          }),
-        },
-        conversations: {
-          info: async () => ({ ok: true, channel: { id: "D1", is_im: true, user: peer } }),
-        },
-        chat: { postMessage: post },
-        files: { uploadV2: uploads },
-      },
-    });
-    return journal.connectOutbox(slack.recovery);
-  }
-  await expect(enqueue(1, "../escape")).rejects.toThrow("Invalid turn attachment");
-  await expect(enqueue(1, "cleaned.csv")).rejects.toThrow(/pending/);
-  await (await connect()).retry();
-  installation = "team";
-  peer = "foreign";
-  await (await connect()).retry();
-  expect(post).not.toHaveBeenCalled();
-  expect(uploads).not.toHaveBeenCalled();
+  const { uploads, post, route, listen, admit } = slackFileSource();
+  const connect = async () => journal.connectOutbox((await listen()).recovery);
+  await admit(journal);
   journal.close();
   journal = boot();
-  peer = "U1";
-  const second = await connect();
-  await second.retry();
-  expect(post).toHaveBeenCalledExactlyOnceWith({ channel: "D1", thread_ts: "1", text: "old text" });
-  expect(uploads).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      filename: "cleaned.csv",
-      thread_ts: "1",
-      channel_id: "D1",
-      file: bytes,
-    }),
-  );
-  interrupt = true;
-  await expect(enqueue(2, "unknown.csv")).rejects.toMatchObject({
-    message: "Upload outcome unknown; not retrying",
+  let work = journal.recover()[0]!;
+  const enqueue = (task: number, name: string) => work.attachBytes(bytes, name, undefined, task);
+  const tasks = await piFileCalls(root, work.anchor.workId, {
+    "cleaned.csv": async (task) => {
+      route.installation = "other-team";
+      for (const id of ["fabricated", work.anchor.workId]) {
+        const foreign = { ...target, office: "D2", work: id };
+        await expect(async () =>
+          Reflect.apply(Reflect.get(journal, "file"), journal, [id, foreign, bytes, "foreign.csv"]),
+        ).rejects.toThrow(TypeError);
+        await expect(
+          journal.attachBytes(foreign, bytes, "foreign.csv", undefined, task),
+        ).rejects.toThrow(/No admitted/);
+      }
+      await expect(
+        Reflect.apply(work.attachBytes, work, [
+          bytes,
+          "foreign.csv",
+          "title",
+          task,
+          { ...target, office: "D2" },
+        ]),
+      ).rejects.toThrow(/selector/);
+      await expect(enqueue(task, "../escape")).rejects.toThrow("Invalid turn attachment");
+      await expect(enqueue(task, "cleaned.csv")).rejects.toThrow(/pending/);
+      await (await connect()).retry();
+      route.installation = "team";
+      route.peer = "foreign";
+      await (await connect()).retry();
+      expect(post).not.toHaveBeenCalled();
+      expect(uploads).not.toHaveBeenCalled();
+      journal.close();
+      journal = boot();
+      work = journal.recover()[0]!;
+      route.peer = "U1";
+      const second = await connect();
+      await second.retry();
+      expect(post).toHaveBeenCalledExactlyOnceWith({
+        channel: "D1",
+        thread_ts: "1",
+        text: "old text",
+      });
+      expect(uploads).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          filename: "cleaned.csv",
+          thread_ts: "1",
+          channel_id: "D1",
+          file: bytes,
+        }),
+      );
+    },
+    "unknown.csv": async (task) => {
+      uploads.mockRejectedValueOnce(Error("/private/path bearer fixture"));
+      await expect(enqueue(task, "unknown.csv")).rejects.toMatchObject({
+        message: "Upload outcome unknown; not retrying",
+      });
+      await (await connect()).retry();
+    },
+    "crash.csv": async (task) => {
+      uploads.mockImplementationOnce(async () => {
+        journal.close(); // Receiver accepted the bytes; the process exits before recording the ack.
+        return { ok: true, files: [{ ok: true, files: [{ id: "F2" }] }] };
+      });
+      await expect(enqueue(task, "crash.csv")).rejects.toThrow(/outcome unknown/);
+    },
   });
-  await second.retry();
-  uploads.mockImplementationOnce(async () => {
-    journal.close(); // Receiver accepted the bytes; the process exits before recording the ack.
-    return { ok: true, files: [{ ok: true, files: [{ id: "F2" }] }] };
-  });
-  await expect(enqueue(3, "crash.csv")).rejects.toThrow(/outcome unknown/);
   journal = boot();
-  interrupt = false;
+  work = journal.recover()[0]!;
   await (await connect()).retry();
-  await enqueue(1, "cleaned.csv");
-  await expect(enqueue(2, "unknown.csv")).rejects.toThrow(/outcome unknown/);
-  await expect(enqueue(3, "crash.csv")).rejects.toThrow(/outcome unknown/);
+  await enqueue(tasks.get("cleaned.csv")!, "cleaned.csv");
+  for (const name of ["unknown.csv", "crash.csv"])
+    await expect(enqueue(tasks.get(name)!, name)).rejects.toThrow(/outcome unknown/);
   await expect(enqueue(NaN, "unowned.csv")).rejects.toThrow(/identity/);
   expect(uploads).toHaveBeenCalledTimes(3);
   expect(post).toHaveBeenCalledTimes(1);

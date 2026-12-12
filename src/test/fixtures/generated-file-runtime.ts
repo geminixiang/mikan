@@ -7,7 +7,10 @@ import { createEventTool } from "../../harness/tools/event.js";
 import { OfficeEventStore } from "../../events/index.js";
 import { runTestTool } from "../tool-api.js";
 import type { ConnectNativeSource, PublicConnection } from "../../adapters/types.js";
-import { createConversationRuntime } from "../../runtime/conversation-runtime.js";
+import {
+  createConversationRuntime,
+  publicFileReceipt,
+} from "../../runtime/conversation-runtime.js";
 import { publicOfficeSnapshots } from "../../office/public-snapshots.js";
 import { installSessionStorage } from "../../sessions/session-store.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
@@ -21,14 +24,17 @@ export function generatedFileRuntime(workspace: Workspace, failure?: "path" | "s
   const journal = startTurnJournal(
     join(workspace.stateDir, "files.sqlite"),
     snapshots.officeRecords,
+    undefined,
+    undefined,
+    { publicFileReceipt: (message) => publicFileReceipt(runtime, message) },
   );
   let connectLive!: ConnectNativeSource, connectPublic!: PublicConnection;
   const commits: Promise<void>[] = [];
-  const runtime = createConversationRuntime(
+  const runtime: ReturnType<typeof createConversationRuntime> = createConversationRuntime(
     {
       ...runtimeServices(workspace.stateDir),
       models: MikanModels.create({ modelsJsonPath: join(workspace.stateDir, "models.json") }),
-      file: journal.file,
+      attachBytes: journal.attachBytes,
       runnerFactory: async () => ({
         compact: async () => {
           throw Error();

@@ -121,8 +121,8 @@ import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
-import type { ConnectNotices } from "./runtime/types.js";
-import { createConversationRuntime } from "./runtime/conversation-runtime.js";
+import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
+import { createConversationRuntime, publicFileReceipt } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";
 
@@ -630,10 +630,13 @@ const journal = startTurnJournal(
   officeRecords,
   readNativeEvidence,
   SessionStore.settledAnswer,
-  personalScheduleFiles({
-    recover: recoverSchedules,
-    bind: snapshots.schedulePublications(scheduleDirectory),
-  }),
+  {
+    connectSchedules: personalScheduleFiles({
+      recover: recoverSchedules,
+      bind: snapshots.schedulePublications(scheduleDirectory),
+    }),
+    publicFileReceipt: (message) => publicFileReceipt(handler, message),
+  },
 );
 const noticeTransports = noticeTransportRegistry(journal, officeRecords);
 const identity = createIdentity({
@@ -758,7 +761,7 @@ let connectPublic!: PublicConnection;
 let connectViewer!: PublicConnection;
 const registeredTicks = new Set<NodeJS.Timeout>();
 let connectLive!: ConnectNativeSource;
-const handler = createConversationRuntime<VerifiedInteraction, Cause>(
+const handler: ConversationRuntime = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
@@ -785,7 +788,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         installNotices = connect;
       },
     },
-    file: journal.file,
+    attachBytes: journal.attachBytes,
     retireEngine: journal.retireEngine,
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),

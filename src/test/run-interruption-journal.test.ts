@@ -47,7 +47,7 @@ function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
     ),
     undefined,
     readAnswer,
-    registeredScheduleFiles(root),
+    { connectSchedules: registeredScheduleFiles(root) },
   );
   journals.push(journal);
   return journal;

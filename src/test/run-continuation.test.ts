@@ -1,5 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
-import { fileOutbox } from "../runtime/file-outbox.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { connectOfficeRecords } from "../office/scope.js";
+import { slackFileSource } from "./fixtures/admitted-file-work.js";
 import { createAttachTool } from "../harness/tools/attach.js";
 import { mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +37,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function setup() {
+function setup(conversation = "C123") {
   const models = MikanModels.create({ modelsJsonPath: join(dir, "models.json") });
   const faux = fauxProvider();
   (models.models as MutableModels).setProvider(faux.provider);
@@ -44,7 +45,7 @@ function setup() {
   const office: Office = createWorkspace({
     root: join(dir, "workspace"),
     stateDir: join(dir, "state"),
-  }).office(createOfficeAddress("slack", "C123"));
+  }).office(createOfficeAddress("slack", conversation));
   const started: Array<() => void> = [];
   const toolStarted = () => new Promise<void>((resolve) => started.push(resolve));
   const slow: ToolRegistration = {
@@ -427,32 +428,28 @@ test("a run interrupted by a close continues in the same turn after reopening", 
 });
 
 test("a resumed Pi task cannot upload regenerated content after a lost ACK", async () => {
-  const { office, wrap, faux } = setup();
-  const key = "C123:1.000001",
-    work = "admitted-work";
-  const target = {
-    platform: "slack",
-    installation: "team",
-    office: "C123",
-    thread: null,
-    kind: "shared" as const,
-    peer: "shared",
-    occurrence: "1",
-  };
-  const upload = vi.fn(async () => {}).mockRejectedValueOnce(Error("lost ACK"));
+  const { office, wrap, faux } = setup("D1");
+  const key = "D1:1";
+  const { uploads: upload, listen, admit } = slackFileSource();
+  const open = () => startTurnJournal(join(dir, "files.sqlite"), connectOfficeRecords);
+  const admission = open();
+  await admit(admission);
+  admission.close();
+  upload.mockRejectedValueOnce(Error("lost ACK"));
   let markAttempted!: () => void;
   const attempted = new Promise<void>((resolve) => {
     markAttempted = resolve;
   });
   const outcomes: string[] = [];
-  function boot(recovered: boolean) {
-    const db = new DatabaseSync(join(dir, "files.sqlite"));
-    const files = fileOutbox(db, () => false);
-    files.connect({ ...target, locateFile: async () => upload });
+  async function boot(recovered: boolean) {
+    const db = open();
+    const [receipt] = db.recover();
+    if (!receipt) throw Error("No recovered receipt");
+    db.connectOutbox((await listen()).recovery);
     const { tool, setUploadFunction } = createAttachTool();
     const version = recovered ? "regenerated" : "first";
     setUploadFunction((_path, title, task) =>
-      files.enqueue(work, target, Buffer.from(version), "report.txt", title, task),
+      receipt.attachBytes(Buffer.from(version), "report.txt", title, task),
     );
     // Force Pi to exercise its same-task restart path. Production attach does not request replay.
     const replayable: typeof tool = {
@@ -473,24 +470,24 @@ test("a resumed Pi task cannot upload regenerated content after a lost ACK", asy
         }
       },
     };
-    return { db, tools: [replayable] };
+    return { db, work: receipt.anchor.workId, tools: [replayable] };
   }
   const call = () =>
     fauxAssistantMessage(fauxToolCall("attach", { path: "report.txt", label: "share" }), {
       stopReason: "toolUse",
     });
   let session = await SessionStore.open(office, key),
-    fixture = boot(false);
+    fixture = await boot(false);
   try {
     faux.setResponses([call()]);
     const run = wrap(session)
-      .prompt("share", { tools: fixture.tools, requestId: work })
+      .prompt("share", { tools: fixture.tools, requestId: fixture.work })
       .catch(() => undefined);
     await attempted;
     await session.close();
     await run;
     fixture.db.close();
-    fixture = boot(true);
+    fixture = await boot(true);
     await SessionStore.continueInterrupted(office);
     session = await SessionStore.open(office, key);
     let countAfterReplay: number | undefined;

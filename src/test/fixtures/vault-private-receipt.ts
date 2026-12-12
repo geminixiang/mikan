@@ -15,7 +15,7 @@ export async function privateReceiptFixture(dir: string) {
     connectOfficeRecords,
     undefined,
     undefined,
-    registeredScheduleFiles(dir, "acme", ["dm-one"]),
+    { connectSchedules: registeredScheduleFiles(dir, "acme", ["dm-one"]) },
   );
   const postedButtons: string[] = [];
   const messages: { channel: string; text: string | undefined }[] = [];

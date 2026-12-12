@@ -8,7 +8,10 @@ import { createIdentity } from "../../identity/index.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 import { storedOfficeRecords } from "../../office/scope.js";
 import { installSessionStorage } from "../../sessions/session-store.js";
-import { createConversationRuntime } from "../../runtime/conversation-runtime.js";
+import {
+  createConversationRuntime,
+  publicFileReceipt,
+} from "../../runtime/conversation-runtime.js";
 import type {
   ConversationRuntimeOptions,
   MessagingBot,
@@ -24,7 +27,13 @@ export async function admittedResetRuntime(
 ) {
   const root = options.workspace.stateDir;
   const office = storedOfficeRecords(root, installSessionStorage, options.workspace);
-  const journal = startTurnJournal(join(root, "reset-journal.sqlite"), office);
+  const journal = startTurnJournal(
+    join(root, "reset-journal.sqlite"),
+    office,
+    undefined,
+    undefined,
+    { publicFileReceipt: (message) => publicFileReceipt(runtime, message) },
+  );
   onTestFinished(() => journal.close());
   let receive!: (event: SlackSocketEventArgs) => unknown;
   const source = await listenSlackReceipts({
@@ -63,8 +72,8 @@ export async function admittedResetRuntime(
   });
   let commit!: () => Promise<void>;
   let connect!: PublicConnection;
-  const runtime = createConversationRuntime(
-    options,
+  const runtime: ReturnType<typeof createConversationRuntime> = createConversationRuntime(
+    { ...options, attachBytes: journal.attachBytes },
     {
       ...identity,
       source,
@@ -79,7 +88,12 @@ export async function admittedResetRuntime(
   );
   const channel = connectPublicListener("slack", connect, () => "acme");
   let sequence = 0;
-  function channelCommit(conversation = "C123", thread?: string, text = "/new") {
+  function channelCommit(
+    conversation = "C123",
+    thread?: string,
+    text = "/new",
+    type: "message" | "session_view" = "message",
+  ) {
     const id = `2000.${++sequence}`;
     return channel({
       conversation,
@@ -90,7 +104,7 @@ export async function admittedResetRuntime(
       nativeHumanInput: true,
       text,
       kind: "shared",
-      type: "message",
+      type,
       materialize: async () => [],
       responder: {
         ...responder,

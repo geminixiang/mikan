@@ -256,13 +256,13 @@ export interface ConversationRuntimeOptions extends Omit<
   notices?: {
     connect(
       lookup: NoticeLookup,
-      execute: (message: ConversationMessage, installation?: string) => Promise<string | undefined>,
+      execute: (message: ConversationMessage) => Promise<string | undefined>,
     ): ReturnType<ConnectNotices>;
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
-  file?: Journal["file"];
+  attachBytes?: Journal["attachBytes"];
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: { find(provider: string, id: string): Model<Api> | undefined };
   runnerFactory: RunnerFactory;

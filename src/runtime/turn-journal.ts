@@ -1,4 +1,5 @@
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
+import { registeredFileDestination } from "./conversation-runtime.js";
 import { noticeId } from "./registered-notice.js";
 import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
@@ -103,12 +104,16 @@ type ReadAnswer = (
   key: string,
   work: string,
 ) => Promise<AnswerPin | undefined>;
+interface JournalBindings {
+  connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles;
+  publicFileReceipt?: (message: object) => object | undefined;
+}
 export function startTurnJournal<H>(
   path: string,
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
   readAnswer?: ReadAnswer,
-  connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles,
+  { connectSchedules, publicFileReceipt }: JournalBindings = {},
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -151,6 +156,7 @@ export function startTurnJournal<H>(
   return journalOperations({
     readNativeClick,
     schedules,
+    publicFileReceipt,
     file: outbox.file,
     connectOutbox: outbox.connect,
     facts: (record) => records.get(record)?.(),
@@ -237,7 +243,13 @@ function receiptFileSender(
   current: () => boolean,
   file: JournalOperations["file"],
 ) {
-  return (content: Uint8Array, filename: string, title: string | undefined, task: number) => {
+  return async function attachBytes(
+    content: Uint8Array,
+    filename: string,
+    title: string | undefined,
+    task: number,
+  ) {
+    if (arguments.length > 4) throw Error("Unexpected attachment selector");
     if (!current()) throw Error("Inactive file delivery");
     return file(
       anchor.workId,
@@ -541,7 +553,8 @@ function mutationClaims({
   };
 }
 
-interface JournalOperations<H = unknown> extends JournalContext {
+interface JournalOperations<H = unknown>
+  extends JournalContext, Pick<JournalBindings, "publicFileReceipt"> {
   file: ReturnType<typeof openReplyOutbox>["file"];
   readNativeClick?: ReadNativeClick<H>;
   connectOutbox: ReturnType<typeof openReplyOutbox>["connect"];
@@ -1075,6 +1088,7 @@ function publicFailureOutbox(
   };
 }
 function journalOperations<H>({
+  publicFileReceipt,
   file,
   readNativeClick,
   connectOutbox,
@@ -1093,7 +1107,18 @@ function journalOperations<H>({
   reportInterruptedFires({ db, transaction, schedules });
   return Object.freeze({
     connectOutbox,
-    file,
+    async attachBytes(
+      message: object,
+      bytes: Uint8Array,
+      name: string,
+      title: string | undefined,
+      task: number,
+    ) {
+      if (arguments.length > 5) throw Error("Unexpected attachment selector");
+      const origin = registeredFileDestination(message, publicFileReceipt?.(message));
+      if (!origin) throw Error("No admitted file destination");
+      await file(origin.work, origin.target, bytes, name, title, task);
+    },
     facts,
     ...completedJobs(fireContext),
     ...dueFires(fireContext),

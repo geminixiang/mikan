@@ -118,7 +118,7 @@ export function noticeTransportRegistry(journal: NoticeJournal, connectOffice: N
 interface NoticeDeliveryOptions {
   lookup: NoticeLookup;
   bind: (actual: RegisteredDestination, route: NoticeRoute) => NoticeTarget | undefined;
-  execute: (message: ConversationMessage, installation?: string) => Promise<string | undefined>;
+  execute: (message: ConversationMessage) => Promise<string | undefined>;
   journal: NoticeJournal;
   waitForTransport: (
     facts: NoticeRegistration,
@@ -164,20 +164,17 @@ function bindRegisteredNotice({
           candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
         );
         const result = await enter(actual, (scope) =>
-          execute(
-            {
-              projection: scope.workspaceProjection(),
-              address,
-              sessionKey,
-              id: occurrence,
-              requestId,
-              threadTs: thread,
-              conversationKind: target.kind,
-              userId: kind === "scheduled" ? "EVENT" : "JOB",
-              text,
-            },
-            target!.installation,
-          ),
+          execute({
+            projection: scope.workspaceProjection(),
+            address,
+            sessionKey,
+            id: occurrence,
+            requestId,
+            threadTs: thread,
+            conversationKind: target.kind,
+            userId: kind === "scheduled" ? "EVENT" : "JOB",
+            text,
+          }),
         );
         if (result !== undefined) await target.reply(result);
       }
