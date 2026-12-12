@@ -2,7 +2,7 @@ import type { OfficeDesktop } from "../sandbox/desktop.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { Workspace } from "../office/types.js";
 import type { OpenDesktop } from "./types.js";
-import { ActorExecutionResolver } from "./execution-resolver.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 
 interface DesktopOpenerOptions {
   provisioner: DockerContainerManager;

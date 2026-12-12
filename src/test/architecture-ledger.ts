@@ -49,8 +49,6 @@ export const LEDGER: LedgerCause[] = [
     keys: [
       "import src/adapters/slack/bot.ts -> src/office/projection.ts#readPlatformChannelKind",
       "import src/adapters/slack/bot.ts -> src/office/projection.ts#recordPlatformChannelKind",
-      "import src/harness/execution-resolver.ts -> src/office/projection.ts#resolveWorkspaceProjection",
-      "import src/harness/execution-resolver.ts -> src/office/types.ts#WorkspaceProjection",
       "import src/office/projection.ts -> src/sandbox/layout.ts#guestPublicOfficePath",
       "import src/office/projection.ts -> src/sandbox/layout.ts#guestWorkspacePath",
       "import src/office/types.ts -> src/sandbox/types.ts#ContainerMount",
@@ -88,7 +86,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/events/jobs.ts -> src/office/types.ts#Workspace",
       "import src/events/scheduler.ts -> src/office/types.ts#Workspace",
       "import src/events/types.ts -> src/office/types.ts#Office",
-      "import src/harness/execution-resolver.ts -> src/office/types.ts#Workspace",
       "import src/runtime/conversation-runtime.ts -> src/office/types.ts#Office",
       "import src/runtime/types.ts -> src/office/types.ts#Office",
       "import src/sessions/chat-history-sync.ts -> src/office/types.ts#Office",
@@ -179,20 +176,6 @@ export const LEDGER: LedgerCause[] = [
     ],
   },
   {
-    id: "b3-execution-resolution",
-    milestone: "M1-c4",
-    lead: "B3 Sandbox",
-    reason:
-      "Run chooses the container, builds the execution plan, and creates the execution env itself",
-    exit: "Run reaches Sandbox only through foreground and unattended leases",
-    keys: [
-      "import src/harness/execution-resolver.ts -> src/sandbox/container.ts#createContainerExecutionEnv",
-      "import src/harness/execution-resolver.ts -> src/sandbox/provisioner.ts#DockerContainerManager",
-      "import src/harness/execution-resolver.ts -> src/sandbox/registry.ts#getSandboxPathContext",
-      "import src/harness/execution-resolver.ts -> src/sandbox/types.ts#ExecutionPlan",
-    ],
-  },
-  {
     id: "b3-job-process-files",
     milestone: "M1-c4",
     lead: "167 + 8 · Sandbox",
@@ -220,8 +203,8 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/commands/types.ts -> src/runtime/types.ts#ConversationContext",
       "import src/adapters/slack/bot.ts -> src/runtime/types.ts#ConversationContext",
       "import src/adapters/slack/context.ts -> src/runtime/types.ts#ConversationContext",
-      "import src/harness/desktop.ts -> src/harness/execution-resolver.ts#ActorExecutionResolver",
-      "import src/harness/runner.ts -> src/harness/execution-resolver.ts#ActorExecutionResolver",
+      "import src/harness/desktop.ts -> src/sandbox/workspace-launch.ts#ActorExecutionResolver",
+      "import src/harness/runner.ts -> src/sandbox/workspace-launch.ts#ActorExecutionResolver",
       "import src/harness/runner.ts -> src/sandbox/provisioner.ts#DockerContainerManager",
       "import src/harness/types.ts -> src/events/types.ts#BackgroundJobSink",
       "import src/harness/types.ts -> src/events/types.ts#EventScheduleSink",

@@ -56,6 +56,7 @@ import {
   withRetry,
 } from "../shared.js";
 import { matchMagicWord, processMessageIntake } from "../intake.js";
+import { slackPublicVisibility } from "./public-visibility.js";
 import { readPlatformChannelKind, recordPlatformChannelKind } from "../../office/projection.js";
 import { createSlackAdapters, createSlackResponder } from "./context.js";
 import {
@@ -233,6 +234,8 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
+  readonly #installVisibility: SlackMessagingBotOptions["installPublicVisibility"];
+  #visibility?: Awaited<ReturnType<typeof slackPublicVisibility>>;
   readonly #connectLive: SlackMessagingBotOptions["connectLive"];
   private workspace: Workspace;
   private botToken: string;
@@ -292,6 +295,7 @@ export class SlackMessagingBot implements MessagingBot {
       : undefined;
     this.handler = handler;
     this.#connectLive = config.connectLive;
+    this.#installVisibility = config.installPublicVisibility;
     this.workspace = config.workspace;
     this.botToken = config.botToken;
     this.fetchFn = config.fetch ?? ((input, init) => fetch(input, init));
@@ -354,6 +358,7 @@ export class SlackMessagingBot implements MessagingBot {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.#visibility?.connection(false);
     try {
       await this.socketClient.disconnect();
     } finally {
@@ -976,16 +981,22 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   private async setupEventHandlers(): Promise<void> {
+    if (this.#installVisibility) {
+      this.#visibility = await slackPublicVisibility(this.webClient);
+      this.#installVisibility(this.#visibility);
+    }
     this.socketClient.on("error", (err: unknown) => {
       log.logWarning("Slack socket error", err ? String(err) : "");
     });
     let connectionLostAt: number | undefined;
     this.socketClient.on("close", () => {
       if (this.stopped || connectionLostAt !== undefined) return;
+      this.#visibility?.connection(false);
       connectionLostAt = Date.now();
       log.logWarning("Slack connection lost; reconnecting");
     });
     this.socketClient.on("connected", () => {
+      this.#visibility?.connection(true);
       if (connectionLostAt === undefined) return;
       const seconds = Math.round((Date.now() - connectionLostAt) / 1000);
       connectionLostAt = undefined;
@@ -1003,9 +1014,31 @@ export class SlackMessagingBot implements MessagingBot {
             await payload.ack();
             return;
           }
+          if (event === "message" && isRecord(payload.event) && payload.event.subtype)
+            this.#visibility?.invalidate();
           await handle(withLoggedAck(event, payload));
         }),
       );
+    if (this.#visibility)
+      for (const event of [
+        "member_joined_channel",
+        "member_left_channel",
+        "channel_archive",
+        "channel_unarchive",
+        "channel_deleted",
+        "channel_id_changed",
+        "channel_shared",
+        "channel_unshared",
+        "channel_left",
+        "group_left",
+        "channel_rename",
+        "channel_convert_to_private",
+        "channel_convert_to_public",
+      ])
+        on(event, ({ ack }) => {
+          this.#visibility?.invalidate();
+          return ack();
+        });
     on("app_mention", (payload) => this.#handleMessageEvent(payload));
     if (this.#connectLive) {
       await this.#connectLive(

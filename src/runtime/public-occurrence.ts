@@ -12,12 +12,13 @@ type ConnectResetOffice = (
   lookup: (record: object) =>
     | {
         office: { platform: PlatformName; conversationId: string };
-        kind: "shared";
-        resetKey: string;
+        kind: "direct" | "shared";
+        resetKey?: string;
+        installation: string;
         sessionKey: string;
       }
     | undefined,
-) => (record: object, consume: (scope: Scope) => Promise<string>) => Promise<string>;
+) => <T>(record: object, consume: (scope: Scope) => Promise<T>) => Promise<T>;
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
@@ -48,6 +49,7 @@ async function resetPublicSession({ actual, facts, sessionKey, reset }: ResetDel
   const registration = Object.freeze({
     office: createOfficeAddress(facts.platform, facts.conversation),
     kind: facts.kind,
+    installation: facts.installation,
     resetKey: sessionKey,
     sessionKey,
   });
@@ -128,19 +130,28 @@ export function bindPublicRun<H>(
         text,
         attachments,
       };
-      await dispatch({
-        event,
-        bot,
-        context: {
-          address,
-          message,
-          responder,
-          platform:
-            type === "session_view"
-              ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
-              : bot.getMessagingInfo(),
-        },
-      });
+      const deliver = (projection?: ReturnType<Scope["workspaceProjection"]>) =>
+        dispatch({
+          event,
+          bot,
+          context: {
+            address,
+            message: { ...message, projection },
+            responder,
+            platform:
+              type === "session_view"
+                ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
+                : bot.getMessagingInfo(),
+          },
+        });
+      if (!reset) return deliver();
+      if (!actual || typeof actual !== "object") return;
+      const enter = reset.connect((candidate) =>
+        candidate === actual
+          ? { office: address, kind, sessionKey, installation: facts.installation }
+          : undefined,
+      );
+      await enter(actual, (scope) => deliver(scope.workspaceProjection()));
     };
   };
 }

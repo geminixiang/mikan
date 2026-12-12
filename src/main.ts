@@ -7,7 +7,7 @@ import { scrubRunCredentials } from "./harness/execution-resolver.js";
 import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
-import { storedOfficeRecords } from "./office/scope.js";
+import { publicOfficeSnapshots } from "./office/public-snapshots.js";
 import { installSessionStorage } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot } from "./runtime/types.js";
@@ -424,11 +424,10 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
+const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
-const journal = startTurnJournal(
-  join(stateDir, "run-journal.sqlite"),
-  storedOfficeRecords(stateDir, installSessionStorage),
-);
+const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"), officeRecords);
 const noticeTransports = noticeTransportRegistry(journal);
 const identity = createIdentity({
   evidence: (handle) => {
@@ -540,6 +539,7 @@ async function closePersonalVault(): Promise<void> {
 let eventScheduler: EventScheduler | undefined;
 process.once("exit", () => journal.close());
 let connectPublic!: PublicConnection;
+let connectViewer!: PublicConnection;
 let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
@@ -564,7 +564,8 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     platformToolPackFactories: buildPlatformToolPackFactories(),
   },
   (install) => {
-    connectLive = (source) => {
+    connectLive = (native) => {
+      const source = { ...native, evidence: snapshots.nativeIngress(native.evidence) };
       evidenceLookups.push(source.evidence);
       nativeSources.push(source);
       if (source.recovery) noticeRoutes.push(source.recovery);
@@ -583,12 +584,9 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     };
   },
   (install) => {
+    connectViewer = (source) => install(source.lookup, journal.claimPublic);
     connectPublic = (source) =>
-      install(
-        source.lookup,
-        journal.claimPublic,
-        storedOfficeRecords(stateDir, installSessionStorage),
-      );
+      install(snapshots.nativeIngress(source.lookup), journal.claimPublic, officeRecords);
   },
 );
 
@@ -624,6 +622,7 @@ if (hasSlack) {
       noticeTransports.install("slack", bind);
     },
     connectPublic,
+    installPublicVisibility: snapshots.installSlack,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
     workspace,
@@ -710,7 +709,7 @@ const webServer = LINK_PORT
           ? personalVault.handlePage(request)
           : Promise.resolve(new Response(null, { status: 404 })),
       sessionViewTokenStore,
-      sessionViewInteractive: { connectPublic, handler, botsByPlatform, runEvents },
+      sessionViewInteractive: { connectPublic: connectViewer, handler, botsByPlatform, runEvents },
       desktop: desktop ? { tokenStore: desktopTokenStore, desktop } : undefined,
       adminOptions: {
         adminTokenStore,

@@ -1,0 +1,55 @@
+import { expect, test, vi } from "vitest";
+import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
+
+function transport() {
+  const channel = {
+    id: "C1",
+    context_team_id: "T1",
+    is_channel: true,
+    is_member: true,
+    is_private: false,
+  };
+  const info = vi.fn(async (_input: { channel: string }) => ({ ok: true, channel }));
+  const auth = vi.fn(async () => ({ ok: true, team_id: "T1", user_id: "Ubot" }));
+  return {
+    channel,
+    info,
+    connect: () => slackPublicVisibility({ auth: { test: auth }, conversations: { info } }),
+  };
+}
+
+test("only a positive lookup of the installed Slack channel authorizes capture and publication", async () => {
+  const { info, connect } = transport();
+  const verifier = await connect();
+  expect(await verifier.capture("T2", "C1")).toBeUndefined();
+  expect(info).not.toHaveBeenCalled();
+  const capture = await verifier.capture("T1", "C1");
+  expect(await capture?.publishable()).toBe(true);
+  expect(info.mock.calls).toEqual([[{ channel: "C1" }], [{ channel: "C1" }]]);
+});
+
+test("a membership change during capture invalidates even after the source is public again", async () => {
+  const { connect } = transport();
+  const verifier = await connect();
+  const capture = await verifier.capture("T1", "C1");
+  verifier.invalidate();
+  expect(await capture?.publishable()).toBe(false);
+  expect(await (await verifier.capture("T1", "C1"))?.publishable()).toBe(true);
+});
+
+test("wrong channel, private channel, wrong team, absent membership and API errors deny publication", async () => {
+  const { channel, info, connect } = transport();
+  const verifier = await connect();
+  for (const override of [
+    { id: "C2" },
+    { is_private: true },
+    { context_team_id: "T2" },
+    { is_member: false },
+  ]) {
+    const capture = await verifier.capture("T1", "C1");
+    info.mockResolvedValueOnce({ ok: true, channel: { ...channel, ...override } });
+    expect(await capture?.publishable()).toBe(false);
+  }
+  info.mockRejectedValueOnce(new Error("unavailable"));
+  expect(await verifier.capture("T1", "C1")).toBeUndefined();
+});

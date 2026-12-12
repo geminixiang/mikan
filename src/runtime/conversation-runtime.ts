@@ -246,6 +246,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           );
         if (actual.recovered && !registered) return;
         const message: ConversationMessage = {
+          projection: actual.workspaceProjection(),
           id: actual.occurrence,
           personal: registered ? { vaultKey: officeKey(address), owner: actual.owner } : undefined,
           taskFence:
@@ -552,6 +553,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       responder: context.responder,
       platform: context.platform.name as PlatformName,
       address: event.address,
+      projection: context.message.projection,
       platformUserId: event.user,
       platformUserName: context.message.userName,
       conversationId: event.address.conversationId,

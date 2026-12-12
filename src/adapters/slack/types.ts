@@ -6,6 +6,7 @@ import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../..
 import type { Workspace } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 
+import type { slackPublicVisibility } from "./public-visibility.js";
 export interface SlackWebApi {
   auth: Pick<WebClient["auth"], "test">;
   chat: Pick<WebClient["chat"], "postMessage" | "postEphemeral" | "update" | "delete">;
@@ -29,6 +30,7 @@ export interface SlackSocketConnection {
 }
 
 export interface SlackMessagingBotOptions {
+  installPublicVisibility?: (port: Awaited<ReturnType<typeof slackPublicVisibility>>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   appToken: string;
