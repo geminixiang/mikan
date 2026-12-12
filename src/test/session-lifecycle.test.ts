@@ -25,7 +25,7 @@ function state(
     address: options.address ?? slack,
     sessionKey,
     running: false,
-    runner: fakeRunner(),
+    controls: fakeRunner(),
     stopRequested: false,
     lastAccessedAt: options.lastAccessedAt ?? 0,
     startedAt: 0,
@@ -87,7 +87,7 @@ describe("SessionLifecycle", () => {
     lease.release();
     lease.release();
     expect(lifecycle.clearConversation(slack)).toBe(true);
-    expect(materialized.runner.dispose).toHaveBeenCalledOnce();
+    expect(materialized.controls.dispose).toHaveBeenCalledOnce();
   });
 
   test("disposes a stale materialization and retries at the new generation", async () => {
@@ -112,7 +112,7 @@ describe("SessionLifecycle", () => {
 
     expect(lease.state).toBe(secondState);
     expect(create).toHaveBeenCalledTimes(2);
-    expect(firstState.runner.dispose).toHaveBeenCalledOnce();
+    expect(firstState.controls.dispose).toHaveBeenCalledOnce();
     lease.release();
     await lifecycle.closeAll();
   });
@@ -127,12 +127,12 @@ describe("SessionLifecycle", () => {
     lease.release();
 
     expect(lifecycle.invalidateAll().busy).toEqual([slack]);
-    expect(active.runner.dispose).not.toHaveBeenCalled();
+    expect(active.controls.dispose).not.toHaveBeenCalled();
     finish();
     await settlement;
 
     expect(lifecycle.get(slack, "C1")).toBeUndefined();
-    expect(active.runner.dispose).toHaveBeenCalledOnce();
+    expect(active.controls.dispose).toHaveBeenCalledOnce();
   });
 
   test("disposes a runner that finishes materializing during shutdown", async () => {
@@ -153,7 +153,7 @@ describe("SessionLifecycle", () => {
     await expect(acquisition).rejects.toThrow("Session lifecycle is shutting down");
     await shutdown;
     expect(lifecycle.get(slack, "C1")).toBeUndefined();
-    expect(materialized.runner.dispose).toHaveBeenCalledOnce();
+    expect(materialized.controls.dispose).toHaveBeenCalledOnce();
   });
 
   test("aborts materialization but waits for its rollback to settle", async () => {
@@ -223,8 +223,8 @@ describe("SessionLifecycle", () => {
 
     expect(lifecycle.clearConversation(slack)).toBe(true);
     expect(lifecycle.get(slack, "C1")).toBeUndefined();
-    expect(top.runner.dispose).toHaveBeenCalledOnce();
-    expect(thread.runner.dispose).toHaveBeenCalledOnce();
+    expect(top.controls.dispose).toHaveBeenCalledOnce();
+    expect(thread.controls.dispose).toHaveBeenCalledOnce();
   });
 
   test("refuses to clear a conversation with a running state", () => {
@@ -296,8 +296,8 @@ describe("SessionLifecycle", () => {
       expect(lifecycle.clearConversation(discord)).toBe(true);
       expect(lifecycle.get(discord, "900100")).toBeUndefined();
       expect(lifecycle.get(telegram, "900100")).toBe(telegramState);
-      expect(discordState.runner.dispose).toHaveBeenCalledOnce();
-      expect(telegramState.runner.dispose).not.toHaveBeenCalled();
+      expect(discordState.controls.dispose).toHaveBeenCalledOnce();
+      expect(telegramState.controls.dispose).not.toHaveBeenCalled();
     });
 
     test("a busy office does not block clearing the other", () => {
@@ -357,7 +357,7 @@ describe("SessionLifecycle shutdown deadline", () => {
     const lifecycle = new SessionLifecycle();
     const running = state("C1");
     running.running = true;
-    running.runner = fakeRunner();
+    running.controls = fakeRunner();
     lifecycle.set(running);
     let finish!: () => void;
     const finished = new Promise<void>((resolve) => {

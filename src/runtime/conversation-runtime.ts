@@ -67,6 +67,7 @@ import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { withTurnAttachment } from "./turn-attachment.js";
 
+import type { SubmitSessionTurn } from "./types.js";
 type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
 
 function requestStop(state: ConversationRuntimeState): void {
@@ -154,6 +155,7 @@ export function createConversationRuntime<H, C>(
 }
 
 class ConversationRuntimeImpl implements ConversationRuntime {
+  private readonly submissions = new WeakMap<ConversationState, SubmitSessionTurn>();
   private readonly sessions = new SessionLifecycle();
   private readonly chatSessionManager = new ChatHistorySync({ isCommandText });
   private readonly commandServices: CommandServices;
@@ -485,7 +487,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       trustModel: platform.trustModel ?? "membership",
     });
     try {
-      return await lease.state.runner.compact(instructions);
+      return await lease.state.controls.compact(instructions);
     } finally {
       lease.release();
     }
@@ -565,7 +567,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         sessionKey,
         currentMessageId: event.ts,
       });
-      await lease.state.runner.syncChatHistory(update);
+      await lease.state.controls.syncChatHistory(update);
       return lease;
     } catch (err) {
       lease?.release();
@@ -873,13 +875,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       showsSuggestedReplies: platform.showsSuggestedReplies === true,
       diagnostics: { showUsageSummary: platform.diagnostics?.showUsageSummary === true },
     };
+    const submit = this.submissions.get(state);
+    if (!submit) throw new Error("Session has no bound submission");
     const bind = this.options.withRunPublisher;
     try {
       return await (bind
         ? bind(state.address, state.sessionKey, (emit) =>
-            state.runner.run(message, sink, display, emit, signal),
+            submit(message, sink, display, emit, signal),
           )
-        : state.runner.run(message, sink, display, undefined, signal));
+        : submit(message, sink, display, undefined, signal));
     } finally {
       live = false;
     }
@@ -924,15 +928,22 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       currentMessageId,
     });
     signal.throwIfAborted();
-    return {
+    const runner = await this.createCurrentRunner(options, sessionScope, signal);
+    const state: ConversationState = {
       address,
       sessionKey,
       running: false,
-      runner: await this.createCurrentRunner(options, sessionScope, signal),
+      controls: Object.freeze({
+        compact: runner.compact.bind(runner),
+        syncChatHistory: runner.syncChatHistory.bind(runner),
+        dispose: runner.dispose.bind(runner),
+      }),
       stopRequested: false,
       lastAccessedAt: Date.now(),
       startedAt: 0,
     };
+    this.submissions.set(state, runner.run.bind(runner));
+    return state;
   }
 
   async shutdown(timeoutMs = 30_000): Promise<void> {

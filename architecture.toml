@@ -674,6 +674,16 @@ witness = "`harness/types.ts:366–369`; `harness-runner.test.ts`"
 tests = ["src/test/harness-runner.test.ts"]
 
 [[concepts]]
+id = "pi-run-event"
+name = "Run presentation event"
+owner = "pi"
+meaning = "Data only. The publisher is bound by Run; event data cannot select a session or delivery operation."
+contract = ["src/harness/types.ts#RunEvent"]
+consumers = ["run"]
+witness = "`runtime/conversation-runtime.ts`: publication is scoped to the running session."
+tests = ["src/test/agent-runner.test.ts"]
+
+[[concepts]]
 id = "pi-session-entry"
 name = "Transcript result"
 owner = "pi"

@@ -72,7 +72,7 @@ export class SessionLifecycle {
       this.states.set(id, state);
       return true;
     }
-    await state.runner.dispose();
+    await state.controls.dispose();
     if (this.shuttingDown) throw new Error("Session lifecycle is shutting down");
     return false;
   }
@@ -263,7 +263,7 @@ export class SessionLifecycle {
       return;
     }
     this.states.delete(id);
-    const close = state.runner.dispose();
+    const close = state.controls.dispose();
     this.trackClosing(id, close);
     await close;
   }
@@ -283,7 +283,7 @@ export class SessionLifecycle {
     this.states.clear();
     for (const state of states) {
       const id = runtimeSessionId(state.address, state.sessionKey);
-      this.trackClosing(id, state.runner.dispose());
+      this.trackClosing(id, state.controls.dispose());
     }
     await Promise.all(this.closing.values());
   }
@@ -293,7 +293,7 @@ export class SessionLifecycle {
     const state = this.states.get(id);
     if (!state) return;
     this.states.delete(id);
-    const close = state.runner.dispose();
+    const close = state.controls.dispose();
     this.trackClosing(id, close);
     close.catch((err: unknown) => {
       log.logWarning(`Runner dispose failed: ${sessionKey}`, errorMessage(err));

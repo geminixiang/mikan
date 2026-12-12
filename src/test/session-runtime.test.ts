@@ -239,6 +239,18 @@ describe("ConversationRuntime handleEvent", () => {
     expect(await resetCount()).toBe(0);
   });
 
+  test("replacing factory controls cannot redirect disposal of a materialized session", async () => {
+    const runner = fakeRunner();
+    const close = runner.dispose;
+    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    const { event, context } = makeEventAndContext("1000.001");
+    await runtime.handleEvent(event, bot, context);
+    const foreign = vi.fn().mockResolvedValue(undefined);
+    runner.dispose = foreign;
+    await runtime.shutdown();
+    expect(foreign).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
   test("single-flights concurrent runner creation for one runtime key", async () => {
     const runner = fakeRunner();
     let releaseCreate!: () => void;
@@ -606,6 +618,7 @@ describe("ConversationRuntime lifecycle", () => {
           eventTool: createEventTool(new OfficeEventStore(office)),
           execution: localExecution(office),
         });
+        vi.spyOn(runner, "dispose");
         created.push(runner);
         return runner;
       },
@@ -627,7 +640,7 @@ describe("ConversationRuntime lifecycle", () => {
 
     expect(created).toHaveLength(1);
     const oldRunner = created[0]!;
-    const dispose = vi.spyOn(oldRunner, "dispose");
+    const dispose = oldRunner.dispose;
 
     expect(runtime.refreshAllConversations()).toEqual({ busy: [testAddress] });
     expect(runtime.refreshAllConversations()).toEqual({ busy: [testAddress] });

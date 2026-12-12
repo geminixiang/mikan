@@ -100,7 +100,8 @@ export interface LiveReceiptOptions<H, C> {
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
-import type { PiAgentWrapper } from "../harness/types.js";
+import type { CompactOutcome, RunEvent } from "../harness/types.js";
+
 import type { OfficeAddress } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
@@ -111,7 +112,36 @@ interface SessionDriverInput extends SessionStateOptions {
   threadSessionName?: string;
   signal: AbortSignal;
 }
-export type RunnerFactory = (options: SessionDriverInput) => Promise<PiAgentWrapper>;
+export type SubmitSessionTurn = (
+  message: ConversationMessage,
+  reply: Pick<
+    ConversationResponder,
+    "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
+  > & {
+    replaceResponse(
+      text: string,
+      options?: Pick<ReplaceResponseOptions, "final" | "suggestions">,
+    ): Promise<void>;
+    attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
+    eventSessionLink?: () => string;
+  },
+  display: Pick<
+    MessagingInfo,
+    "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies" | "diagnostics"
+  >,
+  emit?: (event: RunEvent) => void,
+  signal?: AbortSignal,
+) => Promise<{ stopReason: string; errorMessage?: string }>;
+interface SessionControls {
+  compact(instructions?: string): Promise<CompactOutcome>;
+  syncChatHistory(
+    apply: (writer: Pick<SessionStore, "getEntries" | "appendEntries">) => Promise<void>,
+  ): Promise<void>;
+  dispose(): Promise<void>;
+}
+export type RunnerFactory = (
+  options: SessionDriverInput,
+) => Promise<SessionControls & { run: SubmitSessionTurn }>;
 
 export interface TranscriptLine {
   readonly kind: "user" | "assistant" | "tool";
@@ -133,7 +163,7 @@ export interface ConversationRuntimeState {
   sessionKey: string;
   running: boolean;
   runSettlement?: Promise<void>;
-  runner: PiAgentWrapper;
+  controls: Readonly<SessionControls>;
   stopRequested: boolean;
   shutdownAborted?: boolean;
   detachOnShutdown?: boolean;
@@ -199,7 +229,7 @@ export interface ConversationRuntimeOptions extends Omit<
   withRunPublisher?<T>(
     address: OfficeAddress,
     key: string,
-    execute: (emit: NonNullable<Parameters<PiAgentWrapper["run"]>[3]>) => Promise<T>,
+    execute: (emit: NonNullable<Parameters<SubmitSessionTurn>[3]>) => Promise<T>,
   ): Promise<T>;
 }
 
