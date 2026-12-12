@@ -22,6 +22,7 @@ export interface AdminServices {
     thinkingLevel?: string;
     slack?: { replyMode?: string };
     patterns: string[];
+    visibility: { visibility: "private" | "public"; source: "platform" | "override" | "unknown" };
   };
   sessionViewTokenStore?: InMemorySessionViewTokenStore;
   adminTokenStore: InMemoryAdminTokenStore;

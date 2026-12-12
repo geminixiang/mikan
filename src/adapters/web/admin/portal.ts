@@ -39,11 +39,7 @@ export class InMemoryAdminTokenStore extends InMemoryTokenStore<AdminToken> {
   }
 }
 
-import {
-  isThinkingLevel,
-  loadOfficeVisibilityOverride,
-  updateSkillPatterns,
-} from "../../../settings/index.js";
+import { isThinkingLevel, updateSkillPatterns } from "../../../settings/index.js";
 import { applyConversationSettings, applyOfficeVisibility } from "../../../settings/apply.js";
 import {
   escapeHtml,
@@ -53,7 +49,6 @@ import {
   renderStatusPage,
 } from "../portal-shell.js";
 import { PRODUCT_NAME } from "../../messages.js";
-import { resolveWorkspaceProjection } from "../../../office/projection.js";
 
 import type { AdminServices, EventSummary } from "./types.js";
 import { createOfficeAddress } from "../../../office/index.js";
@@ -225,16 +220,16 @@ function serveConversationState(
   const conversationId = office.address.conversationId;
 
   const conversationConfig = services.readOffice(token.token);
-  const conversationWorkspace = resolveWorkspaceProjection(office);
+  const { visibility, source } = conversationConfig.visibility;
 
   jsonRes(res, 200, {
     conversationId,
     provider: conversationConfig.provider,
     model: conversationConfig.model,
     thinkingLevel: conversationConfig.thinkingLevel,
-    officeVisibility: conversationWorkspace.visibility,
-    officeVisibilitySource: conversationWorkspace.source,
-    officeVisibilityOverride: loadOfficeVisibilityOverride(office),
+    officeVisibility: visibility,
+    officeVisibilitySource: source,
+    officeVisibilityOverride: source === "override" ? "private" : null,
     slack: conversationConfig.slack,
   });
 }

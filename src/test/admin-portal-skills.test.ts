@@ -139,6 +139,15 @@ describe("Admin conversation scope", () => {
 });
 
 describe("Admin response metadata", () => {
+  test("reading office visibility does not provision installation memory or skills", async () => {
+    const memory = join(workspaceDir, "MEMORY.md"),
+      skills = join(workspaceDir, "skills");
+    expect([existsSync(memory), existsSync(skills)]).toEqual([false, false]);
+    const response = await get<{ officeVisibility: string }>("/admin/api/conversation-state");
+    expect(response.status).toBe(200);
+    expect(response.body.officeVisibility).toBe("private");
+    expect([existsSync(memory), existsSync(skills)]).toEqual([false, false]);
+  });
   test("returns workspace tree navigation fields without unused metadata", async () => {
     const scratch = join(workspaceDir, officeKey(ADDRESS), "scratch");
     mkdirSync(join(scratch, "a", "b", "c"), { recursive: true });
