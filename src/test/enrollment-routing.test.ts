@@ -1,7 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { enrollmentRouting } from "../runtime/enrollment-routing.js";
 
-const UNAVAILABLE = "Personal accounts are unavailable on this installation right now.";
+const UNAVAILABLE =
+  "Personal accounts are unavailable. Ask the installation operator to verify the issuer before trying /login again.";
 
 function verifiedSource(overrides: { kind?: string; origin?: string } = {}) {
   const reply = vi.fn(async (_text: string) => {});

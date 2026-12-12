@@ -15,7 +15,7 @@ describe("attach tool", () => {
       undefined,
     );
 
-    expect(upload).toHaveBeenCalledWith("gpt-5-mini.md", "gpt-5-mini.md");
+    expect(upload).toHaveBeenCalledWith("gpt-5-mini.md", "gpt-5-mini.md", 1);
   });
 
   test("appends the file extension to a custom title that lacks it", async () => {
@@ -30,7 +30,7 @@ describe("attach tool", () => {
       undefined,
     );
 
-    expect(upload).toHaveBeenCalledWith("reports/summary.pdf", "Q3 Report.pdf");
+    expect(upload).toHaveBeenCalledWith("reports/summary.pdf", "Q3 Report.pdf", 1);
   });
 
   test("keeps a custom title that already carries the extension", async () => {
@@ -45,7 +45,7 @@ describe("attach tool", () => {
       undefined,
     );
 
-    expect(upload).toHaveBeenCalledWith("summary.pdf", "Q3.pdf");
+    expect(upload).toHaveBeenCalledWith("summary.pdf", "Q3.pdf", 1);
   });
 
   test("throws when no upload function is configured", async () => {

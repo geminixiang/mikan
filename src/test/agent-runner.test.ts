@@ -147,7 +147,12 @@ async function createTestRunner(
 }
 
 function makeResponder(): ConversationResponder & {
-  attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
+  attachBytes(
+    content: Uint8Array,
+    filename: string,
+    title: string | undefined,
+    task: number,
+  ): Promise<void>;
   respond: ReturnType<typeof vi.fn>;
   replaceResponse: ReturnType<typeof vi.fn>;
   respondDiagnostic: ReturnType<typeof vi.fn>;
@@ -597,17 +602,12 @@ describe("PiAgentWrapper.run", () => {
     const reportPath = join(scratchDir, "report.html");
     mkdirSync(scratchDir, { recursive: true });
     writeFileSync(reportPath, "<h1>Report</h1>");
-    faux.setResponses([
+    const attach = () =>
       fauxAssistantMessage(
-        fauxToolCall("attach", {
-          label: "share report",
-          path: reportPath,
-          title: "report.html",
-        }),
+        fauxToolCall("attach", { label: "share report", path: reportPath, title: "report.html" }),
         { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("attached"),
-    ]);
+      );
+    faux.setResponses([attach(), attach(), fauxAssistantMessage("attached")]);
     let uploadedContent: string | undefined;
     const responder = makeResponder();
     responder.attachBytes = vi.fn(async (content: Uint8Array) => {
@@ -625,7 +625,10 @@ describe("PiAgentWrapper.run", () => {
       expect.any(Uint8Array),
       "report.html",
       "report.html",
+      expect.any(Number),
     );
+    const tasks = vi.mocked(responder.attachBytes).mock.calls.map((call) => call[3]);
+    expect(new Set(tasks).size).toBe(2);
     expect(responder.uploadFile).not.toHaveBeenCalled();
     expect(uploadedContent).toBe("<h1>Report</h1>");
   });

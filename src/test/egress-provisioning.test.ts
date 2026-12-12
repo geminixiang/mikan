@@ -1,0 +1,82 @@
+import { test, expect, vi } from "vitest";
+import { createWorkspace } from "./workspace-fixture.js";
+import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
+import { DockerContainerManager } from "../sandbox/provisioner.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { runTestEngine } from "./fixtures/test-engine.js";
+import { containerEngine } from "../sandbox/engine.js";
+import type { openGithubComputer } from "../sandbox/github-computer.js";
+const engine = containerEngine(),
+  image = "docker.io/library/debian:trixie-slim";
+const available = spawnSync(engine, ["image", "inspect", image], { stdio: "ignore" }).status === 0;
+test.skipIf(!available)(
+  "only a verified projection attaches, idle destroys its generation before stop and restart never adopts its old listener",
+  async ({ onTestFinished }) => {
+    const root = mkdtempSync(join(homedir(), ".mikan-egress-instance-"));
+    const workspace = createWorkspace({ root: join(root, "work"), stateDir: join(root, "state") });
+    const address = { platform: "slack" as const, conversationId: `D${root.split("-").at(-1)}` };
+    const life = new AbortController();
+    const api = vi.fn(async () => ({ status: 200, body: Buffer.from("ok") }));
+    const grant = { signal: life.signal, current: () => true, api };
+    const owner = { signal: life.signal, current: () => true, grant: async () => grant };
+    const listeners: { id: string; computer: ReturnType<typeof openGithubComputer> }[] = [];
+    let key = "";
+    const trusted = new WeakSet<object>();
+    const options = {
+      engine,
+      githubEgress: {
+        ownerFor: (p: object) => (trusted.has(p) ? owner : undefined),
+        listen: async (id: string, computer: ReturnType<typeof openGithubComputer>) => {
+          listeners.push({ id, computer });
+        },
+      },
+      execFileImpl: async (file: string, args: string[]) => {
+        if (args[0] === "stop" && listeners.length)
+          expect(listeners.at(-1)!.computer.signal.aborted).toBe(true);
+        return runTestEngine(file, args);
+      },
+    };
+    let manager = new DockerContainerManager(image, options);
+    onTestFinished(async () => {
+      try {
+        if (key) await manager.remove(key);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+    await withAdmittedProjection(workspace, address, async (projection) => {
+      const open = () => new ActorExecutionResolver(manager).prepare({ address, projection });
+      key = await open();
+      expect(listeners).toHaveLength(0);
+      trusted.add(projection);
+      await open();
+      expect(listeners).toHaveLength(1);
+      expect(listeners[0]!.id).toMatch(/^[a-f0-9]{64}$/);
+      await open();
+      expect(listeners).toHaveLength(1);
+      await manager.stopIdle(-1);
+      expect(listeners[0]!.computer.signal.aborted).toBe(true);
+      await open();
+      expect(listeners[1]!.id).not.toBe(listeners[0]!.id);
+      const old = listeners[1]!;
+      manager = new DockerContainerManager(image, options);
+      await open();
+      const request = {
+        connect: "api.github.com:443",
+        sni: "api.github.com",
+        authority: "api.github.com",
+        method: "GET",
+        path: "/user",
+        body: Buffer.alloc(0),
+      };
+      expect((await old.computer.dispatch(request)).status).toBe(403);
+      expect((await listeners[2]!.computer.dispatch(request)).status).toBe(200);
+      expect(api).toHaveBeenCalledTimes(1);
+    });
+  },
+  30000,
+);

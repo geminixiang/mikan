@@ -49,21 +49,33 @@ export type PublicConnection = (source: {
   lookup: PublicLookup;
 }) => (actual: PublicOccurrence) => () => Promise<void>;
 export interface NativeDelivery {
+  ephemeral?(text: string): Promise<void>;
   replyWithButton?(
     text: string,
     button: Readonly<{ actionId: string; value: string }>,
   ): Promise<Readonly<{ channel: string; message: string }>>;
   text: string;
   thread: string | null;
-  materialize(): Promise<readonly { name: string; workspaceFile: string }[]>;
+  hasAttachments?: boolean;
+  materialize(): Promise<readonly { name: string; workspaceFile: string }[] | undefined>;
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
+  locateFile?(target: {
+    office: string;
+    thread: string | null;
+    occurrence: string | null;
+    peer: string;
+    kind: "direct" | "shared";
+  }): Promise<
+    ((content: Uint8Array, filename: string, title?: string) => Promise<void>) | undefined
+  >;
   deliverSharedFailure?(
     office: string,
     thread: string | null,
     occurrence: string,
     text: string,
+    topic?: "telegram-topic",
   ): Promise<void>;
 
   platform: string;

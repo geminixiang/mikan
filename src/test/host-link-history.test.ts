@@ -32,7 +32,6 @@ test("every link issuer registers before delivery; restarted Office writes redac
   const pages = enrollmentPages("https://example.com", Date.now, first.issue);
   const enroll = new URL(
     pages.issue({
-      apiKey: false,
       isCurrent: () => true,
       expiresAt: Date.now() + 10000,
       redeem: async () => new Response(),

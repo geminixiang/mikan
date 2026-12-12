@@ -25,12 +25,13 @@ function fixture(
   installation = "T1",
   platform: "slack" | "github" | "telegram" | "discord" = "slack",
   jobs?: NonNullable<Parameters<typeof bindPublicRun>[3]>["jobs"],
-  execute?: (turn: RunSessionOptions) => Promise<void>,
+  execute?: (turn: RunSessionOptions) => Promise<void | boolean>,
   failure?: ReturnType<typeof startTurnJournal>["publicFailure"],
 ) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
   const handles: PublicOccurrence[] = [];
+  const postNotice = vi.fn();
   const bot: MessagingBot = {
     start: async () => {},
     stop: async () => {},
@@ -49,7 +50,7 @@ function fixture(
         },
         async (turn) => {
           dispatched.push(turn);
-          await execute?.(turn);
+          return execute?.(turn);
         },
         claim,
         snapshots ? { connect: snapshots.officeRecords, jobs, run: async () => "" } : undefined,
@@ -57,7 +58,7 @@ function fixture(
       )),
     () => installation,
   );
-  const receipt = (office: string, thread: string) => {
+  const receipt = (office: string, thread: string, overrides?: Partial<PublicInput>) => {
     const input: PublicInput = {
       conversation: office,
       thread,
@@ -69,7 +70,7 @@ function fixture(
       type: "message",
       materialize: async () => [],
       responder: {
-        postNotice: vi.fn(),
+        postNotice,
         respond: vi.fn(),
         replaceResponse: vi.fn(),
         respondDiagnostic: vi.fn(),
@@ -79,10 +80,11 @@ function fixture(
         deleteResponse: vi.fn(),
       } satisfies ConversationResponder,
       bot,
+      ...overrides,
     };
     return bind(input);
   };
-  return { receipt, dispatched, handles, reopen };
+  return { receipt, dispatched, handles, reopen, postNotice };
 }
 test("Sandbox sees only the verified copy for this work; invalidation fences launch and closing work removes it", async ({
   onTestFinished,
@@ -260,7 +262,8 @@ test.each(["slack", "telegram", "discord"] as const)(
       for (const j of journals) j.close();
       rmSync(dir, { recursive: true, force: true });
     });
-    const notice = "Couldn't start; the operator has been notified";
+    const notice =
+      "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.";
     const execute = vi.fn(async (turn: RunSessionOptions) => {
       if (turn.event.address.conversationId === "C2")
         vi.mocked(turn.context.responder.postNotice!).mockRejectedValueOnce(
@@ -286,7 +289,7 @@ test.each(["slack", "telegram", "discord"] as const)(
       .receipt("C1", "thread")()
       .catch(() => {});
     expect(first.dispatched[0]?.context.responder.postNotice).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't start; the operator has been notified",
+      notice,
     );
     await first
       .receipt("C2", "sibling")()
@@ -308,6 +311,198 @@ test.each(["slack", "telegram", "discord"] as const)(
     expect(execute).toHaveBeenCalledTimes(2);
   },
 );
+
+function stagingJournal(platform: "discord" | "telegram" = "discord") {
+  const dir = mkdtempSync(join(tmpdir(), "public-staging-"));
+  const open = () => startTurnJournal(join(dir, "journal"), connectOfficeRecords);
+  let journal = open();
+  cleanupAfterTest(() => {
+    journal.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const deliverSharedFailure = vi.fn(async () => {});
+  return {
+    boot: (execute?: (turn: RunSessionOptions) => Promise<void | boolean>) =>
+      fixture(
+        journal.claimPublic,
+        undefined,
+        "original",
+        platform,
+        undefined,
+        execute,
+        journal.publicFailure,
+      ),
+    reopen() {
+      journal.close();
+      journal = open();
+    },
+    route: (installation = "original") =>
+      journal.connectOutbox({
+        platform,
+        installation,
+        deliverSharedFailure,
+        locate: vi.fn(),
+      }),
+    deliverSharedFailure,
+  };
+}
+
+test.each([true, false])(
+  "interrupted shared staging keeps only the original route (redelivery: %s)",
+  async (redeliver) => {
+    const { boot, reopen, route, deliverSharedFailure } = stagingJournal();
+    const original = boot();
+    let finish!: (files: []) => void;
+    const stage = new Promise<[]>((resolve) => {
+      finish = resolve;
+    });
+    const file = {
+      nativeHumanInput: true as const,
+      hasAttachments: true,
+      materialize: () => stage,
+    };
+    const pending = original.receipt("C1", "thread", file)();
+    const textOnly = original.receipt("C2", "thread", { ...file, hasAttachments: false })();
+    const unverified = original.receipt("C3", "thread", { ...file, nativeHumanInput: undefined })();
+    await original.receipt("C1", "thread", file)();
+    await route().retry();
+    expect(deliverSharedFailure).not.toHaveBeenCalled();
+    reopen();
+    if (redeliver) {
+      const duplicate = boot();
+      await duplicate.receipt("C1", "changed", file)();
+      await duplicate.receipt("C1", "thread", { ...file, nativeHumanInput: undefined })();
+      await duplicate.receipt("C1", "thread", { ...file, actor: "changed", kind: "direct" })();
+      expect(duplicate.postNotice).not.toHaveBeenCalled();
+    }
+    await route("changed").retry();
+    expect(deliverSharedFailure).not.toHaveBeenCalled();
+    reopen();
+    const outbox = route();
+    await outbox.retry();
+    expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith(
+      "C1",
+      "thread",
+      "9",
+      expect.stringContaining("Resend the files"),
+    );
+    finish([]);
+    await Promise.all([pending, textOnly, unverified]);
+    expect(
+      original.dispatched.filter((turn) => turn.event.address.conversationId === "C1"),
+    ).toEqual([]);
+    const fresh = boot(async () => true);
+    await fresh.receipt("C1", "thread", file)();
+    await fresh.receipt("C1", "thread", { ...file, occurrence: "10", nativeId: "10" })();
+    expect(fresh.dispatched.map((turn) => turn.event.ts)).toEqual(["10"]);
+    reopen();
+    await route().retry();
+    expect(deliverSharedFailure).toHaveBeenCalledOnce();
+  },
+);
+
+test.each(["discord", "telegram"] as const)(
+  "%s keeps the materialized receipt until runner acceptance",
+  async (platform) => {
+    const { boot, reopen, route, deliverSharedFailure } = stagingJournal(platform);
+    let accept!: (value: boolean) => void;
+    const gate = new Promise<boolean>((resolve) => {
+      accept = resolve;
+    });
+    const first = boot(() => gate);
+    const batch = {
+      nativeHumanInput: true as const,
+      hasAttachments: true,
+      materialize: vi.fn(async () => []),
+    };
+    const pending = first.receipt("C1", "thread", batch)();
+    await vi.waitFor(() => expect(first.dispatched).toHaveLength(1));
+    reopen();
+    accept(true);
+    await pending;
+    await route("replacement").retry();
+    expect(deliverSharedFailure).not.toHaveBeenCalled();
+    const next = boot(async () => true);
+    await next.receipt("C1", "changed", batch)();
+    expect(next.dispatched).toHaveLength(0);
+    expect(batch.materialize).toHaveBeenCalledOnce();
+    const outbox = route();
+    await outbox.retry();
+    await outbox.retry();
+    expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith(
+      "C1",
+      "thread",
+      "9",
+      expect.stringContaining("Do not repeat"),
+    );
+    await next.receipt("C1", "thread", { ...batch, nativeId: "10", occurrence: "10" })();
+    expect(next.dispatched.map((turn) => turn.event.ts)).toEqual(["10"]);
+    reopen();
+    await route().retry();
+    expect(deliverSharedFailure).toHaveBeenCalledOnce();
+  },
+);
+
+test("a rejected batch survives reopening before the original notice is delivered", async () => {
+  const { boot, reopen, route, deliverSharedFailure } = stagingJournal();
+  const live = boot();
+  let offline!: () => void;
+  live.postNotice.mockImplementation(
+    () =>
+      new Promise<void>((_, reject) => {
+        offline = () => reject(Error("offline"));
+      }),
+  );
+  const original = live.receipt("C1", "thread", {
+    nativeHumanInput: true,
+    hasAttachments: true,
+    materialize: async () => undefined,
+  })();
+  await vi.waitFor(() => expect(live.postNotice).toHaveBeenCalledOnce());
+  reopen();
+  await route("replacement").retry();
+  expect(deliverSharedFailure).not.toHaveBeenCalled();
+  const originalRoute = route();
+  await originalRoute.retry();
+  offline();
+  await original;
+  await originalRoute.retry();
+  expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith(
+    "C1",
+    "thread",
+    "9",
+    expect.stringContaining("Resend the files"),
+  );
+  expect(live.dispatched).toEqual([]);
+});
+
+test("thrown shared file staging retries on the original transport without redelivery or restart", async () => {
+  const { boot, route, deliverSharedFailure } = stagingJournal();
+  vi.useFakeTimers();
+  cleanupAfterTest(() => {
+    vi.useRealTimers();
+  });
+  const live = boot();
+  route();
+  await expect(
+    live.receipt("C1", "thread", {
+      nativeHumanInput: true,
+      hasAttachments: true,
+      materialize: async () => {
+        throw Error("inactive");
+      },
+    })(),
+  ).rejects.toThrow("inactive");
+  expect(live.postNotice).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith(
+    "C1",
+    "thread",
+    "9",
+    expect.stringContaining("Resend the files"),
+  );
+  expect(live.dispatched).toEqual([]);
+});
 
 test("a queued public occurrence rejects forged, retained, and cross-office handles", async () => {
   const { receipt, handles, dispatched, reopen } = fixture();

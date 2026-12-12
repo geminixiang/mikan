@@ -134,7 +134,7 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
     expect(unsettled()).toBe(0);
     const text =
       mode === "terminal failure"
-        ? "Couldn't start; the operator has been notified"
+        ? "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened."
         : mode === "missing model"
           ? "This conversation's model isn't available. Pick another with /pi-model or ask the operator."
           : "result";

@@ -1,0 +1,276 @@
+import { expect, test } from "vitest";
+import { randomBytes } from "node:crypto";
+import { bindOpenConnector, prepareOpenConnector } from "../vault/connector-binding/transport.js";
+import { fixtureJournalFiles } from "./fixtures/open-connector/dispatch.js";
+import { officialIssuer } from "./fixtures/open-connector/official.js";
+import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
+const binary = process.env.MIKAN_TEST_OC_1_11_BINARY;
+const ip = process.env.MIKAN_TEST_OC_PRIVATE_ADDRESS;
+const protectedPaths = [
+  "/mcp",
+  "/v1/actions",
+  "/v1/git/github/readiness/acme/demo.git/info/refs?service=git-upload-pack",
+];
+test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
+  "official standalone %s zero-token and scoped-token authentication",
+  async (mode) => {
+    const oc = await officialIssuer(binary!, undefined, mode);
+    try {
+      const paths = new Set<string>();
+      const config = {
+        ...oc,
+        journalFiles: fixtureJournalFiles(),
+        fetch: async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+          const req = new Request(input, init);
+          if (!req.headers.has("authorization")) paths.add(new URL(req.url).pathname);
+          return fetch(req);
+        },
+      };
+      const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+      for (const path of protectedPaths) {
+        const reply = await fetch(oc.origin + path, {
+          method: path === "/mcp" ? "POST" : "GET",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: path === "/mcp" ? JSON.stringify(list) : undefined,
+          redirect: "error",
+        });
+        if (mode === "runtime_token") {
+          if (path === "/mcp") expect(reply.status).not.toBe(401);
+        } else expect(reply.status).toBe(401);
+        await reply.body?.cancel();
+      }
+      if (mode === "runtime_token") await expect(prepareOpenConnector(config)).rejects.toThrow();
+      else {
+        const deployment = await prepareOpenConnector(config);
+        const bind = () =>
+          bindOpenConnector({
+            deployment,
+            currentGrant: () => ({
+              ownerScope: "p2:" + "a".repeat(64),
+              version: "mode-control",
+              connectionIds: ["fixture"],
+              actions: [
+                {
+                  id: "sentry.list_organization_integrations",
+                  connectionId: "fixture",
+                  connectionName: "fixture",
+                },
+              ],
+            }),
+          });
+        if (mode === "oauth") await expect(bind()).rejects.toThrow();
+        else {
+          const handle = await bind();
+          expect(handle).toBeDefined();
+          await handle!.revoke();
+        }
+        expect([...paths]).toContain("/v1/actions");
+        expect(
+          [...paths].some((p) => p.startsWith("/v1/git/github/") && p.endsWith("/info/refs")),
+        ).toBe(true);
+      }
+      const create = await oc.request("/api/runtime-tokens", "POST", {
+        name: "fixture-mode-control",
+        scope: "p2:" + randomBytes(32).toString("hex"),
+        allowConnect: false,
+        allowedConnections: ["fixture"],
+        allowedActions: ["sentry.list_organization_integrations"],
+        allowedProxies: [],
+        allowedTriggers: [],
+      });
+      expect(create.ok).toBe(true);
+      const { token, record } = (await create.json()) as { token: string; record: { id: string } };
+      const check = await oc.request("/mcp", "POST", list, token);
+      expect(check.status).toBe(mode === "oauth" ? 401 : 200);
+      await check.body?.cancel();
+      expect((await oc.request("/api/runtime-tokens/" + record.id, "DELETE")).ok).toBe(true);
+    } finally {
+      await oc.close();
+    }
+  },
+);
+test.skipIf(!binary || !ip)(
+  "official issuer denies cross-owner, same-owner wrong account/action and unscoped selectors without an upstream call",
+  async () => {
+    const witness = await upstreamWitness(ip!);
+    try {
+      const oc = await officialIssuer(binary!, witness.ca);
+      try {
+        const service = "acme_fixture",
+          read = service + ".read",
+          other = service + ".other";
+        const installed = await oc.request("/api/custom-mcp", "POST", {
+          service,
+          displayName: "Fixture",
+          endpoint: witness.url,
+          auth: { type: "headers", headers: [{ name: "X-Fixture" }] },
+        });
+        expect(installed.status).toBe(201);
+        const scopeA = "p2:" + randomBytes(32).toString("hex"),
+          scopeB = "p2:" + randomBytes(32).toString("hex");
+        async function connect(owner: string, scope?: string) {
+          const r = await oc.request(
+            `/v1/connections/${service}/connect/custom-credential`,
+            "POST",
+            { scope, values: { "X-Fixture": witness.credential(owner) } },
+          );
+          expect(r.status).toBe(200);
+          const { data } = (await r.json()) as {
+            data: { scope?: string; id: string; alias: string; providerAccountId: string };
+          };
+          expect(data.scope).toBe(scope);
+          return data;
+        }
+        const a = await connect("A", scopeA),
+          a2 = await connect("A2", scopeA),
+          b = await connect("B", scopeB);
+        const stored = (r: typeof a) => ({
+          id: r.id,
+          alias: r.alias,
+          scope: r.scope!,
+          principal: r.providerAccountId,
+          service,
+        });
+        const retired = await connect("retired", scopeA);
+        const signed = [a, a2, b, retired].map(stored);
+        const config = {
+          ...oc,
+          journalFiles: fixtureJournalFiles(),
+          ownsStoredConnection: (r: ReturnType<typeof stored>) =>
+            signed.some(
+              (s) =>
+                s.id === r.id &&
+                s.alias === r.alias &&
+                s.scope === r.scope &&
+                s.service === r.service &&
+                s.principal === r.principal,
+            ),
+        };
+        const deployment = await prepareOpenConnector(config);
+        await deployment.retire(stored(retired));
+        await prepareOpenConnector(config);
+        expect((await oc.request("/v1/connections/by-id/" + retired.id)).status).toBe(404);
+        expect((await oc.request("/v1/connections/by-id/" + b.id)).ok).toBe(true);
+        const grant = {
+          ownerScope: scopeA,
+          version: "a",
+          connectionIds: [a.id],
+          actions: [{ id: read, connectionId: a.id, connectionName: a.alias }],
+        };
+        const bound = await bindOpenConnector({ deployment, currentGrant: () => grant });
+        expect(bound).toBeDefined();
+        const legacy = await connect("legacy");
+        await expect(bound!.execute(read, {})).rejects.toThrow();
+        expect(witness.calls).toEqual([]);
+        await bound!.revoke();
+        await expect(
+          prepareOpenConnector({ ...oc, journalFiles: fixtureJournalFiles() }),
+        ).rejects.toThrow("stored connections");
+        async function mint(scope: string | undefined, ids: string[]) {
+          const r = await oc.request("/api/runtime-tokens", "POST", {
+            name: "fixture-token",
+            scope,
+            allowConnect: false,
+            allowedActions: [read],
+            allowedConnections: ids,
+            allowedProxies: [],
+            allowedTriggers: [],
+          });
+          expect(r.ok).toBe(true);
+          const { token } = (await r.json()) as { token: string };
+          return token;
+        }
+        const ta = await mint(scopeA, [a.id]),
+          tu = await mint(undefined, []),
+          empty = await mint(scopeA, []);
+        async function call(token: string, actionId: string, name: string) {
+          const r = await oc.request(
+            "/mcp",
+            "POST",
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: {
+                name: "execute_action",
+                arguments: { actionId, connectionName: name, input: {} },
+              },
+            },
+            token,
+          );
+          const text = await r.text();
+          const reply = JSON.parse(text.match(/^data: (.+)$/m)?.[1] ?? text);
+          return reply.result?.structuredContent?.ok;
+        }
+        expect(await call(ta, read, a.alias)).toBe(true);
+        expect(witness.calls).toEqual(["A:read"]);
+        for (const [t, action, selector] of [
+          [tu, read, a.alias],
+          [tu, read, a.id],
+          [ta, read, b.alias],
+          [ta, read, b.id],
+          [ta, read, legacy.alias],
+          [ta, read, a2.alias],
+          [ta, other, a.alias],
+          [empty, read, b.alias],
+        ] as const) {
+          expect(await call(t!, action!, selector!)).toBe(false);
+          expect(witness.calls).toEqual(["A:read"]);
+        }
+      } finally {
+        await oc.close();
+      }
+    } finally {
+      await witness.close();
+    }
+  },
+  60000,
+);
+test.skipIf(!binary)(
+  "official issuer: virtual defaults pass; one leftover token closes readiness",
+  async () => {
+    const oc = await officialIssuer(binary!);
+    const config = { ...oc, journalFiles: fixtureJournalFiles() };
+    try {
+      const virtual = (await (await oc.request("/api/connections")).json()) as {
+        service: string;
+        virtual: boolean;
+        authType: string;
+      }[];
+      expect(virtual.length).toBeGreaterThan(0);
+      expect(virtual.every((x) => x.virtual && x.authType === "no_auth")).toBe(true);
+      await prepareOpenConnector(config);
+      const policy = {
+        name: "synthetic",
+        scope: "p2:" + randomBytes(32).toString("hex"),
+        allowConnect: false,
+        allowedActions: ["sentry.list_organization_integrations"],
+        allowedConnections: ["fixture"],
+        allowedProxies: [],
+        allowedTriggers: [],
+      };
+      const created = await oc.request("/api/runtime-tokens", "POST", policy);
+      expect(created.status).toBe(200);
+      const { record, token } = (await created.json()) as { record: { id: string }; token: string };
+      await expect(prepareOpenConnector(config)).rejects.toThrow("zero stored runtime tokens");
+      expect((await oc.request("/api/runtime-tokens", "GET", undefined, token)).status).toBe(401);
+      expect((await oc.request("/api/runtime-tokens/" + record.id, "DELETE")).ok).toBe(true);
+      await prepareOpenConnector(config);
+      const connection = await oc.request("/api/connections/" + virtual[0]!.service, "PUT", {
+        authType: "no_auth",
+        connectionName: "stored-fixture",
+      });
+      expect(connection.ok).toBe(true);
+      expect(
+        ((await (await oc.request("/v1/connections")).json()) as { data: unknown[] }).data,
+      ).toEqual([]);
+      await prepareOpenConnector(config);
+    } finally {
+      await oc.close();
+    }
+  },
+  30000,
+);

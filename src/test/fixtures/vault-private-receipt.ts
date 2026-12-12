@@ -15,14 +15,15 @@ export async function privateReceiptFixture(dir: string) {
     connectOfficeRecords,
     undefined,
     undefined,
-    registeredScheduleFiles(dir, "acme", ["dm-one"]),
+    { connectSchedules: registeredScheduleFiles(dir, "acme", ["dm-one"]) },
   );
   const postedButtons: string[] = [];
+  const messages: { channel: string; text: string | undefined }[] = [];
   let deliver!: (args: SlackSocketEventArgs) => unknown;
   let commit!: () => Promise<void>;
   let actual!: ReceiptRun;
-  let finish!: () => void;
-  const hold = new Promise<void>((r) => {
+  let finish!: (answer?: string) => void;
+  const hold = new Promise<string | undefined>((r) => {
     finish = r;
   });
   const source = await listenSlackReceipts({
@@ -48,6 +49,10 @@ export async function privateReceiptFixture(dir: string) {
       },
       chat: {
         postMessage: async (message) => {
+          messages.push({
+            channel: message.channel,
+            text: "text" in message ? message.text : undefined,
+          });
           if ("blocks" in message && message.blocks) postedButtons.push(message.channel);
           return { ok: true, channel: message.channel, ts: "500.000001" };
         },
@@ -68,8 +73,7 @@ export async function privateReceiptFixture(dir: string) {
     },
     consume: async (_input, run) => {
       actual = run;
-      await hold;
-      return undefined;
+      return hold;
     },
   });
   const executing: Promise<void>[] = [];
@@ -92,13 +96,34 @@ export async function privateReceiptFixture(dir: string) {
     return actual;
   }
   const first = await another();
-  async function close() {
-    finish();
-    await Promise.all(executing);
+  async function close(answer?: string) {
+    finish(answer);
+    await Promise.all(executing.splice(0));
   }
   onTestFinished(async () => {
     await close();
     journal.close();
   });
-  return { journal, actual: first, another, close, postedButtons };
+  async function restart() {
+    journal.close();
+    const reopened = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
+    try {
+      await mountLiveReceipts({
+        ...createIdentity({
+          evidence: source.evidence,
+          hostRecords: reopened.facts,
+          clock: Date.now,
+        }),
+        source: { ...source, install() {} },
+        journal: reopened,
+        queue() {},
+        consume: async () => {
+          throw Error("Terminal work must not resume");
+        },
+      });
+    } finally {
+      reopened.close();
+    }
+  }
+  return { journal, actual: first, another, close, restart, postedButtons, messages };
 }

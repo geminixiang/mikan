@@ -1,0 +1,75 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createConnection, createServer } from "node:net";
+import { connect } from "node:tls";
+import { once } from "node:events";
+import { test, expect, vi } from "vitest";
+import { openGithubComputer } from "../sandbox/github-computer.js";
+import { githubTunnel } from "../sandbox/github-tunnel.js";
+
+test("a live TLS tunnel rejects changed inner authority, never passes guest auth to upstream, and closes on revocation", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "gh-egress-"));
+  const key = join(root, "leaf.key"),
+    cert = join(root, "leaf.crt");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=api.github.com",
+      "-addext",
+      "subjectAltName=DNS:api.github.com",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+    ],
+    { stdio: "ignore" },
+  );
+  const controller = new AbortController();
+  const api = vi.fn(async () => ({ status: 200, body: Buffer.from("synthetic-user") }));
+  const grant = { current: () => true, signal: controller.signal, api };
+  const computer = openGithubComputer({
+    instance: "engine",
+    observe: async () => "engine",
+    generation: controller.signal,
+    owner: { signal: controller.signal, current: () => true, grant: async () => grant },
+  });
+  const tls = { key: readFileSync(key), cert: readFileSync(cert) };
+  const server = createServer(githubTunnel(computer, tls));
+  const path = join(root, "proxy.sock");
+  server.listen(path);
+  await once(server, "listening");
+  onTestFinished(() => {
+    controller.abort();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const socket = createConnection(path);
+  await once(socket, "connect");
+  socket.write("CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\n\r\n");
+  expect((await once(socket, "data"))[0].toString()).toContain("200");
+  const client = connect({ socket, servername: "api.github.com", ca: tls.cert });
+  await once(client, "secureConnect");
+  client.write(
+    "GET /user HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: Bearer guest-canary\r\nX-OO-Connector-App-Id: foreign\r\n\r\n",
+  );
+  expect((await once(client, "data"))[0].toString()).toContain("synthetic-user");
+  expect(JSON.stringify(api.mock.calls)).not.toMatch(/guest-canary|foreign/);
+  client.write("GET /user HTTP/1.1\r\nHost: github.com\r\n\r\n");
+  expect((await once(client, "data"))[0].toString()).not.toContain("synthetic-user");
+  expect(api).toHaveBeenCalledTimes(1);
+  const closed = once(client, "close");
+  controller.abort();
+  await closed;
+});

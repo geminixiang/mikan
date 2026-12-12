@@ -1,3 +1,9 @@
+import type { materializeWorkspace } from "../office/projection.js";
+import type { openGithubComputer, GithubComputerOwner } from "./github-computer.js";
+export interface GithubEgressInstallation {
+  ownerFor(projection: Parameters<typeof materializeWorkspace>[0]): GithubComputerOwner | undefined;
+  listen(instance: string, computer: ReturnType<typeof openGithubComputer>): Promise<void>;
+}
 import type { Readable, Writable } from "node:stream";
 
 export interface SandboxConfig {
@@ -62,11 +68,13 @@ export interface SandboxResourceController {
 }
 
 export interface ProvisionOptions {
+  projection?: Parameters<GithubEgressInstallation["ownerFor"]>[0];
   mounts?: ContainerMount[];
   conversationId?: string;
 }
 
 export interface DockerContainerManagerOptions {
+  githubEgress?: GithubEgressInstallation;
   engine?: string;
   limits?: ResourceLimits;
   execFileImpl?: DockerExecFile;

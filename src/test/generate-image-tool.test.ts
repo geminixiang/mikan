@@ -31,7 +31,9 @@ describe("generate_image tool", () => {
         }),
     );
     vi.stubGlobal("fetch", fetchMock);
-    const upload = vi.fn<(image: Uint8Array, filename: string) => Promise<void>>(async () => {});
+    const upload = vi.fn<(image: Uint8Array, filename: string, task: number) => Promise<void>>(
+      async () => {},
+    );
     const { tool, setUploadFunction } = createGenerateImageTool({
       model,
       getApiKey: async () => "test-token",
@@ -65,7 +67,8 @@ describe("generate_image tool", () => {
     });
     const uploadCall = upload.mock.calls[0];
     if (!uploadCall) throw new Error("upload was not called");
-    const [bytes, filename] = uploadCall;
+    const [bytes, filename, task] = uploadCall;
+    expect(task).toBe(1);
     expect(bytes).toEqual(image);
     expect(filename).toMatch(/^generated-.+\.png$/);
     expect(await readFile(join(outputDir, filename))).toEqual(image);

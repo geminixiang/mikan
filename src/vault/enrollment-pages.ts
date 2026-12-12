@@ -1,8 +1,7 @@
 interface Page {
   expiresAt: number;
   isCurrent(): boolean;
-  apiKey: boolean;
-  redeem(key?: string): Promise<Response>;
+  redeem(): Promise<Response>;
 }
 const headers = {
   "Cache-Control": "no-store",
@@ -12,7 +11,19 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 export function enrollmentResponse(status: number, location?: string) {
-  return new Response(null, { status, headers: location ? { ...headers, location } : headers });
+  if (location) return new Response(null, { status, headers: { ...headers, location } });
+  const next =
+    status === 200
+      ? "Return to your original private DM. Follow the account verification instructions there; this page does not activate an account."
+      : status === 503
+        ? "Setup is temporarily unavailable. Ask the installation operator to check it before requesting a fresh link in your private DM."
+        : status === 403 || status === 400
+          ? "Setup could not be accepted. Do not send credentials in chat. Request a fresh login link in your private DM."
+          : "This setup link is unavailable, expired or already used. Return to your private DM and use /login with the service name to request a fresh link.";
+  return new Response(
+    '<!doctype html><meta charset="utf-8"><title>Account setup</title><p>' + next + "</p>",
+    { status, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } },
+  );
 }
 async function form(req: Request) {
   const reader = req.body?.getReader();
@@ -64,7 +75,7 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       }
       if (req.method === "GET")
         return new Response(
-          `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p><form method="post">${p.apiKey ? '<label>Provider API key <input required type="password" name="apiKey" autocomplete="off"></label>' : ""}<button>Connect my account</button></form>`,
+          `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p><form method="post"><button>Connect my account</button></form>`,
           { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } },
         );
       if (
@@ -77,11 +88,6 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       try {
         const data = await form(req);
         if (!data || p.expiresAt <= clock() || !p.isCurrent()) return enrollmentResponse(410);
-        if (p.apiKey) {
-          const key = data.get("apiKey");
-          if (!key?.trim() || data.size !== 1) return enrollmentResponse(400);
-          return await p.redeem(key);
-        }
         return data.size ? enrollmentResponse(400) : await p.redeem();
       } catch {
         return enrollmentResponse(503);

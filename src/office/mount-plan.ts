@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import type { Office, OfficeAddress, Workspace } from "./types.js";
+import type { ConversationKind, Office, OfficeAddress, Workspace } from "./types.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
 const guestWorkspacePath = (segment: string) => `/workspace/${segment}`;
 export function publicSnapshotMount(key: string, source: string, conversationId: string) {
@@ -28,7 +28,7 @@ function officeMountEntries(office: Office) {
 
 export function pinWorkspaceMounts(
   workspace: Workspace,
-  address: OfficeAddress,
+  { address, kind }: { address: OfficeAddress; kind: ConversationKind | undefined },
   snapshots?: {
     check(): void;
     mounts: readonly { source: string; target: string; readOnly: true; conversationId: string }[];
@@ -83,6 +83,7 @@ export function pinWorkspaceMounts(
     for (const snapshot of snapshots?.mounts ?? []) pin(snapshot.source, true);
     const plan = Object.freeze({
       address: office.address,
+      kind,
       officeMounts: mounts,
       mounts: Object.freeze([
         ...mounts,

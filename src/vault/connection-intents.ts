@@ -3,6 +3,7 @@ import { isRecord } from "../unknown-values.js";
 import { privateDatabase } from "./private-database.js";
 
 interface Intent {
+  ownerScope: string;
   nonce: string;
   platform: string;
   installation: string;
@@ -33,11 +34,14 @@ const email = (v: unknown): v is string =>
   typeof v === "string" &&
   v.length <= 254 &&
   /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v);
-function verifiedConnection(data: unknown, service: string) {
+function verifiedConnection(data: unknown, service: string, ownerScope: string) {
   if (
     !isRecord(data) ||
     !safeId(data.id) ||
     data.service !== service ||
+    data.scope !== ownerScope ||
+    typeof data.providerAccountId !== "string" ||
+    !data.providerAccountId.trim() ||
     data.status !== "active" ||
     !enrollmentAuth(service) ||
     data.authType !== enrollmentAuth(service) ||
@@ -53,15 +57,16 @@ function verifiedConnection(data: unknown, service: string) {
     typeof account === "string" &&
     /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(account) &&
     !/^\d+$/.test(account);
-  const identity =
-    email(account) || login
-      ? String(account)
-      : email(data.displayName)
-        ? data.displayName
-        : undefined;
-  return { id: data.id, alias: data.alias, identity };
+  const identity = email(account) || login ? String(account) : undefined;
+  return {
+    id: data.id,
+    alias: data.alias,
+    identity,
+    principal: data.providerAccountId,
+    ownerScope,
+  };
 }
-function issuer(options: Options) {
+function issuer(options: Options, fence?: AbortSignal) {
   const url = new URL(options.endpoint);
   const { adminToken, fetch = globalThis.fetch } = options;
   if (
@@ -75,8 +80,10 @@ function issuer(options: Options) {
       !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
   )
     throw new Error("Invalid OC issuer");
-  function admin(path: string, method: "GET" | "POST", body?: { apiKey: string }) {
+  function admin(path: string, method: "GET" | "POST", body?: { apiKey?: string; scope: string }) {
+    fence?.throwIfAborted();
     return fetch(new URL(path, url.origin), {
+      signal: fence,
       ...(method === "POST" ? { method, body: JSON.stringify(body ?? {}) } : { method }),
       redirect: "error",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
@@ -85,11 +92,11 @@ function issuer(options: Options) {
   return {
     origin: url.origin,
     admin,
-    async connection(id: string, service: string) {
+    async connection(id: string, service: string, ownerScope: string) {
       if (!safeId(id)) return;
       try {
         const d = await envelope(await admin(`/v1/connections/by-id/${id}`, "GET"));
-        return d?.id === id ? verifiedConnection(d, service) : undefined;
+        return d?.id === id ? verifiedConnection(d, service, ownerScope) : undefined;
       } catch {
         return;
       }
@@ -97,6 +104,7 @@ function issuer(options: Options) {
   };
 }
 interface BoundRequest {
+  ownerScope: string;
   db: ReturnType<typeof privateDatabase>["db"];
   current: () => boolean;
   clock: () => number;
@@ -108,6 +116,7 @@ interface BoundRequest {
   proof: (request: string, until: number) => string;
 }
 function bindStart({
+  ownerScope,
   db,
   current,
   admin,
@@ -135,7 +144,9 @@ function bindStart({
     )
       return;
     try {
-      const d = await envelope(await admin(`/v1/connections/${service}/connect`, "POST"));
+      const d = await envelope(
+        await admin(`/v1/connections/${service}/connect`, "POST", { scope: ownerScope }),
+      );
       if (
         !d ||
         d.status !== "initiated" ||
@@ -176,9 +187,35 @@ function bindStart({
     }
   };
 }
+async function readCompletion(request: BoundRequest) {
+  const { db, nonce, binding, service, admin, current } = request;
+  if (!current()) return;
+  const row = db
+    .prepare("SELECT request,until,proof FROM requests WHERE nonce=? AND binding=?")
+    .get(nonce, binding);
+  if (
+    !row ||
+    !safeId(row.request) ||
+    typeof row.until !== "number" ||
+    row.proof !== request.proof(row.request, row.until)
+  )
+    return;
+  const r = await envelope(await admin("/v1/connection-requests/" + row.request, "GET"));
+  if (!current() || r?.connectionRequestId !== row.request || r.service !== service) return;
+  if (r.status === "failed" || r.status === "expired") return { terminal: true as const };
+  if (r.status === "connected" && safeId(r.appId)) return { id: r.appId, expiresAt: row.until };
+  return undefined;
+}
+type PollStatus = "waiting" | "denied" | "expired" | "unavailable" | "unverified";
 function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }: BoundRequest) {
   return async function poll() {
     if (arguments.length || !current()) return;
+    const expired = db
+      .prepare(
+        "UPDATE requests SET phase='done' WHERE nonce=? AND binding=? AND phase='pending' AND until<=?",
+      )
+      .run(nonce, binding, clock());
+    if (expired.changes) return { status: "expired" as const };
     const ticket = randomUUID();
     const row = db
       .prepare(
@@ -193,6 +230,7 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
     )
       return;
     let phase = "done";
+    let status: PollStatus = "unverified";
     let delay = 2000;
     let app: string | undefined;
     try {
@@ -202,15 +240,23 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
         const value = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - clock();
         delay = Number.isFinite(value) ? Math.max(delay, value) : Number.MAX_SAFE_INTEGER - clock();
       }
-      if (reply.status === 429 || reply.status === 503) phase = "pending";
-      else {
+      if (reply.status === 429 || reply.status >= 500) {
+        phase = "pending";
+        status = "unavailable";
+      } else {
         const d = await envelope(reply);
         if (d?.connectionRequestId === row.request && d.service === service) {
-          if (d.status === "initiated") phase = "pending";
+          if (d.status === "initiated") {
+            phase = "pending";
+            status = "waiting";
+          } else if (d.status === "failed" || d.status === "cancelled" || d.status === "denied")
+            status = "denied";
+          else if (d.status === "expired") status = "expired";
           if (d.status === "connected" && safeId(d.appId)) app = d.appId;
         }
       }
     } catch {
+      status = "unavailable";
       phase = "pending";
     }
     if (!current()) return;
@@ -219,14 +265,19 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
         "UPDATE requests SET phase=?,next=?,poll=NULL WHERE nonce=? AND binding=? AND poll=? AND until>?",
       )
       .run(phase, clock() + delay, nonce, binding, ticket, clock());
-    return used.changes && app ? { id: app, expiresAt: row.until } : undefined;
+    if (!used.changes) return;
+    return app ? { id: app, expiresAt: row.until } : { status };
   };
 }
-export function openConnectionIntents(options: Options) {
-  const server = issuer(options);
+export function openConnectionIntents(options: Options, fence?: AbortSignal) {
+  const server = issuer(options, fence);
   const key = Buffer.from(options.signingKey);
   if (key.length < 32) throw new Error("Missing enrollment signing key");
-  const { db, current } = privateDatabase(options.stateDir, "connection-intents.sqlite");
+  const { db, current: databaseCurrent } = privateDatabase(
+    options.stateDir,
+    "connection-intents.sqlite",
+  );
+  const current = () => !fence?.aborted && databaseCurrent();
   db.exec(
     `CREATE TABLE IF NOT EXISTS requests(nonce TEXT PRIMARY KEY,binding TEXT NOT NULL,request TEXT UNIQUE,proof TEXT,until INTEGER NOT NULL,next INTEGER NOT NULL,phase TEXT NOT NULL,poll TEXT)`,
   );
@@ -235,12 +286,13 @@ export function openConnectionIntents(options: Options) {
       db.close();
       key.fill(0);
     },
-    connection: (id: string, service: string) =>
-      current() ? server.connection(id, service) : undefined,
+    connection: (id: string, service: string, ownerScope: string) =>
+      current() ? server.connection(id, service, ownerScope) : undefined,
     bind(input: Intent) {
       const { nonce, service, expiresAt } = input;
       const binding = JSON.stringify([
         server.origin,
+        input.ownerScope,
         input.platform,
         input.installation,
         input.user,
@@ -250,6 +302,7 @@ export function openConnectionIntents(options: Options) {
         expiresAt,
       ]);
       const request = {
+        ownerScope: input.ownerScope,
         db,
         current,
         clock: options.clock,
@@ -264,33 +317,9 @@ export function openConnectionIntents(options: Options) {
             .digest("base64url"),
       };
       return Object.freeze({
+        completion: () => readCompletion(request),
         start: bindStart(request),
         poll: bindPoll(request),
-        async createWithKey(apiKey: string) {
-          if (
-            arguments.length !== 1 ||
-            !current() ||
-            enrollmentAuth(service) !== "api_key" ||
-            expiresAt <= options.clock() ||
-            !apiKey.trim() ||
-            !db
-              .prepare("INSERT OR IGNORE INTO requests VALUES(?,?,NULL,NULL,?,0,'key-create',NULL)")
-              .run(nonce, binding, expiresAt).changes
-          )
-            return;
-          try {
-            const data = await envelope(
-              await server.admin("/v1/connections/" + service + "/connect/api-key", "POST", {
-                apiKey,
-              }),
-            );
-            return current() && options.clock() < expiresAt
-              ? verifiedConnection(data, service)
-              : undefined;
-          } catch {
-            return;
-          }
-        },
       });
     },
   };

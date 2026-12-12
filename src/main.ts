@@ -84,10 +84,12 @@ import { CHANNEL_KIND_FILE } from "./office/projection.js";
 import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "./office/receipt-files.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
-import { personalActionKernel } from "./runtime/live-receipts.js";
+import { configuredGithubEgress } from "./sandbox/github-installation.js";
+import { personalActionKernel, verifiedComputerAdmission } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
+import { launcherObservation, verifyIssuerPin } from "./infrastructure/issuer-pin.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
@@ -119,8 +121,8 @@ import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
-import type { ConnectNotices } from "./runtime/types.js";
-import { createConversationRuntime } from "./runtime/conversation-runtime.js";
+import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
+import { createConversationRuntime, publicFileReceipt } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";
 
@@ -494,7 +496,28 @@ const sandboxLimits =
     ? { cpus: sandboxSettings?.cpus, memory: sandboxSettings?.memory }
     : undefined;
 
-const provisioner = new DockerContainerManager(sandbox.image, { limits: sandboxLimits });
+function githubComputerLeaf(root: string) {
+  if (!existsSync(root)) return;
+  const owned = bindOwnedFiles(
+    root,
+    ["leaf.pem", "leaf-key.pem"].map((ref) => ({ ref, modes: ["read"], maxBytes: 65536 })),
+  );
+  try {
+    return {
+      cert: Buffer.from(owned.files.read("leaf.pem") ?? []),
+      key: Buffer.from(owned.files.read("leaf-key.pem") ?? []),
+    };
+  } finally {
+    owned.close();
+  }
+}
+const provisioner = new DockerContainerManager(sandbox.image, {
+  limits: sandboxLimits,
+  githubEgress: configuredGithubEgress(
+    githubComputerLeaf(join(stateDir, "github-egress")),
+    (projection) => personalVault?.githubOwnerFor(projection),
+  ),
+});
 void provisioner.prepareImage();
 
 ensureDirExists(workspace.skillsDir);
@@ -607,10 +630,13 @@ const journal = startTurnJournal(
   officeRecords,
   readNativeEvidence,
   SessionStore.settledAnswer,
-  personalScheduleFiles({
-    recover: recoverSchedules,
-    bind: snapshots.schedulePublications(scheduleDirectory),
-  }),
+  {
+    connectSchedules: personalScheduleFiles({
+      recover: recoverSchedules,
+      bind: snapshots.schedulePublications(scheduleDirectory),
+    }),
+    publicFileReceipt: (message) => publicFileReceipt(handler, message),
+  },
 );
 const noticeTransports = noticeTransportRegistry(journal, officeRecords);
 const identity = createIdentity({
@@ -670,7 +696,11 @@ async function startPersonalVault(): Promise<void> {
   }
   try {
     const root = join(realpathSync(stateDir), "personal-vault");
-    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const issuerIdentity = verifyIssuerPin(
+      root,
+      endpoint,
+      launcherObservation(readEnv("OPENCONNECTOR_PREFLIGHT_FD")),
+    );
     personalVaultFiles = bindOwnedFiles(root, [
       {
         ref: "open-connector-mint-intents.json",
@@ -679,6 +709,8 @@ async function startPersonalVault(): Promise<void> {
       },
     ]);
     personalVault = await mountPersonalVault({
+      issuerIdentity,
+      computerAdmission: (projection) => verifiedComputerAdmission(journal, projection),
       issueLinkToken: hostLinks.issue,
       endpoint,
       adminToken,
@@ -729,7 +761,7 @@ let connectPublic!: PublicConnection;
 let connectViewer!: PublicConnection;
 const registeredTicks = new Set<NodeJS.Timeout>();
 let connectLive!: ConnectNativeSource;
-const handler = createConversationRuntime<VerifiedInteraction, Cause>(
+const handler: ConversationRuntime = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
@@ -756,6 +788,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         installNotices = connect;
       },
     },
+    attachBytes: journal.attachBytes,
     retireEngine: journal.retireEngine,
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),

@@ -16,6 +16,7 @@ async function admittedWork() {
     endpoint,
     adminToken,
     fetch,
+    issuerIdentity: "test-issuer",
     journalFiles: fixtureJournalFiles(),
   });
   fetch.mockClear();
@@ -30,6 +31,7 @@ async function admittedWork() {
       version
         ? {
             version,
+            ownerScope: "p2:" + "a".repeat(64),
             connectionIds: [ownerA.id],
             actions: [
               { id: "example.read", connectionId: ownerA.id, connectionName: ownerA.alias },
@@ -79,19 +81,20 @@ test("a cached invoker denies forgotten work and exposes no provider error body"
   forget();
   expect(await read!.invoke(effect)).toEqual({
     outcome: "denied",
+    reason: "stale",
     text: "OpenConnector work is no longer authorized",
   });
   expect(oc.dispatches).toEqual([]);
 });
 
 test("a transport failure after submission reports unknown without retry or exposing secrets", async () => {
-  const { binding, work, effect, fetch } = await admittedWork();
+  const { binding, work, effect, fetch, oc } = await admittedWork();
   const {
     boundActions: [read],
   } = await binding.port.select(work);
   fetch.mockClear();
   const response = new Response(`Authorization: Bearer ${adminToken}`, { status: 502 });
-  fetch.mockResolvedValueOnce(response);
+  oc.replies.push(response);
   expect(await read!.invoke(effect)).toEqual({
     outcome: "unknown",
     text: "OpenConnector did not confirm the action outcome",

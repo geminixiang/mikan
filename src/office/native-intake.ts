@@ -75,10 +75,12 @@ export function nativeIntake(
         if (attachments) {
           const items = Array.from(attachments.items);
           let result: Promise<SavedAttachments> | undefined;
-          attachments.bind(function () {
+          attachments.bind(async function () {
             if (arguments.length) throw new Error("Receipt takes no selectors");
             check();
-            return (result ??= saveIncomingAttachments(office, items, check));
+            const files = await (result ??= saveIncomingAttachments(office, items, check));
+            check();
+            return files;
           });
         }
         return (proof: object) => {

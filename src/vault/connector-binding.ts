@@ -7,6 +7,7 @@ import {
 } from "./connector-binding/transport.js";
 
 interface SafeResult {
+  readonly reason?: "blocked" | "stale" | "invalid";
   readonly text: string;
   readonly outcome: "ok" | "denied" | "unknown";
 }
@@ -75,7 +76,12 @@ function safeResult(value: unknown): SafeResult {
     typeof value.error.code === "string" &&
     DENIED_CODES.has(value.error.code)
   ) {
-    return { outcome: "denied", text: `OpenConnector refused the action (${value.error.code})` };
+    const code = value.error.code;
+    return {
+      outcome: "denied",
+      reason: code === "invalid_input" ? "invalid" : "blocked",
+      text: "OpenConnector refused the action",
+    };
   }
   return { outcome: "unknown", text: "OpenConnector did not confirm the action outcome" };
 }
@@ -125,7 +131,11 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
           async invoke(effect: Effect): Promise<SafeResult> {
             if (readGrant()?.version !== grant.version) {
               await revoke();
-              return { outcome: "denied", text: "OpenConnector work is no longer authorized" };
+              return {
+                outcome: "denied",
+                reason: "stale",
+                text: "OpenConnector work is no longer authorized",
+              };
             }
             let claimed: ReturnType<typeof claimEffect>;
             try {
@@ -134,12 +144,16 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
               claimed = undefined;
             }
             if (!claimed)
-              return { outcome: "denied", text: "OpenConnector effect is not authorized" };
+              return {
+                outcome: "denied",
+                reason: "stale",
+                text: "OpenConnector effect is not authorized",
+              };
             try {
               return safeResult(await handle.execute(actionId, claimed.input, claimed.signal));
             } catch (error) {
               if (error instanceof OpenConnectorDenied)
-                return { outcome: "denied", text: error.message };
+                return { outcome: "denied", reason: error.reason, text: error.message };
               return safeResult(undefined);
             }
           },

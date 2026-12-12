@@ -2,12 +2,15 @@ import type { DatabaseSync } from "node:sqlite";
 
 type Confirm = (ref: { channel: string; message: string }) => void;
 type Reply = (text: string, confirm?: Confirm) => Promise<void>;
-interface DestinationLookup {
+import { fileOutbox } from "./file-outbox.js";
+import type { FileTarget, FileTransport } from "./types.js";
+interface DestinationLookup extends FileTransport {
   deliverSharedFailure?(
     office: string,
     thread: string | null,
     occurrence: string,
     text: string,
+    topic?: "telegram-topic",
   ): Promise<void>;
 
   platform: string;
@@ -39,7 +42,7 @@ export function enqueueReply(db: DatabaseSync, id: string, target: OutboundReply
   );
 }
 interface NoticePort {
-  next(): { id: string; text: string; destination: OutboundReply } | undefined;
+  next(): { id: string; text: string; destination: OutboundReply; current(): boolean } | undefined;
   ack(id: string): void;
 }
 async function originalReply(
@@ -81,6 +84,11 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
           try {
             const native = route(platform, installation);
             const reply = native && (await originalReply(native, office, thread, occurrence, peer));
+            if (closed) return;
+            if (!notice.current()) {
+              port.ack(notice.id);
+              continue;
+            }
             if (!reply) {
               retryLater();
               continue;
@@ -117,21 +125,139 @@ function sharedFailureReply(
 ): Reply | undefined {
   const deliver = native.deliverSharedFailure;
   if (!deliver) return;
+  if (native.platform === "telegram" && thread !== null && peer === "telegram-topic")
+    return (text) => deliver(office, thread, occurrence, text, peer);
   if (native.platform === "discord" && thread !== null) {
     if (peer === "discord-parent-message") return (text) => deliver(office, null, thread, text);
     if (peer !== "discord-thread") return;
   } else if (peer !== "shared") return;
   return (text) => deliver(office, thread, occurrence, text);
 }
-export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => void) => void) {
-  db.exec(
-    `CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
-  );
+function acknowledgeReply(db: DatabaseSync, id: string, message?: string) {
+  if (message)
+    db.prepare("UPDATE reply_forks SET message=? WHERE outbox=? AND message IS NULL").run(
+      message,
+      id,
+    );
+  else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
+  db.prepare("DELETE FROM replies WHERE id=?").run(id);
+}
+type Transaction = <T>(write: () => T) => T;
+const replyColumns =
+  "(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)";
+function publicStaging(
+  db: DatabaseSync,
+  transaction: Transaction,
+  closed: () => boolean,
+  retries: Set<() => void>,
+) {
+  const rejectStaging = `INSERT INTO replies(id,platform,installation,office,peer,thread,occurrence,text)
+    SELECT id,platform,installation,office,peer,thread,occurrence,text FROM public_staging`;
+  transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS public_staging${replyColumns}`);
+    db.exec(rejectStaging);
+    db.exec("DELETE FROM public_staging");
+  });
+  return (id: string, target: OutboundReply, notice: string) => {
+    db.prepare("INSERT INTO public_staging VALUES(?,?,?,?,?,?,?,?)").run(
+      id,
+      target.platform,
+      target.installation,
+      target.office,
+      target.peer,
+      target.thread,
+      target.occurrence,
+      notice,
+    );
+    return (phase: "dispatching" | "accepted" | "failed") => {
+      if (closed()) return false;
+      if (phase === "dispatching")
+        return (
+          db
+            .prepare("UPDATE public_staging SET text=? WHERE id=?")
+            .run(
+              "I couldn't verify whether this request started. Do not repeat it. Ask the operator to check what happened.",
+              id,
+            ).changes === 1
+        );
+      const settled = transaction(() => {
+        if (phase === "failed") db.prepare(rejectStaging + " WHERE id=?").run(id);
+        return db.prepare("DELETE FROM public_staging WHERE id=?").run(id).changes === 1;
+      });
+      if (settled && phase === "failed") for (const schedule of retries) schedule();
+      return settled;
+    };
+  };
+}
+interface StoredReplyRoute {
+  [column: string]: unknown;
+}
+async function resolveStoredReply(
+  native: DestinationLookup | undefined,
+  id: string,
+  row: StoredReplyRoute,
+  retryLater: () => void,
+) {
+  if (
+    !native ||
+    native.platform !== row.platform ||
+    native.installation !== row.installation ||
+    typeof row.office !== "string" ||
+    (row.thread !== null && typeof row.thread !== "string") ||
+    typeof row.occurrence !== "string"
+  )
+    return;
+  if (id.startsWith("public-start:"))
+    return sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
+  const reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
+  if (!reply) retryLater();
+  return reply;
+}
+async function sendForConfirmation(reply: Reply, text: string, office: unknown) {
+  let confirmed: string | undefined,
+    seen = false;
+  await reply(text, (ref) => {
+    confirmed =
+      !seen && ref.channel === office && typeof ref.message === "string" && ref.message.trim()
+        ? ref.message
+        : undefined;
+    seen = true;
+  });
+  return confirmed;
+}
+export function openReplyOutbox(
+  db: DatabaseSync,
+  transaction: Transaction,
+  admissions: () => Iterable<{ work: string; target: FileTarget }>,
+) {
+  db.exec(`CREATE TABLE IF NOT EXISTS replies${replyColumns};
+    CREATE TABLE IF NOT EXISTS legacy_notice_attempts(id TEXT PRIMARY KEY)`);
   let closed = false;
+  const files = fileOutbox(db, () => closed, {
+    admissions,
+    notice(id, target) {
+      if (target.occurrence === null) throw Error("Missing original occurrence");
+      enqueueReply(
+        db,
+        `legacy-file:${id}`,
+        { ...target, occurrence: target.occurrence },
+        "I could not confirm the earlier file delivery. I did not resend it; please check the original conversation.",
+      );
+    },
+  });
   const sending = new Set<string>();
   const timers = new Set<NodeJS.Timeout>();
   const retries = new Set<() => void>();
   return {
+    stagePublic: publicStaging(db, transaction, () => closed, retries),
+    async file(...args: Parameters<typeof files.enqueue>) {
+      try {
+        await files.enqueue(...args);
+      } catch (error) {
+        for (const schedule of retries) schedule();
+        throw error;
+      }
+    },
     close() {
       closed = true;
       for (const timer of timers) clearTimeout(timer);
@@ -156,47 +282,21 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
         if (!row || typeof row.text !== "string") return;
         sending.add(id);
         try {
-          if (!reply) {
-            if (
-              !native ||
-              native.platform !== row.platform ||
-              native.installation !== row.installation ||
-              typeof row.office !== "string" ||
-              (row.thread !== null && typeof row.thread !== "string") ||
-              typeof row.occurrence !== "string"
-            )
-              return;
-            if (id.startsWith("public-start:")) {
-              reply = sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
-              if (!reply) return;
-            } else
-              reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
-            if (!reply) {
-              retryLater();
-              return;
-            }
-          }
-          if (closed) return;
-          let confirmed: string | undefined,
-            seen = false;
-          await reply(row.text, (ref) => {
-            confirmed =
-              !seen &&
-              ref.channel === row.office &&
-              typeof ref.message === "string" &&
-              ref.message.trim()
-                ? ref.message
-                : undefined;
-            seen = true;
-          });
+          const reconciliation = id.startsWith("legacy-file:");
+          if (!reply || reconciliation)
+            reply = await resolveStoredReply(native, id, row, retryLater);
+          if (closed || !reply) return;
+          if (
+            reconciliation &&
+            !db.prepare("INSERT OR IGNORE INTO legacy_notice_attempts VALUES(?)").run(id).changes
+          )
+            return;
+          const confirmed = await sendForConfirmation(reply, row.text, row.office);
           if (!closed)
             transaction(() => {
-              if (confirmed)
-                db.prepare(
-                  "UPDATE reply_forks SET message=? WHERE outbox=? AND message IS NULL",
-                ).run(confirmed, id);
-              else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
-              db.prepare("DELETE FROM replies WHERE id=?").run(id);
+              acknowledgeReply(db, id, confirmed);
+              if (reconciliation)
+                db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
             });
         } catch {
           if (native) retryLater();
@@ -208,11 +308,17 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
       async function retry() {
         if (closed || !native) return;
         const rows = db
-          .prepare("SELECT id FROM replies WHERE platform=? AND installation=? ORDER BY rowid")
+          .prepare(
+            "SELECT id FROM replies WHERE platform=? AND installation=? AND NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id) ORDER BY rowid",
+          )
           .all(native.platform, native.installation);
         for (const row of rows) if (typeof row.id === "string") await send(row.id);
+        if (!closed) await files.retry(native, retryLater);
       }
-      if (native) retries.add(retryLater);
+      if (native) {
+        files.connect(native);
+        retries.add(retryLater);
+      }
       return { send, retry };
     },
   };

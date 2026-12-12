@@ -149,6 +149,7 @@ export class MessagingEventQueue {
 }
 
 interface NoticeTransportOptions {
+  installation?(): string | null | undefined;
   platform: OfficeAddress["platform"];
   closed(): boolean;
   kind(channel: string): "direct" | "shared";
@@ -162,6 +163,7 @@ export class MessagingQueueMap {
     kind,
     post,
     postInThread,
+    installation,
   }: NoticeTransportOptions): BindNoticeTarget {
     return (inspect) => (actual) => {
       const route = inspect(actual);
@@ -176,6 +178,7 @@ export class MessagingQueueMap {
         thread = route.thread,
         queue = this.get(route.sessionKey);
       return {
+        installation: installation?.() ?? undefined,
         kind: kind(channel),
         offer: (commit) => (closed() ? "closed" : queue.offerNotice(commit)),
         reply: async (text) => {

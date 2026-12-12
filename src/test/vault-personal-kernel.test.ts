@@ -1,7 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { runTestTool } from "./tool-api.js";
 import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHmac } from "node:crypto";
+import { personalCatalog } from "../vault/personal-catalog.js";
+import { endpoint as fixtureEndpoint } from "./fixtures/open-connector/dispatch.js";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, onTestFinished } from "vitest";
 
@@ -30,17 +35,27 @@ interface TaskSelection {
 }
 interface EngineFixture {
   realEffects?: boolean;
-  hooks: ReturnType<typeof personalToolInvocations>;
+  hooks: Parameters<typeof personalActionKernel>[1];
   claims: object[];
+}
+interface FixtureAccount {
+  id: string;
+  alias: string;
+  scope: string;
+  providerAccountId: string;
+  service: string;
+  status: string;
+  authType: string;
 }
 async function fixture(
   detailAt?: number,
   issuerExpiry = 700_000,
   engine?: EngineFixture,
-  at?: { stateDir: string; signingKey: Uint8Array },
+  at?: { stateDir: string; signingKey: Uint8Array; accounts?: Map<string, FixtureAccount> },
+  family = "sentry",
 ) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
-  const { endpoint, adminToken, openConnectorFixture, ownerA, fixtureJournalFiles } =
+  const { endpoint, adminToken, openConnectorFixture, ownerA, ownerB, fixtureJournalFiles } =
     await import("./fixtures/open-connector/dispatch.js");
   const stateDir = at?.stateDir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
   if (!at) onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
@@ -54,44 +69,75 @@ async function fixture(
   }
   const submitted = barrier();
   const release = barrier();
+  const retirements: string[] = [];
   let hold = false;
+  const writes: string[] = [];
+  let loseAck = false;
   let present = true;
-  let request = 0;
+  let request = 0,
+    failTokenDelete = false;
+  const accounts = at?.accounts ?? new Map<string, FixtureAccount>();
+  let lostDelete: "before" | "after" | undefined;
+  let appId = ownerA.id;
   let now = 100_000;
-  let seq = 0;
+  let seq = at ? 1000 : 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
+    if (failTokenDelete && init?.method === "DELETE" && path.startsWith("/api/runtime-tokens/")) {
+      failTokenDelete = false;
+      return new Response(null, { status: 503 });
+    }
     const data = (body: object) => Response.json({ success: true, data: body });
     const expiresAt = new Date(issuerExpiry).toISOString();
-    if (path === "/v1/connections/sentry/connect")
+    if (path === "/v1/connections") return data([...accounts.values()]);
+    if (path === `/api/connections/${family}` && init?.method === "DELETE") {
+      if (lostDelete === "before") throw Error("offline");
+      const alias = JSON.parse(String(init.body)).connectionName;
+      retirements.push(alias);
+      for (const r of accounts.values()) if (r.alias === alias) accounts.delete(r.id);
+      if (lostDelete === "after") throw Error("lost reply");
+      return Response.json({ configured: false });
+    }
+    if (path === `/v1/connections/${family}/connect`) {
+      const target = person.user === "two" ? ownerB : ownerA;
+      appId = target.id;
+      if (present)
+        accounts.set(appId, {
+          id: appId,
+          alias: target.alias,
+          scope: JSON.parse(String(init?.body)).scope,
+          providerAccountId: target.principal + "@example.com",
+          service: family,
+          status: "active",
+          authType: "oauth2",
+        });
       return data({
         connectionRequestId: `req-${++request}`,
         status: "initiated",
         authorizationUrl: "https://example.com/authorize",
         expiresAt,
       });
+    }
     if (path.startsWith("/v1/connection-requests/"))
       return data({
         connectionRequestId: path.split("/").at(-1),
         status: "connected",
-        appId: ownerA.id,
-        service: "sentry",
+        appId,
+        service: family,
         expiresAt,
       });
-    if (path === `/v1/connections/by-id/${ownerA.id}`) {
+    if (path.startsWith("/v1/connections/by-id/")) {
       if (detailAt !== undefined) now = detailAt;
-      return present
-        ? data({
-            id: ownerA.id,
-            alias: ownerA.alias,
-            service: "sentry",
-            status: "active",
-            authType: "oauth2",
-          })
-        : new Response(null, { status: 404 });
+      const r = accounts.get(path.split("/").at(-1)!);
+      return r ? data(r) : new Response(null, { status: 404 });
     }
+    const before = oc.dispatches.length;
     const reply = await oc.fetch(input, init);
-    if (hold && path === "/mcp" && oc.dispatches.length) {
+    if (loseAck && oc.dispatches.length > before) {
+      writes.push("synthetic write");
+      throw new Error("lost ACK /private/provider");
+    }
+    if (hold && path === "/mcp" && oc.dispatches.length > before) {
       submitted.resolve();
       await release.promise;
     }
@@ -124,6 +170,7 @@ async function fixture(
   let kind = "direct";
   let origin = "own_message";
   let command = "enroll";
+  let confirmation: string | undefined;
   let peer = "one";
   let matched = true;
   const readReceipt = (h: object) =>
@@ -136,7 +183,8 @@ async function fixture(
           kind,
           origin,
           occurrence: String(seq),
-          family: "sentry",
+          family,
+          confirmation,
           command,
         }
       : undefined;
@@ -165,13 +213,21 @@ async function fixture(
     ? personalActionKernel(receipt.journal, engine.hooks)
     : undefined;
   const k = await mountPersonalVault({
+    issuerIdentity: "fixture-issuer",
+    computerAdmission: (projection) =>
+      projection === actual ? { person, office, verify: async () => matched } : undefined,
     issueLinkToken: issueTestLink,
     ...config,
     connectNotices: enrollmentNoticeDelivery([
       {
         platform: "slack",
         installation: "acme",
-        locate: async () => ({ peer: "one", reply: async () => {} }),
+        locate: async (dm) => ({
+          peer: dm.slice(3),
+          reply: async (text) => {
+            confirmation = text.match(/confirm (?:sentry|github) ([0-9a-f-]{36})/)?.[1];
+          },
+        }),
       },
     ]),
     pageOrigin: "https://mikan.example.com",
@@ -206,10 +262,30 @@ async function fixture(
   onTestFinished(close);
   return {
     close,
+    computer: () => k.githubOwnerFor(actual),
     tools: () => kernel?.tools(work) ?? [],
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
+    messages: receipt.messages,
+    loseAck: () => {
+      loseAck = true;
+    },
+    writes,
     oc,
+    retirements,
+    accounts,
+    rejectRevoke: () => {
+      failTokenDelete = true;
+    },
+    starts: () => request,
+    loseDelete: (when: "before" | "after") => {
+      lostDelete = when;
+    },
+    asOwner: (user: string) => {
+      person.user = user;
+      peer = user;
+      office = "dm-" + user;
+    },
     holdReply: () => {
       hold = true;
       return { submitted: submitted.promise, release: () => release.resolve() };
@@ -224,11 +300,11 @@ async function fixture(
       kind = changes.kind ?? kind;
       peer = changes.peer ?? peer;
     },
-    enroll: async () => {
+    enroll: async (confirm = true) => {
       seq++;
       command = "enroll";
       const link = await receive(actual);
-      if (link)
+      if (link?.startsWith("https://"))
         await k.handlePage(
           new Request(link, {
             method: "POST",
@@ -241,12 +317,23 @@ async function fixture(
         );
       now += 2000;
       await k.poll();
+      if (confirm && confirmation) {
+        seq++;
+        command = "confirm";
+        await receive(actual);
+        confirmation = undefined;
+      }
       return link;
+    },
+    confirm: async () => {
+      seq++;
+      command = "confirm";
+      return receive(actual);
     },
     forget: async () => {
       seq++;
       command = "forget";
-      await receive(actual);
+      return receive(actual);
     },
     work,
     select: () => port.select(work),
@@ -258,8 +345,10 @@ async function fixture(
     },
     fence: work.retire,
     closeWork: receipt.close,
+    restart: receipt.restart,
     missing: () => {
       present = false;
+      accounts.delete(appId);
     },
     sibling: () => {
       matched = false;
@@ -433,6 +522,202 @@ test("only the matching engine submission reaches OC through the pinned action r
   }
 });
 
+test.each(["before", "after"])("concurrent task fenced; reopen %s provider ACK", async (phase) => {
+  const tasks = new AsyncLocalStorage<number>();
+  const occurrence = {};
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    claims: [],
+    hooks: {
+      currentOccurrence: () => occurrence,
+      currentTask: () => tasks.getStore(),
+      wrap: (tool) => tool,
+      onInvocationEnd() {},
+      proof: async () => ({
+        occurrence,
+        workId: f.work.workId,
+        instance: "engine",
+        conversation: 3,
+      }),
+    },
+  });
+  f.work.attachEngine("engine", 3);
+  await f.enroll();
+  const tool = f.tools().find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+  const call = (task: number) =>
+    tasks.run(task, () =>
+      runTestTool(tool, { organizationIdOrSlug: task === 1 ? "acme" : "other" }, { taskId: task }),
+    );
+  const hold = f.holdReply();
+  const first = call(1);
+  try {
+    await hold.submitted;
+    const blocked = await call(2);
+    expect(blocked.content).toEqual([
+      { type: "text", text: "Ask the operator about this action or try a supported action." },
+    ]);
+    if (phase === "after") {
+      hold.release();
+      await first;
+    }
+    await f.restart();
+  } finally {
+    hold.release();
+    await first;
+  }
+  expect(f.oc.dispatches).toEqual(["alice"]);
+  expect(f.messages).toEqual([
+    {
+      channel: "dm-one",
+      text:
+        phase === "before"
+          ? "Check the provider state or ask the operator to reconcile the action before retrying."
+          : "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
+    },
+  ]);
+});
+
+const personalCases = [
+  [
+    "lost ack",
+    "Check the provider state or ask the operator to reconcile the action before retrying.",
+  ],
+  [
+    "replay",
+    "Check the provider state or ask the operator to reconcile the action before retrying.",
+  ],
+  [
+    "confirmed then lost ack",
+    "Check the provider state or ask the operator to reconcile the action before retrying.",
+  ],
+  ["unconfirmed connection", "Ask the operator about this action or try a supported action."],
+  ["action_not_allowed", "Ask the operator about this action or try a supported action."],
+  ["connection_not_found", "Ask the operator about this action or try a supported action."],
+  ["not enrolled", "Link the service with /pi-login in your verified DM, then make a new request."],
+  ["invalid_input", "Narrow the request and send it again with valid, smaller input."],
+  ["too large", "Narrow the request and send it again with valid, smaller input."],
+  ["connection_not_allowed", "Ask the operator about this action or try a supported action."],
+  ["malformed", "Narrow the request and send it again with valid, smaller input."],
+  ["invalid then corrected", "Narrow the request and send it again with valid, smaller input."],
+  [
+    "confirmed then invalid",
+    "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
+  ],
+  ["cancelled", "The action did not start. Send a new request if you still want it."],
+  ["wrong invocation", undefined],
+] as const;
+test.each(
+  personalCases.flatMap(([mode, text]) =>
+    ([
+      "lost ack",
+      "confirmed then lost ack",
+      "action_not_allowed",
+      "confirmed then invalid",
+      "malformed",
+    ].includes(mode)
+      ? [false, true]
+      : [false]
+    ).map((restart) => ({ mode, text, restart })),
+  ),
+)(
+  "$mode (restart: $restart): only admitted work delivers a fixed next step to its DM",
+  async ({ mode, text, restart }) => {
+    const occurrence = {};
+    let task = 3;
+    const f = await fixture(undefined, undefined, {
+      realEffects: true,
+      claims: [],
+      hooks: {
+        currentOccurrence: () => occurrence,
+        currentTask: () => task,
+        onInvocationEnd: () => {},
+        wrap: (tool) => tool,
+        proof: async () => ({
+          occurrence,
+          workId: mode === "wrong invocation" ? "foreign" : f.work.workId,
+          instance: "engine",
+          conversation: 3,
+        }),
+      },
+    });
+    f.work.attachEngine("engine", 3);
+    if (mode !== "not enrolled") await f.enroll();
+    if (mode === "lost ack") f.loseAck();
+    else if (mode === "unconfirmed connection") f.missing();
+    else if (
+      ![
+        "replay",
+        "invalid then corrected",
+        "confirmed then invalid",
+        "confirmed then lost ack",
+      ].includes(mode)
+    )
+      f.oc.replies.push(
+        Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            structuredContent: {
+              ok: false,
+              error: { code: mode, message: "Bearer fake /private/provider" },
+            },
+          },
+        }),
+      );
+    const tool = f
+      .tools()
+      .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+    const call = () =>
+      runTestTool(
+        tool,
+        mode === "malformed"
+          ? {}
+          : { organizationIdOrSlug: mode === "too large" ? "x".repeat(256 * 1024) : "acme" },
+        { signal: mode === "cancelled" ? AbortSignal.abort() : undefined },
+      );
+    if (mode === "invalid then corrected") {
+      await runTestTool(tool, {});
+      task++;
+    }
+    await call();
+    if (mode === "invalid then corrected") expect(f.oc.dispatches).toEqual([]);
+    if (mode === "confirmed then invalid") {
+      task++;
+      await runTestTool(tool, {});
+      expect(f.oc.dispatches).toEqual(["alice"]);
+    }
+    if (mode === "confirmed then lost ack") {
+      task++;
+      f.loseAck();
+      await runTestTool(tool, { organizationIdOrSlug: "other" });
+      task++;
+      await call();
+      expect(f.oc.dispatches).toEqual(["alice", "alice"]);
+    }
+    if (mode === "lost ack" || mode === "replay") {
+      if (mode === "lost ack") {
+        task++;
+        await runTestTool(tool, { organizationIdOrSlug: "other" });
+      } else await call();
+      expect(f.oc.dispatches).toEqual(["alice"]);
+    }
+    if (mode === "connection_not_found") expect(f.oc.replies).toHaveLength(0);
+    if (restart) {
+      const calls = [...f.oc.dispatches];
+      await f.restart();
+      expect(f.messages).toEqual([{ channel: "dm-one", text }]);
+      expect(f.oc.dispatches).toEqual(calls);
+      return;
+    }
+    if (mode === "lost ack") f.rejectRevoke();
+    const completed = f.closeWork(text ? "Misleading model answer /private/provider" : undefined);
+    if (mode === "lost ack") await completed.catch(() => {});
+    else await completed;
+    expect(f.writes).toEqual(mode.includes("lost ack") ? ["synthetic write"] : []);
+    expect(f.messages).toEqual(text ? [{ channel: "dm-one", text }] : []);
+  },
+);
+
 test("no grant or foreign hook selects no personal action", async () => {
   const f = await fixture();
   expect((await f.select()).labels).toEqual([]);
@@ -452,6 +737,53 @@ test.each([
   await f.enroll();
   expect((await f.select()).labels).toEqual([]);
   expect(f.oc.dispatches).toEqual([]);
+});
+test.each(["forget", "enroll"] as const)(
+  "replacement via %s retires precisely the signed account",
+  async (command) => {
+    const f = await fixture();
+    await f.enroll();
+    await f[command]();
+    expect(f.retirements).toEqual(["alice"]);
+  },
+);
+test.each([
+  ["forget", "before"],
+  ["forget", "after"],
+  ["enroll", "before"],
+  ["enroll", "after"],
+] as const)(
+  "restart after %s reconciles a lost delete %s removal without deleting the other owner",
+  async (command, when) => {
+    const f = await fixture();
+    await f.enroll();
+    f.asOwner("two");
+    await f.enroll();
+    expect(f.accounts.size).toBe(2);
+    f.asOwner("one");
+    f.loseDelete(when);
+    expect(await f[command]()).toMatch(/do not retry a write.*operator/i);
+    await f.close();
+    const reopened = await fixture(undefined, undefined, undefined, {
+      stateDir: f.stateDir,
+      signingKey: Buffer.alloc(32, 7),
+      accounts: f.accounts,
+    });
+    expect([...f.accounts.keys()]).toEqual(["account-b"]);
+    expect(reopened.retirements).toEqual(when === "before" ? ["alice"] : []);
+  },
+);
+test("an unconfirmed execution token revoke disables login for another owner", async () => {
+  const f = await fixture();
+  await f.enroll();
+  expect((await f.select()).labels).not.toEqual([]);
+  f.rejectRevoke();
+  expect(await f.forget()).toMatch(/operator/i);
+  const n = f.starts();
+  f.asOwner("two");
+  expect(await f.enroll()).toMatch(/operator/i);
+  expect(f.starts()).toBe(n);
+  expect(f.accounts.has("account-b")).toBe(false);
 });
 test("an enrolled action calls only the attested connection, never a retargeted alias", async () => {
   const f = await fixture();
@@ -473,6 +805,18 @@ test("sibling task, revoked work and missing connection are denied", async () =>
   f.fence();
   expect((await action.invoke(f.effect)).outcome).toBe("denied");
   expect(f.oc.dispatches).toEqual([]);
+});
+test("a computer grant requires the signed confirmed GitHub account, not a pending confirmation or forgotten binding", async () => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  await f.enroll(false);
+  const owner = f.computer()!;
+  expect(await owner.grant()).toBeUndefined();
+  await f.confirm();
+  const grant = await owner.grant();
+  expect(grant?.current()).toBe(true);
+  await f.forget();
+  expect(grant?.signal.aborted).toBe(true);
+  expect(await owner.grant()).toBeUndefined();
 });
 test("forget during an already dispatched action withholds the result and blocks the next call", async () => {
   const f = await fixture();
@@ -539,6 +883,42 @@ test.each(["tampered", "v1.legacy"])(
   },
 );
 
+test("migration from a signed pre-confirmation grant requires owner re-enrollment", async () => {
+  const first = await fixture();
+  await first.enroll();
+  await first.close();
+  const db = new DatabaseSync(join(first.stateDir, "personal-vault.sqlite"));
+  const g = db
+    .prepare("SELECT scope,family,version,body FROM generations JOIN families USING(version)")
+    .get()!;
+  const catalog = personalCatalog().find((c) => c.family === g.family);
+  const marker =
+    "v2." +
+    createHmac("sha256", Buffer.alloc(32, 7))
+      .update(
+        JSON.stringify([
+          "v2",
+          "fixture-issuer",
+          fixtureEndpoint,
+          g.scope,
+          catalog,
+          g.version,
+          "linked",
+          g.body,
+        ]),
+      )
+      .digest("base64url");
+  db.prepare("UPDATE families SET phase='linked', marker=?").run(marker);
+  db.close();
+  const next = await fixture(undefined, undefined, undefined, {
+    stateDir: first.stateDir,
+    signingKey: Buffer.alloc(32, 7),
+    accounts: first.accounts,
+  });
+  expect((await next.select()).labels).toEqual([]);
+  await next.forget();
+  expect(next.accounts.size).toBe(0);
+});
 test("a lost signing key quarantines old grants: they stay inert and a fresh /login enrolls again", async () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-lost-key-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));

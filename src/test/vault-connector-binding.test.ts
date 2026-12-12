@@ -16,6 +16,7 @@ import {
 } from "./fixtures/open-connector/dispatch.js";
 
 const alice: ConnectorGrant = {
+  ownerScope: "p2:" + "a".repeat(64),
   version: "alice-1",
   connectionIds: [ownerA.id],
   actions: [
@@ -28,6 +29,7 @@ const alice: ConnectorGrant = {
   ],
 };
 const bob: ConnectorGrant = {
+  ownerScope: "p2:" + "b".repeat(64),
   version: "bob-1",
   connectionIds: [ownerB.id],
   actions: [
@@ -40,6 +42,59 @@ const bob: ConnectorGrant = {
   ],
 };
 
+test.each(["unknown token", "unknown connection", "unconfirmed revoke"])(
+  "an existing sibling cannot dispatch after %s",
+  async (change) => {
+    const { oc, fetch, options } = await setup();
+    const a = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!,
+      b = (await bindOpenConnector({ ...options, currentGrant: () => bob }))!;
+    if (change === "unknown token") oc.mint({ name: "unexpected" });
+    else if (change === "unknown connection")
+      fetch.mockImplementation((url, init) =>
+        String(url).endsWith("/v1/connections")
+          ? Promise.resolve(Response.json({ success: true, data: [{ id: "foreign" }] }))
+          : oc.fetch(url, init),
+      );
+    else {
+      fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      await expect(a.revoke()).rejects.toThrow();
+    }
+    await expect(b.execute("example.read", {})).rejects.toThrow();
+    expect(oc.dispatches).toEqual([]);
+    await expect(bindOpenConnector({ ...options, currentGrant: () => alice })).rejects.toThrow();
+  },
+);
+test.each(["/mcp", "/v1/actions", "/v1/git/"])(
+  "post-mint drift on %s denies first bind and revokes the bearer",
+  async (route) => {
+    for (const invalid of [false, true]) {
+      const { options, fetch, oc } = await setup();
+      let live = false,
+        revoked = false;
+      fetch.mockImplementation(async (u, init) => {
+        const req = new Request(u, init),
+          p = new URL(req.url).pathname,
+          auth = req.headers.get("authorization");
+        if (
+          live &&
+          p.startsWith(route) &&
+          (invalid ? auth?.startsWith("Bearer oct_invalid-") : !auth)
+        )
+          return new Response(null, { status: 200 });
+        const r = await oc.fetch(req);
+        if (p === "/api/runtime-tokens" && req.method === "POST") live = true;
+        if (req.method === "DELETE" && p.startsWith("/api/runtime-tokens/")) {
+          live = false;
+          revoked = true;
+        }
+        return r;
+      });
+      await expect(bindOpenConnector({ ...options, currentGrant: () => alice })).rejects.toThrow();
+      expect(revoked).toBe(true);
+      expect(oc.dispatches).toEqual([]);
+    }
+  },
+);
 async function setup() {
   const oc = openConnectorFixture();
   let lastBearer = "";
@@ -50,12 +105,67 @@ async function setup() {
     }
     return oc.fetch(request);
   });
-  const config = { endpoint, adminToken, fetch, journalFiles: fixtureJournalFiles() };
+  const config = {
+    issuerIdentity: "test-issuer",
+    endpoint,
+    adminToken,
+    fetch,
+    journalFiles: fixtureJournalFiles(),
+  };
   const deployment = await prepareOpenConnector(config);
   fetch.mockClear();
   return { oc, config, options: { deployment }, fetch, bearer: () => lastBearer };
 }
 
+test("the execution mint carries only its signed scope, one action and connection, and cannot connect", async () => {
+  const { options, fetch, oc } = await setup();
+  const grant = { ...alice, ownerScope: "p2:" + "a".repeat(64) };
+  const lease = await bindOpenConnector({ ...options, currentGrant: () => grant });
+  try {
+    const mint = fetch.mock.calls.find(
+      ([u, init]) => String(u).endsWith("/api/runtime-tokens") && init?.method === "POST",
+    );
+    expect(JSON.parse(String(mint?.[1]?.body))).toMatchObject({
+      scope: grant.ownerScope,
+      allowConnect: false,
+      allowedConnections: [ownerA.id],
+      allowedActions: ["example.read"],
+      allowedProxies: [],
+      allowedTriggers: [],
+    });
+    expect(oc.dispatches).toEqual([]);
+  } finally {
+    await lease?.revoke();
+  }
+});
+test.each(["scope", "alias", "connection", "action"] as const)(
+  "a same-generation %s substitution after selection cannot dispatch",
+  async (change) => {
+    const { options, oc } = await setup();
+    let current = structuredClone(alice);
+    const lease = await bindOpenConnector({ ...options, currentGrant: () => current });
+    expect(lease).toBeDefined();
+    try {
+      const a = current.actions[0]!;
+      current = {
+        ...current,
+        ownerScope: change === "scope" ? bob.ownerScope : current.ownerScope,
+        actions: [
+          {
+            ...a,
+            id: change === "action" ? "example.write" : a.id,
+            connectionId: change === "connection" ? ownerB.id : a.connectionId,
+            connectionName: change === "alias" ? ownerB.alias : a.connectionName,
+          },
+        ],
+      };
+      await expect(lease!.execute("example.read", {})).rejects.toThrow();
+      expect(oc.dispatches).toEqual([]);
+    } finally {
+      await lease?.revoke();
+    }
+  },
+);
 test("channel, no enrolled connections, and no exact approved actions mint nothing", async () => {
   const { options, fetch } = await setup();
   for (const currentGrant of [
@@ -149,7 +259,7 @@ test("revocation during mint yields no usable handle", async () => {
 });
 
 test("runtime/admin authorization never appears in the handle, MCP output or errors", async () => {
-  const { options, oc, bearer, fetch } = await setup();
+  const { options, oc, bearer } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await expect(handle.execute("example.read", { echoSecrets: true })).rejects.toThrow(
     "approved output",
@@ -160,11 +270,11 @@ test("runtime/admin authorization never appears in the handle, MCP output or err
   await expect(handle.execute("example.write", {})).rejects.toThrow(
     "OpenConnector action is not approved",
   );
-  fetch.mockResolvedValueOnce(new Response(canaries.join(" "), { status: 500 }));
+  oc.replies.push(new Response(canaries.join(" "), { status: 500 }));
   await expect(handle.execute("example.read", {})).rejects.toThrow(
     /^OpenConnector MCP request failed \(HTTP 500\)$/,
   );
-  fetch.mockResolvedValueOnce(new Response(canaries.join(" "), { status: 200 }));
+  oc.replies.push(new Response(canaries.join(" "), { status: 200 }));
   await expect(handle.execute("example.read", {})).rejects.toThrow(
     /^OpenConnector MCP request failed$/,
   );
@@ -195,7 +305,7 @@ test("offline cutover revokes historical broad Mikan tokens without touching oth
 });
 
 test("a split SSE credential canary is filtered before any model result is available", async () => {
-  const { options, bearer, fetch } = await setup();
+  const { options, bearer, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await handle.execute("example.read", {});
   const token = bearer();
@@ -222,9 +332,7 @@ test("a split SSE credential canary is filtered before any model result is avail
       controller.close();
     },
   });
-  fetch.mockResolvedValueOnce(
-    new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
-  );
+  oc.replies.push(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
   await expect(handle.execute("example.read", {})).resolves.toEqual({
     ok: true,
     data: { principal: "alice" },
@@ -251,7 +359,7 @@ test("an upstream token missing its requested scope is revoked instead of loaded
 });
 
 test("oversize requests do not dispatch and oversize replies are cancelled before release", async () => {
-  const { options, oc, fetch } = await setup();
+  const { options, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await expect(handle.execute("example.read", { text: "a".repeat(300_000) })).rejects.toThrow(
     "effect is too large",
@@ -264,17 +372,18 @@ test("oversize requests do not dispatch and oversize replies are cancelled befor
     },
     cancel,
   });
-  fetch.mockResolvedValueOnce(new Response(body));
+  oc.replies.push(new Response(body));
   await expect(handle.execute("example.read", {})).rejects.toThrow("MCP request failed");
   expect(cancel).toHaveBeenCalledOnce();
 });
 
 test("credential-bearing requests refuse redirects", async () => {
-  const { options, fetch } = await setup();
+  const { options, fetch, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   fetch.mockClear();
-  fetch.mockResolvedValueOnce(Response.redirect("https://example.com/mcp", 307));
+  oc.replies.push(Response.redirect("https://example.com/mcp", 307));
   await expect(handle.execute("example.read", {})).rejects.toThrow("HTTP 307");
   await handle.revoke();
-  expect(fetch.mock.calls.map(([, init]) => init?.redirect)).toEqual(["error", "error"]);
+  expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(fetch.mock.calls.map(([, init]) => init?.redirect))).toEqual(new Set(["error"]));
 });

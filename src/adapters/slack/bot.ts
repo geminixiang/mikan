@@ -14,9 +14,10 @@ import type {
   ConversationResponder,
   MessagingInfo,
 } from "../../runtime/types.js";
-import type { ConversationKind, PublishedAttachment } from "../../office/types.js";
+import type { ConversationKind } from "../../office/types.js";
 import { createOfficeAddress } from "../../office/index.js";
 import type { PlatformChannelKind } from "../../office/types.js";
+import { enrollmentCommandOf } from "../enrollment-commands.js";
 import { COMMAND_MANIFEST, isPersonalCommand } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
 import { evaluateWithJev, JevNotConfiguredError } from "../../harness/jev.js";
@@ -249,6 +250,7 @@ export class SlackMessagingBot implements MessagingBot {
   private socketClient: SlackSocketConnection;
   private webClient: SlackWebApi;
   private readonly statusClient: WebClient;
+  private readonly uploadApi: SlackWebApi["files"];
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
@@ -289,6 +291,7 @@ export class SlackMessagingBot implements MessagingBot {
     config.installNoticeTarget?.(
       this.queues.noticeTarget({
         platform: "slack",
+        installation: () => this.teamId,
         closed: () => this.stopped,
         kind: this.conversationKindOf.bind(this),
         post: this.postMessage.bind(this),
@@ -329,6 +332,13 @@ export class SlackMessagingBot implements MessagingBot {
       rejectRateLimitedCalls: true,
       fetch: config.fetch,
     });
+    this.uploadApi = config.webApi
+      ? config.webApi.files
+      : new WebClient(config.botToken, {
+          retryConfig: { retries: 0 },
+          rejectRateLimitedCalls: true,
+          fetch: config.fetch,
+        }).files;
   }
 
   setEventScheduler(scheduler: EventScheduler): void {
@@ -720,18 +730,12 @@ export class SlackMessagingBot implements MessagingBot {
 
   private processSlackMessageIntake(options: {
     event: SlackEvent;
-    attachmentsPromise: Promise<PublishedAttachment[]>;
     commitPublic?: () => Promise<void>;
     queueKey: string;
     addressed: boolean;
     magicWordAddressed: boolean;
     settle: () => void;
   }): Promise<void> {
-    const absorbAttachmentFailure = () => {
-      void options.attachmentsPromise.catch((err) => {
-        log.logWarning("Failed to log Slack message", String(err));
-      });
-    };
     return processMessageIntake({
       commitPublic: options.commitPublic,
       eventBase: options.event,
@@ -741,7 +745,7 @@ export class SlackMessagingBot implements MessagingBot {
         scopeFallback: "top-level",
       },
       busyPolicy: "queue",
-      processAttachments: () => options.attachmentsPromise,
+      processAttachments: async () => [],
       queueKey: options.queueKey,
       enqueue: (queueKey, work) =>
         this.queues.get(queueKey).admit(() => work().finally(options.settle)),
@@ -752,12 +756,10 @@ export class SlackMessagingBot implements MessagingBot {
     }).then(
       (outcome) => {
         if (outcome === "enqueued") return;
-        absorbAttachmentFailure();
         options.settle();
       },
       (err) => {
         log.logWarning("Slack message intake failed", String(err));
-        absorbAttachmentFailure();
         options.settle();
       },
     );
@@ -1045,6 +1047,7 @@ export class SlackMessagingBot implements MessagingBot {
         await listenSlackReceipts({
           socket: { on },
           web: {
+            files: this.uploadApi,
             auth: this.webClient.auth,
             users: {
               info: (args) =>
@@ -1235,6 +1238,44 @@ export class SlackMessagingBot implements MessagingBot {
     return receipts;
   }
 
+  async #guideChannelLogin(input: SlackInput) {
+    if (
+      !input.direct &&
+      input.authority === "own_message" &&
+      input.user &&
+      this.users.get(input.user)?.isBot === false
+    )
+      await this.postEphemeral(
+        input.channel,
+        input.user,
+        "Run /pi-login in your DM with me.",
+        input.thread,
+      );
+  }
+
+  #messageAttachments(input: SlackInput) {
+    const receipt = this.#liveMessages.get(input);
+    const enter = this.#withIntake;
+    return {
+      hasAttachments: !!receipt?.files.length,
+      materialize: async () => {
+        if (!enter || !receipt || this.stopped || this.teamId !== receipt.installation)
+          throw new Error("Inactive Slack receipt");
+        if (!receipt.files.length) return [];
+        const handle = Object.freeze({});
+        this.#liveMessages.set(handle, receipt);
+        try {
+          const staged = await enter(handle, (scope) => scope.stageFiles());
+          return staged.failed.length || staged.saved.length !== receipt.files.length
+            ? undefined
+            : staged.saved;
+        } finally {
+          this.#liveMessages.delete(handle);
+        }
+      },
+    };
+  }
+
   async #handleInput(input: SlackInput, claim: SlackReceiptClaim): Promise<void> {
     const receipts = this.receipts(input.channel);
     if (
@@ -1245,7 +1286,8 @@ export class SlackMessagingBot implements MessagingBot {
       return;
     }
     const withIntake = this.#liveMessages.has(input) ? this.#withIntake : undefined;
-    if (!withIntake) {
+    if (!withIntake || enrollmentCommandOf(input.text)) {
+      if (withIntake) await this.#guideChannelLogin(input);
       receipts.finish(input.id, "record");
       return;
     }
@@ -1281,10 +1323,6 @@ export class SlackMessagingBot implements MessagingBot {
       return {
         decision: outcome,
         state: runState,
-        staged:
-          outcome !== "record" && runState === "unseen" && event.files?.length
-            ? await scope.stageFiles()
-            : undefined,
         queueKey:
           outcome !== "record" && input.thread && (await scope.threadExists())
             ? event.sessionKey
@@ -1293,7 +1331,7 @@ export class SlackMessagingBot implements MessagingBot {
         history: this.#replyHistory.forTarget(scope),
       };
     });
-    const { decision, replyMode, history, queueKey, state, staged } = admitted;
+    const { decision, replyMode, history, queueKey, state } = admitted;
     if (decision === "record") {
       receipts.finish(input.id, "record");
       return;
@@ -1304,27 +1342,23 @@ export class SlackMessagingBot implements MessagingBot {
       receipts.finish(input.id);
       return;
     }
-    if (input.delivery === "history") {
+    if (input.delivery === "history")
       log.logInfo(`[${input.channel}] Answering ${input.ts}, missed while mikan was not running`);
-    }
-    const attachmentsPromise = staged?.failed.length
-      ? Promise.reject(new Error("Slack attachment save failed"))
-      : Promise.resolve([...(staged?.saved ?? [])]);
     await this.processSlackMessageIntake({
       event,
-      attachmentsPromise,
       commitPublic: this.#publicReceipt?.({
         conversation: input.channel,
         thread: input.thread,
+        replyInThread: replyMode === "thread",
         kind: event.conversationKind,
         type: event.type,
         occurrence: input.ts,
         nativeId: input.ts,
+        ...this.#messageAttachments(input),
         nativeHumanInput: input.authority === "own_message" ? true : undefined,
         actor: input.user,
         actorName: this.getUser(input.user)?.userName,
         text: input.text,
-        materialize: () => attachmentsPromise,
         bot: this,
         responder: createSlackResponder(event, this, { replyMode, history }),
       }),
@@ -1516,6 +1550,7 @@ export class SlackMessagingBot implements MessagingBot {
     const commit = this.#publicReceipt?.({
       conversation: channelId,
       thread: threadTs,
+      replyInThread: replyMode === "thread",
       kind: conversationKind,
       type: "slack_action",
       occurrence: ts,
@@ -1571,10 +1606,7 @@ export class SlackMessagingBot implements MessagingBot {
     const items = [];
     for (const file of files) {
       const url = file.url_private_download || file.url_private;
-      if (!url) continue;
-      if (!file.name) {
-        throw new Error("Slack attachment missing name");
-      }
+      if (!url || !file.name) continue;
       items.push({
         name: file.name,
         nativeId: file.id ?? url,

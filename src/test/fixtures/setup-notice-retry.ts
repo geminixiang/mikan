@@ -28,7 +28,10 @@ export async function replayFailedNotice(
   let j = startTurnJournal(path, connectOfficeRecords);
   try {
     j.claimPublic(id);
-    await j.publicFailure(facts, "Couldn't start; the operator has been notified");
+    await j.publicFailure(
+      facts,
+      "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
+    );
     j.close();
     j = startTurnJournal(path, connectOfficeRecords);
     await j.publicFailure(facts);

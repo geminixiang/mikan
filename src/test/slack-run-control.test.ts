@@ -41,7 +41,8 @@ import { slackTestIntake } from "./fixtures/slack-intake.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
-import type { ConnectNativeSource } from "../adapters/types.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import type { PublicConnection, ConnectNativeSource } from "../adapters/types.js";
 import type { Cause } from "../identity/types.js";
 import { createIdentity } from "../identity/index.js";
 import type { EdgeFacts, Identity, VerifiedInteraction } from "../identity/types.js";
@@ -91,9 +92,9 @@ class FakeSlackSocket implements SlackSocketConnection {
 
 const ok = async () => ({ ok: true });
 
-function fakeSlackWebApi(): SlackWebApi {
+function fakeSlackWebApi(installation = "T1", peer = "U1"): SlackWebApi {
   return {
-    auth: { test: async () => ({ ok: true, user_id: "BOT", team_id: "T1" }) },
+    auth: { test: async () => ({ ok: true, user_id: "BOT", team_id: installation }) },
     chat: { postMessage: ok, postEphemeral: ok, update: ok, delete: ok },
     conversations: {
       open: ok,
@@ -102,14 +103,14 @@ function fakeSlackWebApi(): SlackWebApi {
       list: async () => ({ ok: true, channels: [] }),
       info: async ({ channel }: { channel: string }) => ({
         ok: true,
-        channel: { id: channel, is_im: true, user: "U1" },
+        channel: { id: channel, is_im: true, user: peer },
       }),
     },
     users: {
       list: async () => ({ ok: true, members: [] }),
       info: async () => ({
         ok: true,
-        user: { id: "U1", team_id: "T1", is_bot: false, is_app_user: false },
+        user: { id: peer, team_id: installation, is_bot: false, is_app_user: false },
       }),
     },
     reactions: { add: ok },
@@ -273,6 +274,80 @@ afterEach(async () => {
 });
 const callHold = () => fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" });
 
+test("a durable Slack attachment submission retires recovery only for its own request", async () => {
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const path = join(dir, "shared.sqlite");
+  let journal = startTurnJournal(path, snapshots.officeRecords);
+  const finished = deferred();
+  let connectPublic!: PublicConnection;
+  const run = createConversationRuntime(
+    { ...services, models, runnerFactory: localRunnerFactory(workspace, models) },
+    undefined,
+    (install) => {
+      connectPublic = (source) => {
+        const bind = install(
+          snapshots.nativeIngress(source.lookup),
+          journal.claimPublic,
+          snapshots.officeRecords,
+          journal.publicFailure,
+        );
+        return (actual) => {
+          const commit = bind(actual);
+          return async () => {
+            await commit();
+            finished.resolve();
+          };
+        };
+      };
+    },
+  );
+  const transport = new FakeSlackSocket();
+  const listener = new SlackMessagingBot(run, {
+    connectPublic,
+    appToken: "fixture",
+    botToken: "fixture",
+    installIntake: slackTestIntake(workspace, run),
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
+    webApi: fakeSlackWebApi(),
+    socket: transport,
+    fetch: async () => new Response("data"),
+  });
+  try {
+    await startAfterEpoch(listener);
+    faux.setResponses([fauxAssistantMessage("done")]);
+    const ts = eventTs();
+    await transport.deliver("message", {
+      channel: "C123",
+      channel_type: "channel",
+      user: "U1",
+      text: "<@BOT> read",
+      ts,
+      files: [{ name: "a.txt", url_private: "https://files.slack.com/a.txt" }],
+    });
+    await finished.promise;
+    expect(
+      await SessionStore.hasRequest(workspace.office(address), "C123", `slack:C123:${ts}`),
+    ).toBe(true);
+    await listener.stop();
+    journal.close();
+    journal = startTurnJournal(path, snapshots.officeRecords);
+    const deliverSharedFailure = vi.fn(async () => {});
+    await journal
+      .connectOutbox({
+        platform: "slack",
+        installation: "T1",
+        locate: vi.fn(),
+        deliverSharedFailure,
+      })
+      .retry();
+    expect(deliverSharedFailure).not.toHaveBeenCalled();
+  } finally {
+    await listener.stop();
+    await run.shutdown();
+    journal.close();
+  }
+});
+
 async function dm(text: string, thread_ts?: string) {
   await socket.deliver("message", {
     text,
@@ -359,11 +434,29 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   }
 });
 
-test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as const)(
+test.each([
+  "matching",
+  "wrong-work",
+  "wrong-instance",
+  "retired",
+  "missing",
+  "file-queued",
+  "file-queued-foreign",
+  "file-queued-outage",
+  "file-accepted-outage",
+  "file-registered",
+  "file-accepted",
+] as const)(
   "real runtime restart checks %s journal state against the interrupted Pi submission",
   async (fault) => {
     const path = join(dir, "restart-journal.sqlite");
     let restarted = false;
+    const file = fault.startsWith("file-");
+    const holdQueue = fault.startsWith("file-queued");
+    let unavailable = fault.endsWith("-outage");
+    const download = vi.fn(async () => new Response("original file contents"));
+    const held = deferred();
+    const queued: (() => Promise<void>)[] = [];
     const invocations: string[] = [];
     const slow: ToolRegistration<TSchema> = {
       name: "interruption_probe",
@@ -381,12 +474,13 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       },
     };
     const open = vi.spyOn(SessionStore, "open");
-    async function start() {
+    async function start(installation?: string, peer?: string) {
       const journal = startTurnJournal(
         path,
         storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
       );
       const pending: Promise<void>[] = [];
+      let tick: (() => void) | undefined;
       const messages: ConversationMessage[] = [];
       let connectLive!: ConnectNativeSource;
       const run = createConversationRuntime<VerifiedInteraction, Cause>(
@@ -414,6 +508,10 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
             const call = agent.run.bind(agent);
             agent.run = (message, ...args) => {
               messages.push(message);
+              if (!restarted && fault === "file-registered")
+                return held.promise.then(() => {
+                  throw new Error("process closed");
+                });
               return call(message, ...args);
             };
             return agent;
@@ -426,8 +524,27 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
               hostRecords: journal.facts,
               clock: Date.now,
             });
+            const native = source.recovery;
             return install({
-              source,
+              source:
+                native && restarted && unavailable
+                  ? {
+                      ...source,
+                      recovery: {
+                        ...native,
+                        async locate(...args) {
+                          if (unavailable) {
+                            unavailable = false;
+                            throw Error("transient native lookup failure");
+                          }
+                          return native.locate(...args);
+                        },
+                      },
+                    }
+                  : source,
+              installRegisteredTick(fn) {
+                tick = fn;
+              },
               journal,
               attestDM: issuer.attestDM,
               bindAdmission: issuer.bindAdmission,
@@ -435,14 +552,15 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
               persistenceFor: issuer.persistenceFor,
               recoveryFor: issuer.recoveryFor,
               queue: (commit) => {
-                pending.push(commit().catch(() => {}));
+                if (!restarted && holdQueue) queued.push(commit);
+                else pending.push(commit().catch(() => {}));
               },
             });
           };
         },
       );
       const transport = new FakeSlackSocket();
-      const web = fakeSlackWebApi();
+      const web = fakeSlackWebApi(installation, peer);
       const reply = vi
         .spyOn(web.chat, "postMessage")
         .mockImplementation(async ({ channel }) => ({ ok: true, channel, ts: eventTs() }));
@@ -453,6 +571,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
         connectLive,
         socket: transport,
         webApi: web,
+        fetch: download,
         botToken: "test",
         appToken: "test",
       });
@@ -463,6 +582,13 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
         messages,
         journal,
         reply,
+        web,
+        async retryLookup() {
+          expect(tick).toBeDefined();
+          tick!();
+          tick!();
+          await Promise.all(pending);
+        },
         async close() {
           await listener.stop();
           journal.close();
@@ -475,13 +601,94 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall("interruption_probe", {}), { stopReason: "toolUse" }),
     ]);
-    await first.transport.deliver("message", {
+    const occurrence = {
+      thread_ts: file ? "100.1" : undefined,
+      files: file
+        ? [
+            {
+              id: "F1",
+              name: "original.txt",
+              url_private_download: "https://files.slack.com/original",
+            },
+          ]
+        : undefined,
       text: "inspect",
       channel: "D123",
       channel_type: "im",
       user: "U1",
       ts: eventTs(),
-    });
+    };
+    await first.transport.deliver("message", occurrence);
+    if (file) expect(download).toHaveBeenCalledTimes(1);
+    if (holdQueue || fault === "file-registered") {
+      if (holdQueue) {
+        expect(queued).toHaveLength(1);
+        expect(first.messages).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(first.messages[0]?.taskFence?.current()).toBe(true));
+      }
+      first.journal.close();
+      held.resolve();
+      await first.close();
+      restarted = true;
+      if (fault === "file-queued-foreign") {
+        for (const [installation, peer] of [
+          ["T2", "U1"],
+          ["T1", "U2"],
+          ["T2", "U1"],
+        ]) {
+          const foreign = await start(installation, peer);
+          try {
+            expect(foreign.reply).not.toHaveBeenCalled();
+            expect(foreign.messages).toEqual([]);
+          } finally {
+            await foreign.close();
+          }
+        }
+      }
+      const second = await start();
+      try {
+        await queued[0]?.();
+        await second.transport.deliver("message", occurrence);
+        if (fault === "file-queued-outage") {
+          expect(second.reply).not.toHaveBeenCalled();
+          const info = vi
+            .spyOn(second.web.conversations, "info")
+            .mockImplementation(fakeSlackWebApi("T1", "U2").conversations.info);
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          try {
+            await second.retryLookup();
+            expect(info).toHaveBeenCalled();
+            expect(second.reply).not.toHaveBeenCalled();
+            info.mockRestore();
+            await vi.advanceTimersByTimeAsync(30_000);
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+        expect(second.reply.mock.calls).toEqual([
+          [
+            {
+              channel: "D123",
+              thread_ts: "100.1",
+              text: expect.stringMatching(/do not repeat.*until.*checked/i),
+            },
+          ],
+        ]);
+        expect(second.messages).toEqual([]);
+        expect(faux.state.callCount).toBe(0);
+        expect(download).toHaveBeenCalledTimes(1);
+      } finally {
+        await second.close();
+      }
+      const last = await start();
+      try {
+        expect(last.reply).not.toHaveBeenCalled();
+      } finally {
+        await last.close();
+      }
+      return;
+    }
     await vi.waitFor(() => expect(invocations).toEqual(["first"]));
     const original = first.messages[0]!;
     expect(original).not.toHaveProperty("personal");
@@ -496,11 +703,21 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       evidence.close();
     }
     expect(original.taskFence?.current()).toBe(true);
+    if (file) {
+      expect(original.attachments).toHaveLength(1);
+      const ref = original.attachments![0]!.workspaceFile;
+      expect(readFileSync(join(workspace.office(original.address).dir, ref), "utf8")).toBe(
+        "original file contents",
+      );
+      const transcript = JSON.stringify(await (await open.mock.results.at(-1)!.value).getEntries());
+      expect(transcript).toContain(ref);
+      expect(transcript).toContain("inspect");
+    }
     first.journal.close();
     await (await open.mock.results.at(-1)!.value).close();
     await first.close();
     expect(original.taskFence?.current()).toBe(false);
-    if (fault !== "matching") {
+    if (fault !== "matching" && !file) {
       const db = new DatabaseSync(path);
       try {
         if (fault === "wrong-instance")
@@ -522,7 +739,15 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     ]);
     const second = await start();
     try {
-      if (fault !== "matching") {
+      if (file) {
+        await second.transport.deliver("message", occurrence);
+        expect(download).toHaveBeenCalledTimes(1);
+      }
+      if (fault === "file-accepted-outage") {
+        expect(second.messages).toHaveLength(0);
+        await second.retryLookup();
+      }
+      if (fault !== "matching" && !file) {
         expect(second.messages).toHaveLength(0);
         expect(second.reply).not.toHaveBeenCalled();
         return;

@@ -1,0 +1,251 @@
+import { execFileSync } from "node:child_process";
+import { randomInt, randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, onTestFinished, test, vi } from "vitest";
+import type { ConnectNativeSource, NativeSource, PublicConnection } from "../src/adapters/types.js";
+import { createIdentity } from "../src/identity/index.js";
+import { MikanModels } from "../src/harness/models.js";
+import { buildPromptPayload } from "../src/harness/prompt.js";
+import { publicOfficeSnapshots } from "../src/office/public-snapshots.js";
+import { materializeWorkspace } from "../src/office/projection.js";
+import type { Office } from "../src/office/types.js";
+import { createConversationRuntime } from "../src/runtime/conversation-runtime.js";
+import { startTurnJournal } from "../src/runtime/turn-journal.js";
+import type { ConversationMessage } from "../src/runtime/types.js";
+import { helperMount } from "../src/sandbox/helper.js";
+import { DockerContainerManager } from "../src/sandbox/provisioner.js";
+import { ActorExecutionResolver } from "../src/sandbox/workspace-launch.js";
+import { installSessionStorage } from "../src/sessions/session-store.js";
+import { publicOccurrenceFixture } from "../src/test/fixtures/public-occurrence.js";
+import { runTestEngine } from "../src/test/fixtures/test-engine.js";
+import { runtimeServices } from "../src/test/runtime-services.js";
+import { TEST_CONTEXT } from "../src/test/tool-api.js";
+import { createWorkspace } from "../src/test/workspace-fixture.js";
+import { discord, slack, telegram } from "./native-attachment-events.js";
+
+const adapters = { slack, telegram, discord };
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGOYCAAAkwCSZrpCmwAAAABJRU5ErkJggg==",
+  "base64",
+);
+const csv = Buffer.from("bucket,units,kind\nA,4,live\nA,9,test\nB,3,live\nB,2,live\n");
+
+interface ReadWitness {
+  message: ConversationMessage;
+  own: Office;
+  other: Office;
+  bytes: Buffer;
+  manager: DockerContainerManager;
+}
+async function readPromptFile({ message, own, other, bytes, manager }: ReadWitness) {
+  expect(message.address).toEqual(own.address);
+  const payload = await buildPromptPayload(message);
+  const path = payload.userMessage.match(/<attachments>\n([^\n]+)\n<\/attachments>/)?.[1];
+  if (!path || !/^attachment-[\w.-]+$/.test(path))
+    throw Error("Expected one office-relative attachment in the model prompt");
+  const plan = materializeWorkspace(message.projection!);
+  const shared = own.workspace.office({ platform: "slack", conversationId: "C-public" });
+  const snapshot = own.address.platform === "slack";
+  const cwd = `/workspace/${own.key}`;
+  const allowed = [cwd, "/workspace/MEMORY.md", "/workspace/skills", helperMount.target];
+  if (snapshot) allowed.push(`/workspace/public/${shared.key}`);
+  let launched: string | undefined;
+  const resolver = new ActorExecutionResolver({
+    provision: async (key, options) => {
+      expect(snapshot ? key.startsWith(own.key + "-snapshot-") : key === own.key).toBe(true);
+      for (const args of [
+        ["ps", "-aq", "--filter", `name=^/${DockerContainerManager.containerName(key)}$`],
+        ["network", "ls", "-q", "--filter", `name=^${DockerContainerManager.networkName(key)}$`],
+      ]) {
+        expect(execFileSync(manager.engine, args, { encoding: "utf8" }).trim()).toBe("");
+      }
+      launched = key;
+      return manager.provision(key, options);
+    },
+    markUsed: (key) => manager.markUsed(key),
+  });
+  const execution = resolver.session(message.address, manager);
+  try {
+    await execution.resolveForRun(message.projection);
+    const env = execution.env()!;
+    const command = [
+      `id -u; id -g; pwd; stat -c '%F %a %u:%g %s' . ../MEMORY.md '${path}'`,
+      `test ! -e ../${other.key}/other-private && test ! -e ../public/${other.key}/other-private && test ! -e receipts && test ! -e ../conversations || exit 19`,
+      `for dir in ../skills ../public/*; do test ! -e "$dir/receipts" && test ! -e "$dir/conversations" && test ! -e "$dir/other-private" || exit 19; done`,
+      `set -o pipefail; ${message.conversationKind === "direct" ? "cat" : "head -c " + (bytes.length + 1)} -- '${path}' | base64 -w0`,
+    ].join("\n");
+    let stdout = "",
+      stderr = "";
+    const result = await env.exec(
+      command,
+      {
+        onOutput: (text, _, info) => {
+          if (info.stream === "stdout") stdout += text;
+          else stderr += text;
+        },
+      },
+      TEST_CONTEXT,
+    );
+    if (!result.ok) throw result.error;
+    const mounts = JSON.parse(
+      execFileSync(
+        manager.engine,
+        ["inspect", "-f", "{{json .Mounts}}", DockerContainerManager.containerName(launched!)],
+        { encoding: "utf8" },
+      ),
+    ) as { Source: string; Destination: string; RW: boolean }[];
+    expect(mounts.map((m) => m.Destination).toSorted()).toEqual(allowed.toSorted());
+    expect(mounts.map((m) => [m.Source, m.Destination, m.RW]).toSorted()).toEqual(
+      [...plan.mounts, helperMount].map((m) => [m.source, m.target, !m.readOnly]).toSorted(),
+    );
+    expect(mounts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          Source: own.workspace.memoryPath,
+          Destination: "/workspace/MEMORY.md",
+          RW: false,
+        }),
+        expect.objectContaining({
+          Source: own.workspace.skillsDir,
+          Destination: "/workspace/skills",
+          RW: false,
+        }),
+      ]),
+    );
+    expect(mounts.filter((m) => m.RW)).toEqual([
+      expect.objectContaining({ Source: own.dir, Destination: cwd }),
+    ]);
+    expect(statSync(join(own.stateDir, "receipts")).isDirectory()).toBe(true);
+    const stat = statSync(join(own.dir, path));
+    const fields = stdout.split("\n");
+    const evidence = {
+      kind: message.conversationKind,
+      launch: snapshot ? "snapshot" : "office",
+      path,
+      hostFile: [stat.uid, stat.gid, (stat.mode & 0o777).toString(8), stat.size],
+      guest: fields.slice(0, 6),
+      stderr,
+    };
+    expect(result.value.exitCode, JSON.stringify(evidence)).toBe(0);
+    expect(fields[2]).toBe(cwd);
+    expect(fields.at(-1)).toBe(bytes.toString("base64"));
+  } finally {
+    execution.endRun();
+    if (launched) await manager.remove(launched);
+  }
+}
+
+for (const platform of ["slack", "telegram", "discord"] as const)
+  test.each(["DM", "channel"] as const)(
+    `${platform} %s can read its prompt attachment`,
+    async (kind) => {
+      const dm = kind === "DM",
+        bytes = dm ? png : csv,
+        name = dm ? "chart.png" : "sample.csv";
+      const root = mkdtempSync(
+        join(realpathSync(process.env.MIKAN_TEST_FIXTURE_ROOT ?? process.cwd()), ".mikan-guest-"),
+      );
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      const stateDir = join(root, ".mikan");
+      const workspace = createWorkspace({ root: join(stateDir, "workspace"), stateDir });
+      const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+      const id =
+        platform === "telegram"
+          ? String((dm ? 1 : -1) * randomInt(100000000, 999999999))
+          : (dm ? "D" : "C") + randomUUID().replaceAll("-", "").toUpperCase();
+      const own = workspace.office({ platform, conversationId: id }),
+        other = workspace.office({ platform, conversationId: "D-private" });
+      other.ensure();
+      writeFileSync(join(other.dir, "other-private"), "private", { mode: 0o600 });
+      let native: NativeSource | undefined;
+      const journal = startTurnJournal(
+        join(stateDir, "journal.sqlite"),
+        snapshots.officeRecords,
+        (handle: Parameters<NativeSource["evidence"]>[0]) => native?.evidence(handle),
+      );
+      onTestFinished(() => journal.close());
+      const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";
+      const manager = new DockerContainerManager(image, {
+        execFileImpl: (file, args) => {
+          if (args[0] === "pull") throw Error("Requires a cached sandbox image");
+          return runTestEngine(file, args);
+        },
+      });
+      execFileSync(manager.engine, ["image", "inspect", image], { stdio: "ignore" });
+      let connectLive!: ConnectNativeSource, connectPublic!: PublicConnection;
+      let turn: Promise<void> | undefined, witness: Promise<void> | undefined;
+      const runtime = createConversationRuntime(
+        {
+          ...runtimeServices(stateDir),
+          models: MikanModels.create({ modelsJsonPath: join(root, "models.json") }),
+          runnerFactory: async () => ({
+            compact: async () => {
+              throw Error("unexpected compact");
+            },
+            dispose: async () => {},
+            syncChatHistory: async () => {},
+            run: async (message) => {
+              witness = readPromptFile({ message, own, other, bytes, manager });
+              await witness;
+              return { stopReason: "stop" };
+            },
+          }),
+        },
+        (install) => {
+          connectLive = (source) => {
+            native = { ...source, evidence: snapshots.nativeIngress(source.evidence) };
+            const identity = createIdentity({
+              evidence: native.evidence,
+              hostRecords: journal.facts,
+              clock: Date.now,
+            });
+            return install({
+              ...identity,
+              source: native,
+              journal,
+              queue: (commit) => {
+                turn = commit();
+                void turn.catch(() => {});
+              },
+            });
+          };
+        },
+        (install) => {
+          connectPublic = (source) => {
+            const bind = install(
+              snapshots.nativeIngress(source.lookup),
+              journal.claimPublic,
+              snapshots.officeRecords,
+            );
+            return (actual) => {
+              const commit = bind(actual);
+              return () => (turn = commit());
+            };
+          };
+        },
+      );
+      onTestFinished(() => runtime.shutdown());
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+        if (String(url).endsWith("/assistant.threads.setStatus"))
+          return Response.json({ ok: true });
+        expect(String(url).endsWith("/" + name)).toBe(true);
+        return new Response(new Uint8Array(bytes));
+      });
+      onTestFinished(() => fetch.mockRestore());
+      const bot = await adapters[platform](
+        { handler: runtime, snapshots, stateDir, connectLive, connectPublic },
+        id,
+        dm,
+        name,
+      );
+      onTestFinished(() => bot.stop());
+      if (platform === "slack")
+        await publicOccurrenceFixture(() => true, snapshots, "TACME").receipt("C-public", "1")();
+      await bot.deliver();
+      await vi.waitFor(() => expect(turn).toBeDefined());
+      await turn;
+      expect(witness).toBeDefined();
+      await witness;
+    },
+  );

@@ -12,9 +12,9 @@ const attachSchema = Type.Object({
 
 export function createAttachTool(): {
   tool: ToolRegistration<typeof attachSchema>;
-  setUploadFunction: (fn: (filePath: string, title?: string) => Promise<void>) => void;
+  setUploadFunction: (fn: (filePath: string, title: string, task: number) => Promise<void>) => void;
 } {
-  let uploadFn: ((filePath: string, title?: string) => Promise<void>) | null = null;
+  let uploadFn: ((filePath: string, title: string, task: number) => Promise<void>) | null = null;
 
   const tool: ToolRegistration<typeof attachSchema> = {
     name: "attach",
@@ -23,7 +23,7 @@ export function createAttachTool(): {
     parameters: attachSchema,
     execute: async (
       { path, title }: { label: string; path: string; title?: string },
-      _api,
+      api,
       { abortSignal: signal },
     ) => {
       if (!uploadFn) {
@@ -38,7 +38,7 @@ export function createAttachTool(): {
       const ext = extname(base);
       const fileName = title ? (ext && !title.endsWith(ext) ? `${title}${ext}` : title) : base;
 
-      await uploadFn(path, fileName);
+      await uploadFn(path, fileName, api.taskId);
 
       return {
         output: [{ type: "text" as const, text: `Attached file: ${fileName}` }],
@@ -86,5 +86,14 @@ export async function readRuntimeFile(
   runtimePath: string,
 ): Promise<Uint8Array> {
   if (!env) throw new Error("No execution environment: the run has not resolved its sandbox");
-  return getOrThrow(await env.readBinaryFile(runtimePath, BACKGROUND_CONTEXT));
+  const reader = getOrThrow(
+    await env.openBinaryReader(runtimePath, { noFollow: true }, BACKGROUND_CONTEXT),
+  );
+  try {
+    const { size } = getOrThrow(await reader.info(BACKGROUND_CONTEXT));
+    if (size > 100 * 1024 * 1024) throw new Error("Attachment exceeds 100 MiB");
+    return getOrThrow(await reader.read(0, size, BACKGROUND_CONTEXT));
+  } finally {
+    await reader.close(BACKGROUND_CONTEXT);
+  }
 }

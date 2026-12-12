@@ -31,6 +31,10 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   });
   let receive!: (args: SlackSocketEventArgs) => unknown;
   const post = vi.fn(async (_message: unknown) => ({ ok: true }));
+  const upload = vi.fn(async (_file: unknown) => ({
+    ok: true,
+    files: [{ ok: true, files: [{ id: "F1" }] }],
+  }));
   const downloads: string[] = [];
   let releaseSecond!: () => void;
   const firstQueued = new Promise<void>((resolve) => {
@@ -42,7 +46,11 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
     download: async (url, dest) => {
       const id = new URL(url).pathname.slice(1);
       downloads.push(id);
-      if (id === "second") await firstQueued;
+      if (id === "broken") throw new Error("/private/download-canary");
+      if (id === "second") {
+        expect(journal.recorded("slack", "install-a", "D1", "slack:D1:200.1")).toBe(true);
+        await firstQueued;
+      }
       await writeFile(dest, id);
     },
     socket: {
@@ -66,6 +74,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
         }),
       },
       chat: { postMessage: post },
+      files: { uploadV2: upload },
     },
   });
   const identity = createIdentity({
@@ -91,6 +100,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
           const payload = await buildPromptPayload(message);
           const path = payload.userMessage.match(/<attachments>\n([^\n]+)\n<\/attachments>/)?.[1];
           if (!path) throw new Error("missing prompt file");
+          await responder.attachBytes(Buffer.from(message.text), "cleaned.csv", undefined, 1);
           await responder.respond(
             message.text + ":" + readFileSync(join(workspace.office(address).dir, path), "utf8"),
           );
@@ -112,7 +122,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
     },
   );
   onTestFinished(() => runtime.shutdown());
-  const deliver = (text: string, thread: string) =>
+  const deliver = (text: string, thread: string, ids = [text]) =>
     receive({
       ack: async () => {},
       body: { team_id: "install-a" },
@@ -124,11 +134,32 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
         ts: thread + ".1",
         thread_ts: thread,
         text,
-        files: [
-          { name: "report.pdf", id: text, url_private_download: `https://files.slack.com/${text}` },
-        ],
+        files: ids.map((id) => ({
+          name: `${id}.pdf`,
+          id,
+          url_private_download: id === "unavailable" ? undefined : `https://files.slack.com/${id}`,
+        })),
       },
     });
+  for (const [thread, ids] of [
+    ["300", ["good", "broken"]],
+    ["400", ["broken"]],
+    ["500", ["unavailable"]],
+  ] as const) {
+    await deliver("read", thread, [...ids]);
+    await deliver("read", thread, [...ids]);
+    expect(queued).toHaveLength(0);
+    expect(post.mock.calls.at(-1)).toEqual([
+      {
+        channel: "D1",
+        thread_ts: thread,
+        text: "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+      },
+    ]);
+  }
+  expect(post).toHaveBeenCalledTimes(3);
+  post.mockClear();
+  downloads.length = 0;
   await Promise.all([deliver("first", "100"), deliver("second", "200")]);
   await deliver("first", "100");
   expect(queued).toHaveLength(2);
@@ -139,6 +170,16 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   await queued[0]!();
   await queued[1]!();
   expect(inputs).toEqual(["second", "first"]);
+  expect(upload.mock.calls).toEqual(
+    ["second", "first"].map((text) => [
+      expect.objectContaining({
+        channel_id: "D1",
+        thread_ts: text === "second" ? "200" : "100",
+        filename: "cleaned.csv",
+        file: Buffer.from(text),
+      }),
+    ]),
+  );
   expect(post.mock.calls).toEqual([
     [{ channel: "D1", thread_ts: "200", text: "second:second" }],
     [{ channel: "D1", thread_ts: "100", text: "first:first" }],

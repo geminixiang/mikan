@@ -59,7 +59,9 @@ describe("ActorExecutionResolver image mode", () => {
           const ran = await decision.env.exec("pwd", undefined, BACKGROUND_CONTEXT);
           expect(ran.ok ? "ran" : ran.error.message).toContain("provisioning stops the call");
 
+          expect(provision.mock.calls[0]?.[1]?.projection).toBe(projection);
           expect(provision).toHaveBeenCalledWith(D123_OFFICE, {
+            projection,
             conversationId: "D123",
             mounts: [
               {

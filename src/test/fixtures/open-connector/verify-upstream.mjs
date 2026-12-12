@@ -6,10 +6,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  bindOpenConnector,
-  prepareOpenConnector,
-} from "../../../../dist/vault/connector-binding/transport.js";
+import { prepareOpenConnector } from "../../../../dist/vault/connector-binding/transport.js";
 
 const pin = "632042fd6c8c3669707aedfb133cd5205e929aa9";
 const checkout = resolve(process.argv[2] ?? "../open-connector");
@@ -116,8 +113,8 @@ try {
     metadata: {},
     profile: { accountId: apiKey, grantedScopes: [] },
   });
-  const a = await db.connectionStore.set("example", "alice", credential("account-a-key"));
-  const b = await db.connectionStore.set("example", "default", credential("account-b-key"));
+  await db.connectionStore.set("example", "alice", credential("account-a-key"));
+  await db.connectionStore.set("example", "default", credential("account-b-key"));
   const runtimeTokens = new RuntimeTokenService(db.runtimeTokenStore);
   const connections = new ConnectionService({ catalog, providerLoader, store: db.connectionStore });
   const makeApp = (runtimeToken) =>
@@ -139,71 +136,31 @@ try {
       compressApiResponses: false,
       serveDocumentation: false,
     }).createApp();
-  let app = makeApp(undefined);
-  let bearer;
-  const fetch = async (url, init) => {
-    const request = new Request(url, init);
-    assert.equal(new URL(request.url).origin, new URL(endpoint).origin);
-    if (request.url === endpoint && request.headers.has("authorization"))
-      bearer = request.headers.get("authorization");
-    return app.fetch(request);
+  const app = makeApp("legacy-bootstrap-fixture");
+  const calls = [];
+  const config = {
+    endpoint,
+    adminToken,
+    issuerIdentity: JSON.stringify([
+      "oc-issuer-v1",
+      new URL(endpoint).origin,
+      "5d10f03f-70c6-4a98-9257-34a1fd57b281",
+    ]),
+    journalFiles: journal.files,
+    fetch: (url, init) => {
+      const req = new Request(url, init);
+      assert.equal(new URL(req.url).origin, new URL(endpoint).origin);
+      calls.push([req.method, new URL(req.url).pathname]);
+      return app.fetch(req);
+    },
   };
-  const config = { endpoint, adminToken, fetch, journalFiles: journal.files };
-  await assert.rejects(prepareOpenConnector(config), /runtime authentication is not enforced/);
-  app = makeApp("separate-bootstrap-not-issued-to-Mikan");
-  const deployment = await prepareOpenConnector(config);
-  let grant = {
-    version: "alice-1",
-    connectionIds: [a.id, b.id],
-    actions: [
-      {
-        id: "example.read",
-        connectionId: a.id,
-        connectionName: "alice",
-        output: { principal: ["alice"] },
-      },
-      { id: "example.write", connectionId: b.id, connectionName: "default" },
-    ],
-  };
-  const handle = await bindOpenConnector({ deployment, currentGrant: () => grant });
-  assert(handle);
-  assert.equal((await handle.execute("example.read", {})).data.principal, "alice");
-  const payload = async (response) => {
-    const text = await response.text();
-    const data = text.split("\n").find((line) => line.startsWith("data: "));
-    return JSON.parse(data?.slice(6) ?? text).result.structuredContent;
-  };
-  const raw = (args) =>
-    app.request(endpoint, {
-      method: "POST",
-      headers: {
-        ...(bearer ? { Authorization: bearer } : {}),
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2025-03-26",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "execute_action", arguments: args },
-      }),
-    });
-  for (const connectionName of [undefined, "default", "missing"]) {
-    const response = await raw({ actionId: "example.read", connectionName });
-    assert.equal((await payload(response)).error.code, "connection_not_allowed");
-  }
-  const unapproved = await raw({ actionId: "example.write", connectionName: "alice" });
-  assert.equal((await payload(unapproved)).error.code, "action_not_allowed");
-  grant = undefined;
-  await assert.rejects(handle.execute("example.read", {}), /no longer authorized/);
-  assert.equal((await raw({ actionId: "example.read", connectionName: "alice" })).status, 401);
-  bearer = undefined;
-  assert.equal((await raw({ actionId: "example.read", connectionName: "alice" })).status, 401);
-  assert.deepEqual(dispatches, ["account-a-key"]);
-  console.log(
-    `OpenConnector ${pin}: owner-only dispatch, denied default/alien/missing and unapproved action, revoked final bearer denied`,
+  await assert.rejects(
+    prepareOpenConnector(config),
+    /stored connections inventory|stored connection inventory|unknown stored connections/,
   );
+  assert(calls.some(([method, path]) => method === "GET" && path === "/v1/connections"));
+  assert(calls.every(([method]) => method === "GET"));
+  assert.deepEqual(dispatches, []);
 } finally {
   db.close();
   journal.close();

@@ -37,7 +37,7 @@ test.each(["job", "schedule"])(
       storedOfficeRecords(root, installSessionStorage),
       undefined,
       undefined,
-      registeredScheduleFiles(root, "acme", ["dm-a", "dm-b"]),
+      { connectSchedules: registeredScheduleFiles(root, "acme", ["dm-a", "dm-b"]) },
     );
     try {
       for (const id of ["a", "b"]) {

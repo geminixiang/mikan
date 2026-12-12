@@ -1,3 +1,7 @@
+import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { connectOfficeRecords } from "../office/scope.js";
+import { InputFile } from "grammy";
 import { publicTo } from "./public-fixture.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -187,16 +191,16 @@ async function startBot(
   routing?: {
     connect: ReturnType<typeof receiptProbe>["connect"];
     observed: (office: string, key: string) => void;
+    public?: ReturnType<typeof replayProbe>["connectPublic"];
   },
 ): Promise<StartedTelegramBot> {
   const client = new FakeTelegramClient(api);
   const bot = new TelegramMessagingBot(handler, {
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
     connectLive: routing?.connect,
-    connectPublic: publicTo(
-      handler,
-      routing ? { root: workspace.root, observed: routing.observed } : undefined,
-    ),
+    connectPublic:
+      routing?.public ??
+      publicTo(handler, routing ? { root: workspace.root, observed: routing.observed } : undefined),
     token: "T",
     client,
   });
@@ -352,10 +356,11 @@ describe("TelegramMessagingBot verified intake", () => {
     const chat = privateChat(42);
     const msg = makeMessage({ chat, text: "issue" });
     const send = vi.fn().mockResolvedValue(makeMessage({ chat, message_id: 500 }));
+    const answerCallbackQuery = vi.fn().mockResolvedValue(true);
     const { client, bot } = await startBot(
       makeHandler(),
       createWorkspace({ root: workingDir, stateDir: workingDir }),
-      { sendMessage: send, answerCallbackQuery: async () => true },
+      { sendMessage: send, answerCallbackQuery },
       { connect: probe.connect, observed: () => {} },
     );
     try {
@@ -373,6 +378,12 @@ describe("TelegramMessagingBot verified intake", () => {
       await client.deliverCallbackQuery({ ...tap, id: "distinct-click" });
       expect(probe.commits).toHaveLength(0);
       expect(probe.runs).toEqual(["issue", "approve"]);
+      expect(answerCallbackQuery.mock.calls.filter((call) => call[1])).toEqual([
+        [
+          "distinct-click",
+          { text: "This button is no longer available. Ask me for a new proposal." },
+        ],
+      ]);
     } finally {
       await bot.stop();
     }
@@ -385,6 +396,52 @@ describe("TelegramMessagingBot verified intake", () => {
     expect(await admitted(makeMessage({ chat: privateChat(123) }))).toBe(false);
   });
 
+  test.each(["/login github", "/login@mikan_bot github", "/pi-login forget github"])(
+    "channel login text %s gives only a DM next step to a native human",
+    async (text) => {
+      const handler = makeHandler();
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      const send = vi.fn().mockResolvedValue(makeMessage());
+      const { bot, client } = await startBot(handler, workspace, { sendMessage: send });
+      try {
+        const msg = makeMessage({ chat: groupChat(-999), text });
+        await client.deliverMessage({ ...msg, via_bot: msg.from });
+        await client.deliverMessage(makeMessage({ chat: privateChat(123), text }));
+        expect(send).not.toHaveBeenCalled();
+        await client.deliverMessage(msg);
+        expect(send).toHaveBeenCalledExactlyOnceWith(-999, "Run /login in your DM with me.", {
+          reply_parameters: { message_id: 100 },
+        });
+        expect(handler.handleEvent).not.toHaveBeenCalled();
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+  test("a verified sender whose private send fails gets only a bearer-free reply at the group message", async () => {
+    const handler = makeHandler();
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("user has not started the bot"))
+      .mockResolvedValue(makeMessage());
+    const getChat = vi.fn().mockResolvedValue(privateChat(42));
+    const { bot, client } = await startBot(handler, workspace, { getChat, sendMessage: send });
+    try {
+      const msg = makeMessage({ chat: groupChat(-999), text: "/login private-canary" });
+      await client.deliverMessage({ ...msg, via_bot: msg.from });
+      expect(getChat).not.toHaveBeenCalled();
+      await client.deliverMessage(msg);
+      expect(send.mock.calls).toEqual([
+        [42, "Account setup is private. Send /login <service> here in this DM."],
+        [-999, "Run /login in your DM with me.", { reply_parameters: { message_id: 100 } }],
+      ]);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      expect(existsSync(officeLogPath(workingDir, "-999"))).toBe(false);
+    } finally {
+      await bot.stop();
+    }
+  });
   test("a group message is admitted but not personal", async () => {
     expect(
       await admitted(makeMessage({ chat: groupChat(999), message_id: 51, text: "@mikan_bot hi" })),
@@ -406,6 +463,30 @@ describe("TelegramMessagingBot /new routing", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test.each(["command", "text"] as const)(
+    "Telegram shared login %s gives only a private usage hint and never records enrollment",
+    async (kind) => {
+      const handler = makeHandler();
+      const send = vi.fn().mockResolvedValue(makeMessage({ chat: privateChat(42) }));
+      const { bot, client } = await startBot(handler, workspace, {
+        getChat: vi.fn().mockResolvedValue(privateChat(42)),
+        sendMessage: send,
+      });
+      try {
+        const msg = makeMessage({
+          chat: groupChat(-123),
+          text: kind === "command" ? "/login github" : "@mikan_bot /login github",
+        });
+        await client.deliverMessage(msg);
+        expect(send).toHaveBeenCalledWith(42, expect.stringMatching(/private.*\/login/i));
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(existsSync(officeLogPath(workingDir, "-123"))).toBe(false);
+        expect(handler.handleEvent).not.toHaveBeenCalled();
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
   test.each(["absent sender", "on behalf of a chat", "wrong DM peer"])(
     "a Telegram command from %s cannot be recorded or dispatched",
     async (source) => {
@@ -792,6 +873,209 @@ describe("TelegramMessagingBot attachments", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test.each(["direct", "private topic", "shared"] as const)(
+    "delivers generated bytes to the admitted Telegram %s destination",
+    async (kind) => {
+      const { runtime, snapshots, connectLive, connectPublic, drain } =
+        generatedFileRuntime(workspace);
+      const topic = kind === "private topic",
+        direct = kind !== "shared",
+        chat = direct ? privateChat(123) : groupChat(-123);
+      const received = vi.fn();
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("id,value\n2, clean\n"));
+      const client = new FakeTelegramClient({
+        getFile: async (id) => ({ file_id: id, file_unique_id: id, file_path: "files/sample.csv" }),
+        getChat: async () => ({ ...chat }) as never,
+        sendChatAction: async () => true,
+        sendDocument: async (office, document, opts) => {
+          if (!(document instanceof InputFile)) throw Error("missing document");
+          received(office, document.filename, await document.toRaw(), opts);
+          return {
+            message_id: 501,
+            date: 1,
+            chat,
+            message_thread_id: topic ? 7 : undefined,
+            reply_to_message: topic ? replyTo(100) : undefined,
+            document: makeDocument("file", "cleaned.csv"),
+          };
+        },
+      });
+      const bot = new TelegramMessagingBot(runtime, {
+        token: "fixture",
+        client,
+        connectLive,
+        connectPublic,
+        installIntake: snapshots.installTelegramIntake,
+      });
+      await bot.start();
+      try {
+        await client.deliverMessage(
+          makeMessage(
+            direct
+              ? {
+                  text: undefined,
+                  document: makeDocument("sample", "sample.csv"),
+                  ...(topic ? { is_topic_message: true as const, message_thread_id: 7 } : {}),
+                  caption: "Make a cleaned CSV and attach it here; don’t paste the rows.",
+                }
+              : { chat, text: "@mikan_bot clean", reply_to_message: replyTo(77) },
+          ),
+        );
+        await vi.waitFor(() =>
+          expect(received).toHaveBeenCalledExactlyOnceWith(
+            chat.id,
+            "cleaned.csv",
+            Buffer.from(direct ? "id,value\n2,clean\n" : "id,value\n1,clean\n"),
+            {
+              ...(topic ? { message_thread_id: 7 } : {}),
+              reply_parameters: { message_id: direct ? 100 : 77 },
+            },
+          ),
+        );
+        await drain();
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+
+  test("only the original bot drains a reopened private topic, without retrying ambiguous confirmations", async () => {
+    const boot = () => startTurnJournal(join(workingDir, "pending.sqlite"), connectOfficeRecords);
+    let journal = boot();
+    const bytes = Buffer.from("cleaned bytes");
+    const upload = vi.fn<TelegramApi["sendDocument"]>(async (_chat, file, opts) => {
+      if (!(file instanceof InputFile)) throw Error("missing document");
+      expect(await file.toRaw()).toEqual(bytes);
+      const occurrence = opts?.reply_parameters?.message_id;
+      return {
+        message_id: 501,
+        date: 1,
+        chat: privateChat(123),
+        document: makeDocument("file", "clean.csv"),
+        message_thread_id: occurrence === 103 ? 8 : 7,
+        reply_to_message: replyTo(occurrence === 104 ? 99 : occurrence!),
+      };
+    });
+    async function retry(id: number) {
+      const client = new FakeTelegramClient({
+        getMe: async () => ({ ...BOT_USER, id }),
+        getChat: async () => privateChat(123) as never,
+        sendDocument: upload,
+      });
+      const bot = new TelegramMessagingBot(makeHandler(), {
+        token: "fixture",
+        client,
+        connectLive: async (source) => {
+          source.install(async () => {});
+          await journal.connectOutbox(source.recovery).retry();
+        },
+      });
+      try {
+        await bot.start();
+      } finally {
+        await bot.stop();
+      }
+    }
+    try {
+      const work = (thread: string, occurrence: string) =>
+        journal.start({
+          platform: "telegram",
+          installation: "99",
+          privateOfficeId: "123",
+          privatePeerId: "123",
+          ownerUserId: "123",
+          replyThreadId: thread,
+          occurrenceId: occurrence,
+          encodedCause: "fixture",
+        })!;
+      for (const [thread, occurrence] of [
+        ["topic-7", "100"],
+        ["topic-07", "101"],
+        ["topic-7e0", "102"],
+        ["topic-7", "0x65"],
+        ["topic-7", "103"],
+        ["topic-7", "104"],
+      ] as const) {
+        await expect(
+          work(thread, occurrence).attachBytes(bytes, "clean.csv", undefined, 1),
+        ).rejects.toThrow(/pending/);
+      }
+      journal.close();
+      journal = boot();
+      await retry(98);
+      expect(upload).not.toHaveBeenCalled();
+      await retry(99);
+      expect(upload.mock.calls.map(([chat, , opts]) => [chat, opts])).toEqual(
+        [100, 103, 104].map((message_id) => [
+          123,
+          { message_thread_id: 7, reply_parameters: { message_id } },
+        ]),
+      );
+      const works = journal.recover();
+      expect(works).toHaveLength(6);
+      for (const recovered of works) {
+        const occurrence = recovered.anchor.occurrenceId;
+        const replay = recovered.attachBytes(bytes, "clean.csv", undefined, 1);
+        if (occurrence === "100") await replay;
+        else
+          await expect(replay).rejects.toThrow(
+            ["103", "104"].includes(occurrence) ? /unknown/ : /pending/,
+          );
+      }
+      await retry(99);
+      expect(upload).toHaveBeenCalledTimes(3);
+    } finally {
+      journal.close();
+    }
+  });
+
+  test.each(["path", "size", "unknown", "legacy"] as const)(
+    "admitted DM gives safe attachment guidance for %s",
+    async (failure) => {
+      const { runtime, snapshots, connectLive, connectPublic, drain } = generatedFileRuntime(
+        workspace,
+        failure,
+      );
+      const sendMessage = vi
+        .fn<TelegramApi["sendMessage"]>()
+        .mockResolvedValue(makeMessage() as never);
+      const sendDocument = vi
+        .fn<TelegramApi["sendDocument"]>()
+        .mockRejectedValue(Error("../private-fixture Bearer fixture"));
+      const client = new FakeTelegramClient({
+        getChat: async () => privateChat(123) as never,
+        sendDocument,
+        sendMessage,
+      });
+      const bot = new TelegramMessagingBot(runtime, {
+        token: "fixture",
+        client,
+        connectLive,
+        connectPublic,
+        installIntake: snapshots.installTelegramIntake,
+      });
+      await bot.start();
+      try {
+        await client.deliverMessage(
+          makeMessage({ text: "Make a cleaned CSV and attach it here; don’t paste the rows." }),
+        );
+        await drain();
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
+          "123",
+          failure === "legacy"
+            ? "Legacy file delivery requires reconciliation. Check the original conversation; do not resend."
+            : failure === "unknown"
+              ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
+              : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+          { reply_parameters: { message_id: 100 } },
+        );
+        expect(sendDocument).toHaveBeenCalledTimes(failure === "unknown" ? 1 : 0);
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+
   test("the bot exposes no chat-selectable attachment writer", async () => {
     const { bot } = await startBot(makeHandler(), workspace);
     try {
@@ -860,7 +1144,64 @@ describe("TelegramMessagingBot attachments", () => {
     }
   });
 
-  test("expiry during a Telegram download returns SAVE_FAILED without publishing bytes", async () => {
+  test("a failed Telegram group download replies in its original topic rather than the main chat", async ({
+    onTestFinished,
+  }) => {
+    const handler = makeHandler(),
+      replay = replayProbe(workingDir, handler);
+    onTestFinished(replay.close);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(makeMessage({ chat: groupChat(-123) }));
+    const live = receiptProbe(workingDir);
+    let retry!: () => Promise<void>;
+    const { bot, client } = await startBot(
+      handler,
+      workspace,
+      {
+        sendMessage: send,
+        getFile: async () => {
+          throw Error("/private/path");
+        },
+      },
+      {
+        connect: (source) => {
+          retry = replay.connectOutbox(source.recovery).retry;
+          return live.connect(source);
+        },
+        observed: () => {},
+        public: replay.connectPublic,
+      },
+    );
+    try {
+      await client.deliverMessage(
+        makeMessage({
+          chat: groupChat(-123),
+          message_id: 55,
+          message_thread_id: 42,
+          is_topic_message: true,
+          text: "@mikan_bot read",
+          document: makeDocument("bad", "report.pdf"),
+        }),
+      );
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await retry();
+      expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+      expect(send.mock.calls[0]?.[0]).toBe("-123");
+      expect(send.mock.calls[0]?.[2]).toMatchObject({
+        message_thread_id: 42,
+        reply_parameters: { message_id: 55 },
+      });
+      expect(JSON.stringify(send.mock.calls[0]?.[1])).toContain(
+        "Resend the files or smaller copies",
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    } finally {
+      await bot.stop();
+    }
+  });
+  test("expiry during a Telegram download is not a reportable file failure", async () => {
     const actual = {};
     let active = true;
     let stage!: () => Promise<SavedAttachments>;
@@ -895,34 +1236,61 @@ describe("TelegramMessagingBot attachments", () => {
     expect(
       installTelegramIntake((candidate) => (candidate === actual ? receipt : undefined))(actual),
     ).toBeTruthy();
-    const result = await stage();
+    await expect(stage()).rejects.toThrow(/inactive/i);
     const office = workspace.office(createOfficeAddress("telegram", "123"));
     expect(readdirSync(office.dir).filter((name) => name.startsWith("attachment-"))).toEqual([]);
     expect(existsSync(join(office.stateDir, "receipts"))).toBe(false);
-    expect(result).toStrictEqual({
-      saved: [],
-      failed: [{ name: "late.txt", error: "SAVE_FAILED" }],
-    });
   });
-  test("an underlying save path never reaches Telegram logs", async () => {
+  test("partial and all-failed Telegram files stop in the original DM; a fresh receipt can run", async () => {
+    const probe = receiptProbe(workingDir);
+    const send = vi.fn().mockResolvedValue(makeMessage());
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
     const canary = "/host/private/save-path-canary";
-    const { bot, client } = await startBot(makeHandler(), workspace, {
-      getFile: async () => {
-        throw new Error(canary);
+    const { bot, client } = await startBot(
+      makeHandler(),
+      workspace,
+      {
+        sendMessage: send,
+        getFile: async (id) => {
+          if (id === "broken") throw new Error(canary);
+          return { file_id: id, file_unique_id: id, file_path: "files/ok" };
+        },
       },
-    });
+      { connect: probe.connect, observed: () => {} },
+    );
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      await client.deliverMessage(makeMessage({ document: makeDocument("doc-1", "report.pdf") }));
-      await vi.waitFor(() =>
-        expect(output.mock.calls.flat().join("\n")).toContain("report.pdf: SAVE_FAILED"),
+      for (const id of [42, 43]) {
+        await client.deliverMessage(
+          makeMessage({
+            message_id: id,
+            ...(id === 43 ? { is_topic_message: true as const, message_thread_id: 7 } : {}),
+            photo: id === 42 ? [makePhotoSize("good")] : undefined,
+            document: makeDocument("broken", "report.pdf"),
+          }),
+        );
+        expect(probe.commits).toHaveLength(0);
+        expect(send.mock.calls.at(-1)).toEqual([
+          "123",
+          "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+          { ...(id === 43 ? { message_thread_id: 7 } : {}), reply_parameters: { message_id: id } },
+        ]);
+      }
+      await client.deliverMessage(
+        makeMessage({
+          message_id: 44,
+          text: "retry",
+          document: makeDocument("fixed", "report.pdf"),
+        }),
       );
+      await probe.commits.shift()!();
+      expect(probe.runs).toEqual(["retry"]);
     } finally {
       await bot.stop();
     }
     const logs = output.mock.calls.flat().join("\n");
     expect(logs).not.toContain(canary);
-    expect(logs).toContain("report.pdf: SAVE_FAILED");
+    expect(logs).not.toContain("report.pdf");
   });
   test("attachment downloads go via the bot token and write the file", async () => {
     const getFile = vi.fn<TelegramApi["getFile"]>(async (fileId) => ({

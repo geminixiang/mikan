@@ -17,7 +17,7 @@ export function publicTo(
     bindPublicRun(
       source.lookup,
       ({ event, bot, context }) => handler.handleEvent(event, bot, context),
-      () => true,
+      (_id, _slack, staging) => (staging ? () => true : true),
       resets
         ? {
             connect: storedOfficeRecords(resets.root, installSessionStorage, resets.workspace),

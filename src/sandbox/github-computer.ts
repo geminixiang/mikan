@@ -1,0 +1,255 @@
+export interface GithubEgressRequest {
+  connect: string;
+  sni: string;
+  authority: string;
+  path: string;
+  method: string;
+  body: Buffer;
+}
+interface UpstreamRequest {
+  submitted(): void;
+  trackRevoke(revoke: () => Promise<void>): () => void;
+  beforeSend(): Promise<boolean>;
+  path: string;
+  method: string;
+  body: Buffer;
+  signal: AbortSignal;
+}
+interface UpstreamReply {
+  contentType?: string;
+  status: number;
+  body: Buffer;
+}
+interface GithubComputerGrant {
+  signal: AbortSignal;
+  current(): boolean;
+  api(request: UpstreamRequest): Promise<UpstreamReply>;
+  git?(request: UpstreamRequest): Promise<UpstreamReply>;
+}
+export interface GithubComputerOwner {
+  gitSupported?: boolean;
+  signal: AbortSignal;
+  current(): boolean;
+  grant(): Promise<GithubComputerGrant | undefined>;
+}
+interface GithubComputerOptions {
+  instance: string;
+  generation: AbortSignal;
+  observe(): Promise<string | undefined>;
+  owner: GithubComputerOwner;
+}
+const origins = new Set([
+  "api.github.com",
+  "github.com",
+  "uploads.github.com",
+  "raw.githubusercontent.com",
+]);
+const failure = (status: number, text: string) => ({ status, body: Buffer.from(text) });
+const refused = () => failure(403, "Personal GitHub access is only available in your verified DM.");
+const expired = () => failure(401, "Reconnect GitHub in your DM.");
+const unavailable = () =>
+  failure(
+    401,
+    "GitHub access unavailable. Use /pi-login github in your own DM or contact the operator.",
+  );
+export const githubRouteGuidance = "Use a canonical GitHub HTTPS remote in your verified DM.";
+export const githubSizeGuidance =
+  "Request too large. Check whether the write completed before retrying with a smaller request.";
+export const githubRetryGuidance =
+  "Check whether the write completed before retrying. If this persists, contact the operator.";
+const unsupported = () =>
+  failure(422, `Not supported through sandbox egress. ${githubRouteGuidance}`);
+export function githubConnectHost(authority: string) {
+  const host = authority.split(":")[0]!;
+  return authority === `${host}:443` && origins.has(host);
+}
+function route(request: GithubEgressRequest) {
+  const { sni, authority, connect, path, method } = request;
+  if (!origins.has(sni) || connect !== `${sni}:443` || (authority !== sni && authority !== connect))
+    return;
+  if (
+    !path.startsWith("/") ||
+    path.startsWith("//") ||
+    /[\\#\s]/u.test(path) ||
+    [...path].some((char) => char.charCodeAt(0) < 32) ||
+    !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method)
+  )
+    return;
+  if (sni === "api.github.com") return "api";
+  if (sni !== "github.com") return;
+  const git =
+    /^\/[a-z0-9_.-]+\/[a-z0-9_.-]+\.git\/(?:info\/refs\?service=git-(upload|receive)-pack|git-(upload|receive)-pack)$/i.exec(
+      path,
+    );
+  return git && ((git[1] && method === "GET") || (git[2] && method === "POST")) ? "git" : undefined;
+}
+function computerLifetime({ instance, generation, observe, owner }: GithubComputerOptions) {
+  const retired = new AbortController();
+  const signal = AbortSignal.any([retired.signal, generation, owner.signal]);
+  const upstreamFence = new AbortController();
+  const upstreamSignal = AbortSignal.any([signal, upstreamFence.signal]);
+  let denial: typeof unavailable | undefined;
+  function fence(reason: typeof unavailable) {
+    denial ??= reason;
+    upstreamFence.abort();
+    return denial();
+  }
+  let grantSignal: AbortSignal | undefined;
+  const revocations = new Set<() => Promise<void>>();
+  const drain = () => Promise.all([...revocations].map((revoke) => revoke()));
+  signal.addEventListener(
+    "abort",
+    () => {
+      void drain().catch(() => undefined);
+    },
+    { once: true },
+  );
+  const close = () => {
+    retired.abort();
+  };
+  const present = async () => {
+    if (
+      signal.aborted ||
+      (await observe().catch(() => undefined)) !== instance ||
+      signal.aborted ||
+      !owner.current()
+    ) {
+      close();
+      return false;
+    }
+    return true;
+  };
+  const watch = (grant: GithubComputerGrant) => {
+    if (grant.signal.aborted || (grantSignal && grant.signal !== grantSignal)) {
+      return false;
+    }
+    if (!grantSignal) {
+      grantSignal = grant.signal;
+      grantSignal.addEventListener("abort", () => fence(expired), { once: true, signal });
+    }
+    return true;
+  };
+  return {
+    signal,
+    close,
+    drain,
+    upstreamSignal,
+    revocations,
+    present,
+    watch,
+    fence,
+    get denial() {
+      return denial;
+    },
+    get hadGrant() {
+      return !!grantSignal;
+    },
+  };
+}
+function uncertain(request: GithubEgressRequest): UpstreamReply {
+  const message = "Write outcome unknown. Check GitHub before retrying.";
+  if (request.sni !== "github.com" || !request.path.endsWith("/git-receive-pack"))
+    return failure(502, message);
+  const first = request.body.subarray(
+    0,
+    parseInt(request.body.subarray(0, 4).toString("ascii"), 16),
+  );
+  const caps = first.toString("ascii").split("\0")[1]?.trim().split(" ") ?? [];
+  const packet = caps.some((c) => c === "side-band-64k" || c === "side-band")
+    ? `\x03${message}\n`
+    : caps.some((c) => c === "report-status" || c === "report-status-v2")
+      ? `unpack ${message}\n`
+      : undefined;
+  if (!packet) return failure(502, message);
+  return {
+    status: 200,
+    contentType: "application/x-git-receive-pack-result",
+    body: Buffer.from(
+      (4 + Buffer.byteLength(packet)).toString(16).padStart(4, "0") + packet + "0000",
+    ),
+  };
+}
+export function openGithubComputer(options: GithubComputerOptions) {
+  const { owner } = options;
+  const lifetime = computerLifetime(options);
+  const { signal, close, drain, upstreamSignal, revocations, present, watch, fence } = lifetime;
+  return {
+    signal,
+    close,
+    async retire() {
+      close();
+      await drain();
+    },
+    get needsReattachment() {
+      return upstreamSignal.aborted;
+    },
+    async dispatch(request: GithubEgressRequest): Promise<UpstreamReply> {
+      let submittedWrite = false;
+      try {
+        const service = route(request);
+        if (!service) return unsupported();
+        if (!(await present())) return refused();
+        if (lifetime.denial) return lifetime.denial();
+        if (owner.gitSupported === false)
+          return failure(
+            422,
+            service === "git"
+              ? "Git push is not supported on this installation."
+              : "GitHub API forwarding is not supported on this installation. Contact the operator.",
+          );
+        const grant = await owner.grant();
+        if (!(await present())) return refused();
+        if (upstreamSignal.aborted) return fence(expired);
+        if (!grant) return lifetime.hadGrant ? fence(expired) : unavailable();
+        if (signal.aborted || !owner.current()) {
+          close();
+          return refused();
+        }
+        if (!watch(grant) || !grant.current()) return fence(expired);
+        const forward = grant[service];
+        if (!forward) return failure(422, "Git push is not supported on this installation.");
+        const reply = await forward({
+          method: request.method,
+          path: request.path,
+          body: request.body,
+          signal: upstreamSignal,
+          trackRevoke(revoke) {
+            revocations.add(revoke);
+            return () => revocations.delete(revoke);
+          },
+          submitted() {
+            submittedWrite =
+              !["GET", "HEAD"].includes(request.method) &&
+              (service !== "git" || request.path.endsWith("/git-receive-pack"));
+          },
+          beforeSend: async () => (await present()) && !upstreamSignal.aborted && grant.current(),
+        });
+        if (reply.status === 401) return fence(expired);
+        if (!(await present()) || signal.aborted)
+          return submittedWrite ? uncertain(request) : refused();
+        if (upstreamSignal.aborted || !grant.current())
+          return submittedWrite ? uncertain(request) : fence(expired);
+        if (reply.status >= 300 && reply.status < 400)
+          return failure(502, `Redirect refused. ${githubRouteGuidance} ${githubRetryGuidance}`);
+        if (reply.status === 413) return failure(413, githubSizeGuidance);
+        if (submittedWrite && reply.status >= 500) return uncertain(request);
+        if (reply.status < 200 || reply.status >= 300)
+          return failure(502, `GitHub request failed. ${githubRetryGuidance}`);
+        const contentType =
+          service === "git" &&
+          /^application\/x-git-(?:receive|upload)-pack-(?:advertisement|result)$/.test(
+            reply.contentType ?? "",
+          )
+            ? reply.contentType
+            : undefined;
+        return { status: reply.status, body: reply.body, contentType };
+      } catch {
+        return submittedWrite
+          ? uncertain(request)
+          : signal.aborted
+            ? refused()
+            : fence(lifetime.denial ?? unavailable);
+      }
+    },
+  };
+}

@@ -1,7 +1,10 @@
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
+import { registeredFileDestination } from "./conversation-runtime.js";
+import { incompleteAttachmentNotice } from "./turn-start-error.js";
 import { noticeId } from "./registered-notice.js";
 import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
+import { sharedReplyPeer } from "./file-outbox.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
@@ -77,6 +80,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS schedule_bindings(id TEXT PRIMARY KEY,work TEXT NOT NULL,due TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE,label TEXT NOT NULL, UNIQUE(schedule,due));
+  CREATE TABLE IF NOT EXISTS personal_failures(work TEXT PRIMARY KEY, reason TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS public_jobs(id TEXT PRIMARY KEY,target TEXT NOT NULL,command TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0);
@@ -102,12 +106,16 @@ type ReadAnswer = (
   key: string,
   work: string,
 ) => Promise<AnswerPin | undefined>;
+interface JournalBindings {
+  connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles;
+  publicFileReceipt?: (message: object) => object | undefined;
+}
 export function startTurnJournal<H>(
   path: string,
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
   readAnswer?: ReadAnswer,
-  connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles,
+  { connectSchedules, publicFileReceipt }: JournalBindings = {},
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -140,17 +148,40 @@ export function startTurnJournal<H>(
   }
   const records = new WeakMap<object, () => OfficeRecordFacts | undefined>();
   const schedules = connectSchedules?.((record) => records.get(record)?.());
+  let outbox: ReturnType<typeof openReplyOutbox>;
+  try {
+    outbox = openReplyOutbox(db, transaction, function* () {
+      for (const row of db
+        .prepare(
+          "SELECT r.work,r.original FROM receipts r JOIN turns t ON r.work=t.work AND r.original=t.anchor",
+        )
+        .iterate()) {
+        const anchor: unknown = JSON.parse(String(row.original));
+        if (Value.Check(anchorSchema, anchor) && row.work === anchor.workId)
+          yield {
+            work: anchor.workId,
+            target: { ...replyDestination(db, anchor), kind: "direct" as const },
+          };
+      }
+    });
+  } catch (error) {
+    db.close();
+    lease.close();
+    throw error;
+  }
   const bind = bindTurn(
-    { db, epoch, isClosed: () => closed, transaction, schedules },
+    { db, epoch, isClosed: () => closed, transaction, schedules, file: outbox.file },
     records,
     connectOffice((record) => records.get(record)?.()),
     readAnswer,
   );
-  const outbox = openReplyOutbox(db, transaction);
   return journalOperations({
     readNativeClick,
     schedules,
+    publicFileReceipt,
+    file: outbox.file,
     connectOutbox: outbox.connect,
+    stagePublic: outbox.stagePublic,
     facts: (record) => records.get(record)?.(),
     db,
     epoch,
@@ -165,7 +196,13 @@ export function startTurnJournal<H>(
   });
 }
 
+interface SlackAdmission {
+  key: string;
+  user: string;
+  action: boolean;
+}
 interface PublicFailureDestination {
+  telegramTopic?: number;
   parentMessageId?: string;
   kind: string;
   type: string;
@@ -211,6 +248,7 @@ function officeAdmission(
       return undefined;
     return {
       office: { platform, conversationId: anchor.privateOfficeId },
+      kind: "direct" as const,
       installation: anchor.installation,
       owner: anchor.ownerUserId,
       peer: anchor.privatePeerId,
@@ -227,12 +265,55 @@ function officeAdmission(
   });
   return record;
 }
+function receiptFileSender(
+  db: DatabaseSync,
+  anchor: Anchor,
+  current: () => boolean,
+  file: JournalOperations["file"],
+) {
+  return async function attachBytes(
+    content: Uint8Array,
+    filename: string,
+    title: string | undefined,
+    task: number,
+  ) {
+    if (arguments.length > 4) throw Error("Unexpected attachment selector");
+    if (!current()) throw Error("Inactive file delivery");
+    return file(
+      { work: anchor.workId, task },
+      { ...replyDestination(db, anchor), kind: "direct" },
+      content,
+      filename,
+      title,
+    );
+  };
+}
+function stagedBatch(db: DatabaseSync, anchor: Anchor, current: () => boolean) {
+  return {
+    hasAttachments: () =>
+      current() &&
+      !!db
+        .prepare(
+          "SELECT 1 FROM inputs WHERE ref=? AND work=? AND json_array_length(content,'$.attachments')>0",
+        )
+        .get(anchor.inputRef, anchor.workId),
+    finishAttachments: (
+      attachments: readonly Readonly<{ name: string; workspaceFile: string }>[],
+    ) =>
+      current() &&
+      db
+        .prepare(`UPDATE inputs SET content=json_set(content,'$.attachments',json(?))
+      WHERE ref=? AND work=? AND json_type(content,'$.attachments')='null'`)
+        .run(JSON.stringify(attachments), anchor.inputRef, anchor.workId).changes === 1,
+  };
+}
 function bindTurn(
-  { db, epoch, isClosed, transaction, schedules }: JournalContext,
+  context: JournalContext & Pick<JournalOperations, "file">,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
   readAnswer?: ReadAnswer,
 ) {
+  const { db, epoch, isClosed, transaction, schedules, file } = context;
   return (anchor: Anchor, fence: number, resetKey?: string) => {
     const work = anchor.workId;
     const replyId = randomUUID();
@@ -246,15 +327,14 @@ function bindTurn(
       !!db
         .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
         .get(work, instance, conversation);
-    const fork = replyFork(db, anchor, replyId, current, engineMatches);
-    const record = officeAdmission(db, records, anchor, current, {
-      forkPoint: fork.forkPoint,
-      resetKey,
-    });
+    const { forkPoint, pinAnswer } = replyFork(db, anchor, replyId, current, engineMatches);
+    const record = officeAdmission(db, records, anchor, current, { forkPoint, resetKey });
     return Object.freeze({
       record,
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
+      ...stagedBatch(db, anchor, current),
+      attachBytes: receiptFileSender(db, anchor, current, file),
       registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),
       current,
       attachEngine(instance: string, conversation: number) {
@@ -271,7 +351,7 @@ function bindTurn(
         });
       },
       engineMatches,
-      forkPoint: fork.forkPoint,
+      forkPoint,
       async captureAnswer() {
         if (
           arguments.length ||
@@ -284,7 +364,7 @@ function bindTurn(
           ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
           : anchor.privateOfficeId;
         const pin = await enter(record, (scope) => readAnswer(scope.sessionStorage(), key, work));
-        if (pin) fork.pinAnswer(pin);
+        if (pin) pinAnswer(pin);
       },
       resetSession() {
         return (
@@ -396,7 +476,32 @@ function registrations(
   };
 }
 function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
+  type Reason = "blocked" | "stale" | "absent" | "invalid" | "unknown";
+  function recordPersonalFailure(reason: Reason) {
+    if (current())
+      db.prepare(
+        `INSERT INTO personal_failures VALUES(?,?) ON CONFLICT(work) DO UPDATE SET reason=excluded.reason WHERE excluded.reason='unknown'`,
+      ).run(work, reason);
+  }
+  function personalFailure(): Reason | "confirmed" | "claimed" | undefined {
+    if (!current()) return;
+    const effect = (state: string) =>
+      !!db
+        .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state=? LIMIT 1")
+        .get(work, state);
+    const reason = db
+      .prepare("SELECT reason FROM personal_failures WHERE work=?")
+      .get(work)?.reason;
+    if (reason === "unknown") return "unknown";
+    if (effect("claimed")) return "claimed";
+    if (reason === undefined) return;
+    if (reason !== "blocked" && reason !== "stale" && reason !== "absent" && reason !== "invalid")
+      return "unknown";
+    return effect("acknowledged") ? "confirmed" : reason;
+  }
   return {
+    recordPersonalFailure,
+    personalFailure,
     stagePersonalOperation(task: number, action: string, generation: string, input: string) {
       if (!current() || !Number.isSafeInteger(task) || task < 0 || !generation || !action)
         return undefined;
@@ -440,8 +545,13 @@ function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
             .get(...binding)?.generation;
           return typeof stored === "string" ? stored : undefined;
         },
-        claim: () => advance("prepared", "claimed"),
+        claim: () => !personalFailure() && advance("prepared", "claimed"),
         acknowledge: () => advance("claimed", "acknowledged"),
+        refuse: (reason: Reason) =>
+          transaction(() => {
+            advance("claimed", "refused");
+            recordPersonalFailure(reason);
+          }),
       });
     },
   };
@@ -512,9 +622,12 @@ function mutationClaims({
   };
 }
 
-interface JournalOperations<H = unknown> extends JournalContext {
+interface JournalOperations<H = unknown>
+  extends JournalContext, Pick<JournalBindings, "publicFileReceipt"> {
+  file: ReturnType<typeof openReplyOutbox>["file"];
   readNativeClick?: ReadNativeClick<H>;
   connectOutbox: ReturnType<typeof openReplyOutbox>["connect"];
+  stagePublic: ReturnType<typeof openReplyOutbox>["stagePublic"];
   facts(record: BoundHostRecord): HostFacts | undefined;
   lease: DatabaseSync;
   markClosed(): void;
@@ -533,7 +646,7 @@ function recoverRecords({
     return transaction(() =>
       db
         .prepare(
-          `SELECT t.work,t.anchor,t.fence,t.holder ${currentRows} AND t.holder<>? AND (? IS NULL OR json_extract(t.anchor,'$.platform')=?) AND (? IS NULL OR json_extract(t.anchor,'$.installation')=?)`,
+          `SELECT t.work,t.anchor,t.fence,t.holder,json_type(i.content,'$.attachments') AS batch ${currentRows} AND t.holder<>? AND (? IS NULL OR json_extract(t.anchor,'$.platform')=?) AND (? IS NULL OR json_extract(t.anchor,'$.installation')=?)`,
         )
         .all(epoch, platform ?? null, platform ?? null, installation ?? null, installation ?? null)
         .flatMap((row) => {
@@ -541,6 +654,16 @@ function recoverRecords({
           const anchor: unknown = JSON.parse(row.anchor);
           if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
             return [];
+          if (row.batch === "null") {
+            db.prepare("UPDATE turns SET settled=? WHERE work=?").run(Date.now(), anchor.workId);
+            enqueueReply(
+              db,
+              randomUUID(),
+              replyDestination(db, anchor),
+              incompleteAttachmentNotice,
+            );
+            return [];
+          }
           const fence = row.fence + 1;
           const changed = db
             .prepare(
@@ -594,11 +717,16 @@ function insertChild(context: FireContext, a: Anchor, occurrenceId: string, text
       .run(work.anchor.workId, a.workId, a.workId);
   return work;
 }
+type JournalInput = Readonly<{
+  text: string;
+  attachments: readonly Readonly<{ name: string }>[] | null;
+}>;
 function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" | "bind">) {
   return function insert(
     receipt: Receipt,
-    input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }>,
+    input: JournalInput,
     nativeAdmission = false,
+    terminalNotice?: string,
   ) {
     const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
     const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
@@ -627,8 +755,20 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
       instance,
       original,
     );
-    db.prepare("INSERT INTO turns VALUES(?,?,?,0,NULL)").run(workId, original, epoch);
-    return bind(anchor, 0, nativeAdmission ? admittedResetKey(input.text, anchor) : undefined);
+    db.prepare("INSERT INTO turns VALUES(?,?,?,0,?)").run(
+      workId,
+      original,
+      epoch,
+      terminalNotice === undefined ? null : Date.now(),
+    );
+    const work = bind(
+      anchor,
+      0,
+      nativeAdmission ? admittedResetKey(input.text, anchor) : undefined,
+    );
+    if (terminalNotice !== undefined)
+      enqueueReply(db, work.replyId, replyDestination(db, anchor), terminalNotice);
+    return work;
   };
 }
 function reportUnobservedJobs(db: DatabaseSync) {
@@ -844,9 +984,9 @@ function buttonClaims<H>({
         const digest = buttonDigest(actual.click.value);
         const row = db
           .prepare(
-            `SELECT r.original FROM owner_buttons b JOIN receipts r ON r.work=b.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE b.digest=? AND b.message=? AND b.action=? AND b.expires>? AND b.consumed IS NULL`,
+            `SELECT r.original,b.expires,b.consumed FROM owner_buttons b JOIN receipts r ON r.work=b.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE b.digest=? AND b.message=? AND b.action=?`,
           )
-          .get(digest, actual.click.message, actual.click.actionId, Date.now());
+          .get(digest, actual.click.message, actual.click.actionId);
         if (typeof row?.original !== "string") return undefined;
         const a: unknown = JSON.parse(row.original);
         if (
@@ -855,9 +995,11 @@ function buttonClaims<H>({
           a.installation !== actual.installation ||
           a.privateOfficeId !== actual.office ||
           a.ownerUserId !== actual.user ||
-          a.privatePeerId !== actual.user
+          a.privatePeerId !== actual.user ||
+          typeof row.expires !== "number"
         )
           return undefined;
+        if (row.consumed !== null || row.expires <= Date.now()) return "unavailable" as const;
         const work = insertChild(
           { insert, db, transaction, isClosed },
           a,
@@ -979,27 +1121,37 @@ function admittedResetKey(text: string, anchor: Anchor) {
     : anchor.privateOfficeId;
 }
 
-function publicFailureRoute(facts: PublicFailureDestination) {
-  if (facts.platform !== "discord") return "shared";
-  if (facts.thread) return "discord-thread";
-  return facts.parentMessageId ? "discord-parent-message" : "shared";
+function publicDestination(facts: PublicFailureDestination) {
+  const { platform, installation, conversation: office, occurrence } = facts;
+  const topic = platform === "telegram" && facts.telegramTopic !== undefined;
+  const peer =
+    facts.kind === "shared" && ["message", "mention"].includes(facts.type)
+      ? topic
+        ? "telegram-topic"
+        : sharedReplyPeer(platform, facts.thread, facts.parentMessageId)
+      : JSON.stringify([facts.kind, facts.type, facts.actor]);
+  const thread = topic
+    ? String(facts.telegramTopic)
+    : (facts.thread ?? facts.parentMessageId ?? null);
+  return { platform, installation, office, thread, occurrence, peer };
 }
 function publicFailureOutbox(
   db: DatabaseSync,
   isClosed: () => boolean,
   connectOutbox: JournalOperations["connectOutbox"],
 ) {
-  return async function (facts: PublicFailureDestination, notice?: string) {
-    const { platform, installation, conversation: office, occurrence, nativeId } = facts;
-    const thread = facts.thread ?? facts.parentMessageId;
-    const delivery = JSON.stringify([platform, installation, office, nativeId]);
+  return async function (
+    facts: PublicFailureDestination,
+    notice?: string,
+    retry?: "native-route-only",
+  ) {
+    const destination = publicDestination(facts);
+    const { platform, installation, office, peer, occurrence, thread } = destination;
+    const delivery = JSON.stringify([platform, installation, office, facts.nativeId]);
     if (isClosed() || !db.prepare("SELECT 1 FROM public_occurrences WHERE id=?").get(delivery))
       return;
-    const id = "public-start:" + delivery;
-    const peer =
-      facts.kind === "shared" && ["message", "mention"].includes(facts.type)
-        ? publicFailureRoute(facts)
-        : JSON.stringify([facts.kind, facts.type, facts.actor]);
+    const id =
+      (retry === "native-route-only" ? "public-start:native-only:" : "public-start:") + delivery;
     if (notice === undefined) {
       if (peer === "discord-thread" || peer === "discord-parent-message")
         db.prepare(
@@ -1011,22 +1163,53 @@ function publicFailureOutbox(
           .get(id, peer, occurrence, thread ?? null)
       )
         return;
-    } else
-      enqueueReply(
-        db,
-        id,
-        { platform, installation, office, thread: thread ?? null, peer, occurrence },
-        notice,
-      );
+    } else enqueueReply(db, id, destination, notice);
     await connectOutbox(undefined).send(id, async (text) => {
       if (!facts.responder.postNotice) throw new Error("No bound notice sender");
       await facts.responder.postNotice(text);
     });
   };
 }
+function publicClaims({
+  db,
+  isClosed,
+  transaction,
+  stagePublic,
+}: Pick<JournalOperations, "db" | "isClosed" | "transaction" | "stagePublic">) {
+  function claimPublic(id: string, slack?: SlackAdmission): boolean;
+  function claimPublic(
+    id: string,
+    slack?: SlackAdmission,
+    staging?: PublicFailureDestination,
+  ): boolean | ReturnType<typeof stagePublic>;
+  function claimPublic(id: string, slack?: SlackAdmission, staging?: PublicFailureDestination) {
+    if (isClosed()) return false;
+    if (slack) {
+      const row = db.prepare("SELECT route FROM slack_receipt_bindings WHERE delivery=?").get(id);
+      if (row) {
+        const [key, user, action] = JSON.parse(String(row.route));
+        if (slack.key !== key || slack.user !== user || slack.action !== (action !== null))
+          throw new Error("Mismatched Slack admission");
+      }
+    }
+    const insertOccurrence = () =>
+      db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1;
+    if (!staging) return insertOccurrence();
+    const replyId = "public-start:native-only:" + id;
+    return transaction(
+      () =>
+        insertOccurrence() &&
+        stagePublic(replyId, publicDestination(staging), incompleteAttachmentNotice),
+    );
+  }
+  return claimPublic;
+}
 function journalOperations<H>({
+  publicFileReceipt,
+  file,
   readNativeClick,
   connectOutbox,
+  stagePublic,
   schedules,
   facts,
   db,
@@ -1042,6 +1225,18 @@ function journalOperations<H>({
   reportInterruptedFires({ db, transaction, schedules });
   return Object.freeze({
     connectOutbox,
+    async attachBytes(
+      message: object,
+      bytes: Uint8Array,
+      name: string,
+      title: string | undefined,
+      task: number,
+    ) {
+      if (arguments.length > 5) throw Error("Unexpected attachment selector");
+      const origin = registeredFileDestination(message, publicFileReceipt?.(message));
+      if (!origin) throw Error("No admitted file destination");
+      await file({ work: origin.work, task }, origin.target, bytes, name, title);
+    },
     facts,
     ...completedJobs(fireContext),
     ...dueFires(fireContext),
@@ -1049,20 +1244,7 @@ function journalOperations<H>({
     ...noticeAdmissions({ db, transaction, isClosed }),
     ...slackReceiptJournal(db),
     publicFailure: publicFailureOutbox(db, isClosed, connectOutbox),
-    claimPublic(id: string, slack?: { key: string; user: string; action: boolean }) {
-      if (slack && !isClosed()) {
-        const row = db.prepare("SELECT route FROM slack_receipt_bindings WHERE delivery=?").get(id);
-        if (row) {
-          const [key, user, action] = JSON.parse(String(row.route));
-          if (slack.key !== key || slack.user !== user || slack.action !== (action !== null))
-            throw new Error("Mismatched Slack admission");
-        }
-      }
-      return (
-        !isClosed() &&
-        db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1
-      );
-    },
+    claimPublic: publicClaims({ db, isClosed, transaction, stagePublic }),
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() &&
@@ -1073,13 +1255,14 @@ function journalOperations<H>({
     },
     start(
       receipt: Receipt,
-      input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }> = {
+      input: JournalInput = {
         text: "",
         attachments: [],
       },
+      terminalNotice?: string,
     ) {
       if (isClosed()) return undefined;
-      return transaction(() => insert(receipt, input, true));
+      return transaction(() => insert(receipt, input, true, terminalNotice));
     },
     retireEngine(instance: string) {
       if (isClosed()) return;

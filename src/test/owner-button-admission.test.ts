@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { connectOfficeRecords } from "../office/scope.js";
 import { createIdentity } from "../identity/index.js";
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
@@ -25,6 +25,7 @@ async function fixture() {
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   let click: Click | undefined;
   const runs: string[] = [];
+  const ephemeral = vi.fn(async (_text: string) => {});
   async function boot() {
     const facts = new WeakMap<VerifiedInteraction, Facts>();
     const evidence = (handle: VerifiedInteraction) => facts.get(handle);
@@ -37,6 +38,7 @@ async function fixture() {
       source: {
         evidence,
         delivery: () => ({
+          ephemeral,
           thread: null,
           text: "request",
           materialize: async () => [],
@@ -70,7 +72,7 @@ async function fixture() {
         facts.set(handle, {
           office: { platform: "slack", conversationId: "dm" },
           installation: "install",
-          peer: "owner",
+          peer: user,
           user,
           kind: "direct",
           origin: clicked ? "owner_action" : "own_message",
@@ -85,7 +87,7 @@ async function fixture() {
   const live = await boot();
   await live.receive("issue");
   expect(click, "Run must issue a button through the bound transport").toBeDefined();
-  return { click: click!, live, boot, runs };
+  return { click: click!, live, boot, runs, ephemeral };
 }
 
 test.each(["forged nonce", "other message", "other user"])(
@@ -103,6 +105,29 @@ test.each(["forged nonce", "other message", "other user"])(
     );
     await live.receive("valid", click);
     expect(runs).toEqual(["issue", "valid"]);
+  },
+);
+test.each(["expired", "used"])(
+  "only the original participant gets an ephemeral next step for a %s proposal",
+  async (state) => {
+    const { live, click, runs, ephemeral } = await fixture();
+    if (state === "used") await live.receive("approved", click);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.now() + (state === "expired" ? 7 * 86400000 : 0));
+    try {
+      await live.receive("other", click, "stranger");
+      await live.receive("wrong-message", { ...click, message: "other" });
+      await live.receive("invented", { ...click, value: "unissued" });
+      expect(ephemeral).not.toHaveBeenCalled();
+      await live.receive("retry", click);
+      expect(ephemeral).toHaveBeenCalledExactlyOnceWith(
+        "This button is no longer available. Ask me for a new proposal.",
+      );
+      expect(runs).toEqual(state === "used" ? ["issue", "approved"] : ["issue"]);
+    } finally {
+      clock.mockRestore();
+    }
   },
 );
 test("two simultaneous native clicks and a later click admit exactly one work item", async () => {

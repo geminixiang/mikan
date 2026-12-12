@@ -29,6 +29,7 @@ function unsupported(name: string): never {
 interface TestToolOptions {
   env?: ExecutionEnv;
   callId?: string;
+  taskId?: number;
   memos?: Map<string, JsonValue>;
 }
 
@@ -38,7 +39,7 @@ function createTestToolApi(options: TestToolOptions = {}): TestToolApi {
   const diagnostics: ToolDiagnostic[] = [];
   const decoder = new TextDecoder();
   const api: ToolExecutionApi = {
-    taskId: 1 as TaskId,
+    taskId: (options.taskId ?? 1) as TaskId,
     now: () => Date.now(),
     conversationId: ROOT_CONVERSATION_ID,
     callId: options.callId ?? "call-1",

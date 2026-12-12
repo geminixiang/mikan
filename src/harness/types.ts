@@ -362,12 +362,18 @@ export type TurnResponder = Pick<
   ConversationResponder,
   "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
 > & {
+  attachmentRefused?: () => void;
   eventSessionLink?: () => string;
   replaceResponse(
     text: string,
     options?: { final?: boolean; suggestions?: readonly string[] },
   ): Promise<void>;
-  attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
+  attachBytes(
+    content: Uint8Array,
+    filename: string,
+    title: string | undefined,
+    task: number,
+  ): Promise<void>;
 };
 export interface PiTurnExecution {
   readonly turn: Readonly<{ text: string; images: readonly ImageContent[] }>;

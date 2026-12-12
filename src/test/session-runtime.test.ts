@@ -483,27 +483,35 @@ describe("ConversationRuntime handleEvent", () => {
     await runtime.shutdown();
   });
 
-  test("driver uploads bytes, never a selected host path", async () => {
-    const runner = fakeRunner();
-    const { event, context } = makeEventAndContext("1000.002");
-    let staged = "";
-    vi.mocked(context.responder.uploadFile).mockImplementation(async (path, title) => {
-      staged = path;
-      expect(readFileSync(path, "utf8")).toBe("payload");
-      expect(title).toBe("Report");
-    });
-    vi.mocked(runner.run).mockImplementation(async (_message, sink) => {
-      expect(sink).not.toHaveProperty("uploadFile");
-      await expect(sink.attachBytes(new Uint8Array(), "../outside", "x")).rejects.toThrow();
-      await sink.attachBytes(Buffer.from("payload"), "report.txt", "Report");
-      return { stopReason: "stop" };
-    });
-    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
-    await runtime.runSession({ event, bot, context });
-    expect(context.responder.uploadFile).toHaveBeenCalledOnce();
-    expect(existsSync(staged)).toBe(false);
-    await runtime.shutdown();
-  });
+  test.each(["message", "session_view"] as const)(
+    "unbound %s cannot deliver files",
+    async (type) => {
+      const runner = fakeRunner();
+      const { event, context } = makeEventAndContext("1000.002");
+      const delivery = vi.fn();
+      if (type === "session_view") Object.assign(context.responder, { attachBytes: delivery });
+      const outcome = vi.fn();
+      vi.mocked(runner.run).mockImplementation(async (_message, sink) => {
+        expect(sink).not.toHaveProperty("uploadFile");
+        await sink
+          .attachBytes(Buffer.from("payload"), "report.txt", undefined, 1)
+          .then(() => outcome("delivered"), outcome);
+        return { stopReason: "stop" };
+      });
+      const { runtime, channelCommit } = await admittedResetRuntime(
+        makeRuntimeOptions({ runnerFactory: fakeRunnerFactory(runner) }),
+        bot,
+        context.responder,
+      );
+      if (type === "session_view") await channelCommit("C123", undefined, event.text, type)();
+      else await runtime.runSession({ event, bot, context });
+      expect(runner.run).toHaveBeenCalledOnce();
+      expect(outcome).toHaveBeenCalledExactlyOnceWith(new Error("No admitted file destination"));
+      expect(context.responder.uploadFile).not.toHaveBeenCalled();
+      expect(delivery).not.toHaveBeenCalled();
+      await runtime.shutdown();
+    },
+  );
 
   test("runner construction cannot read another office through the history service or inspect the thread root record", async () => {
     const runner = fakeRunner();

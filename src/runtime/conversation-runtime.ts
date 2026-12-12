@@ -1,3 +1,4 @@
+import { LegacyFileReconciliation } from "./file-outbox.js";
 import { executeTurnOutput } from "./pi-turn-output.js";
 import type {
   LiveReceiptOptions,
@@ -58,13 +59,13 @@ type ConversationState = ConversationRuntimeState;
 
 import type {
   RunSessionOptions,
+  FileTarget,
   ConversationRuntime,
   ConversationRuntimeOptions,
   SessionStateOptions,
 } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { withTurnAttachment } from "./turn-attachment.js";
 
 import type { SubmitSessionTurn } from "./types.js";
 type RunResult = Awaited<ReturnType<SubmitSessionTurn>>;
@@ -94,15 +95,14 @@ async function postAbortNotice(
   else await bot.postMessage(conversationId, text);
 }
 
+interface RunnerPresentation {
+  viewLink?: () => string;
+  attachBytes?: ReceiptRun["attachBytes"];
+}
 type ReplyPort = Pick<
   RunSessionOptions["context"]["responder"],
-  | "respond"
-  | "replaceResponse"
-  | "respondDiagnostic"
-  | "uploadFile"
-  | "react"
-  | "showsPartialAnswer"
->;
+  "respond" | "replaceResponse" | "respondDiagnostic" | "react" | "showsPartialAnswer"
+> & { attachmentRefused?: () => void };
 async function collectedReply(
   run: (
     message: ConversationMessage,
@@ -123,13 +123,27 @@ async function collectedReply(
         response = text;
       },
       respondDiagnostic: async () => {},
-      uploadFile: async () => {
-        throw new Error("No receipt-bound attachment upload");
-      },
     },
     { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
   );
   return response;
+}
+
+const fileOrigins = new WeakMap<
+  object,
+  {
+    runtime: ConversationRuntime;
+    receipt: object;
+    destination: { work: string; target: Readonly<FileTarget> };
+  }
+>();
+export function publicFileReceipt(runtime: ConversationRuntime, message: object) {
+  const origin = fileOrigins.get(message);
+  return origin?.runtime === runtime ? origin.receipt : undefined;
+}
+export function registeredFileDestination(message: object, receipt: object | undefined) {
+  const origin = fileOrigins.get(message);
+  return origin && origin.receipt === receipt ? origin.destination : undefined;
 }
 
 export function createConversationRuntime<H, C>(
@@ -154,6 +168,7 @@ export function createConversationRuntime<H, C>(
 }
 
 class ConversationRuntimeImpl implements ConversationRuntime {
+  private readonly stagedInstances = new WeakMap<RunSessionOptions["context"]["message"], string>();
   private readonly submissions = new WeakMap<ConversationState, SubmitSessionTurn>();
   private readonly sessions = new SessionLifecycle();
   private readonly chatSessionManager = new ChatHistorySync({ isCommandText });
@@ -171,7 +186,33 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     publicIntake?.((lookup, claim, bindOffice, failure) =>
       bindPublicRun(
         lookup,
-        ({ event, bot, context }) => this.handleEvent(event, bot, context),
+        async ({ event, bot, context }, target) => {
+          const message = context.message;
+          if (target && message.requestId)
+            fileOrigins.set(message, {
+              runtime: this,
+              receipt: Object.freeze({}),
+              destination: Object.freeze({
+                work: message.requestId,
+                target: Object.freeze(target),
+              }),
+            });
+          try {
+            await this.handleEvent(event, bot, context);
+          } finally {
+            fileOrigins.delete(message);
+          }
+          const instance = this.stagedInstances.get(message);
+          if (!instance || !message.requestId) return false;
+          const history = admittedSessionHistory(message, event.address, message.sessionKey);
+          if (!history) return false;
+          const submission = await SessionStore.receiptSubmission(
+            history.sessionStorage(),
+            message.sessionKey,
+            message.requestId,
+          );
+          return submission?.instance === instance && submission.admitted;
+        },
         claim,
         bindOffice
           ? {
@@ -239,19 +280,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             if (!current || (await current()))
               result = await collectedReply(
                 async (turn, reply, info) =>
-                  this.executeRunner(
-                    lease.state,
-                    turn,
-                    reply,
-                    info,
-                    this.sessionLink(
+                  this.executeRunner(lease.state, turn, reply, info, {
+                    viewLink: this.sessionLink(
                       message,
                       this.options.portalBaseUrl
                         ? await lease.state.controls.captureSessionViewer?.()
                         : undefined,
                       () => live,
                     ),
-                  ),
+                  }),
                 {
                   ...message,
                   githubIssue:
@@ -362,21 +399,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
-          response = await executeTurnOutput(actual.current, async (emit) => {
-            await this.executeRunner(
-              lease.state,
-              message,
-              {
-                respond: (text) => emit({ kind: "partial", text }),
-                replaceResponse: (text) => emit({ kind: "answer", text }),
-                respondDiagnostic: async () => {},
-                uploadFile: async () => {
-                  throw new Error("No receipt-bound attachment upload");
-                },
-              },
-              { name: address.platform, formattingGuide: "Plain text", channels: [], users: [] },
-            );
-          });
+          response = await this.runReceiptReply(lease.state, message, actual);
         });
       } finally {
         lease.state.retireActiveWork = undefined;
@@ -391,6 +414,50 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       await this.rethrowExecutionError(sessionKey, actual, error);
     }
     return response;
+  }
+
+  private runReceiptReply(
+    state: ConversationState,
+    message: ConversationMessage,
+    actual: ReceiptRun,
+  ) {
+    return executeTurnOutput(actual.current, async (emit) => {
+      let refused = false;
+      let deliveryGuidance: string | undefined;
+      await this.executeRunner(
+        state,
+        message,
+        {
+          respond: (text) => emit({ kind: "partial", text }),
+          replaceResponse: (text) => emit({ kind: "answer", text }),
+          respondDiagnostic: async () => {},
+          attachmentRefused: () => {
+            refused = true;
+          },
+        },
+        { name: message.address.platform, formattingGuide: "Plain text", channels: [], users: [] },
+        {
+          attachBytes: async (...args) => {
+            try {
+              await actual.attachBytes(...args);
+            } catch (error) {
+              if (error instanceof LegacyFileReconciliation) deliveryGuidance = error.message;
+              else
+                deliveryGuidance ??=
+                  "File delivery is unconfirmed. Check the original conversation before deciding whether to resend.";
+              throw error;
+            }
+          },
+        },
+      );
+      if (deliveryGuidance || refused)
+        await emit({
+          kind: "answer",
+          text:
+            deliveryGuidance ??
+            "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+        });
+    });
   }
 
   private async rethrowExecutionError(
@@ -574,14 +641,28 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         },
         history,
       );
-      const delivery = publicAdmission(context.message)?.slackDelivery;
-      if (history && delivery && this.options.registerSlackSubmission) {
-        const original = await SessionStore.engineRegistration(
-          history.sessionStorage(),
-          sessionKey,
-        );
-        if (!original) throw new Error("Missing original Slack session instance");
-        this.options.registerSlackSubmission(delivery, sessionKey, original.instance);
+      const admission = publicAdmission(context.message);
+      const delivery = admission?.slackDelivery;
+      if (
+        history &&
+        (admission?.stagedAttachments || (delivery && this.options.registerSlackSubmission))
+      ) {
+        const original =
+          admission?.stagedAttachments && context.message.requestId
+            ? await SessionStore.receiptSubmission(
+                history.sessionStorage(),
+                sessionKey,
+                context.message.requestId,
+              )
+            : await SessionStore.engineRegistration(history.sessionStorage(), sessionKey);
+        if (original && "admitted" in original && original.admitted)
+          throw new Error("Attachment request already submitted");
+        if (delivery && this.options.registerSlackSubmission) {
+          if (!original) throw new Error("Missing original Slack session instance");
+          this.options.registerSlackSubmission(delivery, sessionKey, original.instance);
+        }
+        if (original && admission?.stagedAttachments)
+          this.stagedInstances.set(context.message, original.instance);
       }
       const update = await this.chatSessionManager.readSessionUpdate({
         chat: history?.chat,
@@ -650,13 +731,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 data: { messageId: context.message.id, userId: context.message.userId },
               },
             };
-            return await this.executeRunner(
-              state,
-              message,
-              context.responder,
-              context.platform,
-              await this.admittedSessionLink(input, state.address, state.sessionKey),
-            );
+            return await this.executeRunner(state, message, context.responder, context.platform, {
+              viewLink: await this.admittedSessionLink(input, state.address, state.sessionKey),
+              attachBytes: publicFileReceipt(this, input)
+                ? this.options.attachBytes?.bind(undefined, input)
+                : undefined,
+            });
           } finally {
             await context.responder.setWorking(false);
           }
@@ -881,7 +961,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     message: ConversationMessage,
     responder: ReplyPort,
     platform: RunSessionOptions["context"]["platform"],
-    viewLink?: () => string,
+    { viewLink, attachBytes }: RunnerPresentation = {},
   ) {
     let live = true;
     const duringTurn =
@@ -898,6 +978,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         }
       : undefined;
     const sink = {
+      attachmentRefused: responder.attachmentRefused,
       eventSessionLink: message.id.startsWith("event:") ? link : undefined,
       showsPartialAnswer: responder.showsPartialAnswer,
       respond: duringTurn(responder.respond),
@@ -910,10 +991,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           }),
       ),
       respondDiagnostic: duringTurn(responder.respondDiagnostic),
-      attachBytes: duringTurn((content: Uint8Array, filename: string, title?: string) =>
-        withTurnAttachment(content, filename, (path) =>
-          duringTurn(responder.uploadFile)(path, title),
-        ),
+      attachBytes: duringTurn(
+        attachBytes ??
+          (async () => {
+            throw Error("No admitted file destination");
+          }),
       ),
       react: responder.react ? duringTurn(responder.react) : undefined,
     };

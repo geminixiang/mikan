@@ -15,6 +15,20 @@ interface ActiveReceipt {
   cleanup: Set<() => Promise<void>>;
 }
 const issued = new WeakMap<object, ActiveReceipt>();
+type Projection = ReturnType<ReceiptRun["workspaceProjection"]>;
+interface ComputerAdmission {
+  person: Person;
+  office: string;
+  verify(): Promise<boolean>;
+}
+const computerAdmissions = new WeakMap<
+  object,
+  { journal: Journal; admission: ComputerAdmission }
+>();
+export function verifiedComputerAdmission(journal: Journal, projection: object) {
+  const item = computerAdmissions.get(projection);
+  return item?.journal === journal ? item.admission : undefined;
+}
 interface CurrentEngineInvocation {
   onInvocationEnd(close: () => Promise<void>): void;
   currentOccurrence(): object | undefined;
@@ -88,12 +102,48 @@ export function privateReceiptSelections<Result>(
   });
 }
 
+type FailureReason = Parameters<Work["recordPersonalFailure"]>[0];
+const personalNotices = {
+  confirmed:
+    "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
+  unknown: "Check the provider state or ask the operator to reconcile the action before retrying.",
+  blocked: "Ask the operator about this action or try a supported action.",
+  absent: "Link the service with /pi-login in your verified DM, then make a new request.",
+  invalid: "Narrow the request and send it again with valid, smaller input.",
+  stale: "The action did not start. Send a new request if you still want it.",
+};
+
+function personalFailureNotice(work: Work) {
+  const reason = work.personalFailure();
+  return reason && personalNotices[reason === "claimed" ? "unknown" : reason];
+}
+function terminalPersonalOutput(work: Work) {
+  const reason = work.personalFailure();
+  if (!reason) return;
+  if (reason === "claimed") {
+    work.recordPersonalFailure("blocked");
+    return personalOutput(personalNotices.blocked);
+  }
+  return personalOutput(personalNotices[reason]);
+}
+function recordFailure(work: Work, reason: FailureReason, active: boolean) {
+  if (active) work.recordPersonalFailure(reason);
+  return (active && terminalPersonalOutput(work)) || personalOutput(personalNotices[reason]);
+}
+function personalOutput(text: string) {
+  return { output: [{ type: "text" as const, text }], details: undefined };
+}
 interface SelectedActions {
+  absent?: readonly string[];
   labels: readonly string[];
   boundActions: readonly {
     label: string;
     grantGeneration: string;
-    invoke(effect: object): Promise<{ outcome: string; text: string }>;
+    invoke(effect: object): Promise<{
+      outcome: string;
+      text: string;
+      reason?: "blocked" | "stale" | "invalid";
+    }>;
   }[];
 }
 export interface PersonalInvocation extends CurrentEngineInvocation {
@@ -256,15 +306,8 @@ interface PersonalEffect {
   current(): boolean;
   claim(): boolean;
 }
-export function personalActionKernel(
-  journal: Journal,
-  engine: PersonalInvocation,
-  openJobs?: OpenJobs,
-) {
-  const selections = privateReceiptSelections<SelectedActions>(journal, engine);
-  const effects = new WeakMap<object, PersonalEffect>();
+function effectClaims(effects: WeakMap<object, PersonalEffect>) {
   return {
-    installPrivateSelection: selections.installPrivateSelection,
     readEffectGeneration(effect: object) {
       const entry = effects.get(effect);
       return entry?.current() ? entry.readGeneration() : undefined;
@@ -280,6 +323,18 @@ export function personalActionKernel(
         ? { input: e.input, signal: e.signal }
         : undefined;
     },
+  };
+}
+export function personalActionKernel(
+  journal: Journal,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+) {
+  const selections = privateReceiptSelections<SelectedActions>(journal, engine);
+  const effects = new WeakMap<object, PersonalEffect>();
+  return {
+    ...effectClaims(effects),
+    installPrivateSelection: selections.installPrivateSelection,
     tools(run: ReceiptRun): readonly ToolRegistration[] {
       const admission = issued.get(run);
       if (!admission || admission.journal !== journal || !run.current()) return [];
@@ -292,23 +347,41 @@ export function personalActionKernel(
               description: "description" in parameters ? parameters.description : id,
               parameters,
               execute: async (args, _api, { abortSignal: signal }) => {
-                const denied = {
-                  output: [{ type: "text" as const, text: "Personal action unavailable" }],
-                  details: undefined,
-                };
                 const input = canonicalActionInput(id, args);
                 const occurrence = engine.currentOccurrence(),
                   task = engine.currentTask();
-                const current = () =>
-                  !signal?.aborted &&
+                const active = () =>
                   issued.get(run) === admission &&
                   run.current() &&
                   engine.currentOccurrence() === occurrence &&
                   engine.currentTask() === task;
-                if (!input || !occurrence || task === undefined || !current()) return denied;
-                const selected = await selections.select(run);
+                const current = () => active() && !signal?.aborted;
+                const proof = await engine.proof();
+                if (
+                  !occurrence ||
+                  task === undefined ||
+                  !active() ||
+                  proof?.occurrence !== occurrence ||
+                  proof.workId !== run.workId ||
+                  !run.engineMatches(proof.instance, proof.conversation)
+                )
+                  return personalOutput("Personal action unavailable");
+                const fail = (reason: FailureReason) =>
+                  recordFailure(admission.work, reason, active());
+                const terminal = terminalPersonalOutput(admission.work);
+                if (terminal) return terminal;
+                if (!current()) return fail("stale");
+                if (!input) return fail("invalid");
+                const selected = await selections.select(run).catch(() => undefined);
+                const concurrentFailure = terminalPersonalOutput(admission.work);
+                if (concurrentFailure) return concurrentFailure;
+                if (!current()) return fail("stale");
+                if (!selected) return fail("blocked");
                 const matches = selected.boundActions.filter((a) => a.label === id);
-                if (matches.length !== 1 || !current()) return denied;
+                if (matches.length !== 1)
+                  return fail(
+                    "absent" in selected && selected.absent?.includes(id) ? "absent" : "blocked",
+                  );
                 const action = matches[0]!;
                 const receipt = admission.work.stagePersonalOperation(
                   task,
@@ -316,13 +389,7 @@ export function personalActionKernel(
                   action.grantGeneration,
                   JSON.stringify(input),
                 );
-                if (!receipt)
-                  return {
-                    output: [
-                      { type: "text", text: "Prior dispatch may have occurred; not retrying" },
-                    ],
-                    details: undefined,
-                  };
+                if (!receipt) return fail("unknown");
                 const effect = Object.freeze({});
                 effects.set(effect, {
                   run,
@@ -335,8 +402,16 @@ export function personalActionKernel(
                 });
                 try {
                   const result = await action.invoke(effect);
-                  if (result.outcome === "ok" && current()) receipt.acknowledge();
-                  return { output: [{ type: "text", text: result.text }], details: undefined };
+                  if (result.outcome === "denied" && active()) {
+                    const reason = result.reason ?? "blocked";
+                    receipt.refuse(reason);
+                    return terminalPersonalOutput(admission.work) ?? fail("unknown");
+                  }
+                  if (result.outcome !== "ok") return fail("unknown");
+                  if (!current() || !receipt.acknowledge()) return fail("unknown");
+                  return personalOutput(result.text);
+                } catch {
+                  return fail("unknown");
                 } finally {
                   effects.delete(effect);
                 }
@@ -350,6 +425,7 @@ export function personalActionKernel(
 }
 
 interface AdmittedReceipt {
+  native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
   journal: Journal;
   work: Work;
   owner: Person;
@@ -361,6 +437,7 @@ interface AdmittedReceipt {
   consume: LiveReceiptOptions<unknown, unknown>["consume"];
 }
 async function consumeReceipt({
+  native,
   journal,
   work,
   owner,
@@ -370,11 +447,35 @@ async function consumeReceipt({
   consume,
 }: AdmittedReceipt) {
   return work.withOffice(async (scope) => {
+    let projection: Projection | undefined;
+    const admission =
+      native && native.platform === owner.platform && native.installation === owner.installation
+        ? Object.freeze({
+            person: owner,
+            office: work.anchor.privateOfficeId,
+            verify: async () =>
+              (
+                await native.locate(
+                  work.anchor.privateOfficeId,
+                  work.anchor.replyThreadId,
+                  work.anchor.occurrenceId,
+                )
+              )?.peer === owner.user,
+          })
+        : undefined;
     const run: ReceiptRun = Object.freeze({
+      attachBytes: work.attachBytes,
       chat: scope.chat,
       sessionStorage: scope.sessionStorage,
       officeView: scope.officeView,
-      workspaceProjection: scope.workspaceProjection,
+      workspaceProjection() {
+        const handle = scope.workspaceProjection();
+        if (admission && issued.has(run) && work.current()) {
+          projection = handle;
+          computerAdmissions.set(handle, { journal, admission });
+        }
+        return handle;
+      },
       slackBlockKitStore: scope.slackBlockKitStore,
       platform: work.anchor.platform,
       conversationId: work.anchor.privateOfficeId,
@@ -417,13 +518,14 @@ async function consumeReceipt({
     try {
       return await consume(input, run);
     } finally {
+      if (projection) computerAdmissions.delete(projection);
       issued.delete(run);
       await Promise.all([...cleanup].map((fn) => fn()));
     }
   });
 }
 
-import { startFailureNotice } from "./turn-start-error.js";
+import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-error.js";
 export class InterruptedReceiptExecution extends Error {}
 
 type ConnectedOutbox = ReturnType<Journal["connectOutbox"]>;
@@ -431,18 +533,25 @@ interface ExecutionDelivery {
   work: Work;
   execute(): Promise<string | undefined>;
   outbox: ConnectedOutbox;
-  reply(text: string): Promise<void>;
+  reply?: (text: string) => Promise<void>;
+  unconfirmed?: string;
 }
-async function finishExecution({ work, execute, outbox, reply }: ExecutionDelivery) {
+async function finishExecution({ work, execute, outbox, reply, unconfirmed }: ExecutionDelivery) {
   let result: string | undefined;
   try {
     result = await execute();
   } catch (error) {
-    if (!(error instanceof InterruptedReceiptExecution) && work.settle(startFailureNotice(error)))
+    if (
+      !(error instanceof InterruptedReceiptExecution) &&
+      work.settle(personalFailureNotice(work) ?? unconfirmed ?? startFailureNotice(error))
+    )
       await outbox.send(work.replyId, reply);
     throw error;
   }
-  if (result !== undefined) await work.captureAnswer();
+  const failure = personalFailureNotice(work);
+  if (failure) result = failure;
+  else if (result !== undefined) await work.captureAnswer();
+  else result = unconfirmed;
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }
 
@@ -460,12 +569,52 @@ function enqueueReceipt(admission: EnqueueReceipt) {
     await finishExecution({ work, execute: () => consumeReceipt(admission), outbox, reply });
   });
 }
+const STALE_BUTTON_HINT = "This button is no longer available. Ask me for a new proposal.";
 function occurrenceCoordinates(r: {
   office: { platform: string; conversationId: string };
   installation: string;
   occurrence: string;
 }) {
   return [r.office.platform, r.installation, r.office.conversationId, r.occurrence] as const;
+}
+function frozenInput(text: string, files: ReceiptInput["attachments"]): ReceiptInput {
+  return Object.freeze({
+    text,
+    attachments: Object.freeze(
+      files.map(({ name, workspaceFile }) => Object.freeze({ name, workspaceFile })),
+    ),
+  });
+}
+type LiveDelivery = NonNullable<
+  ReturnType<LiveReceiptOptions<unknown, unknown>["source"]["delivery"]>
+>;
+async function admitDmInput(
+  journal: Journal,
+  anchor: Parameters<Journal["start"]>[0],
+  delivery: LiveDelivery,
+  outbox: ConnectedOutbox,
+) {
+  const { text, materialize, reply, hasAttachments } = delivery;
+  const staged = hasAttachments ? journal.start(anchor, { text, attachments: null }) : undefined;
+  if (hasAttachments && !staged) return;
+  let attachments: ReceiptInput["attachments"] | undefined;
+  try {
+    attachments = await materialize();
+  } catch (error) {
+    if (staged?.settle(incompleteAttachmentNotice)) await outbox.send(staged.replyId);
+    throw error;
+  }
+  const input = frozenInput(text, attachments ?? []);
+  const work =
+    staged ?? journal.start(anchor, input, attachments ? undefined : incompleteAttachmentNotice);
+  if (!work) return;
+  if (!attachments) {
+    if (!staged || staged.settle(incompleteAttachmentNotice))
+      await outbox.send(work.replyId, reply);
+    return;
+  }
+  if (staged && !staged.finishAttachments(input.attachments)) return;
+  return { work, input };
 }
 export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const {
@@ -481,7 +630,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   } = options;
   const outbox = journal.connectOutbox(source.recovery);
   const pending = new Set<string>();
-  const admission = { journal, consume, queue, outbox, recovered: false };
+  const admission = { journal, consume, queue, outbox, recovered: false, native: source.recovery };
   source.install(async (actual) => {
     const delivery = source.delivery(actual);
     const receipt = source.evidence(actual);
@@ -496,6 +645,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
     if (receipt.origin === "owner_action") {
       if (!receipt.click || !recoveryFor) return;
       const work = journal.consumeButton(actual);
+      if (work === "unavailable") return delivery.ephemeral?.(STALE_BUTTON_HINT);
       if (!work) return;
       const owner = causeOwner(recoveryFor(work.record).restoreCause());
       if (!owner) {
@@ -522,39 +672,29 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       owner.user !== receipt.peer
     )
       return;
-    const { text, materialize, reply, thread } = delivery;
+    const { reply, thread } = delivery;
     const coordinates = occurrenceCoordinates(receipt);
     const occurrence = JSON.stringify(coordinates);
     if (pending.has(occurrence) || journal.recorded(...coordinates)) return;
     pending.add(occurrence);
     try {
-      const attachments = await materialize();
-      const input = Object.freeze({
-        text,
-        attachments: Object.freeze(
-          attachments.map(({ name, workspaceFile }) => Object.freeze({ name, workspaceFile })),
-        ),
-      });
-      const work = journal.start(
-        {
-          platform: receipt.office.platform,
-          privateOfficeId: receipt.office.conversationId,
-          installation: receipt.installation,
-          privatePeerId: receipt.peer,
-          ownerUserId: owner.user,
-          occurrenceId: receipt.occurrence,
-          replyThreadId: thread,
-          encodedCause: persistenceFor(cause).encodeCause(),
-        },
-        input,
-      );
-      if (!work) return;
+      const anchor = {
+        platform: receipt.office.platform,
+        privateOfficeId: receipt.office.conversationId,
+        installation: receipt.installation,
+        privatePeerId: receipt.peer,
+        ownerUserId: owner.user,
+        occurrenceId: receipt.occurrence,
+        replyThreadId: thread,
+        encodedCause: persistenceFor(cause).encodeCause(),
+      };
+      const batch = await admitDmInput(journal, anchor, delivery, outbox);
+      if (!batch) return;
       enqueueReceipt({
         ...admission,
-        work,
+        ...batch,
         owner,
         sendButton: delivery.replyWithButton,
-        input,
         reply,
       });
     } finally {
@@ -577,29 +717,38 @@ function mountRegisteredWork<H, C>(
 ) {
   const native = source.recovery;
   if (!native || !recoveryFor) return outbox.retry();
-  const dispatch = (work: Work, recovered: boolean) =>
-    dispatchRegistered({
+  const lookupRetries = new Set<Work>();
+  const dispatch = async (work: Work, recovered: boolean) => {
+    if (!work.current()) return;
+    const outcome = await dispatchRegistered({
       work,
       recovered,
+      retryLookup: recovered && !!installRegisteredTick,
       native,
       restore: () => causeOwner(recoveryFor(work.record).restoreCause()),
       journal,
       consume,
       outbox,
     });
+    if (outcome === "lookup-failed" && work.current()) lookupRetries.add(work);
+  };
+  function enqueue(work: Work, recovered: boolean) {
+    let started = false;
+    queue(async function () {
+      if (arguments.length || started) return;
+      started = true;
+      await dispatch(work, recovered);
+    });
+  }
+  const claimed = journal.recover(native.platform, native.installation);
   return outbox.retry().then(async () => {
-    await Promise.all(
-      journal.recover(native.platform, native.installation).map((work) => dispatch(work, true)),
-    );
+    await Promise.all(claimed.map((work) => dispatch(work, true)));
     installRegisteredTick?.(() => {
-      for (const job of journal.acceptCompletedJobs(native)) {
-        let started = false;
-        queue(async function () {
-          if (arguments.length || started || !job.current()) return;
-          started = true;
-          await dispatch(job, false);
-        });
+      for (const work of lookupRetries) {
+        lookupRetries.delete(work);
+        if (work.current()) enqueue(work, true);
       }
+      for (const job of journal.acceptCompletedJobs(native)) enqueue(job, false);
       for (const fire of journal.acceptDueFires(native))
         queue(async function () {
           if (arguments.length) return;
@@ -615,12 +764,14 @@ interface RegisteredDispatch extends Pick<
   "work" | "recovered" | "journal" | "consume"
 > {
   native: NonNullable<LiveReceiptOptions<unknown, unknown>["source"]["recovery"]>;
+  retryLookup: boolean;
   restore(): Person | undefined;
   outbox: ConnectedOutbox;
 }
 async function dispatchRegistered({
   work,
   recovered,
+  retryLookup,
   native,
   restore,
   journal,
@@ -630,27 +781,46 @@ async function dispatchRegistered({
   const { anchor } = work;
   const registered = work.registeredInput();
   if (!recovered && !registered) throw new Error("Missing registered child input");
-  const bound = await native.locate(
-    anchor.privateOfficeId,
-    anchor.replyThreadId,
-    registered?.occurrence ?? anchor.occurrenceId,
-  );
   const owner = restore();
   if (
-    !bound ||
     !owner ||
-    bound.peer !== anchor.privatePeerId ||
-    owner.user !== bound.peer ||
+    owner.user !== anchor.ownerUserId ||
+    owner.user !== anchor.privatePeerId ||
     owner.platform !== native.platform ||
     owner.installation !== native.installation
   ) {
     work.settle();
     return;
   }
-  await finishExecution({
+  const failure = recovered && personalFailureNotice(work);
+  if (failure) {
+    if (work.settle(failure)) await outbox.send(work.replyId);
+    return;
+  }
+  const unconfirmed =
+    recovered && work.hasAttachments()
+      ? "I couldn't confirm the outcome of your file request. Do not repeat it until you've checked the original conversation and any requested actions."
+      : undefined;
+  let bound;
+  try {
+    bound = await native.locate(
+      anchor.privateOfficeId,
+      anchor.replyThreadId,
+      registered?.occurrence ?? anchor.occurrenceId,
+    );
+  } catch (error) {
+    if (retryLookup) return "lookup-failed";
+    throw error;
+  }
+  if (!work.current() || !bound || bound.peer !== anchor.privatePeerId) {
+    if (work.settle(unconfirmed) && unconfirmed) await outbox.send(work.replyId);
+    return;
+  }
+  return finishExecution({
     work,
     execute: () =>
       consumeReceipt({
+        native,
         journal,
         work,
         owner,
@@ -659,6 +829,7 @@ async function dispatchRegistered({
         consume,
       }),
     outbox,
-    reply: bound.reply,
+    unconfirmed,
+    reply: unconfirmed ? undefined : bound.reply,
   });
 }

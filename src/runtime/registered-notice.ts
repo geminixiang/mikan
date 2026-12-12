@@ -96,10 +96,7 @@ export function noticeTransportRegistry(journal: NoticeJournal, connectOffice: N
         }),
       );
     },
-    connect(
-      lookup: NoticeLookup,
-      execute: (message: ConversationMessage) => Promise<string | undefined>,
-    ) {
+    connect(lookup: NoticeLookup, execute: NoticeDeliveryOptions["execute"]) {
       return bindRegisteredNotice({
         lookup,
         bind: (actual, route) => {

@@ -7,6 +7,18 @@ interface RouterOptions<H extends object, C> extends LiveReceiptOptions<H, C> {
 function loginCommand(text: string) {
   const [verb, first, second, ...extra] = text.trim().split(/\s+/);
   if (verb !== "/login") return;
+  if (first === "confirm")
+    return {
+      command: "confirm",
+      family:
+        second &&
+        /^[a-z][a-z0-9_]*$/.test(second) &&
+        extra.length === 1 &&
+        /^[0-9a-f-]{36}$/.test(extra[0]!)
+          ? second
+          : "",
+      confirmation: extra[0],
+    };
   const command = first === "forget" ? "forget" : "enroll";
   const family = command === "forget" ? second : first;
   return {

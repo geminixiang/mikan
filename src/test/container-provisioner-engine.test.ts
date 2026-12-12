@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { runTestEngine } from "./fixtures/test-engine.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -38,7 +39,7 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
     const name = DockerContainerManager.containerName(key);
     const sandbox = new DockerContainerManager(IMAGE, {
       limits: { cpus: "1", memory: "256m" },
-      execFileImpl: promisify(execFile),
+      execFileImpl: runTestEngine,
     });
     const logs = vi.spyOn(log, "logInfo").mockImplementation(() => {});
     try {

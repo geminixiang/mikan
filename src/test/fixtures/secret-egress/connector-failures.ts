@@ -50,6 +50,7 @@ export async function connectorFailures(root: string, seeds: Seed[]) {
     const config = {
       endpoint,
       adminToken: admin,
+      issuerIdentity: "test-issuer",
       journalFiles: fixtureJournalFiles(state),
       fetch: peer,
     };
@@ -60,6 +61,7 @@ export async function connectorFailures(root: string, seeds: Seed[]) {
       work,
       deployment,
       currentGrant: () => ({
+        ownerScope: "p2:" + "a".repeat(64),
         version: "1",
         connectionIds: [ownerA.id],
         actions: [{ id: "example.read", connectionId: ownerA.id, connectionName: ownerA.alias }],

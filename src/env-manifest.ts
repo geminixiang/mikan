@@ -139,6 +139,11 @@ export const ENV_MANIFEST: readonly EnvGroup[] = [
         doc: "Default MCP endpoint used when a conversation does not declare open-connector",
       },
       {
+        name: "OPENCONNECTOR_PREFLIGHT_FD",
+        deploy: false,
+        doc: "Inherited one-shot launcher pipe containing this boot’s independently verified issuer observation",
+      },
+      {
         name: "OPENCONNECTOR_ADMIN_TOKEN",
         secret: true,
         doc: "Host-only admin token used to mint one runtime token per conversation for the default server",

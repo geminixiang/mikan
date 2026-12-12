@@ -8,13 +8,18 @@ export function isTokenId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value);
 }
 
-function readIntents(files: OwnedFileRead, endpoint: string): Map<string, string | null> {
+function readIntents(
+  files: OwnedFileRead,
+  endpoint: string,
+  issuerIdentity: string,
+): Map<string, string | null> {
   const bytes = files.read(JOURNAL_FILE);
   if (bytes === undefined) return new Map();
   const parsed: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
   if (
     !isRecord(parsed) ||
-    parsed.version !== 1 ||
+    parsed.version !== 2 ||
+    parsed.issuerIdentity !== issuerIdentity ||
     parsed.endpoint !== endpoint ||
     !isRecord(parsed.intents)
   ) {
@@ -30,10 +35,14 @@ function readIntents(files: OwnedFileRead, endpoint: string): Map<string, string
   return intents;
 }
 
-export function mintJournal(files: OwnedFileRead & OwnedFileWrite, endpoint: string) {
+export function mintJournal(
+  files: OwnedFileRead & OwnedFileWrite,
+  endpoint: string,
+  issuerIdentity: string,
+) {
   let intents: Map<string, string | null>;
   try {
-    intents = readIntents(files, endpoint);
+    intents = readIntents(files, endpoint, issuerIdentity);
   } catch {
     throw new Error("OpenConnector mint journal could not be read for this deployment");
   }
@@ -45,7 +54,14 @@ export function mintJournal(files: OwnedFileRead & OwnedFileWrite, endpoint: str
     try {
       files.writeAtomic(
         JOURNAL_FILE,
-        Buffer.from(JSON.stringify({ version: 1, endpoint, intents: Object.fromEntries(next) })),
+        Buffer.from(
+          JSON.stringify({
+            version: 2,
+            endpoint,
+            issuerIdentity,
+            intents: Object.fromEntries(next),
+          }),
+        ),
       );
       intents = next;
     } catch {

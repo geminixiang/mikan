@@ -14,6 +14,7 @@ test("Slack owner action uses the confirmed message and never falls through to p
     listeners = new Map<string, (p: SlackSocketEventArgs) => unknown>();
   const ordinaryAction = vi.fn(async () => {}),
     post = vi.fn().mockResolvedValue({ ok: true, channel: "D1", ts: "200.000001" });
+  const ephemeral = vi.fn().mockResolvedValue({ ok: true });
   const options = {
     ordinaryAction,
     socket: {
@@ -34,7 +35,7 @@ test("Slack owner action uses the confirmed message and never falls through to p
           user: { id: "owner", team_id: "acme", is_bot: false, is_app_user: false },
         }),
       },
-      chat: { postMessage: post },
+      chat: { postMessage: post, postEphemeral: ephemeral },
     },
   };
   await probe.connect(await listenSlackReceipts(options));
@@ -77,5 +78,14 @@ test("Slack owner action uses the confirmed message and never falls through to p
   await click({ ack, body: tap });
   await probe.commits.shift()!();
   expect(probe.runs).toEqual(["issue", "approve"]);
+  expect(ephemeral).not.toHaveBeenCalled();
+  await click({ ack, body: { ...tap, actions: [{ ...button, action_ts: "302.000001" }] } });
+  expect(ephemeral).toHaveBeenCalledExactlyOnceWith({
+    channel: "D1",
+    user: "owner",
+    thread_ts: undefined,
+    text: "This button is no longer available. Ask me for a new proposal.",
+  });
+  expect(probe.commits).toHaveLength(0);
   expect(ordinaryAction).not.toHaveBeenCalled();
 });

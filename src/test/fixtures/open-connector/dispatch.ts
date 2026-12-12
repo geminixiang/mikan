@@ -57,6 +57,7 @@ export function openConnectorFixture(
   independentAuth = true,
   credentials?: { admin: string; nextBearer(): string },
 ) {
+  const replies: Response[] = [];
   let count = 0;
   const accounts = [ownerA, ownerB];
   const settings: { independentAuth: boolean; output?: unknown } = { independentAuth };
@@ -82,8 +83,17 @@ export function openConnectorFixture(
     const request = new Request(target, init);
     const { pathname } = new URL(request.url);
     const bearer = request.headers.get("authorization")?.slice("Bearer ".length) ?? "";
+    if (
+      pathname === "/v1/connections" &&
+      request.method === "GET" &&
+      bearer === (credentials?.admin ?? adminToken)
+    )
+      return Response.json({ success: true, data: [], meta: {} });
+    if (pathname === "/v1/actions" || pathname.startsWith("/v1/git/"))
+      return new Response(null, { status: settings.independentAuth || tokens.size ? 401 : 200 });
     if (pathname.startsWith("/api/")) {
       if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
+      if (pathname === "/api/connections" && request.method === "GET") return Response.json([]);
       if (pathname === "/api/runtime-tokens" && request.method === "POST") {
         return Response.json(mint((await request.json()) as Policy), { status: 201 });
       }
@@ -104,6 +114,7 @@ export function openConnectorFixture(
     if (!policy && (settings.independentAuth || tokens.size))
       return new Response(null, { status: 401 });
     const rpc = (await request.json()) as Call;
+    if (policy && rpc.method === "tools/call" && replies.length) return replies.shift()!;
     if (rpc.method === "tools/list")
       return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } });
     const { actionId, connectionName, input } = rpc.params.arguments;
@@ -145,7 +156,7 @@ export function openConnectorFixture(
         (input?.echoSecrets ? [adminToken, bearer] : { principal: connection.principal }),
     });
   };
-  return { fetch, mint, dispatches, settings, accounts };
+  return { fetch, mint, dispatches, settings, accounts, replies };
 }
 
 export async function rawAction(

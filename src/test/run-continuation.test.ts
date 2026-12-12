@@ -1,3 +1,7 @@
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { connectOfficeRecords } from "../office/scope.js";
+import { slackFileSource } from "./fixtures/admitted-file-work.js";
+import { createAttachTool } from "../harness/tools/attach.js";
 import { mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +37,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function setup() {
+function setup(conversation = "C123") {
   const models = MikanModels.create({ modelsJsonPath: join(dir, "models.json") });
   const faux = fauxProvider();
   (models.models as MutableModels).setProvider(faux.provider);
@@ -41,7 +45,7 @@ function setup() {
   const office: Office = createWorkspace({
     root: join(dir, "workspace"),
     stateDir: join(dir, "state"),
-  }).office(createOfficeAddress("slack", "C123"));
+  }).office(createOfficeAddress("slack", conversation));
   const started: Array<() => void> = [];
   const toolStarted = () => new Promise<void>((resolve) => started.push(resolve));
   const slow: ToolRegistration = {
@@ -421,6 +425,90 @@ test("a run interrupted by a close continues in the same turn after reopening", 
   expect(seen.match(/long work/g)).toHaveLength(1);
   expect(session.getLastRunStats().status).toBe("completed");
   expect((await SessionStore.inspectExecution(env.office, "C123:1.000001")).open).toBe(false);
+});
+
+test("a resumed Pi task cannot upload regenerated content after a lost ACK", async () => {
+  const { office, wrap, faux } = setup("D1");
+  const key = "D1:1";
+  const { uploads: upload, listen, admit } = slackFileSource();
+  const open = () => startTurnJournal(join(dir, "files.sqlite"), connectOfficeRecords);
+  const admission = open();
+  await admit(admission);
+  admission.close();
+  upload.mockRejectedValueOnce(Error("lost ACK"));
+  let markAttempted!: () => void;
+  const attempted = new Promise<void>((resolve) => {
+    markAttempted = resolve;
+  });
+  const outcomes: string[] = [];
+  async function boot(recovered: boolean) {
+    const db = open();
+    const [receipt] = db.recover();
+    if (!receipt) throw Error("No recovered receipt");
+    db.connectOutbox((await listen()).recovery);
+    const { tool, setUploadFunction } = createAttachTool();
+    const version = recovered ? "regenerated" : "first";
+    setUploadFunction((_path, title, task) =>
+      receipt.attachBytes(Buffer.from(version), "report.txt", title, task),
+    );
+    const replayable: typeof tool = {
+      ...tool,
+      replay: "safe",
+      execute: async (args, api, ctx) => {
+        try {
+          return await tool.execute({ ...args, title: version }, api, ctx);
+        } catch (error) {
+          outcomes.push(String(error));
+          if (!recovered) {
+            markAttempted();
+            await new Promise<void>((resolve) =>
+              ctx.abortSignal?.addEventListener("abort", () => resolve(), { once: true }),
+            );
+          }
+          throw error;
+        }
+      },
+    };
+    return { db, work: receipt.anchor.workId, tools: [replayable] };
+  }
+  const call = () =>
+    fauxAssistantMessage(fauxToolCall("attach", { path: "report.txt", label: "share" }), {
+      stopReason: "toolUse",
+    });
+  let session = await SessionStore.open(office, key),
+    fixture = await boot(false);
+  try {
+    faux.setResponses([call()]);
+    const run = wrap(session)
+      .prompt("share", { tools: fixture.tools, requestId: fixture.work })
+      .catch(() => undefined);
+    await attempted;
+    await session.close();
+    await run;
+    fixture.db.close();
+    fixture = await boot(true);
+    await SessionStore.continueInterrupted(office);
+    session = await SessionStore.open(office, key);
+    let countAfterReplay: number | undefined;
+    faux.setResponses([
+      () => {
+        countAfterReplay = upload.mock.calls.length;
+        return call();
+      },
+      call(),
+      fauxAssistantMessage("done"),
+    ]);
+    await wrap(session).continueInterrupted({ tools: fixture.tools });
+    expect(outcomes).toEqual([
+      expect.stringContaining("outcome unknown"),
+      expect.stringContaining("changed on replay"),
+    ]);
+    expect(countAfterReplay).toBe(1);
+    expect(upload).toHaveBeenCalledTimes(3);
+  } finally {
+    await session.close();
+    fixture.db.close();
+  }
 });
 
 test("every interrupted run of an office continues, even when another session sends first", async () => {

@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { fileOutbox } from "../runtime/file-outbox.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,6 +63,49 @@ describe("createMikanTools bindRun", () => {
     await runTestTool(attach, { label: "share", path: "report.txt" });
 
     expect(uploaded).toEqual({ content: "hello", title: "report.txt" });
+  });
+
+  test("resumed attach cannot dispatch changed bytes after lost ACK; distinct tasks may send identical files", async () => {
+    const target = {
+      platform: "slack",
+      installation: "team",
+      office: "C1",
+      thread: null,
+      kind: "shared" as const,
+      peer: "shared",
+      occurrence: "1",
+    };
+    let outbox: ReturnType<typeof fileOutbox>;
+    const { attach, root: workspace } = boundAttachTool((bytes, name, title, task) =>
+      outbox.enqueue({ work: "work", task }, target, bytes, name, title),
+    );
+    const file = join(workspace, officeKey(address), "report.txt");
+    mkdirSync(join(workspace, officeKey(address)));
+    const upload = vi.fn(async () => {}).mockRejectedValueOnce(Error("lost ACK"));
+    function boot() {
+      const db = new DatabaseSync(join(workspace, "journal.sqlite"));
+      outbox = fileOutbox(db, () => false);
+      outbox.connect({ ...target, locateFile: async () => upload });
+      return db;
+    }
+    const invoke = (taskId: number, title: string) =>
+      runTestTool(attach, { label: "share", path: "report.txt", title }, { taskId });
+    let db = boot();
+    try {
+      writeFileSync(file, "first");
+      await expect(invoke(21, "first")).rejects.toThrow(/unknown/);
+      db.close();
+      db = boot();
+      writeFileSync(file, "regenerated");
+      await expect(invoke(21, "changed")).rejects.toThrow(/changed on replay/);
+      expect(upload).toHaveBeenCalledTimes(1);
+      await invoke(22, "changed");
+      await invoke(23, "changed");
+      await invoke(23, "changed");
+      expect(upload).toHaveBeenCalledTimes(3);
+    } finally {
+      db.close();
+    }
   });
 
   test("attach refuses paths outside the run's workspace", async () => {

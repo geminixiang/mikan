@@ -365,7 +365,8 @@ describe("AdminCommandHandler", () => {
 
 describe("LoginCommandHandler on the ordinary path", () => {
   const handler = new LoginCommandHandler();
-  const UNAVAILABLE = "Personal accounts are unavailable on this installation right now.";
+  const UNAVAILABLE =
+    "Personal accounts are unavailable. Ask the installation operator to verify the issuer before trying /login again.";
 
   test("declines unrelated commands", async () => {
     expect(await handler.tryHandle(buildContext({ commandText: "hello" }))).toBe(false);

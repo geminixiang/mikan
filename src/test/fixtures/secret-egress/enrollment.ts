@@ -52,7 +52,6 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     matchedBearer = false,
     removed = false,
     malformed = false,
-    echoKey = false,
     receivedKey = false,
     authorized = false,
     now = Date.now();
@@ -60,9 +59,20 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     admin,
     nextBearer: () => (bearer = secret("oc-runtime", "oct_")),
   });
+  let ownerScope: string | undefined;
   const issuer: typeof fetch = async (input, init) => {
     const req = new Request(input, init),
       path = new URL(req.url).pathname;
+    if (req.method === "POST" && path.startsWith("/v1/connections/"))
+      ownerScope = JSON.parse(await req.clone().text()).scope;
+    if (path === "/v1/actions" || path.startsWith("/v1/git/")) {
+      requireWitness(
+        !req.headers.has("authorization") ||
+          req.headers.get("authorization")!.startsWith("Bearer oct_invalid-"),
+        "anonymous readiness probe",
+      );
+      return oc.fetch(req);
+    }
     if (path.startsWith("/v1/") || path.startsWith("/api/"))
       requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "issuer-admin");
     if (req.url === authorization && req.method === "GET") {
@@ -70,12 +80,16 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       return new Response(null, { status: 204 });
     }
     const data = (d: object) => Response.json({ success: true, data: d });
-    if (path === "/v1/connections/sentry/connect")
+    if (
+      ["sentry", "github", "gmail", "googledrive"].some(
+        (s) => path === `/v1/connections/${s}/connect`,
+      )
+    )
       return data(
         malformed
           ? { status: state }
           : {
-              connectionRequestId: request,
+              connectionRequestId: path.includes("/sentry/") ? request : randomUUID(),
               status: "initiated",
               authorizationUrl: authorization,
               expiresAt: new Date(now + 600000).toISOString(),
@@ -95,14 +109,14 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       status: "active",
       authType: service === "sentry" ? "oauth2" : "api_key",
       providerAccountId: "owner@example.com",
+      scope: ownerScope,
     });
     if (path === `/v1/connections/by-id/${ownerA.id}`) return data(detail("sentry"));
     if (path === "/v1/connections/openai/connect/api-key") {
       const body: unknown = await req.json();
       receivedKey =
         !!body && typeof body === "object" && "apiKey" in body && body.apiKey === apiKey;
-      if (echoKey) throw Error(`issuer refused ${apiKey}`, { cause: Error(admin) });
-      return data(detail("openai"));
+      throw Error(`unexpected key creation ${apiKey}`, { cause: Error(admin) });
     }
     if (path === "/mcp" && bearer && req.headers.get("authorization") === `Bearer ${bearer}`)
       matchedBearer = true;
@@ -139,6 +153,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
           consume: async () => undefined,
         });
         kernel = await mountPersonalVault({
+          issuerIdentity: "fixture-issuer",
           issueLinkToken: issueTestLink,
           ...actions,
           ...router,
@@ -189,6 +204,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
           },
         },
       );
+      if (family.startsWith("confirm ") || family === "openai") return reply;
       if (expectDenial) {
         requireWitness(
           reply ===
@@ -227,6 +243,10 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       notices.some((t) => t.includes("owner@example.com")),
       "oauth-linked-identity",
     );
+    const approval = notices.at(-1)?.match(/confirm sentry [0-9a-f-]{36}/)?.[0];
+    requireWitness(approval, "owner confirmation prompt");
+    await link(approval);
+    requireWitness(notices.at(-1)?.startsWith("Connected to"), "owner-confirmed notice");
     requireWitness((await post(oauth)).status === 404, "replayed-page");
     const work = receipt.actual;
     const office = createWorkspace({
@@ -269,23 +289,21 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     } finally {
       await store.close();
     }
-    const api = await link("openai");
-    requireWitness((await (await fetch(api)).text()).includes('type="password"'), "api-key form");
     requireWitness(
-      (await post(api, new URLSearchParams({ apiKey }).toString())).ok && receivedKey,
-      "exact provider key",
+      (await link("openai")).includes("API-key enrollment is disabled"),
+      "no key page",
     );
-    requireWitness(notices.length >= 2, "API key linked notice");
-    echoKey = true;
+    const rejected = await link("github");
     requireWitness(
-      !(await post(await link("openai"), new URLSearchParams({ apiKey }).toString())).ok,
-      "issuer echoed key failure",
+      (await post(rejected, new URLSearchParams({ apiKey }).toString())).status === 400 &&
+        !receivedKey,
+      "unsolicited key refused locally",
     );
-    malformed = true;
-    await link("sentry", true);
-    const expired = await link("openai");
+    const expired = await link("gmail");
     now += 600001;
     requireWitness((await fetch(expired)).status === 410, "expired page");
+    malformed = true;
+    await link("googledrive", true);
   } finally {
     await kernel?.close();
     await receipt.close();

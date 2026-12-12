@@ -69,19 +69,24 @@ export function createMikanTools(
         conversationKind: message.conversationKind,
         userId,
       });
-      setUploadFunction(async (filePath, title) => {
-        const runtimePath = normalizeAttachRuntimePath(
-          filePath,
-          runtimeWorkspaceRoot,
-          posix.join(runtimeWorkspaceRoot, officeKey(address)),
-        );
-        await responder.attachBytes(
-          await readRuntimeFile(toolContext.env(), runtimePath),
-          posix.basename(runtimePath),
-          title,
-        );
+      setUploadFunction(async (filePath, title, task) => {
+        let runtimePath: string, bytes: Uint8Array;
+        try {
+          runtimePath = normalizeAttachRuntimePath(
+            filePath,
+            runtimeWorkspaceRoot,
+            posix.join(runtimeWorkspaceRoot, officeKey(address)),
+          );
+          bytes = await readRuntimeFile(toolContext.env(), runtimePath);
+        } catch (error) {
+          responder.attachmentRefused?.();
+          throw error;
+        }
+        await responder.attachBytes(bytes, posix.basename(runtimePath), title, task);
       });
-      imageTool?.setUploadFunction((content, name) => responder.attachBytes(content, name, name));
+      imageTool?.setUploadFunction((content, name, task) =>
+        responder.attachBytes(content, name, name, task),
+      );
       setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
       platform.activate({
         githubIssue: message.githubIssue,

@@ -36,11 +36,13 @@ import type {
 import { errorMessage, isRecord } from "../unknown-values.js";
 import type { DockerExecFile } from "./types.js";
 import { materializeWorkspace } from "../office/projection.js";
+import { GithubComputerProvisioning, engineEgressFormat } from "./github-provisioning.js";
 import { jobLease } from "./job-lease.js";
 import { helperMount } from "./helper.js";
 import { containerEngine } from "./engine.js";
 
 export class DockerContainerManager {
+  private readonly github?: GithubComputerProvisioning;
   private state = new Map<string, ContainerState>();
   private inflight = new Map<string, Promise<string>>();
   private keyQueues = new Map<string, Promise<unknown>>();
@@ -65,6 +67,18 @@ export class DockerContainerManager {
     options: DockerContainerManagerOptions = {},
   ) {
     this.limits = options.limits;
+    this.github =
+      options.githubEgress &&
+      new GithubComputerProvisioning(options.githubEgress, async (key) =>
+        (
+          await this.run([
+            "inspect",
+            "-f",
+            engineEgressFormat,
+            DockerContainerManager.containerName(key),
+          ])
+        ).stdout.trim(),
+      );
     this.execFileImpl = options.execFileImpl ?? execFileAsync;
     this.configuredEngine = options.engine;
     this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -132,6 +146,8 @@ export class DockerContainerManager {
   }
 
   async provision(containerKey: string, options: ProvisionOptions = {}): Promise<string> {
+    if (this.github)
+      return this.serialize(containerKey, () => this.provisionInner(containerKey, options));
     const existing = this.inflight.get(containerKey);
     if (existing) return existing;
 
@@ -148,27 +164,37 @@ export class DockerContainerManager {
     const containerName = DockerContainerManager.containerName(containerKey);
     const mounts = options.mounts ?? [];
     const snapshot = await this.inspectContainer(containerName);
+    const owner = this.github?.owner(containerKey, options);
+    let created: string | undefined;
 
     try {
       const drift = snapshot ? await this.runtimeDrift(containerKey, snapshot, mounts) : undefined;
-      if (snapshot && drift) {
+      if (snapshot && (drift || (await this.github?.changed(containerKey, owner)))) {
+        await this.github?.retire(containerKey);
         log.logInfo(`Container ${containerName} is out of date (${drift}); replacing container`);
         const leftBehind = await this.imageLeftBehind(snapshot);
-        await this.replaceContainer(containerKey, containerName, mounts, options);
+        created = await this.replaceContainer(containerKey, containerName, mounts, options);
         log.logInfo(`Container ${containerName} replaced from image ${this.image}`);
         if (leftBehind) await this.removeImageIfUnused(leftBehind);
       } else if (snapshot && !snapshot.running) {
         await this.run(["start", containerName]);
         log.logInfo(`Container ${containerName} started`);
       } else if (!snapshot) {
-        await this.runContainer(containerKey, containerName, mounts, options);
+        await this.github?.retire(containerKey);
+        created = await this.runContainer(containerKey, containerName, mounts, options);
         log.logInfo(`Container ${containerName} created`);
       }
     } catch (err) {
+      await this.github?.retire(containerKey);
       this.state.delete(containerKey);
       throw err;
     }
 
+    if (created && owner && this.github) {
+      if (this.github.owner(containerKey, options) !== owner)
+        throw new Error("DM owner changed during provisioning");
+      await this.github.attach(containerKey, created, owner);
+    }
     this.setState(containerKey, "running");
     await this.applyResourceLimits(containerKey);
     return containerName;
@@ -218,6 +244,7 @@ export class DockerContainerManager {
   }
 
   private async stopInner(containerKey: string): Promise<void> {
+    await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     try {
       await this.run(["stop", containerName]);
@@ -234,6 +261,7 @@ export class DockerContainerManager {
   }
 
   private async removeInner(containerKey: string): Promise<void> {
+    await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     const networkName = DockerContainerManager.networkName(containerKey);
 
@@ -270,6 +298,7 @@ export class DockerContainerManager {
   }
 
   async reconcile(workspaceRoot: string): Promise<void> {
+    await this.github?.reset();
     const names = await this.listContainerNamesByLabel();
     this.state.clear();
 
@@ -316,7 +345,7 @@ export class DockerContainerManager {
     containerName: string,
     mounts: ContainerMount[],
     options: ProvisionOptions,
-  ): Promise<void> {
+  ): Promise<string> {
     const networkName = await this.ensureNetwork(containerKey);
     log.logInfo(`Creating container ${containerName} from image ${this.image}`);
     const labels = [
@@ -344,7 +373,7 @@ export class DockerContainerManager {
       "--label",
       `${DockerContainerManager.IMAGE_ID_LABEL_KEY}=${await this.pulledImageId()}`,
     );
-    await this.run([
+    const launched = await this.run([
       "run",
       "-d",
       "--name",
@@ -359,6 +388,18 @@ export class DockerContainerManager {
       "1024",
       "--env",
       `TZ=${this.timeZone}`,
+      ...(this.github?.owner(containerKey, options)
+        ? [
+            "--env",
+            "MIKAN_GITHUB_COMPUTER=1",
+            "--env",
+            "GIT_CONFIG_COUNT=1",
+            "--env",
+            "GIT_CONFIG_KEY_0=http.https://github.com.proxy",
+            "--env",
+            "GIT_CONFIG_VALUE_0=http://127.0.0.1:17443",
+          ]
+        : []),
       ...labels,
       ...this.resourceLimitArgs(this.effectiveLimits(containerKey)),
       ...this.mountArgs([...mounts, helperMount]),
@@ -367,6 +408,7 @@ export class DockerContainerManager {
       "infinity",
     ]);
     await this.assertMountsUsable(containerName, mounts);
+    return launched.stdout.trim();
   }
 
   private async assertMountsUsable(containerName: string, mounts: ContainerMount[]): Promise<void> {
@@ -572,14 +614,14 @@ export class DockerContainerManager {
     containerName: string,
     mounts: ContainerMount[],
     options: ProvisionOptions,
-  ): Promise<void> {
+  ): Promise<string> {
     const removed = await this.forceRemoveContainer(
       containerName,
       `Container ${containerName} removed for replacement`,
       `Failed to remove container ${containerName} for replacement`,
     );
     if (!removed) throw new Error(`Failed to remove container ${containerName} for replacement`);
-    await this.runContainer(containerKey, containerName, mounts, options);
+    return this.runContainer(containerKey, containerName, mounts, options);
   }
 
   private async ensureNetwork(containerKey: string): Promise<string> {

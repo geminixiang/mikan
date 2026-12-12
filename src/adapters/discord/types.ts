@@ -88,6 +88,7 @@ export interface DiscordButtonInteraction extends DiscordIncomingInteraction {
   message: { id: string; channelId: string; author: Pick<User, "id"> };
   inGuild(): boolean;
   deferUpdate(): Promise<unknown>;
+  followUp(options: DiscordReplyOptions): Promise<unknown>;
 }
 export interface DiscordIncomingInteraction {
   isButton?(): this is DiscordButtonInteraction;
