@@ -217,6 +217,24 @@ describe("PiAgentWrapper.run", () => {
       await binding.dispose();
     }
   });
+  test("a retired react schema cannot change the next native prompt", async () => {
+    const prompt = vi.spyOn(MikanAgentSession.prototype, "prompt");
+    const { runner, faux } = await createTestRunner();
+    const schemaAt = (i: number) =>
+      prompt.mock.calls[i]![1]!.tools!.find((tool) => tool.name === "react")!.parameters;
+    try {
+      faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+      await runner.run(makeMessage(), makeResponder(), platform);
+      const retired = schemaAt(0),
+        expected = structuredClone(retired);
+      Reflect.set(retired, "additionalProperties", { type: "null" });
+      Reflect.set(Reflect.get(retired, "properties").emoji, "description", "retired turn");
+      await runner.run(makeMessage({ id: "second" }), makeResponder(), platform);
+      expect(schemaAt(1)).toEqual(expected);
+    } finally {
+      await runner.dispose();
+    }
+  });
   test("Pi receives a distinct immutable tool set per submission; retained tools cannot run in a later prompt", async () => {
     const prompt = vi.spyOn(MikanAgentSession.prototype, "prompt");
     const { runner, faux } = await createTestRunner();

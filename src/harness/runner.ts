@@ -369,17 +369,27 @@ async function publishRunLifecycle<T>(
   }
 }
 
+function freezeToolMetadata<T extends object>(value: T): T {
+  Object.freeze(value);
+  for (const child of Object.values(value))
+    if (child && typeof child === "object" && !Object.isFrozen(child)) freezeToolMetadata(child);
+  return value;
+}
+
 function bindSubmissionTools(registrations: readonly ToolRegistration[], current: () => boolean) {
   return Object.freeze(
-    registrations.map((tool) =>
-      Object.freeze({
-        ...tool,
-        execute: async (...args: Parameters<typeof tool.execute>) => {
+    registrations.map((tool) => {
+      const { execute, prepareArguments, cancel, ...metadata } = tool;
+      return Object.freeze({
+        ...freezeToolMetadata(structuredClone(metadata)),
+        prepareArguments,
+        cancel,
+        execute: async (...args: Parameters<typeof execute>) => {
           if (!current()) throw new Error("Turn tool registration retired");
-          return tool.execute(...args);
+          return execute.apply(tool, args);
         },
-      }),
-    ),
+      });
+    }),
   );
 }
 
