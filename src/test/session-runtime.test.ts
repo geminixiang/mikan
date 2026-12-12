@@ -547,6 +547,56 @@ describe("ConversationRuntime lifecycle", () => {
     );
   });
 
+  test("idle stop acknowledgement is delivered without writing Office history", async () => {
+    const transport = { ...bot, logBotResponse: vi.fn() };
+    await makeRuntime({}).handleStop(testAddress, "C123", transport);
+    expect(transport.postMessage).toHaveBeenCalledWith(
+      "C123",
+      expect.stringContaining("Nothing running."),
+    );
+    expect(transport.logBotResponse).not.toHaveBeenCalled();
+  });
+
+  test.each(["stop", "force stop"])(
+    "%s delivers Stopped without writing it to Office history",
+    async (mode) => {
+      const runner = fakeRunner();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.mocked(runner.run).mockImplementation(async () => {
+        await gate;
+        return { stopReason: "aborted" };
+      });
+      const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+      const transport = { ...bot, logBotResponse: vi.fn() };
+      const { event, context } = makeEventAndContext("1000.3");
+      const run = runtime.handleEvent(event, transport, context);
+      await vi.waitFor(() => expect(runner.run).toHaveBeenCalledOnce());
+      const stop =
+        mode === "stop"
+          ? runtime.handleStop(testAddress, "C123", transport)
+          : runtime.forceStop(testAddress, "C123");
+      release();
+      await Promise.all([run, stop]);
+      if (mode === "stop")
+        expect(transport.updateMessage).toHaveBeenCalledWith(
+          "C123",
+          "TS",
+          expect.stringContaining("Stopped."),
+        );
+      else
+        expect(transport.postMessage).toHaveBeenCalledWith(
+          "C123",
+          expect.stringContaining("Stopped."),
+        );
+      expect(
+        transport.logBotResponse.mock.calls.some(([, text]) => text.includes("Stopped.")),
+      ).toBe(false);
+    },
+  );
+
   test("force stop keeps a session running until its run settles", async () => {
     const { models, faux } = createFauxModels();
     const runtime = makeRuntime({ models });

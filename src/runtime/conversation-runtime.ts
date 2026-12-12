@@ -86,11 +86,8 @@ async function postAbortNotice(
   if (state.stopNoticeOwned) return;
   const thread = threadSuffixOf(state.sessionKey) ?? undefined;
   const text = formatStopped(bot);
-  const ts =
-    thread && bot.postInThread
-      ? await bot.postInThread(conversationId, thread, text)
-      : await bot.postMessage(conversationId, text);
-  bot.logBotResponse?.(conversationId, text, ts, thread);
+  if (thread && bot.postInThread) await bot.postInThread(conversationId, thread, text);
+  else await bot.postMessage(conversationId, text);
 }
 
 async function collectedReply(runner: ConversationState["runner"], message: ConversationMessage) {
@@ -372,14 +369,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     replyThreadTs?: string,
   ): Promise<void> {
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-    const post = async (text: string) => {
-      const ts =
-        replyThreadTs && bot.postInThread
-          ? await bot.postInThread(address.conversationId, replyThreadTs, text)
-          : await bot.postMessage(address.conversationId, text);
-      bot.logBotResponse?.(address.conversationId, text, ts, replyThreadTs);
-      return ts;
-    };
+    const post = (text: string) =>
+      replyThreadTs && bot.postInThread
+        ? bot.postInThread(address.conversationId, replyThreadTs, text)
+        : bot.postMessage(address.conversationId, text);
     const state = this.sessions.get(address, sessionKey);
     if (!state?.running) {
       await post(formatNothingRunning(bot));
@@ -389,11 +382,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     state.stopNoticeOwned = true;
     requestStop(state);
     try {
-      const ts = await post(formatStopping(bot));
+      const stoppingText = formatStopping(bot);
+      const ts = await post(stoppingText);
+      bot.logBotResponse?.(address.conversationId, stoppingText, ts, replyThreadTs);
       await settlement;
       const stoppedText = formatStopped(bot);
       await bot.updateMessage(address.conversationId, ts, stoppedText);
-      bot.logBotResponse?.(address.conversationId, stoppedText, ts, replyThreadTs);
     } finally {
       state.stopNoticeOwned = false;
     }

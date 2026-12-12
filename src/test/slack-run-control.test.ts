@@ -604,7 +604,7 @@ test("slow stop acknowledgement is finalized even when the run settles before it
   );
 });
 
-test("stop notice lands in log.jsonl so history search finds why a run ended", async () => {
+test("thread stop updates the platform acknowledgement without recording Stopped in Office history", async () => {
   faux.setResponses([callHold()]);
   await startRun(THREAD);
   const office = workspace.office(createOfficeAddress("slack", "D123"));
@@ -623,8 +623,14 @@ test("stop notice lands in log.jsonl so history search finds why a run ended", a
   const stopped = entries.filter(
     (e) => e.user === "bot" && typeof e.text === "string" && e.text.includes("Stopped"),
   );
-  expect(stopped).toHaveLength(1);
-  expect(stopped[0]?.threadTs).toBe(THREAD);
+  const stopping = entries.find((e) => e.user === "bot" && e.text?.includes("Stopping"));
+  expect(stopping?.threadTs).toBe(THREAD);
+  expect(bot.updateMessage).toHaveBeenCalledWith(
+    "D123",
+    stopping.ts,
+    expect.stringContaining("Stopped"),
+  );
+  expect(stopped).toHaveLength(0);
 });
 
 test("stop during final presentation settles its acknowledgement even after Pi completed", async () => {
