@@ -1,10 +1,4 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { SessionStore } from "../../../sessions/session-store.js";
-import type {
-  SessionCompactionEntry,
-  SessionEntry,
-  SessionMessageEntry,
-} from "../../../sessions/types.js";
 import type { SessionViewItem, SessionViewModel, SessionViewToken } from "./types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import MarkdownIt from "markdown-it";
@@ -44,7 +38,6 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
       ) => Pick<SessionViewTokenCreateOptions, "office" | "sessionKey"> | undefined,
     ) => (actual: SessionViewToken) => {
       current(): Promise<boolean>;
-      inspect(): ReturnType<typeof SessionStore.inspect>;
       inspectSession: SessionViewToken["inspectSession"];
     },
   ) {
@@ -73,12 +66,6 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
       sessionKey: options.sessionKey,
       inspectSession: (...args) => viewer.inspectSession(...args),
       current: async () => valid() && (await viewer.current()) && valid(),
-      load: async () => {
-        if (!valid()) throw new Error("Expired viewer");
-        const snapshot = await viewer.inspect();
-        if (!snapshot || !valid()) throw new Error("Session no longer available");
-        return loadSessionViewModel(snapshot, sessionKey);
-      },
     });
     this.#origins.set(record, Object.freeze({ office, sessionKey }));
     const viewer = this.#bind(record);
@@ -106,16 +93,9 @@ markdown.renderer.rules.link_open = (...args: Parameters<LinkOpenRule>) => {
 
 type SessionStreamEvent =
   | { type: "status"; running: boolean }
-  | { type: "user"; html: string }
-  | { type: "assistant"; html: string }
-  | { type: "assistant_remove" }
-  | { type: "assistant_done" }
-  | { type: "tool"; html: string }
-  | { type: "system"; html: string }
   | {
       type: "refresh";
       timelineHtml: string;
-      updatedAt: string;
       entryCount: number;
       running: boolean;
     }
@@ -183,7 +163,7 @@ export async function handleSessionViewRequest(
   const { activeSessionKey, entry } = target;
 
   try {
-    const model = await entry.load();
+    const model = await loadSessionViewModel(entry);
     const displayedSessionKey = activeSessionKey;
     const isRunning =
       interactive?.handler.isRunning(
@@ -291,8 +271,6 @@ function renderSessionPage(options: {
         <p class="eyebrow">Session</p>
         <h2 class="page-title">${esc(model.title)}</h2>
         <p class="page-desc">
-          <span>Created ${esc(formatDate(model.createdAt))}</span> ·
-          <span>Updated <strong data-session-updated>${esc(formatDate(model.updatedAt))}</strong></span> ·
           <span><strong data-session-entries>${esc(String(model.entryCount))}</strong> entries</span>
         </p>
       </div>
@@ -303,7 +281,6 @@ function renderSessionPage(options: {
     </header>
 
     <div class="session-detail-row">
-      <span class="session-detail"><span class="session-detail-label">Session</span><code>${esc(model.sessionId.slice(0, 8))}</code></span>
       <span class="session-detail"><span class="session-detail-label">Session</span><code>${esc(model.sessionKey)}</code></span>
       <span class="session-detail"><span class="session-detail-label">Expires</span><span>${esc(formatDate(new Date(expiresAt).toISOString()))}</span></span>
     </div>
@@ -441,51 +418,6 @@ function renderMarkdownBlock(text: string, variant: "user" | "assistant"): strin
   return `<div class="msg-body markdown-body markdown-${variant}">${markdown.render(text)}</div>`;
 }
 
-function renderLiveUserMessage(text: string, userName: string): string {
-  const initial = esc(userName.slice(0, 2).toUpperCase());
-  return `<div class="msg-row msg-user copy-host" data-live-item>
-  <div class="msg-main user-main">
-    <div class="user-bubble">
-      ${renderMarkdownBlock(text, "user")}
-    </div>
-    ${renderCopyButton()}
-  </div>
-  <div class="msg-avatar user-avatar" title="${esc(userName)}">${initial}</div>
-</div>`;
-}
-
-function renderLiveAssistantMessage(text: string): string {
-  return `<div class="msg-row msg-assistant copy-host" data-live-assistant>
-  <div class="msg-avatar asst-avatar" aria-hidden="true">A</div>
-  <div class="msg-main asst-main">
-    <div class="asst-card">
-      ${renderMarkdownBlock(text, "assistant")}
-    </div>
-    ${renderCopyButton()}
-  </div>
-</div>`;
-}
-
-function renderLiveToolResult(result: {
-  toolName: string;
-  result: string;
-  isError: boolean;
-}): string {
-  const toneClass = result.isError ? " tone-err" : " tone-ok";
-  return `<div class="tool-block" data-live-item>
-  <div class="tool-header">
-    <span class="tool-icon"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 2L5 5.5 1.5 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 9h2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-    <span class="tool-name">${esc(result.toolName)}</span>
-  </div>
-  <pre class="tool-output${toneClass}">${esc(result.result)}</pre>
-</div>`;
-}
-
-function renderLiveSystemEvent(text: string, tone: "default" | "err" = "default"): string {
-  const cls = tone === "err" ? " system-event-err" : "";
-  return `<div class="system-event${cls}" data-live-item><span class="event-dot"></span><span class="event-text">${esc(text)}</span></div>`;
-}
-
 async function handleSessionStreamRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -543,11 +475,10 @@ async function handleSessionStreamRequest(
   };
   const unsubscribe = sessionViewStreamHub.subscribe(streamKey, send);
   const liveRun = createLiveRunProjection(send, async () => {
-    const model = await entry.load();
+    const model = await loadSessionViewModel(entry);
     return {
       type: "refresh",
       timelineHtml: renderTimelineItems(model.items),
-      updatedAt: formatDate(model.updatedAt),
       entryCount: model.entryCount,
       running: false,
     };
@@ -688,7 +619,7 @@ async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Pr
     });
     sessionViewStreamHub.publish(streamKey, {
       type: "error",
-      message: errorMessage(error),
+      message: "Session message failed",
     });
     sessionViewStreamHub.publish(streamKey, { type: "status", running: false });
   });
@@ -715,57 +646,12 @@ function createLiveRunProjection(
   send: (event: SessionStreamEvent) => void,
   refresh: () => Promise<SessionStreamEvent>,
 ): RunEventListener {
-  let answer = "";
   return (event) => {
-    switch (event.type) {
-      case "run_started":
-        answer = "";
-        send({ type: "status", running: true });
-        send({ type: "user", html: renderLiveUserMessage(event.text, event.userName) });
-        return;
-      case "tool_ended":
-        send({
-          type: "tool",
-          html: renderLiveToolResult({
-            toolName: event.toolName,
-            result: event.resultText,
-            isError: event.isError,
-          }),
-        });
-        return;
-      case "assistant_delta":
-        answer += event.delta;
-        send({ type: "assistant", html: renderLiveAssistantMessage(answer) });
-        return;
-      case "assistant_message":
-        answer = "";
-        send({ type: "assistant_done" });
-        return;
-      case "compaction_started":
-        send({ type: "system", html: renderLiveSystemEvent("Compacting context…") });
-        return;
-      case "retry_started":
-        send({
-          type: "system",
-          html: renderLiveSystemEvent(`Retrying (${event.attempt}/${event.maxAttempts})…`),
-        });
-        return;
-      case "budget_exceeded":
-        send({
-          type: "system",
-          html: renderLiveSystemEvent(`Stopped: run budget exceeded (${event.reason})`, "err"),
-        });
-        return;
-      case "run_ended":
-        void refresh()
-          .then(send)
-          .catch((error) => send({ type: "error", message: errorMessage(error) }));
-        return;
-      case "tool_started":
-        return;
-      default:
-        event satisfies never;
-    }
+    if (event.type === "run_started") send({ type: "status", running: true });
+    if (event.type === "run_ended")
+      void refresh()
+        .then(send)
+        .catch(() => send({ type: "error", message: "Session no longer available" }));
   };
 }
 
@@ -797,12 +683,10 @@ const sessionViewScript = `
     const timelineList = document.querySelector('[data-timeline-list]');
     const jumpLatestBtn = document.querySelector('[data-jump-latest]');
     const statusEl = document.querySelector('[data-session-status]');
-    const updatedEl = document.querySelector('[data-session-updated]');
     const entriesEl = document.querySelector('[data-session-entries]');
     const composerStatus = form?.querySelector('[data-composer-status]');
     const textarea = form?.querySelector('textarea[name="text"]');
     const submitButton = form?.querySelector('button[type="submit"]');
-    let liveAssistant = null;
     let running = document.body.dataset.sessionRunning === 'true';
 
     const isNearMessagingBottom = () => window.innerHeight + window.scrollY >= document.body.offsetHeight - 120;
@@ -893,35 +777,8 @@ const sessionViewScript = `
             setRunning(Boolean(payload.running));
             if (payload.running && composerStatus) composerStatus.textContent = 'Thinking…';
             break;
-          case 'user':
-          case 'tool':
-          case 'system': {
-            timelineList?.insertAdjacentHTML('beforeend', payload.html);
-            updateFollowState();
-            break;
-          }
-          case 'assistant': {
-            if (!liveAssistant || !liveAssistant.isConnected) {
-              timelineList?.insertAdjacentHTML('beforeend', payload.html);
-              liveAssistant = timelineList?.querySelector('[data-live-assistant]:last-of-type') || null;
-            } else {
-              liveAssistant.outerHTML = payload.html;
-              liveAssistant = timelineList?.querySelector('[data-live-assistant]:last-of-type') || null;
-            }
-            updateFollowState();
-            break;
-          }
-          case 'assistant_remove':
-            if (liveAssistant?.isConnected) liveAssistant.remove();
-            liveAssistant = null;
-            break;
-          case 'assistant_done':
-            liveAssistant = null;
-            break;
           case 'refresh':
             if (timelineList) timelineList.innerHTML = payload.timelineHtml;
-            liveAssistant = null;
-            if (updatedEl) updatedEl.textContent = payload.updatedAt;
             if (entriesEl) entriesEl.textContent = String(payload.entryCount);
             setRunning(Boolean(payload.running));
             if (composerStatus) composerStatus.textContent = '';
@@ -1810,204 +1667,13 @@ const sessionViewStyles = `
   }
 `;
 
-function entryIsoTime(entry: SessionEntry | undefined): string | undefined {
-  if (!entry || typeof entry.timestamp !== "number" || !Number.isFinite(entry.timestamp)) {
-    return undefined;
-  }
-  return new Date(entry.timestamp).toISOString();
-}
-
-export async function loadSessionViewModel(
-  sm: Awaited<ReturnType<typeof SessionStore.inspect>>,
-  sessionKey: string,
-): Promise<SessionViewModel> {
-  if (!sm) throw new Error(`Session not found: ${sessionKey}`);
-  const header = sm.getHeader();
-  const entries = await sm.getEntries();
-  const updatedAt = entryIsoTime(entries.at(-1)) ?? new Date(header.createdAt).toISOString();
-  const title = (await sm.getSessionName()) || `Session ${header.id.slice(0, 8)}`;
-
-  const items = entries.flatMap((entry) => {
-    const item = mapEntryToItem(entry);
-    return item ? [item] : [];
-  });
-
+export async function loadSessionViewModel(token: SessionViewToken): Promise<SessionViewModel> {
+  const lines = await token.inspectSession({ offset: 0, limit: Number.MAX_SAFE_INTEGER });
+  const titles = { user: "User", assistant: "Assistant", tool: "Tool result", system: "System" };
   return {
-    sessionId: header.id,
-    sessionKey,
-    title,
-    createdAt: new Date(header.createdAt).toISOString(),
-    updatedAt,
-    entryCount: entries.length,
-    items,
+    sessionKey: token.sessionKey,
+    title: "Session",
+    entryCount: lines.length,
+    items: lines.map(({ kind, text }) => ({ kind, title: titles[kind], body: text })),
   };
-}
-
-function mapEntryToItem(entry: SessionEntry): SessionViewItem | null {
-  switch (entry.type) {
-    case "message":
-      return mapMessageEntry(entry);
-    case "compaction":
-      return mapCompactionEntry(entry);
-    case "custom":
-      return {
-        kind: "system",
-        title: `Custom data · ${entry.customType}`,
-        body: entry.data === undefined ? "(no data)" : JSON.stringify(entry.data, null, 2),
-        meta: entryIsoTime(entry) ?? "",
-        tone: "muted",
-      };
-    default:
-      return null;
-  }
-}
-
-interface SessionMessagePayload extends Record<string, unknown> {
-  role?: string;
-  content?: unknown;
-  provider?: string;
-  model?: string;
-  toolName?: string;
-  isError?: boolean;
-  command?: string;
-  output?: string;
-  exitCode?: number;
-  cancelled?: boolean;
-  truncated?: boolean;
-  stopReason?: string;
-  errorMessage?: string;
-  customType?: string;
-  summary?: string;
-}
-
-function mapMessageEntry(entry: SessionMessageEntry): SessionViewItem {
-  const message = entry.message as unknown as SessionMessagePayload;
-
-  switch (message.role) {
-    case "user":
-      return {
-        kind: "user",
-        title: "User",
-        body: contentToText(message.content),
-        meta: entryIsoTime(entry) ?? "",
-        entryId: entry.id,
-      };
-    case "assistant": {
-      const assistantBody =
-        contentToText(message.content) || (message.errorMessage ? `_${message.errorMessage}_` : "");
-      const metaParts = [message.provider, message.model, message.stopReason].filter(Boolean);
-      return {
-        kind: "assistant",
-        title: "Assistant",
-        body: assistantBody,
-        meta:
-          metaParts.length > 0
-            ? `${entryIsoTime(entry) ?? ""} · ${metaParts.join(" · ")}`
-            : (entryIsoTime(entry) ?? ""),
-        entryId: entry.id,
-      };
-    }
-    case "toolResult":
-      return {
-        kind: "tool",
-        title: `Tool result · ${String(message.toolName ?? "unknown")}`,
-        body: contentToText(message.content),
-        meta: entryIsoTime(entry) ?? "",
-        tone: message.isError ? "err" : "ok",
-        entryId: entry.id,
-      };
-    case "bashExecution": {
-      const command = String(message.command ?? "").trim();
-      const output = String(message.output ?? "").trim();
-      const details = [
-        typeof message.exitCode === "number" ? `[exitCode] ${message.exitCode}` : "",
-        message.cancelled ? `[cancelled] true` : "",
-        message.truncated ? `[truncated] true` : "",
-      ].filter(Boolean);
-      const body = [command ? `$ ${command}` : "", output, ...details].filter(Boolean).join("\n\n");
-      return {
-        kind: "tool",
-        title: "Bash execution",
-        body: body || "(no output)",
-        meta: entryIsoTime(entry) ?? "",
-        entryId: entry.id,
-      };
-    }
-    case "custom":
-      return {
-        kind: "system",
-        title: `Custom message · ${String(message.customType ?? "custom")}`,
-        body: contentToText(message.content),
-        meta: entryIsoTime(entry) ?? "",
-        tone: "muted",
-        entryId: entry.id,
-      };
-    case "branchSummary":
-      return {
-        kind: "system",
-        title: "Session summary",
-        body: String(message.summary ?? ""),
-        meta: entryIsoTime(entry) ?? "",
-        tone: "muted",
-        entryId: entry.id,
-      };
-    case "compactionSummary":
-      return {
-        kind: "system",
-        title: "Compaction summary",
-        body: String(message.summary ?? ""),
-        meta: entryIsoTime(entry) ?? "",
-        tone: "muted",
-        entryId: entry.id,
-      };
-    default:
-      return {
-        kind: "system",
-        title: `Message · ${String(message.role ?? "unknown")}`,
-        body: contentToText(message.content),
-        meta: entryIsoTime(entry) ?? "",
-        tone: "muted",
-        entryId: entry.id,
-      };
-  }
-}
-
-function mapCompactionEntry(entry: SessionCompactionEntry): SessionViewItem {
-  return {
-    kind: "system",
-    title: "Context compacted",
-    body: entry.summary,
-    meta: entryIsoTime(entry) ?? "",
-    tone: "muted",
-  };
-}
-
-function contentToText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-
-  const lines: string[] = [];
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const value = block as Record<string, unknown>;
-    if (value.type === "text" && typeof value.text === "string") {
-      lines.push(value.text);
-      continue;
-    }
-    if (value.type === "thinking" && typeof value.thinking === "string") {
-      lines.push(`[thinking]\n${value.thinking}`);
-      continue;
-    }
-    if (value.type === "toolCall") {
-      const name = typeof value.name === "string" ? value.name : "tool";
-      const args = value.arguments === undefined ? "" : JSON.stringify(value.arguments, null, 2);
-      lines.push([`[toolCall] ${name}`, args].filter(Boolean).join("\n"));
-      continue;
-    }
-    if (value.type === "image") {
-      lines.push(`[image ${String(value.mimeType ?? "unknown")}]`);
-    }
-  }
-
-  return lines.join("\n\n");
 }

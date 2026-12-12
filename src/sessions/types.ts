@@ -38,7 +38,7 @@ export interface ChatHistoryMessageIdentity {
   messageId: string | null;
 }
 
-export interface SessionMessageEntry extends SessionEntryBase {
+interface SessionMessageEntry extends SessionEntryBase {
   type: "message";
   message: Message;
   history?: ChatHistoryMessageIdentity;
@@ -50,7 +50,7 @@ interface SessionCustomEntry extends SessionEntryBase {
   data?: JsonValue;
 }
 
-export interface SessionCompactionEntry extends SessionEntryBase {
+interface SessionCompactionEntry extends SessionEntryBase {
   type: "compaction";
   summary: string;
 }

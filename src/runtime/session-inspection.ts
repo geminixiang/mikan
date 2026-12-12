@@ -40,6 +40,6 @@ export function bindInspectSession<R extends InstanceReader, L extends object>(
       if (!(await original.current())) throw new Error("Session link no longer available");
       return Object.freeze(entries.flatMap(visibleLine).slice(offset, offset + limit));
     };
-    return Object.freeze({ ...original, inspectSession });
+    return Object.freeze({ current: original.current, inspectSession });
   };
 }

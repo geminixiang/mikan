@@ -57,9 +57,7 @@ const officeAgentFileReference =
 
 const sources = scanSourceTree();
 const productionFiles = sources.filter((source) => isProductionFile(source.file));
-const productionDoubleAssertionBudget: Record<string, number> = {
-  "src/adapters/web/session-view/portal.ts": 1,
-};
+const productionDoubleAssertionBudget: Record<string, number> = {};
 
 const productionParsedJsonAssertionBudget: Record<string, number> = {
   "src/adapters/github/client.ts": 1,

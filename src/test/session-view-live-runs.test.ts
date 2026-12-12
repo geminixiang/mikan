@@ -97,7 +97,7 @@ async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
   return { readUntil, cancel: () => reader.cancel().catch(() => {}) };
 }
 
-test("an open Session View streams a run started from the chat platform", async () => {
+test("a live viewer refreshes through its grant without forwarding raw Run event text", async () => {
   const runEvents = new RunEventHub();
   const stream = await openSessionStream(runEvents, "C1");
   const office = createOfficeAddress("slack", "C1");
@@ -117,20 +117,9 @@ test("an open Session View streams a run started from the chat platform", async 
   const payloads = await stream.readUntil((seen) => seen.some((p) => p.type === "refresh"));
   await stream.cancel();
 
-  const live = payloads.slice(1);
-  expect(live.map((payload) => payload.type)).toEqual([
-    "status",
-    "user",
-    "tool",
-    "assistant",
-    "assistant",
-    "refresh",
-  ]);
-  expect(live[0]).toMatchObject({ running: true });
-  expect(live[1]?.html).toContain("list files");
-  expect(live[2]?.html).toContain("README.md");
-  expect(live[4]?.html).toContain("Found two files");
-  expect(live[5]).toMatchObject({ running: false });
+  expect(payloads.some((p) => p.type === "status" && p.running)).toBe(true);
+  expect(payloads.at(-1)).toMatchObject({ type: "refresh", running: false });
+  expect(JSON.stringify(payloads)).not.toMatch(/README\.md|Found two files|list files/);
 });
 
 test("a Session View ignores runs of other sessions in the same conversation", async () => {
@@ -141,12 +130,13 @@ test("a Session View ignores runs of other sessions in the same conversation", a
   runEvents.publish(office, "C1:2000.1", { type: "run_started", userName: "bob", text: "other" });
   runEvents.publish(office, "C1", { type: "run_started", userName: "alice", text: "mine" });
 
-  const payloads = await stream.readUntil((seen) => seen.some((p) => p.type === "user"));
+  runEvents.publish(office, "C1", { type: "run_ended" });
+  const payloads = await stream.readUntil((seen) =>
+    seen.some((p) => p.type === "refresh" && !p.running),
+  );
   await stream.cancel();
-
-  const users = payloads.filter((payload) => payload.type === "user");
-  expect(users).toHaveLength(1);
-  expect(users[0]?.html).toContain("mine");
+  expect(payloads.filter((p) => p.type === "status" && p.running)).toHaveLength(1);
+  expect(JSON.stringify(payloads)).not.toContain("other");
 });
 
 test("a message sent through a shared session link never runs as the link's issuer", async () => {

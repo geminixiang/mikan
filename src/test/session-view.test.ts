@@ -85,6 +85,7 @@ async function requestSessionPage(
   tokenStore: InMemorySessionViewTokenStore,
   token: string,
   sessionKey: string,
+  inspectPage?: (html: string) => void,
 ): Promise<number> {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -95,7 +96,9 @@ async function requestSessionPage(
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("missing test server address");
     const params = new URLSearchParams({ token, session: sessionKey });
-    return (await fetch(`http://127.0.0.1:${address.port}/session?${params}`)).status;
+    const response = await fetch(`http://127.0.0.1:${address.port}/session?${params}`);
+    if (inspectPage) inspectPage(await response.text());
+    return response.status;
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
@@ -129,6 +132,21 @@ describe("session view selection", () => {
     }
   });
 
+  test("the initial page renders only lines authorized by the verified session token", async () => {
+    const session = await SessionStore.open(office, "D123");
+    await session.appendCustomEntry("internal", { note: "host-only-journal-marker" });
+    await session.appendMessage(makeUserMessage("display this line"));
+    await session.close();
+    const store = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
+    expect(
+      await requestSessionPage(store, viewToken(store).token, "D123", (html) => {
+        expect(html).toContain("display this line");
+        expect(html.includes("host-only-journal-marker")).toBe(false);
+      }),
+    ).toBe(200);
+  });
   test("a sibling session needs its own token even in the same office", async () => {
     await (await SessionStore.open(office, "D123")).close();
     await (await SessionStore.open(office, "D123:1000.0001")).close();
@@ -222,7 +240,10 @@ describe("loadSessionViewModel", () => {
     await sessionManager.appendMessage(makeAssistantMessage("好的，我正在查看。"));
     await sessionManager.close();
 
-    const model = await loadSessionViewModel(await SessionStore.inspect(office, "D123"), "D123");
+    const store = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
+    const model = await loadSessionViewModel(viewToken(store));
 
     expect(model.title).toContain("Session");
     expect(model.items.map((item) => item.title)).toEqual(["User", "Assistant"]);
@@ -243,9 +264,11 @@ describe("loadSessionViewModel", () => {
     });
     await sessionManager.close();
 
-    const model = await loadSessionViewModel(await SessionStore.inspect(office, "D123"), "D123");
-
-    expect(model.items[0]?.body).toBe('before\n\n[toolCall] search\n{\n  "q": "raw"\n}\n\nafter');
+    const store = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
+    const model = await loadSessionViewModel(viewToken(store));
+    expect(model.items[0]?.body).toBe("before\nafter");
   });
 });
 

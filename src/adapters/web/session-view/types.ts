@@ -21,15 +21,11 @@ export interface SessionViewItem {
   body?: string;
   meta?: string;
   tone?: "default" | "ok" | "err" | "muted";
-  entryId?: string;
 }
 
 export interface SessionViewModel {
-  sessionId: string;
   sessionKey: string;
   title: string;
-  createdAt: string;
-  updatedAt: string;
   entryCount: number;
   items: SessionViewItem[];
 }
@@ -42,5 +38,4 @@ export interface SessionViewToken extends TokenRecord {
   sessionKey: string;
   inspectSession: InspectSession;
   current(): Promise<boolean>;
-  load(): Promise<SessionViewModel>;
 }
