@@ -54,7 +54,7 @@ test("the scheduler runs its stored occurrence and replies through the original 
       compact: async () => {
         throw Error("unexpected compact");
       },
-      abort: () => {},
+
       dispose: async () => {},
       syncChatHistory: async () => {},
       run: async (message, responder) => {

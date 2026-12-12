@@ -11,7 +11,6 @@ function fakeRunner(overrides: Partial<PiAgentWrapper> = {}): PiAgentWrapper {
   return {
     syncChatHistory: vi.fn().mockResolvedValue(undefined),
     run: vi.fn().mockResolvedValue({ stopReason: "stop" }),
-    abort: vi.fn(),
     dispose: vi.fn().mockResolvedValue(undefined),
     compact: vi.fn().mockResolvedValue({ compacted: false }),
     ...overrides,
@@ -342,14 +341,15 @@ describe("SessionLifecycle shutdown deadline", () => {
     const gate = new Promise<void>((resolve) => (finish = resolve));
     const running = state("C1");
     running.running = true;
-    running.runner = fakeRunner({ abort: vi.fn(() => finish()) });
+    const cancelled = vi.fn(() => finish());
     lifecycle.set(running);
     const settlement = lifecycle.settle(running, () => gate);
+    running.turnCancellation!.signal.addEventListener("abort", cancelled);
 
     await lifecycle.shutdown(0);
     await settlement;
 
-    expect(running.runner.abort).toHaveBeenCalledOnce();
+    expect(cancelled).toHaveBeenCalledOnce();
     expect(running.shutdownAborted).toBe(true);
   });
 
@@ -368,11 +368,12 @@ describe("SessionLifecycle shutdown deadline", () => {
       running.running = false;
     });
 
+    const signal = running.turnCancellation!.signal;
     const shutdown = lifecycle.shutdown(5_000);
     finish();
     await Promise.all([shutdown, settlement]);
 
-    expect(running.runner.abort).not.toHaveBeenCalled();
+    expect(signal.aborted).toBe(false);
     expect(running.shutdownAborted).toBeUndefined();
   });
 });

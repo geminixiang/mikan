@@ -279,7 +279,7 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
         compact: async () => {
           throw Error();
         },
-        abort: () => {},
+
         dispose: async () => {},
         syncChatHistory: async () => {
           throw Error("not transcript only");

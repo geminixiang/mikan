@@ -541,6 +541,24 @@ describe("PiAgentWrapper.run", () => {
     );
   });
 
+  test("a stop delivered before Pi starts cannot be lost or cancel a later turn", async () => {
+    const { runner, faux } = await createTestRunner();
+    const stopped = new AbortController();
+    stopped.abort();
+    faux.setResponses([fauxAssistantMessage("next only")]);
+    const events = vi.fn();
+    expect(
+      await runner.run(makeMessage(), makeResponder(), platform, events, stopped.signal),
+    ).toEqual({ stopReason: "aborted" });
+    expect(events).not.toHaveBeenCalled();
+    const next = makeResponder();
+    await runner.run(makeMessage({ id: "next" }), next, platform);
+    expect(next.replaceResponse).toHaveBeenCalledWith(
+      expect.stringContaining("next only"),
+      expect.anything(),
+    );
+  });
+
   test("run state resets between runs on the same runner", async () => {
     const { runner, faux } = await createTestRunner();
     faux.setResponses([

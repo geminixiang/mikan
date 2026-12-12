@@ -176,6 +176,7 @@ async function createRunnerAgentSession(params: {
 }
 
 interface PreparedTurnParams {
+  signal?: AbortSignal;
   prepared: PreparedRunContext;
   presentation: RunPresentation;
   message: ConversationMessage;
@@ -258,6 +259,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
   if (message.turnEntry) {
     await session.sessionStore.appendCustomEntry(message.turnEntry.type, message.turnEntry.data);
   }
+  if (params.signal?.aborted) return { stopReason: "aborted" };
   await driveSession(session, message, prepared);
   await presentation.wait();
   if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";
@@ -354,7 +356,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
     sessionManager,
     toolBindings,
   } = params;
-  let stopped = false;
+  const abort = () => session.abort();
   return {
     compact: (instructions) => session.compact(instructions),
     syncChatHistory: (apply) =>
@@ -365,54 +367,55 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
         }),
       ),
 
-    async run(message, responder, platform, publishRunEvent) {
-      stopped = false;
-      let presentation: RunPresentation | undefined;
-      return publishRunLifecycle(publishRunEvent, message, async () => {
-        try {
-          const prepared = await prepareRunContext({
-            message,
-            responder,
-            platform,
-            office,
-            execution,
-            session,
-            bindTools: toolBindings.bindRun,
-          });
-          if (stopped) return { stopReason: "aborted" };
-          presentation = activateRunPresentation(runState, {
-            responder,
-            sessionConversation: prepared.sessionConversation,
-            userName: message.userName,
-            sessionUuid,
-            triggerAttribution: prepared.triggerAttribution,
-            publishRunEvent,
-          });
-          return await runPreparedTurn({
-            prepared,
-            presentation,
-            message,
-            responder,
-            platform,
-            runState,
-            session,
-            model,
-            agentConfig,
-            sessionUuid,
-            conversationId,
-            office,
-            sessionView,
-          });
-        } finally {
-          presentation?.dispose();
-          execution.endRun();
-        }
-      });
-    },
-
-    abort(): void {
-      stopped = true;
-      session.abort();
+    async run(message, responder, platform, publishRunEvent, signal) {
+      if (signal?.aborted) return { stopReason: "aborted" };
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        let presentation: RunPresentation | undefined;
+        return await publishRunLifecycle(publishRunEvent, message, async () => {
+          try {
+            const prepared = await prepareRunContext({
+              message,
+              responder,
+              platform,
+              office,
+              execution,
+              session,
+              bindTools: toolBindings.bindRun,
+            });
+            if (signal?.aborted) return { stopReason: "aborted" };
+            presentation = activateRunPresentation(runState, {
+              responder,
+              sessionConversation: prepared.sessionConversation,
+              userName: message.userName,
+              sessionUuid,
+              triggerAttribution: prepared.triggerAttribution,
+              publishRunEvent,
+            });
+            return await runPreparedTurn({
+              signal,
+              prepared,
+              presentation,
+              message,
+              responder,
+              platform,
+              runState,
+              session,
+              model,
+              agentConfig,
+              sessionUuid,
+              conversationId,
+              office,
+              sessionView,
+            });
+          } finally {
+            presentation?.dispose();
+            execution.endRun();
+          }
+        });
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
     },
 
     async dispose(): Promise<void> {

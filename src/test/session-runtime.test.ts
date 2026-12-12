@@ -183,7 +183,6 @@ function fakeRunner(): PiAgentWrapper {
   return {
     run: vi.fn().mockResolvedValue({ stopReason: "stop" }),
     syncChatHistory: vi.fn(),
-    abort: vi.fn(),
     dispose: vi.fn().mockResolvedValue(undefined),
     compact: vi.fn().mockResolvedValue({ compacted: false }),
   };
@@ -589,7 +588,7 @@ describe("ConversationRuntime lifecycle", () => {
     await vi.waitFor(() => expect(runner.run).toHaveBeenCalledOnce());
 
     const reset = channelReset();
-    await vi.waitFor(() => expect(runner.abort).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(vi.mocked(runner.run).mock.calls[0]?.[4]?.aborted).toBe(true));
 
     expect(await resetCount()).toBe(0);
     expect(runner.dispose).not.toHaveBeenCalled();

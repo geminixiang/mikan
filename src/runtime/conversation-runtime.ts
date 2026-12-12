@@ -67,7 +67,7 @@ type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
 function requestStop(state: ConversationRuntimeState): void {
   state.retireActiveWork?.();
   state.stopRequested = true;
-  state.runner.abort();
+  state.turnCancellation?.abort();
 }
 
 async function postAbortNotice(
@@ -763,13 +763,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       ),
       react: responder.react ? duringTurn(responder.react) : undefined,
     };
+    const signal = state.turnCancellation?.signal;
+    if (!signal) throw new Error("No active turn");
     const bind = this.options.withRunPublisher;
     try {
       return await (bind
         ? bind(state.address, state.sessionKey, (emit) =>
-            state.runner.run(message, sink, platform, emit),
+            state.runner.run(message, sink, platform, emit, signal),
           )
-        : state.runner.run(message, sink, platform));
+        : state.runner.run(message, sink, platform, undefined, signal));
     } finally {
       live = false;
     }

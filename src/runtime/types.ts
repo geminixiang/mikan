@@ -110,6 +110,7 @@ export interface SessionLifecycleOptions {
 
 export interface ConversationRuntimeState {
   retireActiveWork?: () => void;
+  turnCancellation?: AbortController;
   address: OfficeAddress;
   sessionKey: string;
   running: boolean;

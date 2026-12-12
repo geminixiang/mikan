@@ -362,8 +362,8 @@ export interface PiAgentWrapper {
     responder: TurnResponder,
     platform: MessagingInfo,
     publishRunEvent?: RunEventListener,
+    signal?: AbortSignal,
   ): Promise<{ stopReason: string; errorMessage?: string }>;
-  abort(): void;
   dispose(): Promise<void>;
 }
 

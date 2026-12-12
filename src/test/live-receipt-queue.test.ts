@@ -76,7 +76,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
         compact: async () => {
           throw new Error("unexpected compact");
         },
-        abort: () => {},
+
         dispose: async () => {},
         syncChatHistory: async () => {},
         run: async (message, responder) => {
