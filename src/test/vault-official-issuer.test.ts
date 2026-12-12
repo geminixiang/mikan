@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { randomBytes } from "node:crypto";
-import { prepareOpenConnector } from "../vault/connector-binding/transport.js";
+import { bindOpenConnector, prepareOpenConnector } from "../vault/connector-binding/transport.js";
 import { fixtureJournalFiles } from "./fixtures/open-connector/dispatch.js";
 import { officialIssuer } from "./fixtures/open-connector/official.js";
 import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
@@ -33,15 +33,53 @@ test.skipIf(!binary || !ip)(
           );
           expect(r.status).toBe(200);
           const { data } = (await r.json()) as {
-            data: { scope?: string; id: string; alias: string };
+            data: { scope?: string; id: string; alias: string; providerAccountId: string };
           };
           expect(data.scope).toBe(scope);
           return data;
         }
         const a = await connect("A", scopeA),
           a2 = await connect("A2", scopeA),
-          b = await connect("B", scopeB),
-          legacy = await connect("legacy");
+          b = await connect("B", scopeB);
+        const stored = (r: typeof a) => ({
+          id: r.id,
+          alias: r.alias,
+          scope: r.scope!,
+          principal: r.providerAccountId,
+          service,
+        });
+        const retired = await connect("retired", scopeA);
+        const signed = [a, a2, b, retired].map(stored);
+        const config = {
+          ...oc,
+          journalFiles: fixtureJournalFiles(),
+          ownsStoredConnection: (r: ReturnType<typeof stored>) =>
+            signed.some(
+              (s) =>
+                s.id === r.id &&
+                s.alias === r.alias &&
+                s.scope === r.scope &&
+                s.service === r.service &&
+                s.principal === r.principal,
+            ),
+        };
+        const deployment = await prepareOpenConnector(config);
+        await deployment.retire(stored(retired));
+        await prepareOpenConnector(config);
+        expect((await oc.request("/v1/connections/by-id/" + retired.id)).status).toBe(404);
+        expect((await oc.request("/v1/connections/by-id/" + b.id)).ok).toBe(true);
+        const grant = {
+          ownerScope: scopeA,
+          version: "a",
+          connectionIds: [a.id],
+          actions: [{ id: read, connectionId: a.id, connectionName: a.alias }],
+        };
+        const bound = await bindOpenConnector({ deployment, currentGrant: () => grant });
+        expect(bound).toBeDefined();
+        const legacy = await connect("legacy");
+        await expect(bound!.execute(read, {})).rejects.toThrow();
+        expect(witness.calls).toEqual([]);
+        await bound!.revoke();
         await expect(
           prepareOpenConnector({ ...oc, journalFiles: fixtureJournalFiles() }),
         ).rejects.toThrow("stored connections");

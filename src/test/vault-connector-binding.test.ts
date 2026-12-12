@@ -42,6 +42,28 @@ const bob: ConnectorGrant = {
   ],
 };
 
+test.each(["unknown token", "unknown connection", "unconfirmed revoke"])(
+  "an existing sibling cannot dispatch after %s",
+  async (change) => {
+    const { oc, fetch, options } = await setup();
+    const a = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!,
+      b = (await bindOpenConnector({ ...options, currentGrant: () => bob }))!;
+    if (change === "unknown token") oc.mint({ name: "unexpected" });
+    else if (change === "unknown connection")
+      fetch.mockImplementation((url, init) =>
+        String(url).endsWith("/v1/connections")
+          ? Promise.resolve(Response.json({ success: true, data: [{ id: "foreign" }] }))
+          : oc.fetch(url, init),
+      );
+    else {
+      fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      await expect(a.revoke()).rejects.toThrow();
+    }
+    await expect(b.execute("example.read", {})).rejects.toThrow();
+    expect(oc.dispatches).toEqual([]);
+    await expect(bindOpenConnector({ ...options, currentGrant: () => alice })).rejects.toThrow();
+  },
+);
 async function setup() {
   const oc = openConnectorFixture();
   let lastBearer = "";
@@ -206,7 +228,7 @@ test("revocation during mint yields no usable handle", async () => {
 });
 
 test("runtime/admin authorization never appears in the handle, MCP output or errors", async () => {
-  const { options, oc, bearer, fetch } = await setup();
+  const { options, oc, bearer } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await expect(handle.execute("example.read", { echoSecrets: true })).rejects.toThrow(
     "approved output",
@@ -217,11 +239,11 @@ test("runtime/admin authorization never appears in the handle, MCP output or err
   await expect(handle.execute("example.write", {})).rejects.toThrow(
     "OpenConnector action is not approved",
   );
-  fetch.mockResolvedValueOnce(new Response(canaries.join(" "), { status: 500 }));
+  oc.replies.push(new Response(canaries.join(" "), { status: 500 }));
   await expect(handle.execute("example.read", {})).rejects.toThrow(
     /^OpenConnector MCP request failed \(HTTP 500\)$/,
   );
-  fetch.mockResolvedValueOnce(new Response(canaries.join(" "), { status: 200 }));
+  oc.replies.push(new Response(canaries.join(" "), { status: 200 }));
   await expect(handle.execute("example.read", {})).rejects.toThrow(
     /^OpenConnector MCP request failed$/,
   );
@@ -252,7 +274,7 @@ test("offline cutover revokes historical broad Mikan tokens without touching oth
 });
 
 test("a split SSE credential canary is filtered before any model result is available", async () => {
-  const { options, bearer, fetch } = await setup();
+  const { options, bearer, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await handle.execute("example.read", {});
   const token = bearer();
@@ -279,9 +301,7 @@ test("a split SSE credential canary is filtered before any model result is avail
       controller.close();
     },
   });
-  fetch.mockResolvedValueOnce(
-    new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
-  );
+  oc.replies.push(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
   await expect(handle.execute("example.read", {})).resolves.toEqual({
     ok: true,
     data: { principal: "alice" },
@@ -308,7 +328,7 @@ test("an upstream token missing its requested scope is revoked instead of loaded
 });
 
 test("oversize requests do not dispatch and oversize replies are cancelled before release", async () => {
-  const { options, oc, fetch } = await setup();
+  const { options, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   await expect(handle.execute("example.read", { text: "a".repeat(300_000) })).rejects.toThrow(
     "effect is too large",
@@ -321,16 +341,16 @@ test("oversize requests do not dispatch and oversize replies are cancelled befor
     },
     cancel,
   });
-  fetch.mockResolvedValueOnce(new Response(body));
+  oc.replies.push(new Response(body));
   await expect(handle.execute("example.read", {})).rejects.toThrow("MCP request failed");
   expect(cancel).toHaveBeenCalledOnce();
 });
 
 test("credential-bearing requests refuse redirects", async () => {
-  const { options, fetch } = await setup();
+  const { options, fetch, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   fetch.mockClear();
-  fetch.mockResolvedValueOnce(Response.redirect("https://example.com/mcp", 307));
+  oc.replies.push(Response.redirect("https://example.com/mcp", 307));
   await expect(handle.execute("example.read", {})).rejects.toThrow("HTTP 307");
   await handle.revoke();
   expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2);

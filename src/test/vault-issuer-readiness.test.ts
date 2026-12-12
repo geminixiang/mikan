@@ -15,13 +15,27 @@ const virtuals = Array.from({ length: 32 }, (_, i) => ({
   virtual: true,
   default: true,
 }));
-function issuer(tokens: number, inventory: () => unknown) {
+test("a departed provider invisible in the catalog still blocks startup", async () => {
+  const f = issuer(0, () => virtuals, [{ id: "leftover", service: "removed" }]);
+  await expect(f.start()).rejects.toThrow();
+  expect(f.posts()).toBe(0);
+});
+function issuer(tokens: number, inventory: () => unknown, managed?: unknown[]) {
   const oc = openConnectorFixture();
   for (let i = 0; i < tokens; i++) oc.mint({ name: `legacy-${i}` });
   let posts = 0;
   const fetch: typeof globalThis.fetch = async (url, init) => {
     const path = new URL(String(url)).pathname;
     if (path === "/api/runtime-tokens" && init?.method === "POST") posts++;
+    if (path === "/v1/connections")
+      return Response.json({
+        success: true,
+        data:
+          managed ??
+          (inventory() as unknown[]).filter(
+            (row) => !virtuals.includes(row as (typeof virtuals)[number]),
+          ),
+      });
     if (path === "/api/connections") return Response.json(inventory());
     return oc.fetch(url, init);
   };

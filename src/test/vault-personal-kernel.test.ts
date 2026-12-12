@@ -33,14 +33,23 @@ interface EngineFixture {
   hooks: ReturnType<typeof personalToolInvocations>;
   claims: object[];
 }
+interface FixtureAccount {
+  id: string;
+  alias: string;
+  scope: string;
+  providerAccountId: string;
+  service: string;
+  status: string;
+  authType: string;
+}
 async function fixture(
   detailAt?: number,
   issuerExpiry = 700_000,
   engine?: EngineFixture,
-  at?: { stateDir: string; signingKey: Uint8Array },
+  at?: { stateDir: string; signingKey: Uint8Array; accounts?: Map<string, FixtureAccount> },
 ) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
-  const { endpoint, adminToken, openConnectorFixture, ownerA, fixtureJournalFiles } =
+  const { endpoint, adminToken, openConnectorFixture, ownerA, ownerB, fixtureJournalFiles } =
     await import("./fixtures/open-connector/dispatch.js");
   const stateDir = at?.stateDir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
   if (!at) onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
@@ -54,18 +63,41 @@ async function fixture(
   }
   const submitted = barrier();
   const release = barrier();
+  const retirements: string[] = [];
   let hold = false;
   let present = true;
   let request = 0;
-  let ownerScope: string | undefined;
+  const accounts = at?.accounts ?? new Map<string, FixtureAccount>();
+  let lostDelete: "before" | "after" | undefined;
+  let appId = ownerA.id;
   let now = 100_000;
   let seq = 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     const data = (body: object) => Response.json({ success: true, data: body });
     const expiresAt = new Date(issuerExpiry).toISOString();
+    if (path === "/v1/connections") return data([...accounts.values()]);
+    if (path === "/api/connections/sentry" && init?.method === "DELETE") {
+      if (lostDelete === "before") throw Error("offline");
+      const alias = JSON.parse(String(init.body)).connectionName;
+      retirements.push(alias);
+      for (const r of accounts.values()) if (r.alias === alias) accounts.delete(r.id);
+      if (lostDelete === "after") throw Error("lost reply");
+      return Response.json({ configured: false });
+    }
     if (path === "/v1/connections/sentry/connect") {
-      ownerScope = JSON.parse(String(init?.body)).scope;
+      const target = person.user === "two" ? ownerB : ownerA;
+      appId = target.id;
+      if (present)
+        accounts.set(appId, {
+          id: appId,
+          alias: target.alias,
+          scope: JSON.parse(String(init?.body)).scope,
+          providerAccountId: "fixture-principal",
+          service: "sentry",
+          status: "active",
+          authType: "oauth2",
+        });
       return data({
         connectionRequestId: `req-${++request}`,
         status: "initiated",
@@ -77,23 +109,14 @@ async function fixture(
       return data({
         connectionRequestId: path.split("/").at(-1),
         status: "connected",
-        appId: ownerA.id,
+        appId,
         service: "sentry",
         expiresAt,
       });
-    if (path === `/v1/connections/by-id/${ownerA.id}`) {
+    if (path.startsWith("/v1/connections/by-id/")) {
       if (detailAt !== undefined) now = detailAt;
-      return present
-        ? data({
-            id: ownerA.id,
-            alias: ownerA.alias,
-            scope: ownerScope,
-            providerAccountId: "fixture-principal",
-            service: "sentry",
-            status: "active",
-            authType: "oauth2",
-          })
-        : new Response(null, { status: 404 });
+      const r = accounts.get(path.split("/").at(-1)!);
+      return r ? data(r) : new Response(null, { status: 404 });
     }
     const before = oc.dispatches.length;
     const reply = await oc.fetch(input, init);
@@ -217,6 +240,16 @@ async function fixture(
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
     oc,
+    retirements,
+    accounts,
+    loseDelete: (when: "before" | "after") => {
+      lostDelete = when;
+    },
+    asOwner: (user: string) => {
+      person.user = user;
+      peer = user;
+      office = "dm-" + user;
+    },
     holdReply: () => {
       hold = true;
       return { submitted: submitted.promise, release: () => release.resolve() };
@@ -267,6 +300,7 @@ async function fixture(
     closeWork: receipt.close,
     missing: () => {
       present = false;
+      accounts.delete(appId);
     },
     sibling: () => {
       matched = false;
@@ -460,6 +494,41 @@ test.each([
   expect((await f.select()).labels).toEqual([]);
   expect(f.oc.dispatches).toEqual([]);
 });
+test.each(["forget", "enroll"] as const)(
+  "replacement via %s retires precisely the signed account",
+  async (command) => {
+    const f = await fixture();
+    await f.enroll();
+    await f[command]();
+    expect(f.retirements).toEqual(["alice"]);
+  },
+);
+test.each([
+  ["forget", "before"],
+  ["forget", "after"],
+  ["enroll", "before"],
+  ["enroll", "after"],
+] as const)(
+  "restart after %s reconciles a lost delete %s removal without deleting the other owner",
+  async (command, when) => {
+    const f = await fixture();
+    await f.enroll();
+    f.asOwner("two");
+    await f.enroll();
+    expect(f.accounts.size).toBe(2);
+    f.asOwner("one");
+    f.loseDelete(when);
+    await expect(f[command]()).rejects.toThrow();
+    await f.close();
+    const reopened = await fixture(undefined, undefined, undefined, {
+      stateDir: f.stateDir,
+      signingKey: Buffer.alloc(32, 7),
+      accounts: f.accounts,
+    });
+    expect([...f.accounts.keys()]).toEqual(["account-b"]);
+    expect(reopened.retirements).toEqual(when === "before" ? ["alice"] : []);
+  },
+);
 test("an enrolled action calls only the attested connection, never a retargeted alias", async () => {
   const f = await fixture();
   await f.enroll();

@@ -54,7 +54,13 @@ export class OpenConnectorDenied extends Error {}
 const EXACT_ACTION_ID = /^[^\s.*]+\.[^\s*]+$/;
 const LEGACY_TOKEN_NAME = /^(?:mikan:slack:[^:]+:|mikan:github:)\S/;
 const deploymentBrand = Symbol("OpenConnector deployment");
-export type ConnectorDeployment = Readonly<{ [deploymentBrand]: true }>;
+type StoredConnection = Parameters<
+  NonNullable<PrepareOpenConnectorOptions["ownsStoredConnection"]>
+>[0];
+export type ConnectorDeployment = Readonly<{
+  [deploymentBrand]: true;
+  retire(connection: StoredConnection): Promise<void>;
+}>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const MAX_MCP_REQUEST_BYTES = 256 * 1024;
@@ -248,7 +254,12 @@ async function tokenInventory(endpoint: Endpoint) {
     ) {
       throw new Error("OpenConnector returned an invalid token inventory");
     }
-    return { id: token.id, name: token.name, broad: !token.allowedConnections.length };
+    return {
+      record: { ...token, lastUsedAt: undefined },
+      id: token.id,
+      name: token.name,
+      broad: !token.allowedConnections.length,
+    };
   });
 }
 
@@ -350,6 +361,7 @@ async function mintScopedToken(
       throw new Error("OpenConnector did not issue the requested scoped token");
     }
     return {
+      record,
       revoke: () => revoke(id),
       call: (body: string, signal?: AbortSignal) => endpoint.mcp(token, body, signal),
     };
@@ -372,45 +384,43 @@ async function checkConnectionInventory(
   endpoint: Endpoint,
   owns: PrepareOpenConnectorOptions["ownsStoredConnection"],
 ) {
-  const rows = await json(await endpoint.admin("GET", "/api/connections"), "connection inventory");
+  const envelope = await json(
+    await endpoint.admin("GET", "/v1/connections"),
+    "stored connection inventory",
+  );
   if (
-    !Array.isArray(rows) ||
-    !rows.every((r: unknown) => {
-      if (!isRecord(r)) return false;
-      if (
-        r.virtual === false &&
-        r.configured === true &&
-        typeof r.scope === "string" &&
-        /^p2:[a-f0-9]{64}$/.test(r.scope) &&
-        typeof r.id === "string" &&
-        typeof r.service === "string" &&
-        typeof r.connectionName === "string" &&
-        isRecord(r.profile) &&
-        typeof r.profile.accountId === "string"
-      )
-        return (
-          owns?.({
-            scope: r.scope,
-            id: r.id,
-            service: r.service,
-            alias: r.connectionName,
-            principal: r.profile.accountId,
-          }) === true
-        );
-      return (
-        r.virtual === true &&
-        r.default === true &&
-        r.configured === true &&
-        r.authType === "no_auth" &&
-        r.scope === undefined &&
-        typeof r.service === "string" &&
-        r.service.length > 0 &&
-        r.connectionName === "default" &&
-        r.id === r.service + ":default"
-      );
-    })
+    !isRecord(envelope) ||
+    envelope.success !== true ||
+    !Array.isArray(envelope.data) ||
+    (envelope.meta !== undefined && (!isRecord(envelope.meta) || Object.keys(envelope.meta).length))
   )
-    throw Error("OpenConnector has unknown stored connections or invalid connection inventory");
+    throw Error("Incomplete stored connections inventory");
+  const rows: StoredConnection[] = [];
+  const ids = new Set<string>();
+  for (const r of envelope.data) {
+    if (
+      !isRecord(r) ||
+      typeof r.scope !== "string" ||
+      !/^p2:[a-f0-9]{64}$/.test(r.scope) ||
+      typeof r.id !== "string" ||
+      ids.has(r.id) ||
+      typeof r.service !== "string" ||
+      typeof r.alias !== "string" ||
+      typeof r.providerAccountId !== "string"
+    )
+      throw Error("Invalid stored connections inventory");
+    const record = {
+      scope: r.scope,
+      id: r.id,
+      service: r.service,
+      alias: r.alias,
+      principal: r.providerAccountId,
+    };
+    if (!owns?.(record)) throw Error("OpenConnector has unknown stored connections");
+    rows.push(record);
+    ids.add(r.id);
+  }
+  return rows;
 }
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
@@ -431,17 +441,78 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
     );
   }
   let failedMint = false;
+  const active = new Map<string, Record<string, unknown>>();
+  let tail = Promise.resolve();
+  function serialize<T>(task: () => Promise<T>) {
+    const result = tail.then(task);
+    tail = result.then(
+      () => {},
+      () => {
+        failedMint = true;
+      },
+    );
+    return result;
+  }
+  async function inspect() {
+    if (failedMint) throw Error("OpenConnector mint recovery is required before binding more work");
+    const tokens = await tokenInventory(endpoint);
+    if (
+      tokens.length !== active.size ||
+      tokens.some((t) => !isDeepStrictEqual(t.record, active.get(t.id)))
+    )
+      throw Error("OpenConnector runtime token inventory changed");
+    return checkConnectionInventory(endpoint, options.ownsStoredConnection);
+  }
+
   return {
-    checkAuthentication: endpoint.checkAuthentication,
+    retire: (target: StoredConnection) =>
+      serialize(async () => {
+        const rows = await inspect();
+        const match = rows.find((r) => r.id === target.id);
+        if (!match) return;
+        if (
+          !isDeepStrictEqual(match, target) ||
+          rows.filter((r) => r.service === target.service && r.alias === target.alias).length !== 1
+        )
+          throw Error("Ambiguous connection retirement");
+        await json(
+          await endpoint.admin("DELETE", "/api/connections/" + encodeURIComponent(target.service), {
+            connectionName: target.alias,
+            revoke: true,
+          }),
+          "connection retirement",
+        );
+        if (
+          (await checkConnectionInventory(endpoint, options.ownsStoredConnection)).some(
+            (r) => r.id === target.id,
+          )
+        )
+          throw Error("Connection retirement unconfirmed");
+      }),
+    available: () => !failedMint,
+    checkAuthentication: () =>
+      serialize(async () => {
+        await inspect();
+        await endpoint.checkAuthentication();
+      }),
+    beforeDispatch: () => serialize(inspect),
     async mint(action: GrantAction, ownerScope: string) {
       if (failedMint)
         throw new Error("OpenConnector mint recovery is required before binding more work");
-      try {
-        return await mintScopedToken(endpoint, journal, action, ownerScope);
-      } catch (error) {
-        failedMint = true;
-        throw error;
-      }
+      return serialize(async () => {
+        await inspect();
+        const token = await mintScopedToken(endpoint, journal, action, ownerScope);
+        const id = String(token.record.id);
+        active.set(id, { ...token.record, lastUsedAt: undefined });
+        return {
+          call: token.call,
+          revoke: () =>
+            serialize(async () => {
+              await token.revoke();
+              active.delete(id);
+            }),
+        };
+      });
     },
   };
 }
@@ -450,7 +521,10 @@ export async function prepareOpenConnector(
   options: PrepareOpenConnectorOptions,
 ): Promise<ConnectorDeployment> {
   const runtime = await startDeployment(options);
-  const deployment: ConnectorDeployment = Object.freeze({ [deploymentBrand]: true });
+  const deployment: ConnectorDeployment = Object.freeze({
+    [deploymentBrand]: true as const,
+    retire: runtime.retire,
+  });
   deployments.set(deployment, runtime);
   return deployment;
 }
@@ -536,7 +610,9 @@ export async function bindOpenConnector(
   }
 
   function authorized(): boolean {
-    return !closed && isDeepStrictEqual(currentSnapshot(readGrant), pinned);
+    return (
+      !closed && deployment!.available() && isDeepStrictEqual(currentSnapshot(readGrant), pinned)
+    );
   }
 
   async function denyRevoked(): Promise<never> {
@@ -566,6 +642,8 @@ export async function bindOpenConnector(
     }
     if (!authorized()) return denyRevoked();
     if (signal?.aborted) throw new OpenConnectorDenied("OpenConnector effect was cancelled");
+    await deployment.beforeDispatch();
+    if (!authorized()) return denyRevoked();
     const reply = await json(await token.call(body, signal), "MCP request");
     if (authorized()) return safeMcpReply(reply, action.output);
     await revoke();

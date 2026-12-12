@@ -58,7 +58,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const calls: { path: string; body: string }[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
-    if (!path.startsWith("/v1/")) return oc.fetch(input, init);
+    if (path === "/v1/connections" || !path.startsWith("/v1/")) return oc.fetch(input, init);
     calls.push({ path, body: String(init?.body ?? "") });
     expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${adminToken}`);
     const data = (v: object) => Response.json({ success: true, data: v });

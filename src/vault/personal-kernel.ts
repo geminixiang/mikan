@@ -170,7 +170,7 @@ function grantStore(options: Options) {
     }) {
       return db
         .prepare(
-          "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='linked'",
+          "SELECT scope,family,phase FROM generations JOIN families USING(version) WHERE phase IN ('linked','retiring')",
         )
         .all()
         .some((g) => {
@@ -180,7 +180,7 @@ function grantStore(options: Options) {
             catalog.get(g.family)?.service !== actual.service
           )
             return false;
-          const linked = row(g.scope, g.family, "linked");
+          const linked = row(g.scope, g.family, String(g.phase));
           if (!linked) return false;
           const c: unknown = JSON.parse(linked.body);
           if (
@@ -331,6 +331,20 @@ async function issuePage(
     },
   });
 }
+async function retireFamily(
+  store: Kernel["store"],
+  deployment: Kernel["deployment"],
+  scope: string,
+  family: string,
+) {
+  const record = store.row(scope, family, "retiring"),
+    service = store.catalog.get(family)?.service;
+  if (!record || !service) throw Error("Unverified connection retirement");
+  const c: unknown = JSON.parse(record.body);
+  if (!Value.Check(connectionSchema, c)) throw Error("Invalid connection retirement");
+  await deployment.retire({ id: c[0], alias: c[1], scope: c[2], principal: c[3], service });
+  store.db.prepare("DELETE FROM families WHERE version=? AND phase='retiring'").run(record.version);
+}
 function mountReceipts(kernel: Kernel) {
   const {
     options,
@@ -367,6 +381,8 @@ function mountReceipts(kernel: Kernel) {
       expiresAt,
     });
     const enroll = receipt.command === "enroll";
+    if (row(scope, family.family, "retiring")) throw Error("Connection retirement in progress");
+    const linked = row(scope, family.family, "linked");
     db.exec("BEGIN IMMEDIATE");
     try {
       if (
@@ -376,6 +392,23 @@ function mountReceipts(kernel: Kernel) {
       ) {
         db.exec("ROLLBACK");
         return;
+      }
+      if (linked) {
+        db.prepare("UPDATE families SET phase='retiring',marker=? WHERE version=?").run(
+          marker(scope, family.family, linked.version, "retiring", linked.body),
+          linked.version,
+        );
+        db.exec("COMMIT");
+        await invalidate(leases, scope, family.family);
+        await retireFamily(kernel.store, kernel.deployment, scope, family.family);
+        db.exec("BEGIN IMMEDIATE");
+        const g = db
+          .prepare("SELECT version FROM generations WHERE scope=? AND family=?")
+          .get(scope, family.family);
+        if (g?.version !== linked.version) {
+          db.exec("ROLLBACK");
+          return;
+        }
       }
       db.prepare(
         "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
@@ -394,7 +427,7 @@ function mountReceipts(kernel: Kernel) {
         );
       db.exec("COMMIT");
     } catch (e) {
-      db.exec("ROLLBACK");
+      if (db.isTransaction) db.exec("ROLLBACK");
       throw e;
     }
     await invalidate(leases, scope, family.family);
@@ -544,6 +577,18 @@ export async function mountPersonalVault(options: Options) {
     store.close();
     throw error;
   });
+  try {
+    for (const r of store.db
+      .prepare(
+        "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='retiring'",
+      )
+      .all()) {
+      await retireFamily(store, deployment, String(r.scope), String(r.family));
+    }
+  } catch (error) {
+    store.close();
+    throw error;
+  }
   const intents = openConnectionIntents(options);
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
