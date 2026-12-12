@@ -717,28 +717,38 @@ function mountRegisteredWork<H, C>(
 ) {
   const native = source.recovery;
   if (!native || !recoveryFor) return outbox.retry();
-  const dispatch = (work: Work, recovered: boolean) =>
-    dispatchRegistered({
+  const lookupRetries = new Set<Work>();
+  const dispatch = async (work: Work, recovered: boolean) => {
+    if (!work.current()) return;
+    const outcome = await dispatchRegistered({
       work,
       recovered,
+      retryLookup: recovered && !!installRegisteredTick,
       native,
       restore: () => causeOwner(recoveryFor(work.record).restoreCause()),
       journal,
       consume,
       outbox,
     });
-  const recovered = journal.recover(native.platform, native.installation);
+    if (outcome === "lookup-failed" && work.current()) lookupRetries.add(work);
+  };
+  function enqueue(work: Work, recovered: boolean) {
+    let started = false;
+    queue(async function () {
+      if (arguments.length || started) return;
+      started = true;
+      await dispatch(work, recovered);
+    });
+  }
+  const claimed = journal.recover(native.platform, native.installation);
   return outbox.retry().then(async () => {
-    await Promise.all(recovered.map((work) => dispatch(work, true)));
+    await Promise.all(claimed.map((work) => dispatch(work, true)));
     installRegisteredTick?.(() => {
-      for (const job of journal.acceptCompletedJobs(native)) {
-        let started = false;
-        queue(async function () {
-          if (arguments.length || started || !job.current()) return;
-          started = true;
-          await dispatch(job, false);
-        });
+      for (const work of lookupRetries) {
+        lookupRetries.delete(work);
+        if (work.current()) enqueue(work, true);
       }
+      for (const job of journal.acceptCompletedJobs(native)) enqueue(job, false);
       for (const fire of journal.acceptDueFires(native))
         queue(async function () {
           if (arguments.length) return;
@@ -754,12 +764,14 @@ interface RegisteredDispatch extends Pick<
   "work" | "recovered" | "journal" | "consume"
 > {
   native: NonNullable<LiveReceiptOptions<unknown, unknown>["source"]["recovery"]>;
+  retryLookup: boolean;
   restore(): Person | undefined;
   outbox: ConnectedOutbox;
 }
 async function dispatchRegistered({
   work,
   recovered,
+  retryLookup,
   native,
   restore,
   journal,
@@ -789,16 +801,22 @@ async function dispatchRegistered({
     recovered && work.hasAttachments()
       ? "I couldn't confirm the outcome of your file request. Do not repeat it until you've checked the original conversation and any requested actions."
       : undefined;
-  const bound = await native.locate(
-    anchor.privateOfficeId,
-    anchor.replyThreadId,
-    registered?.occurrence ?? anchor.occurrenceId,
-  );
+  let bound;
+  try {
+    bound = await native.locate(
+      anchor.privateOfficeId,
+      anchor.replyThreadId,
+      registered?.occurrence ?? anchor.occurrenceId,
+    );
+  } catch (error) {
+    if (retryLookup) return "lookup-failed";
+    throw error;
+  }
   if (!work.current() || !bound || bound.peer !== anchor.privatePeerId) {
     if (work.settle(unconfirmed) && unconfirmed) await outbox.send(work.replyId);
     return;
   }
-  await finishExecution({
+  return finishExecution({
     work,
     execute: () =>
       consumeReceipt({

@@ -442,6 +442,8 @@ test.each([
   "missing",
   "file-queued",
   "file-queued-foreign",
+  "file-queued-outage",
+  "file-accepted-outage",
   "file-registered",
   "file-accepted",
 ] as const)(
@@ -451,6 +453,7 @@ test.each([
     let restarted = false;
     const file = fault.startsWith("file-");
     const holdQueue = fault.startsWith("file-queued");
+    let unavailable = fault.endsWith("-outage");
     const download = vi.fn(async () => new Response("original file contents"));
     const held = deferred();
     const queued: (() => Promise<void>)[] = [];
@@ -477,6 +480,7 @@ test.each([
         storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
       );
       const pending: Promise<void>[] = [];
+      let tick: (() => void) | undefined;
       const messages: ConversationMessage[] = [];
       let connectLive!: ConnectNativeSource;
       const run = createConversationRuntime<VerifiedInteraction, Cause>(
@@ -520,8 +524,27 @@ test.each([
               hostRecords: journal.facts,
               clock: Date.now,
             });
+            const native = source.recovery;
             return install({
-              source,
+              source:
+                native && restarted && unavailable
+                  ? {
+                      ...source,
+                      recovery: {
+                        ...native,
+                        async locate(...args) {
+                          if (unavailable) {
+                            unavailable = false;
+                            throw Error("transient native lookup failure");
+                          }
+                          return native.locate(...args);
+                        },
+                      },
+                    }
+                  : source,
+              installRegisteredTick(fn) {
+                tick = fn;
+              },
               journal,
               attestDM: issuer.attestDM,
               bindAdmission: issuer.bindAdmission,
@@ -559,6 +582,13 @@ test.each([
         messages,
         journal,
         reply,
+        web,
+        async retryLookup() {
+          expect(tick).toBeDefined();
+          tick!();
+          tick!();
+          await Promise.all(pending);
+        },
         async close() {
           await listener.stop();
           journal.close();
@@ -620,6 +650,22 @@ test.each([
       try {
         await queued[0]?.();
         await second.transport.deliver("message", occurrence);
+        if (fault === "file-queued-outage") {
+          expect(second.reply).not.toHaveBeenCalled();
+          const info = vi
+            .spyOn(second.web.conversations, "info")
+            .mockImplementation(fakeSlackWebApi("T1", "U2").conversations.info);
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          try {
+            await second.retryLookup();
+            expect(info).toHaveBeenCalled();
+            expect(second.reply).not.toHaveBeenCalled();
+            info.mockRestore();
+            await vi.advanceTimersByTimeAsync(30_000);
+          } finally {
+            vi.useRealTimers();
+          }
+        }
         expect(second.reply.mock.calls).toEqual([
           [
             {
@@ -693,7 +739,14 @@ test.each([
     ]);
     const second = await start();
     try {
-      if (file) await second.transport.deliver("message", occurrence);
+      if (file) {
+        await second.transport.deliver("message", occurrence);
+        expect(download).toHaveBeenCalledTimes(1);
+      }
+      if (fault === "file-accepted-outage") {
+        expect(second.messages).toHaveLength(0);
+        await second.retryLookup();
+      }
       if (fault !== "matching" && !file) {
         expect(second.messages).toHaveLength(0);
         expect(second.reply).not.toHaveBeenCalled();
