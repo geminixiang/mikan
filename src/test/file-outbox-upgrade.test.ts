@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { openReplyOutbox } from "../runtime/reply-outbox.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { piFileCalls } from "./fixtures/pi-file-calls.js";
@@ -165,9 +166,9 @@ test.each([
       receipt.attachBytes(Buffer.from("regenerated"), "new.txt", undefined, 76),
     ).rejects.toThrow(/reconciliation/);
     for (const task of [77, 78]) {
-      const replay = receipt.attachBytes(bytes, "old.txt", undefined, task);
-      if (status === "acknowledged") await expect(replay).resolves.toBeUndefined();
-      else await expect(replay).rejects.toThrow(/reconciliation/);
+      await expect(receipt.attachBytes(bytes, "old.txt", undefined, task)).rejects.toThrow(
+        /reconciliation.*check the original conversation/i,
+      );
     }
   }
   j.close();
@@ -183,6 +184,16 @@ test.each([
     await expect(
       j.recover()[0]!.attachBytes(Buffer.from("regenerated"), "new.txt", undefined, 79),
     ).rejects.toThrow(/reconciliation/);
+  if (status === "acknowledged") {
+    const history = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(
+        history.prepare("SELECT status FROM legacy_file_review WHERE id=?").get(id)?.status,
+      ).toBe("acknowledged");
+    } finally {
+      history.close();
+    }
+  }
   const independent = j.start({
     platform,
     installation,
@@ -195,6 +206,99 @@ test.each([
   })!;
   await independent.attachBytes(bytes, "old.txt", undefined, 1);
   expect(upload).toHaveBeenCalledTimes(1);
+});
+
+test("erased shared uncertainty holds changed pending and future tasks across restarts without a notice", async () => {
+  const root = mkdtempSync(join(tmpdir(), "shared-unknown-"));
+  const path = join(root, "journal");
+  const { platform, installation } = target;
+  const shared = {
+    platform,
+    installation,
+    office: "C1",
+    thread: "1",
+    peer: "shared",
+    occurrence: "2",
+    kind: "shared" as const,
+  };
+  const dest = JSON.stringify(shared);
+  const work = "shared-work";
+  const old = Buffer.from("old");
+  const changed = Buffer.from("regenerated");
+  const id = createHash("sha256")
+    .update(JSON.stringify([work, dest, "file.txt", null]))
+    .update(old)
+    .digest("hex");
+  const db = new DatabaseSync(path);
+  db.exec(
+    "CREATE TABLE file_replies(id TEXT PRIMARY KEY,platform TEXT,installation TEXT,target TEXT,filename TEXT,title TEXT,content BLOB,status TEXT,digest TEXT)",
+  );
+  const seed = db.prepare("INSERT INTO file_replies VALUES(?,?,?,?,?,?,?,?,?)");
+  seed.run(id, platform, installation, dest, "file.txt", null, null, "unknown", null);
+  seed.run(
+    JSON.stringify([work, 1]),
+    platform,
+    installation,
+    dest,
+    "file.txt",
+    "new title",
+    changed,
+    "pending",
+    createHash("sha256")
+      .update(JSON.stringify(["file.txt", "new title"]))
+      .update(changed)
+      .digest("hex"),
+  );
+  db.close();
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const upload = vi.fn(async () => {}),
+    reply = vi.fn(async () => {});
+  for (const task of [2, 3, 4]) {
+    const reopened = new DatabaseSync(path);
+    const outbox = openReplyOutbox(
+      reopened,
+      (write) => write(),
+      () => [],
+    );
+    try {
+      const route = outbox.connect({
+        platform,
+        installation,
+        locateFile: async () => upload,
+        locate: async () => ({ peer: "shared", reply }),
+      });
+      await route.retry();
+      await route.retry();
+      expect.soft(upload).not.toHaveBeenCalled();
+      const otherRoute = { ...shared, occurrence: "3" };
+      await expect(
+        outbox.file(work, otherRoute, changed, "file.txt", undefined, task),
+      ).rejects.toThrow(/reconciliation/);
+      await expect
+        .soft(outbox.file(work, shared, changed, "file.txt", "changed again", task))
+        .rejects.toThrow(/reconciliation.*original conversation/i);
+      await expect
+        .soft(outbox.file("candidate", shared, changed, "another.txt", undefined, task))
+        .rejects.toThrow(/reconciliation/);
+      await expect
+        .soft(outbox.file(work, shared, old, "file.txt", undefined, task + 10))
+        .rejects.toThrow(/reconciliation/);
+      await route.retry();
+      expect.soft(reply).not.toHaveBeenCalled();
+      expect.soft(upload).not.toHaveBeenCalled();
+      if (task === 4) {
+        await outbox.file("independent", otherRoute, changed, "ok.txt", undefined, 1);
+        expect(upload).toHaveBeenCalledExactlyOnceWith(
+          new Uint8Array(changed),
+          "ok.txt",
+          undefined,
+        );
+      }
+    } finally {
+      outbox.close();
+      reopened.close();
+    }
+  }
 });
 
 test("upgrade drains the original pending text and only undispatched files; acknowledged and uncertain uploads survive restart", async ({

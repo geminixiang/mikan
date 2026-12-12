@@ -1,3 +1,4 @@
+import { LegacyFileReconciliation } from "./file-outbox.js";
 import { executeTurnOutput } from "./pi-turn-output.js";
 import type {
   LiveReceiptOptions,
@@ -421,8 +422,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     actual: ReceiptRun,
   ) {
     return executeTurnOutput(actual.current, async (emit) => {
-      let refused = false,
-        unconfirmed = false;
+      let refused = false;
+      let deliveryGuidance: string | undefined;
       await this.executeRunner(
         state,
         message,
@@ -440,18 +441,21 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             try {
               await actual.attachBytes(...args);
             } catch (error) {
-              unconfirmed = true;
+              if (error instanceof LegacyFileReconciliation) deliveryGuidance = error.message;
+              else
+                deliveryGuidance ??=
+                  "File delivery is unconfirmed. Check the original conversation before deciding whether to resend.";
               throw error;
             }
           },
         },
       );
-      if (unconfirmed || refused)
+      if (deliveryGuidance || refused)
         await emit({
           kind: "answer",
-          text: unconfirmed
-            ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
-            : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+          text:
+            deliveryGuidance ??
+            "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
         });
     });
   }

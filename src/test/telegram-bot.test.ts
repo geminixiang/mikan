@@ -925,7 +925,7 @@ describe("TelegramMessagingBot attachments", () => {
     },
   );
 
-  test.each(["path", "size", "unknown"] as const)(
+  test.each(["path", "size", "unknown", "legacy"] as const)(
     "admitted DM gives safe attachment guidance for %s",
     async (failure) => {
       const { runtime, snapshots, connectLive, connectPublic, drain } = generatedFileRuntime(
@@ -958,9 +958,11 @@ describe("TelegramMessagingBot attachments", () => {
         await drain();
         expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
           "123",
-          failure === "unknown"
-            ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
-            : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+          failure === "legacy"
+            ? "Legacy file delivery requires reconciliation. Check the original conversation; do not resend."
+            : failure === "unknown"
+              ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
+              : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
           { reply_parameters: { message_id: 100 } },
         );
         expect(sendDocument).toHaveBeenCalledTimes(failure === "unknown" ? 1 : 0);

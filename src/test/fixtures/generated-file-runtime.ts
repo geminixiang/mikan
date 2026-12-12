@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, onTestFinished } from "vitest";
 import { readFileSync, truncateSync, writeFileSync } from "node:fs";
@@ -19,7 +20,10 @@ import { MikanModels } from "../../harness/models.js";
 import type { Workspace } from "../../office/types.js";
 import { runtimeServices } from "../runtime-services.js";
 
-export function generatedFileRuntime(workspace: Workspace, failure?: "path" | "size" | "unknown") {
+export function generatedFileRuntime(
+  workspace: Workspace,
+  failure?: "path" | "size" | "unknown" | "legacy",
+) {
   const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
   const journal = startTurnJournal(
     join(workspace.stateDir, "files.sqlite"),
@@ -63,6 +67,16 @@ export function generatedFileRuntime(workspace: Workspace, failure?: "path" | "s
           });
           if (failure === "size")
             truncateSync(join(office.dir, "cleaned.csv"), 100 * 1024 * 1024 + 1);
+          if (failure === "legacy") {
+            const history = new DatabaseSync(join(workspace.stateDir, "files.sqlite"));
+            try {
+              history
+                .prepare("INSERT INTO legacy_file_work VALUES(?,?,1)")
+                .run(message.requestId!, "historical-outcome");
+            } finally {
+              history.close();
+            }
+          }
           const attempt = runTestTool(
             pack.tools.find((t) => t.name === "attach")!,
             {

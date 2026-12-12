@@ -12,6 +12,14 @@ function routeKey(platform: string, installation: string) {
   return JSON.stringify([platform, installation]);
 }
 
+export class LegacyFileReconciliation extends Error {
+  constructor() {
+    super(
+      "Legacy file delivery requires reconciliation. Check the original conversation; do not resend.",
+    );
+  }
+}
+
 interface Retirement {
   admissions(): Iterable<{ work: string; target: FileTarget }>;
   notice(id: string, target: FileTarget): void;
@@ -68,7 +76,7 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       retirement.notice(id, target);
       db.prepare("DELETE FROM legacy_file_review WHERE id=?").run(id);
     } else if (status !== "acknowledged") return;
-    // Keep the acknowledged hash as a completion receipt even after the work is identified.
+    // Preserve the historical acknowledgement; it cannot identify a modern task.
     db.prepare("DELETE FROM legacy_file_work WHERE id=? AND work<>?").run(id, work);
   }
   function recognizeReplay(
@@ -83,7 +91,7 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       .prepare(`SELECT r.status,r.target,r.filename,r.title,w.admitted FROM legacy_file_review r
       LEFT JOIN legacy_file_work w ON w.id=r.id AND w.work=? WHERE r.id=?`)
       .get(work, id);
-    if (!row) return false;
+    if (!row) return;
     atomic(() => {
       // admitted=1 is recorded only for the full route derived from a journaled receipt.
       if (
@@ -96,7 +104,6 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
         retire(id, work, JSON.parse(dest), row.status);
       else fence.run(work, id, 0);
     });
-    return row.status === "acknowledged";
   }
   if (db.prepare("SELECT 1 FROM file_replies WHERE digest IS NULL LIMIT 1").get())
     atomic(() => {
@@ -142,6 +149,15 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       }
       db.exec("DELETE FROM file_replies WHERE digest IS NULL");
     });
+  // Shared receipts do not supply private admission evidence. A route overlap can
+  // fence a candidate work for delivery, never authorize a reconciliation notice.
+  const erasedShared = `SELECT id,target FROM legacy_file_review WHERE content IS NULL
+    AND json_extract(CASE WHEN json_valid(target) THEN target END,'$.kind')='shared'`;
+  db.exec(`INSERT OR IGNORE INTO legacy_file_work(work,id,admitted)
+    SELECT json_extract(f.id,'$[0]'),r.id,0 FROM file_replies f JOIN (${erasedShared}) r ON r.target=f.target
+    WHERE f.status='pending' AND f.digest IS NOT NULL AND json_valid(f.id) AND json_type(f.id,'$[0]')='text'`);
+  const fenceOverlap = db.prepare(`INSERT OR IGNORE INTO legacy_file_work(work,id,admitted)
+    SELECT ?,id,0 FROM (${erasedShared}) WHERE target=?`);
   const needsReview = !!db.prepare("SELECT 1 FROM legacy_file_review LIMIT 1").get();
   return (
     work: string,
@@ -150,10 +166,12 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
     title: string | undefined,
     content: Uint8Array,
   ) => {
-    if (needsReview && recognizeReplay(work, dest, filename, title, content)) return true;
+    if (needsReview) {
+      fenceOverlap.run(work, dest);
+      recognizeReplay(work, dest, filename, title, content);
+    }
     if (db.prepare("SELECT 1 FROM legacy_file_work WHERE work=?").get(work))
-      throw Error("Legacy file delivery requires reconciliation");
-    return false;
+      throw new LegacyFileReconciliation();
   };
 }
 export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?: Retirement) {
@@ -234,7 +252,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
       const { platform, installation } = target;
       const dest = destination(target);
       const id = JSON.stringify([work, task]);
-      if (guardReplay(work, dest, filename, title, content)) return;
+      guardReplay(work, dest, filename, title, content);
       const digest = createHash("sha256")
         .update(JSON.stringify([filename, title]))
         .update(content)
