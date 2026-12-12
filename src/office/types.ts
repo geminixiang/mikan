@@ -16,8 +16,8 @@ export interface Workspace {
   office(address: OfficeAddress): Office;
 }
 
-import type { bindEventFiles } from "./registered-file.js";
-export type BoundEventFiles = ReturnType<typeof bindEventFiles>;
+import type { pinEventRecordRoot } from "./registered-file.js";
+export type BoundEventFiles = ReturnType<ReturnType<typeof pinEventRecordRoot>["bind"]>;
 export interface Office {
   eventFiles(): BoundEventFiles;
   readonly address: OfficeAddress;

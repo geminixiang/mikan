@@ -19,6 +19,8 @@ import { JOB_JOURNAL_FILENAME } from "../office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "../office/receipt-files.js";
 import { SETTINGS_FILENAME } from "../settings/index.js";
 
+import { pinEventRecordRoot } from "../office/registered-file.js";
+import { openDirectoryNoLinks } from "../infrastructure/directory-descriptor.js";
 const pins: { close(): void }[] = [];
 afterAll(() => {
   for (const bound of pins.splice(0)) bound.close();
@@ -95,9 +97,12 @@ export function createWorkspace(options: { root: string; stateDir: string }) {
     },
   ]);
   const operator = pinTestStateFiles(options.stateDir);
+  const events = pinEventRecordRoot(openDirectoryNoLinks(realpathSync(options.stateDir)));
+  pins.push(events);
   return createBoundWorkspace({
     ...options,
     files: {
+      eventRecords: events.bind,
       registry: operator,
       globalSettings: operator,
       officeState: (key) => offices.narrow(officeStateSubRoot(key)),
@@ -122,6 +127,7 @@ export function layoutWorkspace(options: { root: string; stateDir: string }) {
   return createBoundWorkspace({
     ...options,
     files: {
+      eventRecords: unbound,
       registry: files,
       globalSettings: files,
       officeState: () => files,

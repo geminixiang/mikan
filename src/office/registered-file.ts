@@ -9,9 +9,29 @@ import {
   readdirSync,
   unlinkSync,
 } from "node:fs";
+import { officeStateSubRoot } from "./index.js";
 import type { Office } from "./types.js";
 import { basename, dirname, join } from "node:path";
 
+function checkedDirectory(fd: number, expectIdentity?: string) {
+  const stat = fstatSync(fd, { bigint: true });
+  const identity = `${stat.dev}:${stat.ino}`;
+  if (
+    (expectIdentity !== undefined && expectIdentity !== identity) ||
+    !stat.isDirectory() ||
+    stat.uid !== BigInt(process.getuid!()) ||
+    (stat.mode & 0o022n) !== 0n
+  )
+    throw new Error("Unsafe schedule directory");
+  const pinned =
+    process.platform === "linux"
+      ? `/proc/self/fd/${fd}`
+      : process.platform === "darwin"
+        ? `/.vol/${stat.dev}/${stat.ino}`
+        : undefined;
+  if (!pinned) throw new Error("Pinned schedule directories unavailable");
+  return { pinned, identity };
+}
 function underDirectory<T>(
   path: string,
   expectIdentity: string | undefined,
@@ -19,21 +39,7 @@ function underDirectory<T>(
 ): T {
   const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
   try {
-    const stat = fstatSync(fd, { bigint: true });
-    const identity = `${stat.dev}:${stat.ino}`;
-    if (
-      (expectIdentity !== undefined && expectIdentity !== identity) ||
-      stat.uid !== BigInt(process.getuid!()) ||
-      (stat.mode & 0o022n) !== 0n
-    )
-      throw new Error("Unsafe schedule directory");
-    const pinned =
-      process.platform === "linux"
-        ? `/proc/self/fd/${fd}`
-        : process.platform === "darwin"
-          ? `/.vol/${stat.dev}/${stat.ino}`
-          : undefined;
-    if (!pinned) throw new Error("Pinned schedule directories unavailable");
+    const { pinned, identity } = checkedDirectory(fd, expectIdentity);
     return consume(pinned, identity);
   } finally {
     closeSync(fd);
@@ -44,19 +50,24 @@ function pinEventDirectory(eventsDir: string, rootIdentity?: string) {
     family = dirname(office),
     root = dirname(family);
   const levels = [basename(family), basename(office), basename(eventsDir)];
-  const identities: (string | undefined)[] = [rootIdentity];
+  return enterEventDirectory((consume) => underDirectory(root, rootIdentity, consume), levels);
+}
+function enterEventDirectory(
+  enterRoot: <T>(consume: (root: string) => T) => T,
+  levels: readonly string[],
+) {
+  const identities: (string | undefined)[] = [];
   return function enter<T>(consume: (dir: string) => T, create = false): T {
-    function descend(path: string, index: number): T {
-      return underDirectory(path, identities[index], (pinned, id) => {
+    function descend(parent: string, index: number): T {
+      if (index === levels.length) return consume(parent);
+      const child = join(parent, levels[index]!);
+      if (create) mkdirSync(child, { recursive: true, mode: 0o700 });
+      return underDirectory(child, identities[index], (pinned, id) => {
         identities[index] = id;
-        if (create && index < levels.length)
-          mkdirSync(join(pinned, levels[index]!), { recursive: true, mode: 0o700 });
-        return index === levels.length
-          ? consume(pinned)
-          : descend(join(pinned, levels[index]!), index + 1);
+        return descend(pinned, index + 1);
       });
     }
-    return descend(root, 0);
+    return enterRoot((root) => descend(root, 0));
   };
 }
 export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
@@ -79,7 +90,9 @@ export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
   }
 }
 export function scheduleDirectory(eventsDir: string, rootIdentity: string) {
-  const enter = pinEventDirectory(eventsDir, rootIdentity);
+  return recordsIn(pinEventDirectory(eventsDir, rootIdentity));
+}
+function recordsIn(enter: ReturnType<typeof pinEventDirectory>) {
   function read(name: string) {
     return bindFile(enter, name);
   }
@@ -103,9 +116,38 @@ export function scheduleDirectory(eventsDir: string, rootIdentity: string) {
     },
   };
 }
-export function bindEventFiles(office: Office) {
-  const root = lstatSync(office.workspace.stateDir, { bigint: true });
-  const files = scheduleDirectory(join(office.stateDir, "events"), `${root.dev}:${root.ino}`);
+export function pinEventRecordRoot(fd: number) {
+  let closed = false;
+  function close() {
+    if (!closed) {
+      closed = true;
+      closeSync(fd);
+    }
+  }
+  try {
+    checkedDirectory(fd);
+  } catch (error) {
+    close();
+    throw error;
+  }
+  function enterRoot<T>(consume: (root: string) => T) {
+    if (closed) throw new Error("Event installation closed");
+    return consume(checkedDirectory(fd).pinned);
+  }
+  return {
+    close,
+    bind(office: Office) {
+      const levels = officeStateSubRoot(office.key).split("/");
+      if (levels.some((part) => !part || part === "." || part === ".."))
+        throw new Error("Invalid office record root");
+      return bindEventFiles(
+        office,
+        recordsIn(enterEventDirectory(enterRoot, [...levels, "events"])),
+      );
+    },
+  };
+}
+function bindEventFiles(office: Office, files: ReturnType<typeof recordsIn>) {
   return Object.freeze({
     address: office.address,
     list: files.list,

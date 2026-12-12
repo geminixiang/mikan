@@ -156,6 +156,7 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
 type OfficeStateFiles = OwnedFileRead & OwnedFileWrite;
 type OfficeChatFiles = OwnedFileRead & OwnedFileAppend & OwnedFileWrite;
 export interface WorkspaceFiles {
+  readonly eventRecords: ReturnType<typeof pinEventRecordRoot>["bind"];
   readonly registry: OwnedFileRead & OwnedFileWrite;
   readonly globalSettings: OwnedFileRead & OwnedFileWrite;
   officeState(key: string): OfficeStateFiles;
@@ -224,7 +225,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         logPath: join(dir, OFFICE_LOG_FILENAME),
         stateDir: conversationStateDir,
         workspace,
-        eventFiles: () => bindEventFiles(office),
+        eventFiles: () => files.eventRecords(office),
         bindScheduleRecord(name: string) {
           if (
             !name.endsWith(".json") ||
@@ -656,7 +657,7 @@ export function bindJobRecovery(workspace: Workspace) {
   });
 }
 
-import { bindEventFiles } from "./registered-file.js";
+import type { pinEventRecordRoot } from "./registered-file.js";
 export function bindSchedulePublication<F>(
   workspace: Workspace,
   registered: (office: OfficeAddress, installation: string) => boolean,

@@ -84,6 +84,16 @@ describe("OfficeEventStore", () => {
       expect(receipt.size).toBeGreaterThan(0);
     }
   });
+  test("binding event files after stateDir replacement still reads the original installation", () => {
+    const own = office("slack", "C1");
+    const records = join(own.stateDir, "events");
+    mkdirSync(records, { recursive: true, mode: 0o700 });
+    writeFileSync(join(records, "same.json"), "original", { mode: 0o600 });
+    renameSync(stateDir, stateDir + ".old");
+    mkdirSync(records, { recursive: true, mode: 0o700 });
+    writeFileSync(join(records, "same.json"), "replacement", { mode: 0o600 });
+    expect(own.eventFiles().read("same.json").content).toBe("original");
+  });
   test("a bound schedule store cannot publish into a replacement installation", async () => {
     const own = office("slack", "C1"),
       store = new OfficeEventStore(own.eventFiles());

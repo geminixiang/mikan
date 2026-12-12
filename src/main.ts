@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 import "./observability/instrument.js";
 
-import { readOfficeSchedules, scheduleDirectory } from "./office/registered-file.js";
+import { openDirectoryNoLinks } from "./infrastructure/directory-descriptor.js";
+import {
+  pinEventRecordRoot,
+  readOfficeSchedules,
+  scheduleDirectory,
+} from "./office/registered-file.js";
 
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { scrubRunCredentials } from "./harness/execution-resolver.js";
@@ -203,7 +208,10 @@ function pinWorkspaceFiles(
     ],
     READABLE,
   );
+  const eventRoot = pinEventRecordRoot(openDirectoryNoLinks(stateDir));
+  process.once("exit", eventRoot.close);
   return {
+    eventRecords: eventRoot.bind,
     registry: pinRegistryFiles(stateDir).files,
     globalSettings: globalSettings.files,
     officeState: (key: string) => offices.narrow(officeStateSubRoot(key)),
