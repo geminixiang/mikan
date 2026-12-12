@@ -3,8 +3,7 @@ import { once } from "node:events";
 import { gunzipSync, inflateSync, brotliDecompressSync } from "node:zlib";
 import type { AddressInfo } from "node:net";
 import type { Capture } from "./oracle.js";
-// OTLP wire types: numeric fields remain lossless; length-delimited fields retain their original bytes as well as decoded children.
-function fields(data: Buffer, depth = 0): unknown[] {
+function decodeWireFields(data: Buffer, depth = 0): unknown[] {
   if (depth > 32) throw Error("OTLP nesting limit");
   let pos = 0;
   const values: unknown[] = [];
@@ -35,9 +34,9 @@ function fields(data: Buffer, depth = 0): unknown[] {
       const bytes = slice(Number(integer()));
       let nested: unknown[] | undefined;
       try {
-        nested = fields(bytes, depth + 1);
+        nested = decodeWireFields(bytes, depth + 1);
       } catch {
-        /* strings and byte fields are not nested messages */
+        nested = undefined;
       }
       value = { text: bytes.toString(), hex: bytes.toString("hex"), nested };
     } else throw Error("invalid OTLP wire type");
@@ -71,7 +70,7 @@ export async function collector(records: Capture[]) {
         { sink: sink + "-headers", value: req.rawHeaders },
         { sink: sink + "-wire", value: wire },
         { sink: sink + "-payload", value: bytes },
-        { sink, value: fields(bytes) },
+        { sink, value: decodeWireFields(bytes) },
       );
       res.writeHead(200, { "content-type": "application/x-protobuf" });
       res.end();
