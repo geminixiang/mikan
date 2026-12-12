@@ -621,6 +621,32 @@ describe("DiscordMessagingBot message routing", () => {
     });
   });
 
+  test.each(["foreign peer", "group DM", "bot actor"])(
+    "private slash command rejects %s before recording history",
+    async (source) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const interaction = new FakeCommandInteraction({
+        id: "I3",
+        commandName: "model",
+        channelId: "DM1",
+        inGuild: false,
+        channel: {
+          ...dmChannel,
+          type: source === "group DM" ? ChannelType.GroupDM : ChannelType.DM,
+          recipientId: source === "foreign peer" ? "U2" : "U1",
+        },
+      });
+      interaction.user.bot = source === "bot actor";
+      client.deliverInteraction(interaction);
+      await bot.stop();
+      expect(existsSync(workspace.office(createOfficeAddress("discord", "DM1")).logPath)).toBe(
+        false,
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test("/new slash command resets the resolved session and acknowledges", async () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);

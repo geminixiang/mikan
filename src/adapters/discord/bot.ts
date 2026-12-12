@@ -472,13 +472,29 @@ export class DiscordMessagingBot implements MessagingBot {
       await this.#captureOwnerTap(interaction);
       return;
     }
-    if (!interaction.isChatInputCommand() || !interaction.id?.trim()) return;
+    if (
+      !interaction.isChatInputCommand() ||
+      !interaction.id?.trim() ||
+      !this.botUserId ||
+      !interaction.user.id ||
+      interaction.user.bot !== false
+    )
+      return;
+    const isDM = !interaction.inGuild();
+    if (
+      isDM &&
+      (interaction.channel?.type !== ChannelType.DM ||
+        interaction.channel.recipientId !== interaction.user.id)
+    )
+      return;
+    await this.#dispatchSlashCommand(interaction, isDM);
+  }
+
+  async #dispatchSlashCommand(interaction: DiscordCommandInteraction, isDM: boolean) {
     const manifestEntry = COMMAND_MANIFEST.find(
       (entry) => entry.discord && entry.name === interaction.commandName,
     );
     if (!manifestEntry) return;
-
-    const isDM = !interaction.inGuild();
     const { conversationId, threadTs } = this.resolveConversationContext({
       channelId: interaction.channelId,
       inGuild: interaction.inGuild(),
