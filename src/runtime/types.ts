@@ -52,6 +52,7 @@ interface LiveSource<H> {
   delivery(actual: H):
     | {
         text: string;
+        hasAttachments?: boolean;
         /** Undefined means an admitted but incomplete batch; a stale grant rejects instead. */
         materialize(): Promise<ReceiptInput["attachments"] | undefined>;
         thread: string | null;

@@ -756,6 +756,7 @@ export class DiscordMessagingBot implements MessagingBot {
       {
         text: cleanedText,
         thread: threadTs ?? null,
+        hasAttachments: files.size > 0,
         materialize: () =>
           this.#processAttachments(
             this.#office({ channel: conversationId, direct: true }),

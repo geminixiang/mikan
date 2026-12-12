@@ -47,7 +47,10 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
       const id = new URL(url).pathname.slice(1);
       downloads.push(id);
       if (id === "broken") throw new Error("/private/download-canary");
-      if (id === "second") await firstQueued;
+      if (id === "second") {
+        expect(journal.recorded("slack", "install-a", "D1", "slack:D1:200.1")).toBe(true);
+        await firstQueued;
+      }
       await writeFile(dest, id);
     },
     socket: {

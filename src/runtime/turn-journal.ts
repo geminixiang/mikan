@@ -289,6 +289,14 @@ function receiptFileSender(
     );
   };
 }
+function stagedBatch(db: DatabaseSync, anchor: Anchor, current: () => boolean) {
+  return (attachments: readonly Readonly<{ name: string; workspaceFile: string }>[]) =>
+    current() &&
+    db
+      .prepare(`UPDATE inputs SET content=json_set(content,'$.attachments',json(?))
+      WHERE ref=? AND work=? AND json_type(content,'$.attachments')='null'`)
+      .run(JSON.stringify(attachments), anchor.inputRef, anchor.workId).changes === 1;
+}
 function bindTurn(
   context: JournalContext & Pick<JournalOperations, "file">,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
@@ -315,6 +323,7 @@ function bindTurn(
       record,
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
+      finishAttachments: stagedBatch(db, anchor, current),
       attachBytes: receiptFileSender(db, anchor, current, file),
       registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),
       current,
@@ -464,16 +473,17 @@ function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
         `INSERT INTO personal_failures VALUES(?,?) ON CONFLICT(work) DO UPDATE SET reason=excluded.reason WHERE excluded.reason='unknown'`,
       ).run(work, reason);
   }
-  function personalFailure(): Reason | "confirmed" | undefined {
+  function personalFailure(): Reason | "confirmed" | "claimed" | undefined {
     if (!current()) return;
     const effect = (state: string) =>
       !!db
         .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state=? LIMIT 1")
         .get(work, state);
-    if (effect("claimed")) return "unknown";
     const reason = db
       .prepare("SELECT reason FROM personal_failures WHERE work=?")
       .get(work)?.reason;
+    if (reason === "unknown") return "unknown";
+    if (effect("claimed")) return "claimed";
     if (reason === undefined) return;
     if (reason !== "blocked" && reason !== "stale" && reason !== "absent" && reason !== "invalid")
       return "unknown";
@@ -626,7 +636,7 @@ function recoverRecords({
     return transaction(() =>
       db
         .prepare(
-          `SELECT t.work,t.anchor,t.fence,t.holder ${currentRows} AND t.holder<>? AND (? IS NULL OR json_extract(t.anchor,'$.platform')=?) AND (? IS NULL OR json_extract(t.anchor,'$.installation')=?)`,
+          `SELECT t.work,t.anchor,t.fence,t.holder,json_type(i.content,'$.attachments') AS batch ${currentRows} AND t.holder<>? AND (? IS NULL OR json_extract(t.anchor,'$.platform')=?) AND (? IS NULL OR json_extract(t.anchor,'$.installation')=?)`,
         )
         .all(epoch, platform ?? null, platform ?? null, installation ?? null, installation ?? null)
         .flatMap((row) => {
@@ -634,6 +644,16 @@ function recoverRecords({
           const anchor: unknown = JSON.parse(row.anchor);
           if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
             return [];
+          if (row.batch === "null") {
+            db.prepare("UPDATE turns SET settled=? WHERE work=?").run(Date.now(), anchor.workId);
+            enqueueReply(
+              db,
+              randomUUID(),
+              replyDestination(db, anchor),
+              incompleteAttachmentNotice,
+            );
+            return [];
+          }
           const fence = row.fence + 1;
           const changed = db
             .prepare(
@@ -687,10 +707,15 @@ function insertChild(context: FireContext, a: Anchor, occurrenceId: string, text
       .run(work.anchor.workId, a.workId, a.workId);
   return work;
 }
+// A null batch reserves the verified occurrence before downloading. It is never runnable on reopen.
+type JournalInput = Readonly<{
+  text: string;
+  attachments: readonly Readonly<{ name: string }>[] | null;
+}>;
 function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" | "bind">) {
   return function insert(
     receipt: Receipt,
-    input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }>,
+    input: JournalInput,
     nativeAdmission = false,
     terminalNotice?: string,
   ) {
@@ -1221,7 +1246,7 @@ function journalOperations<H>({
     },
     start(
       receipt: Receipt,
-      input: Readonly<{ text: string; attachments: readonly Readonly<{ name: string }>[] }> = {
+      input: JournalInput = {
         text: "",
         attachments: [],
       },

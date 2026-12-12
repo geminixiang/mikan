@@ -115,12 +115,16 @@ const personalNotices = {
 
 function personalFailureNotice(work: Work) {
   const reason = work.personalFailure();
-  return reason && personalNotices[reason];
+  return reason && personalNotices[reason === "claimed" ? "unknown" : reason];
 }
 function terminalPersonalOutput(work: Work) {
   const reason = work.personalFailure();
   if (!reason) return;
-  if (reason === "unknown") work.recordPersonalFailure(reason);
+  if (reason === "claimed") {
+    // This task was blocked; only the claimant can report a lost response.
+    work.recordPersonalFailure("blocked");
+    return personalOutput(personalNotices.blocked);
+  }
   return personalOutput(personalNotices[reason]);
 }
 function recordFailure(work: Work, reason: FailureReason, active: boolean) {
@@ -580,6 +584,37 @@ function frozenInput(text: string, files: ReceiptInput["attachments"]): ReceiptI
     ),
   });
 }
+type LiveDelivery = NonNullable<
+  ReturnType<LiveReceiptOptions<unknown, unknown>["source"]["delivery"]>
+>;
+async function admitDmInput(
+  journal: Journal,
+  anchor: Parameters<Journal["start"]>[0],
+  delivery: LiveDelivery,
+  outbox: ConnectedOutbox,
+) {
+  const { text, materialize, reply, hasAttachments } = delivery;
+  const staged = hasAttachments ? journal.start(anchor, { text, attachments: null }) : undefined;
+  if (hasAttachments && !staged) return;
+  let attachments: ReceiptInput["attachments"] | undefined;
+  try {
+    attachments = await materialize();
+  } catch (error) {
+    // A rejected file grant must not use a potentially stale live reply handle.
+    if (staged?.settle(incompleteAttachmentNotice)) await outbox.send(staged.replyId);
+    throw error;
+  }
+  const input = frozenInput(text, attachments ?? []);
+  const work =
+    staged ?? journal.start(anchor, input, attachments ? undefined : incompleteAttachmentNotice);
+  if (!work) return;
+  if (!attachments) {
+    if (!staged || staged.settle(incompleteAttachmentNotice))
+      await outbox.send(work.replyId, reply);
+    return;
+  }
+  if (!staged || staged.finishAttachments(input.attachments)) return { work, input };
+}
 export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const {
     source,
@@ -636,39 +671,29 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       owner.user !== receipt.peer
     )
       return;
-    const { text, materialize, reply, thread } = delivery;
+    const { reply, thread } = delivery;
     const coordinates = occurrenceCoordinates(receipt);
     const occurrence = JSON.stringify(coordinates);
     if (pending.has(occurrence) || journal.recorded(...coordinates)) return;
     pending.add(occurrence);
     try {
-      const attachments = await materialize();
-      const input = frozenInput(text, attachments ?? []);
-      const work = journal.start(
-        {
-          platform: receipt.office.platform,
-          privateOfficeId: receipt.office.conversationId,
-          installation: receipt.installation,
-          privatePeerId: receipt.peer,
-          ownerUserId: owner.user,
-          occurrenceId: receipt.occurrence,
-          replyThreadId: thread,
-          encodedCause: persistenceFor(cause).encodeCause(),
-        },
-        input,
-        attachments ? undefined : incompleteAttachmentNotice,
-      );
-      if (!work) return;
-      if (!attachments) {
-        await outbox.send(work.replyId, reply);
-        return;
-      }
+      const anchor = {
+        platform: receipt.office.platform,
+        privateOfficeId: receipt.office.conversationId,
+        installation: receipt.installation,
+        privatePeerId: receipt.peer,
+        ownerUserId: owner.user,
+        occurrenceId: receipt.occurrence,
+        replyThreadId: thread,
+        encodedCause: persistenceFor(cause).encodeCause(),
+      };
+      const batch = await admitDmInput(journal, anchor, delivery, outbox);
+      if (!batch) return;
       enqueueReceipt({
         ...admission,
-        work,
+        ...batch,
         owner,
         sendButton: delivery.replyWithButton,
-        input,
         reply,
       });
     } finally {
@@ -701,10 +726,9 @@ function mountRegisteredWork<H, C>(
       consume,
       outbox,
     });
+  const recovered = journal.recover(native.platform, native.installation);
   return outbox.retry().then(async () => {
-    await Promise.all(
-      journal.recover(native.platform, native.installation).map((work) => dispatch(work, true)),
-    );
+    await Promise.all(recovered.map((work) => dispatch(work, true)));
     installRegisteredTick?.(() => {
       for (const job of journal.acceptCompletedJobs(native)) {
         let started = false;

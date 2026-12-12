@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { runTestTool } from "./tool-api.js";
 import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -519,6 +520,61 @@ test("only the matching engine submission reaches OC through the pinned action r
   } finally {
     await store.close();
   }
+});
+
+test.each(["before", "after"])("concurrent task fenced; reopen %s provider ACK", async (phase) => {
+  const tasks = new AsyncLocalStorage<number>();
+  const occurrence = {};
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    claims: [],
+    hooks: {
+      currentOccurrence: () => occurrence,
+      currentTask: () => tasks.getStore(),
+      wrap: (tool) => tool,
+      onInvocationEnd() {},
+      proof: async () => ({
+        occurrence,
+        workId: f.work.workId,
+        instance: "engine",
+        conversation: 3,
+      }),
+    },
+  });
+  f.work.attachEngine("engine", 3);
+  await f.enroll();
+  const tool = f.tools().find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+  const call = (task: number) =>
+    tasks.run(task, () =>
+      runTestTool(tool, { organizationIdOrSlug: task === 1 ? "acme" : "other" }, { taskId: task }),
+    );
+  const hold = f.holdReply();
+  const first = call(1);
+  try {
+    await hold.submitted;
+    const blocked = await call(2);
+    expect(blocked.content).toEqual([
+      { type: "text", text: "Ask the operator about this action or try a supported action." },
+    ]);
+    if (phase === "after") {
+      hold.release();
+      await first;
+    }
+    await f.restart();
+  } finally {
+    hold.release();
+    await first;
+  }
+  expect(f.oc.dispatches).toEqual(["alice"]);
+  expect(f.messages).toEqual([
+    {
+      channel: "dm-one",
+      text:
+        phase === "before"
+          ? "Check the provider state or ask the operator to reconcile the action before retrying."
+          : "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
+    },
+  ]);
 });
 
 const personalCases = [

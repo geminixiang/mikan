@@ -287,7 +287,10 @@ export class TelegramMessagingBot implements MessagingBot {
 
   async #submitDirect(
     mc: MessageContext,
-    materialize: () => Promise<SavedAttachments["saved"] | undefined>,
+    receipt: {
+      hasAttachments: boolean;
+      materialize(): Promise<SavedAttachments["saved"] | undefined>;
+    },
   ): Promise<boolean> {
     if (!this.#capture || mc.chatType !== "private") return false;
     const { msg, chatId, msgId, userId, threadTs } = mc;
@@ -312,7 +315,8 @@ export class TelegramMessagingBot implements MessagingBot {
       {
         text: this.cleanText(mc.text),
         thread: topic !== undefined ? `topic-${topic}` : (threadTs ?? null),
-        materialize,
+        hasAttachments: receipt.hasAttachments,
+        materialize: receipt.materialize,
         replyWithButton: async (text, button) => {
           const posted = await this.client.api.sendMessage(chatId, text, {
             ...target,
@@ -776,7 +780,7 @@ export class TelegramMessagingBot implements MessagingBot {
             : null;
           if (!mc || !fromNativeHuman(mc.msg)) return;
           const receipt = this.#recordMessage(mc);
-          if (!receipt || (await this.#submitDirect(mc, receipt.materialize))) return;
+          if (!receipt || (await this.#submitDirect(mc, receipt))) return;
           await this.#dispatchCommand(mc, receipt.confirm);
         }),
       );
@@ -793,7 +797,7 @@ export class TelegramMessagingBot implements MessagingBot {
           if (!this.#capture) return;
         }
         const receipt = this.#recordMessage(mc);
-        if (!receipt || (await this.#submitDirect(mc, receipt.materialize))) return;
+        if (!receipt || (await this.#submitDirect(mc, receipt))) return;
         const { confirm, materialize } = receipt;
 
         const cleanedText = this.cleanText(mc.text);

@@ -56,6 +56,7 @@ export interface NativeDelivery {
   ): Promise<Readonly<{ channel: string; message: string }>>;
   text: string;
   thread: string | null;
+  hasAttachments?: boolean;
   materialize(): Promise<readonly { name: string; workspaceFile: string }[] | undefined>;
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }

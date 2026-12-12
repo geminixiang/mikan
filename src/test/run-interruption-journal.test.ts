@@ -240,7 +240,23 @@ test.each(["job", "schedule"] as const)(
   },
 );
 
-test("reopen immediately after incomplete DM admission never runs the incomplete input", async () => {
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+test.each([
+  "after rejection",
+  "after staged rejection",
+  "during download",
+  "during download with redelivery",
+  "ordinary text",
+])("reopen %s never runs the incomplete DM", async (phase) => {
+  const started = barrier();
+  const download = barrier();
   const issuer = identityFixture();
   const facts = {
     office: { platform: "slack", conversationId: receipt.privateOfficeId },
@@ -257,10 +273,14 @@ test("reopen immediately after incomplete DM admission never runs the incomplete
     actual === broken ? facts : { ...facts, occurrence: "fresh" };
   const consume = vi.fn(async () => "finished");
   const reply = vi.fn(async (_text: string) => {});
-  const locate = vi.fn(async () => ({ peer: facts.peer, reply }));
+  let peer: string = facts.peer;
+  const locate = vi.fn(async () => ({ peer, reply }));
   let receive!: (actual: typeof broken) => Promise<void>;
   const queue: Array<() => Promise<void>> = [];
-  async function mount(journal: ReturnType<typeof boot>) {
+  async function mount(
+    journal: ReturnType<typeof boot>,
+    installation: string = receipt.installation,
+  ) {
     await mountLiveReceipts({
       ...createIdentity({ evidence, hostRecords: journal.facts, clock: Date.now }),
       journal,
@@ -273,37 +293,83 @@ test("reopen immediately after incomplete DM admission never runs the incomplete
           text: "read",
           thread: receipt.replyThreadId,
           reply,
-          materialize: async () => (actual === broken ? undefined : []),
+          hasAttachments:
+            actual === fresh || (phase !== "after rejection" && phase !== "ordinary text"),
+          materialize: async () => {
+            if (actual === fresh)
+              return [{ name: "new.txt", workspaceFile: "attachments/new.txt" }];
+            started.resolve();
+            if (phase.endsWith("rejection")) return undefined;
+            await download.promise;
+            return [];
+          },
         }),
-        recovery: { platform: receipt.platform, installation: receipt.installation, locate },
+        recovery: { platform: receipt.platform, installation, locate },
       },
       queue: (fn) => queue.push(fn),
       consume,
     });
   }
   const initial = boot();
-  await mount({
-    ...initial,
-    start(...args) {
-      const admitted = initial.start(...args);
-      initial.close();
-      return admitted;
-    },
-  });
-  await receive(broken);
-  expect(reply).not.toHaveBeenCalled();
-  await mount(boot());
-  await receive(broken);
+  await mount(
+    !phase.endsWith("rejection")
+      ? initial
+      : {
+          ...initial,
+          connectOutbox(native) {
+            const outbox = initial.connectOutbox(native);
+            return {
+              ...outbox,
+              async send(...args) {
+                initial.close();
+                return outbox.send(...args);
+              },
+            };
+          },
+        },
+  );
+  const inFlight = receive(broken);
+  await started.promise;
+  if (phase.endsWith("rejection")) await inFlight;
+  else initial.close();
+  const reopened = boot();
+  try {
+    await mount(reopened, "foreign");
+    expect(locate).not.toHaveBeenCalled();
+    peer = "foreign";
+    await mount(reopened);
+    expect(locate).toHaveBeenCalledTimes(phase === "ordinary text" ? 0 : 1);
+    expect(reply).not.toHaveBeenCalled();
+    peer = facts.peer;
+    locate.mockClear();
+    await mount(reopened);
+    if (phase.endsWith("rejection") || phase.endsWith("with redelivery")) {
+      download.resolve();
+      await receive(broken);
+    }
+  } finally {
+    download.resolve();
+    await inFlight;
+  }
   expect(consume).not.toHaveBeenCalled();
   expect(queue).toHaveLength(0);
-  expect(locate.mock.calls).toEqual([["dm-a", "thread-a", "event-a"]]);
-  expect(reply.mock.calls.map(([text]) => text)).toEqual([
-    "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
-  ]);
+  expect(locate.mock.calls).toEqual(
+    phase === "ordinary text" ? [] : [["dm-a", "thread-a", "event-a"]],
+  );
+  expect(reply.mock.calls.map(([text]) => text)).toEqual(
+    phase === "ordinary text"
+      ? []
+      : [
+          "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+        ],
+  );
   await receive(fresh);
   expect(queue).toHaveLength(1);
   await queue[0]!();
-  expect(consume).toHaveBeenCalledTimes(1);
+  expect(consume).toHaveBeenCalledExactlyOnceWith(
+    { text: "read", attachments: [{ name: "new.txt", workspaceFile: "attachments/new.txt" }] },
+    expect.objectContaining({ occurrence: "fresh" }),
+  );
   expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function));
 });
 

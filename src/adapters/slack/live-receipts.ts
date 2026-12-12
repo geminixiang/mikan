@@ -417,6 +417,7 @@ function messageListener(options: MessageListenerOptions) {
         thread,
         text,
         replyWithButton: slackButtonSender(web, channel, thread),
+        hasAttachments: files === undefined || files.length > 0,
         materialize,
         reply: slackReply(web, channel, thread),
       },
