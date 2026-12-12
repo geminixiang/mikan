@@ -92,9 +92,9 @@ class FakeSlackSocket implements SlackSocketConnection {
 
 const ok = async () => ({ ok: true });
 
-function fakeSlackWebApi(): SlackWebApi {
+function fakeSlackWebApi(installation = "T1", peer = "U1"): SlackWebApi {
   return {
-    auth: { test: async () => ({ ok: true, user_id: "BOT", team_id: "T1" }) },
+    auth: { test: async () => ({ ok: true, user_id: "BOT", team_id: installation }) },
     chat: { postMessage: ok, postEphemeral: ok, update: ok, delete: ok },
     conversations: {
       open: ok,
@@ -103,14 +103,14 @@ function fakeSlackWebApi(): SlackWebApi {
       list: async () => ({ ok: true, channels: [] }),
       info: async ({ channel }: { channel: string }) => ({
         ok: true,
-        channel: { id: channel, is_im: true, user: "U1" },
+        channel: { id: channel, is_im: true, user: peer },
       }),
     },
     users: {
       list: async () => ({ ok: true, members: [] }),
       info: async () => ({
         ok: true,
-        user: { id: "U1", team_id: "T1", is_bot: false, is_app_user: false },
+        user: { id: peer, team_id: installation, is_bot: false, is_app_user: false },
       }),
     },
     reactions: { add: ok },
@@ -434,11 +434,26 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   }
 });
 
-test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as const)(
+test.each([
+  "matching",
+  "wrong-work",
+  "wrong-instance",
+  "retired",
+  "missing",
+  "file-queued",
+  "file-queued-foreign",
+  "file-registered",
+  "file-accepted",
+] as const)(
   "real runtime restart checks %s journal state against the interrupted Pi submission",
   async (fault) => {
     const path = join(dir, "restart-journal.sqlite");
     let restarted = false;
+    const file = fault.startsWith("file-");
+    const holdQueue = fault.startsWith("file-queued");
+    const download = vi.fn(async () => new Response("original file contents"));
+    const held = deferred();
+    const queued: (() => Promise<void>)[] = [];
     const invocations: string[] = [];
     const slow: ToolRegistration<TSchema> = {
       name: "interruption_probe",
@@ -456,7 +471,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       },
     };
     const open = vi.spyOn(SessionStore, "open");
-    async function start() {
+    async function start(installation?: string, peer?: string) {
       const journal = startTurnJournal(
         path,
         storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
@@ -489,6 +504,10 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
             const call = agent.run.bind(agent);
             agent.run = (message, ...args) => {
               messages.push(message);
+              if (!restarted && fault === "file-registered")
+                return held.promise.then(() => {
+                  throw new Error("process closed");
+                });
               return call(message, ...args);
             };
             return agent;
@@ -510,14 +529,15 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
               persistenceFor: issuer.persistenceFor,
               recoveryFor: issuer.recoveryFor,
               queue: (commit) => {
-                pending.push(commit().catch(() => {}));
+                if (!restarted && holdQueue) queued.push(commit);
+                else pending.push(commit().catch(() => {}));
               },
             });
           };
         },
       );
       const transport = new FakeSlackSocket();
-      const web = fakeSlackWebApi();
+      const web = fakeSlackWebApi(installation, peer);
       const reply = vi
         .spyOn(web.chat, "postMessage")
         .mockImplementation(async ({ channel }) => ({ ok: true, channel, ts: eventTs() }));
@@ -528,6 +548,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
         connectLive,
         socket: transport,
         webApi: web,
+        fetch: download,
         botToken: "test",
         appToken: "test",
       });
@@ -550,13 +571,78 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall("interruption_probe", {}), { stopReason: "toolUse" }),
     ]);
-    await first.transport.deliver("message", {
+    const occurrence = {
+      thread_ts: file ? "100.1" : undefined,
+      files: file
+        ? [
+            {
+              id: "F1",
+              name: "original.txt",
+              url_private_download: "https://files.slack.com/original",
+            },
+          ]
+        : undefined,
       text: "inspect",
       channel: "D123",
       channel_type: "im",
       user: "U1",
       ts: eventTs(),
-    });
+    };
+    await first.transport.deliver("message", occurrence);
+    if (file) expect(download).toHaveBeenCalledTimes(1);
+    if (holdQueue || fault === "file-registered") {
+      if (holdQueue) {
+        expect(queued).toHaveLength(1);
+        expect(first.messages).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(first.messages[0]?.taskFence?.current()).toBe(true));
+      }
+      first.journal.close();
+      held.resolve();
+      await first.close();
+      restarted = true;
+      if (fault === "file-queued-foreign") {
+        for (const [installation, peer] of [
+          ["T2", "U1"],
+          ["T1", "U2"],
+          ["T2", "U1"],
+        ]) {
+          const foreign = await start(installation, peer);
+          try {
+            expect(foreign.reply).not.toHaveBeenCalled();
+            expect(foreign.messages).toEqual([]);
+          } finally {
+            await foreign.close();
+          }
+        }
+      }
+      const second = await start();
+      try {
+        await queued[0]?.();
+        await second.transport.deliver("message", occurrence);
+        expect(second.reply.mock.calls).toEqual([
+          [
+            {
+              channel: "D123",
+              thread_ts: "100.1",
+              text: expect.stringMatching(/do not repeat.*until.*checked/i),
+            },
+          ],
+        ]);
+        expect(second.messages).toEqual([]);
+        expect(faux.state.callCount).toBe(0);
+        expect(download).toHaveBeenCalledTimes(1);
+      } finally {
+        await second.close();
+      }
+      const last = await start();
+      try {
+        expect(last.reply).not.toHaveBeenCalled();
+      } finally {
+        await last.close();
+      }
+      return;
+    }
     await vi.waitFor(() => expect(invocations).toEqual(["first"]));
     const original = first.messages[0]!;
     expect(original).not.toHaveProperty("personal");
@@ -571,11 +657,21 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       evidence.close();
     }
     expect(original.taskFence?.current()).toBe(true);
+    if (file) {
+      expect(original.attachments).toHaveLength(1);
+      const ref = original.attachments![0]!.workspaceFile;
+      expect(readFileSync(join(workspace.office(original.address).dir, ref), "utf8")).toBe(
+        "original file contents",
+      );
+      const transcript = JSON.stringify(await (await open.mock.results.at(-1)!.value).getEntries());
+      expect(transcript).toContain(ref);
+      expect(transcript).toContain("inspect");
+    }
     first.journal.close();
     await (await open.mock.results.at(-1)!.value).close();
     await first.close();
     expect(original.taskFence?.current()).toBe(false);
-    if (fault !== "matching") {
+    if (fault !== "matching" && !file) {
       const db = new DatabaseSync(path);
       try {
         if (fault === "wrong-instance")
@@ -597,7 +693,8 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
     ]);
     const second = await start();
     try {
-      if (fault !== "matching") {
+      if (file) await second.transport.deliver("message", occurrence);
+      if (fault !== "matching" && !file) {
         expect(second.messages).toHaveLength(0);
         expect(second.reply).not.toHaveBeenCalled();
         return;

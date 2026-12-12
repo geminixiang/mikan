@@ -289,12 +289,23 @@ function receiptFileSender(
   };
 }
 function stagedBatch(db: DatabaseSync, anchor: Anchor, current: () => boolean) {
-  return (attachments: readonly Readonly<{ name: string; workspaceFile: string }>[]) =>
-    current() &&
-    db
-      .prepare(`UPDATE inputs SET content=json_set(content,'$.attachments',json(?))
+  return {
+    hasAttachments: () =>
+      current() &&
+      !!db
+        .prepare(
+          "SELECT 1 FROM inputs WHERE ref=? AND work=? AND json_array_length(content,'$.attachments')>0",
+        )
+        .get(anchor.inputRef, anchor.workId),
+    finishAttachments: (
+      attachments: readonly Readonly<{ name: string; workspaceFile: string }>[],
+    ) =>
+      current() &&
+      db
+        .prepare(`UPDATE inputs SET content=json_set(content,'$.attachments',json(?))
       WHERE ref=? AND work=? AND json_type(content,'$.attachments')='null'`)
-      .run(JSON.stringify(attachments), anchor.inputRef, anchor.workId).changes === 1;
+        .run(JSON.stringify(attachments), anchor.inputRef, anchor.workId).changes === 1,
+  };
 }
 function bindTurn(
   context: JournalContext & Pick<JournalOperations, "file">,
@@ -322,7 +333,7 @@ function bindTurn(
       record,
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
-      finishAttachments: stagedBatch(db, anchor, current),
+      ...stagedBatch(db, anchor, current),
       attachBytes: receiptFileSender(db, anchor, current, file),
       registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),
       current,

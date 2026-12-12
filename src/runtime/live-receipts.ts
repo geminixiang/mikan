@@ -534,16 +534,17 @@ interface ExecutionDelivery {
   work: Work;
   execute(): Promise<string | undefined>;
   outbox: ConnectedOutbox;
-  reply(text: string): Promise<void>;
+  reply?: (text: string) => Promise<void>;
+  unconfirmed?: string;
 }
-async function finishExecution({ work, execute, outbox, reply }: ExecutionDelivery) {
+async function finishExecution({ work, execute, outbox, reply, unconfirmed }: ExecutionDelivery) {
   let result: string | undefined;
   try {
     result = await execute();
   } catch (error) {
     if (
       !(error instanceof InterruptedReceiptExecution) &&
-      work.settle(personalFailureNotice(work) ?? startFailureNotice(error))
+      work.settle(personalFailureNotice(work) ?? unconfirmed ?? startFailureNotice(error))
     )
       await outbox.send(work.replyId, reply);
     throw error;
@@ -551,6 +552,7 @@ async function finishExecution({ work, execute, outbox, reply }: ExecutionDelive
   const failure = personalFailureNotice(work);
   if (failure) result = failure;
   else if (result !== undefined) await work.captureAnswer();
+  else result = unconfirmed;
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }
 
@@ -785,13 +787,17 @@ async function dispatchRegistered({
     if (work.settle(failure)) await outbox.send(work.replyId);
     return;
   }
+  const unconfirmed =
+    recovered && work.hasAttachments()
+      ? "I couldn't confirm the outcome of your file request. Do not repeat it until you've checked the original conversation and any requested actions."
+      : undefined;
   const bound = await native.locate(
     anchor.privateOfficeId,
     anchor.replyThreadId,
     registered?.occurrence ?? anchor.occurrenceId,
   );
   if (!work.current() || !bound || bound.peer !== anchor.privatePeerId) {
-    work.settle();
+    if (work.settle(unconfirmed) && unconfirmed) await outbox.send(work.replyId);
     return;
   }
   await finishExecution({
@@ -807,6 +813,7 @@ async function dispatchRegistered({
         consume,
       }),
     outbox,
-    reply: bound.reply,
+    unconfirmed,
+    reply: unconfirmed ? undefined : bound.reply,
   });
 }
