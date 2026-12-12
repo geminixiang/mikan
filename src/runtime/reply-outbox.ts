@@ -1,4 +1,4 @@
-import { computerMaintenanceNotice } from "../sandbox/provisioning-failure.js";
+import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import type { DatabaseSync } from "node:sqlite";
 
 type Confirm = (ref: { channel: string; message: string }) => void;
@@ -184,7 +184,7 @@ function publicStaging(
       const settled = transaction(() => {
         if (phase === "maintenance")
           db.prepare("UPDATE public_staging SET text=? WHERE id=?").run(
-            computerMaintenanceNotice,
+            ComputerProvisioningFailure.notice,
             id,
           );
         if (phase !== "accepted") db.prepare(rejectStaging + " WHERE id=?").run(id);

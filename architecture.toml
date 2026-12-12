@@ -824,6 +824,16 @@ witness = "Main-only bootstrap: `mountPersonalVault(…)` → `mountInvocations`
 tests = ["src/test/vault-personal-kernel.test.ts", "src/test/vault-enrollment-page.test.ts"]
 
 [[concepts]]
+id = "sandbox-provisioning-failure"
+name = "Computer provisioning failure"
+owner = "sandbox"
+meaning = "Run recognizes sandbox provisioning failure by type and delivers fixed maintenance guidance at the admitted destination. Engine diagnostics do not cross into the message."
+contract = ["src/sandbox/provisioning-failure.ts#ComputerProvisioningFailure"]
+consumers = ["run"]
+witness = "src/sandbox/workspace-launch.ts; src/runtime/public-occurrence.ts; src/runtime/reply-outbox.ts"
+tests = ["src/test/public-occurrence.test.ts", "src/test/execution-resolver.test.ts"]
+
+[[concepts]]
 id = "sandbox-personal-space"
 name = "personalSpace"
 owner = "sandbox"
