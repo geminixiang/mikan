@@ -49,6 +49,21 @@ test.each(["symbolic", "hard"])("never reads through or writes to a %s link", (k
   expect(() => files.writeAtomic(ref, Buffer.from("x"))).toThrow();
   expect(readFileSync(other, "utf8")).toBe("secret");
 });
+test("a create-only receipt leaf cannot replace an existing publication", () => {
+  const { root, base } = fixture();
+  const staging = join(base, "host-staging");
+  mkdirSync(staging, { mode: 0o700 });
+  const pin = bindOwnedFiles(
+    root,
+    [{ ref: "attachment", modes: ["writeAtomic"], maxBytes: 32, createOnly: true }],
+    staging,
+  );
+  onTestFinished(pin.close);
+  pin.files.writeAtomic("attachment", Buffer.from("original"));
+  expect(() => pin.files.writeAtomic("attachment", Buffer.from("replacement"))).toThrow();
+  expect(readFileSync(join(root, "attachment"), "utf8")).toBe("original");
+});
+
 test("replacing the root cannot retarget a live port", () => {
   const { base, root, files } = fixture();
   renameSync(root, join(base, "old"));
