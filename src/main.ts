@@ -918,7 +918,7 @@ if (hasDiscord) {
     },
     connectPublic,
     token: discordToken,
-    workspace,
+    installOffice: snapshots.installDiscordOffice,
     connectLive,
   });
   botsByPlatform.discord = discordMessagingBot;

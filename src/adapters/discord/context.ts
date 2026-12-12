@@ -5,7 +5,7 @@ import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { persistentTopLevelSessionKey } from "../shared.js";
 import { DISCORD_V2_TEXT_LIMIT } from "./components.js";
 import { formatDiscordMarkdown } from "./format.js";
-import type { DiscordEvent, DiscordResponseBot } from "./types.js";
+import type { DiscordEvent, DiscordResponseBot, DiscordReceiptOffice } from "./types.js";
 
 const MAX_LENGTH = DISCORD_V2_TEXT_LIMIT - 100;
 
@@ -18,6 +18,7 @@ function isDiscordMessageReference(id: string | undefined): id is string {
 export function createDiscordResponder(
   event: DiscordEvent,
   bot: DiscordResponseBot,
+  office: DiscordReceiptOffice | undefined,
 ): ConversationResponder {
   const conversationId = event.address.conversationId;
   const channelId = conversationId;
@@ -66,9 +67,7 @@ export function createDiscordResponder(
     },
     delete: (id) => bot.deleteMessageRaw(channelId, id),
     logBotResponse: (text, id) =>
-      bot.logBotResponse(channelId, text, id, undefined, {
-        answer: { replyTo: event.ts, sessionKey },
-      }),
+      office?.logResponse({ text, ts: id, answer: { replyTo: event.ts, sessionKey } }),
     uploadFile: (filePath, title) => bot.uploadFile(channelId, filePath, title),
     react: replyTargetId ? (emoji) => bot.addReaction(channelId, replyTargetId, emoji) : undefined,
   });

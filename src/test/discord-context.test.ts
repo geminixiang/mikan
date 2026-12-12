@@ -17,7 +17,6 @@ function makeDiscordMessagingBot(overrides: Partial<FakeDiscordBot> = {}): FakeD
     sendTyping: vi.fn().mockResolvedValue(undefined),
     uploadFile: vi.fn().mockResolvedValue(undefined),
     addReaction: vi.fn().mockResolvedValue(undefined),
-    logBotResponse: vi.fn(),
     getAllChannels: vi.fn().mockReturnValue([]),
     getAllUsers: vi.fn().mockReturnValue([]),
     postMessage: vi.fn().mockResolvedValue("MSG001"),
@@ -48,7 +47,7 @@ describe("react", () => {
   test("targets the triggering message", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "MSG001" });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
 
     await responder.react!("eyes");
     expect(bot.addReaction).toHaveBeenCalledWith("CH001", "MSG001", "eyes");
@@ -58,7 +57,7 @@ describe("react", () => {
     "is unavailable for the synthetic message reference %s",
     (ts) => {
       const bot = makeDiscordMessagingBot();
-      const responder = createDiscordResponder(makeEvent({ ts }), bot);
+      const responder = createDiscordResponder(makeEvent({ ts }), bot, undefined);
 
       expect(responder.react).toBeUndefined();
     },
@@ -69,7 +68,7 @@ describe("a job notice", () => {
   test("is answered in the channel, not as a reply to its synthetic ID", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "job:a1b2c3d4", sessionKey: "CH001" });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
 
     await responder.respond("the build passed");
     expect(bot.postReply).not.toHaveBeenCalled();
@@ -79,7 +78,7 @@ describe("a job notice", () => {
   test("is answered in the thread its session replies in", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "job:a1b2c3d4", thread_ts: "TH9", sessionKey: "CH001:TH9" });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
 
     await responder.respond("the build passed");
     expect(bot.postInThread).toHaveBeenCalledWith(
@@ -94,7 +93,7 @@ describe("respond() — non-threaded (replies to trigger message)", () => {
   test("first call posts as reply to the trigger message", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "MSG001", thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("hello");
     expect(bot.postReply).toHaveBeenCalledWith("CH001", "MSG001", expect.stringContaining("hello"));
     expect(bot.postInThread).not.toHaveBeenCalled();
@@ -103,7 +102,7 @@ describe("respond() — non-threaded (replies to trigger message)", () => {
   test("subsequent calls update the same message", async () => {
     const bot = makeDiscordMessagingBot({ postReply: vi.fn().mockResolvedValue("REPLY001") });
     const event = makeEvent({ ts: "MSG001", thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("first");
     await responder.respond("second");
     expect(bot.postReply).toHaveBeenCalledTimes(1);
@@ -117,7 +116,7 @@ describe("respond() — non-threaded (replies to trigger message)", () => {
   test("update call accumulates text with newline", async () => {
     const bot = makeDiscordMessagingBot({ postReply: vi.fn().mockResolvedValue("REPLY001") });
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("line1");
     await responder.respond("line2");
     const updateCall = firstCall(vi.mocked(bot.updateMessageRaw).mock.calls, "updateMessageRaw");
@@ -132,7 +131,7 @@ describe("respond() — non-threaded (replies to trigger message)", () => {
       thread_ts: undefined,
       text: "run",
     });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("hello");
     expect(bot.postMessage).toHaveBeenCalledWith("CH001", expect.stringContaining("hello"));
     expect(bot.postReply).not.toHaveBeenCalled();
@@ -144,7 +143,7 @@ describe("respond() — threaded", () => {
   test("first call posts in thread", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "MSG003", thread_ts: "THREAD001" });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("hello");
     expect(bot.postInThread).toHaveBeenCalledWith(
       "CH001",
@@ -159,7 +158,7 @@ describe("respond() — threaded", () => {
       postInThread: vi.fn().mockResolvedValue("THREAD_MSG001"),
     });
     const event = makeEvent({ ts: "MSG003", thread_ts: "THREAD001" });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("first");
     await responder.respond("second");
     expect(bot.postInThread).toHaveBeenCalledTimes(1);
@@ -175,7 +174,7 @@ describe("respondDiagnostic()", () => {
   test("non-threaded: posts as a reply to the trigger message", async () => {
     const bot = makeDiscordMessagingBot({ postReply: vi.fn().mockResolvedValue("BOT_MSG") });
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("main");
     vi.clearAllMocks();
     await responder.respondDiagnostic("detail");
@@ -186,7 +185,7 @@ describe("respondDiagnostic()", () => {
   test("threaded: posts in the platform thread", async () => {
     const bot = makeDiscordMessagingBot({ postInThread: vi.fn().mockResolvedValue("THREAD_MSG") });
     const event = makeEvent({ ts: "MSG003", thread_ts: "THREAD001" });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("main");
     vi.clearAllMocks();
     await responder.respondDiagnostic("detail");
@@ -196,7 +195,7 @@ describe("respondDiagnostic()", () => {
   test("non-threaded: can post before a main message exists", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respondDiagnostic("detail");
     expect(bot.postReply).toHaveBeenCalledWith("CH001", "MSG001", "detail");
     expect(bot.postInThread).not.toHaveBeenCalled();
@@ -209,7 +208,7 @@ describe("respondDiagnostic()", () => {
       thread_ts: undefined,
       text: "run",
     });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("main");
     vi.clearAllMocks();
     await responder.respondDiagnostic("detail");
@@ -224,7 +223,7 @@ describe("respondDiagnostic()", () => {
       thread_ts: undefined,
       text: "run",
     });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respondDiagnostic("detail");
     expect(bot.postMessage).toHaveBeenCalledWith("CH001", "detail");
     expect(bot.postReply).not.toHaveBeenCalled();
@@ -236,7 +235,7 @@ describe("setTyping()", () => {
   test("sends typing indicator (persistent)", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "MSG001", thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.setTyping(true);
     expect(bot.sendTyping).toHaveBeenCalledWith("CH001");
     expect(bot.postReply).not.toHaveBeenCalled();
@@ -246,7 +245,7 @@ describe("setTyping()", () => {
     vi.useFakeTimers();
     try {
       const bot = makeDiscordMessagingBot();
-      const responder = createDiscordResponder(makeEvent(), bot);
+      const responder = createDiscordResponder(makeEvent(), bot, undefined);
 
       await responder.setTyping(true);
       expect(bot.sendTyping).toHaveBeenCalledTimes(1);
@@ -269,7 +268,7 @@ describe("setTyping()", () => {
   test("setTyping(false) stops typing and allows restart", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.setTyping(true);
     await responder.setTyping(false);
     vi.clearAllMocks();
@@ -280,7 +279,7 @@ describe("setTyping()", () => {
   test("threaded: sends typing indicator", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "MSG003", thread_ts: "THREAD001" });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.setTyping(true);
     expect(bot.sendTyping).toHaveBeenCalledWith("CH001");
     expect(bot.postInThread).not.toHaveBeenCalled();
@@ -289,7 +288,7 @@ describe("setTyping()", () => {
   test("setTyping(false) does nothing", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent();
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.setTyping(false);
     expect(bot.postReply).not.toHaveBeenCalled();
     expect(bot.postInThread).not.toHaveBeenCalled();
@@ -299,7 +298,7 @@ describe("setTyping()", () => {
   test("setTyping(true) after message exists does nothing", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.setTyping(true);
     vi.clearAllMocks();
     await responder.setTyping(true);
@@ -314,7 +313,7 @@ describe("setTyping()", () => {
       thread_ts: undefined,
       text: "run deploy",
     });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.setTyping(true);
     expect(bot.sendTyping).toHaveBeenCalledWith("CH001");
     expect(bot.postReply).not.toHaveBeenCalled();
@@ -325,7 +324,7 @@ describe("setWorking()", () => {
   test("respond() while working appends indicator", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("content");
     const posted = firstCall(vi.mocked(bot.postReply).mock.calls, "postReply")[2];
     expect(posted).toContain(" ...");
@@ -334,7 +333,7 @@ describe("setWorking()", () => {
   test("setWorking(false) removes indicator on update", async () => {
     const bot = makeDiscordMessagingBot({ postReply: vi.fn().mockResolvedValue("REPLY001") });
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("content");
     await responder.setWorking(false);
     const updateCall = firstCall(vi.mocked(bot.updateMessageRaw).mock.calls, "updateMessageRaw");
@@ -347,7 +346,7 @@ describe("replaceResponse()", () => {
   test("replaces accumulated text entirely", async () => {
     const bot = makeDiscordMessagingBot({ postReply: vi.fn().mockResolvedValue("REPLY001") });
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("original text");
     await responder.replaceResponse("replacement", { final: true });
     const updateCall = firstCall(vi.mocked(bot.updateMessageRaw).mock.calls, "updateMessageRaw");
@@ -360,7 +359,7 @@ describe("text splitting", () => {
   test("text past the Components V2 ceiling is split", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("x".repeat(DISCORD_V2_TEXT_LIMIT + 200));
     const posted = firstCall(vi.mocked(bot.postReply).mock.calls, "postReply")[2];
     expect(posted.length).toBeLessThanOrEqual(DISCORD_V2_TEXT_LIMIT);
@@ -371,7 +370,7 @@ describe("text splitting", () => {
   test("text exactly at 1900 chars is not split when not working", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.setWorking(false);
     await responder.respond("x".repeat(1900));
     const posted = firstCall(vi.mocked(bot.postReply).mock.calls, "postReply")[2];
@@ -383,7 +382,7 @@ describe("text splitting", () => {
   test("text just past the ceiling is split", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("x".repeat(DISCORD_V2_TEXT_LIMIT - 99));
     const posted = firstCall(vi.mocked(bot.postReply).mock.calls, "postReply")[2];
     expect(posted.length).toBeLessThanOrEqual(DISCORD_V2_TEXT_LIMIT);
@@ -399,7 +398,7 @@ describe("deleteResponse()", () => {
       postInThread: vi.fn().mockResolvedValue("THREAD_MSG"),
     });
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.respond("main");
     await responder.deleteResponse();
     expect(bot.deleteMessageRaw).toHaveBeenCalledWith("CH001", "MAIN_MSG");
@@ -409,7 +408,7 @@ describe("deleteResponse()", () => {
   test("does nothing if no message was created", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent();
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.deleteResponse();
     expect(bot.deleteMessageRaw).not.toHaveBeenCalled();
   });
@@ -419,7 +418,7 @@ describe("uploadFile()", () => {
   test("calls bot.uploadFile with channel, path, and title", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.uploadFile("/path/to/file.txt", "My File");
     expect(bot.uploadFile).toHaveBeenCalledWith("CH001", "/path/to/file.txt", "My File");
   });
@@ -427,7 +426,7 @@ describe("uploadFile()", () => {
   test("calls bot.uploadFile without title", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
     await responder.uploadFile("/path/to/image.png");
     expect(bot.uploadFile).toHaveBeenCalledWith("CH001", "/path/to/image.png", undefined);
   });
@@ -438,7 +437,7 @@ describe("streaming lifecycle", () => {
     vi.useFakeTimers();
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createDiscordResponder(event, bot);
+    const responder = createDiscordResponder(event, bot, undefined);
 
     await responder.replaceResponse("hello");
     vi.advanceTimersByTime(2000);

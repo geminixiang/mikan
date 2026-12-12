@@ -18,8 +18,6 @@ export const LEDGER: LedgerCause[] = [
     exit: "Office hands off only bound views and projections",
     keys: [
       "import src/adapters/commands/types.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/discord/bot.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/discord/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Office",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Workspace",
       "import src/adapters/slack/types.ts -> src/office/types.ts#Workspace",
@@ -38,7 +36,6 @@ export const LEDGER: LedgerCause[] = [
     reason: "Callers read/write chat by passing office or raw log/attachment shape.",
     exit: "Bound chat operations and safe attachment references; no host paths or raw store crossing.",
     keys: [
-      "import src/adapters/discord/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/runtime/types.ts -> src/office/types.ts#ConversationLogMessage",
       "import src/sessions/chat-history-sync.ts -> src/office/log.ts#appendMatchingBotChunk",

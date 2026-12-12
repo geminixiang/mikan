@@ -13,8 +13,8 @@ import type {
   MessageReference,
   User,
 } from "discord.js";
-import type { Workspace } from "../../office/types.js";
 import type { DiscordMessagingBot } from "./bot.js";
+import type { IncomingAttachment, RunAnswer } from "../../office/types.js";
 
 export interface DiscordEvent extends NativeEvent {
   type: "mention" | "dm";
@@ -114,12 +114,25 @@ export interface DiscordClient {
   destroy(): Promise<void>;
 }
 
+export interface DiscordReceiptOffice {
+  receiveFiles(items: readonly IncomingAttachment[]): Promise<{
+    saved: readonly { name: string; workspaceFile: string }[];
+    failed: readonly { name: string; error: unknown }[];
+  }>;
+  logResponse(response: { text: string; ts: string; threadTs?: string; answer?: RunAnswer }): void;
+}
+export type InstallReceiptOffice = (
+  lookup: (
+    actual: object,
+  ) => { channel: string; installation: string; direct: boolean } | undefined,
+) => (actual: object) => DiscordReceiptOffice | undefined;
+
 export interface DiscordMessagingBotOptions {
   installIntake?: InstallNativeChat;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   token: string;
-  workspace: Workspace;
+  installOffice?: InstallReceiptOffice;
   client?: DiscordClient;
   connectLive?: ConnectNativeSource;
 }
@@ -133,7 +146,6 @@ export type DiscordResponseBot = Pick<
   | "updateMessageRaw"
   | "deleteMessageRaw"
   | "sendTyping"
-  | "logBotResponse"
   | "uploadFile"
   | "addReaction"
 >;

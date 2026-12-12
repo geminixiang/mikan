@@ -127,7 +127,7 @@ async function startBot(
       routing ? { root: workspace.root, observed: routing.observed } : undefined,
     ),
     token: "TEST_TOKEN",
-    workspace,
+    installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
     client,
   });
   await bot.start();
@@ -208,41 +208,40 @@ describe("DiscordMessagingBot attachments", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
-  test("processAttachments waits for downloads and filters failures", async () => {
-    const bot = new DiscordMessagingBot(makeHandler(), {
-      connectPublic: publicTo(makeHandler()),
-      token: "TEST_TOKEN",
-      workspace,
-      client: new FakeDiscordClient(),
-    });
+  test("an admitted message saves its attachments only into its own office", async () => {
+    const handler = makeHandler();
+    const { bot, client } = await startBot(handler, workspace);
+    expect("processAttachments" in bot).toBe(false);
+    expect("logBotResponse" in bot).toBe(false);
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
       if (String(url).endsWith("clip.mov")) return new Response(new Uint8Array([1, 2, 3]));
       return new Response(null, { status: 404, statusText: "Not Found" });
     });
 
-    const attachments = new Map<string, DiscordAttachmentSource>([
-      ["a", { name: "clip.mov", url: "https://example.com/clip.mov" }],
-      ["b", { name: "broken.mov", url: "https://example.com/broken.mov" }],
-    ]);
-
-    const result = await bot.processAttachments("C123", attachments);
+    client.deliverMessage(
+      makeDiscordMessage({
+        id: "M7",
+        channelId: "C123",
+        attachments: new Map<string, DiscordAttachmentSource>([
+          ["a", { name: "clip.mov", url: "https://example.com/clip.mov" }],
+          ["b", { name: "broken.mov", url: "https://example.com/broken.mov" }],
+        ]),
+      }),
+    );
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalled());
 
     expect(fetchMock).toHaveBeenCalledWith("https://example.com/clip.mov");
-    expect(fetchMock).toHaveBeenCalledWith("https://example.com/broken.mov");
-    expect(result).toEqual([
-      {
-        name: "clip.mov",
-        workspaceFile: expect.stringMatching(/^attachment-.*-clip\.mov$/),
-      },
+    const event = firstHandledEvent(handler) as { attachments?: { workspaceFile: string }[] };
+    expect(event.attachments).toEqual([
+      { name: "clip.mov", workspaceFile: expect.stringMatching(/^attachment-.*-clip\.mov$/) },
     ]);
-    const [downloaded] = result;
-    if (!downloaded) throw new Error("expected one downloaded attachment");
+    const [downloaded] = event.attachments ?? [];
     expect(
       existsSync(
         join(
           workingDir,
           officeKey(createOfficeAddress("discord", "C123")),
-          downloaded.workspaceFile,
+          downloaded!.workspaceFile,
         ),
       ),
     ).toBe(true);
@@ -565,7 +564,7 @@ describe("DiscordMessagingBot message routing", () => {
     const bot = new DiscordMessagingBot(makeHandler(), {
       connectPublic: publicTo(makeHandler()),
       token: "TEST_TOKEN",
-      workspace,
+      installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
       client: new FakeDiscordClient(),
     });
 
@@ -579,7 +578,7 @@ describe("DiscordMessagingBot message routing", () => {
         probe = replayProbe(workingDir, handler),
         client = new FakeDiscordClient();
       const bot = new DiscordMessagingBot(handler, {
-        workspace,
+        installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
         client,
         token: "test",
         installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
@@ -631,7 +630,7 @@ describe("DiscordMessagingBot message routing", () => {
       const probe = replayProbe(workingDir, handler),
         client = new FakeDiscordClient();
       const bot = new DiscordMessagingBot(handler, {
-        workspace,
+        installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
         client,
         token: "test",
         installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
@@ -840,7 +839,7 @@ describe("DiscordMessagingBot verified intake", () => {
       installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
       connectPublic: publicTo(handler),
       token: "TEST_TOKEN",
-      workspace,
+      installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
       client,
       connectLive: probe.connect,
     });

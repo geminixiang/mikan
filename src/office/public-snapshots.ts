@@ -28,6 +28,7 @@ import type { Workspace, OfficeAddress, PlatformChannelKind } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
 import { nativeIntake } from "./native-intake.js";
+import { nativeReceiptOffice } from "./native-receipt-office.js";
 import { githubIntake } from "./github-intake.js";
 import { slackIntakeChat } from "./intake-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
@@ -410,6 +411,11 @@ export function publicOfficeSnapshots(
     installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),
     installTelegramIntake: nativeIntake("telegram", workspace, intakeInstallation(registry, check)),
     installDiscordIntake: nativeIntake("discord", workspace, intakeInstallation(registry, check)),
+    installDiscordOffice: nativeReceiptOffice(
+      "discord",
+      workspace,
+      intakeInstallation(registry, check),
+    ),
     installGithubIntake: githubIntake(workspace, (office, installation) => () => {
       check();
       return githubBound(office, installation);

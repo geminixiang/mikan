@@ -143,7 +143,6 @@ function discordBot(client: DiscordClient = fakeDiscordClient()): DiscordMessagi
   return new DiscordMessagingBot(fakeHandler(), {
     connectPublic: publicTo(fakeHandler()),
     token: "discord-test",
-    workspace,
     client,
   });
 }

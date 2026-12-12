@@ -2,8 +2,7 @@ import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
-import type { ConversationKind, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog } from "../../office/log.js";
+import type { ConversationKind } from "../../office/types.js";
 import {
   ApplicationCommandOptionType,
   ChannelType,
@@ -35,10 +34,10 @@ import type {
   DiscordIncomingInteraction,
   DiscordIncomingMessage,
   DiscordMessagingBotOptions,
+  DiscordReceiptOffice,
 } from "./types.js";
 import * as log from "../../log.js";
 import { createOfficeAddress } from "../../office/index.js";
-import type { Workspace } from "../../office/types.js";
 import { resolveChatSessionKey } from "../../sessions/session-key.js";
 import { formatNothingRunning } from "../messages.js";
 import {
@@ -54,6 +53,7 @@ import type { IncomingAttachment } from "../../office/types.js";
 import { COMMAND_MANIFEST, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createDiscordResponder } from "./context.js";
+import { connectReceiptOffice } from "./receipt-office.js";
 import { errorMessage } from "../../unknown-values.js";
 
 function discordIsRateLimited(err: Error): boolean {
@@ -80,7 +80,10 @@ export class DiscordMessagingBot implements MessagingBot {
   readonly #connect: DiscordMessagingBotOptions["connectLive"];
   #capture: Awaited<ReturnType<typeof connectNativeReceipts>> | undefined;
   private token: string;
-  private workspace: Workspace;
+  readonly #office: (facts: {
+    channel: string;
+    direct: boolean;
+  }) => DiscordReceiptOffice | undefined;
   private botUserId: string | null = null;
   private stopped = false;
   private readonly queues = new MessagingQueueMap("Discord");
@@ -108,7 +111,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.handler = handler;
     this.#connect = options.connectLive;
     this.token = options.token;
-    this.workspace = options.workspace;
+    this.#office = connectReceiptOffice(options.installOffice, () => this.botUserId);
     this.client =
       options.client ??
       new Client({
@@ -321,25 +324,12 @@ export class DiscordMessagingBot implements MessagingBot {
     return Array.from(this.users.values());
   }
 
-  logBotResponse(
-    channelId: string,
-    text: string,
-    ts: string,
-    threadTs?: string,
-    { answer }: { answer?: RunAnswer } = {},
-  ): void {
-    appendBotResponseLog(this.workspace.office(createOfficeAddress("discord", channelId)), {
-      text,
-      ts,
-      threadTs,
-      answer,
-    });
-  }
-
-  async processAttachments(
-    channelId: string,
+  async #processAttachments(
+    office: DiscordReceiptOffice | undefined,
     attachments: ReadonlyMap<string, DiscordAttachmentSource>,
   ): Promise<{ name: string; workspaceFile: string }[]> {
+    if (!attachments.size) return [];
+    if (!office) throw new Error("Discord attachments need an admitted office");
     const items: IncomingAttachment[] = [];
     for (const [nativeId, attachment] of attachments) {
       if (!attachment.name) {
@@ -352,13 +342,11 @@ export class DiscordMessagingBot implements MessagingBot {
         download: (destPath) => downloadUrlToFile(attachment.url, destPath),
       });
     }
-
-    const office = this.workspace.office(createOfficeAddress("discord", channelId));
     const { saved, failed } = await office.receiveFiles(items);
     for (const failure of failed) {
       log.logWarning(`Failed to download Discord attachment`, `${failure.name}: ${failure.error}`);
     }
-    return saved;
+    return [...saved];
   }
 
   private resolveStopTarget(channelId: string, sessionKey: string): string | null {
@@ -689,7 +677,8 @@ export class DiscordMessagingBot implements MessagingBot {
       {
         text: cleanedText,
         thread: threadTs ?? null,
-        materialize: () => this.processAttachments(conversationId, files),
+        materialize: () =>
+          this.#processAttachments(this.#office({ channel: conversationId, direct: true }), files),
         replyWithButton: async (text, button) => {
           const channel = await this.fetchTextChannel(conversationId);
           if (
@@ -810,6 +799,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.#rememberConversation(msg, conversationId);
     if (isDM && (await this.#submitDirect(msg, threadTs))) return;
     const attachments = new Map(msg.attachments);
+    const office = this.#office({ channel: conversationId, direct: isDM });
     await processMessageIntake({
       commitPublic: this.#publicReceipt?.({
         conversation: conversationId,
@@ -825,8 +815,8 @@ export class DiscordMessagingBot implements MessagingBot {
         actor: userId,
         actorName: userName,
         text: cleanedText,
-        materialize: () => this.processAttachments(conversationId, attachments),
-        responder: createDiscordResponder(eventBase, this),
+        materialize: () => this.#processAttachments(office, attachments),
+        responder: createDiscordResponder(eventBase, this, office),
         bot: this,
       }),
       eventBase,
