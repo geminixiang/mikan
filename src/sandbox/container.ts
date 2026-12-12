@@ -1,45 +1,12 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { promisify } from "node:util";
+import { instanceTransport } from "./helper.js";
 import { ExecutionError, FileError, err, type ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { Connection, RemoteExecutionEnv, packagedDaemon } from "@earendil-works/pi-env";
+import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import type { ContainerExecutionEnvOptions } from "./types.js";
 import { execSimple } from "./utils.js";
 import { containerEngine } from "./engine.js";
 import { errorMessage } from "../unknown-values.js";
 import * as log from "../log.js";
-
-const execFileAsync = promisify(execFile);
-
-const DAEMON_ARCH: Record<string, "x64" | "arm64"> = {
-  x86_64: "x64",
-  amd64: "x64",
-  aarch64: "arm64",
-  arm64: "arm64",
-};
-
-const INSTALL_DAEMON =
-  '[ -x "$1" ] && exit 0; cat > "$1.$$" && chmod 755 "$1.$$" && mv -f "$1.$$" "$1"';
-
-async function deployDaemon(engine: string, container: string): Promise<string> {
-  const { stdout } = await execFileAsync(engine, ["exec", container, "uname", "-m"]);
-  const arch = DAEMON_ARCH[stdout.trim()];
-  if (!arch) throw new Error(`No pi-env daemon for ${stdout.trim()} in container ${container}`);
-  const binary = readFileSync(packagedDaemon({ platform: "linux", arch }));
-  const digest = createHash("sha256").update(binary).digest("hex").slice(0, 16);
-  const path = `/tmp/mikan-pi-env-${digest}`;
-  await new Promise<void>((resolve, reject) => {
-    const child = execFile(
-      engine,
-      ["exec", "-i", container, "sh", "-c", INSTALL_DAEMON, "sh", path],
-      (error) => (error ? reject(error) : resolve()),
-    );
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(binary);
-  });
-  return path;
-}
 
 const PATH_ONLY = new Set<PropertyKey>(["absolutePath", "joinPath"]);
 
@@ -124,13 +91,15 @@ export function createContainerExecutionEnv(options: ContainerExecutionEnvOption
     await ready;
     options.lease?.throwIfAborted();
   };
+  const transport = instanceTransport(
+    () => options.engine ?? containerEngine(),
+    options.container,
+    options.lease,
+  );
   const connection = new Connection({
-    command: async () => {
+    transport: async (token, events) => {
       await ensureReady();
-      const engine = options.engine ?? containerEngine();
-      const daemon = await deployDaemon(engine, options.container);
-      options.lease?.throwIfAborted();
-      return [engine, "exec", "-i", options.container, daemon];
+      return transport(token, events);
     },
     onLog: (text) => log.logWarning("Sandbox", text.trim()),
   });

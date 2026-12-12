@@ -100,3 +100,4 @@ jobs:
           src/test/container-execution-env.test.ts
           src/test/container-exec-docker.test.ts
           src/test/container-provisioner-engine.test.ts
+          src/test/sandbox-helper-bootstrap.test.ts

@@ -8,6 +8,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { registerEnvConformance } from "@earendil-works/pi-durable/testing";
 import { createContainerExecutionEnv } from "../sandbox/container.js";
 import type { ContainerExecutionEnvOptions } from "../sandbox/types.js";
+import { helperMount } from "../sandbox/helper.js";
 import { TEST_CONTEXT } from "./tool-api.js";
 import { containerEngine } from "../sandbox/engine.js";
 
@@ -42,9 +43,12 @@ function hostShimBackend(): Backend | undefined {
     engine,
     [
       "#!/bin/sh",
-      '[ "$1" = exec ] || exit 2; shift',
-      '[ "$1" = -i ] && shift',
-      'shift; exec "$@"',
+      'case "$1" in',
+      `inspect) echo '{"Id":"${"1".repeat(64)}","Image":"fixture","HostConfig":{"Privileged":false,"CapDrop":["ALL"]},"Mounts":[{"Source":${JSON.stringify(helperMount.source)},"Destination":"${helperMount.target}","Type":"bind","RW":false}]}' ;;`,
+      `image) echo ${process.arch === "arm64" ? "arm64" : "amd64"} ;;`,
+      `cp) cp "${helperMount.source}/\${2#*:/mikan-sandbox-helper/}" "$3" ;;`,
+      `exec) shift 3; p="$1"; shift; exec "${helperMount.source}/\${p#/mikan-sandbox-helper/}" "$@" ;;`,
+      "*) exit 2;; esac",
     ].join("\n"),
   );
   chmodSync(engine, 0o755);
@@ -71,7 +75,19 @@ function containerBackend(image: string): Backend | undefined {
   let container: string | undefined;
   const start = () => {
     container ??= `mikan-env-test-${randomUUID().slice(0, 8)}`;
-    execFileSync(ENGINE, ["run", "-d", "--name", container, image, "sleep", "infinity"]);
+    execFileSync(ENGINE, [
+      "run",
+      "-d",
+      "--name",
+      container,
+      "--cap-drop",
+      "ALL",
+      "-v",
+      `${helperMount.source}:${helperMount.target}:ro`,
+      image,
+      "sleep",
+      "infinity",
+    ]);
     cleanups.push(() => removeContainer(container!));
     return container;
   };

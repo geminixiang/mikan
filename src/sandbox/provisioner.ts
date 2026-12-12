@@ -37,6 +37,7 @@ import { errorMessage, isRecord } from "../unknown-values.js";
 import type { DockerExecFile } from "./types.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { jobLease } from "./job-lease.js";
+import { helperMount } from "./helper.js";
 import { containerEngine } from "./engine.js";
 
 export class DockerContainerManager {
@@ -360,7 +361,7 @@ export class DockerContainerManager {
       `TZ=${this.timeZone}`,
       ...labels,
       ...this.resourceLimitArgs(this.effectiveLimits(containerKey)),
-      ...this.mountArgs(mounts),
+      ...this.mountArgs([...mounts, helperMount]),
       this.image,
       "sleep",
       "infinity",
@@ -455,7 +456,7 @@ export class DockerContainerManager {
     const binds = parseBindMounts(snapshot.mountsJson, containerName)
       .map((mount) => this.toBindSpec(mount))
       .toSorted();
-    return !this.sameBinds(this.expectedBinds(mounts), binds);
+    return !this.sameBinds(this.expectedBinds([...mounts, helperMount]), binds);
   }
 
   private expectedBinds(mounts: ContainerMount[]): string[] {
@@ -687,9 +688,11 @@ export class DockerContainerManager {
       const [runningRaw, startedAtRaw, mountsRaw] = stdout.trim().split("\t");
       const running = runningRaw === "true";
       const startedAtMs = parseEngineTimestamp(this.normalizeDockerValue(startedAtRaw));
-      const bindSources = parseBindMounts(mountsRaw ?? "", containerName).map(
-        (mount) => mount.source,
-      );
+      const bindSources = parseBindMounts(mountsRaw ?? "", containerName)
+        .filter(
+          (m) => m.source !== helperMount.source || m.target !== helperMount.target || !m.readOnly,
+        )
+        .map((mount) => mount.source);
       return { running, startedAtMs, bindSources };
     } catch (err) {
       log.logWarning(

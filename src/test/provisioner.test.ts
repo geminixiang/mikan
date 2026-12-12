@@ -6,6 +6,8 @@ import * as log from "../log.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { DockerExecFile } from "../sandbox/types.js";
 
+import { helperMount } from "../sandbox/helper.js";
+const helperSpec = `${helperMount.source}:${helperMount.target}:ro`;
 const IMAGE = "ubuntu:24.04";
 
 interface FakeMount {
@@ -78,6 +80,7 @@ class FakeEngine {
         ...overrides.labels,
       },
     };
+    container.mounts = [...container.mounts, helperMount];
     this.containers.set(name, container);
     this.networks.add(DockerContainerManager.networkName(key));
     return container;
@@ -298,6 +301,8 @@ describe("DockerContainerManager", () => {
         "mikan.network=mikan-sandbox-net-slack-u123",
         "--label",
         "mikan.image-id=sha256:current",
+        "-v",
+        helperSpec,
         IMAGE,
         "sleep",
         "infinity",
@@ -359,6 +364,8 @@ describe("DockerContainerManager", () => {
       "mikan.image-id=sha256:current",
       "-v",
       "/tmp/vaults/alice/.ssh:/root/.ssh",
+      "-v",
+      helperSpec,
       IMAGE,
       "sleep",
       "infinity",
@@ -667,7 +674,7 @@ describe("DockerContainerManager", () => {
 
     const runArgs = engine.callsOf("run")[0] ?? [];
     const volumes = runArgs.flatMap((arg, index) => (runArgs[index - 1] === "-v" ? [arg] : []));
-    expect(volumes).toEqual(["/w/a:/workspace/a"]);
+    expect(volumes).toEqual(["/w/a:/workspace/a", helperSpec]);
     expect(engine.callsOf("volume")).toEqual([]);
   });
 

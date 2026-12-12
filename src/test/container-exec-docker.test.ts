@@ -4,6 +4,7 @@ import { withAbortSignal } from "@earendil-works/chord/context";
 import { afterAll, describe, expect, test } from "vitest";
 import { createContainerExecutionEnv } from "../sandbox/container.js";
 import { containerEngine } from "../sandbox/engine.js";
+import { helperMount } from "../sandbox/helper.js";
 import { TEST_CONTEXT } from "./tool-api.js";
 
 const ENGINE = containerEngine();
@@ -33,6 +34,8 @@ function startContainer(image: string): string {
     "ALL",
     "--security-opt",
     "no-new-privileges",
+    "-v",
+    `${helperMount.source}:${helperMount.target}:ro`,
     image,
     "sleep",
     "infinity",
@@ -115,7 +118,10 @@ describe.runIf(images.length > 0)("container ExecutionEnv against a real contain
       const result = containerEnv(container).exec("sleep 302", undefined, TEST_CONTEXT);
       await expect.poll(() => running(container, "sleep 302"), { timeout: 10_000 }).toBe(true);
 
-      spawnSync("sh", ["-c", 'pkill -KILL -f "exec -i $0 /tmp/mikan-pi-env-"', container]);
+      const id = execFileSync(ENGINE, ["inspect", "-f", "{{.Id}}", container], {
+        encoding: "utf8",
+      }).trim();
+      spawnSync("pkill", ["-KILL", "-f", `exec -i ${id} ${helperMount.target}/`]);
 
       await expect.poll(() => running(container, "sleep 302"), { timeout: 45_000 }).toBe(false);
       await result;
