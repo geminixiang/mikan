@@ -547,7 +547,7 @@ describe("DesktopCommandHandler", () => {
     const provision = vi
       .spyOn(provisioner, "provision")
       .mockImplementation(async (key: string) => DockerContainerManager.containerName(key));
-    const created: { platformUserId: string; office: string }[] = [];
+    const created: string[] = [];
     const desktopExecFile = vi.fn(async (_file: string, args: string[]) => desktopExec(args));
     const workspace = testWorkspace(mkdtempSync(join(tmpdir(), "desktop-cmd-")));
     const resolver = new ActorExecutionResolver(provisioner);
@@ -561,13 +561,12 @@ describe("DesktopCommandHandler", () => {
       desktopExecFile,
       services: {
         workspace,
-        start: async (target: Parameters<typeof resolver.prepare>[0]) =>
-          desktop.start(await resolver.prepare(target)),
-        desktopTokenStore: {
-          create(options: { platformUserId: string; office: { key: string } }) {
-            created.push({ platformUserId: options.platformUserId, office: options.office.key });
-            return { token: "tok-desktop" };
-          },
+        start: async (target: Parameters<typeof resolver.prepare>[0]) => {
+          const key = await resolver.prepare(target);
+          const status = await desktop.start(key);
+          if (status !== "ready") return status;
+          created.push(key);
+          return { token: "tok-desktop" };
         },
       },
     };
@@ -579,7 +578,7 @@ describe("DesktopCommandHandler", () => {
 
   test("desktop command can call only its prebound launch, without selectors", async () => {
     const d = desktopServices(async () => ({ stdout: "" }));
-    const openDesktop = vi.fn(async () => "ready" as const);
+    const openDesktop = vi.fn(async () => ({ token: "from-admitted-launch" }));
     const ctx = buildContext({
       commandText: "/pi-desktop",
       privateConversation: true,
@@ -587,6 +586,8 @@ describe("DesktopCommandHandler", () => {
     });
     await handler.tryHandle(ctx);
     expect(openDesktop.mock.calls).toEqual([[]]);
+    expect(ctx.responder.responses.join("\n")).toContain("/desktop?token=from-admitted-launch");
+    expect(d.created).toEqual([]);
   });
   test("readies the office sandbox, starts its desktop, and sends a private link", async () => {
     const { services, provision, created, desktopExecFile } = desktopServices(async () => ({
@@ -622,7 +623,7 @@ describe("DesktopCommandHandler", () => {
       "mikan-desktop",
       "start",
     ]);
-    expect(created).toEqual([{ platformUserId: "U123", office: key }]);
+    expect(created).toEqual([key]);
     expect(ctx.responder.responses.join("\n")).toContain(
       "https://portal.example/desktop?token=tok-desktop",
     );

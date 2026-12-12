@@ -11,7 +11,6 @@ import type {
 } from "../../runtime/types.js";
 import type { CompactOutcome, SessionViewTokenStoreLike } from "../../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../../office/types.js";
-import type { DesktopTokenStoreLike } from "../web/types.js";
 import type { AdminTokenCreateOptions } from "../web/admin/types.js";
 
 interface CommandArgSpec {
@@ -52,8 +51,7 @@ export interface CommandServices {
   workspace: Workspace;
   runtime?: CommandRuntimeBridge;
   sessionViewTokenStore: SessionViewTokenStoreLike;
-  desktopTokenStore?: DesktopTokenStoreLike;
-  openDesktop?(): Promise<"ready" | "outdated-image" | "stopped">;
+  openDesktop?(): Promise<{ token: string } | "outdated-image" | "stopped">;
   adminTokenStore: AdminTokenStoreLike;
   portalBaseUrl?: string;
 }

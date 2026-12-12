@@ -366,8 +366,10 @@ const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
 const sandboxLaunch = new ActorExecutionResolver(provisioner);
 const openDesktop = desktop
-  ? async (target: Parameters<typeof sandboxLaunch.prepare>[0]) =>
-      desktop.start(await sandboxLaunch.prepare(target))
+  ? desktopTokenStore.bindLaunch(
+      (target: Parameters<typeof sandboxLaunch.prepare>[0]) => sandboxLaunch.prepare(target),
+      desktop,
+    )
   : undefined;
 const runEvents = new RunEventHub();
 const adminTokenStore = new InMemoryAdminTokenStore();
@@ -654,7 +656,6 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         platformToolPackFactories,
       }),
     sessionViewTokenStore,
-    desktopTokenStore,
     openDesktop,
     adminTokenStore,
     withRunPublisher: runEvents.withPublisher.bind(runEvents),

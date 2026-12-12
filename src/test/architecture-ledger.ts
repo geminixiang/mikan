@@ -32,7 +32,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/web/admin/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/web/server.ts -> src/office/types.ts#Office",
       "import src/adapters/web/server.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/web/types.ts -> src/office/types.ts#Office",
       "import src/events/index.ts -> src/office/types.ts#Office",
       "import src/events/jobs.ts -> src/office/types.ts#Office",
       "import src/events/types.ts -> src/office/types.ts#Office",

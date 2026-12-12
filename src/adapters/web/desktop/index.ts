@@ -5,7 +5,6 @@ import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as log from "../../../log.js";
 import type { OfficeDesktop } from "../../../sandbox/desktop.js";
-import type { DesktopTokenCreateOptions } from "../types.js";
 import { errorMessage } from "../../../unknown-values.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import { renderDesktopPage } from "./page.js";
@@ -22,12 +21,14 @@ export interface DesktopWebOptions {
 
 export class InMemoryDesktopTokenStore extends InMemoryTokenStore<DesktopToken> {
   protected override readonly portal = "desktop";
-  create(options: DesktopTokenCreateOptions): DesktopToken {
-    return this.createRecord(DESKTOP_TOKEN_TTL_MS, {
-      platform: options.platform,
-      platformUserId: options.platformUserId,
-      containerKey: options.office.key,
-    });
+  bindLaunch<T>(prepare: (target: T) => Promise<string>, desktop: Pick<OfficeDesktop, "start">) {
+    return async (target: T) => {
+      const containerKey = await prepare(target);
+      const result = await desktop.start(containerKey);
+      if (result !== "ready") return result;
+      const { token } = this.createRecord(DESKTOP_TOKEN_TTL_MS, { containerKey });
+      return { token };
+    };
   }
 }
 

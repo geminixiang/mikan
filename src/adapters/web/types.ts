@@ -1,5 +1,3 @@
-import type { PlatformName, Office } from "../../office/types.js";
-
 export interface TokenRecord {
   token: string;
   expiresAt: number;
@@ -32,14 +30,4 @@ export interface PortalShellOptions {
   inlineScript?: string;
   extraHead?: string;
   bodyAttributes?: Record<string, string>;
-}
-
-export interface DesktopTokenCreateOptions {
-  platform: PlatformName;
-  platformUserId: string;
-  office: Office;
-}
-
-export interface DesktopTokenStoreLike {
-  create(options: DesktopTokenCreateOptions): { token: string };
 }

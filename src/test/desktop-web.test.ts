@@ -44,7 +44,9 @@ async function serveWithStore(desktop: ReturnType<typeof fakeDesktop>["desktop"]
     stateDir: "/tmp/mikan-desktop-web/state",
   });
   const office = workspace.office(createOfficeAddress("slack", "D123"));
-  const { token } = tokenStore.create({ platform: "slack", platformUserId: "U1", office });
+  const started = await tokenStore.bindLaunch(async () => office.key, desktop)(undefined);
+  if (typeof started === "string") throw new Error("Test desktop did not start");
+  const { token } = started;
   server = startWebServer({
     port: 0,
     host: "127.0.0.1",
@@ -124,11 +126,11 @@ async function resetAfterSending(port: number, request: string): Promise<void> {
 describe("desktop WebSocket failures", () => {
   test("a client that resets during refusal or desktop start does not crash the daemon", async () => {
     const { desktop, output } = fakeDesktop();
-    let release!: () => void;
-    desktop.start.mockImplementation(
-      () => new Promise((resolve) => (release = () => resolve("ready"))),
-    );
     const { port, token, base } = await serve(desktop);
+    let release!: () => void;
+    desktop.start
+      .mockClear()
+      .mockImplementation(() => new Promise((resolve) => (release = () => resolve("ready"))));
     const errors: unknown[] = [];
     const onError = (error: unknown) => errors.push(error);
     process.on("uncaughtException", onError);
