@@ -45,9 +45,6 @@ export const LEDGER: LedgerCause[] = [
     keys: [
       "import src/adapters/slack/bot.ts -> src/office/projection.ts#readPlatformChannelKind",
       "import src/adapters/slack/bot.ts -> src/office/projection.ts#recordPlatformChannelKind",
-      "import src/office/projection.ts -> src/sandbox/layout.ts#guestPublicOfficePath",
-      "import src/office/projection.ts -> src/sandbox/layout.ts#guestWorkspacePath",
-      "import src/office/types.ts -> src/sandbox/types.ts#ContainerMount",
     ],
   },
   {
@@ -136,7 +133,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/office/receipt-files.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/office/receipt-files.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/office/receipt-files.ts -> src/file-guards.ts#pinDirectoryNoFollow",
-      "import src/office/projection.ts -> src/file-guards.ts#ensureDirExists",
       "import src/office/projection.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/settings/index.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/settings/index.ts -> src/file-guards.ts#ensurePrivateDirExists",

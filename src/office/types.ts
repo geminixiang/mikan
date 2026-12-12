@@ -1,5 +1,3 @@
-import type { ContainerMount } from "../sandbox/types.js";
-
 declare const sessionStorageBrand: unique symbol;
 export type BoundSessionStorage = Readonly<{ [sessionStorageBrand]: true }>;
 
@@ -35,24 +33,8 @@ export interface Office {
 
 export type PlatformChannelKind = "public_channel" | "private_channel" | "im" | "external";
 
-interface WorkspacePromptSources {
-  conversationMemoryPath: string;
-  conversationSkillsDir: string;
-  globalMemoryPath: string;
-  globalSkillsDir: string;
-  globalKnowledgeReadOnly?: boolean;
-}
-
 declare const projectionBrand: unique symbol;
 export type WorkspaceProjection = Readonly<{ [projectionBrand]: true }>;
-
-export interface OfficeLayout {
-  visibility: WorkspaceVisibility;
-  source: "platform" | "override" | "unknown";
-  mounts: ContainerMount[];
-  readableConversationIds: string[];
-  promptSources: WorkspacePromptSources;
-}
 
 export type ConversationKind = "direct" | "shared";
 

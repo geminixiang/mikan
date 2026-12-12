@@ -10,11 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createGlobalSettingsFile, setOfficeVisibilityOverride } from "../settings/index.js";
-import {
-  recordPlatformChannelKind,
-  resolveOfficeVisibility,
-  resolveWorkspaceProjection,
-} from "../office/projection.js";
+import { recordPlatformChannelKind, resolveOfficeVisibility } from "../office/projection.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
 
@@ -96,11 +92,13 @@ describe("resolveOfficeVisibility", () => {
   });
 });
 
-describe("resolveWorkspaceProjection", () => {
-  test("a persisted public label alone never exposes another office's files", () => {
+describe("admitted workspace projection", () => {
+  test("a persisted public label alone never exposes another office's files", async () => {
     const viewer = office("D-viewer", "im");
     const other = office("C-legacy", "public_channel");
-    const projection = resolveWorkspaceProjection(viewer);
+    const projection = await withAdmittedProjection(workspace, viewer.address, async (handle) =>
+      materializeWorkspace(handle),
+    );
 
     expect(projection.mounts.map((mount) => mount.source)).toContain(viewer.dir);
     expect(projection.mounts.map((mount) => mount.source)).not.toContain(other.dir);
@@ -179,14 +177,16 @@ describe("resolveWorkspaceProjection", () => {
     },
   );
 
-  test("a retired full override never mounts the workspace root", () => {
+  test("a retired full override never mounts the workspace root", async () => {
     const own = office("D1", "im");
     writeFileSync(
       join(own.stateDir, "settings.json"),
       JSON.stringify({ sandbox: { workspace: { doorPolicy: "trusted", layout: "full" } } }),
     );
-    const projection = resolveWorkspaceProjection(own);
+    const projection = await withAdmittedProjection(workspace, own.address, async (handle) =>
+      materializeWorkspace(handle),
+    );
     expect(projection.mounts.some((mount) => mount.source === workspace.root)).toBe(false);
-    expect(projection.visibility).toBe("private");
+    expect(projection.readableConversationIds).toEqual([own.address.conversationId]);
   });
 });

@@ -12,7 +12,12 @@ import {
 import { SUGGESTED_REPLIES_PROMPT } from "../harness/suggestions.js";
 import { normalizeAttachRuntimePath } from "../harness/tools/attach.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
-import { resolveWorkspaceProjection } from "../office/projection.js";
+function promptProjection(office: { address: { conversationId: string } }) {
+  return {
+    readableConversationIds: [office.address.conversationId],
+    promptSources: { globalKnowledgeReadOnly: true },
+  };
+}
 import { createGlobalSettingsFile } from "../settings/index.js";
 import type { MessagingInfo } from "../runtime/types.js";
 
@@ -189,7 +194,7 @@ describe("sandbox environment description", () => {
         memory: "(no memory)",
         platform,
         skills: [],
-        projection: resolveWorkspaceProjection(office),
+        projection: promptProjection(office),
         scratch: NO_SCRATCH,
       });
     const without = build(PLATFORM);
@@ -210,7 +215,7 @@ describe("sandbox environment description", () => {
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
-      projection: resolveWorkspaceProjection(office),
+      projection: promptProjection(office),
       scratch: NO_SCRATCH,
     });
 
@@ -231,7 +236,7 @@ describe("sandbox environment description", () => {
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
-      projection: resolveWorkspaceProjection(office),
+      projection: promptProjection(office),
       scratch: NO_SCRATCH,
     });
 
@@ -249,7 +254,7 @@ describe("sandbox environment description", () => {
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
-      projection: resolveWorkspaceProjection(office),
+      projection: promptProjection(office),
       scratch: NO_SCRATCH,
     });
 
@@ -269,7 +274,7 @@ describe("sandbox environment description", () => {
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
-      projection: resolveWorkspaceProjection(office),
+      projection: promptProjection(office),
       scratch: NO_SCRATCH,
     });
 
@@ -287,7 +292,7 @@ describe("sandbox environment description", () => {
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
-      projection: resolveWorkspaceProjection(office),
+      projection: promptProjection(office),
       scratch: NO_SCRATCH,
     });
 
@@ -298,7 +303,7 @@ describe("sandbox environment description", () => {
   test("tells the agent bash and relative paths start in the conversation's directory", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const projection = resolveWorkspaceProjection(office);
+    const projection = promptProjection(office);
     const prompt = buildSystemPrompt({
       workspacePath: workspaceDir,
       office,
@@ -323,7 +328,7 @@ describe("sandbox environment description", () => {
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
-      projection: resolveWorkspaceProjection(office),
+      projection: promptProjection(office),
       scratch: NO_SCRATCH,
     });
 
@@ -347,22 +352,10 @@ describe("system prompt memory guidance", () => {
     rmSync(stateDir, { recursive: true, force: true });
   });
 
-  function projectionFor(
-    visibility: "public" | "private",
-  ): ReturnType<typeof resolveWorkspaceProjection> {
-    const workspace = createWorkspace({ root: workspaceDir, stateDir });
-    const office = workspace.office(createOfficeAddress("slack", "C123"));
-    const base = resolveWorkspaceProjection(office);
-    const { globalKnowledgeReadOnly: _ignored, ...sources } = base.promptSources;
+  function projectionFor(visibility: "public" | "private") {
     return {
-      ...base,
-      visibility,
-      promptSources: {
-        ...sources,
-        globalMemoryPath: join(workspaceDir, "MEMORY.md"),
-        globalSkillsDir: join(workspaceDir, "skills"),
-        ...(visibility === "private" ? { globalKnowledgeReadOnly: true } : {}),
-      },
+      readableConversationIds: ["C123"],
+      promptSources: { globalKnowledgeReadOnly: visibility === "private" },
     };
   }
 
@@ -487,7 +480,7 @@ describe("scratch folder listing", () => {
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
-      projection: resolveWorkspaceProjection(office),
+      projection: promptProjection(office),
       scratch: listScratchFolders(office),
     });
   }

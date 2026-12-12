@@ -1,7 +1,30 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import type { OfficeAddress, Workspace } from "./types.js";
+import type { Office, OfficeAddress, Workspace } from "./types.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
-import { officeMountEntries } from "./projection.js";
+const guestWorkspacePath = (segment: string) => `/workspace/${segment}`;
+export function publicSnapshotMount(key: string, source: string, conversationId: string) {
+  return Object.freeze({
+    source,
+    target: guestWorkspacePath(`public/${key}`),
+    conversationId,
+    readOnly: true as const,
+  });
+}
+function officeMountEntries(office: Office) {
+  return Object.freeze([
+    Object.freeze({ source: office.dir, target: guestWorkspacePath(office.key), readOnly: false }),
+    Object.freeze({
+      source: office.workspace.memoryPath,
+      target: guestWorkspacePath("MEMORY.md"),
+      readOnly: true,
+    }),
+    Object.freeze({
+      source: office.workspace.skillsDir,
+      target: guestWorkspacePath("skills"),
+      readOnly: true,
+    }),
+  ]);
+}
 
 export function pinWorkspaceMounts(
   workspace: Workspace,

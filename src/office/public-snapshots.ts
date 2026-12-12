@@ -20,7 +20,7 @@ import type { Workspace, OfficeAddress } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
-import { publicSnapshotMount } from "./projection.js";
+import { publicSnapshotMount } from "./mount-plan.js";
 
 interface Visibility {
   installation: string;

@@ -3,7 +3,6 @@ import { posix } from "node:path";
 import { materializeWorkspace } from "../office/projection.js";
 import { createContainerExecutionEnv } from "./container.js";
 import { DockerContainerManager } from "./provisioner.js";
-import { GUEST_WORKSPACE_ROOT } from "./layout.js";
 
 interface LaunchActor {
   address: { platform: string; conversationId: string };
@@ -45,7 +44,7 @@ export class ActorExecutionResolver {
   }
   async resolve(context: LaunchActor) {
     const { key, container, own, plan, ensureReady, read } = this.launch(context);
-    const pathContext = { runtimeWorkspaceRoot: GUEST_WORKSPACE_ROOT };
+    const pathContext = { runtimeWorkspaceRoot: posix.dirname(own.target) };
     const officeEnv = () => {
       read();
       return createContainerExecutionEnv({
