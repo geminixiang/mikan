@@ -204,7 +204,18 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     expect(JSON.parse(pr.stdout).user.login).toBe(user);
     const graph = await run("gh", ["api", "graphql", "-f", "query={viewer{login}}"], options);
     expect(JSON.parse(graph.stdout).data.viewer.login).toBe(user);
-    life.abort();
+    for (const [path, hint] of [
+      ["redirect-fixture", "Redirect refused"],
+      ["limit-fixture", "smaller"],
+    ])
+      await expect(run("gh", ["api", path!], options)).rejects.toMatchObject({
+        stderr: expect.stringContaining(hint!),
+      });
+    if (user === "alice")
+      await expect(run("gh", ["api", "expired-fixture"], options)).rejects.toMatchObject({
+        stderr: expect.stringContaining("Reconnect GitHub in your DM."),
+      });
+    else life.abort();
     await expect(run("gh", ["api", "user"], options)).rejects.toMatchObject({
       stderr: expect.stringContaining("Reconnect GitHub in your DM."),
     });

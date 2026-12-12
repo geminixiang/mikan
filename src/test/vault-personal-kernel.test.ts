@@ -50,6 +50,7 @@ async function fixture(
   issuerExpiry = 700_000,
   engine?: EngineFixture,
   at?: { stateDir: string; signingKey: Uint8Array; accounts?: Map<string, FixtureAccount> },
+  family = "sentry",
 ) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const { endpoint, adminToken, openConnectorFixture, ownerA, ownerB, fixtureJournalFiles } =
@@ -85,7 +86,7 @@ async function fixture(
     const data = (body: object) => Response.json({ success: true, data: body });
     const expiresAt = new Date(issuerExpiry).toISOString();
     if (path === "/v1/connections") return data([...accounts.values()]);
-    if (path === "/api/connections/sentry" && init?.method === "DELETE") {
+    if (path === `/api/connections/${family}` && init?.method === "DELETE") {
       if (lostDelete === "before") throw Error("offline");
       const alias = JSON.parse(String(init.body)).connectionName;
       retirements.push(alias);
@@ -93,7 +94,7 @@ async function fixture(
       if (lostDelete === "after") throw Error("lost reply");
       return Response.json({ configured: false });
     }
-    if (path === "/v1/connections/sentry/connect") {
+    if (path === `/v1/connections/${family}/connect`) {
       const target = person.user === "two" ? ownerB : ownerA;
       appId = target.id;
       if (present)
@@ -102,7 +103,7 @@ async function fixture(
           alias: target.alias,
           scope: JSON.parse(String(init?.body)).scope,
           providerAccountId: target.principal + "@example.com",
-          service: "sentry",
+          service: family,
           status: "active",
           authType: "oauth2",
         });
@@ -118,7 +119,7 @@ async function fixture(
         connectionRequestId: path.split("/").at(-1),
         status: "connected",
         appId,
-        service: "sentry",
+        service: family,
         expiresAt,
       });
     if (path.startsWith("/v1/connections/by-id/")) {
@@ -174,7 +175,7 @@ async function fixture(
           kind,
           origin,
           occurrence: String(seq),
-          family: "sentry",
+          family,
           confirmation,
           command,
         }
@@ -205,6 +206,8 @@ async function fixture(
     : undefined;
   const k = await mountPersonalVault({
     issuerIdentity: "fixture-issuer",
+    computerAdmission: (projection) =>
+      projection === actual ? { person, office, verify: async () => matched } : undefined,
     issueLinkToken: issueTestLink,
     ...config,
     connectNotices: enrollmentNoticeDelivery([
@@ -214,7 +217,7 @@ async function fixture(
         locate: async (dm) => ({
           peer: dm.slice(3),
           reply: async (text) => {
-            confirmation = text.match(/confirm sentry ([0-9a-f-]{36})/)?.[1];
+            confirmation = text.match(/confirm (?:sentry|github) ([0-9a-f-]{36})/)?.[1];
           },
         }),
       },
@@ -251,6 +254,7 @@ async function fixture(
   onTestFinished(close);
   return {
     close,
+    computer: () => k.githubOwnerFor(actual),
     tools: () => kernel?.tools(work) ?? [],
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
@@ -283,7 +287,7 @@ async function fixture(
       kind = changes.kind ?? kind;
       peer = changes.peer ?? peer;
     },
-    enroll: async () => {
+    enroll: async (confirm = true) => {
       seq++;
       command = "enroll";
       const link = await receive(actual);
@@ -300,13 +304,18 @@ async function fixture(
         );
       now += 2000;
       await k.poll();
-      if (confirmation) {
+      if (confirm && confirmation) {
         seq++;
         command = "confirm";
         await receive(actual);
         confirmation = undefined;
       }
       return link;
+    },
+    confirm: async () => {
+      seq++;
+      command = "confirm";
+      return receive(actual);
     },
     forget: async () => {
       seq++;
@@ -586,6 +595,18 @@ test("sibling task, revoked work and missing connection are denied", async () =>
   f.fence();
   expect((await action.invoke(f.effect)).outcome).toBe("denied");
   expect(f.oc.dispatches).toEqual([]);
+});
+test("a computer grant requires the signed confirmed GitHub account, not a pending confirmation or forgotten binding", async () => {
+  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  await f.enroll(false);
+  const owner = f.computer()!;
+  expect(await owner.grant()).toBeUndefined();
+  await f.confirm();
+  const grant = await owner.grant();
+  expect(grant?.current()).toBe(true);
+  await f.forget();
+  expect(grant?.signal.aborted).toBe(true);
+  expect(await owner.grant()).toBeUndefined();
 });
 test("forget during an already dispatched action withholds the result and blocks the next call", async () => {
   const f = await fixture();

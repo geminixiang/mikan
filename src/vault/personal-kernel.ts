@@ -720,6 +720,49 @@ function mountInvocations({
     });
   });
 }
+function mountComputerBindings({ options, intents, store, deployment, leases }: Kernel) {
+  return githubComputerBindings({
+    deployment,
+    admission: options.computerAdmission,
+    async verifyConnection(connection) {
+      const detail = await intents.connection(connection.id, "github", connection.scope);
+      return (
+        !!detail && detail.principal === connection.principal && detail.alias === connection.alias
+      );
+    },
+    read(admission) {
+      const scope = officeKey({
+        office: admission.office,
+        person: admission.person,
+        peer: admission.person.user,
+      });
+      if (!scope) return;
+      const row = store.row(scope, "github", "confirmed");
+      if (!row) return;
+      const c: unknown = JSON.parse(row.body);
+      if (!Value.Check(connectionSchema, c) || c[2] !== store.scopes.existing(admission.person))
+        return;
+      return {
+        scope,
+        version: row.version,
+        connection: { id: c[0], alias: c[1], scope: c[2], principal: c[3], service: "github" },
+      };
+    },
+    track(scope, lease) {
+      const id = JSON.stringify([scope, "github"]);
+      let set = leases.get(id);
+      if (!set) {
+        set = new Set();
+        leases.set(id, set);
+      }
+      set.add(lease);
+      return () => {
+        set.delete(lease);
+        if (!set.size && leases.get(id) === set) leases.delete(id);
+      };
+    },
+  });
+}
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const deployment = await prepareOpenConnector({
@@ -746,42 +789,8 @@ export async function mountPersonalVault(options: Options) {
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
-  const computers = githubComputerBindings({
-    deployment,
-    admission: options.computerAdmission,
-    read(admission) {
-      const scope = officeKey({
-        office: admission.office,
-        person: admission.person,
-        peer: admission.person.user,
-      });
-      if (!scope) return;
-      const row = store.row(scope, "github", "linked");
-      if (!row) return;
-      const c: unknown = JSON.parse(row.body);
-      if (!Value.Check(connectionSchema, c) || c[2] !== store.scopes.existing(admission.person))
-        return;
-      return {
-        scope,
-        version: row.version,
-        connection: { id: c[0], alias: c[1], scope: c[2], principal: c[3], service: "github" },
-      };
-    },
-    track(scope, lease) {
-      const id = JSON.stringify([scope, "github"]);
-      let set = leases.get(id);
-      if (!set) {
-        set = new Set();
-        leases.set(id, set);
-      }
-      set.add(lease);
-      return () => {
-        set.delete(lease);
-        if (!set.size && leases.get(id) === set) leases.delete(id);
-      };
-    },
-  });
   const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
+  const computers = mountComputerBindings(kernel);
   function interruptEnrollment() {
     pages.clear();
     kernel.outbox.close();

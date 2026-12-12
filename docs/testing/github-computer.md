@@ -1,0 +1,22 @@
+# GitHub from a DM computer (beta)
+
+Use your own verified DM and a canonical HTTPS remote, e.g. `https://github.com/acme/example.git`. Confirm the GitHub account in that DM after `/login github`. A channel gets no personal identity, even when you sent the message there. Don't enter a token at a git prompt or run `gh auth login` in a shared computer.
+
+| What you see                                | What to do                                                                                                                                                                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 401, reconnect, or git asks for a username  | Reconnect and confirm GitHub in your verified DM. If it still fails, give the operator the status, not a token or a debug trace.                                                                                         |
+| Git push not supported on this installation | Ask the operator to check the pinned OC build and restart capability detection. Don't switch to an operator credential.                                                                                                  |
+| Redirect, CONNECT or certificate failure    | Check the remote with `git remote get-url origin`. Use the canonical GitHub HTTPS URL, not SSH, LFS or a redirect. Ask the operator to verify the sandbox image trusts the egress certificate. Don't disable TLS checks. |
+| Request too large (413)                     | Check the remote branch or PR before retrying. Reduce the size of the request; the sandbox accepts at most 4 MiB per request.                                                                                            |
+| Timeout or other failed write               | Check the remote branch or PR first. A failed response does not prove the write failed.                                                                                                                                  |
+
+For a disposable installation, build the trust image with `node scripts/build-github-egress-image.mjs BASE_IMAGE TEST_IMAGE PUBLIC_CA_PEM`. Use that image for the sandbox. Under the daemon's state directory create a private `github-egress/` directory (0700), owned by the daemon, containing `leaf.pem` and `leaf-key.pem` (0600). Use a non-CA server leaf for `github.com` and `api.github.com`, signed by the trusted CA. Never put the CA signer, a runtime bearer or a GitHub credential in this directory or image. Restart after replacing the leaf. Omitting the directory leaves existing installations without personal GitHub egress.
+
+The loopback test uses fixture credentials and temporary storage. It needs git, gh, openssl and the patched OC checkout with dependencies installed:
+
+```sh
+MIKAN_TEST_GITHUB_OC_CHECKOUT=/path/to/patched-open-connector \
+  npx --no-install vitest run --config .config/vitest.e2e.config.ts e2e/egress/owner-github.e2e.ts
+```
+
+A local pass proves behavior against the fixture issuer and mock GitHub. It is not an authorized staging push to GitHub, an independent review, or a production migration.

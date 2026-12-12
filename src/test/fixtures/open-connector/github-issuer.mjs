@@ -26,7 +26,22 @@ const upstream = createServer({ cert, key: await readFile(join(root, "key")) }, 
       bearer === `Bearer fixture-${u}` ||
       bearer === "Basic " + Buffer.from(`x-access-token:fixture-${u}`).toString("base64"),
   );
-  if (!who) {
+  if (parsed.pathname === "/redirect-fixture") {
+    res
+      .writeHead(307, { location: "https://api.github.com/redirect-destination" })
+      .end("private-redirect");
+    return;
+  }
+  if (parsed.pathname === "/redirect-destination") {
+    effects.push(["unexpected-redirect"]);
+    res.writeHead(200).end();
+    return;
+  }
+  if (parsed.pathname === "/limit-fixture") {
+    res.writeHead(413).end("private-limit");
+    return;
+  }
+  if (parsed.pathname === "/expired-fixture" || !who) {
     res.writeHead(401).end();
     return;
   }

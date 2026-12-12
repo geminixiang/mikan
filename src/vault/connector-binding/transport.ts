@@ -97,9 +97,14 @@ function connectorEndpoint(options: ConnectorEndpoint) {
   const origin = url.origin;
   const runtimeUrl = url;
 
-  async function request(target: URL, init: RequestInit, operation: string): Promise<Response> {
+  async function request(
+    target: URL,
+    init: RequestInit,
+    operation: string,
+    redirect: "manual" | "error" = "error",
+  ): Promise<Response> {
     try {
-      return await fetchFn(target, { ...init, redirect: "error" });
+      return await fetchFn(target, { ...init, redirect });
     } catch {
       throw new Error(`OpenConnector ${operation} failed`);
     }
@@ -132,19 +137,7 @@ function connectorEndpoint(options: ConnectorEndpoint) {
     url: url.href,
     admin,
     runtime(path: string, init: RequestInit) {
-      return request(new URL(path, origin), init, "GitHub forwarding");
-    },
-    async githubSmartHttp() {
-      try {
-        const res = await admin("GET", "/openapi.json");
-        if (!res.ok) {
-          await res.body?.cancel();
-          return false;
-        }
-        return advertisesGithubGit(JSON.parse(await boundedReply(res)));
-      } catch {
-        return false;
-      }
+      return request(new URL(path, origin), init, "GitHub forwarding", "manual");
     },
     async checkAuthentication() {
       for (const token of [undefined, `oct_invalid-${randomUUID()}`]) {
@@ -183,6 +176,18 @@ function connectorEndpoint(options: ConnectorEndpoint) {
 }
 
 const schemaField = (value: unknown, key: string) => (isRecord(value) ? value[key] : undefined);
+async function detectGithubGit(endpoint: Endpoint) {
+  try {
+    const res = await endpoint.admin("GET", "/openapi.json");
+    if (!res.ok) {
+      await res.body?.cancel();
+      return false;
+    }
+    return advertisesGithubGit(JSON.parse(await boundedReply(res)));
+  } catch {
+    return false;
+  }
+}
 function advertisesGithubGit(document: unknown) {
   const paths = schemaField(document, "paths");
   return ["git-upload-pack", "git-receive-pack"].every((service) =>
@@ -515,7 +520,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       "OpenConnector token inventory changed during the startup authentication check",
     );
   }
-  const githubSmartHttp = await endpoint.githubSmartHttp();
+  const githubSmartHttp = await detectGithubGit(endpoint);
   const fence = new AbortController();
   const active = new Map<string, Record<string, unknown>>();
   let tail = Promise.resolve();
@@ -663,8 +668,18 @@ async function githubRequest(
     signal: abort,
   });
   if (!response.ok) {
-    await response.body?.cancel();
-    return { status: response.status, body: Buffer.alloc(0) };
+    let status = response.status;
+    if (status >= 400 && response.headers.get("content-type")?.includes("application/json")) {
+      const envelope: unknown = JSON.parse(await boundedReply(response));
+      if (
+        isRecord(envelope) &&
+        envelope.success === false &&
+        isRecord(envelope.data) &&
+        envelope.data.status === 401
+      )
+        status = 401;
+    } else await response.body?.cancel();
+    return { status, body: Buffer.alloc(0) };
   }
   const result = await json(response, "GitHub response");
   if (

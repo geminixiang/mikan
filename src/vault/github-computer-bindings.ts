@@ -11,6 +11,7 @@ interface BindingOptions {
   read(
     admission: ComputerAdmission,
   ): { version: string; scope: string; connection: Forward["connection"] } | undefined;
+  verifyConnection(connection: Forward["connection"]): Promise<boolean>;
   track(scope: string, lease: { revoke(): Promise<void> }): () => void;
 }
 function computer(options: BindingOptions, admission: ComputerAdmission) {
@@ -29,6 +30,9 @@ function computer(options: BindingOptions, admission: ComputerAdmission) {
   }
   return {
     person: admission.person,
+    refresh(next: ComputerAdmission) {
+      admission = next;
+    },
     close() {
       life.abort();
       clear();
@@ -69,7 +73,8 @@ function computer(options: BindingOptions, admission: ComputerAdmission) {
             deployment: options.deployment,
             connection: binding.connection,
             current: valid,
-            verify: admission.verify,
+            verify: async () =>
+              (await admission.verify()) && (await options.verifyConnection(binding.connection)),
           });
         return {
           signal: grantSignal,
@@ -99,7 +104,7 @@ export function githubComputerBindings(options: BindingOptions) {
         bound?.close();
         bound = computer(options, admission);
         offices.set(key, bound);
-      }
+      } else bound.refresh(admission);
       return bound.owner;
     },
     close() {

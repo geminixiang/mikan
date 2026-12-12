@@ -496,10 +496,26 @@ const sandboxLimits =
     ? { cpus: sandboxSettings?.cpus, memory: sandboxSettings?.memory }
     : undefined;
 
+function githubComputerLeaf(root: string) {
+  if (!existsSync(root)) return;
+  const owned = bindOwnedFiles(
+    root,
+    ["leaf.pem", "leaf-key.pem"].map((ref) => ({ ref, modes: ["read"], maxBytes: 65536 })),
+  );
+  try {
+    return {
+      cert: Buffer.from(owned.files.read("leaf.pem") ?? []),
+      key: Buffer.from(owned.files.read("leaf-key.pem") ?? []),
+    };
+  } finally {
+    owned.close();
+  }
+}
 const provisioner = new DockerContainerManager(sandbox.image, {
   limits: sandboxLimits,
-  githubEgress: configuredGithubEgress(join(stateDir, "github-egress"), (projection) =>
-    personalVault?.githubOwnerFor(projection),
+  githubEgress: configuredGithubEgress(
+    githubComputerLeaf(join(stateDir, "github-egress")),
+    (projection) => personalVault?.githubOwnerFor(projection),
   ),
 });
 void provisioner.prepareImage();
