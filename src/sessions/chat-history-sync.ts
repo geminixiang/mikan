@@ -83,20 +83,27 @@ export class ChatHistorySync {
   }
 
   async syncSessionManager(options: SyncChatSessionOptions): Promise<void> {
-    const records = readConversationLog(options.office);
-    return syncSessionManagerFromLog(
-      options.sessionManager,
-      selectExistingSessionSyncMessages(records, {
-        sessionKey: isThreadSessionKey(options.sessionKey) ? options.sessionKey : null,
-        excludeMessageId: options.currentMessageId,
-        isCommandText: this.isCommandText,
-      }),
-      {
-        recentDays: this.recentDays,
-        maxMessages: this.maxTopLevelMessages,
-        now: this.now(),
-      },
-    );
+    await this.readSessionUpdate(options)(options.sessionManager);
+  }
+
+  readSessionUpdate(options: Omit<SyncChatSessionOptions, "sessionManager">) {
+    const records = selectExistingSessionSyncMessages(readConversationLog(options.office), {
+      sessionKey: isThreadSessionKey(options.sessionKey) ? options.sessionKey : null,
+      excludeMessageId: options.currentMessageId,
+      isCommandText: this.isCommandText,
+    });
+    const window = {
+      recentDays: this.recentDays,
+      maxMessages: this.maxTopLevelMessages,
+      now: this.now(),
+    };
+    let consumed = false;
+    return async function apply(writer: SyncChatSessionOptions["sessionManager"]) {
+      if (arguments.length !== 1 || consumed)
+        throw new Error("Invalid or consumed chat history update");
+      consumed = true;
+      await syncSessionManagerFromLog(writer, records, window);
+    };
   }
 
   async resetSession(options: ResetChatSessionOptions): Promise<void> {
@@ -337,7 +344,7 @@ interface HistoryWindow {
 }
 
 async function syncSessionManagerFromLog(
-  sessionManager: SessionStore,
+  sessionManager: SyncChatSessionOptions["sessionManager"],
   records: LogRecord[],
   historyWindow: HistoryWindow,
 ): Promise<void> {
@@ -385,7 +392,7 @@ async function syncSessionManagerFromLog(
 }
 
 async function appendLogRecordsToSession(
-  sessionManager: SessionStore,
+  sessionManager: Pick<SessionStore, "appendEntries">,
   records: LogRecord[],
   lastMessageId: string | undefined,
 ): Promise<void> {

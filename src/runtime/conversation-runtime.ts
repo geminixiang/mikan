@@ -44,6 +44,7 @@ import {
   formatStopping,
 } from "../adapters/messages.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
+import { buildThreadSessionName } from "./thread-session-name.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
 import { bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
 import { installSlackStartup } from "./slack-startup.js";
@@ -506,7 +507,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         currentMessageId: event.ts,
         trustModel: context.platform.trustModel ?? "membership",
       });
-      if (!isContinuedRunId(event.ts)) await lease.state.runner.syncChatHistory(event.ts);
+      if (!isContinuedRunId(event.ts)) {
+        const update = this.chatSessionManager.readSessionUpdate({
+          office: this.options.workspace.office(event.address),
+          sessionKey,
+          currentMessageId: event.ts,
+        });
+        await lease.state.runner.syncChatHistory(update);
+      }
       return lease;
     } catch (err) {
       lease?.release();
@@ -745,8 +753,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       trustModel: options.trustModel,
       eventScheduler: this.options.eventScheduler?.(),
       backgroundJobs: this.options.backgroundJobs,
-      sessionScope,
-      chatHistory: this.chatSessionManager,
+      threadSessionName: buildThreadSessionName(sessionScope.threadRootMessage),
       signal,
       provisioner: this.options.provisioner,
       sessionView: this.options.sessionViewTokenStore

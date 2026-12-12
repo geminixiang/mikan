@@ -2,7 +2,6 @@ import type { Office, Workspace } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import { SessionStore } from "../sessions/session-store.js";
-import type { ThreadRootMessage } from "../runtime/types.js";
 import { MikanAgentSession, DEFAULT_EVENT_BUDGET } from "./session.js";
 import { createMikanTools } from "./tools/index.js";
 import { createHistoryTool } from "./tools/history.js";
@@ -33,7 +32,6 @@ import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
 import { OfficeEventStore, eventRunName, isEventRunId } from "../events/index.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
-import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import { conversationIdOf, isThreadSessionKey } from "../sessions/session-key.js";
 import type { PlatformToolPack } from "./tools/types.js";
 import { isContinuedRunId } from "./continued-run.js";
@@ -82,23 +80,6 @@ function createRunnerExecutionContext(
     },
     endRun: () => release(),
   };
-}
-
-const THREAD_SESSION_NAME_MAX_CHARS = 80;
-
-function buildThreadSessionName(message: ThreadRootMessage | null): string | undefined {
-  const firstLine = message?.text
-    ?.split("\n")
-    .map((line) => line.trim())
-    .find(Boolean);
-  if (!firstLine) return undefined;
-  const chars = Array.from(firstLine);
-  const title =
-    chars.length > THREAD_SESSION_NAME_MAX_CHARS
-      ? `${chars.slice(0, THREAD_SESSION_NAME_MAX_CHARS).join("")}…`
-      : firstLine;
-  const userLabel = message?.userName || message?.user || "unknown";
-  return `[${userLabel}]: ${title}`;
 }
 
 interface PrepareRunParams {
@@ -195,12 +176,11 @@ async function rollbackRunnerResource(label: string, cleanup: () => Promise<void
 async function openRunnerSessionManager(params: {
   office: Office;
   sessionKey: string;
-  threadRootMessage: ThreadRootMessage | null;
+  threadSessionName?: string;
 }) {
-  const { office, sessionKey, threadRootMessage } = params;
+  const { office, sessionKey, threadSessionName } = params;
   const sessionManager = await SessionStore.open(office, sessionKey);
   try {
-    const threadSessionName = buildThreadSessionName(threadRootMessage);
     if (
       isThreadSessionKey(sessionKey) &&
       threadSessionName &&
@@ -371,7 +351,6 @@ type MikanToolBindings = ReturnType<typeof createMikanTools>;
 
 interface RunnerInterfaceParams {
   conversationId: string;
-  sessionKey: string;
   office: Office;
   sessionUuid: string;
   sessionView: CreateRunnerOptions["sessionView"];
@@ -381,7 +360,6 @@ interface RunnerInterfaceParams {
   model: Model<Api>;
   agentConfig: ReturnType<typeof resolveConversationSettings>;
   sessionManager: SessionStore;
-  chatSessionManager: ChatHistorySync;
   toolBindings: MikanToolBindings;
 }
 
@@ -405,7 +383,6 @@ async function publishRunLifecycle<T>(
 function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
   const {
     conversationId,
-    sessionKey,
     office,
     sessionUuid,
     sessionView,
@@ -415,20 +392,18 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
     model,
     agentConfig,
     sessionManager,
-    chatSessionManager,
     toolBindings,
   } = params;
   let stopped = false;
   return {
     compact: (instructions) => session.compact(instructions),
-    async syncChatHistory(currentMessageId?: string): Promise<void> {
-      await chatSessionManager.syncSessionManager({
-        office,
-        sessionKey,
-        sessionManager,
-        currentMessageId,
-      });
-    },
+    syncChatHistory: (apply) =>
+      apply(
+        Object.freeze({
+          getEntries: sessionManager.getEntries.bind(sessionManager),
+          appendEntries: sessionManager.appendEntries.bind(sessionManager),
+        }),
+      ),
 
     async run(message, responder, platform, publishRunEvent) {
       stopped = false;
@@ -510,7 +485,7 @@ async function finishRunnerCreation(params: {
     platformToolRoles,
     toolContext,
   } = params;
-  const { sessionKey, office, sessionView, chatHistory } = options;
+  const { sessionKey, office, sessionView } = options;
   try {
     const sessionUuid = sessionManager.getSessionId();
     const session = await createRunnerAgentSession({
@@ -533,7 +508,6 @@ async function finishRunnerCreation(params: {
 
     return createRunnerInterface({
       conversationId,
-      sessionKey,
       office,
       sessionUuid,
       sessionView,
@@ -543,7 +517,6 @@ async function finishRunnerCreation(params: {
       model,
       agentConfig,
       sessionManager,
-      chatSessionManager: chatHistory,
       toolBindings,
     });
   } catch (error) {
@@ -558,7 +531,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     sessionKey,
     office,
     trustModel,
-    sessionScope,
+    threadSessionName,
     provisioner,
     resourceController,
     platformToolPackFactories,
@@ -594,11 +567,10 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     options.backgroundJobs ? { sink: options.backgroundJobs, office } : undefined,
   );
 
-  const { threadRootMessage } = sessionScope;
   const sessionManager = await openRunnerSessionManager({
     office,
     sessionKey,
-    threadRootMessage,
+    threadSessionName,
   });
   return finishRunnerCreation({
     options,

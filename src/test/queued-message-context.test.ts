@@ -98,6 +98,25 @@ function newManager(): ChatHistorySync {
   });
 }
 
+test("the runner can apply only the captured chat snapshot, once, without an office selector", async () => {
+  writeLog(EARLIER_TURN);
+  const update = newManager().readSessionUpdate({ office, sessionKey: SESSION_KEY });
+  writeLog([QUEUED_RECORD]);
+  const session = await SessionStore.open(office, SESSION_KEY);
+  try {
+    await expect(
+      Reflect.apply(update, undefined, [session, { office: "another" }]),
+    ).rejects.toThrow();
+    await update(session);
+    const entries = JSON.stringify(await session.getEntries());
+    expect(entries).toContain("earlier question");
+    expect(entries).not.toContain(QUEUED_TEXT);
+    await expect(update(session)).rejects.toThrow();
+  } finally {
+    await session.close();
+  }
+});
+
 async function syncForTurn(
   manager: ChatHistorySync,
   contextFile: string,

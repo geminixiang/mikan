@@ -30,8 +30,7 @@ import { loadSkillsFromDir } from "../harness/skills.js";
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ThreadRootMessage } from "../runtime/types.js";
-import { isCommandText } from "../adapters/commands/manifest.js";
-import { ChatHistorySync } from "../sessions/chat-history-sync.js";
+import { buildThreadSessionName } from "../runtime/thread-session-name.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type { CreateRunnerOptions } from "../harness/types.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
@@ -107,8 +106,7 @@ async function createTestRunner(
     sessionKey,
     office,
     trustModel: options.trustModel ?? "membership",
-    sessionScope: { threadRootMessage: options.threadRootMessage ?? null },
-    chatHistory: new ChatHistorySync({ isCommandText }),
+    threadSessionName: buildThreadSessionName(options.threadRootMessage ?? null),
     models,
     sessionView: options.sessionView,
     platformToolPackFactories: options.platformToolPackFactories ?? [],

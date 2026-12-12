@@ -18,13 +18,8 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { TextContent } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import type { SessionStore } from "../sessions/session-store.js";
-import type {
-  ConversationMessage,
-  PlatformTrustModel,
-  ResolvedSessionScope,
-} from "../runtime/types.js";
+import type { ConversationMessage, PlatformTrustModel } from "../runtime/types.js";
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
-import type { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { SandboxResourceController } from "../sandbox/types.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
@@ -358,7 +353,9 @@ export type CompactOutcome =
 
 export interface PiAgentWrapper {
   compact(instructions?: string): Promise<CompactOutcome>;
-  syncChatHistory(currentMessageId?: string): Promise<void>;
+  syncChatHistory(
+    apply: (writer: Pick<SessionStore, "getEntries" | "appendEntries">) => Promise<void>,
+  ): Promise<void>;
   run(
     message: ConversationMessage,
     responder: ConversationResponder,
@@ -375,8 +372,7 @@ export interface CreateRunnerOptions {
   trustModel: PlatformTrustModel;
   eventScheduler?: EventScheduleSink;
   backgroundJobs?: BackgroundJobSink;
-  sessionScope: ResolvedSessionScope;
-  chatHistory: ChatHistorySync;
+  threadSessionName?: string;
   signal?: AbortSignal;
   provisioner?: DockerContainerManager;
   resourceController?: SandboxResourceController;

@@ -31,8 +31,6 @@ import { createRunner } from "../harness/runner.js";
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
-import { isCommandText } from "../adapters/commands/manifest.js";
-import { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import { localExecution } from "./local-execution.js";
 
 let dir: string;
@@ -76,8 +74,6 @@ function createOptions() {
     sessionKey: "C1",
     office,
     trustModel: "membership" as const,
-    sessionScope: { threadRootMessage: null },
-    chatHistory: new ChatHistorySync({ isCommandText }),
     models,
   };
 }

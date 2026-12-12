@@ -329,6 +329,18 @@ describe("ConversationRuntime handleEvent", () => {
     }
   });
 
+  test("runner construction cannot read another office through the history service or inspect the thread root record", async () => {
+    const runner = fakeRunner();
+    const create = fakeRunnerFactory(runner);
+    const runtime = makeRuntime({ runnerFactory: create });
+    const { event, context } = makeEventAndContext("1000.81");
+    await runtime.handleEvent(event, bot, context);
+    expect(create).toHaveBeenCalledOnce();
+    const [options] = create.mock.calls[0]!;
+    expect(options).not.toHaveProperty("chatHistory");
+    expect(options).not.toHaveProperty("sessionScope");
+  });
+
   test("waits for chat history persistence before the agent run", async () => {
     const runner = fakeRunner();
     const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
