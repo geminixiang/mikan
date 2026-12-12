@@ -28,11 +28,6 @@ const githubReadSchema = Type.Object({
         "comments. list: issues/PRs in this repo.",
     },
   ),
-  number: Type.Optional(
-    Type.Number({
-      description: "Issue/PR number to read; omit for this conversation's own.",
-    }),
-  ),
   state: Type.Optional(
     Type.String({ description: "list only: open | closed | all (default open)." }),
   ),
@@ -157,8 +152,8 @@ export function createGithubReadTool(): {
     description:
       "Read GitHub metadata for this repo: PR state/diff stats (pr), changed files " +
       "(pr_files), reviews and open inline threads (pr_reviews), issue metadata (issue), " +
-      "recent comments (comments), or a filtered issue/PR listing (list). number defaults " +
-      "to this conversation's issue/PR. Only available in GitHub conversations.",
+      "recent comments (comments) on this conversation’s issue or PR, or a filtered listing " +
+      "(list) in the same repository. Only available in GitHub conversations.",
     parameters: githubReadSchema,
     unavailable: `${GITHUB_READ_TOOL} is only available in GitHub conversations.`,
     run: async (readFn, args) => {

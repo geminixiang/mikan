@@ -250,18 +250,18 @@ describe("slack tool pack", () => {
     const tool = onlyTool(pack);
     const store = boundStore("C123", "10.0");
 
-    invocation = { conversationId: "C999", platformName: "slack", blockKit: store };
+    invocation = { platformName: "slack", blockKit: store };
     pack.bindRun();
     await callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS }));
     expect(ops.postBlocks).toHaveBeenCalledWith(store, expect.objectContaining({ text: "t" }));
     expect(store.confirmed).toHaveBeenCalledWith("1.1");
 
-    invocation = { conversationId: "C999", platformName: "slack" };
+    invocation = { platformName: "slack" };
     pack.bindRun();
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
     ).rejects.toThrow("only available in Slack conversations");
-    invocation = { conversationId: "C999", platformName: "discord", blockKit: store };
+    invocation = { platformName: "discord", blockKit: store };
     pack.bindRun();
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
@@ -282,7 +282,7 @@ describe("slack tool pack", () => {
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
     ).rejects.toThrow("only available in Slack conversations");
-    invocation = { conversationId: "C999", platformName: "slack", blockKit: boundStore() };
+    invocation = { platformName: "slack", blockKit: boundStore() };
     bind({ platformName: "slack", blockKit: boundStore("C666") });
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
@@ -295,7 +295,7 @@ describe("slack tool pack", () => {
     const pack = createSlackToolPack(ops, () => invocation);
     const tool = onlyTool(pack);
     const store = boundStore();
-    invocation = { conversationId: "C999", platformName: "slack", blockKit: store };
+    invocation = { platformName: "slack", blockKit: store };
     pack.bindRun();
 
     await expect(
@@ -312,7 +312,6 @@ describe("slack tool pack", () => {
     );
 
     invocation = {
-      conversationId: "C999",
       platformName: "slack",
       blockKit: boundStore("C123", "new-thread"),
     };

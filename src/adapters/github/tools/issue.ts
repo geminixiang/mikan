@@ -17,11 +17,6 @@ const githubIssueSchema = Type.Object({
     ],
     { description: "Issue management action." },
   ),
-  number: Type.Optional(
-    Type.Number({
-      description: "Issue/PR number in this repo; omit for this conversation's own.",
-    }),
-  ),
   labels: Type.Optional(
     Type.Array(Type.String(), { description: "add_labels: label names to add." }),
   ),
@@ -46,9 +41,7 @@ export function createGithubIssueTool(): {
     name: GITHUB_ISSUE_TOOL,
     description:
       "Manage issues in this repo: add/remove labels, add/remove assignees, close " +
-      "(optionally with state_reason) or reopen. number defaults to this conversation's " +
-      "issue; any issue number in this repo works for triage. Only available in GitHub " +
-      "conversations.",
+      "(optionally with state_reason) or reopen. Changes apply only to this conversation's issue.",
     parameters: githubIssueSchema,
     unavailable: `${GITHUB_ISSUE_TOOL} is only available in GitHub conversations.`,
     run: async (issueFn, args) => {

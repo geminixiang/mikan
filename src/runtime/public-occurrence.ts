@@ -40,6 +40,7 @@ export type MountPublicRun = (
 import { githubPresentation } from "./github-presentation.js";
 interface PublicReset {
   instruction?(facts: NonNullable<ReturnType<PublicLookup<unknown>>>): Instruction | undefined;
+  bindGithubIssue?: ConversationRuntimeOptions["bindGithubIssue"];
   jobs?: ConversationRuntimeOptions["publicJobs"];
   connect: ConnectResetOffice;
   run: (scope: Scope, key: string) => Promise<string>;
@@ -84,6 +85,7 @@ function presentation(
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
   projection: NonNullable<Message["projection"]>;
+  githubIssue?: object;
   blockKit?: Message["blockKit"];
   job?: Message["publicJob"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
@@ -159,6 +161,10 @@ async function dispatchAdmitted({
       const message = {
         ...turn.context.message,
         projection: scope.workspaceProjection(),
+        githubIssue:
+          address.platform === "github" && kind === "shared" && type !== "session_view"
+            ? reset.bindGithubIssue?.(scope.officeView().address.conversationId, () => live)
+            : undefined,
         blockKit:
           address.platform === "slack" && type !== "session_view"
             ? scope.slackBlockKitStore()
@@ -189,6 +195,7 @@ async function dispatchAdmitted({
         });
       admissions.set(message, {
         projection: message.projection,
+        githubIssue: message.githubIssue,
         blockKit: message.blockKit,
         job: jobs,
         viewer:

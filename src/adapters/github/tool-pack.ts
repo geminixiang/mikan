@@ -4,12 +4,12 @@ import { createGithubIssueTool } from "./tools/issue.js";
 import { createGithubReadTool } from "./tools/read.js";
 import { createGithubReviewReplyTool } from "./tools/review-reply.js";
 import type { PlatformToolPack } from "../../harness/tools/types.js";
-import type { GithubCapability, PlatformGithubOps } from "./types.js";
+import type { GithubIssueTools } from "./issue-tools.js";
+import type { GithubCapability } from "./types.js";
 
 export function createGithubToolPack(
-  ops: PlatformGithubOps,
   capabilities: ReadonlySet<GithubCapability>,
-  invocation: () => { readonly platformName: string; readonly conversationId: string } | undefined,
+  bound: () => GithubIssueTools | undefined,
 ): PlatformToolPack {
   const { tool: githubPrTool, setGithubPrFunction } = createGithubPrTool();
   const { tool: githubChecksTool, setGithubChecksFunction } = createGithubChecksTool();
@@ -27,26 +27,12 @@ export function createGithubToolPack(
       ...(capabilities.has("triage") ? [githubIssueTool] : []),
     ],
     bindRun() {
-      const current = invocation();
-      if (arguments.length || current?.platformName !== "github") {
-        setGithubPrFunction(null);
-        setGithubChecksFunction(null);
-        setGithubReviewReplyFunction(null);
-        setGithubReadFunction(null);
-        setGithubIssueFunction(null);
-        return;
-      }
-      const { conversationId } = current;
-      setGithubPrFunction((request) => ops.createPullRequest(conversationId, request));
-      setGithubChecksFunction({
-        getChecks: (branch) => ops.getChecks(conversationId, branch),
-        getJobLog: (jobId) => ops.getJobLog(conversationId, jobId),
-      });
-      setGithubReviewReplyFunction((commentId, body) =>
-        ops.replyToReviewThread(conversationId, commentId, body),
-      );
-      setGithubReadFunction((request) => ops.readGithub(conversationId, request));
-      setGithubIssueFunction((request) => ops.manageIssue(conversationId, request));
+      const ops = arguments.length ? undefined : bound();
+      setGithubPrFunction(ops?.createPullRequest ?? null);
+      setGithubChecksFunction(ops ? { getChecks: ops.getChecks, getJobLog: ops.getJobLog } : null);
+      setGithubReviewReplyFunction(ops?.replyToReviewThread ?? null);
+      setGithubReadFunction(ops?.readGithub ?? null);
+      setGithubIssueFunction(ops?.manageIssue ?? null);
     },
   };
 }

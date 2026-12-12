@@ -13,12 +13,9 @@ import { installSessionStorage, SessionStore } from "./sessions/session-store.js
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
+import { githubIssueToolScopes } from "./adapters/github/issue-tools.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
-import type {
-  GithubPolicy,
-  GithubWebhookDelivery,
-  PlatformGithubOps,
-} from "./adapters/github/types.js";
+import type { GithubPolicy, GithubWebhookDelivery } from "./adapters/github/types.js";
 import { TelegramMessagingBot } from "./adapters/telegram/bot.js";
 import { SlackMessagingBot as SlackMessagingBotClass } from "./adapters/slack/bot.js";
 import {
@@ -32,11 +29,6 @@ import type { ConnectNativeSource, NativeRecovery, NativeSource } from "./adapte
 import type { PlatformSlackOps } from "./adapters/slack/types.js";
 import { bindSlackReceiptJournal, slackReceiptPolicy } from "./adapters/slack/receipts.js";
 import { SLACK_BLOCKKIT_TOOL } from "./adapters/slack/tools/blockkit.js";
-import { GITHUB_CHECKS_TOOL } from "./adapters/github/tools/checks.js";
-import { GITHUB_ISSUE_TOOL } from "./adapters/github/tools/issue.js";
-import { GITHUB_PR_TOOL } from "./adapters/github/tools/pr.js";
-import { GITHUB_READ_TOOL } from "./adapters/github/tools/read.js";
-import { GITHUB_REVIEW_REPLY_TOOL } from "./adapters/github/tools/review-reply.js";
 import type { PlatformToolPackFactory } from "./harness/tools/types.js";
 import { OfficeEventStore, personalScheduleFiles } from "./events/index.js";
 import { createEventTool } from "./harness/tools/event.js";
@@ -556,6 +548,7 @@ function requireSlackBot(op: string): SlackMessagingBotClass {
   return bot;
 }
 
+const githubIssues = githubIssueToolScopes();
 function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
   const factories: PlatformToolPackFactory[] = [];
   if (hasSlack) {
@@ -577,26 +570,8 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
   }
   if (!githubPolicy) return factories;
   const githubCapabilities = githubPolicy.capabilities;
-  const platformGithubOps: PlatformGithubOps = {
-    createPullRequest: (conversationId, request) =>
-      requireGithubBot(GITHUB_PR_TOOL).ops.createPullRequest(conversationId, request),
-    getChecks: (conversationId, branch) =>
-      requireGithubBot(GITHUB_CHECKS_TOOL).ops.getChecks(conversationId, branch),
-    getJobLog: (conversationId, jobId) =>
-      requireGithubBot(GITHUB_CHECKS_TOOL).ops.getJobLog(conversationId, jobId),
-    replyToReviewThread: (conversationId, commentId, body) =>
-      requireGithubBot(GITHUB_REVIEW_REPLY_TOOL).ops.replyToReviewThread(
-        conversationId,
-        commentId,
-        body,
-      ),
-    readGithub: (conversationId, request) =>
-      requireGithubBot(GITHUB_READ_TOOL).ops.readGithub(conversationId, request),
-    manageIssue: (conversationId, request) =>
-      requireGithubBot(GITHUB_ISSUE_TOOL).ops.manageIssue(conversationId, request),
-  };
   factories.push((invocation) =>
-    createGithubToolPack(platformGithubOps, githubCapabilities, invocation),
+    createGithubToolPack(githubCapabilities, () => githubIssues.resolve(invocation()?.githubIssue)),
   );
   return factories;
 }
@@ -746,6 +721,10 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     workspace,
     models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
+    bindGithubIssue: githubPolicy
+      ? (issue, current) =>
+          githubIssues.bind(requireGithubBot("GitHub issue tools").ops, issue, current)
+      : undefined,
     startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts, officeRecords),
     slackStartup: hasSlack
       ? {

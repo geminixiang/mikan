@@ -5,7 +5,7 @@ import type { TurnResponder } from "../types.js";
 import type { ConversationMessage } from "../../runtime/types.js";
 
 export interface PlatformInvocation {
-  readonly conversationId: string;
+  readonly githubIssue?: object;
   readonly platformName: string;
   readonly blockKit?: ConversationMessage["blockKit"];
 }
@@ -23,7 +23,13 @@ export type PlatformToolPackFactory = (
 export interface MikanToolRunContext {
   message: Pick<
     ConversationMessage,
-    "address" | "sessionKey" | "conversationKind" | "userId" | "threadTs" | "blockKit"
+    | "address"
+    | "sessionKey"
+    | "conversationKind"
+    | "userId"
+    | "threadTs"
+    | "blockKit"
+    | "githubIssue"
   >;
   responder: TurnResponder;
   platformName: string;

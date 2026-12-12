@@ -169,6 +169,7 @@ export interface ConversationRuntimeOptions extends Omit<
     target: Pick<ConversationMessage, "projection" | "address">,
   ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
   githubCapabilities?: ReadonlySet<string>;
+  bindGithubIssue?(issue: string, current: () => boolean): object;
   startupTranscripts?: () => AsyncIterable<{
     address: OfficeAddress;
     sessionKey: string;
@@ -263,6 +264,7 @@ export interface PublicInput {
 }
 
 export interface ConversationMessage {
+  githubIssue?: object;
   publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;

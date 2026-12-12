@@ -5,7 +5,6 @@ import { Type } from "typebox";
 import { describe, expect, test, vi } from "vitest";
 import { createMikanTools, platformToolBindings } from "../harness/tools/index.js";
 import { createGithubToolPack } from "../adapters/github/tool-pack.js";
-import type { PlatformGithubOps } from "../adapters/github/types.js";
 import type { EventStore } from "../events/types.js";
 import { createOfficeAddress } from "../office/index.js";
 import { isRecord } from "../unknown-values.js";
@@ -16,17 +15,6 @@ const workspace = createWorkspace({
   root: join(tmpdir(), "mikan-label-contract"),
   stateDir: join(tmpdir(), "mikan-label-contract-state"),
 });
-
-function mockGithubOps(): PlatformGithubOps {
-  return {
-    createPullRequest: vi.fn(),
-    getChecks: vi.fn(),
-    getJobLog: vi.fn(),
-    replyToReviewThread: vi.fn(),
-    readGithub: vi.fn(),
-    manageIssue: vi.fn(),
-  };
-}
 
 function mockEventStore(): EventStore {
   return {
@@ -47,8 +35,7 @@ function assembledTools() {
     createEventTool(mockEventStore()),
     {},
     platformToolBindings([
-      (invocation) =>
-        createGithubToolPack(mockGithubOps(), new Set(["triage", "push"]), invocation),
+      () => createGithubToolPack(new Set(["triage", "push"]), () => undefined),
     ]),
   ).tools;
 }

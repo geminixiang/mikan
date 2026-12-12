@@ -196,6 +196,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 }
                 return undefined;
               },
+              bindGithubIssue: options.bindGithubIssue,
               jobs: options.publicJobs,
               run: (scope, key) => this.#resetAdmitted(scope, key),
             }
@@ -233,12 +234,26 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       const lease = await this.acquireState({ address, sessionKey, trustModel: "open-trigger" });
       try {
         await this.sessions.settle(lease.state, async () => {
-          if (!current || (await current()))
-            result = await collectedReply(
-              (turn, reply, info) =>
-                this.executeRunner(lease.state, turn, reply, info, this.sessionLink(message)),
-              message,
-            );
+          let live = true;
+          try {
+            if (!current || (await current()))
+              result = await collectedReply(
+                (turn, reply, info) =>
+                  this.executeRunner(lease.state, turn, reply, info, this.sessionLink(message)),
+                {
+                  ...message,
+                  githubIssue:
+                    address.platform === "github"
+                      ? this.options.bindGithubIssue?.(
+                          address.conversationId,
+                          () => live && !lease.state.stopRequested,
+                        )
+                      : undefined,
+                },
+              );
+          } finally {
+            live = false;
+          }
         });
       } finally {
         lease.release();
@@ -597,6 +612,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 workspaceFile,
               })),
               projection: admission?.projection,
+              githubIssue: admission?.githubIssue,
               blockKit: admission?.blockKit,
               publicJob: admission?.job,
               turnEntry: {

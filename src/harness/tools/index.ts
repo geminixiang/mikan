@@ -84,7 +84,7 @@ export function createMikanTools(
       imageTool?.setUploadFunction((content, name) => responder.attachBytes(content, name, name));
       setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
       platform.activate({
-        conversationId: address.conversationId,
+        githubIssue: message.githubIssue,
         platformName,
         blockKit: message.blockKit,
       });
