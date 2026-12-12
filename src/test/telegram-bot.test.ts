@@ -295,6 +295,31 @@ describe("TelegramMessagingBot verified intake", () => {
     },
   );
 
+  test("a responder constructed without admitted intake cannot write chat history", async () => {
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+    const { bot } = await startBot(makeHandler(), workspace, {
+      sendRichMessage: vi.fn().mockResolvedValue(makeMessage()),
+    });
+    try {
+      workspace.office(officeOf("123")).ensure();
+      const event = {
+        type: "message" as const,
+        address: officeOf("123"),
+        conversationKind: "direct" as const,
+        ts: "777",
+        user: "123",
+        text: "input",
+      };
+      await createTelegramResponder(event, bot).replaceResponse("unadmitted answer", {
+        final: true,
+      });
+      const path = officeLogPath(workingDir, "123");
+      expect(existsSync(path) ? readFileSync(path, "utf8") : "").not.toContain("unadmitted answer");
+    } finally {
+      await bot.stop();
+    }
+  });
+
   async function admitted(message: Message) {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);

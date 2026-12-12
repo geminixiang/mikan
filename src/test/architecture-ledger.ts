@@ -40,7 +40,6 @@ export const LEDGER: LedgerCause[] = [
     keys: [
       "import src/adapters/discord/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog",
-      "import src/adapters/telegram/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/runtime/types.ts -> src/office/types.ts#ConversationLogMessage",
       "import src/sessions/chat-history-sync.ts -> src/office/log.ts#appendMatchingBotChunk",
       "import src/sessions/chat-history-sync.ts -> src/office/log.ts#readOfficeLog",

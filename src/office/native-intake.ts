@@ -1,7 +1,11 @@
 import { pinOfficeChat } from "./chat-file.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 
+import { confirmedReply } from "./confirmed-reply.js";
 interface NativeChatReceipt {
+  replyId(proof: object): string | undefined;
+  active(): boolean;
+  sessionKey?: string;
   installation: string;
   nativeId: string;
   channel: string;
@@ -57,7 +61,26 @@ export function nativeIntake(
             attachments: receipt.files.map((name) => ({ name })),
           }) + "\n",
         );
-        return true;
+        const identity = file.identity;
+        const check = () => {
+          if (!current() || !receipt.active()) throw new Error("Inactive native reply");
+        };
+        return (proof: object) => {
+          check();
+          const id = receipt.replyId(proof);
+          if (!id) throw new Error("Missing outbound confirmation");
+          return confirmedReply({
+            workspace,
+            address,
+            identity,
+            id,
+            check,
+            user: "bot",
+            replyTo: receipt.ts,
+            sessionKey: receipt.sessionKey ?? receipt.channel,
+            threadTs: receipt.thread,
+          });
+        };
       } finally {
         file.close();
       }

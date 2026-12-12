@@ -2,8 +2,7 @@ import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
-import type { RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog } from "../../office/log.js";
+import type { ConfirmChatReply } from "../types.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Bot as GrammyMessagingBot, InputFile } from "grammy";
@@ -357,6 +356,7 @@ export class TelegramMessagingBot implements MessagingBot {
       return false;
     return this.#record({
       nativeId: mc.nativeId,
+      sessionKey: mc.sessionKey,
       channel: mc.chatId,
       direct: mc.chatType === "private",
       ts: mc.msgId,
@@ -366,21 +366,6 @@ export class TelegramMessagingBot implements MessagingBot {
       userName: mc.userName,
       text: this.cleanText(mc.text),
       files: Object.freeze(this.#fileItems(mc.msg).map((item) => item.name)),
-    });
-  }
-
-  logBotResponse(
-    channel: string,
-    text: string,
-    ts: string,
-    threadTs?: string,
-    { answer }: { answer?: RunAnswer } = {},
-  ): void {
-    appendBotResponseLog(this.workspace.office(createOfficeAddress("telegram", channel)), {
-      text,
-      ts,
-      threadTs,
-      answer,
     });
   }
 
@@ -563,21 +548,20 @@ export class TelegramMessagingBot implements MessagingBot {
       ? makeThreadSessionKey(chatId, tapped.sessionSuffix)
       : chatId;
 
-    if (
-      !this.#record({
-        nativeId,
-        channel: chatId,
-        direct: conversationKind === "direct",
-        ts,
-        date: new Date().toISOString(),
-        thread: threadTs,
-        user: userId,
-        userName,
-        text: tapped.text,
-        files: [],
-      })
-    )
-      return;
+    const confirm = this.#record({
+      nativeId,
+      sessionKey,
+      channel: chatId,
+      direct: conversationKind === "direct",
+      ts,
+      date: new Date().toISOString(),
+      thread: threadTs,
+      user: userId,
+      userName,
+      text: tapped.text,
+      files: [],
+    });
+    if (!confirm) return;
     const eventBase: TelegramEvent = {
       type: "message",
       address: createOfficeAddress("telegram", chatId),
@@ -603,7 +587,7 @@ export class TelegramMessagingBot implements MessagingBot {
         actorName: userName,
         text: tapped.text,
         materialize: async () => [],
-        responder: createTelegramResponder(eventBase, this),
+        responder: createTelegramResponder(eventBase, this, confirm),
         bot: this,
       }),
       addressed: true,
@@ -629,7 +613,7 @@ export class TelegramMessagingBot implements MessagingBot {
     }
   }
 
-  async #dispatchCommand(mc: MessageContext) {
+  async #dispatchCommand(mc: MessageContext, confirm: ConfirmChatReply) {
     const commandText = this.cleanText(mc.text);
     const event: TelegramEvent = {
       type: "command",
@@ -643,7 +627,7 @@ export class TelegramMessagingBot implements MessagingBot {
       text: commandText,
       attachments: [],
     };
-    const responder = createTelegramResponder(event, this);
+    const responder = createTelegramResponder(event, this, confirm);
     const commit = this.#publicReceipt?.({
       conversation: mc.chatId,
       thread: mc.threadTs,
@@ -677,14 +661,10 @@ export class TelegramMessagingBot implements MessagingBot {
           const mc = ctx.message
             ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
             : null;
-          if (
-            !mc ||
-            !fromNativeHuman(mc.msg) ||
-            !this.#recordMessage(mc) ||
-            (await this.#submitDirect(mc))
-          )
-            return;
-          await this.#dispatchCommand(mc);
+          if (!mc || !fromNativeHuman(mc.msg)) return;
+          const confirm = this.#recordMessage(mc);
+          if (!confirm || (await this.#submitDirect(mc))) return;
+          await this.#dispatchCommand(mc, confirm);
         }),
       );
     }
@@ -694,7 +674,9 @@ export class TelegramMessagingBot implements MessagingBot {
         const mc = ctx.message
           ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
           : null;
-        if (!mc || !this.#recordMessage(mc) || (await this.#submitDirect(mc))) return;
+        if (!mc) return;
+        const confirm = this.#recordMessage(mc);
+        if (!confirm || (await this.#submitDirect(mc))) return;
 
         const cleanedText = this.cleanText(mc.text);
         const addressedToMessagingBot = this.isAddressedToMessagingBot(mc.text, mc.chatType);
@@ -728,7 +710,7 @@ export class TelegramMessagingBot implements MessagingBot {
             actorName: mc.userName,
             text: cleanedText,
             materialize,
-            responder: createTelegramResponder(eventBase, this),
+            responder: createTelegramResponder(eventBase, this, confirm),
             bot: this,
           }),
           addressed,

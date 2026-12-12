@@ -10,6 +10,7 @@ import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import type { PublicInput } from "../runtime/types.js";
 declare const occurrence: unique symbol;
 export interface NativeChatMessage {
+  sessionKey?: string;
   nativeId: string;
   channel: string;
   direct: boolean;
@@ -22,9 +23,16 @@ export interface NativeChatMessage {
   thread?: string;
   files: readonly string[];
 }
+export type ConfirmChatReply = (id: string) => Readonly<{ id: string; append(text: string): void }>;
 export type InstallNativeChat = (
-  lookup: (actual: object) => (NativeChatMessage & { installation: string }) | undefined,
-) => (actual: object) => boolean;
+  lookup: (actual: object) =>
+    | (NativeChatMessage & {
+        installation: string;
+        replyId(proof: object): string | undefined;
+        active(): boolean;
+      })
+    | undefined,
+) => (actual: object) => false | ((proof: object) => ReturnType<ConfirmChatReply>);
 
 export interface PublicOccurrence {
   readonly [occurrence]: true;

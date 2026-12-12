@@ -22,7 +22,6 @@ function makeTelegramMessagingBot(
     sendTyping: vi.fn().mockResolvedValue(undefined),
     uploadFile: vi.fn().mockResolvedValue(undefined),
     addReaction: vi.fn().mockResolvedValue(undefined),
-    logBotResponse: vi.fn(),
     getMessagingInfo: TelegramMessagingBot.prototype.getMessagingInfo,
     ...overrides,
   };
@@ -96,22 +95,16 @@ describe("respond() — non-threaded", () => {
   test("logs only the canonical response after finalization", async () => {
     const bot = makeTelegramMessagingBot({ postMessageRaw: vi.fn().mockResolvedValue(2001) });
     const event = makeEvent({ thread_ts: undefined });
-    const responder = createTelegramResponder(event, bot);
+    const append = vi.fn();
+    const confirm = vi.fn((id: string) => ({ id, append }));
+    const responder = createTelegramResponder(event, bot, confirm);
 
     await responder.respond("partial");
     await responder.replaceResponse("partial delta");
     await responder.replaceResponse("canonical final", { final: true });
 
-    expect(bot.logBotResponse).toHaveBeenCalledOnce();
-    expect(bot.logBotResponse).toHaveBeenCalledWith(
-      "123456",
-      "canonical final",
-      "2001",
-      undefined,
-      {
-        answer: { replyTo: "1001", sessionKey: "123456:1001" },
-      },
-    );
+    expect(confirm).toHaveBeenCalledWith("2001");
+    expect(append).toHaveBeenCalledExactlyOnceWith("canonical final");
   });
 
   test("passes the model's text through untouched", async () => {

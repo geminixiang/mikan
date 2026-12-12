@@ -1,3 +1,4 @@
+import { confirmedReply } from "./confirmed-reply.js";
 import { buildGithubConversationId } from "./index.js";
 import { pinOfficeChat } from "./chat-file.js";
 import type { GithubConversationRef, OfficeAddress, Workspace } from "./types.js";
@@ -54,31 +55,16 @@ function confirmedReplyPost(
     )
       throw new Error("GitHub did not confirm this issue comment");
     const id = String(sent.id);
-    return Object.freeze({
+    return confirmedReply({
+      workspace,
+      address,
+      identity,
       id,
-      append: function (text: string) {
-        check();
-        if (arguments.length !== 1 || typeof text !== "string")
-          throw new Error("Expected reply text");
-        const file = pinOfficeChat(workspace.root, address);
-        try {
-          if (file.identity !== identity) throw new Error("Office chat changed");
-          file.append(
-            JSON.stringify({
-              date: new Date().toISOString(),
-              ts: id,
-              user: receipt.installation,
-              displayName: receipt.login,
-              text,
-              isMessagingBot: true,
-              replyTo: receipt.ts,
-              sessionKey: address.conversationId,
-            }) + "\n",
-          );
-        } finally {
-          file.close();
-        }
-      },
+      check,
+      user: receipt.installation,
+      displayName: receipt.login,
+      replyTo: receipt.ts,
+      sessionKey: address.conversationId,
     });
   };
 }

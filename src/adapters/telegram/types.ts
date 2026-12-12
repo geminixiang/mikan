@@ -64,7 +64,6 @@ export type TelegramResponseBot = Pick<
   | "postMessageRaw"
   | "updateMessage"
   | "deleteMessageRaw"
-  | "logBotResponse"
   | "uploadFile"
   | "addReaction"
 >;
