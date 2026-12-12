@@ -362,7 +362,12 @@ test.each(["accepted", "full", "closed", "settled", "settled during notice"] as 
       } else {
         expect(messages).toEqual([]);
         expect(replies).toEqual(
-          scenario === "settled during notice" ? [key + ":Restarted; continuing"] : [],
+          scenario === "settled during notice"
+            ? [
+                key + ":Restarted; continuing",
+                key + ":Not resumed: that conversation already finished.",
+              ]
+            : [],
         );
       }
       expect(admissions).toBe(outcome === "accepted" ? 1 : 0);

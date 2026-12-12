@@ -57,7 +57,7 @@ export function installSlackStartup(
           const check = () => current(scope.sessionStorage());
           if (!(await check())) return;
           await reply("Restarted; continuing");
-          if (!(await check())) return;
+          if (!(await check())) return "Not resumed: that conversation already finished.";
           return execute(
             {
               address: view.address,
