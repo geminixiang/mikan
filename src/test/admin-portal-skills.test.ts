@@ -1,3 +1,4 @@
+import { issueTestLink } from "./fixtures/host-links.js";
 import { createServer, type Server } from "node:http";
 import {
   existsSync,
@@ -96,7 +97,7 @@ beforeEach(async () => {
   const workspace = createWorkspace({ root: workspaceDir, stateDir });
   workspace.office(ADDRESS).ensure();
 
-  const adminTokenStore = new InMemoryAdminTokenStore();
+  const adminTokenStore = new InMemoryAdminTokenStore(issueTestLink);
   token = adminTokenStore.create({
     platform: "slack",
     platformUserId: "U1",

@@ -1,3 +1,4 @@
+import { issueTestLink } from "./fixtures/host-links.js";
 import { bindInspectSession } from "../runtime/session-inspection.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
@@ -120,7 +121,7 @@ describe("session view selection", () => {
   test("can select the active session without claiming its writer lease", async () => {
     const activeSession = await SessionStore.open(office, "D123");
     await activeSession.appendMessage(makeUserMessage("active"));
-    const tokenStore = new InMemorySessionViewTokenStore((verify) =>
+    const tokenStore = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const token = viewToken(tokenStore);
@@ -137,7 +138,7 @@ describe("session view selection", () => {
     await session.appendCustomEntry("internal", { note: "host-only-journal-marker" });
     await session.appendMessage(makeUserMessage("display this line"));
     await session.close();
-    const store = new InMemorySessionViewTokenStore((verify) =>
+    const store = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     expect(
@@ -150,7 +151,7 @@ describe("session view selection", () => {
   test("a sibling session needs its own token even in the same office", async () => {
     await (await SessionStore.open(office, "D123")).close();
     await (await SessionStore.open(office, "D123:1000.0001")).close();
-    const tokenStore = new InMemorySessionViewTokenStore((verify) =>
+    const tokenStore = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const token = viewToken(tokenStore);
@@ -176,7 +177,7 @@ describe("session view selection", () => {
           { type: "text", text: "two" },
         ],
       });
-      const store = new InMemorySessionViewTokenStore((verify) =>
+      const store = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
           bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
         ),
         token = viewToken(store);
@@ -208,7 +209,7 @@ describe("session view selection", () => {
   });
   test("reset revokes the old link even when the session key is reused", async () => {
     const session = await SessionStore.open(office, "D123");
-    const tokens = new InMemorySessionViewTokenStore((verify) =>
+    const tokens = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     try {
@@ -224,7 +225,7 @@ describe("session view selection", () => {
   });
   test("rejects a session the office does not have", async () => {
     await (await SessionStore.open(office, "D123")).close();
-    const tokenStore = new InMemorySessionViewTokenStore((verify) =>
+    const tokenStore = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const token = viewToken(tokenStore);
@@ -240,7 +241,7 @@ describe("loadSessionViewModel", () => {
     await sessionManager.appendMessage(makeAssistantMessage("好的，我正在查看。"));
     await sessionManager.close();
 
-    const store = new InMemorySessionViewTokenStore((verify) =>
+    const store = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const model = await loadSessionViewModel(viewToken(store));
@@ -264,7 +265,7 @@ describe("loadSessionViewModel", () => {
     });
     await sessionManager.close();
 
-    const store = new InMemorySessionViewTokenStore((verify) =>
+    const store = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const model = await loadSessionViewModel(viewToken(store));

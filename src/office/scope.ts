@@ -140,7 +140,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
           captured = await storage.snapshots.capture(address, initial.installation);
         const pinned = pinWorkspaceMounts(storage.workspace, address, captured);
         mounts = pinned;
-        chatFile = pinOfficeChat(storage.workspace.root, address);
+        chatFile = pinOfficeChat(storage.workspace, address);
         revoke = registerWorkspaceProjection(projection, () => {
           check(0);
           return pinned.materialize();

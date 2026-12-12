@@ -156,6 +156,7 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
 type OfficeStateFiles = OwnedFileRead & OwnedFileWrite;
 type OfficeChatFiles = OwnedFileRead & OwnedFileAppend & OwnedFileWrite;
 export interface WorkspaceFiles {
+  redactHistory(line: string): string;
   readonly eventRecords: ReturnType<typeof pinEventRecordRoot>["bind"];
   readonly registry: OwnedFileRead & OwnedFileWrite;
   readonly globalSettings: OwnedFileRead & OwnedFileWrite;
@@ -181,6 +182,13 @@ function bound(workspace: Workspace) {
 export function workspaceFiles(workspace: Workspace) {
   const { registry, globalSettings } = bound(workspace);
   return { registry, globalSettings };
+}
+export function writeHistoryLine(
+  workspace: Workspace,
+  line: string,
+  write: (line: string) => void,
+) {
+  write(bound(workspace).redactHistory(line));
 }
 export function officeFiles(office: Office) {
   const files = officeStorage.get(office);

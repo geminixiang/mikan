@@ -1,5 +1,5 @@
 import { parseJsonValue } from "../file-guards.js";
-import { OFFICE_LOG_FILENAME, officeFiles } from "./index.js";
+import { OFFICE_LOG_FILENAME, officeFiles, writeHistoryLine } from "./index.js";
 import * as log from "../log.js";
 import type { ConversationLogMessage, PlatformName, RunAnswer } from "./types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
@@ -17,7 +17,9 @@ export interface BotResponseLogEntry {
 
 export function appendOfficeLog(office: Office, entry: ConversationLogMessage): void {
   office.ensure();
-  officeFiles(office).chat.append(OFFICE_LOG_FILENAME, Buffer.from(`${JSON.stringify(entry)}\n`));
+  writeHistoryLine(office.workspace, `${JSON.stringify(entry)}\n`, (safe) =>
+    officeFiles(office).chat.append(OFFICE_LOG_FILENAME, Buffer.from(safe)),
+  );
 }
 
 export function appendBotResponseLog(office: Office, response: BotResponseLogEntry): void {

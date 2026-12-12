@@ -10,6 +10,8 @@ import type {
 } from "@slack/web-api";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
+import { openHostLinkTokens } from "../infrastructure/host-link-tokens.js";
+import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import { issueCanaryCommand, bearerCanary } from "./fixtures/bearer-command.js";
 import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
 
@@ -1770,6 +1772,70 @@ describe("SlackMessagingBot backfill", () => {
   });
 
   const c123: SlackConversation = { id: "C123", name: "general", is_member: true };
+
+  test("restart backfill records the bot's DM but never the issued bearer", async () => {
+    const alice = { id: "U123", name: "alice", is_bot: false };
+    const firstHost = openHostLinkTokens(workingDir);
+    workspace = createWorkspace({
+      root: workingDir,
+      stateDir: workingDir,
+      redactHistory: firstHost.redact,
+    });
+    const store = new InMemoryAdminTokenStore(firstHost.issue);
+    const handler = makeHandler();
+    let token = "";
+    handler.handleEvent = async (_event, _bot, ctx) => {
+      token = store.create({
+        platform: "slack",
+        conversationId: "D123",
+        platformUserId: alice.id,
+      }).token;
+      await ctx.responder.respondDiagnostic(`https://example.com/admin?token=${token}`);
+    };
+    const first = await startSlackHarness({ workspace, handler, members: [alice] });
+    await first.socket.deliver("slash_commands", {
+      body: { command: "/pi-session", channel_id: "D123", user_id: alice.id },
+      ack: makeAck(),
+    });
+    const message = vi.mocked(first.web.chat.postMessage).mock.calls.at(-1)?.[0];
+    const sent = message && "text" in message ? message.text : undefined;
+    expect(token).not.toBe("");
+    expect(sent).toContain(token);
+    await first.bot.stop();
+    firstHost.close();
+    const restartedHost = openHostLinkTokens(workingDir);
+    workspace = createWorkspace({
+      root: workingDir,
+      stateDir: workingDir,
+      redactHistory: restartedHost.redact,
+    });
+    const restarted = createSlackHarness({
+      workspace,
+      handler: makeHandler(),
+      ims: [{ id: "D123", user: alice.id }],
+      members: [alice],
+    });
+    const ts = `${Math.floor(Date.now() / 1000) + 1}.123`;
+    vi.mocked(restarted.web.conversations.history).mockResolvedValue({
+      ok: true,
+      messages: [{ user: "B123", text: sent, ts }],
+    });
+    try {
+      await restarted.bot.start();
+      await vi.waitFor(() =>
+        expect(readLogEntries(workspace, "D123").some((e) => e.ts === ts)).toBe(true),
+      );
+      const history = readFileSync(
+        workspace.office(createOfficeAddress("slack", "D123")).logPath,
+        "utf8",
+      );
+      expect(history).not.toContain(token);
+      expect(history).toContain("https://example.com/admin?token=[link]");
+    } finally {
+      await restarted.bot.stop();
+      restartedHost.close();
+    }
+  });
 
   function prepareBackfilledChannel(team: string): void {
     const office = workspace.office(createOfficeAddress("slack", "C123"));

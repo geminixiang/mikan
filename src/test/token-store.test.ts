@@ -1,3 +1,4 @@
+import { issueTestLink } from "./fixtures/host-links.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { bindInspectSession } from "../runtime/session-inspection.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -13,7 +14,7 @@ const OFFICE = createWorkspace({
 }).office(createOfficeAddress("slack", "D1"));
 
 function makeStore() {
-  const store = new InMemoryAdminTokenStore();
+  const store = new InMemoryAdminTokenStore(issueTestLink);
   const create = () =>
     store.create({ platform: "slack", platformUserId: "U1", conversationId: "D1" });
   return { store, create };
@@ -109,7 +110,7 @@ describe("InMemoryAdminTokenStore", () => {
   afterEach(() => vi.useRealTimers());
 
   test("create invalidates existing token for same platform user", () => {
-    const store = new InMemoryAdminTokenStore();
+    const store = new InMemoryAdminTokenStore(issueTestLink);
     const first = store.create({ platform: "slack", platformUserId: "U1", conversationId: "D1" });
     const second = store.create({ platform: "slack", platformUserId: "U1", conversationId: "D1" });
 
@@ -118,7 +119,7 @@ describe("InMemoryAdminTokenStore", () => {
   });
 
   test("tokens for different users are independent", () => {
-    const store = new InMemoryAdminTokenStore();
+    const store = new InMemoryAdminTokenStore(issueTestLink);
     const a = store.create({ platform: "slack", platformUserId: "U1", conversationId: "D1" });
     const b = store.create({ platform: "slack", platformUserId: "U2", conversationId: "D2" });
 
@@ -131,7 +132,7 @@ describe("InMemorySessionViewTokenStore", () => {
   afterEach(() => vi.useRealTimers());
 
   test("create stores token and peek returns it", () => {
-    const store = new InMemorySessionViewTokenStore((verify) =>
+    const store = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const t = store.create({
@@ -146,7 +147,7 @@ describe("InMemorySessionViewTokenStore", () => {
   });
 
   test("multiple tokens coexist (no dedup on create)", () => {
-    const store = new InMemorySessionViewTokenStore((verify) =>
+    const store = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const a = store.create({
@@ -171,7 +172,7 @@ describe("InMemorySessionViewTokenStore", () => {
   test("expired token is not returned by peek", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    const store = new InMemorySessionViewTokenStore((verify) =>
+    const store = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
       bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
     );
     const t = store.create({

@@ -243,7 +243,7 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
           workspace.office(address).ensure();
         }
         if (!matches()) continue;
-        const file = pinOfficeChat(workspace.root, address);
+        const file = pinOfficeChat(workspace, address);
         let active = true;
         try {
           yield Object.freeze({

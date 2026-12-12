@@ -32,6 +32,7 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
   >();
   readonly #bind;
   constructor(
+    issueLinkToken: () => string,
     connect: (
       verify: (
         actual: SessionViewToken,
@@ -41,7 +42,7 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
       inspectSession: SessionViewToken["inspectSession"];
     },
   ) {
-    super();
+    super(issueLinkToken);
     this.#bind = connect((actual) =>
       this.tokens.get(actual.token) === actual && Date.now() <= actual.expiresAt
         ? this.#origins.get(actual)

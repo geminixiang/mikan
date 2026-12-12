@@ -62,6 +62,7 @@ interface Family {
 }
 interface Options extends ParametersOfJournal {
   pageOrigin: string;
+  issueLinkToken: () => string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
   installPrivateSelection(
@@ -480,7 +481,7 @@ export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const intents = openConnectionIntents(options);
   const leases: Kernel["leases"] = new Map();
-  const pages = enrollmentPages(options.pageOrigin, options.clock);
+  const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
   const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };

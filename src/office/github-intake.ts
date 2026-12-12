@@ -85,7 +85,7 @@ export function githubIntake(workspace: Workspace, bind: Binding) {
       if (receipt.skipLog) return receipt.active();
       const office = workspace.office(address);
       office.ensure();
-      const file = pinOfficeChat(workspace.root, address);
+      const file = pinOfficeChat(workspace, address);
       const live = () => current() && lookup(actual) === receipt;
       try {
         if (!live()) return false;

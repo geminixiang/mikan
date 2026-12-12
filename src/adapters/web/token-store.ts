@@ -1,14 +1,14 @@
-import { randomBytes } from "node:crypto";
 import * as log from "../../log.js";
 import type { TokenRecord } from "./types.js";
 
 export class InMemoryTokenStore<T extends TokenRecord> {
+  constructor(private readonly issueLinkToken: () => string) {}
   protected readonly tokens = new Map<string, T>();
   protected readonly portal: string | undefined = undefined;
   private readonly opened = new Set<string>();
 
   protected createRecord(ttlMs: number, data: Omit<T, keyof TokenRecord>): T {
-    const token = randomBytes(16).toString("hex");
+    const token = this.issueLinkToken();
     const record = { ...data, token, expiresAt: Date.now() + ttlMs } as T;
     this.tokens.set(token, record);
     if (this.portal) log.logInfo(`Portal link created: ${this.portal}`);

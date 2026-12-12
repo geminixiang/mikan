@@ -1,3 +1,4 @@
+import { issueTestLink } from "./fixtures/host-links.js";
 import { once } from "node:events";
 import { connect, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -39,7 +40,7 @@ async function serve(desktop: ReturnType<typeof fakeDesktop>["desktop"]) {
 }
 
 async function serveWithStore(desktop: ReturnType<typeof fakeDesktop>["desktop"]) {
-  const tokenStore = new InMemoryDesktopTokenStore();
+  const tokenStore = new InMemoryDesktopTokenStore(issueTestLink);
   const workspace = createWorkspace({
     root: "/tmp/mikan-desktop-web",
     stateDir: "/tmp/mikan-desktop-web/state",

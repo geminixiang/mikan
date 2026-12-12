@@ -47,7 +47,11 @@ function publicationStaging(root: string) {
   return staging;
 }
 
-export function createWorkspace(options: { root: string; stateDir: string }) {
+export function createWorkspace(options: {
+  root: string;
+  stateDir: string;
+  redactHistory?: (line: string) => string;
+}) {
   mkdirSync(options.root, { recursive: true, mode: 0o700 });
   const chat = pin(
     options.root,
@@ -102,6 +106,7 @@ export function createWorkspace(options: { root: string; stateDir: string }) {
   return createBoundWorkspace({
     ...options,
     files: {
+      redactHistory: options.redactHistory ?? ((line) => line),
       eventRecords: events.bind,
       registry: operator,
       globalSettings: operator,
@@ -127,6 +132,7 @@ export function layoutWorkspace(options: { root: string; stateDir: string }) {
   return createBoundWorkspace({
     ...options,
     files: {
+      redactHistory: (line) => line,
       eventRecords: unbound,
       registry: files,
       globalSettings: files,

@@ -1,5 +1,3 @@
-import { randomBytes } from "node:crypto";
-
 interface Page {
   expiresAt: number;
   isCurrent(): boolean;
@@ -37,7 +35,7 @@ async function form(req: Request) {
     reader.releaseLock();
   }
 }
-export function enrollmentPages(origin: string, clock: () => number) {
+export function enrollmentPages(origin: string, clock: () => number, issueLinkToken: () => string) {
   const base = new URL(origin);
   if (
     base.origin !== origin ||
@@ -50,7 +48,7 @@ export function enrollmentPages(origin: string, clock: () => number) {
     issue(page: Page) {
       for (const [id, item] of pages)
         if (item.expiresAt <= clock() || !item.isCurrent()) pages.delete(id);
-      const path = `/enroll/${randomBytes(32).toString("base64url")}`;
+      const path = `/enroll/${issueLinkToken()}`;
       pages.set(path, page);
       return origin + path;
     },

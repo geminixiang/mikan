@@ -182,7 +182,7 @@ export function slackIntakeChat(
       if (!current) throw new Error("Foreign Slack intake office");
       const office = workspace.office(address);
       office.ensure();
-      const file = pinOfficeChat(workspace.root, address);
+      const file = pinOfficeChat(workspace, address);
       let active = true;
       let appended = false;
       function check(n: number) {

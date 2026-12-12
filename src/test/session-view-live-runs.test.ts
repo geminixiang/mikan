@@ -1,3 +1,4 @@
+import { issueTestLink } from "./fixtures/host-links.js";
 import { bindInspectSession } from "../runtime/session-inspection.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { installSessionStorage } from "../sessions/session-store.js";
@@ -46,7 +47,7 @@ async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
     createOfficeAddress("slack", "C1"),
   );
   await (await SessionStore.open(office, "C1")).close();
-  const sessionViewTokenStore = new InMemorySessionViewTokenStore((verify) =>
+  const sessionViewTokenStore = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
     bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
   );
   const { token } = sessionViewTokenStore.create({
@@ -144,7 +145,7 @@ test("a message sent through a shared session link never runs as the link's issu
     createOfficeAddress("slack", "C1"),
   );
   await (await SessionStore.open(office, "C1")).close();
-  const sessionViewTokenStore = new InMemorySessionViewTokenStore((verify) =>
+  const sessionViewTokenStore = new InMemorySessionViewTokenStore(issueTestLink, (verify) =>
     bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
   );
   const { token } = sessionViewTokenStore.create({

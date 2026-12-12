@@ -1,3 +1,4 @@
+import { issueTestLink } from "./fixtures/host-links.js";
 import { createServer, type Server } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,7 +98,7 @@ beforeEach(async () => {
     }),
   );
 
-  const adminTokenStore = new InMemoryAdminTokenStore();
+  const adminTokenStore = new InMemoryAdminTokenStore(issueTestLink);
   token = adminTokenStore.create({
     platform: "slack",
     platformUserId: "U1",

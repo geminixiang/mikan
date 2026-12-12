@@ -1,3 +1,4 @@
+import { issueTestLink } from "../host-links.js";
 import { once, EventEmitter } from "node:events";
 import { connect, type AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
@@ -18,7 +19,7 @@ export async function desktopFlow(root: string, seeds: Seed[]) {
   const address = { platform: "slack" as const, conversationId: "D1" },
     office = workspace.office(address);
   office.ensure();
-  const tokenStore = new InMemoryDesktopTokenStore();
+  const tokenStore = new InMemoryDesktopTokenStore(issueTestLink);
   let echo = "",
     reply = "",
     forwarded = "";

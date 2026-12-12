@@ -32,7 +32,7 @@ export function confirmedReply({
       check();
       if (arguments.length !== 1 || typeof text !== "string")
         throw new Error("Expected reply text");
-      const file = pinOfficeChat(workspace.root, address);
+      const file = pinOfficeChat(workspace, address);
       try {
         if (file.identity !== identity) throw new Error("Office chat changed");
         file.append(

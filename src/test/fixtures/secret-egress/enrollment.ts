@@ -1,3 +1,4 @@
+import { issueTestLink } from "../host-links.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -138,6 +139,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
           consume: async () => undefined,
         });
         kernel = await mountPersonalVault({
+          issueLinkToken: issueTestLink,
           ...actions,
           ...router,
           stateDir,

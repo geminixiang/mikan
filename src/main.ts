@@ -42,6 +42,7 @@ import { BackgroundJobs } from "./events/jobs.js";
 import * as log from "./log.js";
 import { createProcessShutdownHandler, runShutdownSteps } from "./cli/process-lifecycle.js";
 import { closeWebServer, startWebServer } from "./adapters/web/server.js";
+import { openHostLinkTokens } from "./infrastructure/host-link-tokens.js";
 import { InMemoryAdminTokenStore } from "./adapters/web/admin/portal.js";
 import { InMemoryDesktopTokenStore } from "./adapters/web/desktop/index.js";
 import { OfficeDesktop } from "./sandbox/desktop.js";
@@ -438,12 +439,17 @@ try {
   handleStartupError(error);
 }
 
+const hostLinks = openHostLinkTokens(stateDir);
+process.once("exit", hostLinks.close);
 let workspace: ReturnType<typeof createWorkspace>;
 try {
   workspace = createWorkspace({
     root: workingDir,
     stateDir,
-    files: pinWorkspaceFiles(stateDir, workingDir, globalSettingsFiles),
+    files: {
+      ...pinWorkspaceFiles(stateDir, workingDir, globalSettingsFiles),
+      redactHistory: hostLinks.redact,
+    },
   });
 } catch (error) {
   handleStartupError(error);
@@ -498,10 +504,10 @@ try {
   if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
 }
 
-const sessionViewTokenStore = new InMemorySessionViewTokenStore((verify) =>
+const sessionViewTokenStore = new InMemorySessionViewTokenStore(hostLinks.issue, (verify) =>
   bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
 );
-const desktopTokenStore = new InMemoryDesktopTokenStore();
+const desktopTokenStore = new InMemoryDesktopTokenStore(hostLinks.issue);
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
 const sandboxLaunch = new ActorExecutionResolver(provisioner);
 const openDesktop = desktop
@@ -511,7 +517,7 @@ const openDesktop = desktop
     )
   : undefined;
 const runEvents = new RunEventHub();
-const adminTokenStore = new InMemoryAdminTokenStore();
+const adminTokenStore = new InMemoryAdminTokenStore(hostLinks.issue);
 const tokenStores = [sessionViewTokenStore, desktopTokenStore, adminTokenStore];
 setInterval(() => tokenStores.forEach((store) => store.purge()), 5 * 60 * 1000).unref();
 
@@ -673,6 +679,7 @@ async function startPersonalVault(): Promise<void> {
       },
     ]);
     personalVault = await mountPersonalVault({
+      issueLinkToken: hostLinks.issue,
       endpoint,
       adminToken,
       stateDir: root,

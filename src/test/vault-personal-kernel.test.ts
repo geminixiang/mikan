@@ -1,3 +1,4 @@
+import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,6 +165,7 @@ async function fixture(
     ? personalActionKernel(receipt.journal, engine.hooks)
     : undefined;
   const k = await mountPersonalVault({
+    issueLinkToken: issueTestLink,
     ...config,
     connectNotices: enrollmentNoticeDelivery([
       {

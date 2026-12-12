@@ -52,7 +52,7 @@ export function nativeIntake(
       if (!current) return false;
       const office = workspace.office(address);
       office.ensure();
-      const file = pinOfficeChat(workspace.root, address);
+      const file = pinOfficeChat(workspace, address);
       try {
         if (!current() || lookup(actual) !== receipt) return false;
         file.append(

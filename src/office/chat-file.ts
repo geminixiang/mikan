@@ -8,8 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { OFFICE_LOG_FILENAME, officeKey } from "./index.js";
-import type { OfficeAddress } from "./types.js";
+import { OFFICE_LOG_FILENAME, officeKey, writeHistoryLine } from "./index.js";
+import type { OfficeAddress, Workspace } from "./types.js";
 
 function descriptorDirectory(fd: number) {
   if (process.platform === "linux") return `/proc/self/fd/${fd}`;
@@ -18,7 +18,8 @@ function descriptorDirectory(fd: number) {
   return `/.vol/${stat.dev}/${stat.ino}`;
 }
 
-export function pinOfficeChat(root: string, address: OfficeAddress) {
+export function pinOfficeChat(workspace: Workspace, address: OfficeAddress) {
+  const { root } = workspace;
   const held: number[] = [];
   const close = () => {
     for (const fd of held.splice(0)) closeSync(fd);
@@ -81,7 +82,7 @@ export function pinOfficeChat(root: string, address: OfficeAddress) {
       },
       append(line: string) {
         check();
-        writeFileSync(log, line);
+        writeHistoryLine(workspace, line, (safe) => writeFileSync(log, safe));
       },
     };
   } catch (err) {
