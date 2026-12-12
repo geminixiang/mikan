@@ -77,6 +77,7 @@ interface GithubUser {
 }
 
 export interface GithubIssue {
+  repository_url?: string;
   id: number;
   number: number;
   title: string;

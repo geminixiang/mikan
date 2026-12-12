@@ -79,6 +79,7 @@ function makeComment(overrides: Partial<GithubIssueComment> = {}): GithubIssueCo
 function makeIssue(overrides: Partial<GithubIssue> = {}): GithubIssue {
   return {
     id: 7001,
+    repository_url: "https://api.github.com/repos/octo/widgets",
     number: 5,
     title: "Widget breaks",
     body: "It broke.",
@@ -522,6 +523,33 @@ describe("GithubMessagingBot", () => {
     const [event] = firstHandledEvent(handler);
     expect(event.address.conversationId).toBe(CONVERSATION_ID);
   });
+
+  test.each(["different issue", "different repository", "webhook body"])(
+    "first contact never imports a body from %s",
+    async (source) => {
+      const bot = await startedBot();
+      client.getIssue.mockResolvedValue(
+        makeIssue({
+          number: source === "different issue" ? 6 : 5,
+          repository_url:
+            source === "different repository"
+              ? "https://api.github.com/repos/octo/unrelated"
+              : "https://api.github.com/repos/octo/widgets",
+          body: source !== "webhook body" ? "other issue only" : "API body for issue 5",
+        }),
+      );
+      await deliver(
+        bot,
+        commentDelivery("@acme-agent thoughts?", { issue: { body: "webhook body only" } }),
+      );
+      expect(client.getIssue).toHaveBeenCalledWith("octo", "widgets", 5);
+      const log = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8");
+      expect(log).toContain("thoughts?");
+      expect(log).not.toContain("webhook body only");
+      expect(log).not.toContain("other issue only");
+      if (source === "webhook body") expect(log).toContain("API body for issue 5");
+    },
+  );
 
   test("first contact via comment logs the issue body before the comment", async () => {
     const bot = await startedBot();

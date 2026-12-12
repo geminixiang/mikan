@@ -495,6 +495,14 @@ export class GithubMessagingBot implements MessagingBot {
       );
       return;
     }
+    if (issue.number !== ref.number || !issue.repository_url) return;
+    const confirmed = URL.parse(issue.repository_url);
+    if (
+      !confirmed ||
+      confirmed.pathname.toLowerCase() !==
+        "/repos/" + ref.owner.toLowerCase() + "/" + ref.repo.toLowerCase()
+    )
+      return;
     const triggerMs = Date.parse(triggerCreatedAt);
     const contextDate = new Date((Number.isFinite(triggerMs) ? triggerMs : Date.now()) - 1000);
     this.logToFile(conversationId, {
