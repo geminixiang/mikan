@@ -1,12 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-export interface NoticeDestination {
-  platform: string;
-  installation: string;
-  office: string;
-  peer: string;
-  thread: string | null;
-  occurrence: string;
-}
+import type { NoticeDestination } from "./types.js";
 function interruptNotices(
   db: DatabaseSync,
   pending: Iterable<{ destination: NoticeDestination }>,

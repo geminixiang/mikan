@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { NoticeDestination } from "./enrollment-notices.js";
+import type { NoticeDestination } from "./types.js";
 import type { openConnectionIntents } from "./connection-intents.js";
 type Intent = Parameters<ReturnType<typeof openConnectionIntents>["bind"]>[0];
 interface Consent {

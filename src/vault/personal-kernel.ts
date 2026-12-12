@@ -23,7 +23,8 @@ const connectionSchema = Type.Tuple([Type.String(), Type.String(), Type.String()
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
 import { enrollmentAuth, personalCatalog } from "./personal-catalog.js";
 import { openConnectionIntents } from "./connection-intents.js";
-import { enrollmentNotices, type NoticeDestination } from "./enrollment-notices.js";
+import { enrollmentNotices } from "./enrollment-notices.js";
+import type { NoticeDestination } from "./types.js";
 import { consentJournal } from "./consent-journal.js";
 import { ownerScopes } from "./owner-scopes.js";
 import { privateDatabase } from "./private-database.js";
