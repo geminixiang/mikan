@@ -1,3 +1,5 @@
+import { SessionStore } from "../sessions/session-store.js";
+import { bindInspectSession } from "../runtime/session-inspection.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
@@ -129,7 +131,9 @@ describe("InMemorySessionViewTokenStore", () => {
   afterEach(() => vi.useRealTimers());
 
   test("create stores token and peek returns it", () => {
-    const store = new InMemorySessionViewTokenStore();
+    const store = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
     const t = store.create({
       platform: "slack",
       platformUserId: "U1",
@@ -142,7 +146,9 @@ describe("InMemorySessionViewTokenStore", () => {
   });
 
   test("multiple tokens coexist (no dedup on create)", () => {
-    const store = new InMemorySessionViewTokenStore();
+    const store = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
     const a = store.create({
       platform: "slack",
       platformUserId: "U1",
@@ -165,7 +171,9 @@ describe("InMemorySessionViewTokenStore", () => {
   test("expired token is not returned by peek", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    const store = new InMemorySessionViewTokenStore();
+    const store = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
     const t = store.create({
       platform: "slack",
       platformUserId: "U1",

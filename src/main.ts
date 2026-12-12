@@ -50,6 +50,7 @@ import { InMemoryAdminTokenStore } from "./adapters/web/admin/portal.js";
 import { InMemoryDesktopTokenStore } from "./adapters/web/desktop/index.js";
 import { OfficeDesktop } from "./sandbox/desktop.js";
 import { ActorExecutionResolver } from "./sandbox/workspace-launch.js";
+import { bindInspectSession } from "./runtime/session-inspection.js";
 import { InMemorySessionViewTokenStore } from "./adapters/web/session-view/portal.js";
 import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
@@ -493,7 +494,9 @@ try {
   if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
 }
 
-const sessionViewTokenStore = new InMemorySessionViewTokenStore();
+const sessionViewTokenStore = new InMemorySessionViewTokenStore((verify) =>
+  bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+);
 const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
 const sandboxLaunch = new ActorExecutionResolver(provisioner);

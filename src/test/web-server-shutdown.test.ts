@@ -1,3 +1,4 @@
+import { bindInspectSession } from "../runtime/session-inspection.js";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -51,7 +52,9 @@ test("closing the web server ends an open session stream instead of waiting for 
     createOfficeAddress("slack", "D123"),
   );
   await (await SessionStore.open(office, "D123")).close();
-  const sessionViewTokenStore = new InMemorySessionViewTokenStore();
+  const sessionViewTokenStore = new InMemorySessionViewTokenStore((verify) =>
+    bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+  );
   const { token } = sessionViewTokenStore.create({
     platform: "slack",
     platformUserId: "U1",

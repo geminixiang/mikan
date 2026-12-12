@@ -1,6 +1,10 @@
 import type { PublicConnection } from "../../types.js";
 import type { RunEventHub } from "../../../harness/run-events.js";
-import type { MessagingEventHandler, MessagingBot } from "../../../runtime/types.js";
+import type {
+  InspectSession,
+  MessagingEventHandler,
+  MessagingBot,
+} from "../../../runtime/types.js";
 import type { PlatformName } from "../../../office/types.js";
 import type { TokenRecord } from "../types.js";
 
@@ -36,6 +40,7 @@ export interface SessionViewToken extends TokenRecord {
   platformUserName?: string;
   conversationId: string;
   sessionKey: string;
+  inspectSession: InspectSession;
   current(): Promise<boolean>;
   load(): Promise<SessionViewModel>;
 }

@@ -1,3 +1,4 @@
+import { bindInspectSession } from "../runtime/session-inspection.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
 import { mkdirSync, rmSync } from "node:fs";
@@ -116,7 +117,9 @@ describe("session view selection", () => {
   test("can select the active session without claiming its writer lease", async () => {
     const activeSession = await SessionStore.open(office, "D123");
     await activeSession.appendMessage(makeUserMessage("active"));
-    const tokenStore = new InMemorySessionViewTokenStore();
+    const tokenStore = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
     const token = viewToken(tokenStore);
 
     try {
@@ -129,7 +132,9 @@ describe("session view selection", () => {
   test("a sibling session needs its own token even in the same office", async () => {
     await (await SessionStore.open(office, "D123")).close();
     await (await SessionStore.open(office, "D123:1000.0001")).close();
-    const tokenStore = new InMemorySessionViewTokenStore();
+    const tokenStore = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
     const token = viewToken(tokenStore);
 
     const sibling = viewToken(tokenStore, "D123:1000.0001");
@@ -139,9 +144,55 @@ describe("session view selection", () => {
     expect(tokenStore.peek(token.token)).not.toHaveProperty("office");
   });
 
+  test("the verified link grants only bounded public transcript lines from its original instance", async () => {
+    const session = await SessionStore.open(office, "D123"),
+      sibling = await SessionStore.open(office, "D123:1000.0001");
+    try {
+      await sibling.appendMessage(makeUserMessage("foreign"));
+      await session.appendCustomEntry("internal", { secret: "hidden" });
+      await session.appendMessage(makeUserMessage("one"));
+      await session.appendMessage({
+        ...makeAssistantMessage(""),
+        content: [
+          { type: "thinking", thinking: "private" },
+          { type: "text", text: "two" },
+        ],
+      });
+      const store = new InMemorySessionViewTokenStore((verify) =>
+          bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+        ),
+        token = viewToken(store);
+      const { inspectSession } = store.peek(token.token)!;
+      expect(await inspectSession({ offset: 1, limit: 1 })).toEqual([
+        { kind: "assistant", text: "two" },
+      ]);
+      await expect(
+        Reflect.apply(inspectSession, null, [
+          { offset: 0, limit: 1, sessionKey: "D123:1000.0001" },
+        ]),
+      ).rejects.toThrow();
+      await expect(
+        Reflect.apply(inspectSession, null, [{ offset: 0, limit: 1 }, office]),
+      ).rejects.toThrow();
+      await session.reset();
+      await session.appendMessage(makeUserMessage("replacement"));
+      await expect(inspectSession({ offset: 0, limit: 10 })).rejects.toThrow();
+      const fresh = viewToken(store);
+      expect(await fresh.inspectSession({ offset: 0, limit: 10 })).toEqual([
+        { kind: "user", text: "replacement" },
+      ]);
+      store.consume(fresh.token);
+      await expect(fresh.inspectSession({ offset: 0, limit: 10 })).rejects.toThrow();
+    } finally {
+      await sibling.close();
+      await session.close();
+    }
+  });
   test("reset revokes the old link even when the session key is reused", async () => {
     const session = await SessionStore.open(office, "D123");
-    const tokens = new InMemorySessionViewTokenStore();
+    const tokens = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
     try {
       const old = viewToken(tokens);
       expect(await old.current()).toBe(true);
@@ -155,7 +206,9 @@ describe("session view selection", () => {
   });
   test("rejects a session the office does not have", async () => {
     await (await SessionStore.open(office, "D123")).close();
-    const tokenStore = new InMemorySessionViewTokenStore();
+    const tokenStore = new InMemorySessionViewTokenStore((verify) =>
+      bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+    );
     const token = viewToken(tokenStore);
 
     expect(await requestSessionPage(tokenStore, token.token, "C999:1000.0001")).toBe(400);

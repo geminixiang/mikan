@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { SessionStore } from "../../../sessions/session-store.js";
+import type { SessionStore } from "../../../sessions/session-store.js";
 import type {
   SessionCompactionEntry,
   SessionEntry,
@@ -32,6 +32,29 @@ const SESSION_VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionViewToken> {
   protected override readonly portal = "session view";
+  readonly #origins = new WeakMap<
+    SessionViewToken,
+    { office: SessionViewTokenCreateOptions["office"]; sessionKey: string }
+  >();
+  readonly #bind;
+  constructor(
+    connect: (
+      verify: (
+        actual: SessionViewToken,
+      ) => Pick<SessionViewTokenCreateOptions, "office" | "sessionKey"> | undefined,
+    ) => (actual: SessionViewToken) => {
+      current(): Promise<boolean>;
+      inspect(): ReturnType<typeof SessionStore.inspect>;
+      inspectSession: SessionViewToken["inspectSession"];
+    },
+  ) {
+    super();
+    this.#bind = connect((actual) =>
+      this.tokens.get(actual.token) === actual && Date.now() <= actual.expiresAt
+        ? this.#origins.get(actual)
+        : undefined,
+    );
+  }
   create(options: SessionViewTokenCreateOptions): SessionViewToken {
     const { office, sessionKey } = options;
     if (
@@ -40,7 +63,7 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
     )
       throw new Error("Session viewer office mismatch");
     assertSessionKeyBelongsToConversation(sessionKey, office.address.conversationId);
-    const viewer = SessionStore.bindViewer(office, sessionKey);
+
     const valid = () => this.tokens.get(record.token) === record && Date.now() <= record.expiresAt;
     const record: SessionViewToken = this.createRecord(SESSION_VIEW_TOKEN_TTL_MS, {
       platform: options.platform,
@@ -48,6 +71,7 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
       platformUserName: options.platformUserName || undefined,
       conversationId: options.conversationId,
       sessionKey: options.sessionKey,
+      inspectSession: (...args) => viewer.inspectSession(...args),
       current: async () => valid() && (await viewer.current()) && valid(),
       load: async () => {
         if (!valid()) throw new Error("Expired viewer");
@@ -56,6 +80,8 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
         return loadSessionViewModel(snapshot, sessionKey);
       },
     });
+    this.#origins.set(record, Object.freeze({ office, sessionKey }));
+    const viewer = this.#bind(record);
     return Object.freeze(record);
   }
 }

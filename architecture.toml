@@ -656,11 +656,10 @@ id = "run-inspect-session"
 name = "inspectSession"
 owner = "run"
 meaning = "Session and allowed controls bound by Run after authorization. A bearer view cannot upgrade into DM authorship. No global cache refresh, alternate session key or unfiltered internal metadata."
-contract = []
-planned = ["inspectSession(range) → view"]
+contract = ["src/runtime/types.ts#InspectSession"]
 consumers = ["edge"]
-witness = "`runtime/types.ts:129–210`; `session-view-live-runs.test.ts`"
-tests = ["src/test/session-view-live-runs.test.ts"]
+witness = "`runtime/session-inspection.ts`; `session-view.test.ts` rejects selectors and reset or revoked links"
+tests = ["src/test/session-view.test.ts"]
 
 [[concepts]]
 id = "run-schedule"

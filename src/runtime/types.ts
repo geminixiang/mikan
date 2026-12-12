@@ -118,6 +118,13 @@ interface SessionDriverInput extends SessionStateOptions {
 }
 export type RunnerFactory = (options: SessionDriverInput) => Promise<PiAgentWrapper>;
 
+export interface TranscriptLine {
+  readonly kind: "user" | "assistant" | "tool";
+  readonly text: string;
+}
+export type InspectSession = (
+  range: Readonly<{ offset: number; limit: number }>,
+) => Promise<readonly TranscriptLine[]>;
 export interface SessionLifecycleOptions {
   maxSessions?: number;
   idleTimeoutMs?: number;

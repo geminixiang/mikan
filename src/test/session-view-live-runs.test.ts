@@ -1,3 +1,4 @@
+import { bindInspectSession } from "../runtime/session-inspection.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
@@ -45,7 +46,9 @@ async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
     createOfficeAddress("slack", "C1"),
   );
   await (await SessionStore.open(office, "C1")).close();
-  const sessionViewTokenStore = new InMemorySessionViewTokenStore();
+  const sessionViewTokenStore = new InMemorySessionViewTokenStore((verify) =>
+    bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+  );
   const { token } = sessionViewTokenStore.create({
     platform: "slack",
     platformUserId: "U1",
@@ -151,7 +154,9 @@ test("a message sent through a shared session link never runs as the link's issu
     createOfficeAddress("slack", "C1"),
   );
   await (await SessionStore.open(office, "C1")).close();
-  const sessionViewTokenStore = new InMemorySessionViewTokenStore();
+  const sessionViewTokenStore = new InMemorySessionViewTokenStore((verify) =>
+    bindInspectSession(SessionStore.connectVerifiedViewers(verify)),
+  );
   const { token } = sessionViewTokenStore.create({
     platform: "slack",
     platformUserId: "U1",

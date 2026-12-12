@@ -8,6 +8,7 @@ import type { AssistantMessage, Message, Models, Usage } from "@earendil-works/p
 import { calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   AssistantEntry,
+  ResetEntry,
   CompactionEntry,
   Harness,
   LiveDoc,
@@ -1252,26 +1253,38 @@ export class SessionStore implements SessionInspection {
     }
   }
 
-  static bindViewer(office: Office, key: string) {
-    async function instance() {
-      if (!existsSync(office.sessionsPath)) return undefined;
-      return withOfficeStorage(office, async (storage) => {
-        const row = (await storage.index())[key];
-        return row && (row.instanceId ?? row.id);
-      });
-    }
-    const captured = instance().catch(() => undefined);
-    async function current() {
-      const initial = await captured;
-      return initial !== undefined && initial === (await instance());
-    }
-    return {
-      current,
-      async inspect() {
-        if (!(await current())) return undefined;
-        const snapshot = await SessionStore.inspect(office, key);
-        return (await current()) ? snapshot : undefined;
-      },
+  static connectVerifiedViewers<L extends object>(
+    verify: (link: L) => { office: Office; sessionKey: string } | undefined,
+  ) {
+    return function bind(link: L) {
+      const issued = verify(link);
+      if (arguments.length !== 1 || !issued) throw new Error("Unverified session link");
+      const { office, sessionKey: key } = issued;
+      async function instance() {
+        if (!existsSync(office.sessionsPath)) return undefined;
+        return withOfficeStorage(office, async (storage) => {
+          const row = (await storage.index())[key];
+          return row && (row.instanceId ?? row.id);
+        });
+      }
+      const captured = instance().catch(() => undefined);
+      async function current() {
+        const initial = await captured;
+        return (
+          verify(link) === issued &&
+          initial !== undefined &&
+          initial === (await instance()) &&
+          verify(link) === issued
+        );
+      }
+      return {
+        current,
+        async inspect() {
+          if (!(await current())) return undefined;
+          const snapshot = await SessionStore.inspectTranscript(office, key, true);
+          return (await current()) ? snapshot : undefined;
+        },
+      };
     };
   }
   static async exists(office: Office, key: string): Promise<boolean> {
@@ -1318,20 +1331,31 @@ export class SessionStore implements SessionInspection {
     });
   }
 
-  static async inspect(office: Office, key: string): Promise<SessionInspection | undefined> {
+  static inspect(office: Office, key: string) {
+    return SessionStore.inspectTranscript(office, key, false);
+  }
+  private static async inspectTranscript(
+    office: Office,
+    key: string,
+    onlyCurrentInstance: boolean,
+  ): Promise<SessionInspection | undefined> {
     if (!existsSync(office.sessionsPath)) return undefined;
     return withOfficeStorage(office, async (storage) => {
       const session = await lookupSession(storage, key);
       if (!session) return undefined;
       const { conversation, record } = session;
       const name = (await storage.harness.snapshot(SessionDoc, conversation.id, context))?.name;
+      const records = await readRecords(conversation);
+      const start = onlyCurrentInstance
+        ? records.findLastIndex((entry) => ResetEntry.is(entry)) + 1
+        : 0;
       return new CachedSessionInspection(
         {
           id: record.id,
           createdAt: record.createdAt,
           parentSessionId: await parentSessionId(storage, conversation.id),
         },
-        toSessionEntries(await readRecords(conversation), record.id),
+        toSessionEntries(records.slice(start), record.id),
         name,
         await readContext(conversation),
       );
