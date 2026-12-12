@@ -8,7 +8,7 @@ import { isRecord } from "../../unknown-values.js";
 
 interface SlackReceiptTransport {
   ordinaryAction?(args: SlackSocketEventArgs): Promise<void>;
-  ordinaryChannel?(args: SlackSocketEventArgs): Promise<void>;
+  ordinaryChannel?(args: SlackSocketEventArgs, verifiedPeer?: string): Promise<void>;
   publishFiles(
     channel: string,
     files: readonly { id: string; name: string; url: string }[],
@@ -258,7 +258,7 @@ function messageListener({
       return;
     }
     if (origin === "own_message" && ordinaryChannel && isOrdinaryControl(text)) {
-      await ordinaryChannel({ body, event, ack });
+      await ordinaryChannel({ body, event, ack }, privatePeer);
       return;
     }
     await capture(

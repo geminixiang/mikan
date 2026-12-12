@@ -52,18 +52,6 @@ export const LEDGER: LedgerCause[] = [
     ],
   },
   {
-    id: "office-settings",
-    milestone: "M1-c2",
-    lead: "8 · Office",
-    reason:
-      "Call sites import settings storage, global/office controls and visibility instead of a scoped view.",
-    exit: "Authorized settings read/apply scoped at construction; separate admin, no MCP headers in results.",
-    keys: [
-      "import src/adapters/slack/bot.ts -> src/settings/index.ts#resolveConversationSettings",
-      "import src/adapters/slack/bot.ts -> src/settings/index.ts#slackConversationAutoReplyMode",
-    ],
-  },
-  {
     id: "b4-runner-composition",
     milestone: "M1-c5",
     lead: "8 · Run",

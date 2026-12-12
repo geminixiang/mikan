@@ -37,6 +37,7 @@ import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationMessage } from "../runtime/types.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -244,6 +245,7 @@ beforeEach(async () => {
     appToken: "test",
     botToken: "test",
     workspace,
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: fakeSlackWebApi(),
     socket,
@@ -321,6 +323,7 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   const listener = new SlackMessagingBot(secure, {
     connectPublic: publicTo(secure),
     workspace,
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     connectLive,
     socket: transport,
@@ -446,6 +449,7 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       const listener = new SlackMessagingBot(run, {
         connectPublic: publicTo(run),
         workspace,
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
         receiptJournal: slackReceiptJournal(workspace.stateDir),
         connectLive,
         socket: transport,
@@ -919,6 +923,7 @@ async function restartSlack(): Promise<SlackMessagingBot> {
     appToken: "test",
     botToken: "test",
     workspace,
+    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: api,
     socket: new FakeSlackSocket(),

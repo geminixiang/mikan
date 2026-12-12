@@ -1,3 +1,7 @@
+export type SlackRouting = Readonly<{
+  autoReply: "on" | "off" | "jev";
+  replyMode: "top-level" | "thread";
+}>;
 export interface RecentLine {
   ts: string;
   speaker: string;
@@ -69,7 +73,11 @@ export interface SlackMessagingBotOptions {
     lookup: (actual: object) => LiveIntakeMessage | undefined,
   ) => <T>(
     actual: object,
-    decide: (scope: { append(): void; readRecent(): readonly RecentLine[] }) => Promise<T>,
+    decide: (scope: {
+      routing: SlackRouting;
+      append(): void;
+      readRecent(): readonly RecentLine[];
+    }) => Promise<T>,
   ) => Promise<T>;
   installHistory?: (
     source: () => HistoryListing | undefined,

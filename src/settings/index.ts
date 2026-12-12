@@ -283,6 +283,16 @@ export function conversationSettingsPath(office: Office): string {
   return conversationSettings(office).path;
 }
 
+export function slackRoutingSnapshot(office: Office) {
+  const local = loadSettingsFile(officeFile(office))?.slack;
+  return Object.freeze({
+    autoReply: local?.autoReply ?? "off",
+    replyMode:
+      local?.replyMode ??
+      loadSettingsFile(officeGlobalFile(office))?.slack?.replyMode ??
+      "top-level",
+  } as const);
+}
 export function slackConversationAutoReplyMode(office: Office): SlackAutoReplyMode {
   return loadSettingsFile(conversationSettings(office))?.slack?.autoReply ?? "off";
 }

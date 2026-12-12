@@ -134,6 +134,16 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
     ok: true,
     ...(options.auth ?? { user_id: "B123", team_id: TEAM_ID }),
   });
+  const dmPeer = options.members?.find((m) => m.is_bot === false)?.id ?? "U123";
+  vi.mocked(web.conversations.info).mockImplementation(async ({ channel }) =>
+    channel.startsWith("D")
+      ? { ok: true, channel: { id: channel, is_im: true, user: dmPeer } }
+      : { ok: false },
+  );
+  web.users.info = vi.fn().mockResolvedValue({
+    ok: true,
+    user: { id: dmPeer, team_id: TEAM_ID, is_bot: false, is_app_user: false },
+  });
   vi.mocked(web.users.list).mockResolvedValue({ ok: true, members: options.members ?? [] });
   vi.mocked(web.conversations.list).mockImplementation(async (args) => ({
     ok: true,
@@ -1128,7 +1138,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
         return (actual, consume) =>
           enter(actual, (handle) => {
             held = handle;
-            expect(Object.keys(handle).toSorted()).toEqual(["append", "readRecent"]);
+            expect(Object.keys(handle).toSorted()).toEqual(["append", "readRecent", "routing"]);
             expect(() => Reflect.apply(handle.readRecent, null, [foreign.address])).toThrow();
             expect(() => Reflect.apply(handle.append, null, [{ text: "replacement" }])).toThrow();
             return consume(handle);

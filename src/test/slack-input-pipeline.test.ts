@@ -160,12 +160,23 @@ function fakeWebApi(): SlackWebApi {
 
 let dmPeer = "U1";
 
-async function boot(handler = makeHandler(), connectLive?: ConnectNativeSource) {
+async function boot(
+  handler = makeHandler(),
+  connectLive?: ConnectNativeSource,
+  afterCapture?: (channel: string, routing: unknown) => void,
+) {
   const web = fakeWebApi();
   const socket = new FakeSlackSocket();
   const registry = publicOfficeSnapshots(workspace, installSessionStorage);
   const bot = new SlackMessagingBot(handler, {
-    installIntake: registry.installSlackIntake,
+    installIntake: (lookup) => {
+      const enter = registry.installSlackIntake(lookup);
+      return (actual, consume) =>
+        enter(actual, (scope) => {
+          afterCapture?.(lookup(actual)!.channel, Reflect.get(scope, "routing"));
+          return consume(scope);
+        });
+    },
     installHistory: registry.installHistory,
     installJoinedHistory: registry.installJoinedHistory,
     appToken: "xapp-test",
@@ -270,6 +281,39 @@ test("after a restart a handled message is not run again, and one never seen run
   await vi.waitFor(() => expect(second.handler.handleEvent).toHaveBeenCalledTimes(1));
   expect(runs(second.handler)[0]).toMatchObject({ text: "sent while restarting" });
   expect(logged().map((entry) => entry.text)).toEqual(["first question", "sent while restarting"]);
+});
+
+test("office A's routing snapshot cannot turn an unaddressed message in office B into a reply", async () => {
+  const other = "C2000000000";
+  const a = office(),
+    b = workspace.office(createOfficeAddress("slack", other));
+  a.ensure();
+  b.ensure();
+  setSlackConversationAutoReply(a, "on");
+  setSlackConversationAutoReply(b, "off");
+  let captured: unknown;
+  const { handler, deliver, socket } = await boot(makeHandler(), undefined, (channel, routing) => {
+    if (channel === CHANNEL) captured = routing;
+    else if (channel === other) {
+      setSlackConversationAutoReply(b, "on");
+    }
+  });
+  await deliver(said({ ts: ago(1), user: "U1", text: "message A" })).done;
+  await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
+  await socket.deliver("message", {
+    event: {
+      type: "message",
+      channel: other,
+      channel_type: "channel",
+      ts: ago(0),
+      user: "U1",
+      text: "message B",
+      routing: captured,
+    },
+  }).done;
+  expect(runs(handler).map((event) => event.text)).toEqual(["message A"]);
+  expect(captured).toEqual({ autoReply: "on", replyMode: "top-level" });
+  expect(Object.isFrozen(captured)).toBe(true);
 });
 
 test("Slack is acknowledged before the auto-reply judgement, which is asked once", async () => {

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pinOfficeChat } from "./chat-file.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 
+import { slackRoutingSnapshot } from "../settings/index.js";
 interface SlackReceipt {
   readonly control?: true;
   readonly interaction?: Readonly<Record<string, unknown>>;
@@ -71,7 +72,11 @@ export function slackIntakeChat(
     const spent = new WeakSet<H>();
     return async function enter<T>(
       actual: H,
-      decide: (operations: { append(): void; readRecent(): readonly Line[] }) => Promise<T>,
+      decide: (operations: {
+        routing: ReturnType<typeof slackRoutingSnapshot>;
+        append(): void;
+        readRecent(): readonly Line[];
+      }) => Promise<T>,
     ) {
       const receipt = lookup(actual);
       if (!receipt || spent.has(actual)) throw new Error("No live Slack intake receipt");
@@ -88,7 +93,8 @@ export function slackIntakeChat(
         throw new Error("No verified DM control peer");
       const current = admit(address, receipt.installation, direct ? "direct" : "shared");
       if (!current) throw new Error("Foreign Slack intake office");
-      workspace.office(address).ensure();
+      const office = workspace.office(address);
+      office.ensure();
       const file = pinOfficeChat(workspace.root, address);
       let active = true,
         appended = false;
@@ -106,6 +112,7 @@ export function slackIntakeChat(
         return await intake.run(actual, () =>
           decide(
             Object.freeze({
+              routing: slackRoutingSnapshot(office),
               append() {
                 check(arguments.length);
                 if (appended) throw new Error("Receipt already appended");
