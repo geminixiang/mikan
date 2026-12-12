@@ -82,6 +82,7 @@ import {
 import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
 import { CHANNEL_KIND_FILE } from "./office/projection.js";
+import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
 import { personalActionKernel } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
@@ -147,6 +148,11 @@ function pinStateFiles(stateDir: string) {
         ref: officeStateRefPattern(CHANNEL_KIND_FILE),
         modes: ["read", "writeAtomic"],
         maxBytes: 64,
+      },
+      {
+        ref: officeStateRefPattern(JOB_JOURNAL_FILENAME),
+        modes: ["writeAtomic"],
+        maxBytes: 16 * 1024 * 1024,
       },
     ],
     { readableByOthers: true },

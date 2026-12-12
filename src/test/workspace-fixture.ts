@@ -10,6 +10,7 @@ import {
   registryWriter,
 } from "../office/index.js";
 import { CHANNEL_KIND_FILE } from "../office/projection.js";
+import { JOB_JOURNAL_FILENAME } from "../office/job-recovery.js";
 import { SETTINGS_FILENAME } from "../settings/index.js";
 
 const pins: { close(): void }[] = [];
@@ -34,6 +35,11 @@ export function pinTestStateFiles(stateDir: string) {
         ref: officeStateRefPattern(CHANNEL_KIND_FILE),
         modes: ["read", "writeAtomic"],
         maxBytes: 64,
+      },
+      {
+        ref: officeStateRefPattern(JOB_JOURNAL_FILENAME),
+        modes: ["writeAtomic"],
+        maxBytes: 16 * 1024 * 1024,
       },
     ],
     { readableByOthers: true },

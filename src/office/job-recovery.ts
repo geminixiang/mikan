@@ -37,11 +37,13 @@ function privateRecord(path: string) {
   }
 }
 
+export const JOB_JOURNAL_FILENAME = "jobs.json";
+
 interface JournalStorageOptions {
   state: string;
   recoveryRegistry(root: string): readonly OfficeRecord[];
   officeKey(address: OfficeAddress): string;
-  replaceFile(path: string, content: string): void;
+  replaceJournal(officeKey: string, content: string): void;
 }
 
 interface RegisteredJobJournal {
@@ -55,7 +57,7 @@ export function registeredJobJournals({
   state,
   recoveryRegistry,
   officeKey,
-  replaceFile,
+  replaceJournal,
 }: JournalStorageOptions): () => readonly RegisteredJobJournal[] {
   mkdirSync(state, { recursive: true, mode: 0o700 });
   const installation = pinnedDirectory(state, (_, id) => id);
@@ -88,12 +90,12 @@ export function registeredJobJournals({
         function read(base: string, update?: { version: string; content: string }) {
           return pinnedDirectory(join(base, "conversations"), (family, familyId) =>
             pinnedDirectory(join(family, key), (directory, officeId) => {
-              const path = join(directory, "jobs.json");
+              const path = join(directory, JOB_JOURNAL_FILENAME);
               let record = privateRecord(path);
               if (update) {
                 if (`${familyId}/${officeId}/${record.version}` !== update.version)
                   throw new Error("Job journal changed");
-                replaceFile(path, update.content);
+                replaceJournal(key, update.content);
                 record = privateRecord(path);
               }
               return {

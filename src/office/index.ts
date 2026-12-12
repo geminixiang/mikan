@@ -20,8 +20,7 @@ import type {
   PlatformName,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
-import { registeredJobJournals } from "./job-recovery.js";
-import { atomicWritePrivateFile } from "../file-guards.js";
+import { JOB_JOURNAL_FILENAME, registeredJobJournals } from "./job-recovery.js";
 import type { OwnedFileAppend, OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
 import { isRecord } from "../unknown-values.js";
 
@@ -608,7 +607,11 @@ export function bindJobRecovery(workspace: Workspace) {
     state: workspace.stateDir,
     recoveryRegistry: (root) => readRegistryState(join(root, REGISTRY_FILENAME)).offices,
     officeKey,
-    replaceFile: atomicWritePrivateFile,
+    replaceJournal: (key, content) =>
+      workspaceFiles(workspace).state.writeAtomic(
+        [OFFICE_STATE_DIRNAME, key, JOB_JOURNAL_FILENAME].join("/"),
+        Buffer.from(content),
+      ),
   });
 }
 
