@@ -11,6 +11,25 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.4]
+
+Overnight testing only. Do not deploy this prerelease to production.
+
+### Fixed
+
+Review-accepted changes since beta.3:
+
+- Process Slack file shares in channels and threads without treating file captions as commands (#105).
+- Allocate per-office `/28` sandbox bridges to avoid exhausting Docker's address pool. Upgrading from 1.8 requires offline reconciliation of existing sandbox resources (#103).
+- Report a personal account as ready only when the exact approved action is available. Fail closed after a prolonged issuer outage or when new API-key enrollment cannot be safely reconciled.
+- Honor cancellation and deadlines for personal actions. Redact secrets from filenames.
+
+### Known limitations
+
+- No new catalog reads are enabled pending the actor-continuity decision. New API-key enrollment remains refused.
+- Sandbox `git push` still requires a patched OpenConnector with Git smart HTTP. Stock OpenConnector does not support it.
+- Public tools and the Claw team identity are not included. Operator diagnostics are pending (#107).
+
 ## [2.0.0-beta.3]
 
 Overnight testing only. Do not deploy this prerelease to production.
