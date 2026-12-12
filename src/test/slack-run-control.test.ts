@@ -221,7 +221,9 @@ beforeEach(async () => {
       admit: (_id, offer) => offer(),
     },
     runnerFactory: async (options) => {
-      const runner = await localRunnerFactory(options);
+      const runner = await localRunnerFactory(workspace, models, [
+        () => ({ tools: [tool], bindRun: () => {} }),
+      ])(options);
       const run = runner.run.bind(runner);
       runner.run = (message, ...rest) => {
         ranMessages.push(message);
@@ -229,7 +231,6 @@ beforeEach(async () => {
       };
       return runner;
     },
-    platformToolPackFactories: [() => ({ tools: [tool], bindRun: () => {} })],
   });
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {
@@ -279,7 +280,13 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   );
   let connectLive!: ConnectNativeSource;
   const secure = createConversationRuntime<VerifiedInteraction, Cause>(
-    { workspace, models, ...services, portalBaseUrl: "https://example.com" },
+    {
+      workspace,
+      models,
+      ...services,
+      runnerFactory: localRunnerFactory(workspace, models),
+      portalBaseUrl: "https://example.com",
+    },
     (install) => {
       connectLive = (source) => {
         const issuer = createIdentity({
@@ -378,7 +385,23 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
           models,
           ...services,
           runnerFactory: async (options) => {
-            const agent = await localRunnerFactory(options);
+            const agent = await localRunnerFactory(workspace, models, [
+              () => ({
+                tools: [
+                  slow,
+                  {
+                    name: "after_resume",
+                    description: "Read-only recovery fixture",
+                    parameters: Type.Object({}),
+                    execute: async () => {
+                      invocations.push("fresh");
+                      return { output: [{ type: "text" as const, text: "ok" }], details: {} };
+                    },
+                  },
+                ],
+                bindRun: () => {},
+              }),
+            ])(options);
             const call = agent.run.bind(agent);
             agent.run = (message, ...args) => {
               messages.push(message);
@@ -386,23 +409,6 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
             };
             return agent;
           },
-          platformToolPackFactories: [
-            () => ({
-              tools: [
-                slow,
-                {
-                  name: "after_resume",
-                  description: "Read-only recovery fixture",
-                  parameters: Type.Object({}),
-                  execute: async () => {
-                    invocations.push("fresh");
-                    return { output: [{ type: "text" as const, text: "ok" }], details: {} };
-                  },
-                },
-              ],
-              bindRun: () => {},
-            }),
-          ],
         },
         (install) => {
           connectLive = (source) => {

@@ -83,12 +83,10 @@ export interface LiveReceiptOptions<H, C> {
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
-import type { EventScheduleSink } from "../events/types.js";
-import type { CreateRunnerOptions, PiAgentWrapper } from "../harness/types.js";
+import type { PiAgentWrapper } from "../harness/types.js";
 import type { OfficeAddress } from "../office/types.js";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
-import type { MikanModels } from "../harness/models.js";
-import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type {
   ConversationKind,
   PublishedAttachment,
@@ -98,7 +96,11 @@ import type {
 } from "../office/types.js";
 import type { SessionStore } from "../sessions/session-store.js";
 
-export type RunnerFactory = (options: CreateRunnerOptions) => Promise<PiAgentWrapper>;
+interface SessionDriverInput extends SessionStateOptions {
+  threadSessionName?: string;
+  signal: AbortSignal;
+}
+export type RunnerFactory = (options: SessionDriverInput) => Promise<PiAgentWrapper>;
 
 export interface SessionLifecycleOptions {
   maxSessions?: number;
@@ -138,7 +140,6 @@ export interface ConversationRuntimeOptions extends Omit<
   CommandServices,
   "runtime" | "openDesktop"
 > {
-  provisioner?: CreateRunnerOptions["provisioner"];
   openDesktop?(
     target: Pick<ActorContext, "projection" | "address">,
   ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
@@ -166,10 +167,8 @@ export interface ConversationRuntimeOptions extends Omit<
   retireEngine?(instance: string): void;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
-  models: MikanModels;
-  eventScheduler?: () => EventScheduleSink | undefined;
-  platformToolPackFactories?: readonly PlatformToolPackFactory[];
-  runnerFactory?: RunnerFactory;
+  models: { find(provider: string, id: string): Model<Api> | undefined };
+  runnerFactory: RunnerFactory;
   withRunPublisher?<T>(
     address: OfficeAddress,
     key: string,

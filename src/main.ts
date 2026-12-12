@@ -95,6 +95,7 @@ import {
   assertPlatformName,
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
+import { createRunner } from "./harness/runner.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices } from "./runtime/types.js";
@@ -551,6 +552,7 @@ async function closePersonalVault(): Promise<void> {
   personalVaultFiles = undefined;
 }
 
+const platformToolPackFactories = buildPlatformToolPackFactories();
 let eventScheduler: EventScheduler | undefined;
 let slackStartupReady: (() => Promise<void>) | undefined;
 let slackStartupInspect: Parameters<BindNoticeTarget>[0] | undefined;
@@ -563,7 +565,7 @@ let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     workspace,
-    models: mikanModels,
+    models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
     startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
     slackStartup: hasSlack
@@ -594,15 +596,22 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
       delivery: createRegistrationSource(connectNotices),
     }),
     personalTools: personalSelections.tools,
-    eventScheduler: () => eventScheduler,
-    provisioner,
+    runnerFactory: ({ address, ...input }) =>
+      createRunner({
+        ...input,
+        office: workspace.office(address),
+        models: mikanModels,
+        eventScheduler,
+        provisioner,
+        sessionView: { tokenStore: sessionViewTokenStore, portalBaseUrl: portalBaseUrl() },
+        platformToolPackFactories,
+      }),
     sessionViewTokenStore,
     desktopTokenStore,
     openDesktop,
     adminTokenStore,
     withRunPublisher: runEvents.withPublisher.bind(runEvents),
     portalBaseUrl: portalBaseUrl(),
-    platformToolPackFactories: buildPlatformToolPackFactories(),
   },
   (install) => {
     connectLive = (native) => {

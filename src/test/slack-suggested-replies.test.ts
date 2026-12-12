@@ -284,7 +284,7 @@ describe("suggested replies on Slack", () => {
       workspace,
       models,
       ...runtimeServices(stateDir),
-      runnerFactory: localRunnerFactory,
+      runnerFactory: localRunnerFactory(workspace, models),
     });
     socket = new FakeSlackSocket();
     bot = new SlackMessagingBot(runtime, {

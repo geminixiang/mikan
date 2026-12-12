@@ -60,11 +60,13 @@ interface MakeRuntimeOptions {
 function makeRuntimeOptions(options: MakeRuntimeOptions = {}) {
   const stateDir = join(workingDir, "state");
   const workspace = createWorkspace({ root: workingDir, stateDir });
+  const models =
+    options.models ?? MikanModels.create({ modelsJsonPath: join(stateDir, "models.json") });
   return {
     workspace,
     ...runtimeServices(stateDir),
-    runnerFactory: options.runnerFactory ?? localRunnerFactory,
-    models: options.models ?? MikanModels.create({ modelsJsonPath: join(stateDir, "models.json") }),
+    runnerFactory: options.runnerFactory ?? localRunnerFactory(workspace, models),
+    models,
   };
 }
 
@@ -339,6 +341,13 @@ describe("ConversationRuntime handleEvent", () => {
     const [options] = create.mock.calls[0]!;
     expect(options).not.toHaveProperty("chatHistory");
     expect(options).not.toHaveProperty("sessionScope");
+    expect(Object.keys(options).toSorted()).toEqual([
+      "address",
+      "sessionKey",
+      "signal",
+      "threadSessionName",
+      "trustModel",
+    ]);
   });
 
   test("waits for chat history persistence before the agent run", async () => {
@@ -464,7 +473,7 @@ describe("ConversationRuntime lifecycle", () => {
     const { runtime, channelCommit } = await admittedRuntime({
       models,
       runnerFactory: async (options) => {
-        const runner = await createRunner(options);
+        const runner = await createRunner({ ...options, office, models });
         created.push(runner);
         return runner;
       },

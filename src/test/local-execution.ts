@@ -1,6 +1,6 @@
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createRunner } from "../harness/runner.js";
-import type { RunnerExecutionContext } from "../harness/types.js";
+import type { CreateRunnerOptions, RunnerExecutionContext } from "../harness/types.js";
 import { resolveWorkspaceProjection } from "../office/projection.js";
 import type { Workspace } from "../office/types.js";
 import type { RunnerFactory } from "../runtime/types.js";
@@ -24,5 +24,17 @@ export function localExecution(workspace: Workspace): RunnerExecutionContext {
   };
 }
 
-export const localRunnerFactory: RunnerFactory = (options) =>
-  createRunner({ ...options, execution: localExecution(options.office.workspace) });
+export function localRunnerFactory(
+  workspace: Workspace,
+  models: CreateRunnerOptions["models"],
+  platformToolPackFactories?: CreateRunnerOptions["platformToolPackFactories"],
+): RunnerFactory {
+  return ({ address, ...input }) =>
+    createRunner({
+      ...input,
+      office: workspace.office(address),
+      models,
+      platformToolPackFactories,
+      execution: localExecution(workspace),
+    });
+}

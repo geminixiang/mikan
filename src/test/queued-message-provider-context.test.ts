@@ -150,7 +150,7 @@ describe("queued message provider context", () => {
       workspace,
       models,
       ...runtimeServices(workspace.stateDir),
-      runnerFactory: localRunnerFactory,
+      runnerFactory: localRunnerFactory(workspace, models),
     });
 
     const captured: Context[] = [];

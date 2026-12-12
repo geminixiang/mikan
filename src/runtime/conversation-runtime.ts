@@ -14,7 +14,6 @@ import { officeKey } from "../office/index.js";
 import type { CompactOutcome } from "../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Office } from "../office/types.js";
-import { createRunner } from "../harness/runner.js";
 import type { PiAgentWrapper } from "../harness/types.js";
 import { isCommandText, matchCommand, slashForms } from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
@@ -751,23 +750,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     sessionScope: Awaited<ReturnType<ChatHistorySync["resolveSessionScope"]>>,
     signal: AbortSignal,
   ): Promise<PiAgentWrapper> {
-    const runnerFactory = this.options.runnerFactory ?? createRunner;
-    return runnerFactory({
+    return this.options.runnerFactory({
+      address: options.address,
       sessionKey: options.sessionKey,
-      office: this.options.workspace.office(options.address),
       trustModel: options.trustModel,
-      eventScheduler: this.options.eventScheduler?.(),
-      threadSessionName: buildThreadSessionName(sessionScope.threadRootMessage),
       signal,
-      provisioner: this.options.provisioner,
-      sessionView: this.options.sessionViewTokenStore
-        ? {
-            tokenStore: this.options.sessionViewTokenStore,
-            portalBaseUrl: this.options.portalBaseUrl,
-          }
-        : undefined,
-      platformToolPackFactories: this.options.platformToolPackFactories,
-      models: this.options.models,
+      threadSessionName: buildThreadSessionName(sessionScope.threadRootMessage),
     });
   }
 
