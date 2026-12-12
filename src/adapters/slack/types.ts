@@ -1,3 +1,9 @@
+export interface RecentLine {
+  ts: string;
+  speaker: string;
+  text: string;
+  isMikan: boolean;
+}
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { PublicConnection } from "../types.js";
 import type { ConnectNativeSource } from "../types.js";
@@ -37,7 +43,28 @@ interface HistoryListing {
     fetch(): Promise<readonly { ts: string; text: string }[]>;
   }[];
 }
+interface LiveIntakeMessage {
+  botId?: string;
+  appId?: string;
+  subtype?: string;
+  installation: string;
+  channel: string;
+  ts: string;
+  thread?: string;
+  text: string;
+  user: string;
+  userName?: string;
+  displayName?: string;
+  files: readonly string[];
+  bot: boolean;
+}
 export interface SlackMessagingBotOptions {
+  installIntake?: (
+    lookup: (actual: SlackInput) => LiveIntakeMessage | undefined,
+  ) => <T>(
+    actual: SlackInput,
+    decide: (scope: { append(): void; readRecent(): readonly RecentLine[] }) => Promise<T>,
+  ) => Promise<T>;
   installHistory?: (
     source: () => HistoryListing | undefined,
   ) => () => AsyncIterable<{ appendFetched(): Promise<number> }>;

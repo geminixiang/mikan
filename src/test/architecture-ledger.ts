@@ -30,7 +30,6 @@ export const LEDGER: LedgerCause[] = [
     keys: [
       "import src/adapters/github/bot.ts -> src/office/index.ts#listRegisteredOffices",
       "import src/adapters/slack/bot.ts -> src/office/index.ts#listRegisteredOffices",
-      "import src/adapters/slack/jev-context.ts -> src/office/index.ts#OFFICE_LOG_FILENAME",
       "import src/adapters/web/admin/portal.ts -> src/office/index.ts#listRegisteredOffices",
       "import src/adapters/web/admin/portal.ts -> src/office/projection.ts#resolveWorkspaceProjection",
       "import src/cli/office.ts -> src/office/index.ts#OfficeRegistry",
@@ -107,7 +106,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/adapters/slack/bot.ts -> src/office/log.ts#appendOfficeLog",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#ConversationLogMessage",
-      "import src/adapters/slack/jev-context.ts -> src/office/log.ts#readOfficeLog",
       "import src/adapters/telegram/bot.ts -> src/office/log.ts#appendBotResponseLog",
       "import src/adapters/telegram/bot.ts -> src/office/log.ts#appendOfficeLog",
       "import src/adapters/telegram/bot.ts -> src/office/types.ts#ConversationLogMessage",

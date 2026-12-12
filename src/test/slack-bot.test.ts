@@ -111,6 +111,7 @@ interface SlackHarnessOptions {
   handler: MessagingEventHandler;
   workspace: Workspace;
   auth?: { user_id: string; bot_id?: string; team_id?: string };
+  installIntake?: SlackMessagingBotOptions["installIntake"];
   installHistory?: SlackMessagingBotOptions["installHistory"];
   members?: SlackMember[];
   channels?: SlackConversation[];
@@ -140,6 +141,9 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
     appToken: "xapp-test",
     botToken: "xoxb-test",
     workspace: options.workspace,
+    installIntake:
+      options.installIntake ??
+      publicOfficeSnapshots(options.workspace, installSessionStorage).installSlackIntake,
     installJoinedHistory: publicOfficeSnapshots(options.workspace, installSessionStorage)
       .installJoinedHistory,
     installHistory:
@@ -747,6 +751,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     await socket.deliver("message", {
       event: {
         text: "<@B123> run `a &lt; b &amp;&amp; c &gt; d` literally &amp;lt;",
+        channel_type: "channel",
         channel: "C123",
         user: "U123",
         ts: "1001.0000",
@@ -993,6 +998,68 @@ describe("SlackMessagingBot queues follow-up messages", () => {
       expect.objectContaining({ addressed: expect.objectContaining({ type: "boolean" }) }),
       expect.objectContaining({ caller: "slack_auto_reply" }),
     );
+  });
+
+  test("an intake reader cannot switch offices or threads and expires when Jev declines", async () => {
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    const foreign = workspace.office(createOfficeAddress("slack", "C456"));
+    for (const target of [office, foreign]) {
+      target.ensure();
+      writeFileSync(
+        target.logPath,
+        [
+          { ts: "100.1", text: target === office ? "local root" : "foreign root" },
+          { ts: "100.2", threadTs: "100.1", text: "local reply" },
+          { ts: "100.3", threadTs: "other-thread", text: "sibling thread" },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
+        { mode: 0o600 },
+      );
+    }
+    setSlackConversationAutoReply(office, "jev");
+    const handler = makeHandler();
+    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    let held: { append(): void; readRecent(): readonly unknown[] } | undefined;
+    const { bot, socket } = await startSlackHarness({
+      handler,
+      workspace,
+      installIntake(lookup) {
+        const enter = registry.installSlackIntake(lookup);
+        return (actual, consume) =>
+          enter(actual, (handle) => {
+            held = handle;
+            expect(Object.keys(handle).toSorted()).toEqual(["append", "readRecent"]);
+            expect(() => Reflect.apply(handle.readRecent, null, [foreign.address])).toThrow();
+            expect(() => Reflect.apply(handle.append, null, [{ text: "replacement" }])).toThrow();
+            return consume(handle);
+          });
+      },
+    });
+    const legacyPath = Reflect.get(bot, "conversationDir");
+    if (legacyPath) Reflect.set(bot, "conversationDir", () => foreign.dir);
+    evaluateWithJevMock.mockReset();
+    evaluateWithJevMock.mockResolvedValue({ answers: { addressed: { probability: 0 } } });
+    await socket.deliver("message", {
+      event: {
+        channel: "C123",
+        channel_type: "channel",
+        thread_ts: "100.1",
+        user: "U123",
+        ts: "100.4",
+        text: "no reply needed",
+      },
+      ack: makeAck(),
+    });
+    const state = evaluateWithJevMock.mock.calls[0]?.[0];
+    expect(state).toContain("local root");
+    expect(state).not.toContain("foreign root");
+    expect(state).not.toContain("sibling thread");
+    expect(held).toBeDefined();
+    expect(() => held!.append()).toThrow();
+    expect(() => held!.readRecent()).toThrow();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(readLogEntries(workspace, "C123").filter((row) => row.ts === "100.4")).toHaveLength(1);
   });
 
   test("jev auto-reply mode judges bare thread replies with the thread as context", async () => {
@@ -1453,7 +1520,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
   });
 
-  test("DM from a bot user keeps the external-bot ignore path", async () => {
+  test("a bot DM without a verified private receipt neither starts work nor writes private chat", async () => {
     const handler = makeHandler();
     const { bot, socket } = await startSlackHarness({
       handler,
@@ -1476,9 +1543,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
 
     expect(ack).toHaveBeenCalled();
     await bot.stop();
-    expect(readLogEntries(workspace, "D999")).toEqual([
-      expect.objectContaining({ ts: "2001.0001", botId: "BOTHERBOT", isMessagingBot: true }),
-    ]);
+    expect(readLogEntries(workspace, "D999")).toEqual([]);
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
@@ -1832,7 +1897,13 @@ describe("SlackMessagingBot backfill", () => {
     const harness = await startSlackHarness({ handler, workspace });
 
     await harness.socket.deliver("message", {
-      event: { text: "<@B123> what did we decide?", channel: "C123", user: "U1", ts: "1001.0000" },
+      event: {
+        channel_type: "channel",
+        text: "<@B123> what did we decide?",
+        channel: "C123",
+        user: "U1",
+        ts: "1001.0000",
+      },
       ack: makeAck(),
     });
 
@@ -2095,6 +2166,7 @@ describe("SlackMessagingBot attachments", () => {
         channel: "C123",
         user: "U123",
         ts: "1001.0002",
+        channel_type: "channel",
         files: [{ name: "clip.mov", url_private: "https://files.slack.com.evil.test/clip.mov" }],
       },
       ack: makeAck(),
@@ -2121,13 +2193,14 @@ describe("SlackMessagingBot attachments", () => {
         channel: "C123",
         user: "U123",
         ts: "1001.0003",
+        channel_type: "channel",
         files: [{ name: "huge.mov", url_private: "https://files.slack.com/huge.mov" }],
       },
       ack: makeAck(),
     });
 
-    await vi.waitFor(() => expect(readLogEntries(workspace, "C123").length).toBeGreaterThan(0));
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(readLogEntries(workspace, "C123")).toHaveLength(1);
     expect(existsSync(join(workingDir, C123_OFFICE, "attachments", "1001000_huge.mov"))).toBe(
       false,
     );

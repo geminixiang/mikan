@@ -165,6 +165,7 @@ async function boot(handler = makeHandler(), connectLive?: ConnectNativeSource) 
   const socket = new FakeSlackSocket();
   const registry = publicOfficeSnapshots(workspace, installSessionStorage);
   const bot = new SlackMessagingBot(handler, {
+    installIntake: registry.installSlackIntake,
     installHistory: registry.installHistory,
     installJoinedHistory: registry.installJoinedHistory,
     appToken: "xapp-test",

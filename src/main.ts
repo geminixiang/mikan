@@ -623,6 +623,7 @@ if (hasSlack) {
     },
     connectPublic,
     installPublicVisibility: snapshots.installSlack,
+    installIntake: snapshots.installSlackIntake,
     installHistory: snapshots.installHistory,
     installJoinedHistory: snapshots.installJoinedHistory,
     appToken: slackAppToken,
