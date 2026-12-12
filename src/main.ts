@@ -88,6 +88,7 @@ import { personalActionKernel } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
+import { launcherObservation, verifyIssuerPin } from "./infrastructure/issuer-pin.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
@@ -670,7 +671,11 @@ async function startPersonalVault(): Promise<void> {
   }
   try {
     const root = join(realpathSync(stateDir), "personal-vault");
-    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const issuerIdentity = verifyIssuerPin(
+      root,
+      endpoint,
+      launcherObservation(readEnv("OPENCONNECTOR_PREFLIGHT_FD")),
+    );
     personalVaultFiles = bindOwnedFiles(root, [
       {
         ref: "open-connector-mint-intents.json",
@@ -679,6 +684,7 @@ async function startPersonalVault(): Promise<void> {
       },
     ]);
     personalVault = await mountPersonalVault({
+      issuerIdentity,
       issueLinkToken: hostLinks.issue,
       endpoint,
       adminToken,

@@ -119,8 +119,12 @@
     "node": ">=24.15.0"
   },
   "knip": {
+    "ignoreBinaries": [
+      "openssl"
+    ],
     "entry": [
       "src/main.ts!",
+      "src/infrastructure/pin-issuer.ts!",
       "src/observability/instrument.ts!"
     ],
     "ignore": [
