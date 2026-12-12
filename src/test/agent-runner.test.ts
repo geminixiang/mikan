@@ -84,7 +84,6 @@ async function createTestRunner(
     address?: OfficeAddress;
     sessionView?: CreateRunnerOptions["sessionView"];
     platformToolPackFactories?: readonly PlatformToolPackFactory[];
-    runEvents?: CreateRunnerOptions["runEvents"];
     sessionKey?: string;
     threadRootMessage?: ThreadRootMessage;
     prepareOffice?: (office: Office) => Promise<void>;
@@ -113,7 +112,6 @@ async function createTestRunner(
     models,
     sessionView: options.sessionView,
     platformToolPackFactories: options.platformToolPackFactories ?? [],
-    runEvents: options.runEvents,
   });
   return { runner, faux, office, sessionKey };
 }
@@ -403,10 +401,12 @@ describe("PiAgentWrapper.run", () => {
     runEvents.subscribe(createOfficeAddress("slack", "C1"), "C1:2000.1", (event) =>
       otherSession.push(event),
     );
-    const { runner, faux } = await createTestRunner({ runEvents });
+    const { runner, faux } = await createTestRunner();
     faux.setResponses([fauxAssistantMessage("hello from the agent")]);
 
-    await runner.run(makeMessage({ text: "say hello" }), makeResponder(), platform);
+    await runEvents.withPublisher(createOfficeAddress("slack", "C1"), "C1", (emit) =>
+      runner.run(makeMessage({ text: "say hello" }), makeResponder(), platform, emit),
+    );
 
     expect(published[0]).toEqual({ type: "run_started", userName: "alice", text: "say hello" });
     expect(published).toContainEqual(
@@ -420,10 +420,14 @@ describe("PiAgentWrapper.run", () => {
     const runEvents = new RunEventHub();
     const published: RunEvent[] = [];
     runEvents.subscribe(createOfficeAddress("slack", "C1"), "C1", (event) => published.push(event));
-    const { runner, faux } = await createTestRunner({ runEvents });
+    const { runner, faux } = await createTestRunner();
     faux.setResponses([]);
 
-    await runner.run(makeMessage(), makeResponder(), platform).catch(() => undefined);
+    await runEvents
+      .withPublisher(createOfficeAddress("slack", "C1"), "C1", (emit) =>
+        runner.run(makeMessage(), makeResponder(), platform, emit),
+      )
+      .catch(() => undefined);
 
     expect(published[0]?.type).toBe("run_started");
     expect(published.at(-1)?.type).toBe("run_ended");

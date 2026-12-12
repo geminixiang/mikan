@@ -375,7 +375,6 @@ interface RunnerInterfaceParams {
   office: Office;
   sessionUuid: string;
   sessionView: CreateRunnerOptions["sessionView"];
-  runEvents: CreateRunnerOptions["runEvents"];
   runState: RunnerSessionState;
   execution: RunnerExecutionContext;
   session: MikanAgentSession;
@@ -410,7 +409,6 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
     office,
     sessionUuid,
     sessionView,
-    runEvents,
     runState,
     execution,
     session,
@@ -420,9 +418,6 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
     chatSessionManager,
     toolBindings,
   } = params;
-  const publishRunEvent: RunEventListener | undefined = runEvents
-    ? (event) => runEvents.publish(office.address, sessionKey, event)
-    : undefined;
   let stopped = false;
   return {
     compact: (instructions) => session.compact(instructions),
@@ -435,7 +430,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
       });
     },
 
-    async run(message, responder, platform) {
+    async run(message, responder, platform, publishRunEvent) {
       stopped = false;
       let presentation: RunPresentation | undefined;
       return publishRunLifecycle(publishRunEvent, message, async () => {
@@ -515,7 +510,7 @@ async function finishRunnerCreation(params: {
     platformToolRoles,
     toolContext,
   } = params;
-  const { sessionKey, office, sessionView, chatHistory, runEvents } = options;
+  const { sessionKey, office, sessionView, chatHistory } = options;
   try {
     const sessionUuid = sessionManager.getSessionId();
     const session = await createRunnerAgentSession({
@@ -542,7 +537,6 @@ async function finishRunnerCreation(params: {
       office,
       sessionUuid,
       sessionView,
-      runEvents,
       runState,
       execution,
       session,

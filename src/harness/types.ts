@@ -1,5 +1,4 @@
 import type { ActorContext } from "../runtime/types.js";
-import type { OfficeAddress } from "../office/types.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -260,10 +259,6 @@ export type RunEvent =
 
 export type RunEventListener = (event: RunEvent) => void;
 
-export interface RunEventPublisher {
-  publish(address: OfficeAddress, sessionKey: string, event: RunEvent): void;
-}
-
 export interface SubagentHost {
   instructions(): string;
   acquireSlot(signal?: AbortSignal): Promise<() => void>;
@@ -368,6 +363,7 @@ export interface PiAgentWrapper {
     message: ConversationMessage,
     responder: ConversationResponder,
     platform: MessagingInfo,
+    publishRunEvent?: RunEventListener,
   ): Promise<{ stopReason: string; errorMessage?: string }>;
   abort(): void;
   dispose(): Promise<void>;
@@ -391,7 +387,6 @@ export interface CreateRunnerOptions {
   };
   platformToolPackFactories?: readonly PlatformToolPackFactory[];
   models: MikanModels;
-  runEvents?: RunEventPublisher;
 }
 
 export interface SessionViewTokenCreateOptions {

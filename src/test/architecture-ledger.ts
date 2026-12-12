@@ -204,7 +204,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/runtime/types.ts -> src/harness/tools/types.ts#PlatformToolPackFactory",
       "import src/runtime/types.ts -> src/harness/types.ts#CreateRunnerOptions",
       "import src/runtime/types.ts -> src/harness/types.ts#PiAgentWrapper",
-      "import src/runtime/types.ts -> src/harness/types.ts#RunEventPublisher",
     ],
   },
   {
@@ -261,7 +260,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/harness/tools/types.ts -> src/runtime/types.ts#ConversationMessage",
       "import src/harness/tools/types.ts -> src/runtime/types.ts#ConversationResponder",
       "import src/harness/types.ts -> src/office/types.ts#Office",
-      "import src/harness/types.ts -> src/office/types.ts#OfficeAddress",
       "import src/harness/types.ts -> src/office/types.ts#PlatformName",
       "import src/harness/types.ts -> src/office/types.ts#WorkspaceProjection",
       "import src/harness/types.ts -> src/runtime/types.ts#ActorContext",

@@ -81,7 +81,6 @@ export interface LiveReceiptOptions<H, C> {
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
-import type { RunEventPublisher } from "../harness/types.js";
 import type { EventScheduleSink, BackgroundJobSink } from "../events/types.js";
 import type { CreateRunnerOptions, PiAgentWrapper } from "../harness/types.js";
 import type { OfficeAddress } from "../office/types.js";
@@ -169,7 +168,11 @@ export interface ConversationRuntimeOptions extends Omit<
   backgroundJobs?: BackgroundJobSink;
   platformToolPackFactories?: readonly PlatformToolPackFactory[];
   runnerFactory?: RunnerFactory;
-  runEvents?: RunEventPublisher;
+  withRunPublisher?<T>(
+    address: OfficeAddress,
+    key: string,
+    execute: (emit: NonNullable<Parameters<PiAgentWrapper["run"]>[3]>) => Promise<T>,
+  ): Promise<T>;
 }
 
 export interface ConversationRuntime

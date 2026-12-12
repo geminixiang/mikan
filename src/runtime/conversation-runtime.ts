@@ -93,10 +93,13 @@ async function postAbortNotice(
   bot.logBotResponse?.(conversationId, text, ts, thread);
 }
 
-async function collectedReply(runner: ConversationState["runner"], message: ConversationMessage) {
+async function collectedReply(
+  run: ConversationState["runner"]["run"],
+  message: ConversationMessage,
+) {
   let response: string | undefined;
   const platform = message.address.platform;
-  await runner.run(
+  await run(
     message,
     {
       respond: async (text) => {
@@ -198,7 +201,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       try {
         await this.sessions.settle(lease.state, async () => {
           if (!current || (await current()))
-            result = await collectedReply(lease.state.runner, message);
+            result = await collectedReply(this.executeRunner.bind(this, lease.state), message);
         });
       } finally {
         lease.release();
@@ -292,7 +295,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
           response = await executeTurnOutput(actual.current, async (emit) => {
-            await lease.state.runner.run(
+            await this.executeRunner(
+              lease.state,
               message,
               {
                 respond: (text) => emit({ kind: "partial", text }),
@@ -547,7 +551,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 data: { messageId: context.message.id, userId: context.message.userId },
               },
             };
-            return await state.runner.run(message, context.responder, context.platform);
+            return await this.executeRunner(state, message, context.responder, context.platform);
           } finally {
             await context.responder.setWorking(false);
           }
@@ -716,6 +720,19 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
+  private executeRunner(
+    state: ConversationState,
+    message: ConversationMessage,
+    responder: RunSessionOptions["context"]["responder"],
+    platform: RunSessionOptions["context"]["platform"],
+  ) {
+    const bind = this.options.withRunPublisher;
+    return bind
+      ? bind(state.address, state.sessionKey, (emit) =>
+          state.runner.run(message, responder, platform, emit),
+        )
+      : state.runner.run(message, responder, platform);
+  }
   private async createCurrentRunner(
     options: SessionStateOptions,
     sessionScope: Awaited<ReturnType<ChatHistorySync["resolveSessionScope"]>>,
@@ -740,7 +757,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         : undefined,
       platformToolPackFactories: this.options.platformToolPackFactories,
       models: this.options.models,
-      runEvents: this.options.runEvents,
     });
   }
 

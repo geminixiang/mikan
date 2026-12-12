@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { JEV_TOOL } from "./tools/jev.js";
 import type { OfficeAddress } from "../office/types.js";
 import * as log from "../log.js";
@@ -107,8 +108,32 @@ export class RunEventHub {
     };
   }
 
+  private readonly execution = new AsyncLocalStorage<object>();
+  async withPublisher<T>(
+    address: OfficeAddress,
+    sessionKey: string,
+    run: (emit: RunEventListener) => Promise<T>,
+  ): Promise<T> {
+    const key = runScopeKey(address, sessionKey),
+      owner = {},
+      execution = this.execution;
+    let active = true;
+    const publish = this.dispatch.bind(this, key);
+    try {
+      return await execution.run(owner, () =>
+        run(function (event) {
+          if (arguments.length === 1 && active && execution.getStore() === owner) publish(event);
+        }),
+      );
+    } finally {
+      active = false;
+    }
+  }
   publish(address: OfficeAddress, sessionKey: string, event: RunEvent): void {
-    const scoped = this.listeners.get(runScopeKey(address, sessionKey));
+    this.dispatch(runScopeKey(address, sessionKey), event);
+  }
+  private dispatch(key: string, event: RunEvent) {
+    const scoped = this.listeners.get(key);
     if (!scoped) return;
     for (const listener of scoped) {
       try {

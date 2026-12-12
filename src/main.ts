@@ -592,7 +592,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     desktopTokenStore,
     openDesktop,
     adminTokenStore,
-    runEvents,
+    withRunPublisher: runEvents.withPublisher.bind(runEvents),
     portalBaseUrl: portalBaseUrl(),
     platformToolPackFactories: buildPlatformToolPackFactories(),
   },
@@ -746,7 +746,12 @@ const webServer = LINK_PORT
           ? personalVault.handlePage(request)
           : Promise.resolve(new Response(null, { status: 404 })),
       sessionViewTokenStore,
-      sessionViewInteractive: { connectPublic: connectViewer, handler, botsByPlatform, runEvents },
+      sessionViewInteractive: {
+        connectPublic: connectViewer,
+        handler,
+        botsByPlatform,
+        runEvents: { subscribe: runEvents.subscribe.bind(runEvents) },
+      },
       desktop: desktop ? { tokenStore: desktopTokenStore, desktop } : undefined,
       adminOptions: {
         adminTokenStore,
