@@ -74,6 +74,7 @@ interface RunTally {
 }
 
 interface RunOptions {
+  transcriptPin?: object;
   taskFence?: TaskFence;
   images?: ImageContent[];
   budget?: BudgetSettings;
@@ -297,7 +298,7 @@ export class MikanAgentSession {
             },
           }))
         : tools;
-      await this.installRunTools(attached, guarded);
+      await this.installRunTools(attached, [...guarded, ...(fence?.personalTools ?? [])]);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);
@@ -307,7 +308,7 @@ export class MikanAgentSession {
         if (call.kind === "value") await this.followView(call.value);
       });
       status = options?.continueInterrupted
-        ? await this.continueRun()
+        ? await this.continueRun(options.transcriptPin)
         : await this.drive(attached, text, options);
     } catch (error) {
       runFailure = { error };
@@ -319,8 +320,8 @@ export class MikanAgentSession {
     }
   }
 
-  private async continueRun(): Promise<SessionRunStatus> {
-    const continued = await this.sessionStore.continueInterruptedRun();
+  private async continueRun(pin?: object): Promise<SessionRunStatus> {
+    const continued = await this.sessionStore.continueInterruptedRun(pin);
     if (continued && this.attached) await this.followRunToEnd(this.attached.conversation);
     return this.runAborted ? "aborted" : "completed";
   }

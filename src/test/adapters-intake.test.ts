@@ -29,7 +29,6 @@ function makeHandler(runningKeys: string[] = []): MessagingEventHandler {
     handleEvent: vi.fn().mockResolvedValue(undefined),
     handleStop: vi.fn().mockResolvedValue(undefined),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn().mockResolvedValue(undefined),
   };
 }
 

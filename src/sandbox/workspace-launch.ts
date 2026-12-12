@@ -17,7 +17,7 @@ export class ActorExecutionResolver {
     private provisioner: Pick<DockerContainerManager, "provision" | "markUsed"> | undefined,
     private workspace: { root: string },
   ) {}
-  private launch(context: LaunchActor) {
+  private launch(context: Pick<LaunchActor, "projection" | "address">) {
     const handle = context.projection;
     if (!handle) throw new Error("Sandbox launch requires an admitted workspace projection");
     const read = () => materializeWorkspace(handle);
@@ -75,7 +75,7 @@ export class ActorExecutionResolver {
     };
     return { pathContext, projection, env: officeEnv(), jobEnv: officeEnv, release: () => {} };
   }
-  async prepare(context: LaunchActor) {
+  async prepare(context: Pick<LaunchActor, "projection" | "address">) {
     const launch = this.launch(context);
     if (launch.plan.readableConversationIds.length !== 1)
       throw new Error("A desktop cannot outlive a public snapshot lease");

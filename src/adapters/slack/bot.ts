@@ -4,7 +4,6 @@ import { listenSlackReceipts } from "./live-receipts.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
 import { SessionStore } from "../../sessions/session-store.js";
-import { continuedRunId } from "../../harness/continued-run.js";
 import { SocketModeClient } from "@slack/socket-mode";
 import type { KnownBlock } from "@slack/types";
 import { WebAPIRateLimitedError, WebClient } from "@slack/web-api";
@@ -12,7 +11,6 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import type {
   MessagingBot,
-  ConversationContext,
   MessagingEventHandler,
   ConversationResponder,
   MessagingInfo,
@@ -46,7 +44,6 @@ import type {
   SlackUser,
   SlackWebApi,
 } from "./types.js";
-import { formatContinuingRun } from "../messages.js";
 import {
   MessagingQueueMap,
   MessagingIntakeTracker,
@@ -57,10 +54,9 @@ import {
 import { matchMagicWord, processMessageIntake } from "../intake.js";
 import { slackPublicVisibility } from "./public-visibility.js";
 import { readPlatformChannelKind, recordPlatformChannelKind } from "../../office/projection.js";
-import { createSlackAdapters, createSlackResponder } from "./context.js";
+import { createSlackResponder } from "./context.js";
 import {
   isSlackThreadSessionKey,
-  parseSlackSessionKey,
   resolveSlackSessionKey,
   SLACK_ACTION_TS_PREFIX,
   slackConversationKind,
@@ -261,12 +257,6 @@ export class SlackMessagingBot implements MessagingBot {
     );
   }
 
-  private createContext(event: SlackEvent): ConversationContext {
-    return createSlackAdapters(event, this, {
-      replyMode: this.resolveReplyMode(event.address),
-    });
-  }
-
   private responderFor(event: SlackEvent): ConversationResponder {
     return createSlackResponder(event, this, {
       replyMode: this.resolveReplyMode(event.address),
@@ -339,9 +329,6 @@ export class SlackMessagingBot implements MessagingBot {
     this.backfillChannelKinds();
 
     await this.setupEventHandlers();
-    await this.continueInterruptedRuns().catch((error) => {
-      log.logWarning("Could not continue interrupted runs", errorMessage(error));
-    });
 
     try {
       await this.socketClient.start();
@@ -703,53 +690,6 @@ export class SlackMessagingBot implements MessagingBot {
       : conversationId;
   }
 
-  private async continueInterruptedRuns(): Promise<void> {
-    let continued = 0;
-    for (const channelId of this.channels.keys()) {
-      if (this.stopped) return;
-      const office = this.office(channelId);
-      const sessionKeys = await SessionStore.continueInterrupted(office);
-      if (sessionKeys.length === 0) continue;
-      for (const sessionKey of sessionKeys) {
-        const ref = parseSlackSessionKey(sessionKey);
-        const threadTs = ref.kind === "thread" ? ref.threadTs : undefined;
-        const direct = this.channelKindFor(channelId) === "im";
-        this.enqueueContinuation({
-          type: direct ? "dm" : "mention",
-          conversationKind: direct ? "direct" : "shared",
-          address: createOfficeAddress("slack", channelId),
-          channel: channelId,
-          user: "",
-          ts: continuedRunId(sessionKey),
-          thread_ts: threadTs,
-          sessionKey,
-          text: formatContinuingRun(this),
-        });
-        continued += 1;
-      }
-    }
-    log.logInfo(`Continued ${continued} interrupted runs`);
-  }
-
-  private enqueueContinuation(event: SlackEvent & { sessionKey: string }): void {
-    void (
-      event.thread_ts
-        ? this.postInThread(event.channel, event.thread_ts, event.text)
-        : this.postMessage(event.channel, event.text)
-    ).catch((error) =>
-      log.logWarning("Could not post the continuation notice", errorMessage(error)),
-    );
-    this.queues
-      .get(event.sessionKey)
-      .enqueue(() =>
-        this.handler.handleEvent(
-          { ...event, attachments: undefined },
-          this,
-          this.createContext(event),
-        ),
-      );
-  }
-
   private hasKnownThreadSession(conversationId: string, sessionKey: string): Promise<boolean> {
     return SessionStore.exists(this.office(conversationId), sessionKey);
   }
@@ -1020,6 +960,8 @@ export class SlackMessagingBot implements MessagingBot {
           await handle(withLoggedAck(event, payload));
         }),
       );
+    const blockAction = ({ body, ack }: SlackSocketEventArgs) =>
+      this.#handleBlockAction({ body: body as SlackBlockActionBody, ack });
     if (this.#visibility)
       for (const event of [
         "member_joined_channel",
@@ -1056,6 +998,7 @@ export class SlackMessagingBot implements MessagingBot {
             conversations: this.webClient.conversations,
             chat: this.webClient.chat,
           },
+          ordinaryAction: blockAction,
           ordinaryChannel: (payload) => this.#handleMessageEvent(payload),
           publishFiles: (channel, files) =>
             this.processAttachments(
@@ -1064,13 +1007,13 @@ export class SlackMessagingBot implements MessagingBot {
             ),
         }),
       );
-    } else on("message", (payload) => this.#handleMessageEvent(payload));
+    } else {
+      on("message", (payload) => this.#handleMessageEvent(payload));
+      on("block_actions", blockAction);
+      on("interactive", blockAction);
+    }
     on("slash_commands", (payload) => this.#handleSlashCommand(payload));
     for (const event of UNUSED_AGENT_EVENTS) on(event, ({ ack }) => void ack());
-    const blockAction = ({ body, ack }: SlackSocketEventArgs) =>
-      this.#handleBlockAction({ body: body as SlackBlockActionBody, ack });
-    on("block_actions", blockAction);
-    on("interactive", blockAction);
   }
 
   private async evaluateJevAddressed(

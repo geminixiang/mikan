@@ -9,6 +9,7 @@ import { SessionStore, installSessionStorage } from "../sessions/session-store.j
 import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
 import { createWorkspace } from "../office/index.js";
 import { materializeWorkspace } from "../office/scope.js";
+import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
 let root: string;
@@ -25,7 +26,7 @@ const receipt = Object.freeze({
 });
 const journals: ReturnType<typeof startTurnJournal>[] = [];
 const path = () => join(root, "host.sqlite");
-function boot() {
+function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
   const dir = join(root, "workspace");
   mkdirSync(dir, { recursive: true });
   const journal = startTurnJournal(
@@ -35,6 +36,8 @@ function boot() {
       installSessionStorage,
       createWorkspace({ root: dir, stateDir: root }),
     ),
+    undefined,
+    readAnswer,
   );
   journals.push(journal);
   return journal;
@@ -110,6 +113,314 @@ test.each(["settlement", "reset", "epoch"] as const)(
   },
 );
 
+test.each(["job", "schedule"] as const)(
+  "queued %s runs once with the registered DM input and reply",
+  async (kind) => {
+    const initial = boot(),
+      issuer = identityFixture();
+    const actual = issuer.interaction({
+      office: { platform: "slack", conversationId: receipt.privateOfficeId },
+      installation: receipt.installation,
+      user: receipt.ownerUserId,
+      peer: receipt.privatePeerId,
+      occurrence: receipt.occurrenceId,
+    });
+    const parent = initial.start({
+      ...receipt,
+      encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
+    })!;
+    const cmd = "check inventory";
+    const job = kind === "job" ? parent.registerJob(cmd) : undefined;
+    if (!job) parent.registerOnce({ text: cmd, at: new Date(0).toISOString() });
+    parent.settle();
+    job?.complete({ status: "exited", exitCode: 0 });
+    initial.close();
+    const journal = boot(),
+      identity = createIdentity({
+        evidence: () => undefined,
+        hostRecords: journal.facts,
+        clock: Date.now,
+      });
+    let tick!: () => void;
+    const queued: Array<() => Promise<void>> = [];
+    const consumed: string[] = [];
+    const replies: string[] = [];
+    await mountLiveReceipts({
+      ...identity,
+      journal,
+      source: {
+        install() {},
+        evidence: () => undefined,
+        delivery: () => undefined,
+        recovery: {
+          platform: receipt.platform,
+          installation: receipt.installation,
+          async locate(office, thread, occurrence) {
+            expect([office, thread, occurrence]).toEqual([
+              receipt.privateOfficeId,
+              receipt.replyThreadId,
+              receipt.occurrenceId,
+            ]);
+            return {
+              peer: receipt.privatePeerId,
+              async reply(text) {
+                replies.push(text);
+              },
+            };
+          },
+        },
+      },
+      installRegisteredTick(fn) {
+        tick = fn;
+      },
+      queue: (fn) => queued.push(fn),
+      consume: async (input, run) => {
+        expect(run.recovered).toBe(false);
+        expect(run.owner.user).toBe(receipt.privatePeerId);
+        consumed.push(input.text);
+        return "finished";
+      },
+    });
+    tick();
+    tick();
+    expect(queued).toHaveLength(1);
+    await Reflect.apply(queued[0]!, undefined, [{ office: "other" }]);
+    expect(consumed).toEqual([]);
+    await Promise.all([queued[0]!(), queued[0]!()]);
+    expect(consumed).toHaveLength(1);
+    expect(consumed[0]).toContain(cmd);
+    expect(replies).toEqual(["finished"]);
+  },
+);
+
+test.each(["no confirmation", "wrong channel", "failed send", "unmatched engine"] as const)(
+  "%s cannot publish a transcript fork",
+  async (reason) => {
+    const journal = boot(async () => ({
+      instance: reason === "unmatched engine" ? "sibling" : "parent",
+      conversation: 1,
+      entryId: "s:7",
+    }));
+    const parent = journal.start(receipt)!;
+    parent.attachEngine("parent", 1);
+    await parent.captureAnswer();
+    parent.settle("answer");
+    await journal.connectOutbox(undefined).send(parent.replyId, async (_, confirm) => {
+      if (reason !== "no confirmation")
+        confirm?.({
+          channel: reason === "wrong channel" ? "other" : receipt.privateOfficeId,
+          message: "reply",
+        });
+      if (reason === "failed send") throw new Error("network");
+    });
+    expect(
+      journal.start({ ...receipt, occurrenceId: "child", replyThreadId: "reply" })!.forkPoint(),
+    ).toBeUndefined();
+  },
+);
+
+test("a fork point is available only for the confirmed reply in the admitted office, never from chat coordinates", async () => {
+  let instance = "other";
+  const first = boot(async () => ({ instance, conversation: 1, entryId: "parent-session:7" }));
+  const parent = first.start({ ...receipt, replyThreadId: null })!;
+  parent.attachEngine("parent-instance", 1);
+  await parent.captureAnswer();
+  instance = "parent-instance";
+  await parent.captureAnswer();
+  parent.settle("answer");
+  const child = (office: string, replyTo: string) =>
+    first.start({
+      ...receipt,
+      privateOfficeId: office,
+      occurrenceId: crypto.randomUUID(),
+      replyThreadId: replyTo,
+    })!;
+  expect(child(receipt.privateOfficeId, "sent").forkPoint()).toBeUndefined();
+  await first.connectOutbox(undefined).send(parent.replyId, async (_text, confirm) => {
+    confirm?.({ channel: receipt.privateOfficeId, message: "sent" });
+  });
+  expect(child("other-dm", "sent").forkPoint()).toBeUndefined();
+  expect(child(receipt.privateOfficeId, "chat-log-only").forkPoint()).toBeUndefined();
+  const admitted = child(receipt.privateOfficeId, "sent");
+  expect(admitted.forkPoint()).toEqual({
+    parentInstance: "parent-instance",
+    entryId: "parent-session:7",
+  });
+  expect(Reflect.apply(admitted.forkPoint, undefined, ["sent"])).toBeUndefined();
+  admitted.settle();
+  expect(admitted.forkPoint()).toBeUndefined();
+  first.close();
+  const next = boot();
+  expect(
+    next.start({ ...receipt, occurrenceId: "after-restart", replyThreadId: "sent" })!.forkPoint(),
+  ).toEqual({ parentInstance: "parent-instance", entryId: "parent-session:7" });
+});
+
+test("a restarted daemon reports an unobserved job as unknown without creating personal work", async () => {
+  const original = boot();
+  const parent = original.start(receipt)!;
+  const job = parent.registerJob("check inventory")!;
+  parent.settle();
+  original.close();
+  const restarted = boot();
+  expect(job.complete({ status: "exited", exitCode: 0 })).toBe(false);
+  expect(restarted.acceptCompletedJobs()).toEqual([]);
+  const messages: string[] = [];
+  await restarted
+    .connectOutbox({
+      platform: receipt.platform,
+      installation: receipt.installation,
+      async locate(office, thread) {
+        expect([office, thread]).toEqual([receipt.privateOfficeId, receipt.replyThreadId]);
+        return {
+          peer: receipt.privatePeerId,
+          reply: async (text) => {
+            messages.push(text);
+          },
+        };
+      },
+    })
+    .retry();
+  expect(messages).toEqual(["Job check inventory: Interrupted; outcome unknown"]);
+});
+
+test("a job completion uses its registered parent after foreground exit and cannot substitute another DM", () => {
+  const journal = boot();
+  const parent = journal.start(receipt)!;
+  const job = parent.registerJob("check inventory")!;
+  parent.settle();
+  const other = journal.start({
+    ...receipt,
+    privateOfficeId: "other",
+    privatePeerId: "two",
+    ownerUserId: "two",
+  })!;
+  expect(Reflect.apply(job.complete, undefined, [{ status: "exited", exitCode: 0 }, other])).toBe(
+    false,
+  );
+  expect(journal.acceptCompletedJobs()).toEqual([]);
+  expect(job.complete({ status: "exited", exitCode: 0 })).toBe(true);
+  expect(
+    Reflect.apply(journal.acceptCompletedJobs, undefined, [
+      { platform: receipt.platform, installation: "another installation" },
+    ]),
+  ).toEqual([]);
+  const [child] = journal.acceptCompletedJobs();
+  expect(child?.anchor.privateOfficeId).toBe(receipt.privateOfficeId);
+  expect(child?.anchor.ownerUserId).toBe(receipt.ownerUserId);
+  expect(child?.anchor.workId).not.toBe(parent.anchor.workId);
+  expect(job.complete({ status: "exited", exitCode: 0 })).toBe(false);
+  expect(journal.acceptCompletedJobs()).toEqual([]);
+});
+
+test("offline periodic ticks yield one original-DM notice, no catch-up work, and one future fire", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"));
+    const first = boot();
+    const work = first.start(receipt)!;
+    expect(
+      work.registerPeriodic({ text: " check  stock ", cron: "* * * * *", timezone: "UTC" }),
+    ).toBeDefined();
+    work.settle();
+    first.close();
+    vi.setSystemTime(new Date("2026-01-01T00:03:00Z"));
+    const restarted = boot();
+    expect(restarted.acceptDueFires()).toEqual([]);
+    expect(restarted.recover()).toEqual([]);
+    restarted.close();
+    const again = boot();
+    const notices: string[] = [];
+    await again
+      .connectOutbox({
+        platform: receipt.platform,
+        installation: receipt.installation,
+        async locate(office, thread, occurrence) {
+          expect([office, thread, occurrence]).toEqual([
+            receipt.privateOfficeId,
+            receipt.replyThreadId,
+            receipt.occurrenceId,
+          ]);
+          return {
+            peer: receipt.privatePeerId,
+            reply: async (text) => {
+              notices.push(text);
+            },
+          };
+        },
+      })
+      .retry();
+    expect(notices).toEqual([
+      "Missed 3 runs of check stock while offline; next run at 2026-01-01T00:04:00.000Z",
+    ]);
+    vi.setSystemTime(new Date("2026-01-01T00:04:00Z"));
+    const fires = again.acceptDueFires();
+    expect(fires).toHaveLength(1);
+    expect(fires[0]!.start()?.registeredInput()?.text).toBe(" check  stock ");
+    expect(again.acceptDueFires()).toEqual([]);
+    vi.setSystemTime(new Date("2026-01-01T00:05:00Z"));
+    expect(again.acceptDueFires()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(["queued", "started", "settled"] as const)(
+  "restart reports the persisted %s schedule fire only in its original DM",
+  async (phase) => {
+    const due = new Date(Date.now() - 1000).toISOString();
+    const first = boot();
+    const work = first.start(receipt)!;
+    const registration = work.registerOnce({
+      text: "  check  \n inventory " + "x".repeat(70),
+      at: due,
+    });
+    expect(registration?.label).toBe("check inventory " + "x".repeat(44));
+    work.settle();
+    expect(
+      Reflect.apply(first.acceptDueFires, undefined, [
+        { platform: receipt.platform, installation: "another installation" },
+      ]),
+    ).toEqual([]);
+    const [fire] = first.acceptDueFires();
+    expect(fire).toBeDefined();
+    if (phase !== "queued") {
+      const turn = fire!.start();
+      expect(turn).toBeDefined();
+      if (phase === "settled") expect(turn!.settle()).toBe(true);
+    }
+    first.close();
+    const next = boot();
+    expect(next.acceptDueFires()).toEqual([]);
+    expect(next.recover()).toEqual([]);
+    const delivered: string[] = [];
+    await next
+      .connectOutbox({
+        platform: receipt.platform,
+        installation: receipt.installation,
+        async locate(office, thread) {
+          expect([office, thread]).toEqual([receipt.privateOfficeId, receipt.replyThreadId]);
+          return {
+            peer: receipt.privatePeerId,
+            reply: async (text) => {
+              delivered.push(text);
+            },
+          };
+        },
+      })
+      .retry();
+    if (phase === "settled") expect(delivered).toEqual([]);
+    else {
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toContain(registration!.label);
+      expect(delivered[0]).toContain(due);
+      expect(delivered[0]).toContain(
+        phase === "queued" ? "Missed after restart; did not start" : "Interrupted; outcome unknown",
+      );
+    }
+  },
+);
+
 test.each(
   [false, true].flatMap((recovered) =>
     ["dm-a", "dm-b"].map((secondOffice) => ({ recovered, secondOffice })),
@@ -176,6 +487,23 @@ test.each(
     }
   },
 );
+
+test("an ambiguous personal operation cannot dispatch again after restart or grant rotation", () => {
+  const first = boot();
+  const work = first.start(receipt)!;
+  const original = work.stagePersonalOperation(17, "example.read", "generation-one", "{}");
+  expect(original?.claim()).toBe(true);
+  expect(original?.claim()).toBe(false);
+  first.close();
+  const [resumed] = boot().recover();
+  expect(
+    resumed!.stagePersonalOperation(17, "example.read", "generation-one", "{}")?.claim(),
+  ).not.toBe(true);
+  expect(
+    resumed!.stagePersonalOperation(17, "example.read", "generation-two", "{}")?.claim(),
+  ).not.toBe(true);
+  expect(original?.acknowledge()).toBe(false);
+});
 
 test("replacing a pinned office root invalidates its projection before launch", async () => {
   const work = boot().start(receipt)!;

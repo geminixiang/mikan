@@ -26,6 +26,7 @@ interface LiveSource<H> {
         user: string;
         peer: string | null;
         origin: string;
+        click?: Readonly<{ channel: string; message: string; actionId: string; value: string }>;
         kind: string;
       }>
     | undefined;
@@ -35,9 +36,14 @@ interface LiveSource<H> {
         materialize(): Promise<ReceiptInput["attachments"]>;
         thread: string | null;
         reply(text: string): Promise<void>;
+        replyWithButton?(
+          text: string,
+          button: Readonly<{ actionId: string; value: string }>,
+        ): Promise<Readonly<{ channel: string; message: string }>>;
       }
     | undefined;
 }
+export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
 import type { BoundSessionStorage } from "../office/types.js";
 import type { OfficeView, WorkspaceProjection } from "../office/scope.js";
 export interface ReceiptRun {
@@ -52,6 +58,7 @@ export interface ReceiptRun {
   workspaceProjection(): WorkspaceProjection;
   readonly owner: Person;
   readonly recovered: boolean;
+  issueButton?(text: string, actionId: string): Promise<void>;
   retire(): void;
   claim(task: number, digest: string): string;
   acknowledge(task: number, digest: string): boolean;
@@ -65,6 +72,7 @@ export interface ReceiptRun {
   readonly occurrence: string;
   readonly workId: string;
   readonly sessionInstanceId: string;
+  forkPoint(): Readonly<{ parentInstance: string; entryId: string }> | undefined;
   current(): boolean;
 }
 export interface LiveReceiptOptions<H, C> {
@@ -75,6 +83,7 @@ export interface LiveReceiptOptions<H, C> {
   persistenceFor(cause: C): Readonly<{ encodeCause(): string }>;
   causeOwner(cause: C): Person | undefined;
   recoveryFor?(record: BoundHostRecord): { restoreCause(): C };
+  installRegisteredTick?(tick: () => void): void;
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
@@ -130,7 +139,28 @@ export interface SessionStateOptions {
   trustModel: PlatformTrustModel;
 }
 
-export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
+export interface ConversationRuntimeOptions extends Omit<
+  CommandServices,
+  "runtime" | "openDesktop"
+> {
+  provisioner?: CreateRunnerOptions["provisioner"];
+  openDesktop?(
+    target: Pick<ActorContext, "projection" | "address">,
+  ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
+  githubCapabilities?: ReadonlySet<string>;
+  startupTranscripts?: () => AsyncIterable<{
+    address: OfficeAddress;
+    sessionKey: string;
+    requestId: string;
+    id: string;
+    pin: object;
+    current(): Promise<boolean>;
+  }>;
+  slackStartup?: {
+    bind: BindNoticeTarget;
+    install(ready: () => Promise<void>): void;
+    admit(id: string, offer: () => QueueOutcome): QueueOutcome;
+  };
   notices?: {
     connect(
       lookup: NoticeLookup,
@@ -139,6 +169,7 @@ export interface ConversationRuntimeOptions extends Omit<CommandServices, "runti
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
+  personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: MikanModels;
   eventScheduler?: () => EventScheduleSink | undefined;
   backgroundJobs?: BackgroundJobSink;
@@ -215,6 +246,7 @@ export interface ConversationMessage {
   requestId?: string;
   personal?: PersonalRun;
   taskFence?: TaskFence;
+  transcriptPin?: object;
   turnEntry?: TurnEntry;
 }
 
@@ -317,11 +349,6 @@ export interface HandleCompactCommandOptions {
   instructions?: string;
 }
 
-export interface HandleNewCommandOptions {
-  bot: MessagingBot;
-  message: ConversationMessage;
-}
-
 export interface MessagingEventHandler {
   isRunning(address: OfficeAddress, sessionKey: string): boolean;
   getRunningSessions(): RunningSession[];
@@ -337,7 +364,6 @@ export interface MessagingEventHandler {
     replyThreadTs?: string,
   ): Promise<void>;
   forceStop(address: OfficeAddress, sessionKey: string): void;
-  handleNewCommand(options: HandleNewCommandOptions): Promise<void>;
 }
 
 export interface ActorContext {

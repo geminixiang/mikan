@@ -36,7 +36,6 @@ function fakeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(async () => {}),
     handleStop: vi.fn(async () => {}),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(async () => {}),
   };
 }
 

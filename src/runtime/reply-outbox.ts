@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
+type Confirm = (ref: { channel: string; message: string }) => void;
+type Reply = (text: string, confirm?: Confirm) => Promise<void>;
 interface DestinationLookup {
   platform: string;
   installation: string;
@@ -7,7 +9,7 @@ interface DestinationLookup {
     office: string,
     thread: string | null,
     occurrence: string,
-  ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
+  ): Promise<{ peer: string; reply: Reply } | undefined>;
 }
 interface OutboundReply {
   platform: string;
@@ -99,7 +101,7 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
     };
   };
 }
-export function openReplyOutbox(db: DatabaseSync) {
+export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => void) => void) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
   );
@@ -124,7 +126,7 @@ export function openReplyOutbox(db: DatabaseSync) {
         timers.add(timer);
         timer.unref();
       }
-      async function send(id: string, reply?: (text: string) => Promise<void>) {
+      async function send(id: string, reply?: Reply) {
         if (closed || sending.has(id)) return;
         const row = db.prepare("SELECT * FROM replies WHERE id=?").get(id);
         if (!row || typeof row.text !== "string") return;
@@ -147,8 +149,27 @@ export function openReplyOutbox(db: DatabaseSync) {
             }
           }
           if (closed) return;
-          await reply(row.text);
-          if (!closed) db.prepare("DELETE FROM replies WHERE id=?").run(id);
+          let confirmed: string | undefined,
+            seen = false;
+          await reply(row.text, (ref) => {
+            confirmed =
+              !seen &&
+              ref.channel === row.office &&
+              typeof ref.message === "string" &&
+              ref.message.trim()
+                ? ref.message
+                : undefined;
+            seen = true;
+          });
+          if (!closed)
+            transaction(() => {
+              if (confirmed)
+                db.prepare(
+                  "UPDATE reply_forks SET message=? WHERE outbox=? AND message IS NULL",
+                ).run(confirmed, id);
+              else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
+              db.prepare("DELETE FROM replies WHERE id=?").run(id);
+            });
         } catch {
           retryLater();
         } finally {

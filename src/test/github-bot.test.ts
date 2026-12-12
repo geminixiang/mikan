@@ -51,7 +51,6 @@ function makeHandler(runningKeys: string[] = []): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 

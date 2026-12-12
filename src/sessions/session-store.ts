@@ -59,6 +59,7 @@ import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harne
 import * as log from "../log.js";
 import { compactionSummaryOf, wrapCompactionSummary } from "./compaction-summary.js";
 import { isThreadSessionKey } from "./session-key.js";
+import { continuedRunId } from "../harness/continued-run.js";
 import { interruptedSubmissionTask, ownsInvocationTask } from "./interrupted-submission.js";
 import { SlotPool } from "./slot-pool.js";
 import { errorMessage, isRecord, toJsonValue } from "../unknown-values.js";
@@ -130,6 +131,10 @@ export function personalToolInvocations() {
       const call = executing.getStore();
       if (!call?.open) throw new Error("No live tool invocation");
       call.cleanup.add(close);
+    },
+    currentTask() {
+      const call = executing.getStore();
+      return call?.open ? call.api.taskId : undefined;
     },
     currentOccurrence() {
       const call = executing.getStore();
@@ -287,8 +292,10 @@ export const MAX_OWNED_CONVERSATIONS = 4;
 
 interface PlannedContinuation {
   unbound: Set<ConversationId>;
-  started: Promise<void>;
-  start: () => void;
+  pins: readonly TranscriptPin[] | undefined;
+  finishing: boolean;
+  started: Promise<boolean>;
+  start: (resumed: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -343,7 +350,10 @@ class OfficeStorage {
     return storage;
   }
 
-  async planContinuation(continues: (id: ConversationId) => boolean): Promise<ConversationId[]> {
+  async planContinuation(
+    continues: (id: ConversationId) => boolean,
+    pins?: readonly TranscriptPin[],
+  ): Promise<ConversationId[]> {
     const unfinished = await this.unfinishedWork();
     const sessions = new Set(unfinished.map((task) => task.conversationId).filter(continues));
     const kept = new Set(sessions);
@@ -358,12 +368,19 @@ class OfficeStorage {
     await this.abortUnfinishedWork((id) => !kept.has(id));
     if (sessions.size === 0) return [];
     this.refs += 1;
-    let start!: () => void;
-    const started = new Promise<void>((resolve) => {
+    let start!: (resumed: boolean) => void;
+    const started = new Promise<boolean>((resolve) => {
       start = resolve;
     });
     const timer = setTimeout(() => void this.startContinuation(), CONTINUATION_BIND_TIMEOUT_MS);
-    this.continuation = { unbound: new Set(sessions), started, start, timer };
+    this.continuation = {
+      unbound: new Set(sessions),
+      pins,
+      finishing: false,
+      started,
+      start,
+      timer,
+    };
     return [...sessions];
   }
 
@@ -392,35 +409,53 @@ class OfficeStorage {
     }
   }
 
-  async continueConversation(id: ConversationId): Promise<void> {
+  async continueConversation(id: ConversationId, pin?: TranscriptPin): Promise<boolean> {
     const planned = this.continuation;
     if (!planned) {
+      if (pin) return false;
       this.harness.resume();
-      return;
+      return true;
     }
-    planned.unbound.delete(id);
-    if (planned.unbound.size === 0) await this.startContinuation();
-    await planned.started;
+    if (pin && !planned.pins?.includes(pin)) return false;
+    if (!planned.finishing) {
+      planned.unbound.delete(id);
+      if (!planned.unbound.size) await this.startContinuation();
+    }
+    return planned.started;
   }
-
-  whenContinued(): Promise<void> {
-    return this.continuation?.started ?? Promise.resolve();
+  async whenContinued(): Promise<void> {
+    await this.continuation?.started;
   }
-
   private async startContinuation(): Promise<void> {
     const planned = this.continuation;
-    if (!planned) return;
-    this.continuation = undefined;
+    if (!planned || planned.finishing) return;
+    planned.finishing = true;
     clearTimeout(planned.timer);
-    if (planned.unbound.size > 0) {
-      log.logWarning(
-        `Aborting ${planned.unbound.size} interrupted runs that were not continued in time`,
-      );
-      await this.abortUnfinishedWork((id) => planned.unbound.has(id));
+    let resumed = false;
+    try {
+      if (planned.pins) {
+        const pins = planned.pins;
+        if (planned.unbound.size) return;
+        resumed = await this.harness.commit(async (tx) => {
+          for (const pin of pins) if (!(await matchesTranscriptPin(tx, pin))) return false;
+          this.harness.resume();
+          return true;
+        }, context);
+      } else {
+        if (planned.unbound.size) {
+          log.logWarning(
+            `Aborting ${planned.unbound.size} interrupted runs that were not continued in time`,
+          );
+          await this.abortUnfinishedWork((id) => planned.unbound.has(id));
+        }
+        this.harness.resume();
+        resumed = true;
+      }
+    } finally {
+      this.continuation = undefined;
+      planned.start(resumed);
+      await this.release();
     }
-    this.harness.resume();
-    planned.start();
-    await this.release();
   }
 
   private static async open(path: string | null, backend: Storage): Promise<OfficeStorage> {
@@ -839,7 +874,12 @@ async function withOfficeStorage<T>(
   }
 }
 
+interface RegisteredFork {
+  readonly parentInstance: string;
+  readonly entryId: string;
+}
 const sessionFiles = new AsyncLocalStorage<{
+  forkPoint?: () => RegisteredFork | undefined;
   handle: BoundSessionStorage;
   existing: (resetKey?: string, key?: string, work?: string) => string | undefined;
   resetClaimed: boolean;
@@ -848,8 +888,9 @@ export function installSessionStorage<T>(
   handle: BoundSessionStorage,
   existing: (resetKey?: string, key?: string, work?: string) => string | undefined,
   execute: () => T,
+  forkPoint?: () => RegisteredFork | undefined,
 ): T {
-  return sessionFiles.run({ handle, existing, resetClaimed: false }, execute);
+  return sessionFiles.run({ handle, existing, resetClaimed: false, forkPoint }, execute);
 }
 function sessionDatabase(
   handle: BoundSessionStorage,
@@ -863,6 +904,107 @@ function sessionDatabase(
   return active.existing(resetKey, key, work);
 }
 
+interface TranscriptPin {
+  storage: OfficeStorage;
+  sessionKey: string;
+  instance: string;
+  conversation: ConversationId;
+  task: TaskId;
+}
+const transcriptPins = new WeakMap<object, TranscriptPin>();
+async function pinnedTask(tx: Tx, conversation: ConversationId) {
+  const { run } = await tx.doc(LiveDoc, conversation);
+  if (!run) return;
+  const task = await tx.task(run.taskId);
+  if (
+    task &&
+    task.conversationId === conversation &&
+    !task.owner &&
+    !task.background &&
+    !task.abortRequested &&
+    task.state.status !== "terminal" &&
+    task.state.status !== "completing"
+  )
+    return task.id;
+  return undefined;
+}
+async function matchesTranscriptPin(tx: Tx, pin: TranscriptPin) {
+  const record = (await tx.doc(SessionIndexDoc)).sessions[pin.sessionKey];
+  return (
+    record?.conversationId === pin.conversation &&
+    (record.instanceId ?? record.id) === pin.instance &&
+    (await pinnedTask(tx, pin.conversation)) === pin.task
+  );
+}
+function currentPin(pin: TranscriptPin) {
+  return pin.storage.harness.commit((tx) => matchesTranscriptPin(tx, pin), context);
+}
+export function interruptedTranscripts(lookup: (ref: object) => Office | undefined) {
+  return async function* read(ref: object) {
+    if (arguments.length !== 1) return;
+    const office = lookup(ref);
+    if (
+      !office ||
+      !existsSync(office.sessionsPath) ||
+      Date.now() - lastWriteMs(office.sessionsPath) > CONTINUATION_WINDOW_MS
+    )
+      return;
+    const storage = await OfficeStorage.acquire(office.sessionsPath, true);
+    try {
+      const pins = await storage.harness.commit(async (tx) => {
+        const snapshot: TranscriptPin[] = [];
+        for (const [sessionKey, record] of Object.entries(
+          (await tx.doc(SessionIndexDoc)).sessions,
+        )) {
+          const conversation = record.conversationId as ConversationId,
+            task = await pinnedTask(tx, conversation);
+          if (task)
+            snapshot.push({
+              storage,
+              sessionKey,
+              instance: record.instanceId ?? record.id,
+              conversation,
+              task,
+            });
+        }
+        return snapshot;
+      }, context);
+      if (!pins.length) return;
+      const ids = new Set(pins.map((p) => p.conversation));
+      const planned = await storage.planContinuation((id) => ids.has(id), pins);
+      for (const facts of pins) {
+        if (!planned.includes(facts.conversation)) continue;
+        const pin = Object.freeze({});
+        transcriptPins.set(pin, facts);
+        const { sessionKey, instance, conversation, task } = facts;
+        yield {
+          address: Object.freeze({ ...office.address }),
+          sessionKey,
+          id: continuedRunId(sessionKey),
+          requestId: JSON.stringify([
+            "slack-startup",
+            office.key,
+            sessionKey,
+            instance,
+            conversation,
+            task,
+          ]),
+          pin,
+          current: async () => {
+            const active = await OfficeStorage.acquire(office.sessionsPath, true);
+            try {
+              return active === storage && (await currentPin(facts));
+            } finally {
+              await active.release();
+            }
+          },
+        };
+      }
+    } finally {
+      await storage.release();
+    }
+  };
+}
 export class SessionStore implements SessionInspection {
   private mcp: McpToolsResult | undefined;
   private mutationTail: Promise<void> = Promise.resolve();
@@ -911,6 +1053,67 @@ export class SessionStore implements SessionInspection {
       if (!session) return undefined;
       return toSessionEntries(await readRecords(session.conversation), session.record.id);
     });
+  }
+
+  static async forkRegistered(handle: BoundSessionStorage, key: string, point: RegisteredFork) {
+    if (!key || !point) throw new Error("Missing admitted fork");
+    const { parentInstance, entryId } = point;
+    function current() {
+      const path = sessionDatabase(handle, undefined, key);
+      const registered = sessionFiles.getStore()?.forkPoint?.();
+      if (
+        !registered ||
+        registered.parentInstance !== parentInstance ||
+        registered.entryId !== entryId
+      )
+        throw new Error("Foreign transcript fork");
+      return path;
+    }
+    const path = current();
+    if (!path) return false;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      const index = await storage.index();
+      if (Object.hasOwn(index, key)) return false;
+      const parents = Object.entries(index).filter(
+        ([, record]) => (record.instanceId ?? record.id) === parentInstance,
+      );
+      if (parents.length !== 1) return false;
+      const [parentKey, parent] = parents[0]!;
+      const conversation = await storage.harness.conversation(
+        parent.conversationId as ConversationId,
+        context,
+      );
+      if (!conversation) return false;
+      const at = (await readRecords(conversation)).find(
+        (record) => `${parent.id}:${record.id}` === entryId,
+      )?.id;
+      if (at === undefined) return false;
+      current();
+      await conversation.fork(
+        at,
+        {
+          ownership: { kind: "ownerless" },
+          init: async (tx, conversationId) => {
+            const { sessions } = await tx.doc(SessionIndexDoc);
+            const original = sessions[parentKey];
+            current();
+            if (
+              !original ||
+              original.conversationId !== parent.conversationId ||
+              (original.instanceId ?? original.id) !== parentInstance ||
+              Object.hasOwn(sessions, key)
+            )
+              throw new Error("Transcript fork changed");
+            sessions[key] = { conversationId, id: randomUUID(), createdAt: Date.now() };
+          },
+        },
+        context,
+      );
+      return true;
+    } finally {
+      await storage.release();
+    }
   }
 
   static async forkRun(
@@ -986,6 +1189,31 @@ export class SessionStore implements SessionInspection {
     try {
       sessionDatabase(handle);
       await run();
+    } finally {
+      await storage.release();
+    }
+  }
+
+  static async settledAnswer(handle: BoundSessionStorage, key: string, work: string) {
+    const path = sessionDatabase(handle, undefined, key, work);
+    if (!path) return undefined;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      sessionDatabase(handle, undefined, key, work);
+      const pin = await storage.harness.commit(async (tx) => {
+        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
+        if (!record) return undefined;
+        const conversation = record.conversationId as ConversationId;
+        const submitted = await tx.submissionByRequest(conversation, work);
+        if (submitted?.type !== "input" || submitted.status !== "done") return undefined;
+        return {
+          instance: record.instanceId ?? record.id,
+          conversation,
+          entryId: `${record.id}:${submitted.answer}`,
+        };
+      }, context);
+      sessionDatabase(handle, undefined, key, work);
+      return pin;
     } finally {
       await storage.release();
     }
@@ -1218,9 +1446,23 @@ export class SessionStore implements SessionInspection {
     return this.mcp?.servers ?? [];
   }
 
-  async continueInterruptedRun(): Promise<boolean> {
+  async continueInterruptedRun(pin?: object): Promise<boolean> {
+    if (pin !== undefined) {
+      const expected = transcriptPins.get(pin);
+      if (
+        !expected ||
+        expected.storage !== this.storage ||
+        expected.conversation !== this.conversation.id ||
+        !(await currentPin(expected))
+      )
+        return false;
+      transcriptPins.delete(pin);
+      if (!(await this.storage.continueConversation(this.conversation.id, expected))) return false;
+      await this.conversation.waitForIdle(context);
+      return true;
+    }
     const live = await this.storage.harness.snapshot(LiveDoc, this.conversation.id, context);
-    await this.storage.continueConversation(this.conversation.id);
+    if (!(await this.storage.continueConversation(this.conversation.id))) return false;
     if (live?.run === undefined) return false;
     await this.conversation.waitForIdle(context);
     return true;

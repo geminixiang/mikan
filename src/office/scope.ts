@@ -16,6 +16,7 @@ type InstallStorage = <T>(
   handle: BoundSessionStorage,
   existingDatabase: (resetKey?: string, key?: string, work?: string) => string | undefined,
   execute: () => T,
+  forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined,
 ) => T;
 
 declare const projectionBrand: unique symbol;
@@ -29,6 +30,7 @@ export interface OfficeScope {
 }
 
 interface OfficeFacts {
+  forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined;
   installation?: string;
   office: OfficeAddress;
   kind?: ConversationKind;
@@ -61,14 +63,15 @@ export function storedOfficeRecords(
     connectOfficeRecords(lookup, { stateDir, install, workspace, snapshots });
 }
 
+interface StorageBinding {
+  stateDir: string;
+  install: InstallStorage;
+  workspace?: Workspace;
+  snapshots?: Snapshots;
+}
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
-  storage?: {
-    stateDir: string;
-    install: InstallStorage;
-    workspace?: Workspace;
-    snapshots?: Snapshots;
-  },
+  storage?: StorageBinding,
 ) {
   return async function withRecord<T>(
     record: RecordHandle,
@@ -95,6 +98,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
         current.office.conversationId !== address.conversationId
       )
         throw new Error("Office operation is outside the admitted work");
+      return current;
     }
     const root = storage && pinSessionRoot(storage.stateDir, address);
     let captured: Awaited<ReturnType<Snapshots["capture"]>> | undefined;
@@ -148,6 +152,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
               return root.existingDatabase(resetKey !== undefined);
             },
             run,
+            () => check(0).forkPoint?.(),
           )
         : run());
     } finally {

@@ -64,7 +64,6 @@ function makeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -82,7 +81,6 @@ function makeHandlerWithRunningKeys(runningKeys: string[]): MessagingEventHandle
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -279,6 +277,36 @@ describe("TelegramMessagingBot verified intake", () => {
     return probe.commits.length === 1;
   }
 
+  test("only the verified owner tap on the confirmed Telegram message starts the pending operation", async () => {
+    const probe = receiptProbe(workingDir, true);
+    const chat = privateChat(42);
+    const msg = makeMessage({ chat, text: "issue" });
+    const send = vi.fn().mockResolvedValue(makeMessage({ chat, message_id: 500 }));
+    const { client, bot } = await startBot(
+      makeHandler(),
+      createWorkspace({ root: workingDir, stateDir: workingDir }),
+      { sendMessage: send, answerCallbackQuery: async () => true },
+      { connect: probe.connect, observed: () => {} },
+    );
+    try {
+      await client.deliverMessage(msg);
+      await probe.commits.shift()!();
+      expect(send).toHaveBeenCalledOnce();
+      const keyboard: InlineKeyboardMarkup = send.mock.calls[0]![2].reply_markup;
+      const tap = tapOn(chat, keyboard, 0, msg.from!);
+      await client.deliverCallbackQuery({ ...tap, from: { ...msg.from!, id: 43 } });
+      await client.deliverCallbackQuery({ ...tap, message: { ...tap.message!, message_id: 501 } });
+      expect(probe.commits).toHaveLength(0);
+      await client.deliverCallbackQuery(tap);
+      expect(probe.commits).toHaveLength(1);
+      await probe.commits.shift()!();
+      await client.deliverCallbackQuery({ ...tap, id: "distinct-click" });
+      expect(probe.commits).toHaveLength(0);
+      expect(probe.runs).toEqual(["issue", "approve"]);
+    } finally {
+      await bot.stop();
+    }
+  });
   test("the sender's own private chat is an admitted personal cause", async () => {
     expect(await admitted(makeMessage({ chat: privateChat(42) }))).toBe(true);
   });
@@ -327,7 +355,6 @@ describe("TelegramMessagingBot /new routing", () => {
 
     await client.deliverCommand("new", makeMessage({ chat, text: "/new" }));
 
-    expect(handler.handleNewCommand).not.toHaveBeenCalled();
     expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(probe.commits).toHaveLength(conversationKind === "direct" ? 1 : 0);
     if (conversationKind === "shared") expect(observed).toHaveBeenCalledWith("123", "123:100");

@@ -53,7 +53,6 @@ function makeHandler(): MessagingEventHandler {
     handleEvent: vi.fn(),
     handleStop: vi.fn(),
     forceStop: vi.fn(),
-    handleNewCommand: vi.fn(),
   };
 }
 
@@ -1716,7 +1715,6 @@ describe("SlackMessagingBot backfill", () => {
       expect(readLogEntries(workspace, "listed")).toMatchObject([{ text: "/pi-auto-reply on" }]);
       expect(capabilities).toEqual([["appendFetched"]]);
       expect(handler.handleEvent).not.toHaveBeenCalled();
-      expect(handler.handleNewCommand).not.toHaveBeenCalled();
       expect(
         existsSync(
           join(workspace.office(createOfficeAddress("slack", "listed")).stateDir, "receipts.jsonl"),

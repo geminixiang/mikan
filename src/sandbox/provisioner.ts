@@ -35,6 +35,8 @@ import type {
 } from "./types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
 import type { DockerExecFile } from "./types.js";
+import { materializeWorkspace } from "../office/scope.js";
+import { jobLease } from "./job-lease.js";
 import { containerEngine } from "./engine.js";
 
 export class DockerContainerManager {
@@ -73,6 +75,40 @@ export class DockerContainerManager {
 
   private run(args: string[]): Promise<{ stdout: string }> {
     return this.execFileImpl(this.engine, args);
+  }
+
+  projectedJobs(
+    projection: Parameters<typeof materializeWorkspace>[0],
+    registration: Pick<Parameters<typeof jobLease>[0], "work" | "currentWork" | "register">,
+  ) {
+    return jobLease({
+      ...registration,
+      engine: (args) => this.run([...args]),
+      createFromProjection: (command) => {
+        const plan = materializeWorkspace(projection);
+        const cwd = plan.mounts[0]!.target;
+        return this.run([
+          "create",
+          "--network",
+          "none",
+          "--cap-drop",
+          "ALL",
+          "--security-opt",
+          "no-new-privileges",
+          "--pids-limit",
+          "1024",
+          ...this.resourceLimitArgs(this.limits),
+          ...this.mountArgs([...plan.mounts]),
+          "--workdir",
+          cwd,
+          "--entrypoint",
+          "sh",
+          this.image,
+          "-c",
+          command,
+        ]);
+      },
+    });
   }
 
   static containerName(containerKey: string): string {

@@ -24,6 +24,7 @@ export type EdgeFacts = Readonly<{
   user: string;
   peer: string | null;
   kind: ConversationKind;
+  click?: Readonly<{ channel: string; message: string; actionId: string; value: string }>;
   occurrence: string;
   origin: "own_message" | "owner_action" | "platform_action" | "history" | "app";
 }>;

@@ -1,3 +1,7 @@
+import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { canonicalActionInput } from "./personal-action-input.js";
+import { pinnedActionInputs } from "./pinned-action-inputs.js";
+import { randomBytes } from "node:crypto";
 import type { LiveReceiptOptions, ReceiptRun, ReceiptInput } from "./types.js";
 import type { Person } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
@@ -6,6 +10,7 @@ type Journal = ReturnType<typeof startTurnJournal>;
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 
 interface ActiveReceipt {
+  work: Work;
   journal: Journal;
   cleanup: Set<() => Promise<void>>;
 }
@@ -83,11 +88,275 @@ export function privateReceiptSelections<Result>(
   });
 }
 
+interface SelectedActions {
+  labels: readonly string[];
+  boundActions: readonly {
+    label: string;
+    grantGeneration: string;
+    invoke(effect: object): Promise<{ outcome: string; text: string }>;
+  }[];
+}
+interface PersonalInvocation extends CurrentEngineInvocation {
+  currentTask(): number | undefined;
+  wrap(tool: ToolRegistration): ToolRegistration;
+}
+function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegistration[] {
+  const send = run.issueButton;
+  if (!send) return [];
+  return [
+    engine.wrap({
+      name: "owner_button",
+      description:
+        "Post a one-use confirmation button in this DM. A verified tap starts the named action.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", minLength: 1 },
+          actionId: { type: "string", pattern: "^[A-Za-z0-9_-]{1,24}$" },
+        },
+        required: ["text", "actionId"],
+        additionalProperties: false,
+      },
+      execute: async (args) => {
+        const task = engine.currentTask(),
+          proof = await engine.proof();
+        if (
+          task === undefined ||
+          !proof ||
+          proof.occurrence !== engine.currentOccurrence() ||
+          proof.workId !== run.workId ||
+          !issued.has(run) ||
+          !run.engineMatches(proof.instance, proof.conversation)
+        )
+          throw new Error("No active owner button admission");
+        if (
+          !args ||
+          typeof args !== "object" ||
+          Reflect.ownKeys(args).length !== 2 ||
+          !("text" in args) ||
+          typeof args.text !== "string" ||
+          !args.text ||
+          !("actionId" in args) ||
+          typeof args.actionId !== "string" ||
+          !/^[A-Za-z0-9_-]{1,24}$/.test(args.actionId)
+        )
+          throw new Error("Invalid owner button");
+        const digest = JSON.stringify(["owner-button", args.text, args.actionId]);
+        if (run.claim(task, digest) !== "claimed")
+          throw new Error("Prior button issuance not repeated");
+        await send(args.text, args.actionId);
+        if (!run.acknowledge(task, digest)) throw new Error("Button issuance outcome unknown");
+        return { output: [{ type: "text", text: "Confirmation sent" }], details: undefined };
+      },
+    }),
+  ];
+}
+type OpenJobs = (
+  projection: ReturnType<ReceiptRun["workspaceProjection"]>,
+  registration: {
+    work: object;
+    currentWork(): Promise<object | undefined>;
+    register: Work["registerJob"];
+  },
+) => { lease: { startJob(command: string): Promise<{ signal(action: "stop"): Promise<void> }> } };
+function registeredWorkTools(
+  run: ReceiptRun,
+  work: Work,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+): ToolRegistration[] {
+  const handles = new Map<string, { signal(action: "stop"): Promise<void> }>();
+  async function currentWork() {
+    const p = await engine.proof();
+    return p &&
+      issued.get(run)?.work === work &&
+      work.current() &&
+      p.occurrence === engine.currentOccurrence() &&
+      p.workId === run.workId &&
+      run.engineMatches(p.instance, p.conversation)
+      ? run
+      : undefined;
+  }
+  function tool(
+    name: string,
+    fields: readonly string[],
+    execute: (args: Record<string, string>) => Promise<string>,
+  ): ToolRegistration {
+    return engine.wrap({
+      name,
+      description: name.replaceAll("_", " "),
+      parameters: {
+        type: "object",
+        properties: Object.fromEntries(fields.map((f) => [f, { type: "string", minLength: 1 }])),
+        required: [...fields],
+        additionalProperties: false,
+      },
+      execute: async (args) => {
+        const task = engine.currentTask();
+        if (task === undefined || !(await currentWork()) || engine.currentTask() !== task)
+          throw new Error("No active registered work");
+        if (!args || typeof args !== "object" || Reflect.ownKeys(args).length !== fields.length)
+          throw new Error("Invalid arguments");
+        const values: Record<string, string> = {};
+        for (const field of fields) {
+          const value = Object.getOwnPropertyDescriptor(args, field)?.value;
+          if (typeof value !== "string" || !value.trim()) throw new Error("Invalid argument");
+          values[field] = value;
+        }
+        const digest = JSON.stringify([name, values]);
+        if (run.claim(task, digest) !== "claimed")
+          throw new Error("Prior registration not repeated");
+        const text = await execute(values);
+        if (!run.acknowledge(task, digest)) throw new Error("Registration outcome unknown");
+        return { output: [{ type: "text", text }], details: undefined };
+      },
+    });
+  }
+  const tools = [
+    tool("schedule_periodic", ["text", "cron", "timezone"], async ({ text, cron, timezone }) => {
+      if (!work.registerPeriodic({ text: text!, cron: cron!, timezone: timezone! }))
+        throw new Error("Periodic registration refused");
+      return "Scheduled";
+    }),
+    tool("schedule_once", ["text", "at"], async ({ text, at }) => {
+      if (!work.registerOnce({ text: text!, at: at! }))
+        throw new Error("Schedule registration refused");
+      return "Scheduled";
+    }),
+  ];
+  if (openJobs)
+    tools.push(
+      tool("start_job", ["command"], async ({ command }) => {
+        const handle = await work.withOffice((scope) =>
+          openJobs(scope.workspaceProjection(), {
+            work: run,
+            currentWork,
+            register: work.registerJob,
+          }).lease.startJob(command!),
+        );
+        const ref = randomBytes(18).toString("base64url");
+        handles.set(ref, handle);
+        return ref;
+      }),
+      tool("stop_job", ["handle"], async ({ handle }) => {
+        const job = handles.get(handle!);
+        if (!job) throw new Error("Unknown job handle");
+        await job.signal("stop");
+        return "Stop requested";
+      }),
+    );
+  return tools;
+}
+interface PersonalEffect {
+  run: ReceiptRun;
+  action: string;
+  generation: string;
+  input: NonNullable<ReturnType<typeof canonicalActionInput>>;
+  signal?: AbortSignal;
+  current(): boolean;
+  claim(): boolean;
+}
+export function personalActionKernel(
+  journal: Journal,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+) {
+  const selections = privateReceiptSelections<SelectedActions>(journal, engine);
+  const effects = new WeakMap<object, PersonalEffect>();
+  return {
+    installPrivateSelection: selections.installPrivateSelection,
+    readEffectGeneration(effect: object) {
+      const entry = effects.get(effect);
+      return entry?.current() ? entry.generation : undefined;
+    },
+    claimEffect(effect: object, work: object, action: string, version: string) {
+      const e = effects.get(effect);
+      return e &&
+        e.run === work &&
+        e.action === action &&
+        e.generation === version &&
+        e.current() &&
+        e.claim()
+        ? { input: e.input, signal: e.signal }
+        : undefined;
+    },
+    tools(run: ReceiptRun): readonly ToolRegistration[] {
+      const admission = issued.get(run);
+      if (!admission || admission.journal !== journal || !run.current()) return [];
+      return Object.freeze(
+        ownerButtonTool(run, engine).concat(
+          registeredWorkTools(run, admission.work, engine, openJobs),
+          Object.entries(pinnedActionInputs).map(([id, parameters]) =>
+            engine.wrap({
+              name: "personal_" + id.replaceAll(".", "_"),
+              description: "description" in parameters ? parameters.description : id,
+              parameters,
+              execute: async (args, _api, { abortSignal: signal }) => {
+                const denied = {
+                  output: [{ type: "text" as const, text: "Personal action unavailable" }],
+                  details: undefined,
+                };
+                const input = canonicalActionInput(id, args);
+                const occurrence = engine.currentOccurrence(),
+                  task = engine.currentTask();
+                const current = () =>
+                  !signal?.aborted &&
+                  issued.get(run) === admission &&
+                  run.current() &&
+                  engine.currentOccurrence() === occurrence &&
+                  engine.currentTask() === task;
+                if (!input || !occurrence || task === undefined || !current()) return denied;
+                const selected = await selections.select(run);
+                const matches = selected.boundActions.filter((a) => a.label === id);
+                if (matches.length !== 1 || !current()) return denied;
+                const action = matches[0]!;
+                const receipt = admission.work.stagePersonalOperation(
+                  task,
+                  id,
+                  action.grantGeneration,
+                  JSON.stringify(input),
+                );
+                if (!receipt)
+                  return {
+                    output: [
+                      { type: "text", text: "Prior dispatch may have occurred; not retrying" },
+                    ],
+                    details: undefined,
+                  };
+                const effect = Object.freeze({});
+                effects.set(effect, {
+                  run,
+                  action: id,
+                  generation: action.grantGeneration,
+                  input,
+                  signal,
+                  current,
+                  claim: receipt.claim,
+                });
+                try {
+                  const result = await action.invoke(effect);
+                  if (result.outcome === "ok" && current()) receipt.acknowledge();
+                  return { output: [{ type: "text", text: result.text }], details: undefined };
+                } finally {
+                  effects.delete(effect);
+                }
+              },
+            }),
+          ),
+        ),
+      );
+    },
+  };
+}
+
 interface AdmittedReceipt {
   journal: Journal;
   work: Work;
   owner: Person;
   recovered: boolean;
+  sendButton?: NonNullable<
+    ReturnType<LiveReceiptOptions<object, object>["source"]["delivery"]>
+  >["replyWithButton"];
   input: ReceiptInput;
   consume: LiveReceiptOptions<unknown, unknown>["consume"];
 }
@@ -96,6 +365,7 @@ async function consumeReceipt({
   work,
   owner,
   recovered,
+  sendButton,
   input,
   consume,
 }: AdmittedReceipt) {
@@ -114,8 +384,27 @@ async function consumeReceipt({
       workId: work.anchor.workId,
       sessionInstanceId: work.anchor.sessionInstanceId,
       current: work.current,
+      forkPoint() {
+        if (arguments.length || !issued.has(run) || !work.current()) return undefined;
+        scope.officeView();
+        return work.forkPoint();
+      },
       owner,
       recovered,
+      issueButton: sendButton
+        ? async (text: string, actionId: string) => {
+            if (!issued.has(run) || !work.current() || !actionId || !text)
+              throw new Error("Inactive button issuance");
+            const value = randomBytes(24).toString("base64url");
+            const ref = await sendButton(text, { actionId, value });
+            if (
+              !issued.has(run) ||
+              ref.channel !== work.anchor.privateOfficeId ||
+              !work.rememberButton(ref.message, actionId, value)
+            )
+              throw new Error("Owner button was not registered");
+          }
+        : undefined,
       retire: work.settle,
       claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
       acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
@@ -123,7 +412,7 @@ async function consumeReceipt({
       engineMatches: work.engineMatches,
     });
     const cleanup = new Set<() => Promise<void>>();
-    issued.set(run, { journal, cleanup });
+    issued.set(run, { journal, work, cleanup });
     try {
       return await consume(input, run);
     } finally {
@@ -150,33 +439,75 @@ async function finishExecution({ work, execute, outbox, reply }: ExecutionDelive
     if (!(error instanceof InterruptedReceiptExecution)) work.settle();
     throw error;
   }
+  if (result !== undefined) await work.captureAnswer();
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }
 
-export function mountLiveReceipts<H, C>({
-  source,
-  journal,
-  attestDM,
-  bindAdmission,
-  persistenceFor,
-  causeOwner,
-  recoveryFor,
-  queue,
-  consume,
-}: LiveReceiptOptions<H, C>) {
+interface EnqueueReceipt extends AdmittedReceipt {
+  queue(commit: () => Promise<void>): void;
+  outbox: ConnectedOutbox;
+  reply(text: string): Promise<void>;
+}
+function enqueueReceipt(admission: EnqueueReceipt) {
+  const { work, queue, outbox, reply } = admission;
+  let consumed = false;
+  queue(async function commit() {
+    if (arguments.length || consumed || !work.current()) return;
+    consumed = true;
+    await finishExecution({ work, execute: () => consumeReceipt(admission), outbox, reply });
+  });
+}
+function occurrenceCoordinates(r: {
+  office: { platform: string; conversationId: string };
+  installation: string;
+  occurrence: string;
+}) {
+  return [r.office.platform, r.installation, r.office.conversationId, r.occurrence] as const;
+}
+export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
+  const {
+    source,
+    journal,
+    attestDM,
+    bindAdmission,
+    persistenceFor,
+    causeOwner,
+    recoveryFor,
+    queue,
+    consume,
+  } = options;
   const outbox = journal.connectOutbox(source.recovery);
   const pending = new Set<string>();
+  const admission = { journal, consume, queue, outbox, recovered: false };
   source.install(async (actual) => {
     const delivery = source.delivery(actual);
     const receipt = source.evidence(actual);
     if (
       !delivery ||
       receipt?.kind !== "direct" ||
-      receipt.origin !== "own_message" ||
+      (receipt.origin !== "own_message" && receipt.origin !== "owner_action") ||
       !receipt.peer ||
       receipt.peer !== receipt.user
     )
       return;
+    if (receipt.origin === "owner_action") {
+      if (!receipt.click || !recoveryFor) return;
+      const work = journal.consumeButton(actual);
+      if (!work) return;
+      const owner = causeOwner(recoveryFor(work.record).restoreCause());
+      if (!owner) {
+        work.settle();
+        return;
+      }
+      enqueueReceipt({
+        ...admission,
+        work,
+        owner,
+        input: { text: receipt.click.actionId, attachments: [] },
+        reply: delivery.reply,
+      });
+      return;
+    }
     const binding = bindAdmission(actual);
     const cause = attestDM(actual);
     if (!binding.admits(cause)) return;
@@ -189,12 +520,7 @@ export function mountLiveReceipts<H, C>({
     )
       return;
     const { text, materialize, reply, thread } = delivery;
-    const coordinates = [
-      receipt.office.platform,
-      receipt.installation,
-      receipt.office.conversationId,
-      receipt.occurrence,
-    ] as const;
+    const coordinates = occurrenceCoordinates(receipt);
     const occurrence = JSON.stringify(coordinates);
     if (pending.has(occurrence) || journal.recorded(...coordinates)) return;
     pending.add(occurrence);
@@ -220,75 +546,116 @@ export function mountLiveReceipts<H, C>({
         input,
       );
       if (!work) return;
-      let consumed = false;
-      queue(async function commit() {
-        if (arguments.length || consumed || !work.current()) return;
-        consumed = true;
-        await finishExecution({
-          work,
-          execute: () => consumeReceipt({ journal, work, owner, recovered: false, input, consume }),
-          outbox,
-          reply,
-        });
+      enqueueReceipt({
+        ...admission,
+        work,
+        owner,
+        sendButton: delivery.replyWithButton,
+        input,
+        reply,
       });
     } finally {
       pending.delete(occurrence);
     }
   });
-  return outbox
-    .retry()
-    .then(() => recoverRegistered({ source, journal, recoveryFor, causeOwner, consume }, outbox));
+  return mountRegisteredWork(options, outbox);
 }
-
-function recoverRegistered<H, C>(
+function mountRegisteredWork<H, C>(
   {
     source,
     journal,
     recoveryFor,
     causeOwner,
     consume,
-  }: Pick<
-    LiveReceiptOptions<H, C>,
-    "source" | "journal" | "recoveryFor" | "causeOwner" | "consume"
-  >,
+    queue,
+    installRegisteredTick,
+  }: LiveReceiptOptions<H, C>,
   outbox: ConnectedOutbox,
 ) {
   const native = source.recovery;
-  if (!native || !recoveryFor) return Promise.resolve();
-  return Promise.all(
-    journal.recover(native.platform, native.installation).map(async (work) => {
-      const { anchor } = work;
-      const bound = await native.locate(
-        anchor.privateOfficeId,
-        anchor.replyThreadId,
-        anchor.occurrenceId,
-      );
-      const owner = causeOwner(recoveryFor(work.record).restoreCause());
-      if (
-        !bound ||
-        !owner ||
-        bound.peer !== anchor.privatePeerId ||
-        owner.user !== bound.peer ||
-        owner.platform !== native.platform ||
-        owner.installation !== native.installation
-      ) {
-        work.settle();
-        return;
+  if (!native || !recoveryFor) return outbox.retry();
+  const dispatch = (work: Work, recovered: boolean) =>
+    dispatchRegistered({
+      work,
+      recovered,
+      native,
+      restore: () => causeOwner(recoveryFor(work.record).restoreCause()),
+      journal,
+      consume,
+      outbox,
+    });
+  return outbox.retry().then(async () => {
+    await Promise.all(
+      journal.recover(native.platform, native.installation).map((work) => dispatch(work, true)),
+    );
+    installRegisteredTick?.(() => {
+      for (const job of journal.acceptCompletedJobs(native)) {
+        let started = false;
+        queue(async function () {
+          if (arguments.length || started || !job.current()) return;
+          started = true;
+          await dispatch(job, false);
+        });
       }
-      await finishExecution({
+      for (const fire of journal.acceptDueFires(native))
+        queue(async function () {
+          if (arguments.length) return;
+          const work = fire.start();
+          if (work) await dispatch(work, false);
+        });
+    });
+  });
+}
+
+interface RegisteredDispatch extends Pick<
+  AdmittedReceipt,
+  "work" | "recovered" | "journal" | "consume"
+> {
+  native: NonNullable<LiveReceiptOptions<unknown, unknown>["source"]["recovery"]>;
+  restore(): Person | undefined;
+  outbox: ConnectedOutbox;
+}
+async function dispatchRegistered({
+  work,
+  recovered,
+  native,
+  restore,
+  journal,
+  consume,
+  outbox,
+}: RegisteredDispatch) {
+  const { anchor } = work;
+  const registered = work.registeredInput();
+  if (!recovered && !registered) throw new Error("Missing registered child input");
+  const bound = await native.locate(
+    anchor.privateOfficeId,
+    anchor.replyThreadId,
+    registered?.occurrence ?? anchor.occurrenceId,
+  );
+  const owner = restore();
+  if (
+    !bound ||
+    !owner ||
+    bound.peer !== anchor.privatePeerId ||
+    owner.user !== bound.peer ||
+    owner.platform !== native.platform ||
+    owner.installation !== native.installation
+  ) {
+    work.settle();
+    return;
+  }
+  await finishExecution({
+    work,
+    execute: () =>
+      consumeReceipt({
+        journal,
         work,
-        execute: () =>
-          consumeReceipt({
-            journal,
-            work,
-            owner,
-            recovered: true,
-            input: { text: "", attachments: [] },
-            consume,
-          }),
-        outbox,
-        reply: bound.reply,
-      });
-    }),
-  ).then(() => {});
+        owner,
+        recovered,
+        input: { text: recovered ? "" : registered!.text, attachments: [] },
+        consume,
+      }),
+    outbox,
+    reply: bound.reply,
+  });
 }

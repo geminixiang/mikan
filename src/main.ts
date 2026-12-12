@@ -8,9 +8,9 @@ import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
 import { publicOfficeSnapshots } from "./office/public-snapshots.js";
-import { installSessionStorage } from "./sessions/session-store.js";
+import { installSessionStorage, SessionStore } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
-import type { MessagingBot } from "./runtime/types.js";
+import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
 import { parseGithubPolicy } from "./adapters/github/policy.js";
@@ -45,7 +45,7 @@ import { closeWebServer, startWebServer } from "./adapters/web/server.js";
 import { InMemoryAdminTokenStore } from "./adapters/web/admin/portal.js";
 import { InMemoryDesktopTokenStore } from "./adapters/web/desktop/index.js";
 import { OfficeDesktop } from "./sandbox/desktop.js";
-import { createDesktopOpener } from "./harness/desktop.js";
+import { ActorExecutionResolver } from "./sandbox/workspace-launch.js";
 import { InMemorySessionViewTokenStore } from "./adapters/web/session-view/portal.js";
 import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
@@ -78,10 +78,10 @@ import {
 } from "./env-manifest.js";
 import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
-import { privateReceiptSelections } from "./runtime/live-receipts.js";
+import { personalActionKernel } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
-import { personalToolInvocations } from "./sessions/session-store.js";
+import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { runOfficeCommand } from "./cli/office.js";
@@ -90,6 +90,7 @@ import {
   createOfficeAddress,
   createWorkspace,
   listRegisteredOffices,
+  registeredSlackAddresses,
   officesNotOwnedBy,
   assertPlatformName,
 } from "./office/index.js";
@@ -325,8 +326,11 @@ try {
 const sessionViewTokenStore = new InMemorySessionViewTokenStore();
 const desktopTokenStore = new InMemoryDesktopTokenStore();
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
-const openDesktop =
-  provisioner && desktop ? createDesktopOpener({ provisioner, workspace, desktop }) : undefined;
+const desktopLaunch = new ActorExecutionResolver(provisioner, workspace);
+const openDesktop = desktop
+  ? async (target: Parameters<typeof desktopLaunch.prepare>[0]) =>
+      desktop.start(await desktopLaunch.prepare(target))
+  : undefined;
 const runEvents = new RunEventHub();
 const adminTokenStore = new InMemoryAdminTokenStore();
 const tokenStores = [sessionViewTokenStore, desktopTokenStore, adminTokenStore];
@@ -427,16 +431,22 @@ useJevModels(mikanModels);
 const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
 const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
-const journal = startTurnJournal(join(stateDir, "run-journal.sqlite"), officeRecords);
+function readNativeEvidence(handle: VerifiedInteraction) {
+  for (const lookup of evidenceLookups) {
+    const facts = lookup(handle);
+    if (facts) return facts;
+  }
+  return undefined;
+}
+const journal = startTurnJournal(
+  join(stateDir, "run-journal.sqlite"),
+  officeRecords,
+  readNativeEvidence,
+  SessionStore.settledAnswer,
+);
 const noticeTransports = noticeTransportRegistry(journal);
 const identity = createIdentity({
-  evidence: (handle) => {
-    for (const lookup of evidenceLookups) {
-      const facts = lookup(handle);
-      if (facts) return facts;
-    }
-    return undefined;
-  },
+  evidence: readNativeEvidence,
   hostRecords: journal.facts,
   clock: () => Date.now(),
 });
@@ -458,7 +468,11 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
-const personalSelections = privateReceiptSelections(journal, personalToolInvocations());
+const personalSelections = personalActionKernel(
+  journal,
+  personalToolInvocations(),
+  provisioner.projectedJobs.bind(provisioner),
+);
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
@@ -508,8 +522,8 @@ async function startPersonalVault(): Promise<void> {
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
-      readEffectGeneration: () => undefined,
-      claimEffect: () => undefined,
+      readEffectGeneration: personalSelections.readEffectGeneration,
+      claimEffect: personalSelections.claimEffect,
     });
     personalVaultPoll = setInterval(() => {
       void personalVault
@@ -537,14 +551,32 @@ async function closePersonalVault(): Promise<void> {
 }
 
 let eventScheduler: EventScheduler | undefined;
+let slackStartupReady: (() => Promise<void>) | undefined;
+let slackStartupInspect: Parameters<BindNoticeTarget>[0] | undefined;
+let slackStartupTarget: ReturnType<BindNoticeTarget> | undefined;
 process.once("exit", () => journal.close());
 let connectPublic!: PublicConnection;
 let connectViewer!: PublicConnection;
+const registeredTicks = new Set<NodeJS.Timeout>();
 let connectLive!: ConnectNativeSource;
 const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     workspace,
     models: mikanModels,
+    githubCapabilities: githubPolicy?.capabilities,
+    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
+    slackStartup: hasSlack
+      ? {
+          bind: (inspect) => {
+            slackStartupInspect = inspect;
+            return (actual) => slackStartupTarget?.(actual);
+          },
+          install: (ready) => {
+            slackStartupReady = ready;
+          },
+          admit: journal.admitNotice,
+        }
+      : undefined,
     notices: {
       connect: noticeTransports.connect,
       install: (connect) => {
@@ -552,6 +584,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
       },
     },
     retireEngine: journal.retireEngine,
+    personalTools: personalSelections.tools,
     eventScheduler: () => eventScheduler,
     backgroundJobs,
     provisioner,
@@ -577,6 +610,9 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         causeOwner: identity.causeOwner,
         persistenceFor: identity.persistenceFor,
         recoveryFor: identity.recoveryFor,
+        installRegisteredTick(tick) {
+          registeredTicks.add(setInterval(tick, 1000).unref());
+        },
         queue: (commit) => {
           void commit().catch((error) => log.logWarning("Live receipt run failed", String(error)));
         },
@@ -620,6 +656,7 @@ if (hasSlack) {
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
     installNoticeTarget: (bind) => {
       noticeTransports.install("slack", bind);
+      if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);
     },
     connectPublic,
     installPublicVisibility: snapshots.installSlack,
@@ -801,6 +838,8 @@ const shutdown = createProcessShutdownHandler({
       {
         name: "event scheduler",
         run: async () => {
+          for (const timer of registeredTicks) clearInterval(timer);
+          registeredTicks.clear();
           eventScheduler?.stop();
           backgroundJobs.stop();
         },
@@ -823,6 +862,7 @@ await Promise.all(
   Object.entries(botsByPlatform).map(([platform, bot]) =>
     bot
       .start()
+      .then(() => (platform === "slack" ? slackStartupReady?.() : undefined))
       .then(() => noticeTransports.ready(assertPlatformName(platform), connectNotices))
       .catch((err) => {
         log.logWarning("Failed to start bot", errorMessage(err));

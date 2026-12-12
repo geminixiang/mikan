@@ -1,3 +1,4 @@
+import { executeTurnOutput } from "./pi-turn-output.js";
 import type {
   LiveReceiptOptions,
   ReceiptInput,
@@ -7,7 +8,6 @@ import type {
   ConversationEvent,
   ConversationMessage,
   HandleCompactCommandOptions,
-  HandleNewCommandOptions,
   RunningSession,
 } from "./types.js";
 import { officeKey } from "../office/index.js";
@@ -46,6 +46,7 @@ import {
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
 import { bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
+import { installSlackStartup } from "./slack-startup.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
 
 type ConversationState = ConversationRuntimeState;
@@ -162,18 +163,33 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         bindOffice
           ? { connect: bindOffice, run: (scope, key) => this.#resetAdmitted(scope, key) }
           : undefined,
+        options.githubCapabilities,
       ),
     );
-    this.commandServices = { ...options, runtime: this };
+    this.commandServices = {
+      workspace: options.workspace,
+      sessionViewTokenStore: options.sessionViewTokenStore,
+      desktopTokenStore: options.desktopTokenStore,
+      adminTokenStore: options.adminTokenStore,
+      portalBaseUrl: options.portalBaseUrl,
+      runtime: {
+        handleCompactCommand: this.handleCompactCommand.bind(this),
+        refreshConversation: this.refreshConversation.bind(this),
+      },
+    };
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
       const { install, connect } = options.notices;
       install((lookup) => connect(lookup, (message) => this.#runNotice(message)));
     }
+    if (options.slackStartup && options.startupTranscripts)
+      installSlackStartup(options.startupTranscripts, options.slackStartup, (message, current) =>
+        this.#runNotice(message, current),
+      );
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
   }
 
-  async #runNotice(message: ConversationMessage) {
+  async #runNotice(message: ConversationMessage, current?: () => Promise<boolean>) {
     let result: string | undefined;
     const { address, sessionKey } = message;
     await this.sessions.enqueue(address, sessionKey, async () => {
@@ -181,7 +197,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       const lease = await this.acquireState({ address, sessionKey, trustModel: "open-trigger" });
       try {
         await this.sessions.settle(lease.state, async () => {
-          result = await collectedReply(lease.state.runner, message);
+          if (!current || (await current()))
+            result = await collectedReply(lease.state.runner, message);
         });
       } finally {
         lease.release();
@@ -230,6 +247,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         const engine = await SessionStore.engineRegistration(storage, sessionKey, workId);
         if (!engine || !actual.engineMatches(engine.instance, engine.conversation)) return;
       }
+      const point = actual.forkPoint();
+      if (point) await SessionStore.forkRegistered(storage, sessionKey, point);
       const lease = await this.acquireState({ address, sessionKey, trustModel: "membership" });
       try {
         if (!actual.current()) throw new Error("Private work is no longer current");
@@ -255,6 +274,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   workId,
                   instance: engine.instance,
                   resume: actual.recovered,
+                  personalTools: this.options.personalTools?.(actual),
                   conversation: engine.conversation,
                   current: actual.current,
                   claim: actual.claim,
@@ -273,7 +293,23 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
-          response = await collectedReply(lease.state.runner, message);
+          response = await executeTurnOutput(actual.current, async (emit) => {
+            await lease.state.runner.run(
+              message,
+              {
+                respond: (text) => emit({ kind: "partial", text }),
+                replaceResponse: (text) => emit({ kind: "answer", text }),
+                deleteResponse: () => emit({ kind: "answer", text: "" }),
+                setTyping: async () => {},
+                setWorking: async () => {},
+                respondDiagnostic: async () => {},
+                uploadFile: async () => {
+                  throw new Error("No receipt-bound attachment upload");
+                },
+              },
+              { name: address.platform, formattingGuide: "Plain text", channels: [], users: [] },
+            );
+          });
         });
       } finally {
         lease.state.retireActiveWork = undefined;
@@ -389,10 +425,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return "Conversation reset. Send a new message to start fresh.";
   }
 
-  async handleNewCommand(_options: HandleNewCommandOptions): Promise<void> {
-    throw new Error("Session reset requires an admitted /new occurrence");
-  }
-
   async handleCompactCommand(options: HandleCompactCommandOptions): Promise<CompactOutcome> {
     const { address, sessionKey, platform, instructions } = options;
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
@@ -421,6 +453,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   async runSession(options: RunSessionOptions): Promise<void> {
     const { event } = options;
+    if (
+      matchCommand(event.text, slashForms("new"), { stripMention: true }) ||
+      matchCommand(options.context.message.text, slashForms("new"), { stripMention: true })
+    )
+      return;
     const conversationId = event.address.conversationId;
     if (this.isShuttingDown) {
       log.logInfo(
@@ -547,13 +584,20 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     { event, bot, context }: RunSessionOptions,
     sessionKey: string,
   ): Promise<boolean> {
+    const launch = this.options.openDesktop;
+    const target = Object.freeze({
+      projection: context.message.projection,
+      address: Object.freeze({ ...event.address }),
+    });
     return dispatchCommand(this.commandHandlers, {
-      resetCurrentSession: () => this.handleNewCommand({ bot, message: context.message }),
       bot,
-      responder: context.responder,
+      responder: {
+        setTyping: context.responder.setTyping.bind(context.responder),
+        setWorking: context.responder.setWorking.bind(context.responder),
+        respondDiagnostic: context.responder.respondDiagnostic.bind(context.responder),
+      },
       platform: context.platform.name as PlatformName,
       address: event.address,
-      projection: context.message.projection,
       platformUserId: event.user,
       platformUserName: context.message.userName,
       conversationId: event.address.conversationId,
@@ -564,7 +608,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       verifiedMessage: false,
       owner: undefined,
       messagingInfo: context.platform,
-      services: this.commandServices,
+      services: {
+        ...this.commandServices,
+        openDesktop: launch
+          ? async function () {
+              if (arguments.length) throw new Error("Desktop launch accepts no selector");
+              return launch(target);
+            }
+          : undefined,
+      },
     });
   }
 

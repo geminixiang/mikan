@@ -19,7 +19,7 @@ import { SessionStore } from "../sessions/session-store.js";
 import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
 import { admittedResetRuntime } from "./fixtures/admitted-reset.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
-import { createSlackAdapters } from "../adapters/slack/context.js";
+import { createSlackResponder } from "../adapters/slack/context.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
 import { createRunner } from "../harness/runner.js";
 import type { RunnerFactory } from "../runtime/types.js";
@@ -185,21 +185,6 @@ function fakeRunner(): PiAgentWrapper {
   };
 }
 
-function newCommandOptions() {
-  return {
-    bot,
-    message: {
-      address: testAddress,
-      id: "memory:C123",
-      sessionKey: "C123",
-      conversationKind: "direct" as const,
-      userId: "U1",
-      userName: "alice",
-      text: "/new",
-    },
-  };
-}
-
 async function sessionText(key: string): Promise<string> {
   return JSON.stringify(await (await SessionStore.inspect(office, key))?.getEntries());
 }
@@ -224,8 +209,7 @@ describe("ConversationRuntime handleEvent", () => {
   test("an unadmitted /new cannot reset another office's session", async () => {
     const runtime = makeRuntime();
     await createSession();
-    const submitted = newCommandOptions();
-    await runtime.handleNewCommand(submitted).catch(() => {});
+    expect(runtime).not.toHaveProperty("handleNewCommand");
     expect(await resetCount()).toBe(0);
   });
 
@@ -329,8 +313,11 @@ describe("ConversationRuntime handleEvent", () => {
       uploadFile: vi.fn(),
       addReaction: vi.fn(),
     };
-    const { event } = makeEventAndContext("1000.05");
-    const context = createSlackAdapters({ ...event, channel: "C123" } as SlackEvent, slack);
+    const { event, context: base } = makeEventAndContext("1000.05");
+    const context = {
+      ...base,
+      responder: createSlackResponder({ ...event, channel: "C123" } as SlackEvent, slack),
+    };
     const done = runtime.handleEvent(event, slack, context);
     try {
       await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 200 });
@@ -504,19 +491,21 @@ describe("ConversationRuntime lifecycle", () => {
     expect(created[1]).not.toBe(oldRunner);
   });
 
-  test("new dispatched inside the session queue does not deadlock", async () => {
+  test("unadmitted DM-shaped /new cannot reset the active session", async () => {
     const { models } = createFauxModels();
-    const { dmReset } = await admittedRuntime({ models });
+    const runtime = makeRuntime({ models });
     await createSession();
-    await dmReset();
-
-    await vi.waitFor(() => {
-      expect(bot.postMessage).toHaveBeenCalledWith(
-        "C123",
-        "Conversation reset. Send a new message to start fresh.",
-      );
-    });
-    expect(await resetCount()).toBe(1);
+    const { event, context } = makeEventAndContext("1000.25");
+    event.conversationKind = "direct";
+    event.text = "/new";
+    context.message.conversationKind = "direct";
+    context.message.text = "/new";
+    await runtime.handleEvent(event, bot, context);
+    expect(await resetCount()).toBe(0);
+    expect(bot.postMessage).not.toHaveBeenCalledWith(
+      "C123",
+      "Conversation reset. Send a new message to start fresh.",
+    );
   });
 
   test("new waits for the active run settlement before resetting and disposing", async () => {

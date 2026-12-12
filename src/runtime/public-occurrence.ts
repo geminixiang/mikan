@@ -26,6 +26,7 @@ export type MountPublicRun = (
     bindOffice?: ConnectResetOffice,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
+import { githubPresentation } from "./github-presentation.js";
 interface PublicReset {
   connect: ConnectResetOffice;
   run: (scope: Scope, key: string) => Promise<string>;
@@ -56,11 +57,23 @@ async function resetPublicSession({ actual, facts, sessionKey, reset }: ResetDel
   const enter = reset.connect((candidate) => (candidate === actual ? registration : undefined));
   await facts.responder.respond(await enter(actual, (scope) => reset.run(scope, sessionKey)));
 }
+function presentation(
+  facts: NonNullable<ReturnType<PublicLookup<unknown>>>,
+  capabilities?: ReadonlySet<string>,
+) {
+  if (facts.platform === "github" && facts.kind === "shared")
+    return githubPresentation(facts.conversation, capabilities);
+  const info = facts.bot.getMessagingInfo();
+  return facts.type === "session_view"
+    ? { ...info, diagnostics: { showUsageSummary: false } }
+    : info;
+}
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: (turn: RunSessionOptions) => Promise<void>,
   claim: (key: string) => boolean,
   reset?: PublicReset,
+  githubCapabilities?: ReadonlySet<string>,
 ) {
   return (actual: H) => {
     const facts = lookup(actual);
@@ -138,10 +151,7 @@ export function bindPublicRun<H>(
             address,
             message: { ...message, projection },
             responder,
-            platform:
-              type === "session_view"
-                ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
-                : bot.getMessagingInfo(),
+            platform: presentation(facts, githubCapabilities),
           },
         });
       if (!reset) return deliver();

@@ -1,4 +1,5 @@
 import { connectPublicListener } from "../public-occurrence.js";
+import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts } from "../native-receipts.js";
 import type { ConversationLogMessage, RunAnswer } from "../../office/types.js";
 import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
@@ -129,10 +130,16 @@ export class TelegramMessagingBot implements MessagingBot {
           if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
           return {
             peer: String(chat.id),
-            reply: async (text) => {
-              await this.client.api.sendMessage(chat.id, text, {
+            reply: async (text, confirm) => {
+              const sent = await this.client.api.sendMessage(chat.id, text, {
                 reply_parameters: { message_id: Number(occurrence) },
               });
+              if (
+                sent?.chat &&
+                String(sent.chat.id) === String(chat.id) &&
+                Number.isSafeInteger(sent.message_id)
+              )
+                confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
             },
           };
         },
@@ -232,10 +239,33 @@ export class TelegramMessagingBot implements MessagingBot {
         text: this.cleanText(mc.text),
         thread: threadTs ?? null,
         materialize: () => this.processAttachments(chatId, copy),
-        reply: async (text) => {
-          await this.client.api.sendMessage(chatId, text, {
+        replyWithButton: async (text, button) => {
+          const posted = await this.client.api.sendMessage(chatId, text, {
+            reply_parameters: { message_id: copy.message_id },
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: button.actionId, callback_data: nativeButtonValue(button) }],
+              ],
+            },
+          });
+          if (
+            String(posted.chat.id) !== chatId ||
+            !Number.isSafeInteger(posted.message_id) ||
+            posted.message_id <= 0
+          )
+            throw new Error("Telegram did not confirm the owner button");
+          return { channel: String(posted.chat.id), message: String(posted.message_id) };
+        },
+        reply: async (text, confirm) => {
+          const sent = await this.client.api.sendMessage(chatId, text, {
             reply_parameters: { message_id: copy.message_id },
           });
+          if (
+            sent?.chat &&
+            String(sent.chat.id) === String(chatId) &&
+            Number.isSafeInteger(sent.message_id)
+          )
+            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       },
     );
@@ -422,8 +452,59 @@ export class TelegramMessagingBot implements MessagingBot {
     return text.replace(new RegExp(`@${this.botUsername}`, "gi"), "").trim();
   }
 
+  async #captureOwnerTap(query: CallbackQuery) {
+    const button = nativeOwnerButton(query.data ?? "");
+    const msg = query.message;
+    if (
+      !button ||
+      !this.#capture ||
+      !this.botUserId ||
+      !query.id.trim() ||
+      !msg ||
+      msg.chat.type !== "private" ||
+      msg.chat.id !== query.from.id ||
+      query.from.is_bot !== false ||
+      !Number.isSafeInteger(msg.message_id) ||
+      msg.message_id <= 0
+    )
+      return;
+    const channel = String(msg.chat.id),
+      message = String(msg.message_id);
+    await this.#capture(
+      {
+        office: createOfficeAddress("telegram", channel),
+        installation: this.botUserId,
+        user: String(query.from.id),
+        peer: channel,
+        kind: "direct",
+        origin: "owner_action",
+        occurrence: `callback:${query.id}`,
+        click: { ...button, channel, message },
+      },
+      {
+        text: "",
+        thread: null,
+        materialize: async () => [],
+        reply: async (text, confirm) => {
+          const sent = await this.client.api.sendMessage(channel, text, {
+            reply_parameters: { message_id: msg.message_id },
+          });
+          if (
+            sent?.chat &&
+            String(sent.chat.id) === String(channel) &&
+            Number.isSafeInteger(sent.message_id)
+          )
+            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
+        },
+      },
+    );
+  }
   async #handleCallbackQuery(query: CallbackQuery, update: number | undefined): Promise<void> {
     await this.client.api.answerCallbackQuery(query.id);
+    if (query.data?.startsWith(OWNER_BUTTON_PREFIX)) {
+      await this.#captureOwnerTap(query);
+      return;
+    }
     const tapped = tappedSuggestedReplyOf(query);
     const tappedMessage = query.message;
     if (!tapped || !tappedMessage || !query.id?.trim()) return;
