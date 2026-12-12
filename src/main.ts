@@ -84,6 +84,9 @@ import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { personalToolInvocations } from "./sessions/session-store.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
+import { pinOperatorInstallation } from "./env-manifest.js";
+import { operatorInstallation } from "./office/operator-view.js";
+import { bindOperatorList } from "./office/operator-view.js";
 import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import {
@@ -187,7 +190,21 @@ if (plan.mode === "slack") {
 }
 
 if (plan.mode === "office") {
-  process.exit(runOfficeCommand(plan.officeArgs ?? []));
+  try {
+    const stateDir = plan.stateDir;
+    process.exit(
+      runOfficeCommand(plan.officeArgs ?? [], () => {
+        const root = operatorInstallation(stateDir, pinOperatorInstallation);
+        try {
+          return bindOperatorList(root.readRegistry)();
+        } finally {
+          root.close();
+        }
+      }),
+    );
+  } catch (error) {
+    handleStartupError(error);
+  }
 }
 
 const httpIdleTimeoutMs = configureHttpDispatcher();
@@ -214,7 +231,12 @@ if (plan.mode === "onboard") {
     const onboarding = beginOnboarding(stateDir, plan.workingDir);
     try {
       ensureSecureStateDir(stateDir);
-      code = await runOnboardCommand(stateDir);
+      const root = operatorInstallation(stateDir, pinOperatorInstallation);
+      try {
+        code = await runOnboardCommand(stateDir, root.inspectSettings);
+      } finally {
+        root.close();
+      }
       if (code === 0) onboarding.recordFreshBaseline();
     } finally {
       onboarding.release();

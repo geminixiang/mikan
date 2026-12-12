@@ -114,7 +114,6 @@ describe("Admin conversation scope", () => {
       get(`/admin/api/workspace/file?${query}&path=MEMORY.md`),
       get(`/admin/api/skills?${query}`),
       get(`/admin/api/skills/file?${query}&source=conversation&directory=demo`),
-      get(`/admin/api/mcp-servers?${query}`),
       get(`/admin/api/conversations/events?${query}`),
       post("/admin/api/conversations/model", {
         conversationId: "../escape",
@@ -178,7 +177,7 @@ describe("Admin response metadata", () => {
     });
   });
 
-  test("returns each session's own spend without an unused session id", async () => {
+  test("denies installation usage even when the token office has real sessions", async () => {
     const office = createWorkspace({ root: workspaceDir, stateDir: join(base, "state") }).office(
       ADDRESS,
     );
@@ -211,16 +210,8 @@ describe("Admin response metadata", () => {
 
     const response = await get<{ sessions: { sessionKey: string }[] }>("/admin/api/session-usage");
 
-    expect(response.status).toBe(200);
-    expect(response.body.sessions).toHaveLength(1);
-    expect(response.body.sessions[0]).toMatchObject({
-      conversationId: CONVERSATION_ID,
-      sessionKey: ADDRESS.conversationId,
-      input: 1,
-      output: 2,
-      total: 3,
-    });
-    expect(response.body.sessions[0]).not.toHaveProperty("sessionId");
+    expect(response.status).toBe(404);
+    expect(response.body).not.toHaveProperty("sessions");
   });
 });
 
@@ -432,13 +423,13 @@ describe("Admin skill enablement", () => {
       join(stateDir, "settings.json"),
       JSON.stringify({ llm: { provider: "anthropic", model: "m", thinkingLevel: "off" } }),
     );
-    writeSkill(join(workspaceDir, "skills"), "bundle/vendors/alpha", "alpha");
-    writeSkill(join(workspaceDir, "skills"), "beta", "beta");
+    const office = createWorkspace({ root: workspaceDir, stateDir }).office(ADDRESS);
+    writeSkill(join(workspaceDir, "skills"), "secret", "secret");
+    writeSkill(office.skillsDir, "bundle/vendors/alpha", "alpha");
+    writeSkill(office.skillsDir, "beta", "beta");
   });
 
-  afterEach(() => {});
-
-  test("lists nested skills as the runner loads them, all enabled by default", async () => {
+  test("lists only office skills, never installation skills", async () => {
     const listed = await get<ListBody>(`/admin/api/skills?conversationId=${CONVERSATION_ID}`);
     expect(listed.status).toBe(200);
     expect(listed.body.skills.map((s) => [s.name, s.directory])).toEqual([
@@ -452,7 +443,7 @@ describe("Admin skill enablement", () => {
     expect(listed.body.prompt).toMatchObject({ listed: 2, total: 2 });
   });
 
-  test("a global toggle writes -path/+path and a conversation cycles inherit, + and -", async () => {
+  test("denies global reads and toggles; office rules can cycle inherit, load and unload", async () => {
     const toggle = (body: object) =>
       post<ListBody>("/admin/api/skills/toggle", { conversationId: CONVERSATION_ID, ...body });
 
@@ -462,23 +453,21 @@ describe("Admin skill enablement", () => {
       directory: "bundle/vendors/alpha",
       state: "unload",
     });
-    expect(result.status).toBe(200);
-    expect(skillStates(result.body).alpha).toEqual([false, "-", null]);
-    expect(result.body.prompt).toMatchObject({ listed: 1, total: 2 });
-    expect(JSON.parse(readFileSync(join(base, "state", "settings.json"), "utf-8")).skills).toEqual([
-      "-bundle/vendors/alpha",
-    ]);
-
+    expect(result.status).toBe(403);
+    expect(
+      JSON.parse(readFileSync(join(base, "state", "settings.json"), "utf8")).skills,
+    ).toBeUndefined();
+    expect((await get("/admin/api/skills/file?source=global&directory=secret")).status).toBe(403);
     result = await toggle({
       scope: "conversation",
-      source: "global",
+      source: "conversation",
       directory: "bundle/vendors/alpha",
       state: "load",
     });
-    expect(skillStates(result.body).alpha).toEqual([true, "-", "+"]);
+    expect(skillStates(result.body).alpha).toEqual([true, null, "+"]);
     result = await toggle({
       scope: "conversation",
-      source: "global",
+      source: "conversation",
       directory: "beta",
       state: "unload",
     });
@@ -492,28 +481,28 @@ describe("Admin skill enablement", () => {
 
     result = await toggle({
       scope: "conversation",
-      source: "global",
+      source: "conversation",
       directory: "bundle/vendors/alpha",
       state: "inherit",
     });
-    expect(skillStates(result.body).alpha).toEqual([false, "-", null]);
+    expect(skillStates(result.body).alpha).toEqual([true, null, null]);
   });
 
   test("rejects an unknown skill or state", async () => {
     const bad = await post("/admin/api/skills/toggle", {
       conversationId: CONVERSATION_ID,
-      scope: "global",
-      source: "global",
+      scope: "conversation",
+      source: "conversation",
       directory: "missing",
       state: "unload",
     });
     expect(bad.status).toBe(404);
     const invalid = await post("/admin/api/skills/toggle", {
       conversationId: CONVERSATION_ID,
-      scope: "global",
-      source: "global",
+      scope: "conversation",
+      source: "conversation",
       directory: "beta",
-      state: "inherit",
+      state: "invalid",
     });
     expect(invalid.status).toBe(400);
   });

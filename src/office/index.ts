@@ -301,7 +301,7 @@ export class OfficeRegistry {
     } catch (error) {
       throw new Error(`Invalid office registry JSON at ${this.registryPath}`, { cause: error });
     }
-    return parseState(value, this.registryPath);
+    return parseRegistryState(value, this.registryPath);
   }
 }
 
@@ -312,7 +312,7 @@ function freezeState(offices: readonly OfficeRecord[]): OfficeRegistryState {
   });
 }
 
-function parseState(value: unknown, path: string): OfficeRegistryState {
+export function parseRegistryState(value: unknown, path: string): OfficeRegistryState {
   if (!isRecord(value) || value.version !== REGISTRY_VERSION || !Array.isArray(value.offices)) {
     throw new Error(`Invalid office registry at ${path}`);
   }

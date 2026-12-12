@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as prompts from "@clack/prompts";
 import { ENV_MANIFEST, envSetReport, readEnv } from "../env-manifest.js";
-import { createGlobalSettingsFile, globalSettingsPath } from "../settings/index.js";
+import type { InspectOperatorSettings } from "../office/operator-view.js";
+import { createGlobalSettingsFile } from "../settings/index.js";
 import type { OnboardLlmChoice } from "../settings/types.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import {
@@ -248,12 +249,13 @@ function rewriteEnvLine(line: string, pending: Map<string, string>): string {
 
 export async function runOnboardWizard(
   stateDir: string,
+  inspect: InspectOperatorSettings,
   io: OnboardIo,
   paths?: { envFilePath?: string },
   deps: { slackApps?: SlackAppApi } = {},
 ): Promise<number> {
-  const settingsPath = globalSettingsPath(stateDir);
-  if (existsSync(settingsPath)) {
+  const { displayPath: settingsPath, exists } = inspect();
+  if (exists) {
     io.print(`Global settings already exists at ${settingsPath}.`);
     io.print("Remove it first to re-run onboarding, or edit it directly.");
     return 1;
@@ -268,7 +270,7 @@ export async function runOnboardWizard(
   }
   const { slackApp } = adapter;
   try {
-    const code = await finishOnboarding(stateDir, io, env, adapter, paths);
+    const code = await finishOnboarding({ stateDir, inspect, io, env, adapter, paths });
     if (code !== 0) await discardSlackApp(io, apps, slackApp);
     return code;
   } catch (error) {
@@ -287,14 +289,23 @@ async function discardSlackApp(
   io.print(`Deleted the Slack app ${slackApp.appId} created during onboarding.`);
 }
 
-async function finishOnboarding(
-  stateDir: string,
-  io: OnboardIo,
-  env: Record<string, string>,
-  { githubRepos, slackApp }: AdapterAnswers,
-  paths?: { envFilePath?: string },
-): Promise<number> {
-  const settingsPath = globalSettingsPath(stateDir);
+interface FinishOnboardingOptions {
+  stateDir: string;
+  inspect: InspectOperatorSettings;
+  io: OnboardIo;
+  env: Record<string, string>;
+  adapter: AdapterAnswers;
+  paths?: { envFilePath?: string };
+}
+async function finishOnboarding({
+  stateDir,
+  inspect,
+  io,
+  env,
+  adapter: { githubRepos, slackApp },
+  paths,
+}: FinishOnboardingOptions): Promise<number> {
+  const { displayPath: settingsPath } = inspect();
   const { llm, modelsJson } = await askLlm(io, env);
   const sandboxSpec = await askSandboxSpec(io);
 
@@ -313,6 +324,7 @@ async function finishOnboarding(
     return 1;
   }
 
+  if (inspect().exists) throw new Error("Settings already exist; onboarding stopped");
   createGlobalSettingsFile(stateDir, { llm, githubRepos });
   io.print(`\nWrote ${settingsPath}`);
 
@@ -353,7 +365,11 @@ async function finishOnboarding(
   return 0;
 }
 
-export async function runOnboardCommand(stateDir: string): Promise<number> {
+export async function runOnboardCommand(
+  stateDir: string,
+  inspect: InspectOperatorSettings,
+): Promise<number> {
+  inspect();
   if (!process.stdin.isTTY) {
     const settingsPath = createGlobalSettingsFile(stateDir);
     console.log(`Created global settings at ${settingsPath}`);
@@ -365,7 +381,7 @@ export async function runOnboardCommand(stateDir: string): Promise<number> {
   prompts.intro("Mikan setup · arrows to choose · Esc / Ctrl+C to cancel");
   const io = terminalIo();
   try {
-    const code = await runOnboardWizard(stateDir, io);
+    const code = await runOnboardWizard(stateDir, inspect, io);
     prompts.outro(code === 0 ? "Setup complete" : "Setup not saved");
     return code;
   } catch (err) {

@@ -24,7 +24,11 @@ import type {
 import type { McpServerConfig, RunEvent } from "../harness/types.js";
 import { RunEventHub } from "../harness/run-events.js";
 import { createSlackToolPack } from "../adapters/slack/tool-pack.js";
-import { loadScopeMcpServers } from "../settings/index.js";
+import {
+  loadScopeMcpServers,
+  updateGlobalSettings,
+  updateConversationSettings,
+} from "../settings/index.js";
 import { createRunner } from "../harness/runner.js";
 import { loadSkillsFromDir } from "../harness/skills.js";
 import { MikanModels } from "../harness/models.js";
@@ -81,6 +85,7 @@ async function createTestRunner(
   options: {
     trustModel?: "membership" | "open-trigger";
     mcpServers?: Record<string, McpServerConfig>;
+    operatorMcp?: boolean;
     address?: OfficeAddress;
     sessionView?: CreateRunnerOptions["sessionView"];
     platformToolPackFactories?: readonly PlatformToolPackFactory[];
@@ -94,11 +99,9 @@ async function createTestRunner(
   const office = testOffice(options.address);
   office.ensure();
   if (options.mcpServers) {
-    mkdirSync(office.stateDir, { recursive: true });
-    writeFileSync(
-      join(office.stateDir, "settings.json"),
-      JSON.stringify({ mcpServers: options.mcpServers }),
-    );
+    const patch = { mcpServers: options.mcpServers };
+    if (options.operatorMcp) updateGlobalSettings(office.workspace.stateDir, patch);
+    else updateConversationSettings(office, patch);
   }
   await options.prepareOffice?.(office);
   const sessionKey = options.sessionKey ?? "C1";
@@ -255,6 +258,7 @@ describe("PiAgentWrapper.run", () => {
 
     const { runner: openTriggerRunner } = await createTestRunner({
       trustModel: "open-trigger",
+      operatorMcp: true,
       mcpServers,
     });
     await openTriggerRunner.dispose();
@@ -262,6 +266,7 @@ describe("PiAgentWrapper.run", () => {
 
     const { runner: membershipRunner } = await createTestRunner({
       trustModel: "membership",
+      operatorMcp: true,
       mcpServers,
     });
     expect(existsSync(marker)).toBe(true);
@@ -286,7 +291,7 @@ describe("PiAgentWrapper.run", () => {
     },
   );
 
-  test("a configured MCP server carrying a credential stays stored but is never contacted", async () => {
+  test("all office MCP entries stay stored but disconnected, even without credentials", async () => {
     const launched = (name: string) => join(dir, `${name}-launched`);
     const launcher = (name: string): McpServerConfig => ({
       command: process.execPath,
@@ -317,7 +322,7 @@ describe("PiAgentWrapper.run", () => {
 
       expect(existsSync(launched("credentialed"))).toBe(false);
       expect(requests).toBe(0);
-      expect(existsSync(launched("public"))).toBe(true);
+      expect(existsSync(launched("public"))).toBe(false);
       expect(loadScopeMcpServers(office).conversation).toEqual(mcpServers);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

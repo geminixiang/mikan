@@ -137,8 +137,12 @@ describe("admin conversation scope", () => {
       officeFromQuery(res, workspace, queryUrl({ conversationId: " 900100 " }), token)?.address,
     ).toBeUndefined();
     expect(
-      officeFromBody(res, workspace, { conversationId: "900100", platform: "discord" }, token)
-        ?.address,
+      officeFromBody(
+        scopeHarness().res,
+        workspace,
+        { conversationId: "900100", platform: "discord" },
+        token,
+      )?.address,
     ).toBeUndefined();
   });
 
