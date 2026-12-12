@@ -198,6 +198,7 @@ function officeAdmission(
       return undefined;
     return {
       office: { platform, conversationId: anchor.privateOfficeId },
+      kind: "direct" as const,
       installation: anchor.installation,
       owner: anchor.ownerUserId,
       peer: anchor.privatePeerId,

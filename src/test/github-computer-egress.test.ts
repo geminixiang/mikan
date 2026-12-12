@@ -61,8 +61,8 @@ test("rechecks the engine and owner after async grant selection and the grant be
   expect((await live.dispatch(request)).status).toBe(200);
   grant.current.mockReturnValueOnce(false);
   expect((await live.dispatch(request)).status).not.toBe(200);
+  expect((await live.dispatch(request)).status).toBe(401);
   expect(send).toHaveBeenCalledTimes(1);
-  expect(live.signal.aborted).toBe(true);
 });
 test("does not send when the engine changes while a grant is pending", async () => {
   const { live, send, owner, grant, replace } = rig();
@@ -90,6 +90,39 @@ test("fences active connections and pending responses on forget or idle; no cach
   expect((await pending).body.toString()).not.toContain(canary);
   await live.dispatch(request);
   expect(send).toHaveBeenCalledTimes(1);
+});
+test("an upstream 401 immediately fences concurrent calls without retiring the local denial transport", async () => {
+  const { live, send } = rig();
+  const entered = deferred(),
+    release = deferred();
+  send
+    .mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { status: 200, body: Buffer.from("stale-success") };
+    })
+    .mockResolvedValueOnce({ status: 401, body: Buffer.from("remote-error") });
+  const pending = live.dispatch(request);
+  await entered.promise;
+  const first = await live.dispatch(request);
+  expect(first.status).toBe(401);
+  release.resolve();
+  expect(await pending).toEqual(first);
+  expect(await live.dispatch(request)).toEqual(first);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+test("a bridge exception becomes fixed local 401 guidance without replay or raw diagnostics", async () => {
+  const { live, send } = rig();
+  send.mockRejectedValueOnce(new Error("private-bridge-canary"));
+  const first = await live.dispatch(request);
+  expect(first).toEqual({
+    status: 401,
+    body: Buffer.from(
+      "GitHub access unavailable. Use /pi-login github in your own DM or contact the operator.",
+    ),
+  });
+  expect(await live.dispatch(request)).toEqual(first);
+  expect(send).toHaveBeenCalledOnce();
 });
 test("never substitutes the API proxy for unavailable git, uploads, raw, SSH or LFS routes", async () => {
   const { live, send } = rig();

@@ -43,6 +43,10 @@ async function receive(
       method: req.method ?? "",
       body: Buffer.concat(chunks),
     });
+    if (reply.status === 401) {
+      res.setHeader("content-type", "text/plain; charset=utf-8");
+      res.setHeader("connection", "close");
+    }
     res
       .writeHead(reply.status, { "cache-control": "no-store", "content-length": reply.body.length })
       .end(reply.body);

@@ -16,6 +16,7 @@ export async function withAdmittedProjection<T>(
   address: OfficeAddress,
   consume: (projection: WorkspaceProjection) => Promise<T>,
   snapshots?: ReturnType<typeof publicOfficeSnapshots>,
+  peer = "peer",
 ) {
   mkdirSync(workspace.stateDir, { recursive: true });
   const journal = startTurnJournal(
@@ -39,13 +40,13 @@ export async function withAdmittedProjection<T>(
         users: {
           info: async () => ({
             ok: true,
-            user: { id: "peer", team_id: "acme", is_bot: false, is_app_user: false },
+            user: { id: peer, team_id: "acme", is_bot: false, is_app_user: false },
           }),
         },
         conversations: {
           info: async ({ channel }: { channel: string }) => ({
             ok: true,
-            channel: { id: channel, is_im: true, user: "peer" },
+            channel: { id: channel, is_im: true, user: peer },
           }),
         },
         chat: { postMessage: async () => ({ ok: true }) },
@@ -78,7 +79,7 @@ export async function withAdmittedProjection<T>(
         channel_type: "im",
         type: "message",
         channel: address.conversationId,
-        user: "peer",
+        user: peer,
         ts: "100.1",
         text: "hello",
       },

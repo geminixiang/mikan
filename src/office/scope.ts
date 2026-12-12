@@ -101,6 +101,17 @@ function admittedOfficeView(initial: OfficeFacts): OfficeView {
   });
   return Object.freeze({ address, kind: initial.kind ?? "direct" });
 }
+function matchesRegistration(
+  current: OfficeFacts | undefined,
+  registration: { address: OfficeAddress; kind: ConversationKind | undefined },
+): current is OfficeFacts {
+  return (
+    !!current &&
+    current.kind === registration.kind &&
+    current.office.platform === registration.address.platform &&
+    current.office.conversationId === registration.address.conversationId
+  );
+}
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
   storage?: StorageBinding,
@@ -113,6 +124,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
     if (!initial) throw new Error("No live office registration");
     const view = admittedOfficeView(initial);
     const { address } = view;
+    const registration = { address, kind: initial.kind };
     const projection = Object.freeze({}) as WorkspaceProjection;
     const handle = Object.freeze({}) as BoundSessionStorage;
     const invocation = { active: true };
@@ -122,9 +134,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
         argumentCount !== 0 ||
         !invocation.active ||
         execution.getStore() !== invocation ||
-        !current ||
-        current.office.platform !== address.platform ||
-        current.office.conversationId !== address.conversationId
+        !matchesRegistration(current, registration)
       )
         throw new Error("Office operation is outside the admitted work");
       return current;
@@ -138,7 +148,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
       if (storage?.workspace) {
         if (storage.snapshots && initial.installation)
           captured = await storage.snapshots.capture(address, initial.installation);
-        const pinned = pinWorkspaceMounts(storage.workspace, address, captured);
+        const pinned = pinWorkspaceMounts(storage.workspace, registration, captured);
         mounts = pinned;
         chatFile = pinOfficeChat(storage.workspace, address);
         revoke = registerWorkspaceProjection(projection, () => {

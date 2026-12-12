@@ -19,7 +19,7 @@ export class GithubComputerProvisioning {
   owner(key: string, options: ProvisionOptions) {
     if (!options.projection) return;
     const plan = materializeWorkspace(options.projection);
-    if (plan.readableConversationIds.length !== 1) return;
+    if (plan.kind !== "direct" || plan.readableConversationIds.length !== 1) return;
     const owner = this.installation.ownerFor(options.projection);
     if (!owner) return;
     const mounts = options.mounts ?? [];

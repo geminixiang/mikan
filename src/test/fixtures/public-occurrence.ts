@@ -53,13 +53,13 @@ export function publicOccurrenceFixture(
       )),
     () => installation,
   );
-  const receipt = (office: string, thread: string) => {
+  const receipt = (office: string, thread: string, actor = "actor-" + office) => {
     const input: PublicInput = {
       conversation: office,
       thread,
       occurrence: "9",
       nativeId: "9",
-      actor: "actor-" + office,
+      actor,
       text: office,
       kind: "shared",
       type: "message",

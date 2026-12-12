@@ -42,6 +42,11 @@ const origins = new Set([
 const failure = (status: number, text: string) => ({ status, body: Buffer.from(text) });
 const refused = () => failure(403, "Personal GitHub access is only available in your verified DM.");
 const expired = () => failure(401, "Reconnect GitHub in your DM.");
+const unavailable = () =>
+  failure(
+    401,
+    "GitHub access unavailable. Use /pi-login github in your own DM or contact the operator.",
+  );
 const unsupported = () => failure(422, "Not supported through sandbox egress.");
 export function githubConnectHost(authority: string) {
   const host = authority.split(":")[0]!;
@@ -75,12 +80,25 @@ export function openGithubComputer({
 }: GithubComputerOptions) {
   const retired = new AbortController();
   const signal = AbortSignal.any([retired.signal, generation, owner.signal]);
+  const upstreamFence = new AbortController();
+  const upstreamSignal = AbortSignal.any([signal, upstreamFence.signal]);
+  let denial: typeof unavailable | undefined;
+  function fence(reason: typeof unavailable) {
+    denial ??= reason;
+    upstreamFence.abort();
+    return denial();
+  }
   let grantSignal: AbortSignal | undefined;
   const close = () => {
     retired.abort();
   };
   const present = async () => {
-    if (signal.aborted || (await observe()) !== instance || signal.aborted || !owner.current()) {
+    if (
+      signal.aborted ||
+      (await observe().catch(() => undefined)) !== instance ||
+      signal.aborted ||
+      !owner.current()
+    ) {
       close();
       return false;
     }
@@ -88,7 +106,6 @@ export function openGithubComputer({
   };
   const watch = (grant: GithubComputerGrant) => {
     if (grant.signal.aborted || (grantSignal && grant.signal !== grantSignal)) {
-      close();
       return false;
     }
     if (!grantSignal) {
@@ -105,47 +122,34 @@ export function openGithubComputer({
         const service = route(request);
         if (!service) return unsupported();
         if (!(await present())) return refused();
+        if (denial) return denial();
         const grant = await owner.grant();
         if (!(await present())) return refused();
-        if (!grant) return failure(401, "Run /pi-login github in your DM, then retry.");
+        if (upstreamFence.signal.aborted) return fence(expired);
+        if (!grant) return unavailable();
         if (signal.aborted || !owner.current()) {
           close();
           return refused();
         }
-        if (!watch(grant) || !grant.current()) {
-          close();
-          return expired();
-        }
+        if (!watch(grant) || !grant.current()) return fence(expired);
         const forward = grant[service];
         if (!forward) return unsupported();
         const reply = await forward({
           method: request.method,
           path: request.path,
           body: request.body,
-          signal,
+          signal: upstreamSignal,
         });
-        if (!(await present()) || signal.aborted || !grant.current()) {
-          close();
-          return expired();
-        }
+        if (reply.status === 401) return fence(expired);
+        if (!(await present()) || signal.aborted) return refused();
+        if (upstreamFence.signal.aborted || !grant.current()) return fence(expired);
         if (reply.status >= 300 && reply.status < 400)
           return failure(502, "Unsupported redirect through sandbox egress.");
-        if (reply.status === 401) {
-          close();
-          return expired();
-        }
         if (reply.status < 200 || reply.status >= 300)
           return failure(502, "GitHub request failed.");
         return { status: reply.status, body: reply.body };
       } catch {
-        const wasRetired = signal.aborted;
-        close();
-        return wasRetired
-          ? refused()
-          : failure(
-              503,
-              "GitHub access unavailable. Use /pi-login github in your own DM or contact the operator.",
-            );
+        return signal.aborted ? refused() : fence(unavailable);
       }
     },
   };

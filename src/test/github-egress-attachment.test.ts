@@ -128,22 +128,23 @@ test.skipIf(!available)(
     });
     await githubComputerListener("docker", { cert: ca, key: readFileSync(key) })(sibling!, other);
     expect((await fetch(sibling!)).stdout).toBe("other-owner");
-    const gh = await run("docker", [
-      "exec",
-      "-e",
-      "GH_TOKEN=mikan-inert",
-      "-e",
-      "HTTPS_PROXY=http://127.0.0.1:17443",
-      "-e",
-      "SSL_CERT_FILE=/tmp/test-ca.crt",
-      "-e",
-      "GH_NO_UPDATE_NOTIFIER=1",
-      owner!,
-      "gh",
-      "api",
-      "user",
-    ]);
-    expect(gh.stdout).toContain("only-owner");
+    const gh = (id: string) =>
+      run("docker", [
+        "exec",
+        "-e",
+        "GH_TOKEN=mikan-inert",
+        "-e",
+        "HTTPS_PROXY=http://127.0.0.1:17443",
+        "-e",
+        "SSL_CERT_FILE=/tmp/test-ca.crt",
+        "-e",
+        "GH_NO_UPDATE_NOTIFIER=1",
+        id,
+        "gh",
+        "api",
+        "user",
+      ]);
+    expect((await gh(owner!)).stdout).toContain("only-owner");
     expect(oc.mock.calls).toEqual([[`Bearer ${secret}`], [`Bearer ${secret}`]]);
     for (const id of guests) {
       await run("docker", [
@@ -183,7 +184,29 @@ test.skipIf(!available)(
     generation.abort();
     await expect(fetch(owner!)).rejects.toThrow();
     expect((await fetch(sibling!)).stdout).toBe("other-owner");
-    expect(otherApi).toHaveBeenCalledTimes(2);
+    otherApi.mockResolvedValueOnce({ status: 401, body: Buffer.from("upstream-secret-canary") });
+    const denied = () =>
+      run("docker", [
+        "exec",
+        sibling!,
+        "curl",
+        "--max-time",
+        "4",
+        "--silent",
+        "--show-error",
+        "--write-out",
+        "\\n%{http_code}",
+        "--cacert",
+        "/tmp/test-ca.crt",
+        "--proxy",
+        "http://127.0.0.1:17443",
+        "https://api.github.com/user",
+      ]);
+    expect((await denied()).stdout).toBe("Reconnect GitHub in your DM.\n401");
+    await expect(gh(sibling!)).rejects.toMatchObject({
+      stdout: expect.stringContaining("Reconnect GitHub in your DM."),
+    });
+    expect(otherApi).toHaveBeenCalledTimes(3);
     expect(sender).toHaveBeenCalledTimes(2);
   },
   30000,
