@@ -136,7 +136,8 @@ describe("InMemorySessionViewTokenStore", () => {
       sessionKey: "D1",
       office: OFFICE,
     });
-    expect(store.peek(t.token)).toMatchObject({ sessionKey: "D1", office: OFFICE });
+    expect(store.peek(t.token)).toMatchObject({ sessionKey: "D1" });
+    expect(store.peek(t.token)).not.toHaveProperty("office");
   });
 
   test("multiple tokens coexist (no dedup on create)", () => {

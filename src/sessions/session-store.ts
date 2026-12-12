@@ -1020,6 +1020,28 @@ export class SessionStore implements SessionInspection {
     }
   }
 
+  static bindViewer(office: Office, key: string) {
+    async function instance() {
+      if (!existsSync(office.sessionsPath)) return undefined;
+      return withOfficeStorage(office, async (storage) => {
+        const row = (await storage.index())[key];
+        return row && (row.instanceId ?? row.id);
+      });
+    }
+    const captured = instance().catch(() => undefined);
+    async function current() {
+      const initial = await captured;
+      return initial !== undefined && initial === (await instance());
+    }
+    return {
+      current,
+      async inspect() {
+        if (!(await current())) return undefined;
+        const snapshot = await SessionStore.inspect(office, key);
+        return (await current()) ? snapshot : undefined;
+      },
+    };
+  }
   static async exists(office: Office, key: string): Promise<boolean> {
     if (!existsSync(office.sessionsPath)) return false;
     return withOfficeStorage(office, async (storage) => (await storage.index())[key] !== undefined);

@@ -5,14 +5,7 @@ import type {
   SessionEntry,
   SessionMessageEntry,
 } from "../../../sessions/types.js";
-import type { Office } from "../../../office/types.js";
-import type { SessionListing } from "../../../sessions/types.js";
-import type {
-  SessionViewItem,
-  SessionViewRelation,
-  SessionViewModel,
-  SessionViewToken,
-} from "./types.js";
+import type { SessionViewItem, SessionViewModel, SessionViewToken } from "./types.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import MarkdownIt from "markdown-it";
 import type { ConversationResponder } from "../../../runtime/types.js";
@@ -30,21 +23,40 @@ import { PRODUCT_NAME } from "../../messages.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { createHash } from "node:crypto";
 import { connectPublicListener } from "../../public-occurrence.js";
-import { threadSuffixOf } from "../../../sessions/session-key.js";
+import {
+  assertSessionKeyBelongsToConversation,
+  threadSuffixOf,
+} from "../../../sessions/session-key.js";
 
 const SESSION_VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionViewToken> {
   protected override readonly portal = "session view";
   create(options: SessionViewTokenCreateOptions): SessionViewToken {
-    return this.createRecord(SESSION_VIEW_TOKEN_TTL_MS, {
+    const { office, sessionKey } = options;
+    if (
+      office.address.platform !== options.platform ||
+      office.address.conversationId !== options.conversationId
+    )
+      throw new Error("Session viewer office mismatch");
+    assertSessionKeyBelongsToConversation(sessionKey, office.address.conversationId);
+    const viewer = SessionStore.bindViewer(office, sessionKey);
+    const valid = () => this.tokens.get(record.token) === record && Date.now() <= record.expiresAt;
+    const record: SessionViewToken = this.createRecord(SESSION_VIEW_TOKEN_TTL_MS, {
       platform: options.platform,
       platformUserId: options.platformUserId,
       platformUserName: options.platformUserName || undefined,
       conversationId: options.conversationId,
       sessionKey: options.sessionKey,
-      office: options.office,
+      current: async () => valid() && (await viewer.current()) && valid(),
+      load: async () => {
+        if (!valid()) throw new Error("Expired viewer");
+        const snapshot = await viewer.inspect();
+        if (!snapshot || !valid()) throw new Error("Session no longer available");
+        return loadSessionViewModel(snapshot, sessionKey);
+      },
     });
+    return Object.freeze(record);
   }
 }
 
@@ -145,7 +157,7 @@ export async function handleSessionViewRequest(
   const { activeSessionKey, entry } = target;
 
   try {
-    const model = await loadSessionViewModel(entry.office, activeSessionKey);
+    const model = await entry.load();
     const displayedSessionKey = activeSessionKey;
     const isRunning =
       interactive?.handler.isRunning(
@@ -217,7 +229,7 @@ async function resolveSessionRequestTarget(
     return { ok: false, status: 400, message: "This session link is invalid or has expired." };
   }
   const requested = requestedSession?.trim() || entry.sessionKey;
-  if (!(await SessionStore.exists(entry.office, requested))) {
+  if (requested !== entry.sessionKey || !(await entry.current())) {
     return { ok: false, status: 400, message: "The selected session is invalid." };
   }
   return { ok: true, entry, activeSessionKey: requested };
@@ -231,9 +243,9 @@ function sessionStreamKey(entry: {
   return `${entry.platform}:${entry.conversationId}:${entry.sessionKey}`;
 }
 
-function renderTimelineItems(items: SessionViewItem[], token: string): string {
+function renderTimelineItems(items: SessionViewItem[]): string {
   return items.length > 0
-    ? items.map((item) => renderItem(item, token)).join("\n")
+    ? items.map(renderItem).join("\n")
     : `<div class="system-event"><span class="event-dot"></span><span class="event-text">No messages yet — send one to the bot, then refresh.</span></div>`;
 }
 
@@ -246,14 +258,7 @@ function renderSessionPage(options: {
   conversationId: string;
 }): string {
   const { model, token, expiresAt, isRunning, displayedSessionKey, conversationId } = options;
-  const items = renderTimelineItems(model.items, token);
-
-  const relatedSections = model.parent
-    ? `<section class="related-card stack">
-        <p class="eyebrow">Parent session</p>
-        ${renderRelationCard(model.parent, token)}
-      </section>`
-    : "";
+  const items = renderTimelineItems(model.items);
 
   const body = `<header class="page-head">
       <div>
@@ -277,8 +282,6 @@ function renderSessionPage(options: {
       <span class="session-detail"><span class="session-detail-label">Expires</span><span>${esc(formatDate(new Date(expiresAt).toISOString()))}</span></span>
     </div>
 
-    ${relatedSections}
-
     <div class="timeline-shell">
       <div class="timeline-list" data-timeline-list>
         ${items}
@@ -301,32 +304,6 @@ function renderSessionPage(options: {
     </section>`;
 
   return renderHtmlDocument(`${model.title} · Session Viewer`, body, isRunning);
-}
-
-function renderRelationCard(relation: SessionViewRelation, token: string): string {
-  const href = `/session?token=${encodeURIComponent(token)}&session=${encodeURIComponent(relation.sessionKey)}`;
-  const summary = relation.summary ? `<p class="related-summary">${esc(relation.summary)}</p>` : "";
-  return `<a class="related-link" href="${href}">
-    <span class="related-copy">
-      <strong class="related-title">${esc(relation.title)}</strong>
-      ${summary}
-      <span class="related-meta">${esc(formatDate(relation.updatedAt))} · ${esc(String(relation.entryCount))} entries · ${esc(relation.sessionKey)}</span>
-    </span>
-    <span class="related-arrow" aria-hidden="true">→</span>
-  </a>`;
-}
-
-function renderThreadLinks(relations: SessionViewRelation[] | undefined, token: string): string {
-  if (!relations || relations.length === 0) return "";
-  return `<div class="thread-links">${relations
-    .map((relation) => {
-      const href = `/session?token=${encodeURIComponent(token)}&session=${encodeURIComponent(relation.sessionKey)}`;
-      return `<a class="thread-link" href="${href}" title="Open ${esc(relation.title)}">
-        <span class="thread-dot" aria-hidden="true"></span>
-        <span class="thread-text">Thread</span>
-      </a>`;
-    })
-    .join("")}</div>`;
 }
 
 export function parseUserBody(raw: string): {
@@ -371,7 +348,7 @@ function renderCopyButton(label = "Copy message"): string {
   return `<div class="msg-actions"><button class="copy-action-btn" type="button" data-copy-button data-copy-label="${esc(label)}" aria-label="${esc(label)}" title="${esc(label)}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"></rect><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg></button></div>`;
 }
 
-function renderItem(item: SessionViewItem, token?: string): string {
+function renderItem(item: SessionViewItem): string {
   if (item.kind === "system") {
     const parts = [item.title, item.body].filter((x): x is string => Boolean(x)).map(esc);
     const time = item.meta
@@ -407,14 +384,12 @@ function renderItem(item: SessionViewItem, token?: string): string {
     const threadBadge = threadTs
       ? `<div class="thread-badge" title="Thread ${esc(threadTs)}">Thread · <code>${esc(threadTs)}</code></div>`
       : "";
-    const threads = renderThreadLinks(item.threads, token ?? "");
     return `<div class="msg-row msg-user copy-host">
   <div class="msg-main user-main">
     <div class="user-bubble">
       ${rawHeader}
       ${threadBadge}
       ${body}
-      ${threads}
       ${time}
     </div>
     ${renderCopyButton()}
@@ -424,13 +399,11 @@ function renderItem(item: SessionViewItem, token?: string): string {
   }
 
   const body = item.body ? renderMarkdownBlock(item.body, "assistant") : "";
-  const threads = renderThreadLinks(item.threads, token ?? "");
   return `<div class="msg-row msg-assistant copy-host">
   <div class="msg-avatar asst-avatar" aria-hidden="true">A</div>
   <div class="msg-main asst-main">
     <div class="asst-card">
       ${body}
-      ${threads}
       ${time}
     </div>
     ${renderCopyButton()}
@@ -527,13 +500,27 @@ async function handleSessionStreamRequest(
     })}\n\n`,
   );
 
-  const send = (event: SessionStreamEvent) => res.write(`data: ${JSON.stringify(event)}\n\n`);
+  let pending = Promise.resolve();
+  const send = (event: SessionStreamEvent) => {
+    pending = pending
+      .then(async () => {
+        if (res.destroyed || res.writableEnded) return;
+        if (!(await entry.current())) {
+          res.end();
+          return;
+        }
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      })
+      .catch(() => {
+        res.end();
+      });
+  };
   const unsubscribe = sessionViewStreamHub.subscribe(streamKey, send);
   const liveRun = createLiveRunProjection(send, async () => {
-    const model = await loadSessionViewModel(target.entry.office, target.activeSessionKey);
+    const model = await entry.load();
     return {
       type: "refresh",
-      timelineHtml: renderTimelineItems(model.items, url.searchParams.get("token") ?? ""),
+      timelineHtml: renderTimelineItems(model.items),
       updatedAt: formatDate(model.updatedAt),
       entryCount: model.entryCount,
       running: false,
@@ -1805,40 +1792,18 @@ function entryIsoTime(entry: SessionEntry | undefined): string | undefined {
 }
 
 export async function loadSessionViewModel(
-  office: Office,
+  sm: Awaited<ReturnType<typeof SessionStore.inspect>>,
   sessionKey: string,
 ): Promise<SessionViewModel> {
-  const sm = await SessionStore.inspect(office, sessionKey);
   if (!sm) throw new Error(`Session not found: ${sessionKey}`);
   const header = sm.getHeader();
   const entries = await sm.getEntries();
   const updatedAt = entryIsoTime(entries.at(-1)) ?? new Date(header.createdAt).toISOString();
   const title = (await sm.getSessionName()) || `Session ${header.id.slice(0, 8)}`;
 
-  const listing = await SessionStore.list(office);
-  const parentListing = listing.find((session) => session.id === header.parentSessionId);
-  const parent = parentListing ? await buildSessionRelation(office, parentListing) : undefined;
-  const threads: SessionViewRelation[] = [];
-  for (const child of listing.filter((session) => session.parentSessionId === header.id)) {
-    const relation = await buildSessionRelation(office, child);
-    if (relation) threads.push(relation);
-  }
-  threads.sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0));
-
-  const threadsByEntryId = new Map<string, SessionViewRelation[]>();
-  for (const thread of threads) {
-    if (!thread.anchorEntryId) continue;
-    const bucket = threadsByEntryId.get(thread.anchorEntryId) ?? [];
-    bucket.push(thread);
-    threadsByEntryId.set(thread.anchorEntryId, bucket);
-  }
-
   const items = entries.flatMap((entry) => {
     const item = mapEntryToItem(entry);
-    if (!item) return [];
-    const anchoredThreads = item.entryId ? threadsByEntryId.get(item.entryId) : undefined;
-    if (anchoredThreads) item.threads = anchoredThreads;
-    return [item];
+    return item ? [item] : [];
   });
 
   return {
@@ -1849,41 +1814,7 @@ export async function loadSessionViewModel(
     updatedAt,
     entryCount: entries.length,
     items,
-    parent: parent ?? undefined,
   };
-}
-
-async function buildSessionRelation(
-  office: Office,
-  session: SessionListing,
-): Promise<SessionViewRelation | null> {
-  const sm = await SessionStore.inspect(office, session.key);
-  if (!sm) return null;
-  const header = sm.getHeader();
-  const entries = await sm.getEntries();
-  return {
-    sessionKey: session.key,
-    title: (await sm.getSessionName()) || `Session ${header.id.slice(0, 8)}`,
-    updatedAt: entryIsoTime(entries.at(-1)) ?? new Date(header.createdAt).toISOString(),
-    entryCount: entries.length,
-    summary: extractSessionSummary(entries),
-    anchorEntryId: session.forkEntryId,
-  };
-}
-
-function extractSessionSummary(entries: SessionEntry[]): string | undefined {
-  for (const entry of entries) {
-    if (entry.type !== "message") continue;
-    const item = mapEntryToItem(entry);
-    if (!item?.body) continue;
-    return collapseSummary(item.body);
-  }
-  return undefined;
-}
-
-function collapseSummary(text: string): string {
-  const singleLine = text.replace(/\s+/g, " ").trim();
-  return singleLine.length > 96 ? `${singleLine.slice(0, 93)}…` : singleLine;
 }
 
 function mapEntryToItem(entry: SessionEntry): SessionViewItem | null {
