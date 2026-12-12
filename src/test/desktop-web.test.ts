@@ -155,6 +155,35 @@ describe("desktop WebSocket failures", () => {
     expect(errors).toEqual([]);
   });
 
+  test.each([0, 1])(
+    "a bearer that expires during startup cannot forward an upgrade (%i ms after expiry)",
+    async (elapsed) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const { desktop, upstream } = fakeDesktop();
+        const { port, token, tokenStore } = await serveWithStore(desktop);
+        const deadline = tokenStore.peek(token)!.expiresAt;
+        desktop.start.mockImplementationOnce(async () => {
+          vi.setSystemTime(deadline + elapsed);
+          return "ready";
+        });
+        const socket = connect(port, "127.0.0.1");
+        let response = "";
+        socket.on("data", (data) => {
+          response += data.toString();
+        });
+        await once(socket, "connect");
+        socket.write(upgradeRequest(token));
+        await once(socket, "close");
+        expect(desktop.connect).not.toHaveBeenCalled();
+        expect(upstream.readableLength).toBe(0);
+        expect(response).toMatch(/^HTTP\/1\.1 403 /);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   test("an open desktop connection closes when its link expires", async () => {
     const { desktop, output } = fakeDesktop();
     const { base, token, tokenStore } = await serve(desktop);
