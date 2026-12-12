@@ -123,11 +123,16 @@ function compile(rules: readonly Rule[], options: BindOptions) {
     return Object.freeze({ ...rule, pattern, modes: [...rule.modes] });
   });
 }
+interface SubRoot {
+  readonly depth: number;
+  check(dir: number): void;
+}
 function walk<T>(
   pinned: Pinned,
   parts: readonly string[],
   create: boolean,
   operate: (dir: number, leaf: string) => T,
+  subRoot?: SubRoot,
 ): T | undefined {
   checkDirectoryBinding(pinned.root, pinned.fd);
   owned(pinned.fd, "directory", pinned.forbidden);
@@ -148,6 +153,7 @@ function walk<T>(
       held.push(next);
       owned(next, "directory", pinned.forbidden);
       dir = next;
+      if (held.length === subRoot?.depth) subRoot.check(next);
     }
     return operate(dir, parts.at(-1)!);
   } finally {
@@ -234,7 +240,12 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
     throw error;
   }
   let closed = false;
-  function run<T>(ref: string, mode: Mode, operate: (dir: string, leaf: string, rule: Rule) => T) {
+  function run<T>(
+    ref: string,
+    mode: Mode,
+    operate: (dir: string, leaf: string, rule: Rule) => T,
+    subRoot?: SubRoot,
+  ) {
     const parts = ref.split("/");
     const rule = permissions.find(
       ({ pattern }) =>
@@ -243,33 +254,68 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
     );
     if (closed || !rule?.modes.includes(mode))
       throw new Error("Owned file operation not permitted");
-    return walk(pinned, parts, mode !== "read", (dir, leaf) => {
-      const result = operate(descriptorDirectory(dir), leaf, rule);
-      if (mode !== "read") fsyncSync(dir);
-      return result;
+    return walk(
+      pinned,
+      parts,
+      mode !== "read",
+      (dir, leaf) => {
+        const result = operate(descriptorDirectory(dir), leaf, rule);
+        if (mode !== "read") fsyncSync(dir);
+        return result;
+      },
+      subRoot,
+    );
+  }
+  function operations(scope: (ref: string) => string, subRoot?: SubRoot) {
+    const files: OwnedFileRead & OwnedFileWrite & OwnedFileAppend = Object.freeze({
+      read: (ref: string) =>
+        run(
+          scope(ref),
+          "read",
+          (dir, leaf, rule) => readLeaf(`${dir}/${leaf}`, rule.maxBytes, pinned.forbidden),
+          subRoot,
+        ),
+      writeAtomic: (ref: string, bytes: Uint8Array, exclusive = false) =>
+        run(
+          scope(ref),
+          "writeAtomic",
+          (dir, leaf, rule) => {
+            if (bytes.byteLength > rule.maxBytes)
+              throw new Error("Owned file write limit exceeded");
+            replaceLeaf(dir, leaf, bytes, {
+              staging: rule.createOnly ? staging : undefined,
+              forbidden: pinned.forbidden,
+              exclusive,
+            });
+          },
+          subRoot,
+        ),
+      append: (ref: string, bytes: Uint8Array) =>
+        run(
+          scope(ref),
+          "append",
+          (dir, leaf, rule) => appendLeaf(`${dir}/${leaf}`, bytes, rule.maxBytes, pinned.forbidden),
+          subRoot,
+        ),
+    });
+    return files;
+  }
+  function narrow(prefix: string) {
+    const head = prefix.split("/");
+    if (!head.every((part) => SEGMENT.test(part))) throw new Error("Invalid owned file sub-root");
+    let identity: string | undefined;
+    return operations((ref) => `${prefix}/${ref}`, {
+      depth: head.length,
+      check(dir) {
+        const { dev, ino } = fstatSync(dir, { bigint: true });
+        identity ??= `${dev}:${ino}`;
+        if (identity !== `${dev}:${ino}`) throw new Error("Owned file sub-root changed");
+      },
     });
   }
-  const files: OwnedFileRead & OwnedFileWrite & OwnedFileAppend = Object.freeze({
-    read: (ref: string) =>
-      run(ref, "read", (dir, leaf, rule) =>
-        readLeaf(`${dir}/${leaf}`, rule.maxBytes, pinned.forbidden),
-      ),
-    writeAtomic: (ref: string, bytes: Uint8Array, exclusive = false) =>
-      run(ref, "writeAtomic", (dir, leaf, rule) => {
-        if (bytes.byteLength > rule.maxBytes) throw new Error("Owned file write limit exceeded");
-        replaceLeaf(dir, leaf, bytes, {
-          staging: rule.createOnly ? staging : undefined,
-          forbidden: pinned.forbidden,
-          exclusive,
-        });
-      }),
-    append: (ref: string, bytes: Uint8Array) =>
-      run(ref, "append", (dir, leaf, rule) =>
-        appendLeaf(`${dir}/${leaf}`, bytes, rule.maxBytes, pinned.forbidden),
-      ),
-  });
   return {
-    files,
+    files: operations((ref) => ref),
+    narrow,
     close() {
       if (closed) return;
       closed = true;

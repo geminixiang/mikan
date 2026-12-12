@@ -181,3 +181,26 @@ test("a trailing wildcard grants only names with that prefix", () => {
   for (const ref of ["a/log.jsonl", "a/attachment", "a/xattachment-1", "attachment-1"])
     expect(() => pin.files.writeAtomic(ref, Buffer.from("x"))).toThrow();
 });
+
+test("a narrowed handle stays inside its pinned sub-root", () => {
+  const base = mkdtempSync(join(realpathSync(tmpdir()), "mikan-narrow-"));
+  onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "root");
+  mkdirSync(root, { mode: 0o700 });
+  const pin = bindOwnedFiles(root, [
+    { ref: "offices/*/log", modes: ["read", "append"], maxBytes: 64 },
+  ]);
+  onTestFinished(pin.close);
+  const a = pin.narrow("offices/a");
+  const b = pin.narrow("offices/b");
+  a.append("log", Buffer.from("a"));
+  b.append("log", Buffer.from("b"));
+  for (const ref of ["../b/log", "offices/b/log", "/log", "x/log"])
+    expect(() => a.append(ref, Buffer.from("x"))).toThrow();
+  renameSync(join(root, "offices", "a"), join(base, "old-a"));
+  renameSync(join(root, "offices", "b"), join(root, "offices", "a"));
+  expect(() => a.read("log")).toThrow();
+  expect(() => a.append("log", Buffer.from("x"))).toThrow();
+  expect(readFileSync(join(root, "offices", "a", "log"), "utf8")).toBe("b");
+  expect(() => pin.narrow("../x")).toThrow();
+});
