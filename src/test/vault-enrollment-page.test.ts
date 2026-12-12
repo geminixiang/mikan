@@ -39,10 +39,19 @@ test("Vault supplies a stable opaque issuer scope from the verified owner, not t
   await reopened.forget();
   expect(await start(reopened)).toBe(a);
 });
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 interface DeliveryFixture {
   dir?: string;
   beforeSend?(): void;
   initiationFailure?: Response;
+  otherDM?: boolean;
+  locatingOther?(): Promise<void>;
   inspect?(port: object): void;
 }
 async function setup(service: string, identity?: string, delivery: DeliveryFixture = {}) {
@@ -54,12 +63,21 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   let lost = false;
   let ownerScope: string | undefined;
   let seq = 0;
+  let holdPath: string | undefined;
+  let heldSignal: AbortSignal | null | undefined;
+  const entered = barrier(),
+    resume = barrier();
   const notices: string[] = [];
   const calls: { path: string; body: string }[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path === "/v1/connections" || !path.startsWith("/v1/")) return oc.fetch(input, init);
     calls.push({ path, body: String(init?.body ?? "") });
+    if (path === holdPath) {
+      heldSignal = init?.signal;
+      entered.resolve();
+      await resume.promise;
+    }
     expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${adminToken}`);
     const data = (v: object) => Response.json({ success: true, data: v });
     if (init?.method === "POST") ownerScope = JSON.parse(String(init.body)).scope;
@@ -85,15 +103,15 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         data({
           authorizationUrl: "https://provider.example.com/oauth",
           status: "initiated",
-          connectionRequestId: "req-one",
+          connectionRequestId: active === "other" ? "req-two" : "req-one",
           expiresAt: new Date(600000).toISOString(),
         })
       );
-    if (path === "/v1/connection-requests/req-one")
+    if (path === "/v1/connection-requests/req-one" || path === "/v1/connection-requests/req-two")
       return data({
         status: "connected",
         service,
-        connectionRequestId: "req-one",
+        connectionRequestId: path.split("/").at(-1),
         appId: "verified",
       });
     if (path === "/v1/connections/by-id/verified") return data(detail);
@@ -110,6 +128,15 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
           platform: "slack",
           installation: "acme",
           async locate(office, thread, occurrence) {
+            if (delivery.otherDM && office === "dm-other") {
+              await delivery.locatingOther?.();
+              return {
+                peer: "other",
+                reply: async (text: string) => {
+                  notices.push("other: " + text);
+                },
+              };
+            }
             if (office !== "dm-owner" || thread !== "original-thread" || occurrence !== "1")
               return undefined;
             return {
@@ -189,6 +216,33 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       ),
     calls,
     notices,
+    hold(path: string) {
+      holdPath = path;
+      return {
+        entered: entered.promise,
+        resume: resume.resolve,
+        aborted: () => heldSignal?.aborted,
+      };
+    },
+    async fence() {
+      active = "owner";
+      oc.mint({ name: "unexpected" });
+      try {
+        action = "forget";
+        await expect(command(receipt)).rejects.toThrow();
+      } finally {
+        active = "other";
+        action = "enroll";
+      }
+    },
+    linked() {
+      const db = new DatabaseSync(join(stateDir, "personal-vault.sqlite"), { readOnly: true });
+      try {
+        return db.prepare("SELECT version FROM families WHERE phase='linked'").all().length;
+      } finally {
+        db.close();
+      }
+    },
     switchDM: () => {
       active = "other";
     },
@@ -201,6 +255,69 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     poll: kernel.poll,
   };
 }
+test("fence raised while locating the ready DM prevents the send", async () => {
+  const entered = barrier(),
+    resume = barrier();
+  const f = await setup("openai", undefined, {
+    otherDM: true,
+    async locatingOther() {
+      entered.resolve();
+      await resume.promise;
+    },
+  });
+  await f.page(await f.link(), "apiKey=first");
+  f.switchDM();
+  const second = f.page(await f.link(), "apiKey=second");
+  await entered.promise;
+  try {
+    await f.fence();
+  } finally {
+    resume.resolve();
+    await second;
+  }
+  expect(f.notices).toHaveLength(1);
+});
+test.each([
+  "fresh OAuth",
+  "retained form",
+  "pending callback",
+  "in-flight credential",
+  "in-flight callback",
+] as const)("issuer fence blocks %s without activation or ready notice", async (mode) => {
+  const key = mode.includes("form") || mode.includes("credential");
+  const f = await setup(key ? "openai" : "sentry", undefined, { otherDM: true });
+  const submit = (url: string) => f.page(url, key ? "apiKey=fixture" : "");
+  await submit(await f.link());
+  f.advance(2000);
+  await f.poll();
+  expect(f.linked()).toBe(1);
+  expect(f.notices.length).toBe(1);
+  f.switchDM();
+  const page = mode === "fresh OAuth" ? undefined : await f.link();
+  if (mode.includes("callback")) {
+    await submit(page!);
+    f.advance(2000);
+  }
+  const hold = mode.startsWith("in-flight")
+    ? f.hold(key ? "/v1/connections/openai/connect/api-key" : "/v1/connections/by-id/verified")
+    : undefined;
+  const underway = hold ? (key ? submit(page!) : f.poll()) : undefined;
+  if (hold) await hold.entered;
+  try {
+    await f.fence();
+    const n = f.calls.length;
+    if (mode === "fresh OAuth") await f.commandReply();
+    if (mode === "retained form") await submit(page!);
+    if (mode === "pending callback") await f.poll();
+    expect(f.calls.slice(n)).toEqual([]);
+    if (hold) expect(hold.aborted()).toBe(true);
+  } finally {
+    hold?.resume();
+    await underway;
+  }
+  expect(f.linked()).toBe(0);
+  expect(f.notices).toHaveLength(1);
+});
 test("OAuth initiation rejection returns only a safe reason to the verified command receipt", async () => {
   const f = await setup("github", undefined, {
     initiationFailure: Response.json(

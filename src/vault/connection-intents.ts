@@ -71,7 +71,7 @@ function verifiedConnection(data: unknown, service: string, ownerScope: string) 
     ownerScope,
   };
 }
-function issuer(options: Options) {
+function issuer(options: Options, fence?: AbortSignal) {
   const url = new URL(options.endpoint);
   const { adminToken, fetch = globalThis.fetch } = options;
   if (
@@ -86,7 +86,9 @@ function issuer(options: Options) {
   )
     throw new Error("Invalid OC issuer");
   function admin(path: string, method: "GET" | "POST", body?: { apiKey?: string; scope: string }) {
+    fence?.throwIfAborted();
     return fetch(new URL(path, url.origin), {
+      signal: fence,
       ...(method === "POST" ? { method, body: JSON.stringify(body ?? {}) } : { method }),
       redirect: "error",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
@@ -236,11 +238,15 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
     return used.changes && app ? { id: app, expiresAt: row.until } : undefined;
   };
 }
-export function openConnectionIntents(options: Options) {
-  const server = issuer(options);
+export function openConnectionIntents(options: Options, fence?: AbortSignal) {
+  const server = issuer(options, fence);
   const key = Buffer.from(options.signingKey);
   if (key.length < 32) throw new Error("Missing enrollment signing key");
-  const { db, current } = privateDatabase(options.stateDir, "connection-intents.sqlite");
+  const { db, current: databaseCurrent } = privateDatabase(
+    options.stateDir,
+    "connection-intents.sqlite",
+  );
+  const current = () => !fence?.aborted && databaseCurrent();
   db.exec(
     `CREATE TABLE IF NOT EXISTS requests(nonce TEXT PRIMARY KEY,binding TEXT NOT NULL,request TEXT UNIQUE,proof TEXT,until INTEGER NOT NULL,next INTEGER NOT NULL,phase TEXT NOT NULL,poll TEXT)`,
   );

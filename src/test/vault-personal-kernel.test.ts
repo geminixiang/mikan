@@ -66,7 +66,8 @@ async function fixture(
   const retirements: string[] = [];
   let hold = false;
   let present = true;
-  let request = 0;
+  let request = 0,
+    failTokenDelete = false;
   const accounts = at?.accounts ?? new Map<string, FixtureAccount>();
   let lostDelete: "before" | "after" | undefined;
   let appId = ownerA.id;
@@ -74,6 +75,10 @@ async function fixture(
   let seq = 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
+    if (failTokenDelete && init?.method === "DELETE" && path.startsWith("/api/runtime-tokens/")) {
+      failTokenDelete = false;
+      return new Response(null, { status: 503 });
+    }
     const data = (body: object) => Response.json({ success: true, data: body });
     const expiresAt = new Date(issuerExpiry).toISOString();
     if (path === "/v1/connections") return data([...accounts.values()]);
@@ -242,6 +247,10 @@ async function fixture(
     oc,
     retirements,
     accounts,
+    rejectRevoke: () => {
+      failTokenDelete = true;
+    },
+    starts: () => request,
     loseDelete: (when: "before" | "after") => {
       lostDelete = when;
     },
@@ -529,6 +538,18 @@ test.each([
     expect(reopened.retirements).toEqual(when === "before" ? ["alice"] : []);
   },
 );
+test("an unconfirmed execution token revoke disables login for another owner", async () => {
+  const f = await fixture();
+  await f.enroll();
+  expect((await f.select()).labels).not.toEqual([]);
+  f.rejectRevoke();
+  await expect(f.forget()).rejects.toThrow();
+  const n = f.starts();
+  f.asOwner("two");
+  await f.enroll();
+  expect(f.starts()).toBe(n);
+  expect(f.accounts.has("account-b")).toBe(false);
+});
 test("an enrolled action calls only the attested connection, never a retargeted alias", async () => {
   const f = await fixture();
   await f.enroll();

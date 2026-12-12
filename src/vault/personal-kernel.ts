@@ -250,7 +250,12 @@ async function commitEnrollment(
 ) {
   const { db, row, marker } = kernel.store;
   const target = kernel.notices.get(version);
-  if (!target || row(scope, family.family, "pending")?.version !== version) return false;
+  if (
+    kernel.deployment.fence.aborted ||
+    !target ||
+    row(scope, family.family, "pending")?.version !== version
+  )
+    return false;
   if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
     return false;
   const body = JSON.stringify([
@@ -288,7 +293,7 @@ async function commitEnrollment(
   }
   kernel.notices.delete(version);
   await kernel.outbox.retry();
-  return true;
+  return !kernel.deployment.fence.aborted;
 }
 async function issuePage(
   kernel: Kernel,
@@ -304,8 +309,11 @@ async function issuePage(
   const auth = enrollmentAuth(family.service);
   if (!auth) return;
   const apiKey = auth === "api_key";
+  const isCurrent = () =>
+    !kernel.deployment.fence.aborted &&
+    kernel.store.row(scope, family.family, "pending")?.version === nonce;
+  if (!isCurrent()) return;
   const link = apiKey ? undefined : await intent.start();
-  const isCurrent = () => kernel.store.row(scope, family.family, "pending")?.version === nonce;
   if (!isCurrent()) return;
   if (!apiKey && !link)
     return `Couldn't start ${family.service} login on this installation. Ask the operator to check its setup.`;
@@ -314,6 +322,7 @@ async function issuePage(
     isCurrent,
     apiKey,
     async redeem(key) {
+      if (!isCurrent()) return enrollmentResponse(410);
       for (const [id, target] of kernel.notices)
         if (target.expiresAt <= kernel.options.clock()) kernel.notices.delete(id);
       kernel.notices.set(nonce, { destination, expiresAt });
@@ -358,6 +367,7 @@ function mountReceipts(kernel: Kernel) {
       !receipt ||
       !scope ||
       !current() ||
+      (receipt.command === "enroll" && kernel.deployment.fence.aborted) ||
       !receipt.occurrence ||
       receipt.kind !== "direct" ||
       receipt.origin !== "own_message" ||
@@ -448,7 +458,7 @@ function pollEnrollments(kernel: Kernel) {
     intents,
   } = kernel;
   return async function poll() {
-    if (!current()) return;
+    if (kernel.deployment.fence.aborted || !current()) return;
     for (const entry of db
       .prepare(
         "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='pending'",
@@ -589,11 +599,17 @@ export async function mountPersonalVault(options: Options) {
     store.close();
     throw error;
   }
-  const intents = openConnectionIntents(options);
+  const intents = openConnectionIntents(options, deployment.fence);
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
+  function stopEnrollment() {
+    pages.clear();
+    notices.clear();
+    outbox.close();
+  }
+  deployment.fence.addEventListener("abort", stopEnrollment, { once: true });
   const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
   await outbox.retry();
   mountReceipts(kernel);
@@ -602,9 +618,8 @@ export async function mountPersonalVault(options: Options) {
     handlePage: pages.handle,
     poll: pollEnrollments(kernel),
     async close() {
-      pages.clear();
-      notices.clear();
-      outbox.close();
+      deployment.fence.removeEventListener("abort", stopEnrollment);
+      stopEnrollment();
       store.close();
       await Promise.all(
         [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),

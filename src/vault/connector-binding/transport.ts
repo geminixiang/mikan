@@ -59,6 +59,7 @@ type StoredConnection = Parameters<
 >[0];
 export type ConnectorDeployment = Readonly<{
   [deploymentBrand]: true;
+  fence: AbortSignal;
   retire(connection: StoredConnection): Promise<void>;
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
@@ -440,7 +441,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       "OpenConnector token inventory changed during the startup authentication check",
     );
   }
-  let failedMint = false;
+  const fence = new AbortController();
   const active = new Map<string, Record<string, unknown>>();
   let tail = Promise.resolve();
   function serialize<T>(task: () => Promise<T>) {
@@ -448,13 +449,14 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
     tail = result.then(
       () => {},
       () => {
-        failedMint = true;
+        fence.abort();
       },
     );
     return result;
   }
   async function inspect() {
-    if (failedMint) throw Error("OpenConnector mint recovery is required before binding more work");
+    if (fence.signal.aborted)
+      throw Error("OpenConnector mint recovery is required before binding more work");
     const tokens = await tokenInventory(endpoint);
     if (
       tokens.length !== active.size ||
@@ -489,7 +491,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         )
           throw Error("Connection retirement unconfirmed");
       }),
-    available: () => !failedMint,
+    fence: fence.signal,
     checkAuthentication: () =>
       serialize(async () => {
         await inspect();
@@ -497,7 +499,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       }),
     beforeDispatch: () => serialize(inspect),
     async mint(action: GrantAction, ownerScope: string) {
-      if (failedMint)
+      if (fence.signal.aborted)
         throw new Error("OpenConnector mint recovery is required before binding more work");
       return serialize(async () => {
         await inspect();
@@ -524,6 +526,7 @@ export async function prepareOpenConnector(
   const deployment: ConnectorDeployment = Object.freeze({
     [deploymentBrand]: true as const,
     retire: runtime.retire,
+    fence: runtime.fence,
   });
   deployments.set(deployment, runtime);
   return deployment;
@@ -611,7 +614,7 @@ export async function bindOpenConnector(
 
   function authorized(): boolean {
     return (
-      !closed && deployment!.available() && isDeepStrictEqual(currentSnapshot(readGrant), pinned)
+      !closed && !deployment!.fence.aborted && isDeepStrictEqual(currentSnapshot(readGrant), pinned)
     );
   }
 
