@@ -1,5 +1,4 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { runTestEngine } from "./fixtures/test-engine.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -39,7 +38,7 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
     const name = DockerContainerManager.containerName(key);
     const sandbox = new DockerContainerManager(IMAGE, {
       limits: { cpus: "1", memory: "256m" },
-      execFileImpl: runTestEngine,
+      workspaceRoot: root,
     });
     const logs = vi.spyOn(log, "logInfo").mockImplementation(() => {});
     try {
@@ -59,7 +58,25 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
       expect(inContainer(name, "cat /root/marker")).toBe("kept");
       expect(logs).not.toHaveBeenCalledWith(expect.stringContaining("out of date"));
 
-      await sandbox.reconcile(root);
+      const bridge = DockerContainerManager.networkName(key);
+      const inspectBridge = () =>
+        execFileSync(
+          ENGINE,
+          ["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", bridge],
+          { encoding: "utf8" },
+        ).trim();
+      expect(inspectBridge()).toMatch(/^10\.240\.\d+\.\d+\/28$/);
+      await sandbox.stop(key);
+      const restarted = new DockerContainerManager(IMAGE, { workspaceRoot: root });
+      await restarted.reconcile(root);
+      expect(inspectBridge()).toContain("/28");
+      execFileSync(ENGINE, ["rm", name]);
+      await restarted.reconcile(root);
+      expect(
+        execFileSync(ENGINE, ["network", "ls", "--filter", `name=^${bridge}$`, "-q"], {
+          encoding: "utf8",
+        }).trim(),
+      ).toBe("");
       await sandbox.remove(key);
       const left = execFileSync(ENGINE, ["ps", "-a", "--filter", `name=^${name}$`, "-q"]);
       expect(left.toString().trim()).toBe("");

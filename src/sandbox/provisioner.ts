@@ -9,6 +9,9 @@ import { reportUserFacingError } from "../observability/index.js";
 
 const execFileAsync = promisify(execFile);
 
+function isSnapshotKey(key: string) {
+  return /-snapshot-[a-f0-9]{24}$/.test(key);
+}
 type ContainerStatus = "running" | "stopped";
 type DriftReason = "binds" | "mount-content" | "network" | "image";
 
@@ -39,6 +42,7 @@ import { materializeWorkspace } from "../office/projection.js";
 import { GithubComputerProvisioning, engineEgressFormat } from "./github-provisioning.js";
 import { jobLease } from "./job-lease.js";
 import { helperMount } from "./helper.js";
+import { SandboxBridges, managedLabel, imageLabel, keyLabel } from "./bridges.js";
 import { containerEngine } from "./engine.js";
 
 export class DockerContainerManager {
@@ -46,9 +50,10 @@ export class DockerContainerManager {
   private state = new Map<string, ContainerState>();
   private inflight = new Map<string, Promise<string>>();
   private keyQueues = new Map<string, Promise<unknown>>();
-  private static readonly MANAGED_LABEL = "mikan.managed=true";
-  private static readonly IMAGE_MODE_LABEL = "mikan.sandbox=image";
-  private static readonly VAULT_ID_LABEL_KEY = "mikan.vault-id";
+  private readonly bridges: SandboxBridges;
+  private static readonly MANAGED_LABEL = managedLabel;
+  private static readonly IMAGE_MODE_LABEL = imageLabel;
+  private static readonly VAULT_ID_LABEL_KEY = keyLabel;
   private static readonly CONVERSATION_ID_LABEL_KEY = "mikan.conversation-id";
   private static readonly MOUNT_SIGNATURE_LABEL_KEY = "mikan.mount-signature";
   private static readonly NETWORK_LABEL_KEY = "mikan.network";
@@ -66,6 +71,11 @@ export class DockerContainerManager {
     private readonly image: string,
     options: DockerContainerManagerOptions = {},
   ) {
+    this.bridges = new SandboxBridges({
+      run: (args) => this.run(args),
+      pool: options.networkPool,
+      workspaceRoot: options.workspaceRoot,
+    });
     this.limits = options.limits;
     this.github =
       options.githubEgress &&
@@ -131,7 +141,7 @@ export class DockerContainerManager {
   }
 
   static networkName(containerKey: string): string {
-    return `mikan-sandbox-net-${containerKey}`;
+    return SandboxBridges.networkName(containerKey);
   }
 
   private serialize<T>(containerKey: string, task: () => Promise<T>): Promise<T> {
@@ -187,6 +197,7 @@ export class DockerContainerManager {
     } catch (err) {
       await this.github?.retire(containerKey);
       this.state.delete(containerKey);
+      if (!(await this.containerExists(containerName))) await this.bridges.remove(containerKey);
       throw err;
     }
 
@@ -244,6 +255,7 @@ export class DockerContainerManager {
   }
 
   private async stopInner(containerKey: string): Promise<void> {
+    if (isSnapshotKey(containerKey)) return this.removeInner(containerKey);
     await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     try {
@@ -263,8 +275,6 @@ export class DockerContainerManager {
   private async removeInner(containerKey: string): Promise<void> {
     await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
-    const networkName = DockerContainerManager.networkName(containerKey);
-
     const removed = await this.forceRemoveContainer(
       containerName,
       `Container ${containerName} removed`,
@@ -274,13 +284,7 @@ export class DockerContainerManager {
       throw new Error(`Failed to remove container ${containerName}`);
     }
 
-    try {
-      await this.run(["network", "rm", networkName]);
-      log.logInfo(`Network ${networkName} removed`);
-    } catch (err) {
-      log.logWarning(`Failed to remove network ${networkName}`, errorMessage(err));
-    }
-
+    await this.bridges.remove(containerKey);
     this.state.delete(containerKey);
     this.overrideLimits.delete(containerKey);
   }
@@ -317,10 +321,17 @@ export class DockerContainerManager {
         continue;
       }
       const status: ContainerStatus = details.running ? "running" : "stopped";
+      if (!details.running && isSnapshotKey(containerKey)) {
+        await this.remove(containerKey);
+        continue;
+      }
       const lastUsed = details.startedAtMs ?? Date.now();
       this.state.set(containerKey, { status, lastUsed });
     }
 
+    await this.bridges.reconcile(workspaceRoot, (key) =>
+      this.containerExists(DockerContainerManager.containerName(key)),
+    );
     const running = Array.from(this.state.values()).filter((s) => s.status === "running").length;
     const stopped = this.state.size - running;
     log.logInfo(
@@ -346,7 +357,7 @@ export class DockerContainerManager {
     mounts: ContainerMount[],
     options: ProvisionOptions,
   ): Promise<string> {
-    const networkName = await this.ensureNetwork(containerKey);
+    const networkName = await this.bridges.ensure(containerKey);
     log.logInfo(`Creating container ${containerName} from image ${this.image}`);
     const labels = [
       "--label",
@@ -622,33 +633,6 @@ export class DockerContainerManager {
     );
     if (!removed) throw new Error(`Failed to remove container ${containerName} for replacement`);
     return this.runContainer(containerKey, containerName, mounts, options);
-  }
-
-  private async ensureNetwork(containerKey: string): Promise<string> {
-    const networkName = DockerContainerManager.networkName(containerKey);
-    const { stdout } = await this.run([
-      "network",
-      "ls",
-      "--filter",
-      `name=^${networkName}$`,
-      "--format",
-      "{{.Name}}",
-    ]);
-    if (this.parseNameLines(stdout).includes(networkName)) return networkName;
-    await this.run([
-      "network",
-      "create",
-      "--driver",
-      "bridge",
-      "--label",
-      DockerContainerManager.MANAGED_LABEL,
-      "--label",
-      DockerContainerManager.IMAGE_MODE_LABEL,
-      "--label",
-      `${DockerContainerManager.VAULT_ID_LABEL_KEY}=${containerKey}`,
-      networkName,
-    ]);
-    return networkName;
   }
 
   private async containerExists(containerName: string): Promise<boolean> {

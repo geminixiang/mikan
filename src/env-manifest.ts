@@ -156,6 +156,10 @@ export const ENV_MANIFEST: readonly EnvGroup[] = [
     kind: "feature",
     vars: [
       {
+        name: "SANDBOX_NETWORK_POOL",
+        doc: "Reserved non-overlapping RFC1918 IPv4 CIDR (/16 through /28) for isolated /28 sandbox bridges. Default: 10.240.0.0/16.",
+      },
+      {
         name: "CONTAINER_ENGINE",
         doc: "Override the container engine for container:* and oci:* sandboxes; by default mikan uses the first of nerdctl, podman, docker that answers `info`",
       },

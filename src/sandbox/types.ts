@@ -74,6 +74,8 @@ export interface ProvisionOptions {
 }
 
 export interface DockerContainerManagerOptions {
+  networkPool?: string;
+  workspaceRoot?: string;
   githubEgress?: GithubEgressInstallation;
   engine?: string;
   limits?: ResourceLimits;

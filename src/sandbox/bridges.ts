@@ -1,0 +1,130 @@
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+import { bridgeSubnets } from "./bridge-subnets.js";
+import { isRecord } from "../unknown-values.js";
+const prefix = "mikan-sandbox-net-";
+export const managedLabel = "mikan.managed=true",
+  imageLabel = "mikan.sandbox=image",
+  keyLabel = "mikan.vault-id";
+const workspaceLabel = "mikan.workspace";
+const ownerOf = (root: string) => createHash("sha256").update(resolve(root)).digest("hex");
+const lines = (s: string) => s.trim().split(/\s+/).filter(Boolean);
+interface Options {
+  run(args: string[]): Promise<{ stdout: string }>;
+  pool?: string;
+  workspaceRoot?: string;
+}
+export class SandboxBridges {
+  static networkName(key: string) {
+    return prefix + key;
+  }
+  private readonly allocate: ReturnType<typeof bridgeSubnets>;
+  private owner?: string;
+  constructor(private options: Options) {
+    this.allocate = bridgeSubnets(options.pool);
+    this.owner = options.workspaceRoot ? ownerOf(options.workspaceRoot) : undefined;
+  }
+  private async list(...args: string[]) {
+    return lines((await this.options.run(["network", "ls", ...args])).stdout);
+  }
+  private async occupied() {
+    const ids = await this.list("-q", "--no-trunc");
+    if (!ids.length) return [];
+    return lines(
+      (
+        await this.options.run([
+          "network",
+          "inspect",
+          "--format",
+          "{{range .IPAM.Config}}{{println .Subnet}}{{end}}",
+          ...ids,
+        ])
+      ).stdout,
+    );
+  }
+  private async find(key: string) {
+    const name = SandboxBridges.networkName(key);
+    if (!(await this.list("--filter", `name=^${name}$`, "--format", "{{.Name}}")).includes(name))
+      return;
+    const raw: unknown = JSON.parse(
+      (await this.options.run(["network", "inspect", "--format", "{{json .}}", name])).stdout,
+    );
+    if (!isRecord(raw)) throw Error("Cannot verify sandbox bridge");
+    const labels = raw.Labels ?? raw.labels,
+      id = raw.Id ?? raw.id,
+      endpoints = raw.Containers ?? raw.containers;
+    if (
+      (raw.Name ?? raw.name) !== name ||
+      (raw.Driver ?? raw.driver) !== "bridge" ||
+      typeof id !== "string" ||
+      !/^[a-f0-9]{64}$/.test(id) ||
+      !isRecord(labels) ||
+      labels["mikan.managed"] !== "true" ||
+      labels["mikan.sandbox"] !== "image" ||
+      labels[keyLabel] !== key ||
+      (labels[workspaceLabel] !== undefined && labels[workspaceLabel] !== this.owner)
+    )
+      throw Error(
+        "A network with the sandbox name exists but is not owned by this workspace. Leave it untouched and contact the operator.",
+      );
+    return {
+      id,
+      owner: labels[workspaceLabel],
+      empty: isRecord(endpoints) && Object.keys(endpoints).length === 0,
+    };
+  }
+  async ensure(key: string) {
+    const name = SandboxBridges.networkName(key);
+    if (await this.find(key)) return name;
+    await this.allocate(
+      key,
+      async (subnet) => {
+        await this.options.run([
+          "network",
+          "create",
+          "--driver",
+          "bridge",
+          "--subnet",
+          subnet,
+          "--label",
+          managedLabel,
+          "--label",
+          imageLabel,
+          "--label",
+          `${keyLabel}=${key}`,
+          ...(this.owner ? ["--label", `${workspaceLabel}=${this.owner}`] : []),
+          name,
+        ]);
+      },
+      () => this.occupied(),
+    );
+    return name;
+  }
+  async remove(key: string) {
+    const bridge = await this.find(key);
+    if (bridge) await this.options.run(["network", "rm", bridge.id]);
+  }
+  async reconcile(root: string, hasContainer: (key: string) => Promise<boolean>) {
+    const owner = ownerOf(root);
+    if (this.owner && this.owner !== owner) throw Error("Sandbox workspace changed");
+    this.owner = owner;
+    const names = await this.list(
+      "--filter",
+      `label=${managedLabel}`,
+      "--filter",
+      `label=${imageLabel}`,
+      "--filter",
+      `label=${workspaceLabel}=${owner}`,
+      "--format",
+      "{{.Name}}",
+    );
+    for (const name of names) {
+      if (!name.startsWith(prefix)) continue;
+      const key = name.slice(prefix.length);
+      if (!/^[\w.-]+$/.test(key) || (await hasContainer(key))) continue;
+      const bridge = await this.find(key);
+      if (bridge?.owner === owner && bridge.empty)
+        await this.options.run(["network", "rm", bridge.id]);
+    }
+  }
+}

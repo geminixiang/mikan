@@ -6,8 +6,9 @@ import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { spawnSync } from "node:child_process";
-import { runTestEngine } from "./fixtures/test-engine.js";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+const runEngine = promisify(execFile);
 import { containerEngine } from "../sandbox/engine.js";
 import type { openGithubComputer } from "../sandbox/github-computer.js";
 const engine = containerEngine(),
@@ -37,7 +38,7 @@ test.skipIf(!available)(
       execFileImpl: async (file: string, args: string[]) => {
         if (args[0] === "stop" && listeners.length)
           expect(listeners.at(-1)!.computer.signal.aborted).toBe(true);
-        return runTestEngine(file, args);
+        return runEngine(file, args);
       },
     };
     let manager = new DockerContainerManager(image, options);
