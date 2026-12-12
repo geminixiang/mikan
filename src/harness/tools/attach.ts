@@ -1,8 +1,6 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, extname, join, posix } from "node:path";
+import { basename, extname, posix } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 
@@ -83,29 +81,10 @@ export function normalizeAttachRuntimePath(
   return runtimePath;
 }
 
-async function readRuntimeFile(
+export async function readRuntimeFile(
   env: ExecutionEnv | undefined,
   runtimePath: string,
 ): Promise<Uint8Array> {
   if (!env) throw new Error("No execution environment: the run has not resolved its sandbox");
   return getOrThrow(await env.readBinaryFile(runtimePath, BACKGROUND_CONTEXT));
-}
-
-export async function withStagedRuntimeFile(
-  env: ExecutionEnv | undefined,
-  runtimePath: string,
-  upload: (stagedPath: string) => Promise<void>,
-): Promise<void> {
-  const content = await readRuntimeFile(env, runtimePath);
-  let stagingDir: string | undefined;
-  try {
-    stagingDir = await mkdtemp(join(tmpdir(), "mikan-upload-"));
-    await chmod(stagingDir, 0o700);
-    const stagedPath = join(stagingDir, basename(runtimePath));
-    await writeFile(stagedPath, content, { mode: 0o600, flag: "wx" });
-    await chmod(stagedPath, 0o600);
-    await upload(stagedPath);
-  } finally {
-    if (stagingDir) await rm(stagingDir, { recursive: true, force: true });
-  }
 }

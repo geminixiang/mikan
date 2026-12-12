@@ -59,6 +59,7 @@ import type {
 } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
+import { withTurnAttachment } from "./turn-attachment.js";
 import { isContinuedRunId } from "../harness/continued-run.js";
 
 type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
@@ -93,8 +94,21 @@ async function postAbortNotice(
   bot.logBotResponse?.(conversationId, text, ts, thread);
 }
 
+type ReplyPort = Pick<
+  RunSessionOptions["context"]["responder"],
+  | "respond"
+  | "replaceResponse"
+  | "respondDiagnostic"
+  | "uploadFile"
+  | "react"
+  | "showsPartialAnswer"
+>;
 async function collectedReply(
-  run: ConversationState["runner"]["run"],
+  run: (
+    message: ConversationMessage,
+    responder: ReplyPort,
+    platform: RunSessionOptions["context"]["platform"],
+  ) => Promise<RunResult>,
   message: ConversationMessage,
 ) {
   let response: string | undefined;
@@ -300,9 +314,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               {
                 respond: (text) => emit({ kind: "partial", text }),
                 replaceResponse: (text) => emit({ kind: "answer", text }),
-                deleteResponse: () => emit({ kind: "answer", text: "" }),
-                setTyping: async () => {},
-                setWorking: async () => {},
                 respondDiagnostic: async () => {},
                 uploadFile: async () => {
                   throw new Error("No receipt-bound attachment upload");
@@ -730,7 +741,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   private async executeRunner(
     state: ConversationState,
     message: ConversationMessage,
-    responder: RunSessionOptions["context"]["responder"],
+    responder: ReplyPort,
     platform: RunSessionOptions["context"]["platform"],
   ) {
     let live = true;
@@ -745,7 +756,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       respond: duringTurn(responder.respond),
       replaceResponse: duringTurn(responder.replaceResponse),
       respondDiagnostic: duringTurn(responder.respondDiagnostic),
-      uploadFile: duringTurn(responder.uploadFile),
+      attachBytes: duringTurn((content: Uint8Array, filename: string, title?: string) =>
+        withTurnAttachment(content, filename, (path) =>
+          duringTurn(responder.uploadFile)(path, title),
+        ),
+      ),
       react: responder.react ? duringTurn(responder.react) : undefined,
     };
     const bind = this.options.withRunPublisher;

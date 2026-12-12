@@ -60,12 +60,13 @@ function sessionAnswering(text: string): MikanAgentSession {
 
 function makeResponder() {
   const replaceResponse = vi.fn<ConversationResponder["replaceResponse"]>(async () => undefined);
-  const responder: ConversationResponder = {
+  const responder: ConversationResponder & { attachBytes(): Promise<void> } = {
     replaceResponse,
     respond: async () => undefined,
     respondDiagnostic: async () => undefined,
     setTyping: async () => undefined,
     setWorking: async () => undefined,
+    attachBytes: async () => {},
     uploadFile: async () => undefined,
     deleteResponse: async () => undefined,
   };

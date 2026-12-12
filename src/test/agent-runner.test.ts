@@ -118,6 +118,7 @@ async function createTestRunner(
 }
 
 function makeResponder(): ConversationResponder & {
+  attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
   respond: ReturnType<typeof vi.fn>;
   replaceResponse: ReturnType<typeof vi.fn>;
   respondDiagnostic: ReturnType<typeof vi.fn>;
@@ -129,6 +130,7 @@ function makeResponder(): ConversationResponder & {
     respondDiagnostic: vi.fn().mockResolvedValue(undefined),
     setTyping: vi.fn().mockResolvedValue(undefined),
     setWorking: vi.fn().mockResolvedValue(undefined),
+    attachBytes: async () => {},
     uploadFile: vi.fn().mockResolvedValue(undefined),
     deleteResponse: vi.fn().mockResolvedValue(undefined),
   };
@@ -453,8 +455,8 @@ describe("PiAgentWrapper.run", () => {
     ]);
     let uploadedContent: string | undefined;
     const responder = makeResponder();
-    responder.uploadFile = vi.fn(async (stagedPath: string) => {
-      uploadedContent = readFileSync(stagedPath, "utf-8");
+    responder.attachBytes = vi.fn(async (content: Uint8Array) => {
+      uploadedContent = new TextDecoder().decode(content);
     });
 
     const result = await runner.run(
@@ -464,7 +466,12 @@ describe("PiAgentWrapper.run", () => {
     );
 
     expect(result.stopReason).toBe("stop");
-    expect(responder.uploadFile).toHaveBeenCalledWith(expect.any(String), "report.html");
+    expect(responder.attachBytes).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      "report.html",
+      "report.html",
+    );
+    expect(responder.uploadFile).not.toHaveBeenCalled();
     expect(uploadedContent).toBe("<h1>Report</h1>");
   });
 

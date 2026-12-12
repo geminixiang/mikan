@@ -1,5 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { createAttachTool, normalizeAttachRuntimePath, withStagedRuntimeFile } from "./attach.js";
+import { createAttachTool, normalizeAttachRuntimePath, readRuntimeFile } from "./attach.js";
 import { posix } from "node:path";
 import { officeKey } from "../../office/index.js";
 import type { createEventTool } from "./event.js";
@@ -63,11 +63,13 @@ export function createMikanTools(
           runtimeWorkspaceRoot,
           posix.join(runtimeWorkspaceRoot, officeKey(address)),
         );
-        await withStagedRuntimeFile(toolContext.env(), runtimePath, (stagedPath) =>
-          responder.uploadFile(stagedPath, title),
+        await responder.attachBytes(
+          await readRuntimeFile(toolContext.env(), runtimePath),
+          posix.basename(runtimePath),
+          title,
         );
       });
-      imageTool?.setUploadFunction((hostPath, title) => responder.uploadFile(hostPath, title));
+      imageTool?.setUploadFunction((content, name) => responder.attachBytes(content, name, name));
       setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
       for (const pack of platformToolPacks) {
         pack.bindRun({

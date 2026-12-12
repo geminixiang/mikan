@@ -350,13 +350,8 @@ export type CompactOutcome =
 
 export type TurnResponder = Pick<
   ConversationResponder,
-  | "respond"
-  | "replaceResponse"
-  | "respondDiagnostic"
-  | "react"
-  | "uploadFile"
-  | "showsPartialAnswer"
->;
+  "respond" | "replaceResponse" | "respondDiagnostic" | "react" | "showsPartialAnswer"
+> & { attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void> };
 export interface PiAgentWrapper {
   compact(instructions?: string): Promise<CompactOutcome>;
   syncChatHistory(

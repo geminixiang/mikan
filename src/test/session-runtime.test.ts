@@ -347,6 +347,28 @@ describe("ConversationRuntime handleEvent", () => {
     await runtime.shutdown();
   });
 
+  test("driver uploads bytes, never a selected host path", async () => {
+    const runner = fakeRunner();
+    const { event, context } = makeEventAndContext("1000.002");
+    let staged = "";
+    vi.mocked(context.responder.uploadFile).mockImplementation(async (path, title) => {
+      staged = path;
+      expect(readFileSync(path, "utf8")).toBe("payload");
+      expect(title).toBe("Report");
+    });
+    vi.mocked(runner.run).mockImplementation(async (_message, sink) => {
+      expect(sink).not.toHaveProperty("uploadFile");
+      await expect(sink.attachBytes(new Uint8Array(), "../outside", "x")).rejects.toThrow();
+      await sink.attachBytes(Buffer.from("payload"), "report.txt", "Report");
+      return { stopReason: "stop" };
+    });
+    const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+    await runtime.runSession({ event, bot, context });
+    expect(context.responder.uploadFile).toHaveBeenCalledOnce();
+    expect(existsSync(staged)).toBe(false);
+    await runtime.shutdown();
+  });
+
   test("runner construction cannot read another office through the history service or inspect the thread root record", async () => {
     const runner = fakeRunner();
     const create = fakeRunnerFactory(runner);
