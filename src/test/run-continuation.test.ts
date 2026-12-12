@@ -6,6 +6,8 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Api, Model, MutableModels } from "@earendil-works/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
 import { createOfficeAddress, createWorkspace } from "../office/index.js";
@@ -57,7 +59,7 @@ function setup() {
       systemPrompt: "prompt",
       settings: { compaction: { enabled: false } },
     });
-  return { faux, office, toolStarted, wrap };
+  return { faux, office, toolStarted, wrap, models };
 }
 
 async function interrupt(env: ReturnType<typeof setup>, keys: readonly string[]): Promise<void> {
@@ -141,6 +143,52 @@ test("a replacement task under the same session key cannot resume using the orig
     await replacement.close();
   }
 });
+
+test.each([true, false])(
+  "final office resume rechecks A while B held the barrier (replace A: %s)",
+  async (replace) => {
+    const env = setup();
+    env.office.ensure();
+    const keys = ["C123:1.000001", "C123:2.000002"];
+    await interrupt(env, keys);
+    const [pa, pb] = await collect(
+      registeredSlackAddresses(env.office.workspace, interruptedTranscripts)(),
+    );
+    const a = await SessionStore.open(env.office, pa!.sessionKey),
+      b = await SessionStore.open(env.office, pb!.sessionKey);
+    try {
+      const { harness, conversation } = await a.bindHarness({ models: env.models.models });
+      const other = await b.bindHarness({ models: env.models.models });
+      const resume = vi.spyOn(harness, "resume").mockImplementation(() => {});
+      vi.spyOn(conversation, "waitForIdle").mockResolvedValue(undefined);
+      vi.spyOn(other.conversation, "waitForIdle").mockResolvedValue(undefined);
+      const waiting = a.continueInterruptedRun(pa!.pin);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(resume).not.toHaveBeenCalled();
+      if (replace)
+        await harness.commit(async (tx) => {
+          const live = await tx.doc(LiveDoc, conversation.id);
+          const before = live.run!.taskId;
+          delete live.run;
+          await conversation.admit(tx, {
+            type: "input",
+            content: "replacement",
+            requestId: "replacement",
+          });
+          const replacement = (await tx.doc(LiveDoc, conversation.id)).run;
+          expect(replacement).toBeDefined();
+          expect(replacement!.taskId).not.toBe(before);
+        }, BACKGROUND_CONTEXT);
+      expect(await pa!.current()).toBe(!replace);
+      const result = await Promise.all([waiting, b.continueInterruptedRun(pb!.pin)]);
+      expect(resume).toHaveBeenCalledTimes(replace ? 0 : 1);
+      expect(result).toEqual([!replace, !replace]);
+    } finally {
+      await a.close();
+      await b.close();
+    }
+  },
+);
 
 test("all tasks are pinned before enumeration yields its first transcript", async () => {
   const env = setup();
