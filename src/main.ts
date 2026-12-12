@@ -785,6 +785,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         installNotices = connect;
       },
     },
+    file: journal.file,
     retireEngine: journal.retireEngine,
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),

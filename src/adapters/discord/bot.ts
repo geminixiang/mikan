@@ -49,6 +49,7 @@ import {
   shortNameToUnicodeEmoji,
   withRetry,
 } from "../shared.js";
+import type { NativeRecovery } from "../types.js";
 import type { IncomingAttachment } from "../../office/types.js";
 import { enrollmentCommandOf } from "../enrollment-commands.js";
 import { COMMAND_MANIFEST, isPersonalCommand, isOrdinaryControl } from "../commands/manifest.js";
@@ -104,6 +105,7 @@ export class DiscordMessagingBot implements MessagingBot {
     options.installNoticeTarget?.(
       this.queues.noticeTarget({
         platform: "discord",
+        installation: () => this.botUserId,
         closed: () => this.stopped,
         kind: this.conversationKindOf.bind(this),
         post: this.postMessage.bind(this),
@@ -122,6 +124,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.client =
       options.client ??
       new Client({
+        rest: { retries: 0 },
         intents: [
           GatewayIntentBits.Guilds,
           GatewayIntentBits.GuildMessages,
@@ -130,6 +133,43 @@ export class DiscordMessagingBot implements MessagingBot {
         ],
         partials: [Partials.Channel, Partials.Message],
       });
+  }
+
+  #fileRoute(installation: string): NonNullable<NativeRecovery["locateFile"]> {
+    const current = () => !this.stopped && this.botUserId === installation;
+    return async ({ office, peer, thread, occurrence, kind }) => {
+      if (!current()) return;
+      const parent = await this.client.channels.fetch(office, { force: true });
+      if (!parent?.isSendable() || parent.id !== office) return;
+      if (kind === "direct") {
+        if (parent.type !== ChannelType.DM || parent.recipientId !== peer) return;
+        const actor = await this.client.users.fetch(peer);
+        if (actor.id !== peer || actor.bot !== false) return;
+      } else if (parent.isDMBased() || parent.isThread()) return;
+      const inThread = kind === "shared" && peer === "discord-thread";
+      if (kind === "shared" && !inThread && peer !== (thread ? "discord-parent-message" : "shared"))
+        return;
+      const dest =
+        inThread && thread ? await this.client.channels.fetch(thread, { force: true }) : parent;
+      if (
+        !dest?.isSendable() ||
+        (inThread && (!dest.isThread() || dest.parentId !== office || dest.id !== thread))
+      )
+        return;
+      if (!current() || (thread && !inThread && !/^\d+$/.test(thread))) return;
+      const reference = inThread ? undefined : (thread ?? occurrence);
+      return async (bytes, filename) => {
+        const sent = await dest.send({
+          files: [{ attachment: Buffer.from(bytes), name: filename }],
+          reply:
+            reference && /^\d+$/.test(reference)
+              ? { messageReference: reference, failIfNotExists: true }
+              : undefined,
+        });
+        if (!sent.id || sent.channelId !== dest.id || !sent.attachments.size)
+          throw Error("Unconfirmed Discord file");
+      };
+    };
   }
 
   async start(): Promise<void> {
@@ -146,6 +186,7 @@ export class DiscordMessagingBot implements MessagingBot {
             this.#capture = await connectNativeReceipts(this.#connect, {
               platform: "discord",
               installation: this.botUserId,
+              locateFile: this.#fileRoute(this.botUserId),
               deliverSharedFailure: async (channel, thread, occurrence, text) => {
                 if (thread) await this.postInThread(channel, thread, text);
                 else await this.postReply(channel, occurrence, text);

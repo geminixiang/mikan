@@ -113,6 +113,7 @@ export class TelegramMessagingBot implements MessagingBot {
     options.installNoticeTarget?.(
       this.queues.noticeTarget({
         platform: "telegram",
+        installation: () => this.botUserId,
         closed: () => this.stopped,
         kind: this.conversationKindOf.bind(this),
         post: this.postMessage.bind(this),
@@ -146,6 +147,36 @@ export class TelegramMessagingBot implements MessagingBot {
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
         installation: this.botUserId,
+        locateFile: async ({ office, peer, kind, thread, occurrence }) => {
+          const chat = await this.client.api.getChat?.(office);
+          if (
+            this.stopped ||
+            this.botUserId !== String(me.id) ||
+            !chat ||
+            String(chat.id) !== office
+          )
+            return;
+          if (
+            kind === "direct"
+              ? chat.type !== "private" || peer !== office
+              : peer !== "shared" || !["group", "supergroup", "channel"].includes(chat.type)
+          )
+            return;
+          const reply = Number(thread ?? occurrence);
+          if (thread && (!Number.isSafeInteger(reply) || reply <= 0)) return;
+          return async (bytes, filename) => {
+            const sent = await this.client.api.sendDocument(
+              chat.id,
+              new InputFile(Buffer.from(bytes), filename),
+              {
+                reply_parameters:
+                  Number.isSafeInteger(reply) && reply > 0 ? { message_id: reply } : undefined,
+              },
+            );
+            confirmedMessageId(chat.id, sent);
+            if (!sent.document?.file_id) throw Error("Unconfirmed Telegram document");
+          };
+        },
         deliverSharedFailure: async (channel, thread, occurrence, text) => {
           const sent = await this.client.api.sendMessage(channel, text, {
             reply_parameters: { message_id: Number(thread ?? occurrence) },

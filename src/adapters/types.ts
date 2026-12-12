@@ -60,6 +60,15 @@ export interface NativeDelivery {
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
+  locateFile?(target: {
+    office: string;
+    thread: string | null;
+    occurrence: string | null;
+    peer: string;
+    kind: "direct" | "shared";
+  }): Promise<
+    ((content: Uint8Array, filename: string, title?: string) => Promise<void>) | undefined
+  >;
   deliverSharedFailure?(
     office: string,
     thread: string | null,

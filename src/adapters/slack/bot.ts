@@ -250,6 +250,7 @@ export class SlackMessagingBot implements MessagingBot {
   private socketClient: SlackSocketConnection;
   private webClient: SlackWebApi;
   private readonly statusClient: WebClient;
+  private readonly uploadApi: SlackWebApi["files"];
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
@@ -290,6 +291,7 @@ export class SlackMessagingBot implements MessagingBot {
     config.installNoticeTarget?.(
       this.queues.noticeTarget({
         platform: "slack",
+        installation: () => this.teamId,
         closed: () => this.stopped,
         kind: this.conversationKindOf.bind(this),
         post: this.postMessage.bind(this),
@@ -330,6 +332,13 @@ export class SlackMessagingBot implements MessagingBot {
       rejectRateLimitedCalls: true,
       fetch: config.fetch,
     });
+    this.uploadApi = config.webApi
+      ? config.webApi.files
+      : new WebClient(config.botToken, {
+          retryConfig: { retries: 0 },
+          rejectRateLimitedCalls: true,
+          fetch: config.fetch,
+        }).files;
   }
 
   setEventScheduler(scheduler: EventScheduler): void {
@@ -1046,6 +1055,7 @@ export class SlackMessagingBot implements MessagingBot {
         await listenSlackReceipts({
           socket: { on },
           web: {
+            files: this.uploadApi,
             auth: this.webClient.auth,
             users: {
               info: (args) =>
@@ -1333,6 +1343,7 @@ export class SlackMessagingBot implements MessagingBot {
       commitPublic: this.#publicReceipt?.({
         conversation: input.channel,
         thread: input.thread,
+        replyInThread: replyMode === "thread",
         kind: event.conversationKind,
         type: event.type,
         occurrence: input.ts,
@@ -1533,6 +1544,7 @@ export class SlackMessagingBot implements MessagingBot {
     const commit = this.#publicReceipt?.({
       conversation: channelId,
       thread: threadTs,
+      replyInThread: replyMode === "thread",
       kind: conversationKind,
       type: "slack_action",
       occurrence: ts,

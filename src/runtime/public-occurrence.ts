@@ -1,9 +1,10 @@
+import { sharedReplyPeer } from "./file-outbox.js";
 import { startFailureNotice } from "./turn-start-error.js";
 import type { PlatformName } from "../office/types.js";
 import type { ReceiptRun, PublicInput, NativeCommandSettings } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
-import type { ConversationRuntimeOptions, RunSessionOptions } from "./types.js";
+import type { ConversationRuntimeOptions, FileTarget, RunSessionOptions } from "./types.js";
 
 export type PublicLookup<H> = (
   actual: H,
@@ -91,6 +92,7 @@ function presentation(
 }
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
+  readonly fileTarget?: FileTarget;
   readonly slackDelivery?: string;
   admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
@@ -191,6 +193,29 @@ function admittedViewer(
     userName: facts.actorName,
   });
 }
+function fileTarget(facts: DispatchAdmission["facts"]): PublicAdmission["fileTarget"] {
+  if (
+    !["dm", "message", "mention", "slack_action"].includes(facts.type) ||
+    !["slack", "telegram", "discord"].includes(facts.platform)
+  )
+    return;
+  const { platform, installation, conversation: office, occurrence, kind } = facts;
+  return {
+    platform,
+    installation,
+    office,
+    occurrence,
+    kind,
+    thread:
+      facts.thread ??
+      facts.parentMessageId ??
+      (platform === "slack" && facts.replyInThread ? occurrence : null),
+    peer:
+      kind === "direct"
+        ? facts.actor
+        : sharedReplyPeer(platform, facts.thread, facts.parentMessageId),
+  };
+}
 function slackDelivery(facts: DispatchAdmission["facts"]) {
   return facts.platform === "slack" && facts.occurrence === facts.nativeId
     ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
@@ -270,6 +295,7 @@ async function dispatchAdmitted({
         ...historyOperations(scope),
       });
       admissions.set(message, {
+        fileTarget: fileTarget(facts),
         slackDelivery: slackDelivery(facts),
         admitsLinkCommand: linkCommandAdmission(facts, turn.event),
         projection: message.projection,

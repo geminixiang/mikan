@@ -1,4 +1,4 @@
-import type { NativeDelivery } from "../types.js";
+import type { NativeDelivery, NativeRecovery } from "../types.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton } from "../owner-button.js";
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
 import type { WebClient } from "@slack/web-api";
@@ -25,6 +25,7 @@ interface SlackReceiptTransport {
   current?(installation: string): boolean;
   socket: Pick<SlackSocketConnection, "on">;
   web: {
+    files?: SlackWebApi["files"];
     auth: SlackWebApi["auth"];
     users: Pick<WebClient["users"], "info">;
     conversations: Pick<SlackWebApi["conversations"], "info">;
@@ -75,10 +76,57 @@ function slackReply(
     confirm?.({ channel, message: sent.ts });
   };
 }
-function slackRecovery(web: SlackReceiptTransport["web"], installation: string) {
+function slackRecovery(
+  web: SlackReceiptTransport["web"],
+  installation: string,
+  current?: SlackReceiptTransport["current"],
+) {
   return {
     platform: "slack",
     installation,
+    async locateFile({
+      office: channel,
+      thread,
+      kind,
+      peer,
+    }: Parameters<NonNullable<NativeRecovery["locateFile"]>>[0]) {
+      const files = web.files;
+      if (!files || current?.(installation) === false) return;
+      if (kind === "direct") {
+        if ((await verifiedPeer({ web, installation, channel })) !== peer) return;
+      } else {
+        const info = await web.conversations.info({ channel });
+        if (
+          peer !== "shared" ||
+          !info.ok ||
+          info.channel?.id !== channel ||
+          (info.channel.context_team_id && info.channel.context_team_id !== installation) ||
+          !(info.channel.is_channel || info.channel.is_group || info.channel.is_mpim) ||
+          info.channel.is_im
+        )
+          return;
+      }
+      if (current?.(installation) === false) return;
+      return async (bytes: Uint8Array, filename: string, title?: string) => {
+        const destination =
+          thread === null ? { channel_id: channel } : { channel_id: channel, thread_ts: thread };
+        const ack = await files.uploadV2({
+          ...destination,
+          file: Buffer.from(bytes),
+          filename,
+          title,
+        });
+        const completions = "files" in ack && ack.files;
+        if (
+          !ack.ok ||
+          !Array.isArray(completions) ||
+          completions.length !== 1 ||
+          !completions[0]?.ok ||
+          !completions[0]?.files?.[0]?.id
+        )
+          throw Error("Unconfirmed Slack file");
+      };
+    },
     async deliverSharedFailure(
       channel: string,
       thread: string | null,
@@ -470,7 +518,7 @@ export async function listenSlackReceipts({
   const deliveries = new WeakMap<VerifiedInteraction, Delivery>();
   let installed = false;
   return Object.freeze({
-    recovery: slackRecovery(web, installation),
+    recovery: slackRecovery(web, installation, current),
     evidence: (handle: VerifiedInteraction) => facts.get(handle),
     delivery: (handle: VerifiedInteraction) => deliveries.get(handle),
     install(receive: (handle: VerifiedInteraction) => Promise<void>) {

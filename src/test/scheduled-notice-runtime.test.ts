@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
+import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { connectOfficeRecords } from "../office/scope.js";
@@ -26,11 +27,27 @@ test("the scheduler runs its stored occurrence and replies through the original 
     replies = vi.fn(),
     messages: ConversationMessage[] = [];
   const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
+  const upload = vi.fn(async (_file: unknown) => ({
+    ok: true,
+    files: [{ ok: true, files: [{ id: "F1" }] }],
+  }));
+  const slack = await listenSlackReceipts({
+    socket: { on: () => {} },
+    web: {
+      auth: { test: async () => ({ ok: true, team_id: "T1", user_id: "bot" }) },
+      users: { info: async () => ({ ok: false }) },
+      conversations: { info: async () => ({ ok: true, channel: { id: "C1", is_channel: true } }) },
+      chat: { postMessage: async () => ({ ok: false }) },
+      files: { uploadV2: upload },
+    },
+  });
+  journal.connectOutbox(slack.recovery);
   const ports = noticeTransportRegistry(journal, connectOfficeRecords);
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;
     return {
+      installation: "T1",
       kind: "shared",
       offer: (commit) => {
         queues.push(commit);
@@ -45,6 +62,7 @@ test("the scheduler runs its stored occurrence and replies through the original 
   const runtime = createConversationRuntime({
     ...runtimeServices(workspace.stateDir),
     models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
+    file: journal.file,
     notices: {
       connect: ports.connect,
       install: (fn) => {
@@ -60,6 +78,7 @@ test("the scheduler runs its stored occurrence and replies through the original 
       syncChatHistory: async () => {},
       run: async (message, responder) => {
         messages.push(message);
+        await responder.attachBytes(Buffer.from("clean"), "cleaned.csv");
         await responder.respond("done");
         return { stopReason: "stop" };
       },
@@ -101,5 +120,12 @@ test("the scheduler runs its stored occurrence and replies through the original 
     text: expect.stringContaining("remind me"),
   });
   expect(messages[0]).not.toHaveProperty("personal");
+  expect(upload).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      channel_id: "C1",
+      filename: "cleaned.csv",
+      file: Buffer.from("clean"),
+    }),
+  );
   expect(replies).toHaveBeenCalledExactlyOnceWith("C1", "done");
 });

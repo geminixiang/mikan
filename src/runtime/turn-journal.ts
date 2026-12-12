@@ -2,6 +2,7 @@ import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./typ
 import { noticeId } from "./registered-notice.js";
 import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
+import { sharedReplyPeer } from "./file-outbox.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
@@ -140,16 +141,17 @@ export function startTurnJournal<H>(
   }
   const records = new WeakMap<object, () => OfficeRecordFacts | undefined>();
   const schedules = connectSchedules?.((record) => records.get(record)?.());
+  const outbox = openReplyOutbox(db, transaction);
   const bind = bindTurn(
-    { db, epoch, isClosed: () => closed, transaction, schedules },
+    { db, epoch, isClosed: () => closed, transaction, schedules, file: outbox.file },
     records,
     connectOffice((record) => records.get(record)?.()),
     readAnswer,
   );
-  const outbox = openReplyOutbox(db, transaction);
   return journalOperations({
     readNativeClick,
     schedules,
+    file: outbox.file,
     connectOutbox: outbox.connect,
     facts: (record) => records.get(record)?.(),
     db,
@@ -228,12 +230,30 @@ function officeAdmission(
   });
   return record;
 }
+function receiptFileSender(
+  db: DatabaseSync,
+  anchor: Anchor,
+  current: () => boolean,
+  file: JournalOperations["file"],
+) {
+  return (content: Uint8Array, filename: string, title?: string) => {
+    if (!current()) throw Error("Inactive file delivery");
+    return file(
+      anchor.workId,
+      { ...replyDestination(db, anchor), kind: "direct" },
+      content,
+      filename,
+      title,
+    );
+  };
+}
 function bindTurn(
-  { db, epoch, isClosed, transaction, schedules }: JournalContext,
+  context: JournalContext & Pick<JournalOperations, "file">,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
   readAnswer?: ReadAnswer,
 ) {
+  const { db, epoch, isClosed, transaction, schedules, file } = context;
   return (anchor: Anchor, fence: number, resetKey?: string) => {
     const work = anchor.workId;
     const replyId = randomUUID();
@@ -247,15 +267,13 @@ function bindTurn(
       !!db
         .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
         .get(work, instance, conversation);
-    const fork = replyFork(db, anchor, replyId, current, engineMatches);
-    const record = officeAdmission(db, records, anchor, current, {
-      forkPoint: fork.forkPoint,
-      resetKey,
-    });
+    const { forkPoint, pinAnswer } = replyFork(db, anchor, replyId, current, engineMatches);
+    const record = officeAdmission(db, records, anchor, current, { forkPoint, resetKey });
     return Object.freeze({
       record,
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
+      attachBytes: receiptFileSender(db, anchor, current, file),
       registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),
       current,
       attachEngine(instance: string, conversation: number) {
@@ -272,7 +290,7 @@ function bindTurn(
         });
       },
       engineMatches,
-      forkPoint: fork.forkPoint,
+      forkPoint,
       async captureAnswer() {
         if (
           arguments.length ||
@@ -285,7 +303,7 @@ function bindTurn(
           ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
           : anchor.privateOfficeId;
         const pin = await enter(record, (scope) => readAnswer(scope.sessionStorage(), key, work));
-        if (pin) fork.pinAnswer(pin);
+        if (pin) pinAnswer(pin);
       },
       resetSession() {
         return (
@@ -514,6 +532,7 @@ function mutationClaims({
 }
 
 interface JournalOperations<H = unknown> extends JournalContext {
+  file: ReturnType<typeof openReplyOutbox>["file"];
   readNativeClick?: ReadNativeClick<H>;
   connectOutbox: ReturnType<typeof openReplyOutbox>["connect"];
   facts(record: BoundHostRecord): HostFacts | undefined;
@@ -982,11 +1001,6 @@ function admittedResetKey(text: string, anchor: Anchor) {
     : anchor.privateOfficeId;
 }
 
-function publicFailureRoute(facts: PublicFailureDestination) {
-  if (facts.platform !== "discord") return "shared";
-  if (facts.thread) return "discord-thread";
-  return facts.parentMessageId ? "discord-parent-message" : "shared";
-}
 function publicFailureOutbox(
   db: DatabaseSync,
   isClosed: () => boolean,
@@ -1001,7 +1015,7 @@ function publicFailureOutbox(
     const id = "public-start:" + delivery;
     const peer =
       facts.kind === "shared" && ["message", "mention"].includes(facts.type)
-        ? publicFailureRoute(facts)
+        ? sharedReplyPeer(platform, facts.thread, facts.parentMessageId)
         : JSON.stringify([facts.kind, facts.type, facts.actor]);
     if (notice === undefined) {
       if (peer === "discord-thread" || peer === "discord-parent-message")
@@ -1028,6 +1042,7 @@ function publicFailureOutbox(
   };
 }
 function journalOperations<H>({
+  file,
   readNativeClick,
   connectOutbox,
   schedules,
@@ -1045,6 +1060,7 @@ function journalOperations<H>({
   reportInterruptedFires({ db, transaction, schedules });
   return Object.freeze({
     connectOutbox,
+    file,
     facts,
     ...completedJobs(fireContext),
     ...dueFires(fireContext),

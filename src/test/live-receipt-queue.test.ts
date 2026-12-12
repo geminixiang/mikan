@@ -31,6 +31,10 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   });
   let receive!: (args: SlackSocketEventArgs) => unknown;
   const post = vi.fn(async (_message: unknown) => ({ ok: true }));
+  const upload = vi.fn(async (_file: unknown) => ({
+    ok: true,
+    files: [{ ok: true, files: [{ id: "F1" }] }],
+  }));
   const downloads: string[] = [];
   let releaseSecond!: () => void;
   const firstQueued = new Promise<void>((resolve) => {
@@ -66,6 +70,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
         }),
       },
       chat: { postMessage: post },
+      files: { uploadV2: upload },
     },
   });
   const identity = createIdentity({
@@ -91,6 +96,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
           const payload = await buildPromptPayload(message);
           const path = payload.userMessage.match(/<attachments>\n([^\n]+)\n<\/attachments>/)?.[1];
           if (!path) throw new Error("missing prompt file");
+          await responder.attachBytes(Buffer.from(message.text), "cleaned.csv");
           await responder.respond(
             message.text + ":" + readFileSync(join(workspace.office(address).dir, path), "utf8"),
           );
@@ -139,6 +145,16 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   await queued[0]!();
   await queued[1]!();
   expect(inputs).toEqual(["second", "first"]);
+  expect(upload.mock.calls).toEqual(
+    ["second", "first"].map((text) => [
+      expect.objectContaining({
+        channel_id: "D1",
+        thread_ts: text === "second" ? "200" : "100",
+        filename: "cleaned.csv",
+        file: Buffer.from(text),
+      }),
+    ]),
+  );
   expect(post.mock.calls).toEqual([
     [{ channel: "D1", thread_ts: "200", text: "second:second" }],
     [{ channel: "D1", thread_ts: "100", text: "first:first" }],

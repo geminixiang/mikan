@@ -2,7 +2,9 @@ import type { DatabaseSync } from "node:sqlite";
 
 type Confirm = (ref: { channel: string; message: string }) => void;
 type Reply = (text: string, confirm?: Confirm) => Promise<void>;
-interface DestinationLookup {
+import { fileOutbox } from "./file-outbox.js";
+import type { FileTransport } from "./types.js";
+interface DestinationLookup extends FileTransport {
   deliverSharedFailure?(
     office: string,
     thread: string | null,
@@ -128,15 +130,33 @@ function sharedFailureReply(
   } else if (peer !== "shared") return;
   return (text) => deliver(office, thread, occurrence, text);
 }
+function acknowledgeReply(db: DatabaseSync, id: string, message?: string) {
+  if (message)
+    db.prepare("UPDATE reply_forks SET message=? WHERE outbox=? AND message IS NULL").run(
+      message,
+      id,
+    );
+  else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
+  db.prepare("DELETE FROM replies WHERE id=?").run(id);
+}
 export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => void) => void) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
   );
   let closed = false;
+  const files = fileOutbox(db, () => closed);
   const sending = new Set<string>();
   const timers = new Set<NodeJS.Timeout>();
   const retries = new Set<() => void>();
   return {
+    async file(...args: Parameters<typeof files.enqueue>) {
+      try {
+        await files.enqueue(...args);
+      } catch (error) {
+        for (const schedule of retries) schedule();
+        throw error;
+      }
+    },
     close() {
       closed = true;
       for (const timer of timers) clearTimeout(timer);
@@ -194,15 +214,7 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
                 : undefined;
             seen = true;
           });
-          if (!closed)
-            transaction(() => {
-              if (confirmed)
-                db.prepare(
-                  "UPDATE reply_forks SET message=? WHERE outbox=? AND message IS NULL",
-                ).run(confirmed, id);
-              else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
-              db.prepare("DELETE FROM replies WHERE id=?").run(id);
-            });
+          if (!closed) transaction(() => acknowledgeReply(db, id, confirmed));
         } catch {
           if (native) retryLater();
           else for (const schedule of retries) schedule();
@@ -216,8 +228,12 @@ export function openReplyOutbox(db: DatabaseSync, transaction: (write: () => voi
           .prepare("SELECT id FROM replies WHERE platform=? AND installation=? ORDER BY rowid")
           .all(native.platform, native.installation);
         for (const row of rows) if (typeof row.id === "string") await send(row.id);
+        if (!closed) await files.retry(native, retryLater);
       }
-      if (native) retries.add(retryLater);
+      if (native) {
+        files.connect(native);
+        retries.add(retryLater);
+      }
       return { send, retry };
     },
   };

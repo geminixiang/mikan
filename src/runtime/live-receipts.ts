@@ -403,6 +403,7 @@ async function consumeReceipt({
           })
         : undefined;
     const run: ReceiptRun = Object.freeze({
+      attachBytes: work.attachBytes,
       chat: scope.chat,
       sessionStorage: scope.sessionStorage,
       officeView: scope.officeView,

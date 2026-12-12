@@ -1,3 +1,21 @@
+export interface FileTarget {
+  platform: string;
+  installation: string;
+  office: string;
+  thread: string | null;
+  occurrence: string | null;
+  peer: string;
+  kind: "direct" | "shared";
+}
+export interface FileTransport {
+  platform: string;
+  installation: string;
+  locateFile?(
+    target: FileTarget,
+  ): Promise<
+    ((content: Uint8Array, filename: string, title?: string) => Promise<void>) | undefined
+  >;
+}
 import type { SlackBlockKitScope } from "../office/scope.js";
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
@@ -11,9 +29,7 @@ export interface ReceiptInput {
 }
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 interface LiveSource<H> {
-  recovery?: {
-    platform: string;
-    installation: string;
+  recovery?: FileTransport & {
     locate(
       office: string,
       thread: string | null,
@@ -52,6 +68,7 @@ import type { BoundSessionStorage } from "../office/types.js";
 import type { OfficeView } from "../office/scope.js";
 import type { WorkspaceProjection } from "../office/types.js";
 export interface ReceiptRun {
+  attachBytes: Work["attachBytes"];
   readonly chat: Readonly<{
     append(entry: Readonly<{ text: string }>): Promise<void>;
     read(range: Readonly<{ offset: number; limit: number; omitSessionAnswers?: true }>): Promise<
@@ -233,12 +250,13 @@ export interface ConversationRuntimeOptions extends Omit<
   notices?: {
     connect(
       lookup: NoticeLookup,
-      execute: (message: ConversationMessage) => Promise<string | undefined>,
+      execute: (message: ConversationMessage, installation?: string) => Promise<string | undefined>,
     ): ReturnType<ConnectNotices>;
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
+  file?: Journal["file"];
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: { find(provider: string, id: string): Model<Api> | undefined };
   runnerFactory: RunnerFactory;
@@ -274,6 +292,7 @@ export interface NoticeRegistration extends NoticeRoute {
   readonly occurrence: string;
 }
 export interface NoticeTarget {
+  readonly installation?: string;
   readonly kind: ConversationKind;
   offer(commit: () => Promise<void>): QueueOutcome;
   reply(text: string): Promise<void>;
@@ -289,6 +308,7 @@ export type NoticeLookup = (actual: RegisteredDestination) => NoticeRegistration
 export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestination) => Deliver;
 
 export interface PublicInput {
+  replyInThread?: boolean;
   parentMessageId?: string;
   nativeHumanInput?: true;
   conversation: string;
