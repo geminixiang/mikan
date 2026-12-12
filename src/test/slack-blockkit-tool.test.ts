@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createSlackToolPack } from "../adapters/slack/tool-pack.js";
 import { createSlackBlockKitTool } from "../adapters/slack/tools/blockkit.js";
 import type { PlatformSlackOps, SlackBlockKitOps } from "../adapters/slack/types.js";
-import type { PlatformToolPack } from "../harness/tools/types.js";
+import type { PlatformInvocation, PlatformToolPack } from "../harness/tools/types.js";
 import { errorMessage } from "../unknown-values.js";
 import { callableTool } from "./tool-api.js";
 
@@ -234,9 +234,11 @@ function boundStore(channel = "C123", thread?: string) {
   };
 }
 
+let invocation: PlatformInvocation | undefined;
+
 describe("slack tool pack", () => {
   test("declares slack_blockkit as a final-response tool", () => {
-    const pack = createSlackToolPack(platformOps());
+    const pack = createSlackToolPack(platformOps(), () => invocation);
 
     expect(pack.finalResponseTools).toEqual(["slack_blockkit"]);
     expect(pack.tools.map((tool) => tool.name)).toEqual(["slack_blockkit"]);
@@ -244,31 +246,53 @@ describe("slack tool pack", () => {
 
   test("posts only to the admitted store's destination and is unavailable without one", async () => {
     const ops = platformOps();
-    const pack = createSlackToolPack(ops);
+    const pack = createSlackToolPack(ops, () => invocation);
     const tool = onlyTool(pack);
     const store = boundStore("C123", "10.0");
 
-    pack.bindRun({ conversationId: "C999", platformName: "slack", blockKit: store });
+    invocation = { conversationId: "C999", platformName: "slack", blockKit: store };
+    pack.bindRun();
     await callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS }));
     expect(ops.postBlocks).toHaveBeenCalledWith(store, expect.objectContaining({ text: "t" }));
     expect(store.confirmed).toHaveBeenCalledWith("1.1");
 
-    pack.bindRun({ conversationId: "C999", platformName: "slack" });
+    invocation = { conversationId: "C999", platformName: "slack" };
+    pack.bindRun();
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
     ).rejects.toThrow("only available in Slack conversations");
-    pack.bindRun({ conversationId: "C999", platformName: "discord", blockKit: store });
+    invocation = { conversationId: "C999", platformName: "discord", blockKit: store };
+    pack.bindRun();
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
     ).rejects.toThrow("only available in Slack conversations");
   });
 
+  test("bindRun takes no selector; only the admitted invocation activates the tool", async () => {
+    const ops = platformOps();
+    const pack = createSlackToolPack(ops, () => invocation);
+    const tool = onlyTool(pack);
+    const bind = pack.bindRun as (selector: unknown) => void;
+    invocation = undefined;
+    bind({ platformName: "slack", blockKit: boundStore() });
+    await expect(
+      callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
+    ).rejects.toThrow("only available in Slack conversations");
+    invocation = { conversationId: "C999", platformName: "slack", blockKit: boundStore() };
+    bind({ platformName: "slack", blockKit: boundStore("C666") });
+    await expect(
+      callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
+    ).rejects.toThrow("only available in Slack conversations");
+    expect(ops.postBlocks).not.toHaveBeenCalled();
+  });
+
   test("updates only messages the admitted store owns", async () => {
     const ops = platformOps({ postBlocks: vi.fn(async () => ({ ts: "owned-message" })) });
-    const pack = createSlackToolPack(ops);
+    const pack = createSlackToolPack(ops, () => invocation);
     const tool = onlyTool(pack);
     const store = boundStore();
-    pack.bindRun({ conversationId: "C999", platformName: "slack", blockKit: store });
+    invocation = { conversationId: "C999", platformName: "slack", blockKit: store };
+    pack.bindRun();
 
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", update_ts: "foreign-message" })),
@@ -283,11 +307,12 @@ describe("slack tool pack", () => {
       expect.objectContaining({ ts: "owned-message", text: "updated" }),
     );
 
-    pack.bindRun({
+    invocation = {
       conversationId: "C999",
       platformName: "slack",
       blockKit: boundStore("C123", "new-thread"),
-    });
+    };
+    pack.bindRun();
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", update_ts: "owned-message" })),
     ).rejects.toThrow("can only update messages posted by this tool");

@@ -4,19 +4,21 @@ import type { TSchema } from "typebox";
 import type { TurnResponder } from "../types.js";
 import type { ConversationMessage } from "../../runtime/types.js";
 
-interface PlatformToolRunContext {
-  conversationId: string;
-  platformName: string;
-  blockKit?: ConversationMessage["blockKit"];
+export interface PlatformInvocation {
+  readonly conversationId: string;
+  readonly platformName: string;
+  readonly blockKit?: ConversationMessage["blockKit"];
 }
 
 export interface PlatformToolPack {
   tools: ToolRegistration<TSchema>[];
   finalResponseTools?: readonly string[];
-  bindRun(ctx: PlatformToolRunContext): void;
+  bindRun(): void;
 }
 
-export type PlatformToolPackFactory = () => PlatformToolPack;
+export type PlatformToolPackFactory = (
+  invocation: () => PlatformInvocation | undefined,
+) => PlatformToolPack;
 
 export interface MikanToolRunContext {
   message: Pick<

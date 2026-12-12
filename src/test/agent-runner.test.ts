@@ -597,12 +597,15 @@ describe("PiAgentWrapper.run", () => {
     const postBlocks = vi.fn(async () => ({ ts: "block-message" }));
     const { runner, faux } = await createTestRunner({
       platformToolPackFactories: [
-        () =>
-          createSlackToolPack({
-            postBlocks,
-            updateBlocks: vi.fn(async () => {}),
-            resolveMentions: (text) => text,
-          }),
+        (invocation) =>
+          createSlackToolPack(
+            {
+              postBlocks,
+              updateBlocks: vi.fn(async () => {}),
+              resolveMentions: (text) => text,
+            },
+            invocation,
+          ),
       ],
     });
     faux.setResponses([

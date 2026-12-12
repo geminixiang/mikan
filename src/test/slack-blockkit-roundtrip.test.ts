@@ -108,19 +108,22 @@ beforeEach(async () => {
     models,
     ...runtimeServices(stateDir),
     runnerFactory: localRunnerFactory(workspace, models, [
-      () =>
-        createSlackToolPack({
-          postBlocks: async (store, { text, blocks }) => {
-            const ts = await bot.postToolBlocks(store, text, blocks);
-            bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
-            return { ts };
+      (invocation) =>
+        createSlackToolPack(
+          {
+            postBlocks: async (store, { text, blocks }) => {
+              const ts = await bot.postToolBlocks(store, text, blocks);
+              bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
+              return { ts };
+            },
+            updateBlocks: async (store, { ts, text, blocks }) => {
+              await bot.updateToolBlocks(store, ts, text, blocks);
+              bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
+            },
+            resolveMentions: (text) => bot.resolveMentions(text),
           },
-          updateBlocks: async (store, { ts, text, blocks }) => {
-            await bot.updateToolBlocks(store, ts, text, blocks);
-            bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
-          },
-          resolveMentions: (text) => bot.resolveMentions(text),
-        }),
+          invocation,
+        ),
     ]),
   });
   socket = new FakeSlackSocket();

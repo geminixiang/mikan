@@ -9,6 +9,7 @@ import type { GithubCapability, PlatformGithubOps } from "./types.js";
 export function createGithubToolPack(
   ops: PlatformGithubOps,
   capabilities: ReadonlySet<GithubCapability>,
+  invocation: () => { readonly platformName: string; readonly conversationId: string } | undefined,
 ): PlatformToolPack {
   const { tool: githubPrTool, setGithubPrFunction } = createGithubPrTool();
   const { tool: githubChecksTool, setGithubChecksFunction } = createGithubChecksTool();
@@ -25,8 +26,9 @@ export function createGithubToolPack(
       githubReadTool,
       ...(capabilities.has("triage") ? [githubIssueTool] : []),
     ],
-    bindRun({ conversationId, platformName }) {
-      if (platformName !== "github") {
+    bindRun() {
+      const current = invocation();
+      if (arguments.length || current?.platformName !== "github") {
         setGithubPrFunction(null);
         setGithubChecksFunction(null);
         setGithubReviewReplyFunction(null);
@@ -34,6 +36,7 @@ export function createGithubToolPack(
         setGithubIssueFunction(null);
         return;
       }
+      const { conversationId } = current;
       setGithubPrFunction((request) => ops.createPullRequest(conversationId, request));
       setGithubChecksFunction({
         getChecks: (branch) => ops.getChecks(conversationId, branch),

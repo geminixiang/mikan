@@ -573,7 +573,7 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
       },
       resolveMentions: (text) => requireSlackBot(SLACK_BLOCKKIT_TOOL).resolveMentions(text),
     };
-    factories.push(() => createSlackToolPack(platformSlackOps));
+    factories.push((invocation) => createSlackToolPack(platformSlackOps, invocation));
   }
   if (!githubPolicy) return factories;
   const githubCapabilities = githubPolicy.capabilities;
@@ -595,7 +595,9 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
     manageIssue: (conversationId, request) =>
       requireGithubBot(GITHUB_ISSUE_TOOL).ops.manageIssue(conversationId, request),
   };
-  factories.push(() => createGithubToolPack(platformGithubOps, githubCapabilities));
+  factories.push((invocation) =>
+    createGithubToolPack(platformGithubOps, githubCapabilities, invocation),
+  );
   return factories;
 }
 

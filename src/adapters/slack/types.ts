@@ -229,6 +229,13 @@ export interface ToolBlockTarget {
   readonly channel: string;
   readonly thread: string | undefined;
 }
+export interface SlackToolInvocation {
+  readonly platformName: string;
+  readonly blockKit?: ToolBlockTarget & {
+    confirmed(ts: string): void;
+    owns(ts: string): boolean;
+  };
+}
 export interface PlatformSlackOps {
   postBlocks(
     store: ToolBlockTarget,

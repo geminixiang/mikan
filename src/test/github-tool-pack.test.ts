@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { createGithubToolPack } from "../adapters/github/tool-pack.js";
+import type { PlatformInvocation } from "../harness/tools/types.js";
 import type { GithubCapability, PlatformGithubOps } from "../adapters/github/types.js";
 import { callableTool } from "./tool-api.js";
 
@@ -16,9 +17,11 @@ function mockOps(): PlatformGithubOps {
 
 const ALL_CAPABILITIES = new Set<GithubCapability>(["triage", "push"]);
 
+let invocation: PlatformInvocation | undefined;
+
 describe("createGithubToolPack", () => {
   test("exposes every github tool when all capabilities are enabled", () => {
-    const pack = createGithubToolPack(mockOps(), ALL_CAPABILITIES);
+    const pack = createGithubToolPack(mockOps(), ALL_CAPABILITIES, () => invocation);
     expect(pack.tools.map((t) => t.name).toSorted()).toEqual([
       "github_checks",
       "github_issue",
@@ -30,7 +33,9 @@ describe("createGithubToolPack", () => {
 
   test("withholds the push and triage tools unless their capability is enabled", () => {
     const names = (capabilities: GithubCapability[]) =>
-      createGithubToolPack(mockOps(), new Set(capabilities)).tools.map((t) => t.name);
+      createGithubToolPack(mockOps(), new Set(capabilities), () => invocation).tools.map(
+        (t) => t.name,
+      );
     expect(names([])).not.toContain("github_pr");
     expect(names([])).not.toContain("github_issue");
     expect(names(["push"])).toContain("github_pr");
@@ -41,11 +46,12 @@ describe("createGithubToolPack", () => {
 
   test("bindRun enables tools only for github platform name", async () => {
     const ops = mockOps();
-    const pack = createGithubToolPack(ops, ALL_CAPABILITIES);
+    const pack = createGithubToolPack(ops, ALL_CAPABILITIES, () => invocation);
     const pr = pack.tools.find((t) => t.name === "github_pr")!;
     const reviewReply = pack.tools.find((t) => t.name === "github_review_reply")!;
 
-    pack.bindRun({ conversationId: "GH_o_r_1", platformName: "slack" });
+    invocation = { conversationId: "GH_o_r_1", platformName: "slack" };
+    pack.bindRun();
     await expect(callableTool(pr).execute("id", { branch: "pi/x", title: "t" })).rejects.toThrow(
       /only available in GitHub/,
     );
@@ -53,11 +59,13 @@ describe("createGithubToolPack", () => {
       callableTool(reviewReply).execute("id", { comment_id: 1, body: "x" }),
     ).rejects.toThrow(/only available in GitHub/);
 
-    pack.bindRun({ conversationId: "GH_o_r_1", platformName: "github" });
+    invocation = { conversationId: "GH_o_r_1", platformName: "github" };
+    pack.bindRun();
     await callableTool(reviewReply).execute("id", { comment_id: 8001, body: "done" });
     expect(ops.replyToReviewThread).toHaveBeenCalledWith("GH_o_r_1", 8001, "done");
 
-    pack.bindRun({ conversationId: "GH_o_r_1", platformName: "github" });
+    invocation = { conversationId: "GH_o_r_1", platformName: "github" };
+    pack.bindRun();
     const result = await callableTool(pr).execute("id", { branch: "pi/x", title: "t" });
     expect(ops.createPullRequest).toHaveBeenCalledWith("GH_o_r_1", {
       branch: "pi/x",
@@ -68,13 +76,15 @@ describe("createGithubToolPack", () => {
 
   test("packs from separate factory calls have independent bind state", async () => {
     const ops = mockOps();
-    const packA = createGithubToolPack(ops, ALL_CAPABILITIES);
-    const packB = createGithubToolPack(ops, ALL_CAPABILITIES);
+    const packA = createGithubToolPack(ops, ALL_CAPABILITIES, () => invocation);
+    const packB = createGithubToolPack(ops, ALL_CAPABILITIES, () => invocation);
     const prA = packA.tools.find((t) => t.name === "github_pr")!;
     const prB = packB.tools.find((t) => t.name === "github_pr")!;
 
-    packA.bindRun({ conversationId: "GH_o_r_1", platformName: "github" });
-    packB.bindRun({ conversationId: "GH_o_r_2", platformName: "github" });
+    invocation = { conversationId: "GH_o_r_1", platformName: "github" };
+    packA.bindRun();
+    invocation = { conversationId: "GH_o_r_2", platformName: "github" };
+    packB.bindRun();
 
     await callableTool(prA).execute("id", { branch: "pi/a", title: "a" });
     expect(ops.createPullRequest).toHaveBeenLastCalledWith("GH_o_r_1", {
@@ -82,7 +92,8 @@ describe("createGithubToolPack", () => {
       title: "a",
     });
 
-    packB.bindRun({ conversationId: "D123", platformName: "slack" });
+    invocation = { conversationId: "D123", platformName: "slack" };
+    packB.bindRun();
     await callableTool(prA).execute("id", { branch: "pi/a2", title: "a2" });
     expect(ops.createPullRequest).toHaveBeenLastCalledWith("GH_o_r_1", {
       branch: "pi/a2",

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { describe, expect, test, vi } from "vitest";
-import { createMikanTools } from "../harness/tools/index.js";
+import { createMikanTools, platformToolBindings } from "../harness/tools/index.js";
 import { createGithubToolPack } from "../adapters/github/tool-pack.js";
 import type { PlatformGithubOps } from "../adapters/github/types.js";
 import type { EventStore } from "../events/types.js";
@@ -42,9 +42,15 @@ function mockEventStore(): EventStore {
 const EXEMPT_TOOL_NAMES = new Set(["event", "read", "write", "edit", "bash"]);
 
 function assembledTools() {
-  return createMikanTools({ env: () => undefined }, createEventTool(mockEventStore()), {}, [
-    createGithubToolPack(mockGithubOps(), new Set(["triage", "push"])),
-  ]).tools;
+  return createMikanTools(
+    { env: () => undefined },
+    createEventTool(mockEventStore()),
+    {},
+    platformToolBindings([
+      (invocation) =>
+        createGithubToolPack(mockGithubOps(), new Set(["triage", "push"]), invocation),
+    ]),
+  ).tools;
 }
 
 function rootProblem(schema: unknown): string | undefined {
@@ -83,7 +89,7 @@ describe("tools that need a host capability", () => {
       { env: () => undefined },
       createEventTool(mockEventStore()),
       {},
-      [],
+      platformToolBindings(),
       undefined,
       { sink: { register: vi.fn(), forget: vi.fn() }, office: workspace.office(address) },
     ]);

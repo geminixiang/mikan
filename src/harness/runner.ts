@@ -3,7 +3,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { MikanAgentSession, DEFAULT_EVENT_BUDGET } from "./session.js";
-import { createMikanTools } from "./tools/index.js";
+import { createMikanTools, platformToolBindings } from "./tools/index.js";
 import { createHistoryTool } from "./tools/history.js";
 import { withSecretRedaction } from "./tools/secret-redaction.js";
 import { mkdir } from "node:fs/promises";
@@ -472,12 +472,12 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   }
   const model = modelRegistry.resolve(agentConfig.provider, agentConfig.model);
 
-  const platformToolPacks = (platformToolPackFactories ?? []).map((createPack) => createPack());
+  const platform = platformToolBindings(platformToolPackFactories);
   const toolBindings = createMikanTools(
     toolContext,
     options.eventTool,
     { resourceController: execution.resources },
-    platformToolPacks,
+    platform,
     {
       model,
       getApiKey: () => modelRegistry.getApiKeyForProvider(model.provider),
@@ -499,7 +499,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     agentConfig,
     sessionManager,
     toolBindings,
-    platformToolRoles: collectPlatformToolRoles(platformToolPacks),
+    platformToolRoles: collectPlatformToolRoles(platform.packs),
     toolContext,
   });
 }

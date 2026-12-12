@@ -13,13 +13,25 @@ import { createJevTool } from "./jev.js";
 import { createReactTool } from "./react.js";
 import { createSandboxTool } from "./sandbox.js";
 import { createWebFetchTool } from "./web-fetch.js";
-import type { MikanToolRunContext, PlatformToolPack } from "./types.js";
+import type { MikanToolRunContext, PlatformInvocation, PlatformToolPackFactory } from "./types.js";
+
+export function platformToolBindings(factories: readonly PlatformToolPackFactory[] = []) {
+  let current: PlatformInvocation | undefined;
+  const packs = factories.map((create) => create(() => current));
+  return {
+    packs,
+    activate(invocation: PlatformInvocation) {
+      current = Object.freeze({ ...invocation });
+      for (const pack of packs) pack.bindRun();
+    },
+  };
+}
 
 export function createMikanTools(
   toolContext: MikanToolContext,
   event: ReturnType<typeof createEventTool>,
   sandboxController: Parameters<typeof createSandboxTool>[0],
-  platformToolPacks: readonly PlatformToolPack[] = [],
+  platform = platformToolBindings(),
   imageGeneration?: {
     model: Model<Api>;
     getApiKey: () => Promise<string | undefined>;
@@ -35,7 +47,7 @@ export function createMikanTools(
   const jevTool = createJevTool();
   const { tool: eventTool, setEventContext } = event;
   const { tool: sandboxTool } = createSandboxTool(sandboxController);
-  const packTools = platformToolPacks.flatMap((pack) => pack.tools);
+  const packTools = platform.packs.flatMap((pack) => pack.tools);
   return {
     tools: [
       ...createSandboxTools(),
@@ -71,13 +83,11 @@ export function createMikanTools(
       });
       imageTool?.setUploadFunction((content, name) => responder.attachBytes(content, name, name));
       setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
-      for (const pack of platformToolPacks) {
-        pack.bindRun({
-          conversationId: address.conversationId,
-          platformName,
-          blockKit: message.blockKit,
-        });
-      }
+      platform.activate({
+        conversationId: address.conversationId,
+        platformName,
+        blockKit: message.blockKit,
+      });
     },
   };
 }
