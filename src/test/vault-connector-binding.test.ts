@@ -1,3 +1,4 @@
+import { isRecord } from "../unknown-values.js";
 import { expect, test, vi } from "vitest";
 import {
   bindOpenConnector,
@@ -47,6 +48,7 @@ test.each([
   "googlecalendar.get_event",
   "googledrive.files.export",
   "github.search_code",
+  "github.list_pull_request_files",
   "sentry.get_issue",
   "google_bigquery.start_query_job",
   "metabase.call_tool",
@@ -104,9 +106,12 @@ test.each(["inputSchema", "outputSchema", "requiredScopes", "operationType", "se
       const response = await oc.fetch(url, init);
       if (!String(url).endsWith("/v1/actions/" + id)) return response;
       const detail = await response.json();
-      detail.data[field] = field.endsWith("Schema")
-        ? { ...detail.data[field], description: "changed" }
-        : "changed";
+      if (!isRecord(detail) || !isRecord(detail.data)) throw Error("Missing fixture metadata");
+      const previous = detail.data[field];
+      detail.data[field] =
+        isRecord(previous) && field.endsWith("Schema")
+          ? { ...previous, description: "changed" }
+          : "changed";
       return Response.json(detail);
     });
     const claim = vi.fn(() => ({ input: { organizationIdOrSlug: "acme" } }));
@@ -379,6 +384,37 @@ test("offline cutover revokes historical broad Mikan tokens without touching oth
   });
 });
 
+test("contradictory MCP status never acknowledges success", async () => {
+  const { options, oc } = await setup();
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  const structuredContent = { ok: true, data: { principal: "alice" } };
+  const result = {
+    structuredContent,
+    content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+  };
+  for (const envelope of [
+    { result: { ...result, isError: true } },
+    { result: { ...result, isError: "false" } },
+    { result: { structuredContent: { ...structuredContent, error: { code: "invalid_input" } } } },
+    {
+      result: {
+        isError: true,
+        structuredContent: { ok: false, error: { code: "private provider detail" } },
+      },
+    },
+    { result, error: { message: "private provider detail" } },
+    { result: { ...result, content: [{ type: "text", text: JSON.stringify({ ok: false }) }] } },
+  ]) {
+    oc.replies.push(Response.json({ jsonrpc: "2.0", id: 1, ...envelope }));
+    await expect(handle.execute("example.read", {})).rejects.toThrow(
+      /^OpenConnector MCP request failed$/,
+    );
+  }
+  oc.replies.push(Response.json({ jsonrpc: "2.0", id: 1, result }));
+  await expect(handle.execute("example.read", {})).resolves.toEqual(structuredContent);
+  await handle.revoke();
+});
+
 test("a split SSE credential canary is filtered before any model result is available", async () => {
   const { options, bearer, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
@@ -470,6 +506,64 @@ test("a valid JSON envelope over the pilot byte ceiling is not parsed and projec
   await expect(handle.execute("example.read", {})).rejects.toThrow("MCP request failed");
   await handle.revoke();
 });
+
+test.each(["deadline", "caller"])(
+  "held inventory returns at %s without claiming or dispatching after release",
+  async (mode) => {
+    const { options, fetch, oc } = await setup();
+    const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+    const clock = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timer = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        ms === 30_000 && mode === "deadline" ? clock.signal : timeout(ms),
+      );
+    let started!: () => void, release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let inventorySignal: AbortSignal | null | undefined;
+    fetch.mockImplementationOnce(async (url, init) => {
+      expect(String(url)).toMatch(/\/api\/runtime-tokens$/);
+      inventorySignal = init?.signal;
+      started();
+      await hold;
+      return oc.fetch(url, init);
+    });
+    const claim = vi.fn(() => ({ input: {} }));
+    const pending = handle
+      .executeClaimed("example.read", claim, mode === "caller" ? clock.signal : undefined)
+      .then(
+        () => "success",
+        () => "refused",
+      );
+    try {
+      await entered;
+      clock.abort();
+      expect(
+        await Promise.race([
+          pending,
+          new Promise((resolve) => setImmediate(() => resolve("still waiting"))),
+        ]),
+      ).toBe("refused");
+      expect(inventorySignal?.aborted).toBe(true);
+      expect(claim).not.toHaveBeenCalled();
+      expect(oc.dispatches).toEqual([]);
+    } finally {
+      timer.mockRestore();
+      release();
+      await pending;
+      await handle.revoke();
+    }
+    expect(claim).not.toHaveBeenCalled();
+    expect(oc.dispatches).toEqual([]);
+    expect(options.deployment.fence.aborted).toBe(false);
+  },
+);
 
 test("an aborted receipt cancels a pending body read even after HTTP headers", async () => {
   const { options, oc } = await setup();

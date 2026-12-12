@@ -779,9 +779,9 @@ function mountInvocations({ options, store, intents, deployment, leases }: Kerne
                 {
                   grantGeneration: record.version,
                   label: action.label,
-                  invoke: async (effect: object) =>
+                  invoke: async (effect: object, signal?: AbortSignal) =>
                     (await binding.ownsInvocation()) && live()
-                      ? action.invoke(effect)
+                      ? action.invoke(effect, signal)
                       : {
                           outcome: "denied" as const,
                           reason: "stale" as const,

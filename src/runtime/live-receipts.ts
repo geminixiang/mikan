@@ -139,7 +139,10 @@ interface SelectedActions {
   boundActions: readonly {
     label: string;
     grantGeneration: string;
-    invoke(effect: object): Promise<{
+    invoke(
+      effect: object,
+      signal?: AbortSignal,
+    ): Promise<{
       outcome: string;
       text: string;
       reason?: "blocked" | "stale" | "invalid";
@@ -401,7 +404,7 @@ export function personalActionKernel(
                   claim: receipt.claim,
                 });
                 try {
-                  const result = await action.invoke(effect);
+                  const result = await action.invoke(effect, signal);
                   if (result.outcome === "denied" && active()) {
                     const reason = result.reason ?? "blocked";
                     receipt.refuse(reason);

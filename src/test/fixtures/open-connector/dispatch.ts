@@ -148,7 +148,10 @@ export function openConnectorFixture(
       Response.json({
         jsonrpc: "2.0",
         id: rpc.id,
-        result: { structuredContent, content: [{ type: "text", text: bearer }] },
+        result: {
+          structuredContent,
+          content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+        },
       });
     if (rpc.params.name === "search_actions") {
       const query = rpc.params.arguments.query;

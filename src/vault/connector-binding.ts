@@ -12,7 +12,10 @@ interface SafeResult {
   readonly outcome: "ok" | "denied" | "unknown";
 }
 
-type DispatchOC<Effect extends object> = (effect: Effect) => Promise<SafeResult>;
+type DispatchOC<Effect extends object> = (
+  effect: Effect,
+  signal?: AbortSignal,
+) => Promise<SafeResult>;
 
 type OperationData =
   | null
@@ -56,32 +59,10 @@ const EMPTY_SELECTION = Object.freeze({
   labels: Object.freeze([]),
   boundActions: Object.freeze([]),
 });
-const DENIED_CODES = new Set([
-  "action_blocked",
-  "action_not_allowed",
-  "connection_not_allowed",
-  "connection_not_found",
-  "executor_unavailable",
-  "invalid_input",
-  "unknown_action",
-]);
 
 function safeResult(value: unknown): SafeResult {
   if (isRecord(value) && value.ok === true) {
     return { outcome: "ok", text: JSON.stringify(value.data) ?? "OpenConnector action succeeded" };
-  }
-  if (
-    isRecord(value) &&
-    isRecord(value.error) &&
-    typeof value.error.code === "string" &&
-    DENIED_CODES.has(value.error.code)
-  ) {
-    const code = value.error.code;
-    return {
-      outcome: "denied",
-      reason: code === "invalid_input" ? "invalid" : "blocked",
-      text: "OpenConnector refused the action",
-    };
   }
   return { outcome: "unknown", text: "OpenConnector did not confirm the action outcome" };
 }
@@ -128,7 +109,7 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
       (actionId): BoundAction<Effect> =>
         Object.freeze({
           label: actionId,
-          async invoke(effect: Effect): Promise<SafeResult> {
+          async invoke(effect: Effect, signal?: AbortSignal): Promise<SafeResult> {
             if (readGrant()?.version !== grant.version) {
               await revoke();
               return {
@@ -139,13 +120,17 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
             }
             try {
               return safeResult(
-                await handle.executeClaimed(actionId, () => {
-                  try {
-                    return claimEffect(effect, actionId, grant.version);
-                  } catch {
-                    return undefined;
-                  }
-                }),
+                await handle.executeClaimed(
+                  actionId,
+                  () => {
+                    try {
+                      return claimEffect(effect, actionId, grant.version);
+                    } catch {
+                      return undefined;
+                    }
+                  },
+                  signal,
+                ),
               );
             } catch (error) {
               if (error instanceof OpenConnectorDenied)

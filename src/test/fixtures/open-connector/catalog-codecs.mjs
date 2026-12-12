@@ -246,7 +246,13 @@ export async function witnessCodecs(load) {
   const code = await metadata("github.search_code");
   for (const term of ["OR", "x repo:other/private", "*", "x\nOR"])
     assert.throws(() => repo.code(code, { term }));
+  const secretPath = "src/ghp_SYNTHETIC_CANARY.ts";
+  assert.throws(() =>
+    repo
+      .code(code, { term: "demo" })
+      .project({ items: [{ repository: { full_name: "acme/demo" }, path: secretPath, sha }] }),
+  );
   const f = await metadata("github.get_file_contents");
-  for (const p of ["../x", "a//b", "x%2fy", "/escape", ".git/config"])
+  for (const p of ["../x", "a//b", "x%2fy", "/escape", ".git/config", secretPath])
     assert.throws(() => repo.file(f, { path: p }));
 }

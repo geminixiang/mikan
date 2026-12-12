@@ -50,7 +50,7 @@ interface BoundOpenConnector {
   readonly actionIds: readonly string[];
   available(actionId: string): Promise<boolean>;
   execute(actionId: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
-  executeClaimed(actionId: string, claim: EffectClaim): Promise<unknown>;
+  executeClaimed(actionId: string, claim: EffectClaim, signal?: AbortSignal): Promise<unknown>;
   revoke(): Promise<void>;
 }
 
@@ -122,14 +122,16 @@ function connectorEndpoint(options: ConnectorEndpoint) {
     }
   }
 
-  function admin(method: string, path: string, body?: object) {
+  function admin(method: string, path: string, body?: object, signal?: AbortSignal) {
     return request(
       new URL(path, origin),
       {
         method,
         headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(10_000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+          : AbortSignal.timeout(10_000),
       },
       "token administration",
     );
@@ -313,19 +315,63 @@ function projectOutput(data: unknown, output: OutputShape | undefined): unknown 
   );
 }
 
+const DENIED_CODES = new Set([
+  "action_blocked",
+  "action_not_allowed",
+  "connection_not_allowed",
+  "connection_not_found",
+  "executor_unavailable",
+  "invalid_input",
+  "unknown_action",
+]);
 function safeMcpReply(reply: unknown, output: OutputShape | undefined): unknown {
   if (
     !isRecord(reply) ||
     reply.jsonrpc !== "2.0" ||
     reply.id !== 1 ||
+    Object.hasOwn(reply, "error") ||
     !isRecord(reply.result) ||
     !isRecord(reply.result.structuredContent) ||
     typeof reply.result.structuredContent.ok !== "boolean"
   )
     throw new Error("OpenConnector MCP request failed");
   const payload = reply.result.structuredContent;
-  if (payload.ok === true) return { ok: true, data: projectOutput(payload.data, output) };
-  return { ok: false, error: isRecord(payload.error) ? { code: payload.error.code } : undefined };
+  const { isError, content } = reply.result;
+  if (isError !== undefined && isError !== !payload.ok)
+    throw new Error("OpenConnector MCP request failed");
+  if (content !== undefined) {
+    const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
+    if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string")
+      throw new Error("OpenConnector MCP request failed");
+    const compact = payload.ok
+      ? "The complete result is available in structuredContent."
+      : isRecord(payload.error) &&
+          typeof payload.error.code === "string" &&
+          typeof payload.error.message === "string"
+        ? `${payload.error.code}: ${payload.error.message}`
+        : undefined;
+    if (block.text !== compact) {
+      try {
+        if (!isDeepStrictEqual(JSON.parse(block.text), payload)) throw Error();
+      } catch {
+        throw new Error("OpenConnector MCP request failed");
+      }
+    }
+  }
+  if (payload.ok && !Object.hasOwn(payload, "error"))
+    return { ok: true, data: projectOutput(payload.data, output) };
+  const code = isRecord(payload.error) ? payload.error.code : undefined;
+  if (
+    !payload.ok &&
+    !Object.hasOwn(payload, "data") &&
+    typeof code === "string" &&
+    DENIED_CODES.has(code)
+  )
+    throw new OpenConnectorDenied(
+      "OpenConnector refused the action",
+      code === "invalid_input" ? "invalid" : "blocked",
+    );
+  throw new Error("OpenConnector MCP request failed");
 }
 
 function currentSnapshot(read: () => ConnectorGrant | undefined): ConnectorGrant | undefined {
@@ -339,8 +385,26 @@ function currentSnapshot(read: () => ConnectorGrant | undefined): ConnectorGrant
 type Endpoint = ReturnType<typeof connectorEndpoint>;
 type Journal = ReturnType<typeof mintJournal>;
 
-async function tokenInventory(endpoint: Endpoint) {
-  const tokens = await json(await endpoint.admin("GET", "/api/runtime-tokens"), "token inventory");
+async function readInventory(
+  endpoint: Endpoint,
+  path: string,
+  operation: string,
+  signal?: AbortSignal,
+) {
+  try {
+    return await json(
+      await endpoint.admin("GET", path, undefined, signal),
+      operation,
+      MAX_REPLY_BYTES,
+      signal,
+    );
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  }
+}
+async function tokenInventory(endpoint: Endpoint, signal?: AbortSignal) {
+  const tokens = await readInventory(endpoint, "/api/runtime-tokens", "token inventory", signal);
   if (!Array.isArray(tokens)) throw new Error("OpenConnector returned an invalid token inventory");
   return tokens.map((token: unknown) => {
     if (
@@ -538,10 +602,13 @@ async function mintScopedToken(
 async function checkConnectionInventory(
   endpoint: Endpoint,
   owns: PrepareOpenConnectorOptions["ownsStoredConnection"],
+  signal?: AbortSignal,
 ) {
-  const envelope = await json(
-    await endpoint.admin("GET", "/v1/connections"),
+  const envelope = await readInventory(
+    endpoint,
+    "/v1/connections",
     "stored connection inventory",
+    signal,
   );
   if (
     !isRecord(envelope) ||
@@ -577,6 +644,31 @@ async function checkConnectionInventory(
   }
   return rows;
 }
+function waitForInspection<T>(result: Promise<T>, signal: AbortSignal) {
+  // Leave the actual inspection on the queue until it drains. Only detach this waiter.
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(cancelled());
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    result.finally(() => signal.removeEventListener("abort", abort)).then(resolve, reject);
+  });
+}
+function cancelled() {
+  return new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
+}
+function deploymentQueue(fence: AbortController) {
+  let tail = Promise.resolve();
+  return function serialize<T>(task: () => Promise<T>, readSignal?: AbortSignal) {
+    const result = tail.then(task);
+    tail = result.then(
+      () => {},
+      (error) => {
+        if (!readSignal?.aborted || error !== readSignal.reason) fence.abort();
+      },
+    );
+    return readSignal ? waitForInspection(result, readSignal) : result;
+  };
+}
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
   if (!options.issuerIdentity?.trim()) throw Error("Missing attested issuer identity");
@@ -598,27 +690,19 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   const githubSmartHttp = await detectGithubGit(endpoint);
   const fence = new AbortController();
   const active = new Map<string, Record<string, unknown>>();
-  let tail = Promise.resolve();
-  function serialize<T>(task: () => Promise<T>) {
-    const result = tail.then(task);
-    tail = result.then(
-      () => {},
-      () => {
-        fence.abort();
-      },
-    );
-    return result;
-  }
-  async function inspect() {
+  const serialize = deploymentQueue(fence);
+  async function inspect(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (fence.signal.aborted)
       throw Error("OpenConnector mint recovery is required before binding more work");
-    const tokens = await tokenInventory(endpoint);
+    const tokens = await tokenInventory(endpoint, signal);
+    signal?.throwIfAborted();
     if (
       tokens.length !== active.size ||
       tokens.some((t) => !isDeepStrictEqual(t.record, active.get(t.id)))
     )
       throw Error("OpenConnector runtime token inventory changed");
-    return checkConnectionInventory(endpoint, options.ownsStoredConnection);
+    return checkConnectionInventory(endpoint, options.ownsStoredConnection, signal);
   }
 
   return {
@@ -653,7 +737,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         await inspect();
         await endpoint.checkAuthentication();
       }),
-    beforeDispatch: () => serialize(inspect),
+    beforeDispatch: (signal?: AbortSignal) => serialize(() => inspect(signal), signal),
     async mint(action: GrantAction | { githubConnection: string }, ownerScope: string) {
       if (fence.signal.aborted)
         throw new Error("OpenConnector mint recovery is required before binding more work");
@@ -963,7 +1047,11 @@ export async function bindOpenConnector(
     throw new OpenConnectorDenied("OpenConnector work is no longer authorized", "stale");
   }
 
-  const call = async (actionId: string, claim: EffectClaim): Promise<unknown> => {
+  const call = async (
+    actionId: string,
+    claim: EffectClaim,
+    caller?: AbortSignal,
+  ): Promise<unknown> => {
     const action = actions.get(actionId);
     const token = tokens.get(actionId);
     if (!action || !token)
@@ -973,14 +1061,15 @@ export async function bindOpenConnector(
       AbortSignal.timeout(pilotLimits.timeoutMs),
       lifetime.signal,
       options.deployment.fence,
+      ...(caller ? [caller] : []),
     ]);
     await verifyReadMetadata(actionId, token, deadline);
-    await deployment.beforeDispatch();
-    if (!authorized() || deadline.aborted) return denyRevoked();
+    await deployment.beforeDispatch(deadline);
+    if (deadline.aborted) throw cancelled();
+    if (!authorized()) return denyRevoked();
     const { body, signal } = claimedMcpRequest(action, claim);
     if (!authorized()) return denyRevoked();
-    if (signal?.aborted)
-      throw new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
+    if (signal?.aborted) throw cancelled();
     const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
     const reply = await json(await token.call(body, stop), "MCP request", pilotLimits.bytes, stop);
     if (authorized() && !stop.aborted) return safeMcpReply(reply, action.output);
@@ -997,7 +1086,7 @@ export async function bindOpenConnector(
       return authorized() && (await token.available(actionId)) && authorized();
     },
     execute: (actionId: string, input: Record<string, unknown>, signal?: AbortSignal) =>
-      call(actionId, () => ({ input, signal })),
+      call(actionId, () => ({ input, signal }), signal),
     executeClaimed: call,
     revoke,
   });

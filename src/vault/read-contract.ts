@@ -22,7 +22,7 @@ export function fields(input: unknown, ...names: string[]) {
   return r;
 }
 export function match(value: unknown, pattern: RegExp) {
-  return typeof value === "string" && pattern.test(value) ? value : refused();
+  return typeof value === "string" && pattern.test(value) && !unsafeText(value) ? value : refused();
 }
 export function positive(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : refused();
@@ -30,15 +30,18 @@ export function positive(value: unknown) {
 export function binaryText(value: string) {
   return /\p{Cc}/u.test(value.replaceAll(/[\r\n\t]/g, ""));
 }
-export function text(value: unknown, bytes = 256) {
-  if (typeof value !== "string" || Buffer.byteLength(value) > bytes) return refused();
-  // Withhold the entire field, rather than splitting markup/headers or truncating a credential.
-  return binaryText(value) ||
-    /[\u202a-\u202e\u2066-\u2069]|<[/!a-z]|(?:https?|data|javascript):|(?:authorization|cookie|set-cookie)\s*:|(?:bearer|basic)\s+\S|\b(?:oct_|gh[pousr]_|github_pat_|xox[bpa]-|AIza|sk-|eyJ)[A-Za-z0-9_./+-]+/iu.test(
+function unsafeText(value: string) {
+  return (
+    binaryText(value) ||
+    /[\u202a-\u202e\u2066-\u2069]|<[/!a-z]|(?:https?|data|javascript):|(?:authorization|cookie|set-cookie)\s*:|(?:bearer|basic)\s+\S|(?:oct_|gh[pousr]_|github_pat_|xox[bpa]-|AIza|\bsk-|\beyJ)[A-Za-z0-9_./+-]+/iu.test(
       value,
     )
-    ? "[withheld]"
-    : value;
+  );
+}
+export function text(value: unknown, bytes = 256) {
+  if (typeof value !== "string" || Buffer.byteLength(value) > bytes) return refused();
+  // Prose can be withheld. Never substitute a placeholder into a path or identifier.
+  return unsafeText(value) ? "[withheld]" : value;
 }
 export function page<T>(value: unknown, project: (v: Record<string, unknown>) => T) {
   if (!Array.isArray(value) || value.length > pilotLimits.listRows) return refused();

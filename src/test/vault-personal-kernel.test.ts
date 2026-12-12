@@ -579,6 +579,10 @@ test.each(["before", "after"])("concurrent task fenced; reopen %s provider ACK",
 
 const personalCases = [
   [
+    "conflicting status",
+    "Check the provider state or ask the operator to reconcile the action before retrying.",
+  ],
+  [
     "lost ack",
     "Check the provider state or ask the operator to reconcile the action before retrying.",
   ],
@@ -643,6 +647,14 @@ test.each(
     f.work.attachEngine("engine", 3);
     if (mode !== "not enrolled") await f.enroll();
     if (mode === "lost ack") f.loseAck();
+    else if (mode === "conflicting status")
+      f.oc.replies.push(
+        Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { isError: true, structuredContent: { ok: true, data: {} } },
+        }),
+      );
     else if (mode === "unconfirmed connection") f.missing();
     else if (
       ![

@@ -1,0 +1,47 @@
+{
+  "id": "github.list_pull_request_files",
+  "service": "github",
+  "operationType": "read",
+  "requiredScopes": ["repo"],
+  "providerPermissions": [],
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "owner": {
+        "type": "string",
+        "minLength": 1
+      },
+      "repo": {
+        "type": "string",
+        "minLength": 1
+      },
+      "pullNumber": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "perPage": {
+        "type": "integer"
+      },
+      "page": {
+        "type": "integer"
+      }
+    },
+    "additionalProperties": false,
+    "required": ["owner", "repo", "pullNumber"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "files": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true,
+          "description": "A GitHub API object."
+        }
+      }
+    },
+    "additionalProperties": false
+  }
+}
