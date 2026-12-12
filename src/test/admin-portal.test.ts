@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { OfficeEventStore, officeEventsDir } from "../events/index.js";
+import { OfficeEventStore } from "../events/index.js";
 import { createOfficeAddress } from "../office/index.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
@@ -36,7 +36,7 @@ function eventOffice(conversationId: string) {
 describe("admin portal events listing", () => {
   test("lists one office's events through its store, sorted by filename", async () => {
     const office = eventOffice("C123");
-    const store = new OfficeEventStore(office);
+    const store = new OfficeEventStore(office.eventFiles());
     await store.create("b-reminder.json", {
       type: "one-shot",
       platform: "slack",
@@ -74,12 +74,12 @@ describe("admin portal events listing", () => {
 
   test("keeps unparseable event files visible with null fields and the owning office", async () => {
     const office = eventOffice("C123");
-    const eventsDir = officeEventsDir(office);
+    const eventsDir = join(office.stateDir, "events");
     mkdirSync(eventsDir, { recursive: true });
     writeFileSync(join(eventsDir, "broken.json"), "{not json");
     writeFileSync(join(eventsDir, "notes.txt"), "ignored: not a .json file");
 
-    const events = await new OfficeEventStore(office).listSummaries();
+    const events = await new OfficeEventStore(office.eventFiles()).listSummaries();
 
     expect(events.map((e) => e.name)).toEqual(["broken.json"]);
     expect(events[0]).toMatchObject({

@@ -9,6 +9,7 @@ import {
   readdirSync,
   unlinkSync,
 } from "node:fs";
+import type { Office } from "./types.js";
 import { basename, dirname, join } from "node:path";
 
 function underDirectory<T>(
@@ -101,6 +102,27 @@ export function scheduleDirectory(eventsDir: string, rootIdentity: string) {
       return read(name);
     },
   };
+}
+export function bindEventFiles(office: Office) {
+  const root = lstatSync(office.workspace.stateDir, { bigint: true });
+  const files = scheduleDirectory(join(office.stateDir, "events"), `${root.dev}:${root.ino}`);
+  return Object.freeze({
+    address: office.address,
+    list: files.list,
+    read: files.read,
+    publish(name: string, content: string, previous?: string) {
+      const writer = office.bindScheduleRecord(name);
+      return files.publish(name, () => {
+        if (!previous) {
+          writer.create(content);
+          return;
+        }
+        if (files.read(name).identity !== previous)
+          throw new Error("Schedule registration changed");
+        writer.replace(content);
+      });
+    },
+  });
 }
 function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string) {
   if (basename(filename) !== filename || !filename.endsWith(".json"))

@@ -168,7 +168,7 @@ async function writeEvent(
         ? await eventStore.update(filename, payload)
         : await eventStore.create(filename, payload);
     log.logInfo(
-      `${verbs.past} event file via control plane store: ${result.path} (${result.size} bytes)`,
+      `${verbs.past} event file via control plane store: ${filename} (${result.size} bytes)`,
     );
   } catch (err) {
     log.logWarning(

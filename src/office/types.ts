@@ -16,7 +16,10 @@ export interface Workspace {
   office(address: OfficeAddress): Office;
 }
 
+import type { bindEventFiles } from "./registered-file.js";
+export type BoundEventFiles = ReturnType<typeof bindEventFiles>;
 export interface Office {
+  eventFiles(): BoundEventFiles;
   readonly address: OfficeAddress;
   readonly key: OfficeKey;
   readonly dir: string;

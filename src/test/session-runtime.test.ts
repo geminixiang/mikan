@@ -613,7 +613,7 @@ describe("ConversationRuntime lifecycle", () => {
           ...options,
           office,
           models,
-          eventTool: createEventTool(new OfficeEventStore(office)),
+          eventTool: createEventTool(new OfficeEventStore(office.eventFiles())),
           execution: localExecution(office),
         });
         vi.spyOn(runner, "dispose");

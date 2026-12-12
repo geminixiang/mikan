@@ -39,7 +39,7 @@ export function localRunnerFactory(
       office: workspace.office(address),
       models,
       platformToolPackFactories,
-      eventTool: createEventTool(new OfficeEventStore(workspace.office(address))),
+      eventTool: createEventTool(new OfficeEventStore(workspace.office(address).eventFiles())),
       execution: localExecution(workspace.office(address)),
     });
 }

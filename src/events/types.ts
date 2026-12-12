@@ -21,10 +21,10 @@ export interface EventRecord {
 
 export interface EventStore {
   readonly address: OfficeAddress;
-  create(filename: string, payload: EventFilePayload): Promise<{ path: string; size: number }>;
+  create(filename: string, payload: EventFilePayload): Promise<{ size: number }>;
   list(): Promise<Array<Omit<EventRecord, "payload"> & { payload: EventFilePayload | null }>>;
   read(filename: string): Promise<EventRecord>;
-  update(filename: string, payload: EventFilePayload): Promise<{ path: string; size: number }>;
+  update(filename: string, payload: EventFilePayload): Promise<{ size: number }>;
   delete(filename: string): Promise<void>;
 }
 

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { personalScheduleFiles } from "../../events/index.js";
-import { readOfficeSchedules, scheduleDirectory } from "../../events/registered-file.js";
+import { readOfficeSchedules, scheduleDirectory } from "../../office/registered-file.js";
 import { publicOfficeSnapshots } from "../../office/public-snapshots.js";
 import { installSessionStorage } from "../../sessions/session-store.js";
 import { bindScheduleRecovery } from "../../office/index.js";

@@ -73,7 +73,7 @@ function createOptions() {
   const models = MikanModels.create({ modelsJsonPath: join(dir, "models.json") });
   (models.models as MutableModels).setProvider(fauxProvider().provider);
   return {
-    eventTool: createEventTool(new OfficeEventStore(office)),
+    eventTool: createEventTool(new OfficeEventStore(office.eventFiles())),
     execution: localExecution(office),
     sessionKey: "C1",
     office,

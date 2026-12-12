@@ -1,5 +1,5 @@
 import { bindScheduleRecovery } from "../office/index.js";
-import { readOfficeSchedules } from "../events/registered-file.js";
+import { readOfficeSchedules } from "../office/registered-file.js";
 import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import {
   existsSync,
@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { NativeEvent } from "../adapters/types.js";
-import { OfficeEventStore, officeEventsDir, parseEventPayload } from "../events/index.js";
+import { OfficeEventStore, parseEventPayload } from "../events/index.js";
 import { EventScheduler, buildEventPrompt } from "../events/scheduler.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
@@ -99,12 +99,15 @@ describe("EventScheduler", () => {
       observeNotices({ discord: bot }),
     );
     scheduler.start();
-    await new OfficeEventStore(office("discord", "DM123"), scheduler).create("dm.json", {
-      type: "immediate",
-      platform: "discord",
-      conversationId: "DM123",
-      text: "Check inbox",
-    });
+    await new OfficeEventStore(office("discord", "DM123").eventFiles(), scheduler).create(
+      "dm.json",
+      {
+        type: "immediate",
+        platform: "discord",
+        conversationId: "DM123",
+        text: "Check inbox",
+      },
+    );
     expect(enqueueEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         address: expect.objectContaining({ conversationId: "DM123" }),
@@ -117,9 +120,9 @@ describe("EventScheduler", () => {
   test("keeps the registration when the platform has no configured notice transport", async () => {
     const { bot } = makeMessagingBot("slack");
     const own = office("discord", "CH-42");
-    mkdirSync(officeEventsDir(own), { recursive: true });
+    mkdirSync(join(own.stateDir, "events"), { recursive: true });
     writeFileSync(
-      join(officeEventsDir(own), "orphan.json"),
+      join(join(own.stateDir, "events"), "orphan.json"),
       JSON.stringify({
         type: "immediate",
         platform: "discord",
@@ -133,7 +136,7 @@ describe("EventScheduler", () => {
     );
     scheduler.start();
     await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
-    expect(existsSync(join(officeEventsDir(own), "orphan.json"))).toBe(true);
+    expect(existsSync(join(join(own.stateDir, "events"), "orphan.json"))).toBe(true);
     scheduler.stop();
   });
 
@@ -147,7 +150,8 @@ describe("EventScheduler", () => {
     const state = workspace().stateDir;
     renameSync(state, state + "-old");
     const other = office("slack", "D1");
-    const { path } = await new OfficeEventStore(other).create("now.json", {
+    const path = join(other.stateDir, "events", "now.json");
+    await new OfficeEventStore(other.eventFiles()).create("now.json", {
       type: "immediate",
       platform: "slack",
       conversationId: "D1",
@@ -165,8 +169,8 @@ describe("EventScheduler", () => {
       observeNotices({ slack: bot }),
     );
     const own = office("slack", "D1");
-    mkdirSync(officeEventsDir(own), { recursive: true });
-    const path = join(officeEventsDir(own), "past.json");
+    mkdirSync(join(own.stateDir, "events"), { recursive: true });
+    const path = join(join(own.stateDir, "events"), "past.json");
     writeFileSync(
       path,
       JSON.stringify({
@@ -194,13 +198,16 @@ describe("EventScheduler", () => {
     );
     scheduler.start();
     const thirtyDays = 30 * 24 * 60 * 60 * 1000;
-    await new OfficeEventStore(office("slack", "D1"), scheduler).create("next-month.json", {
-      type: "one-shot",
-      platform: "slack",
-      conversationId: "D1",
-      text: "next month",
-      at: new Date(Date.now() + thirtyDays).toISOString(),
-    });
+    await new OfficeEventStore(office("slack", "D1").eventFiles(), scheduler).create(
+      "next-month.json",
+      {
+        type: "one-shot",
+        platform: "slack",
+        conversationId: "D1",
+        text: "next month",
+        at: new Date(Date.now() + thirtyDays).toISOString(),
+      },
+    );
 
     await vi.advanceTimersByTimeAsync(1_000);
     expect(enqueueEvent).not.toHaveBeenCalled();
@@ -225,8 +232,9 @@ describe("EventScheduler", () => {
         observeNotices({ slack: bot }),
       );
       const own = office("slack", "D1");
-      const store = new OfficeEventStore(own, mode === "live" ? scheduler : undefined);
-      const { path } = await store.create("later.json", {
+      const store = new OfficeEventStore(own.eventFiles(), mode === "live" ? scheduler : undefined);
+      const path = join(own.stateDir, "events", "later.json");
+      await store.create("later.json", {
         type: "one-shot",
         platform: "slack",
         conversationId: "D1",
@@ -256,7 +264,7 @@ describe("EventScheduler", () => {
       observeNotices({ slack: bot }),
     );
     scheduler.start();
-    const store = new OfficeEventStore(office("slack", "D1"), scheduler);
+    const store = new OfficeEventStore(office("slack", "D1").eventFiles(), scheduler);
     await store.create("later.json", {
       type: "one-shot",
       platform: "slack",
@@ -286,7 +294,7 @@ describe("EventScheduler", () => {
       observeNotices({ slack: bot }),
     );
     scheduler.start();
-    const store = new OfficeEventStore(office("slack", "C1"), scheduler);
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles(), scheduler);
     await store.create("broken.json", {
       type: "periodic",
       platform: "slack",
@@ -307,7 +315,7 @@ describe("EventScheduler", () => {
       observeNotices({ slack: bot }),
     );
     scheduler.start();
-    const store = new OfficeEventStore(office("slack", "C1"), scheduler);
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles(), scheduler);
     await store.create("deploy-reminder.json", {
       type: "immediate",
       platform: "slack",
@@ -345,7 +353,7 @@ describe("EventScheduler", () => {
       observeNotices({ slack: bot }),
     );
     scheduler.start();
-    const store = new OfficeEventStore(office("slack", "D1"), scheduler);
+    const store = new OfficeEventStore(office("slack", "D1").eventFiles(), scheduler);
     await store.create("full.json", {
       type: "one-shot",
       platform: "slack",
@@ -376,7 +384,7 @@ describe("EventScheduler", () => {
       observeNotices({ slack: bot }),
     );
     scheduler.start();
-    const store = new OfficeEventStore(office("slack", "C1"), scheduler);
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles(), scheduler);
     await store.create("periodic-full.json", {
       type: "periodic",
       platform: "slack",

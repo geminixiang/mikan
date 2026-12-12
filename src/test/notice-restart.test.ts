@@ -1,5 +1,5 @@
 import { bindJobRecovery, bindScheduleRecovery } from "../office/index.js";
-import { readOfficeSchedules } from "../events/registered-file.js";
+import { readOfficeSchedules } from "../office/registered-file.js";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,7 +69,7 @@ test.each(["before commit", "after commit"] as const)(
   async (phase) => {
     const { office, boot, executions, replies } = fixture(),
       first = boot();
-    const store = new OfficeEventStore(office);
+    const store = new OfficeEventStore(office.eventFiles());
     const payload = {
       type: "one-shot" as const,
       platform: "slack",
@@ -77,7 +77,8 @@ test.each(["before commit", "after commit"] as const)(
       at: "2020-01-01T00:00:00Z",
       text: "remind",
     };
-    const { path: eventFile } = await store.create("alarm.json", payload);
+    const eventFile = join(office.stateDir, "events", "alarm.json");
+    await store.create("alarm.json", payload);
     const jobFile = writeLegacyJob(office, "a1");
     const staleEvent = readFileSync(eventFile),
       staleJob = readFileSync(jobFile);
@@ -98,14 +99,14 @@ test.each(["before commit", "after commit"] as const)(
     expect(replies).toHaveLength(executions.length);
     expect(JSON.parse(readFileSync(jobFile, "utf8")).jobs[0].delivered).toBe(true);
     expect(await store.list()).toEqual([]);
-    await new OfficeEventStore(office, next.scheduler).create("alarm.json", payload);
+    await new OfficeEventStore(office.eventFiles(), next.scheduler).create("alarm.json", payload);
     expect(next.queue).toHaveLength(1);
   },
 );
 test("Run restores pending notices even without a producer file or an in-memory waiter", async () => {
   const { office, boot, executions } = fixture();
   const first = boot(false);
-  const store = new OfficeEventStore(office, first.scheduler);
+  const store = new OfficeEventStore(office.eventFiles(), first.scheduler);
   await store.create("pending.json", {
     type: "immediate",
     platform: "slack",
@@ -149,7 +150,7 @@ test("two ticks of one periodic registration are different fires", async () => {
   try {
     const { office, boot } = fixture(),
       run = boot();
-    await new OfficeEventStore(office, run.scheduler).create("tick.json", {
+    await new OfficeEventStore(office.eventFiles(), run.scheduler).create("tick.json", {
       type: "periodic",
       platform: "slack",
       conversationId: "C1",

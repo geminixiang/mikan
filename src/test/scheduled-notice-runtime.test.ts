@@ -1,5 +1,5 @@
 import { bindScheduleRecovery } from "../office/index.js";
-import { readOfficeSchedules } from "../events/registered-file.js";
+import { readOfficeSchedules } from "../office/registered-file.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,7 +87,7 @@ test("the scheduler runs its stored occurrence and replies through the original 
   };
   scheduler.scheduleRecord({ filename: "fake.json", payload, size: 0, mtimeMs: 0 });
   expect(queues).toHaveLength(0);
-  await new OfficeEventStore(office, scheduler).create("alarm.json", payload);
+  await new OfficeEventStore(office.eventFiles(), scheduler).create("alarm.json", payload);
   expect(queues).toHaveLength(1);
   await Reflect.apply(queues[0]!, undefined, [{ conversationId: "C2" }]);
   await queues[0]!();

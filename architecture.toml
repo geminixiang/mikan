@@ -444,6 +444,16 @@ witness = "`office/types.ts:9–47`; `office/projection.ts:77`; `office-layout.t
 tests = ["src/test/office-layout.test.ts"]
 
 [[concepts]]
+id = "office-event-files"
+name = "Bound event files"
+owner = "office"
+meaning = "Event records under the pinned office installation; writes do not return host paths. Replacement requires the original file identity."
+contract = ["src/office/types.ts#BoundEventFiles"]
+consumers = ["run"]
+witness = "`office/registered-file.ts`; `events/index.ts`"
+tests = ["src/test/office-events.test.ts"]
+
+[[concepts]]
 id = "office-session-storage"
 name = "sessionStorage"
 owner = "office"

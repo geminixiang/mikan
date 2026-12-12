@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./observability/instrument.js";
 
-import { readOfficeSchedules, scheduleDirectory } from "./events/registered-file.js";
+import { readOfficeSchedules, scheduleDirectory } from "./office/registered-file.js";
 
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { scrubRunCredentials } from "./harness/execution-resolver.js";
@@ -757,7 +757,9 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
         ...input,
         office: workspace.office(address),
         models: mikanModels,
-        eventTool: createEventTool(new OfficeEventStore(workspace.office(address), eventScheduler)),
+        eventTool: createEventTool(
+          new OfficeEventStore(workspace.office(address).eventFiles(), eventScheduler),
+        ),
         execution: sandboxLaunch.session(address, provisioner),
         platformToolPackFactories,
       }),
@@ -956,8 +958,9 @@ const webServer = LINK_PORT
               }).token;
             },
             schedules: {
-              list: (office) => new OfficeEventStore(office).listSummaries(),
-              delete: (office, name) => new OfficeEventStore(office, eventScheduler).delete(name),
+              list: (office) => new OfficeEventStore(office.eventFiles()).listSummaries(),
+              delete: (office, name) =>
+                new OfficeEventStore(office.eventFiles(), eventScheduler).delete(name),
             },
             registeredModel: (provider, model) => !!mikanModels.find(provider, model),
             runtime: handler,

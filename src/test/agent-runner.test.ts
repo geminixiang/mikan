@@ -108,7 +108,7 @@ async function createTestRunner(
   const sessionKey = options.sessionKey ?? "C1";
 
   const runner = await createRunner({
-    eventTool: createEventTool(new OfficeEventStore(office)),
+    eventTool: createEventTool(new OfficeEventStore(office.eventFiles())),
     execution: localExecution(office),
     sessionKey,
     office,

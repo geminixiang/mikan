@@ -1,5 +1,5 @@
 import { bindScheduleRecovery } from "../office/index.js";
-import { readOfficeSchedules } from "../events/registered-file.js";
+import { readOfficeSchedules } from "../office/registered-file.js";
 import { publicTo } from "./public-fixture.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
@@ -457,7 +457,7 @@ describe("GithubMessagingBot", () => {
       const workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
       const office = workspace.office(createOfficeAddress("github", CONVERSATION_ID));
       office.ensure();
-      const store = new OfficeEventStore(office);
+      const store = new OfficeEventStore(office.eventFiles());
       await store.create("alarm.json", {
         type: "immediate",
         platform: "github",

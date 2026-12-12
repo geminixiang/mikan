@@ -224,6 +224,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         logPath: join(dir, OFFICE_LOG_FILENAME),
         stateDir: conversationStateDir,
         workspace,
+        eventFiles: () => bindEventFiles(office),
         bindScheduleRecord(name: string) {
           if (
             !name.endsWith(".json") ||
@@ -655,6 +656,7 @@ export function bindJobRecovery(workspace: Workspace) {
   });
 }
 
+import { bindEventFiles } from "./registered-file.js";
 export function bindSchedulePublication<F>(
   workspace: Workspace,
   registered: (office: OfficeAddress, installation: string) => boolean,

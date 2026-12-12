@@ -1,5 +1,5 @@
 import { bindScheduleRecovery } from "../office/index.js";
-import { readOfficeSchedules } from "../events/registered-file.js";
+import { readOfficeSchedules } from "../office/registered-file.js";
 import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import {
   existsSync,
@@ -68,9 +68,25 @@ function bot(): { bot: NoticeBot; enqueueEvent: ReturnType<typeof vi.fn> } {
 const future = () => new Date(Date.now() + 3_600_000).toISOString();
 
 describe("OfficeEventStore", () => {
+  test("event write receipts do not disclose the host installation path", async () => {
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles());
+    const payload = {
+      type: "immediate" as const,
+      platform: "slack",
+      conversationId: "C1",
+      text: "hello",
+    };
+    for (const receipt of [
+      await store.create("hello.json", payload),
+      await store.update("hello.json", payload),
+    ]) {
+      expect(Object.keys(receipt)).toEqual(["size"]);
+      expect(receipt.size).toBeGreaterThan(0);
+    }
+  });
   test("a bound schedule store cannot publish into a replacement installation", async () => {
     const own = office("slack", "C1"),
-      store = new OfficeEventStore(own);
+      store = new OfficeEventStore(own.eventFiles());
     const payload = {
       type: "immediate" as const,
       platform: "slack",
@@ -85,7 +101,7 @@ describe("OfficeEventStore", () => {
   });
   test("stores events under the office state dir, never in the workspace", async () => {
     const own = office("slack", "C1");
-    const store = new OfficeEventStore(own);
+    const store = new OfficeEventStore(own.eventFiles());
     await store.create("reminder.json", {
       type: "one-shot",
       platform: "slack",
@@ -109,7 +125,7 @@ describe("OfficeEventStore", () => {
       conversationId: "C1",
       text: "legacy",
     };
-    const store = new OfficeEventStore(own);
+    const store = new OfficeEventStore(own.eventFiles());
     for (const name of ["keep.json", "edit.json"])
       writeFileSync(join(eventsDir, name), JSON.stringify(payload));
     expect((await store.read("edit.json")).payload.text).toBe("legacy");
@@ -124,7 +140,7 @@ describe("OfficeEventStore", () => {
 
   test("the event tool cannot replace a Run schedule record", async () => {
     const own = office("slack", "C1"),
-      store = new OfficeEventStore(own);
+      store = new OfficeEventStore(own.eventFiles());
     const payload = {
       type: "immediate" as const,
       platform: "slack",
@@ -139,7 +155,7 @@ describe("OfficeEventStore", () => {
   });
 
   test("create refuses to overwrite an existing filename", async () => {
-    const store = new OfficeEventStore(office("slack", "C1"));
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles());
     const payload = {
       type: "immediate" as const,
       platform: "slack",
@@ -155,7 +171,7 @@ describe("OfficeEventStore", () => {
   });
 
   test("a failed cancellation leaves the event record intact so deletion can be retried", async () => {
-    const store = new OfficeEventStore(office("slack", "C1"), {
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles(), {
       scheduleRecord() {},
       cancelRecord() {
         throw new Error("cancel failed");
@@ -173,7 +189,7 @@ describe("OfficeEventStore", () => {
 
   test("a stale completion cannot delete a replacement registered under the same alias", async () => {
     let retire: (() => void) | undefined;
-    const store = new OfficeEventStore(office("slack", "C1"), {
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles(), {
       scheduleRecord(record) {
         const issued = takeEventRegistration(record);
         retire ??= issued?.file.retire;
@@ -193,8 +209,8 @@ describe("OfficeEventStore", () => {
     expect((await store.read("same.json")).payload.text).toBe("second");
   });
   test("one office cannot see or touch another office's events", async () => {
-    const a = new OfficeEventStore(office("slack", "C1"));
-    const b = new OfficeEventStore(office("slack", "C2"));
+    const a = new OfficeEventStore(office("slack", "C1").eventFiles());
+    const b = new OfficeEventStore(office("slack", "C2").eventFiles());
     await a.create("a.json", {
       type: "immediate",
       platform: "slack",
@@ -211,7 +227,7 @@ describe("OfficeEventStore", () => {
   });
 
   test("rejects payloads addressed to another office", async () => {
-    const store = new OfficeEventStore(office("slack", "C1"));
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles());
     await expect(
       store.create("x.json", {
         type: "immediate",
@@ -247,7 +263,7 @@ describe("EventScheduler", () => {
     const c1 = office("slack", "C1");
     const c2 = office("slack", "C2");
     const at = new Date(Date.now() + 60_000).toISOString();
-    await new OfficeEventStore(c1).create("r.json", {
+    await new OfficeEventStore(c1.eventFiles()).create("r.json", {
       type: "one-shot",
       platform: "slack",
       conversationId: "C1",
@@ -255,7 +271,7 @@ describe("EventScheduler", () => {
       text: "one",
       at,
     });
-    await new OfficeEventStore(c2).create("r.json", {
+    await new OfficeEventStore(c2.eventFiles()).create("r.json", {
       type: "one-shot",
       platform: "slack",
       conversationId: "C2",
@@ -290,7 +306,7 @@ describe("EventScheduler", () => {
     );
     scheduler.start();
     const own = office("slack", "C1");
-    const store = new OfficeEventStore(own, scheduler);
+    const store = new OfficeEventStore(own.eventFiles(), scheduler);
 
     await store.create("r.json", {
       type: "one-shot",
@@ -327,8 +343,8 @@ describe("EventScheduler", () => {
     scheduler.start();
     const c1 = office("slack", "C1");
     const c2 = office("slack", "C2");
-    await new OfficeEventStore(c1, scheduler).create("s.json", periodic("C1"));
-    await new OfficeEventStore(c2, scheduler).create("s.json", periodic("C2"));
+    await new OfficeEventStore(c1.eventFiles(), scheduler).create("s.json", periodic("C1"));
+    await new OfficeEventStore(c2.eventFiles(), scheduler).create("s.json", periodic("C2"));
 
     expect(scheduler.periodicEvents(c1.address)).toEqual([
       {
@@ -349,13 +365,13 @@ describe("event tool over OfficeEventStore", () => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000000);
     const own = office("slack", "C1");
     const other = office("slack", "C2");
-    await new OfficeEventStore(other).create("theirs.json", {
+    await new OfficeEventStore(other.eventFiles()).create("theirs.json", {
       type: "immediate",
       platform: "slack",
       conversationId: "C2",
       text: "theirs",
     });
-    const { tool, setEventContext } = createEventTool(new OfficeEventStore(own));
+    const { tool, setEventContext } = createEventTool(new OfficeEventStore(own.eventFiles()));
     setEventContext({
       platform: "slack",
       conversationId: "C1",

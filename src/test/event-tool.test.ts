@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { OfficeEventStore, officeEventsDir } from "../events/index.js";
+import { OfficeEventStore } from "../events/index.js";
 import type { EventPayload, EventStore } from "../events/types.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { createOfficeAddress } from "../office/index.js";
@@ -46,7 +46,7 @@ function firstText(result: { content: readonly (TextContent | ImageContent)[] })
 }
 
 function officeTool(own: Office = office()) {
-  const created = createEventTool(new OfficeEventStore(own));
+  const created = createEventTool(new OfficeEventStore(own.eventFiles()));
   created.setEventContext(context);
   return { ...created, own };
 }
@@ -83,9 +83,11 @@ describe("createEventTool", () => {
       filenamePrefix: " Deploy / Prod ",
     });
 
-    const files = readdirSync(officeEventsDir(own));
+    const files = readdirSync(join(own.stateDir, "events"));
     expect(files).toEqual(["deploy-prod-1700000000000.json"]);
-    expect(JSON.parse(readFileSync(join(officeEventsDir(own), files[0]!), "utf-8"))).toEqual({
+    expect(
+      JSON.parse(readFileSync(join(join(own.stateDir, "events"), files[0]!), "utf-8")),
+    ).toEqual({
       registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       type: "immediate",
       platform: "slack",
@@ -147,7 +149,7 @@ describe("createEventTool", () => {
   });
 
   test("refuses a context that does not match the store's office", async () => {
-    const { tool, setEventContext } = createEventTool(new OfficeEventStore(office()));
+    const { tool, setEventContext } = createEventTool(new OfficeEventStore(office().eventFiles()));
     setEventContext({ ...context, conversationId: "C999" });
     await expect(
       callableTool(tool).execute("call-1", { type: "immediate", text: "x" }),
@@ -158,7 +160,7 @@ describe("createEventTool", () => {
   });
 
   test("offers no list scope, and an injected one still lists only this office", async () => {
-    await new OfficeEventStore(office("slack", "C999")).create("foreign.json", {
+    await new OfficeEventStore(office("slack", "C999").eventFiles()).create("foreign.json", {
       type: "immediate",
       platform: "slack",
       conversationId: "C999",
@@ -177,7 +179,7 @@ describe("createEventTool", () => {
 
   test("another office's events are unreachable by filename", async () => {
     const other = office("slack", "C999");
-    await new OfficeEventStore(other).create("foreign.json", {
+    await new OfficeEventStore(other.eventFiles()).create("foreign.json", {
       type: "immediate",
       platform: "slack",
       conversationId: "C999",
@@ -195,7 +197,7 @@ describe("createEventTool", () => {
         }),
       ).rejects.toThrow(/not found in the current office/);
     }
-    expect((await new OfficeEventStore(other).read("foreign.json")).payload.text).toBe(
+    expect((await new OfficeEventStore(other.eventFiles()).read("foreign.json")).payload.text).toBe(
       "PRIVATE_FIXTURE",
     );
     const listed = await callableTool(tool).execute("list", { action: "list" });
@@ -228,7 +230,7 @@ describe("createEventTool", () => {
       schedule: "0 9 * * *",
       timezone: "Asia/Taipei",
     });
-    const path = join(officeEventsDir(own), "deploy-1700000000003.json");
+    const path = join(join(own.stateDir, "events"), "deploy-1700000000003.json");
     expect(JSON.parse(readFileSync(path, "utf-8"))).toMatchObject({
       type: "periodic",
       text: "Check deployment status daily",
@@ -273,11 +275,13 @@ describe("createEventTool", () => {
         timezone: "Asia/Taipei",
       }),
     ).rejects.toThrow("Invalid cron `schedule`");
-    expect(existsSync(officeEventsDir(own)) ? readdirSync(officeEventsDir(own)) : []).toEqual([]);
+    expect(
+      existsSync(join(own.stateDir, "events")) ? readdirSync(join(own.stateDir, "events")) : [],
+    ).toEqual([]);
   });
 
   test("requires event context before execution", async () => {
-    const { tool } = createEventTool(new OfficeEventStore(office()));
+    const { tool } = createEventTool(new OfficeEventStore(office().eventFiles()));
     await expect(
       callableTool(tool).execute("call-1", { type: "immediate", text: "x" }),
     ).rejects.toThrow("Event context not configured");
@@ -293,7 +297,7 @@ describe("createEventTool", () => {
       filenamePrefix: "followup",
     });
     const payload = JSON.parse(
-      readFileSync(join(officeEventsDir(own), "followup-1700000000200.json"), "utf-8"),
+      readFileSync(join(join(own.stateDir, "events"), "followup-1700000000200.json"), "utf-8"),
     );
     expect(payload).toEqual({
       registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
@@ -331,7 +335,7 @@ describe("createEventTool", () => {
         text: "x",
       }),
     ).rejects.toThrow(/not found in the current office/);
-    expect(existsSync(join(officeEventsDir(own), "missing.json"))).toBe(false);
+    expect(existsSync(join(join(own.stateDir, "events"), "missing.json"))).toBe(false);
   });
 
   test("one-shot events require at", async () => {
@@ -384,7 +388,9 @@ describe("createEventTool", () => {
       filenamePrefix: "standup",
     });
     expect(
-      JSON.parse(readFileSync(join(officeEventsDir(own), "standup-1700000000300.json"), "utf-8")),
+      JSON.parse(
+        readFileSync(join(join(own.stateDir, "events"), "standup-1700000000300.json"), "utf-8"),
+      ),
     ).toEqual({
       registrationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       type: "periodic",

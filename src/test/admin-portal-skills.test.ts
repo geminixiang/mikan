@@ -114,8 +114,8 @@ beforeEach(async () => {
     withWorkspaceBrowser,
     {
       schedules: {
-        list: (office) => new OfficeEventStore(office).listSummaries(),
-        delete: (office, name) => new OfficeEventStore(office).delete(name),
+        list: (office) => new OfficeEventStore(office.eventFiles()).listSummaries(),
+        delete: (office, name) => new OfficeEventStore(office.eventFiles()).delete(name),
       },
       sessionLink: async (office, principal) =>
         `${principal.platformUserId}:${office.address.conversationId}`,
@@ -157,7 +157,7 @@ describe("Admin conversation scope", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir: join(base, "state") });
     const sibling = workspace.office(createOfficeAddress("slack", "D-OTHER"));
     sibling.ensure();
-    const otherSchedules = new OfficeEventStore(sibling);
+    const otherSchedules = new OfficeEventStore(sibling.eventFiles());
     await otherSchedules.create("notice.json", {
       type: "one-shot",
       platform: "slack",
