@@ -1349,7 +1349,15 @@ export class SlackMessagingBot implements MessagingBot {
         : typeof trigger === "string" && trigger.trim()
           ? "trigger:" + trigger
           : undefined;
-    if (!action || !channelId || !userId || !occurrence) {
+    if (
+      !action ||
+      !channelId ||
+      !userId ||
+      !occurrence ||
+      (body.channel !== undefined && body.channel?.id !== channelId) ||
+      (body.message !== undefined &&
+        (!body.message?.ts || body.message.ts !== body.container?.message_ts))
+    ) {
       ack();
       return;
     }

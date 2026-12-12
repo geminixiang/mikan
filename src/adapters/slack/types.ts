@@ -212,6 +212,7 @@ export interface SlackBlockAction {
 }
 
 export interface SlackBlockActionBody {
+  channel?: { id?: string };
   trigger_id?: string;
   actions?: SlackBlockAction[];
   container?: { channel_id?: string; thread_ts?: string; message_ts?: string };

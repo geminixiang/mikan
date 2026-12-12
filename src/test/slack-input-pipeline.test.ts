@@ -290,6 +290,37 @@ test("Slack is acknowledged before the auto-reply judgement, which is asked once
   expect(evaluateWithJevMock).toHaveBeenCalledTimes(1);
 });
 
+test.each(["channel", "message"])(
+  "a tap with conflicting %s coordinates cannot claim or append the occurrence",
+  async (field) => {
+    const { handler, socket, bot } = await boot();
+    const ts = ago(1);
+    const body = {
+      team: { id: "T1" },
+      channel: { id: CHANNEL },
+      message: { ts },
+      container: { channel_id: CHANNEL, message_ts: ts },
+      user: { id: "U1" },
+      actions: [{ action_id: "pick", action_ts: ago(0), value: "selected" }],
+    };
+    const bad = socket.deliver("block_actions", {
+      body: {
+        ...body,
+        channel: { id: field === "channel" ? "C-other" : CHANNEL },
+        message: { ts: field === "message" ? ago(5) : ts },
+      },
+    });
+    await bad.done;
+    expect(bad.ack).toHaveBeenCalled();
+    expect(logged()).toEqual([]);
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    await socket.deliver("block_actions", { body }).done;
+    await bot.stop();
+    expect(handler.handleEvent).toHaveBeenCalledOnce();
+    expect(logged()).toHaveLength(1);
+  },
+);
+
 test("a redelivered button tap runs once and is named by Slack's action time", async () => {
   const { handler, socket } = await boot();
   const body = {
