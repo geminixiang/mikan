@@ -95,6 +95,7 @@ import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
 import { mutateOfficeSkill } from "./infrastructure/skill-tree.js";
 import { withWorkspaceBrowser } from "./infrastructure/workspace-browser.js";
+import { describeSkillDocuments } from "./harness/skills.js";
 import { portalOfficeAccess } from "./office/portal-view.js";
 import { operatorInstallation } from "./office/operator-view.js";
 import { bindOperatorList, openGithubOperator } from "./office/operator-view.js";
@@ -964,6 +965,18 @@ const webServer = LINK_PORT
           mutateOfficeSkill,
           withWorkspaceBrowser,
           {
+            sessionLink: async (office, principal) => {
+              const sessionKey = office.address.conversationId;
+              if (!(await SessionStore.exists(office, sessionKey))) return undefined;
+              return sessionViewTokenStore.create({
+                office,
+                sessionKey,
+                platform: office.address.platform,
+                conversationId: sessionKey,
+                platformUserId: principal.platformUserId,
+                platformUserName: principal.platformUserName,
+              }).token;
+            },
             schedules: {
               list: (office) => new OfficeEventStore(office).listSummaries(),
               delete: (office, name) => new OfficeEventStore(office, eventScheduler).delete(name),
@@ -973,7 +986,7 @@ const webServer = LINK_PORT
           },
         ),
         adminTokenStore,
-        workspace,
+        describeSkills: describeSkillDocuments,
         botsByPlatform,
       },
       githubWebhook:

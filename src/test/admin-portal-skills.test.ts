@@ -33,6 +33,7 @@ let otherToken: string;
 import { mutateOfficeSkill } from "../infrastructure/skill-tree.js";
 import { withWorkspaceBrowser } from "../infrastructure/workspace-browser.js";
 import { OfficeEventStore } from "../events/index.js";
+import { describeSkillDocuments } from "../harness/skills.js";
 import { portalOfficeAccess } from "../office/portal-view.js";
 function startServer(services: AdminServices): Promise<{ server: Server; origin: string }> {
   const instance = createServer((req, res) => {
@@ -116,6 +117,8 @@ beforeEach(async () => {
         list: (office) => new OfficeEventStore(office).listSummaries(),
         delete: (office, name) => new OfficeEventStore(office).delete(name),
       },
+      sessionLink: async (office, principal) =>
+        `${principal.platformUserId}:${office.address.conversationId}`,
       registeredModel: (provider, model) => provider === "acme" && model === "registered",
     },
   );
@@ -126,7 +129,8 @@ beforeEach(async () => {
       return { ...view, patterns: displayPatterns ?? view.patterns };
     },
     adminTokenStore,
-    workspace,
+    describeSkills: describeSkillDocuments,
+    portalBaseUrl: "https://example.com",
   });
   server = started.server;
   origin = started.origin;
@@ -138,6 +142,17 @@ afterEach(async () => {
 });
 
 describe("Admin conversation scope", () => {
+  test("the admin bearer issues only its own top-level session link", async () => {
+    const route = "/admin/api/conversations/session-link";
+    expect(await post(route, {})).toMatchObject({
+      status: 200,
+      body: { url: `https://example.com/session?token=U1%3A${CONVERSATION_ID}` },
+    });
+    expect((await post(route, { token: otherToken, conversationId: CONVERSATION_ID })).status).toBe(
+      403,
+    );
+    expect((await post(route, { sessionKey: `${CONVERSATION_ID}:foreign` })).status).toBe(403);
+  });
   test("the schedule operation takes its office from the admin bearer, never from request fields", async () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir: join(base, "state") });
     const sibling = workspace.office(createOfficeAddress("slack", "D-OTHER"));
@@ -342,6 +357,17 @@ describe("Admin response metadata", () => {
 });
 
 describe("Admin skills mutation API", () => {
+  test("a skill preview cannot follow a directory link to another office", async () => {
+    const skills = join(workspaceDir, officeKey(ADDRESS), "skills");
+    const other = join(workspaceDir, officeKey(createOfficeAddress("slack", "D-OTHER")), "skills");
+    writeSkill(other, "private", "sibling-only");
+    mkdirSync(skills, { recursive: true });
+    symlinkSync(join(other, "private"), join(skills, "linked"));
+    const preview = await get("/admin/api/skills/file?source=conversation&directory=linked");
+    expect(preview.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(preview.body)).not.toContain("sibling-only");
+    expect(JSON.stringify(preview.body)).not.toContain(base);
+  });
   test("creates a conversation-scoped skill", async () => {
     const created = await post("/admin/api/skills/mutate", {
       action: "save",

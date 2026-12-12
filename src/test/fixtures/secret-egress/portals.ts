@@ -49,7 +49,7 @@ export async function portalFlow(root: string, seeds: Seed[]) {
     host: "127.0.0.1",
     sessionViewTokenStore: services.sessionViewTokenStore,
     adminOptions: {
-      workspace,
+      describeSkills: unused,
       adminTokenStore: services.adminTokenStore,
       readOffice: () => ({
         patterns: [],

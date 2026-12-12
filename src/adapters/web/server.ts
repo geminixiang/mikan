@@ -16,7 +16,6 @@ import { readRawBody, requestBaseUrl } from "./portal-shell.js";
 import { handleSessionViewRequest } from "./session-view/portal.js";
 import type { SessionViewInteractiveOptions } from "./session-view/types.js";
 import type { InMemorySessionViewTokenStore } from "./session-view/portal.js";
-import type { Workspace } from "../../office/types.js";
 import { createGithubWebhookHandler } from "../github/webhook.js";
 import type { GithubWebhookOptions } from "../github/types.js";
 import { errorMessage } from "../../unknown-values.js";
@@ -32,7 +31,8 @@ interface StartWebServerOptions {
     withAdminOffice: AdminServices["withAdminOffice"];
     mutateSkill: AdminServices["mutateSkill"];
     adminTokenStore: InMemoryAdminTokenStore;
-    workspace: Workspace;
+    describeSkills: AdminServices["describeSkills"];
+    issueSessionLink?: AdminServices["issueSessionLink"];
     officeSettings: AdminServices["officeSettings"];
     botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;
     schedules?: AdminServices["schedules"];
@@ -87,10 +87,10 @@ export function startWebServer(options: StartWebServerOptions): Server {
       if (
         adminOptions?.adminTokenStore &&
         (await handleAdminRequest(req, res, url, {
-          sessionViewTokenStore: options.sessionViewTokenStore,
+          issueSessionLink: adminOptions.issueSessionLink,
           adminTokenStore: adminOptions.adminTokenStore,
           portalBaseUrl: resolveLinkBaseUrl() ?? undefined,
-          workspace: adminOptions.workspace,
+          describeSkills: adminOptions.describeSkills,
           readOffice: adminOptions.readOffice,
           mutateSkill: adminOptions.mutateSkill,
           withAdminOffice: adminOptions.withAdminOffice,

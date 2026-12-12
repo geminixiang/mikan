@@ -195,36 +195,67 @@ export function validateSkill(name: string, description: string): string[] {
   return errors;
 }
 
+export function describeSkillDocuments(
+  documents: readonly { ref: string; text: string }[],
+  conversation: string[],
+) {
+  const rows = documents.flatMap((doc) => parseSkillDocument(doc.ref, doc.text).skills);
+  const skills = [
+    ...new Map(
+      scopedSkills("skills", "conversation", rows, { global: [], conversation }).map((skill) => [
+        skill.name,
+        skill,
+      ]),
+    ).values(),
+  ];
+  return {
+    skills: skills.map(({ name, description, enabled, directory, source }) => ({
+      name,
+      description,
+      enabled,
+      directory,
+      source,
+    })),
+    prompt: {
+      listed: skills.filter((s) => s.enabled && !s.disableModelInvocation).length,
+      total: skills.length,
+      chars: formatSkillsForPrompt(skills).length,
+    },
+  };
+}
+function parseSkillDocument(filePath: string, raw: string): LoadSkillsResult {
+  const diagnostics: SkillDiagnostic[] = [];
+  const { values, body } = parseFrontmatter(raw);
+  const skillDir = dirname(filePath);
+  const name = values.name || basename(skillDir);
+  const description = values.description ?? "";
+
+  if (!description.trim()) {
+    diagnostics.push({ type: "warning", message: "description is required", path: filePath });
+    return { skills: [], diagnostics };
+  }
+  for (const error of validateSkill(name, description)) {
+    diagnostics.push({ type: "warning", message: error, path: filePath });
+  }
+
+  return {
+    skills: [
+      {
+        name,
+        description,
+        content: body.trim(),
+        filePath,
+        baseDir: skillDir,
+        disableModelInvocation: values["disable-model-invocation"] === "true",
+      },
+    ],
+    diagnostics,
+  };
+}
 function loadSkillFromFile(filePath: string): LoadSkillsResult {
   const diagnostics: SkillDiagnostic[] = [];
   try {
-    const raw = readFileSync(filePath, "utf-8");
-    const { values, body } = parseFrontmatter(raw);
-    const skillDir = dirname(filePath);
-    const name = values.name || basename(skillDir);
-    const description = values.description ?? "";
-
-    if (!description.trim()) {
-      diagnostics.push({ type: "warning", message: "description is required", path: filePath });
-      return { skills: [], diagnostics };
-    }
-    for (const error of validateSkill(name, description)) {
-      diagnostics.push({ type: "warning", message: error, path: filePath });
-    }
-
-    return {
-      skills: [
-        {
-          name,
-          description,
-          content: body.trim(),
-          filePath,
-          baseDir: skillDir,
-          disableModelInvocation: values["disable-model-invocation"] === "true",
-        },
-      ],
-      diagnostics,
-    };
+    return parseSkillDocument(filePath, readFileSync(filePath, "utf8"));
   } catch (error) {
     diagnostics.push({
       type: "warning",

@@ -1,9 +1,7 @@
 import { validateEventFilename } from "../../../events/index.js";
-import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { basename, join, matchesGlob, resolve as pathResolve, sep as pathSep } from "node:path";
-import { formatSkillsForPrompt, loadOfficeSkills, validateSkill } from "../../../harness/skills.js";
-import { SessionStore } from "../../../sessions/session-store.js";
+import { basename, matchesGlob } from "node:path";
+import { validateSkill } from "../../../harness/skills.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import type { AdminToken, AdminTokenCreateOptions } from "./types.js";
 import {
@@ -40,8 +38,7 @@ import {
 import { PRODUCT_NAME } from "../../messages.js";
 
 import type { AdminServices } from "./types.js";
-import { createOfficeAddress } from "../../../office/index.js";
-import type { AdminOfficeScope, Office, Workspace } from "../../../office/types.js";
+import type { AdminOfficeScope } from "../../../office/types.js";
 import { errorMessage } from "../../../unknown-values.js";
 
 export async function handleAdminRequest(
@@ -107,15 +104,24 @@ async function routeGetApiRequest(
     jsonRes(res, 403, { error: "Unauthorized" });
     return;
   }
+  if (
+    !matchesOffice(
+      res,
+      url.searchParams.get("conversationId"),
+      url.searchParams.get("platform"),
+      token,
+    )
+  )
+    return;
   switch (url.pathname) {
     case "/admin/api/conversation-state":
-      return serveConversationState(res, url, services, token);
+      return serveConversationState(res, services, token);
     case "/admin/api/workspace/tree":
       return serveWorkspace(res, url, services, token, "tree");
     case "/admin/api/workspace/file":
       return serveWorkspace(res, url, services, token, "file");
     case "/admin/api/skills":
-      return serveSkillsList(res, url, services, token);
+      return serveSkillsList(res, services, token);
     case "/admin/api/skills/file":
       return serveSkillFile(res, url, services, token);
     case "/admin/api/conversations/events":
@@ -139,6 +145,7 @@ async function routePostApiRequest(
     jsonRes(res, 403, { error: "Unauthorized" });
     return;
   }
+  if (!matchesOffice(res, body.conversationId, body.platform, token)) return;
   switch (url.pathname) {
     case "/admin/api/conversations/model":
       return serveConversationModelUpdate(res, body, services, token);
@@ -166,48 +173,12 @@ function matchesOffice(res: ServerResponse, id: unknown, platform: unknown, toke
   }
   return true;
 }
-function scopedOffice(
-  res: ServerResponse,
-  workspace: Workspace,
-  requestedId: string,
-  requestedPlatform: string,
-  token: AdminToken,
-): Office | undefined {
-  if (!matchesOffice(res, requestedId, requestedPlatform, token)) return undefined;
-  return workspace.office(createOfficeAddress(token.platform, token.conversationId));
-}
-
-export function officeFromQuery(
-  res: ServerResponse,
-  workspace: Workspace,
-  url: URL,
-  token: AdminToken,
-): Office | undefined {
-  const requested = (url.searchParams.get("conversationId") ?? "").trim();
-  const platform = (url.searchParams.get("platform") ?? "").trim();
-  return scopedOffice(res, workspace, requested, platform, token);
-}
-
-export function officeFromBody(
-  res: ServerResponse,
-  workspace: Workspace,
-  body: Record<string, unknown>,
-  token: AdminToken,
-): Office | undefined {
-  const requested = typeof body.conversationId === "string" ? body.conversationId.trim() : "";
-  const platform = typeof body.platform === "string" ? body.platform.trim() : "";
-  return scopedOffice(res, workspace, requested, platform, token);
-}
-
 function serveConversationState(
   res: ServerResponse,
-  url: URL,
   services: AdminServices,
   token: AdminToken,
 ): void {
-  const office = officeFromQuery(res, services.workspace, url, token);
-  if (!office) return;
-  const conversationId = office.address.conversationId;
+  const conversationId = token.conversationId;
 
   const conversationConfig = services.readOffice(token.token);
   const { visibility, source } = conversationConfig.visibility;
@@ -243,8 +214,6 @@ function serveConversationModelUpdate(
 ): void {
   const selection = readModelSelection(res, body);
   if (!selection) return;
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
 
   try {
     const result = services.officeSettings.model(
@@ -279,8 +248,7 @@ function serveConversationVisibilityUpdate(
     jsonRes(res, 400, { error: "visibility must be 'private' or 'default'" });
     return;
   }
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
+
   try {
     const result = services.officeSettings.visibility(
       token.token,
@@ -307,8 +275,7 @@ function serveConversationSlackUpdate(
     jsonRes(res, 400, { error: "replyMode must be 'top-level' or 'thread'" });
     return;
   }
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
+
   respondWithSettingsUpdate(res, () => {
     services.officeSettings.replyMode(token.token, replyMode);
     return { ok: true };
@@ -321,9 +288,11 @@ async function serveConversationSessionLink(
   services: AdminServices,
   token: AdminToken,
 ): Promise<void> {
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
-  if (!services.sessionViewTokenStore) {
+  if (Object.keys(body).some((key) => !["token", "conversationId", "platform"].includes(key))) {
+    jsonRes(res, 403, { error: "Invalid session link request" });
+    return;
+  }
+  if (!services.issueSessionLink) {
     jsonRes(res, 503, { error: "Session view token store not available" });
     return;
   }
@@ -334,20 +303,12 @@ async function serveConversationSessionLink(
     return;
   }
 
-  if (!(await SessionStore.exists(office, office.address.conversationId))) {
-    jsonRes(res, 404, { error: "No session found for this conversation" });
-    return;
-  }
-
   try {
-    const { token: viewToken } = services.sessionViewTokenStore.create({
-      platform: token.platform,
-      platformUserId: token.platformUserId,
-      conversationId: office.address.conversationId,
-      sessionKey: office.address.conversationId,
-      office,
-      platformUserName: token.platformUserName,
-    });
+    const viewToken = await services.issueSessionLink(token.token);
+    if (!viewToken) {
+      jsonRes(res, 404, { error: "No session found for this conversation" });
+      return;
+    }
     const url = `${services.portalBaseUrl}/session?token=${encodeURIComponent(viewToken)}`;
     jsonRes(res, 200, { ok: true, url });
   } catch (err) {
@@ -365,7 +326,6 @@ function respondWithSettingsUpdate(res: ServerResponse, update: () => object): v
 
 const WORKSPACE_TREE_MAX_DEPTH = 4;
 const WORKSPACE_TREE_MAX_ENTRIES = 800;
-const PREVIEW_FILE_MAX_BYTES = 256 * 1024;
 
 const WORKSPACE_TOP_DIRS = new Set(["scratch"]);
 
@@ -374,26 +334,6 @@ function isWorkspacePathAllowed(rel: string): boolean {
   const first = rel.split("/").find(Boolean);
   if (first === undefined) return true;
   return WORKSPACE_TOP_DIRS.has(first);
-}
-
-interface SafePathResult {
-  absolute: string;
-  error?: string;
-}
-
-function safeJoinUnderRoot(rootDir: string, relative: string): SafePathResult {
-  if (relative.startsWith("/") || relative.includes("\0")) {
-    return { absolute: "", error: "Invalid path" };
-  }
-  if (relative.split(/[\\/]+/).some((part) => part === ".." || part === "")) {
-    if (relative !== "") return { absolute: "", error: "Invalid path" };
-  }
-  const target = pathResolve(rootDir, relative);
-  const rootAbs = pathResolve(rootDir);
-  if (target !== rootAbs && !target.startsWith(rootAbs + pathSep)) {
-    return { absolute: "", error: "Path escapes conversation directory" };
-  }
-  return { absolute: target };
 }
 
 interface TreeNode {
@@ -425,69 +365,15 @@ function buildTree(browser: Browser, start: string): TreeNode {
   return walk(start, "dir", 0);
 }
 
-const BINARY_PROBE_BYTES = 4096;
-
-function looksTextual(buf: Buffer): boolean {
-  const limit = Math.min(buf.length, BINARY_PROBE_BYTES);
-  for (let i = 0; i < limit; i++) {
-    const byte = buf[i];
-    if (byte === undefined || byte === 0) return false;
-    if (byte < 9) return false;
-    if (byte === 11 || byte === 12) return false;
-    if (byte > 13 && byte < 32) return false;
-  }
-  return true;
-}
-
-function servePreviewFile(
-  res: ServerResponse,
-  absolutePath: string,
-  metadata: Record<string, unknown>,
-  notFoundMessage: string,
-): void {
-  let stats;
-  try {
-    stats = statSync(absolutePath);
-  } catch {
-    jsonRes(res, 404, { error: notFoundMessage });
-    return;
-  }
-  if (!stats.isFile()) {
-    jsonRes(res, 400, { error: "Not a file" });
-    return;
-  }
-  if (stats.size > PREVIEW_FILE_MAX_BYTES) {
-    jsonRes(res, 413, {
-      error: "File too large to preview",
-      size: stats.size,
-      limit: PREVIEW_FILE_MAX_BYTES,
-    });
-    return;
-  }
-  let buf: Buffer;
-  try {
-    buf = readFileSync(absolutePath);
-  } catch (err) {
-    jsonRes(res, 500, { error: errorMessage(err) });
-    return;
-  }
-  if (!looksTextual(buf)) {
-    jsonRes(res, 200, {
-      ...metadata,
-      size: stats.size,
-      mtimeMs: stats.mtimeMs,
-      binary: true,
-      content: null,
-    });
-    return;
-  }
-  jsonRes(res, 200, {
-    ...metadata,
-    size: stats.size,
-    mtimeMs: stats.mtimeMs,
-    binary: false,
-    content: buf.toString("utf-8"),
-  });
+function previewBody({ bytes, contentType, mtime }: ReturnType<Browser["preview"]>) {
+  const binary = contentType === "application/octet-stream";
+  return {
+    size: bytes.length,
+    mtimeMs: mtime,
+    contentType,
+    binary,
+    content: binary ? null : bytes.toString("utf8"),
+  };
 }
 
 function serveWorkspace(
@@ -517,16 +403,7 @@ function serveWorkspace(
           root: path || ".",
           tree: buildTree(browser, path),
         };
-      const { bytes, contentType, mtime } = browser.preview(path);
-      const binary = contentType === "application/octet-stream";
-      return {
-        path,
-        size: bytes.length,
-        mtimeMs: mtime,
-        contentType,
-        binary,
-        content: binary ? null : bytes.toString("utf8"),
-      };
+      return { path, ...previewBody(browser.preview(path)) };
     });
     jsonRes(res, 200, body);
   } catch (error) {
@@ -553,45 +430,49 @@ function skillRule(directory: string, patterns: readonly string[]): SkillRule {
   return rule;
 }
 
-function officeSkillListing(office: Office, conversation: string[]) {
-  const patterns = { global: [], conversation };
-  const { skills } = loadOfficeSkills({
-    conversationSkillsDir: office.skillsDir,
-    patterns,
-  });
-  const listed = skills.filter((skill) => skill.enabled !== false && !skill.disableModelInvocation);
-  return {
-    conversationId: office.address.conversationId,
-    skills: skills.map((skill) => {
-      const directory = skill.directory ?? "";
-      return {
+function officeSkillListing(services: AdminServices, token: AdminToken) {
+  const patterns = services.readOffice(token.token).patterns;
+  return services.withAdminOffice(token.token, (scope) => {
+    const browser = scope.workspaceBrowser();
+    const documents: { ref: string; text: string }[] = [];
+    function collect(dir: string) {
+      const entries = browser.list(dir);
+      const read = (name: string) => {
+        const ref = dir + "/" + name;
+        const { bytes, contentType } = browser.preview(ref);
+        if (contentType.startsWith("text/")) documents.push({ ref, text: bytes.toString("utf8") });
+      };
+      if (entries.some((e) => e.name === "SKILL.md" && e.kind === "file")) {
+        read("SKILL.md");
+        return;
+      }
+      for (const e of entries) {
+        if (e.name.startsWith(".") || e.name === "node_modules") continue;
+        if (e.kind === "dir") collect(dir + "/" + e.name);
+        else if (dir === "skills" && e.name.endsWith(".md")) read(e.name);
+      }
+    }
+    if (browser.list("").some((e) => e.name === "skills" && e.kind === "dir")) collect("skills");
+    const { skills, prompt } = services.describeSkills(documents, patterns);
+    return {
+      conversationId: token.conversationId,
+      skills: skills.map((skill) => ({
         name: skill.name,
         description: skill.description,
+        directory: skill.directory,
         source: skill.source,
-        directory,
-        enabled: skill.enabled !== false,
-        editable: !directory.includes("/"),
+        enabled: skill.enabled,
+        editable: !skill.directory.includes("/"),
         globalRule: null,
-        conversationRule: skillRule(directory, patterns.conversation),
-      };
-    }),
-    prompt: {
-      listed: listed.length,
-      total: skills.length,
-      chars: formatSkillsForPrompt(skills).length,
-    },
-  };
+        conversationRule: skillRule(skill.directory, patterns),
+      })),
+      prompt,
+    };
+  });
 }
 
-function serveSkillsList(
-  res: ServerResponse,
-  url: URL,
-  services: AdminServices,
-  token: AdminToken,
-): void {
-  const office = officeFromQuery(res, services.workspace, url, token);
-  if (!office) return;
-  jsonRes(res, 200, officeSkillListing(office, services.readOffice(token.token).patterns));
+function serveSkillsList(res: ServerResponse, services: AdminServices, token: AdminToken): void {
+  jsonRes(res, 200, officeSkillListing(services, token));
 }
 
 function serveSkillToggle(
@@ -600,8 +481,6 @@ function serveSkillToggle(
   services: AdminServices,
   token: AdminToken,
 ): void {
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
   if (body.scope !== "conversation" || body.source !== "conversation") {
     jsonRes(res, 403, { error: "Office skills only" });
     return;
@@ -611,7 +490,7 @@ function serveSkillToggle(
     jsonRes(res, 400, { error: "Invalid scope or state" });
     return;
   }
-  const skill = officeSkillListing(office, services.readOffice(token.token).patterns).skills.find(
+  const skill = officeSkillListing(services, token).skills.find(
     (entry) => entry.source === body.source && entry.directory === body.directory,
   );
   if (!skill) {
@@ -619,7 +498,7 @@ function serveSkillToggle(
     return;
   }
   services.officeSettings.skill(token.token, skill.directory, state);
-  jsonRes(res, 200, officeSkillListing(office, services.readOffice(token.token).patterns));
+  jsonRes(res, 200, officeSkillListing(services, token));
 }
 
 function serveSkillFile(
@@ -628,8 +507,6 @@ function serveSkillFile(
   services: AdminServices,
   token: AdminToken,
 ): void {
-  const office = officeFromQuery(res, services.workspace, url, token);
-  if (!office) return;
   const source = (url.searchParams.get("source") ?? "").trim();
   const directory = (url.searchParams.get("directory") ?? "").trim();
   if (source !== "conversation") {
@@ -646,13 +523,14 @@ function serveSkillFile(
     return;
   }
 
-  const safe = safeJoinUnderRoot(office.skillsDir, join(directory, "SKILL.md"));
-  if (safe.error) {
-    jsonRes(res, 400, { error: safe.error });
-    return;
+  try {
+    const result = services.withAdminOffice(token.token, (scope) =>
+      previewBody(scope.workspaceBrowser().preview("skills/" + directory + "/SKILL.md")),
+    );
+    jsonRes(res, 200, { source, directory, ...result });
+  } catch (error) {
+    jsonRes(res, error instanceof RangeError ? 413 : 404, { error: "Skill preview unavailable" });
   }
-
-  servePreviewFile(res, safe.absolute, { source, directory }, "Skill file not found");
 }
 
 const SKILL_DIRECTORY_PATTERN = /^[a-z0-9-]+$/;
@@ -668,8 +546,7 @@ async function serveSkillMutation(
     jsonRes(res, 400, { error: "action must be 'save' or 'delete'" });
     return;
   }
-  const office = officeFromBody(res, services.workspace, body, token);
-  if (!office) return;
+
   if (body.scope === "global" || body.source !== "conversation") {
     jsonRes(res, 403, { error: "Office skills only" });
     return;

@@ -16,7 +16,12 @@ type WithBrowser = <T>(
 ) => T;
 
 type SkillChange = { action: "save"; content: string } | { action: "delete" };
+interface PortalPrincipal extends OfficeAddress {
+  platformUserId: string;
+  platformUserName?: string;
+}
 interface PortalOptions<Row> {
+  sessionLink?: (office: Office, principal: PortalPrincipal) => Promise<string | undefined>;
   schedules?: {
     list(office: Office): Promise<Row[]>;
     delete(office: Office, name: string): Promise<void>;
@@ -24,9 +29,23 @@ interface PortalOptions<Row> {
   registeredModel: (provider: string, model: string) => boolean;
   runtime?: Parameters<typeof applyConversationSettings>[0];
 }
+function sessionLinkIssuer(
+  workspace: Workspace,
+  authenticate: (bearer: string) => PortalPrincipal | undefined,
+  issue: PortalOptions<never>["sessionLink"],
+) {
+  if (!issue) return undefined;
+  return async (bearer: string) => {
+    const principal = authenticate(bearer);
+    if (!principal) throw new Error("Office portal authorization expired");
+    const token = await issue(workspace.office(principal), principal);
+    if (authenticate(bearer) !== principal) throw new Error("Office portal authorization changed");
+    return token;
+  };
+}
 export function portalOfficeAccess<Row = never>(
   workspace: Workspace,
-  authenticate: (bearer: string) => OfficeAddress | undefined,
+  authenticate: (bearer: string) => PortalPrincipal | undefined,
   mutate: (root: string, directory: string, change: SkillChange) => boolean,
   withBrowser: WithBrowser,
   settings: PortalOptions<Row>,
@@ -38,6 +57,7 @@ export function portalOfficeAccess<Row = never>(
   }
   const schedules = settings.schedules;
   return {
+    issueSessionLink: sessionLinkIssuer(workspace, authenticate, settings.sessionLink),
     schedules: schedules
       ? Object.freeze({
           async list(bearer: string) {

@@ -1,8 +1,7 @@
 import type { MessagingBot } from "../../../runtime/types.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PlatformName } from "../../../office/types.js";
-import type { AdminOfficeScope, Workspace } from "../../../office/types.js";
-import type { InMemorySessionViewTokenStore } from "../session-view/portal.js";
+import type { AdminOfficeScope } from "../../../office/types.js";
 import type { TokenRecord } from "../types.js";
 import type { InMemoryAdminTokenStore } from "./portal.js";
 
@@ -23,10 +22,22 @@ export interface AdminServices {
     patterns: string[];
     visibility: { visibility: "private" | "public"; source: "platform" | "override" | "unknown" };
   };
-  sessionViewTokenStore?: InMemorySessionViewTokenStore;
+  issueSessionLink?: (bearer: string) => Promise<string | undefined>;
+  describeSkills(
+    documents: readonly { ref: string; text: string }[],
+    patterns: string[],
+  ): {
+    skills: {
+      name: string;
+      description: string;
+      source: string;
+      directory: string;
+      enabled: boolean;
+    }[];
+    prompt: { listed: number; total: number; chars: number };
+  };
   adminTokenStore: InMemoryAdminTokenStore;
   portalBaseUrl?: string;
-  workspace: Workspace;
   schedules?: {
     list(bearer: string): Promise<EventSummary[]>;
     delete(bearer: string, name: string): Promise<void>;

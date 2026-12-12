@@ -21,6 +21,7 @@ let token: string;
 
 import { mutateOfficeSkill } from "../infrastructure/skill-tree.js";
 import { withWorkspaceBrowser } from "../infrastructure/workspace-browser.js";
+import { describeSkillDocuments } from "../harness/skills.js";
 import { portalOfficeAccess } from "../office/portal-view.js";
 function startServer(services: AdminServices): Promise<{ server: Server; origin: string }> {
   const instance = createServer((req, res) => {
@@ -113,7 +114,7 @@ beforeEach(async () => {
       },
     ),
     adminTokenStore,
-    workspace,
+    describeSkills: describeSkillDocuments,
   });
   server = started.server;
   origin = started.origin;
