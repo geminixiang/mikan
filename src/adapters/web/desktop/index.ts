@@ -149,6 +149,10 @@ export async function handleDesktopUpgrade(
     return true;
   }
   if (socket.destroyed) return true;
+  if (options.tokenStore.peek(token.token) !== token || Date.now() >= token.expiresAt) {
+    refuse(socket, 403, "Forbidden");
+    return true;
+  }
   const stream = options.desktop.connect(token.containerKey);
   const expiry = setTimeout(() => close(), Math.max(0, token.expiresAt - Date.now()));
   expiry.unref();

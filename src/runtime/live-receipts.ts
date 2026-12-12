@@ -423,6 +423,7 @@ async function consumeReceipt({
   });
 }
 
+import { startFailureNotice } from "./turn-start-error.js";
 export class InterruptedReceiptExecution extends Error {}
 
 type ConnectedOutbox = ReturnType<Journal["connectOutbox"]>;
@@ -437,7 +438,8 @@ async function finishExecution({ work, execute, outbox, reply }: ExecutionDelive
   try {
     result = await execute();
   } catch (error) {
-    if (!(error instanceof InterruptedReceiptExecution)) work.settle();
+    if (!(error instanceof InterruptedReceiptExecution) && work.settle(startFailureNotice(error)))
+      await outbox.send(work.replyId, reply);
     throw error;
   }
   if (result !== undefined) await work.captureAnswer();

@@ -1,3 +1,4 @@
+import { startFailureNotice } from "./turn-start-error.js";
 import type { PlatformName } from "../office/types.js";
 import type { ReceiptRun, PublicInput, NativeCommandSettings } from "./types.js";
 import { createOfficeAddress } from "../office/index.js";
@@ -30,12 +31,17 @@ type ConnectResetOffice = (
       }
     | undefined,
 ) => <T>(record: object, consume: (scope: Scope) => Promise<T>) => Promise<T>;
+type PublicFailure = (
+  facts: NonNullable<ReturnType<PublicLookup<unknown>>>,
+  notice?: string,
+) => Promise<void>;
 type PublicClaim = (id: string, slack?: { key: string; user: string; action: boolean }) => boolean;
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
     claim: PublicClaim,
     bindOffice?: ConnectResetOffice,
+    failure?: PublicFailure,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
 import { githubPresentation } from "./github-presentation.js";
@@ -284,12 +290,16 @@ async function dispatchAdmitted({
     live = false;
   }
 }
+interface PublicRunDelivery {
+  githubCapabilities?: ReadonlySet<string>;
+  failure?: PublicFailure;
+}
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: (turn: RunSessionOptions) => Promise<void>,
   claim: PublicClaim,
   reset?: PublicReset,
-  githubCapabilities?: ReadonlySet<string>,
+  { githubCapabilities, failure }: PublicRunDelivery = {},
 ) {
   return (actual: H) => {
     const facts = lookup(actual);
@@ -297,19 +307,8 @@ export function bindPublicRun<H>(
     return async function commit() {
       if (arguments.length || used || !facts?.nativeId?.trim()) return;
       used = true;
-      const {
-        platform,
-        conversation,
-        thread,
-        kind,
-        occurrence,
-        actor,
-        actorName,
-        text,
-        bot,
-        responder,
-        type,
-      } = facts;
+      const { platform, conversation, thread, kind, occurrence, type, actor } = facts;
+      const { actorName, text, bot, responder } = facts;
       const deliveryId = JSON.stringify([
         platform,
         facts.installation,
@@ -321,7 +320,7 @@ export function bindPublicRun<H>(
         conversationId: conversation,
         conversationKind: kind,
         messageId: occurrence,
-        threadTs: thread,
+        threadTs: thread ?? facts.parentMessageId,
         persistentTopLevel: type === "session_view" || platform !== "telegram",
         scopeDirectThreads: type === "session_view" || platform === "slack",
       });
@@ -333,54 +332,59 @@ export function bindPublicRun<H>(
         platform === "slack" && facts.nativeId === occurrence
           ? claim(deliveryId, { key: sessionKey, user: actor, action: type === "slack_action" })
           : claim(deliveryId);
-      if (!admitted) return;
-      if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
-      const attachments = (await facts.materialize()).map(({ name, workspaceFile }) => ({
-        name,
-        workspaceFile,
-      }));
-      const event = {
-        type,
-        address,
-        sessionKey,
-        requestId,
-        conversationKind: kind,
-        ts: occurrence,
-        thread_ts: thread,
-        user: actor,
-        text,
-        attachments,
-      };
-      const message = {
-        id: occurrence,
-        address,
-        sessionKey,
-        requestId,
-        conversationKind: kind,
-        threadTs: thread,
-        userId: actor,
-        userName: actorName,
-        text,
-        attachments,
-      };
-      await dispatchAdmitted({
-        actual,
-        facts,
-        sessionKey,
-        reset,
-        requestId,
-        dispatch,
-        turn: {
-          event,
-          bot,
-          context: {
-            address,
-            message,
-            responder,
-            platform: presentation(facts, githubCapabilities),
+      if (!admitted) return failure?.(facts);
+      try {
+        if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
+        const attachments = (await facts.materialize()).map(({ name, workspaceFile }) => ({
+          name,
+          workspaceFile,
+        }));
+        const event = {
+          type,
+          address,
+          sessionKey,
+          requestId,
+          conversationKind: kind,
+          ts: occurrence,
+          thread_ts: thread,
+          user: actor,
+          text,
+          attachments,
+        };
+        const message = {
+          id: occurrence,
+          address,
+          sessionKey,
+          requestId,
+          conversationKind: kind,
+          threadTs: thread,
+          userId: actor,
+          userName: actorName,
+          text,
+          attachments,
+        };
+        await dispatchAdmitted({
+          actual,
+          facts,
+          sessionKey,
+          reset,
+          requestId,
+          dispatch,
+          turn: {
+            event,
+            bot,
+            context: {
+              address,
+              message,
+              responder,
+              platform: presentation(facts, githubCapabilities),
+            },
           },
-        },
-      });
+        });
+      } catch (error) {
+        await failure?.(facts, startFailureNotice(error));
+        throw error;
+      }
     };
   };
 }

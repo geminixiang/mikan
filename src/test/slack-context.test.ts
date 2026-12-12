@@ -1,3 +1,4 @@
+import { replayFailedNotice } from "./fixtures/setup-notice-retry.js";
 import { describe, expect, test, vi } from "vitest";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
@@ -30,6 +31,28 @@ function makeSlackMessagingBot(
     ...overrides,
   };
 }
+
+test("failed setup notice stays in its thread and is retried without posting transport details", async () => {
+  const send = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("private-transport-canary"))
+    .mockResolvedValue("101");
+  const bot = makeSlackMessagingBot({
+    tryReserveStreamStart: vi.fn(() => false),
+    postInThread: send,
+  });
+  const event = makeEvent({ thread_ts: "1001" });
+  const responder = createSlackResponder(event, bot);
+  await replayFailedNotice("slack", event.address.conversationId, "1001", responder);
+  expect(bot.postMessage).not.toHaveBeenCalled();
+  expect(send.mock.calls).toEqual(
+    Array.from({ length: 2 }, () => [
+      event.address.conversationId,
+      "1001",
+      "Couldn't start; the operator has been notified",
+    ]),
+  );
+});
 
 function makeEvent(overrides: Partial<SlackEvent> = {}): SlackEvent {
   const { channel: overrideChannel, ...rest } = overrides;

@@ -50,9 +50,6 @@ export function createTelegramResponder(
       replyToId,
       conversationKind: event.conversationKind,
     }),
-    notifySendFailure: async (errorMessage) => {
-      await bot.postPlainMessage(chatId, `⚠️ 發送失敗：${errorMessage}`);
-    },
     post: (text) => post(text),
     update: (id, text) => bot.updateMessage(conversationId, id, text),
     postExtra: (text) => bot.postMessageRaw(chatId, text),

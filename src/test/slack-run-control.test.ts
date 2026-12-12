@@ -443,7 +443,9 @@ test.each(["matching", "wrong-work", "wrong-instance", "retired", "missing"] as 
       );
       const transport = new FakeSlackSocket();
       const web = fakeSlackWebApi();
-      const reply = vi.spyOn(web.chat, "postMessage");
+      const reply = vi
+        .spyOn(web.chat, "postMessage")
+        .mockImplementation(async ({ channel }) => ({ ok: true, channel, ts: eventTs() }));
       const listener = new SlackMessagingBot(run, {
         connectPublic: publicTo(run),
         installIntake: slackTestIntake(workspace, runtime),
