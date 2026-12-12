@@ -1,3 +1,4 @@
+import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { LegacyFileReconciliation } from "./file-outbox.js";
 import { executeTurnOutput } from "./pi-turn-output.js";
 import type {
@@ -890,6 +891,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         });
         recordCounter("agent.run.errors", 1, attribution);
         log.logWarning(`[${conversationId}] Run error`, errorMessage(err));
+        if (err instanceof ComputerProvisioningFailure) throw err;
         await context.responder
           .replaceResponse("Could not complete the request. Please reply to retry or revise it.")
           .catch(() => {});

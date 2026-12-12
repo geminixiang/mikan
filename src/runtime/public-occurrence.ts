@@ -1,3 +1,4 @@
+import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { sharedReplyPeer } from "./file-outbox.js";
 import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-error.js";
 import type { PlatformName } from "../office/types.js";
@@ -41,7 +42,7 @@ type PublicClaim = (
   id: string,
   slack?: { key: string; user: string; action: boolean },
   staging?: NonNullable<ReturnType<PublicLookup<unknown>>>,
-) => boolean | ((phase: "dispatching" | "accepted" | "failed") => boolean);
+) => boolean | ((phase: "dispatching" | "accepted" | "failed" | "maintenance") => boolean);
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
@@ -461,7 +462,9 @@ export function bindPublicRun<H>(
             },
           })) === true;
       } catch (error) {
-        if (!staging) await failure?.(facts, startFailureNotice(error));
+        if (staging && error instanceof ComputerProvisioningFailure) {
+          if (staging("maintenance")) await failure?.(facts, undefined, "native-route-only");
+        } else if (!staging) await failure?.(facts, startFailureNotice(error));
         throw error;
       } finally {
         staging?.(accepted ? "accepted" : "failed");

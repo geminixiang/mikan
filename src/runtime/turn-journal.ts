@@ -77,6 +77,7 @@ function openPrivate(path: string) {
 }
 
 const schema = `
+CREATE TABLE IF NOT EXISTS blocked_computers(platform TEXT NOT NULL,conversation TEXT NOT NULL,purpose TEXT NOT NULL,PRIMARY KEY(platform,conversation,purpose));
   CREATE TABLE IF NOT EXISTS registered_origins(child TEXT PRIMARY KEY,root TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS schedule_bindings(id TEXT PRIMARY KEY,work TEXT NOT NULL,due TEXT NOT NULL);
@@ -1244,6 +1245,19 @@ function journalOperations<H>({
     ...buttonClaims({ ...fireContext, readNativeClick }),
     ...noticeAdmissions({ db, transaction, isClosed }),
     ...slackReceiptJournal(db),
+    recordComputerReadiness(
+      platform: string,
+      conversation: string,
+      purpose: "desktop" | "run",
+      blocked: boolean,
+    ) {
+      if (isClosed()) throw Error("Run journal closed");
+      db.prepare(
+        blocked
+          ? "INSERT OR IGNORE INTO blocked_computers(platform,conversation,purpose) VALUES(?,?,?)"
+          : "DELETE FROM blocked_computers WHERE platform=? AND conversation=? AND purpose=?",
+      ).run(platform, conversation, purpose);
+    },
     publicFailure: publicFailureOutbox(db, isClosed, connectOutbox),
     claimPublic: publicClaims({ db, isClosed, transaction, stagePublic }),
     recorded(platform: string, installation: string, office: string, occurrence: string) {

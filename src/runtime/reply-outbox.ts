@@ -1,3 +1,4 @@
+import { computerMaintenanceNotice } from "../sandbox/provisioning-failure.js";
 import type { DatabaseSync } from "node:sqlite";
 
 type Confirm = (ref: { channel: string; message: string }) => void;
@@ -169,7 +170,7 @@ function publicStaging(
       target.occurrence,
       notice,
     );
-    return (phase: "dispatching" | "accepted" | "failed") => {
+    return (phase: "dispatching" | "accepted" | "failed" | "maintenance") => {
       if (closed()) return false;
       if (phase === "dispatching")
         return (
@@ -181,10 +182,15 @@ function publicStaging(
             ).changes === 1
         );
       const settled = transaction(() => {
-        if (phase === "failed") db.prepare(rejectStaging + " WHERE id=?").run(id);
+        if (phase === "maintenance")
+          db.prepare("UPDATE public_staging SET text=? WHERE id=?").run(
+            computerMaintenanceNotice,
+            id,
+          );
+        if (phase !== "accepted") db.prepare(rejectStaging + " WHERE id=?").run(id);
         return db.prepare("DELETE FROM public_staging WHERE id=?").run(id).changes === 1;
       });
-      if (settled && phase === "failed") for (const schedule of retries) schedule();
+      if (settled && phase !== "accepted") for (const schedule of retries) schedule();
       return settled;
     };
   };

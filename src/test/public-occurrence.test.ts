@@ -14,6 +14,7 @@ import { publicAdmission, bindPublicRun } from "../runtime/public-occurrence.js"
 import type { PublicInput } from "../runtime/types.js";
 import type { PublicOccurrence } from "../adapters/types.js";
 import { publicOfficeJobs } from "../runtime/public-job.js";
+import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { runTestTool } from "./tool-api.js";
 import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
@@ -312,7 +313,7 @@ test.each(["slack", "telegram", "discord"] as const)(
   },
 );
 
-function stagingJournal(platform: "discord" | "telegram" = "discord") {
+function stagingJournal(platform: "discord" | "telegram" | "slack" = "discord") {
   const dir = mkdtempSync(join(tmpdir(), "public-staging-"));
   const open = () => startTurnJournal(join(dir, "journal"), connectOfficeRecords);
   let journal = open();
@@ -442,6 +443,37 @@ test.each(["discord", "telegram"] as const)(
     expect(deliverSharedFailure).toHaveBeenCalledOnce();
   },
 );
+
+test("a staged Slack maintenance reply survives a failed send, replay, and restart only on its original thread", async () => {
+  const { boot, reopen, route, deliverSharedFailure } = stagingJournal("slack");
+  const execute = vi.fn(async () => {
+    throw new ComputerProvisioningFailure({ cause: Error("fixture-resource-id") });
+  });
+  const live = boot(execute);
+  live.postNotice.mockRejectedValueOnce(Error("offline"));
+  const batch = {
+    nativeHumanInput: true as const,
+    hasAttachments: true,
+    materialize: vi.fn(async () => []),
+  };
+  await live
+    .receipt("C-original", "thread", batch)()
+    .catch(() => {});
+  expect(live.postNotice).toHaveBeenCalledOnce();
+  reopen();
+  await route("other").retry();
+  expect(deliverSharedFailure).not.toHaveBeenCalled();
+  await route().retry();
+  await boot(execute).receipt("C-original", "thread", batch)();
+  await route().retry();
+  expect(execute).toHaveBeenCalledOnce();
+  expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith(
+    "C-original",
+    "thread",
+    "9",
+    "This conversation's computer needs maintenance by the operator before it can run. The operator has been notified.",
+  );
+});
 
 test("a rejected batch survives reopening before the original notice is delivered", async () => {
   const { boot, reopen, route, deliverSharedFailure } = stagingJournal();

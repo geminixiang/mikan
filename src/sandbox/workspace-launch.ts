@@ -1,3 +1,5 @@
+import { ComputerProvisioningFailure } from "./provisioning-failure.js";
+import { logWarning } from "../log.js";
 import type { SandboxResourceController } from "./types.js";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
@@ -15,6 +17,12 @@ interface LaunchActor {
 export class ActorExecutionResolver {
   constructor(
     private provisioner: Pick<DockerContainerManager, "provision" | "markUsed"> | undefined,
+    private readonly recordReadiness?: (
+      platform: string,
+      conversation: string,
+      purpose: "desktop" | "run",
+      blocked: boolean,
+    ) => void,
   ) {}
   private launch(context: Pick<LaunchActor, "projection" | "address">, purpose: "desktop" | "run") {
     const handle = context.projection;
@@ -35,16 +43,32 @@ export class ActorExecutionResolver {
     const container = DockerContainerManager.containerName(key);
     const ensureReady = async () => {
       const current = read();
-      await this.provisioner?.provision(key, {
-        projection: handle,
-        mounts: [...(purpose === "desktop" ? current.officeMounts : current.mounts)],
-        conversationId: context.address.conversationId,
-      });
+      try {
+        await this.provisioner?.provision(key, {
+          projection: handle,
+          mounts: [...(purpose === "desktop" ? current.officeMounts : current.mounts)],
+          conversationId: context.address.conversationId,
+        });
+      } catch (cause) {
+        logWarning(
+          `Computer provisioning blocked for ${officeKey} (${key}). Check the recorded engine, image and subnet capacity. For an ownership refusal, leave the resource untouched and reconcile the verified container and bridge IDs offline per the upgrade guide.`,
+        );
+        try {
+          this.recordReadiness?.(plan.address.platform, plan.address.conversationId, purpose, true);
+        } catch {
+          logWarning(
+            "Could not record the blocked computer for mikan doctor. Check state storage permissions and free disk space.",
+          );
+        }
+        throw new ComputerProvisioningFailure({ cause });
+      }
       read();
+      this.recordReadiness?.(plan.address.platform, plan.address.conversationId, purpose, false);
     };
     return { key, container, own, plan, ensureReady, read };
   }
   session(address: LaunchActor["address"], limits: SandboxResourceController) {
+    let generation = 0;
     let active: ReturnType<ActorExecutionResolver["open"]> | undefined;
     const key = () => {
       if (!active) throw new Error("Sandbox is not active");
@@ -55,10 +79,20 @@ export class ActorExecutionResolver {
       resolveForRun: async (projection: LaunchActor["projection"]) => {
         active?.release();
         active = undefined;
-        active = this.open({ address, projection });
+        const current = ++generation;
+        const next = this.open({ address, projection });
+        try {
+          await next.ready();
+          if (current !== generation) throw Error("Sandbox lease released");
+        } catch (err) {
+          next.release();
+          throw err;
+        }
+        active = next;
         return { projection: active.projection, pathContext: active.pathContext };
       },
       endRun: () => {
+        generation++;
         active?.release();
         active = undefined;
       },
@@ -77,6 +111,12 @@ export class ActorExecutionResolver {
     const { key, container, own, plan, ensureReady, read } = this.launch(context, "run");
     const pathContext = { runtimeWorkspaceRoot: posix.dirname(own.target) };
     const lease = new AbortController();
+    let ready: Promise<void> | undefined;
+    const provision = () =>
+      (ready ??= ensureReady().catch((error) => {
+        ready = undefined;
+        throw error;
+      }));
     const officeEnv = () => {
       read();
       return createContainerExecutionEnv({
@@ -84,7 +124,7 @@ export class ActorExecutionResolver {
         container,
         cwd: own.target,
         env: undefined,
-        ensureReady,
+        ensureReady: provision,
         markUsed: () => {
           read();
           this.provisioner?.markUsed(key);
@@ -103,6 +143,7 @@ export class ActorExecutionResolver {
       pathContext,
       projection,
       env: officeEnv(),
+      ready: provision,
       release: () => lease.abort(new Error("Sandbox lease released")),
       currentKey: () => {
         read();

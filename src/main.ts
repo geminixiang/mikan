@@ -534,7 +534,9 @@ const sessionViewTokenStore = new InMemorySessionViewTokenStore(hostLinks.issue,
 );
 const desktopTokenStore = new InMemoryDesktopTokenStore(hostLinks.issue);
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
-const sandboxLaunch = new ActorExecutionResolver(provisioner);
+const sandboxLaunch = new ActorExecutionResolver(provisioner, (...args) =>
+  journal.recordComputerReadiness(...args),
+);
 const openDesktop = desktop
   ? desktopTokenStore.bindLaunch(
       (target: Parameters<typeof sandboxLaunch.prepare>[0]) => sandboxLaunch.prepare(target),
