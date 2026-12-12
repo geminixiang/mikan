@@ -249,7 +249,12 @@ describe("slack tool pack", () => {
   });
 
   test("only updates messages posted by the tool in the bound conversation", async () => {
-    const ops = platformOps({ postBlocks: vi.fn(async () => ({ ts: "owned-message" })) });
+    let current = true;
+    const ops = platformOps({
+      postBlocks: vi.fn(async () => ({ ts: "owned-message" })),
+      ownsBlockKitMessage: (channel, ts, thread) =>
+        current && channel === "C123" && ts === "owned-message" && !thread,
+    });
     const pack = createSlackToolPack(ops);
     const tool = onlyTool(pack);
     pack.bindRun({ conversationId: "C123", platformName: "slack" });
@@ -267,6 +272,11 @@ describe("slack tool pack", () => {
       expect.objectContaining({ ts: "owned-message", text: "updated" }),
     );
 
+    current = false;
+    await expect(
+      callableTool(tool).execute(...executeArgs({ text: "stale", update_ts: "owned-message" })),
+    ).rejects.toThrow("can only update messages posted by this tool");
+    current = true;
     pack.bindRun({ conversationId: "C123", platformName: "slack", threadTs: "new-thread" });
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", update_ts: "owned-message" })),

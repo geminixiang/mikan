@@ -31,6 +31,7 @@ import {
 import { createSlackToolPack } from "./adapters/slack/tool-pack.js";
 import type { ConnectNativeSource, NativeRecovery, NativeSource } from "./adapters/types.js";
 import type { PlatformSlackOps } from "./adapters/slack/types.js";
+import { blockKitReceiptPolicy } from "./adapters/slack/blockkit-ownership.js";
 import { SLACK_BLOCKKIT_TOOL } from "./adapters/slack/tools/blockkit.js";
 import { GITHUB_CHECKS_TOOL } from "./adapters/github/tools/checks.js";
 import { GITHUB_ISSUE_TOOL } from "./adapters/github/tools/issue.js";
@@ -484,10 +485,7 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
     const platformSlackOps: PlatformSlackOps = {
       postBlocks: async (conversationId, { text, blocks, threadTs }) => {
         const bot = requireSlackBot(SLACK_BLOCKKIT_TOOL);
-        const ts = threadTs
-          ? await bot.postInThreadBlocks(conversationId, threadTs, text, blocks)
-          : await bot.postMessageBlocks(conversationId, text, blocks);
-        bot.recordBlockKitMessage(conversationId, ts, threadTs);
+        const ts = await bot.postToolBlocks(conversationId, text, blocks, threadTs);
         bot.logBotResponse(conversationId, text, ts, threadTs, { slackBlocks: blocks });
         return { ts };
       },
@@ -777,7 +775,10 @@ if (hasSlack) {
   if (!slackMessagingBotToken || !slackAppToken) {
     throw new Error("Slack startup requires both SLACK_APP_TOKEN and SLACK_BOT_TOKEN");
   }
+  const blockKitFiles = bindOwnedFiles(stateDir, blockKitReceiptPolicy);
+  process.once("exit", () => blockKitFiles.close());
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
+    blockKitFiles: blockKitFiles.files,
     installNoticeTarget: (bind) => {
       noticeTransports.install("slack", bind);
       if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);

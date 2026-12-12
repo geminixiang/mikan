@@ -69,7 +69,7 @@ import {
   withSuggestedReplies,
 } from "./suggested-replies.js";
 import { buildAutoReplyState, JEV_ADDRESSED_INSTRUCTIONS } from "./auto-reply-context.js";
-import { ownsBlockKitMessage, recordBlockKitMessage } from "./blockkit-ownership.js";
+import { blockKitOwnership } from "./blockkit-ownership.js";
 import { StreamStartLimiter } from "./stream-limits.js";
 import { isRecord, errorMessage } from "../../unknown-values.js";
 import {
@@ -306,6 +306,8 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
+  readonly #blockKitFiles: SlackMessagingBotOptions["blockKitFiles"];
+  #blockKit: ReturnType<typeof blockKitOwnership> | undefined;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: SlackMessagingBotOptions) {
     config.installNoticeTarget?.(
@@ -320,6 +322,7 @@ export class SlackMessagingBot implements MessagingBot {
     this.#publicReceipt = config.connectPublic
       ? connectPublicListener("slack", config.connectPublic, () => this.teamId)
       : undefined;
+    this.#blockKitFiles = config.blockKitFiles;
     this.handler = handler;
     this.#connectLive = config.connectLive;
     this.#installVisibility = config.installPublicVisibility;
@@ -350,11 +353,16 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   async start(): Promise<void> {
+    this.#blockKit = undefined;
     this.stopped = false;
     const auth = await this.webClient.auth.test();
     this.botUserId = auth.user_id as string;
     this.botId = typeof auth.bot_id === "string" ? auth.bot_id : null;
     this.teamId = auth.ok && typeof auth.team_id === "string" ? auth.team_id : null;
+    this.#blockKit =
+      this.#blockKitFiles && this.teamId && this.botUserId
+        ? blockKitOwnership(this.#blockKitFiles, this.teamId, this.botUserId)
+        : undefined;
     if (!this.teamId) {
       log.logWarning(
         "Slack did not return a workspace ID",
@@ -387,6 +395,7 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   async stop(): Promise<void> {
+    this.#blockKit = undefined;
     this.stopped = true;
     this.#visibility?.connection(false);
     try {
@@ -480,16 +489,18 @@ export class SlackMessagingBot implements MessagingBot {
     blocks: object[],
     threadTs?: string,
   ): Promise<string> {
-    return slackRetry(async () => {
-      const payload = {
+    return (await this.postBlocksReceipt(channel, text, blocks, threadTs)).ts as string;
+  }
+
+  private postBlocksReceipt(channel: string, text: string, blocks: object[], threadTs?: string) {
+    return slackRetry(() =>
+      this.webClient.chat.postMessage({
         channel,
         text,
         blocks: blocks as KnownBlock[],
         thread_ts: threadTs,
-      };
-      const result = await this.webClient.chat.postMessage(payload);
-      return result.ts as string;
-    });
+      }),
+    );
   }
 
   async updateMessageBlocks(
@@ -686,12 +697,24 @@ export class SlackMessagingBot implements MessagingBot {
     });
   }
 
-  recordBlockKitMessage(channel: string, ts: string, threadTs?: string): void {
-    recordBlockKitMessage(this.office(channel), ts, threadTs);
+  async postToolBlocks(channel: string, text: string, blocks: object[], threadTs?: string) {
+    const ownership = this.#blockKit;
+    if (!ownership || this.stopped) throw new Error("Slack tool ownership unavailable");
+    const result = await this.postBlocksReceipt(channel, text, blocks, threadTs);
+    if (
+      this.stopped ||
+      ownership !== this.#blockKit ||
+      !result.ok ||
+      result.channel !== channel ||
+      !result.ts
+    )
+      throw new Error("Slack did not confirm this tool post");
+    ownership.confirmed(result.channel, result.ts, threadTs);
+    return result.ts;
   }
 
   ownsBlockKitMessage(channel: string, ts: string, threadTs?: string): boolean {
-    return ownsBlockKitMessage(this.office(channel), ts, threadTs);
+    return !this.stopped && (this.#blockKit?.owns(channel, ts, threadTs) ?? false);
   }
 
   getMessagingInfo(): MessagingInfo {

@@ -20,7 +20,6 @@ export const LEDGER: LedgerCause[] = [
       "import src/adapters/commands/types.ts -> src/office/types.ts#Workspace",
       "import src/adapters/discord/bot.ts -> src/office/types.ts#Workspace",
       "import src/adapters/discord/types.ts -> src/office/types.ts#Workspace",
-      "import src/adapters/slack/blockkit-ownership.ts -> src/office/types.ts#Office",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Office",
       "import src/adapters/slack/bot.ts -> src/office/types.ts#Workspace",
       "import src/adapters/slack/types.ts -> src/office/types.ts#Workspace",
@@ -63,9 +62,6 @@ export const LEDGER: LedgerCause[] = [
     reason: "Office/private state users pick filesystem targets.",
     exit: "Bind Office storage and Edge private receipt/ownership storage before use; fixed writable roots, no symlink escape.",
     keys: [
-      "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#atomicWritePrivateFile",
-      "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#ensurePrivateDirExists",
-      "import src/adapters/slack/blockkit-ownership.ts -> src/file-guards.ts#readJsonSchemaFileIfExists",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#atomicWritePrivateFile",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#ensurePrivateDirExists",
       "import src/adapters/slack/receipts.ts -> src/file-guards.ts#readTextFileIfExists",

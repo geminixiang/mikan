@@ -62,7 +62,9 @@ interface LiveIntakeMessage {
   files: readonly string[];
   bot: boolean;
 }
+import type { OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
 export interface SlackMessagingBotOptions {
+  blockKitFiles?: OwnedFileRead & OwnedFileWrite;
   installIntake?: (
     lookup: (actual: object) => LiveIntakeMessage | undefined,
   ) => <T>(

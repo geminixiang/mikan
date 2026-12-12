@@ -1,5 +1,15 @@
 import { publicTo } from "./public-fixture.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { bindOwnedFiles } from "../infrastructure/owned-files.js";
+import { blockKitReceiptPolicy } from "../adapters/slack/blockkit-ownership.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KnownBlock } from "@slack/types";
@@ -115,6 +125,7 @@ interface SlackHarnessOptions {
   handler: MessagingEventHandler;
   workspace: Workspace;
   auth?: { user_id: string; bot_id?: string; team_id?: string };
+  blockKitFiles?: SlackMessagingBotOptions["blockKitFiles"];
   installIntake?: SlackMessagingBotOptions["installIntake"];
   installHistory?: SlackMessagingBotOptions["installHistory"];
   members?: SlackMember[];
@@ -141,6 +152,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   }));
   const socket = new FakeSlackSocket();
   const bot = new SlackMessagingBot(options.handler, {
+    blockKitFiles: options.blockKitFiles,
     installPublicVisibility: options.installVisibility,
     connectPublic: publicTo(options.handler),
     appToken: "xapp-test",
@@ -904,16 +916,44 @@ describe("SlackMessagingBot queues follow-up messages", () => {
   });
 
   test("a recorded Block Kit message is updatable only in the thread it was posted to", async () => {
-    const { bot } = await startSlackHarness({ handler: makeHandler(), workspace });
-
-    bot.recordBlockKitMessage("C123", "1000.0001");
-    bot.recordBlockKitMessage("C123", "1000.0003", "1000.0002");
+    const files = bindOwnedFiles(realpathSync(workingDir), blockKitReceiptPolicy);
+    const { bot, web } = await startSlackHarness({
+      handler: makeHandler(),
+      workspace,
+      blockKitFiles: files.files,
+    });
+    vi.mocked(web.chat.postMessage)
+      .mockResolvedValueOnce({ ok: true, channel: "C999", ts: "1000.0004" })
+      .mockResolvedValueOnce({ ok: true, channel: "C123", ts: "1000.0001" })
+      .mockResolvedValueOnce({ ok: true, channel: "C123", ts: "1000.0003" });
+    await expect(bot.postToolBlocks("C123", "test", [])).rejects.toThrow(/confirm/);
+    expect(bot.ownsBlockKitMessage("C999", "1000.0004")).toBe(false);
+    await bot.postToolBlocks("C123", "test", []);
+    await bot.postToolBlocks("C123", "test", [], "1000.0002");
 
     expect(bot.ownsBlockKitMessage("C123", "1000.0001")).toBe(true);
     expect(bot.ownsBlockKitMessage("C123", "1000.0001", "1000.0002")).toBe(false);
     expect(bot.ownsBlockKitMessage("C123", "1000.0003", "1000.0002")).toBe(true);
     expect(bot.ownsBlockKitMessage("C123", "1000.0003")).toBe(false);
     expect(bot.ownsBlockKitMessage("C999", "1000.0001")).toBe(false);
+    await bot.stop();
+    expect(bot.ownsBlockKitMessage("C123", "1000.0001")).toBe(false);
+    const restart = await startSlackHarness({
+      handler: makeHandler(),
+      workspace,
+      blockKitFiles: files.files,
+    });
+    expect(restart.bot.ownsBlockKitMessage("C123", "1000.0001")).toBe(true);
+    const foreign = await startSlackHarness({
+      handler: makeHandler(),
+      workspace,
+      blockKitFiles: files.files,
+      auth: { team_id: "T_OTHER", user_id: "B123" },
+    });
+    expect(foreign.bot.ownsBlockKitMessage("C123", "1000.0001")).toBe(false);
+    await restart.bot.stop();
+    await foreign.bot.stop();
+    files.close();
     expect(existsSync(join(workingDir, C123_OFFICE))).toBe(false);
   });
 
