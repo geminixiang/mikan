@@ -9,6 +9,8 @@ import {
   readJsonSchemaFileIfExists,
 } from "../file-guards.js";
 
+export const SETTINGS_FILENAME = "settings.json";
+
 export class MissingGlobalSettingsError extends Error {
   constructor(public readonly settingsPath: string) {
     super(`Missing global settings file at ${settingsPath}`);
@@ -179,7 +181,7 @@ export function findUnusedSettings(stateDir: string, offices: readonly Office[])
   const files = [
     { path: globalSettingsPath(stateDir), scope: "global" as const },
     ...offices.map((office) => ({
-      path: join(office.stateDir, "settings.json"),
+      path: join(office.stateDir, SETTINGS_FILENAME),
       scope: "conversation" as const,
     })),
   ];
@@ -190,7 +192,7 @@ export function findUnusedSettings(stateDir: string, offices: readonly Office[])
 }
 
 export function globalSettingsPath(stateDir: string): string {
-  return join(stateDir, "settings.json");
+  return join(stateDir, SETTINGS_FILENAME);
 }
 
 function requireGlobalSettings(stateDir: string): SettingsFileConfig {
@@ -245,7 +247,7 @@ export function loadGithubSettings(stateDir: string): GithubSettings | undefined
 }
 
 export function conversationSettingsPath(office: Office): string {
-  const hostPath = join(office.stateDir, "settings.json");
+  const hostPath = join(office.stateDir, SETTINGS_FILENAME);
   if (existsSync(hostPath)) {
     assertSettingsFile(hostPath, "Conversation settings");
     return hostPath;
