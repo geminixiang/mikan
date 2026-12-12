@@ -1127,6 +1127,31 @@ export class SessionStore implements SessionInspection {
     }
   }
 
+  static async settledAnswer(handle: BoundSessionStorage, key: string, work: string) {
+    const path = sessionDatabase(handle, undefined, key, work);
+    if (!path) return undefined;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      sessionDatabase(handle, undefined, key, work);
+      const pin = await storage.harness.commit(async (tx) => {
+        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
+        if (!record) return undefined;
+        const conversation = record.conversationId as ConversationId;
+        const submitted = await tx.submissionByRequest(conversation, work);
+        if (submitted?.type !== "input" || submitted.status !== "done") return undefined;
+        return {
+          instance: record.instanceId ?? record.id,
+          conversation,
+          entryId: `${record.id}:${submitted.answer}`,
+        };
+      }, context);
+      sessionDatabase(handle, undefined, key, work);
+      return pin;
+    } finally {
+      await storage.release();
+    }
+  }
+
   static async engineRegistration(
     handle: BoundSessionStorage,
     key: string,

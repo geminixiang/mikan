@@ -26,7 +26,7 @@ const receipt = Object.freeze({
 });
 const journals: ReturnType<typeof startTurnJournal>[] = [];
 const path = () => join(root, "host.sqlite");
-function boot() {
+function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
   const dir = join(root, "workspace");
   mkdirSync(dir, { recursive: true });
   const journal = startTurnJournal(
@@ -36,6 +36,8 @@ function boot() {
       installSessionStorage,
       createWorkspace({ root: dir, stateDir: root }),
     ),
+    undefined,
+    readAnswer,
   );
   journals.push(journal);
   return journal;
@@ -160,6 +162,69 @@ test.each(["job", "schedule"] as const)(
     expect(replies).toEqual(["finished"]);
   },
 );
+
+test.each(["no confirmation", "wrong channel", "failed send", "unmatched engine"] as const)(
+  "%s cannot publish a transcript fork",
+  async (reason) => {
+    const journal = boot(async () => ({
+      instance: reason === "unmatched engine" ? "sibling" : "parent",
+      conversation: 1,
+      entryId: "s:7",
+    }));
+    const parent = journal.start(receipt)!;
+    parent.attachEngine("parent", 1);
+    await parent.captureAnswer();
+    parent.settle("answer");
+    await journal.connectOutbox(undefined).send(parent.replyId, async (_, confirm) => {
+      if (reason !== "no confirmation")
+        confirm?.({
+          channel: reason === "wrong channel" ? "other" : receipt.privateOfficeId,
+          message: "reply",
+        });
+      if (reason === "failed send") throw new Error("network");
+    });
+    expect(
+      journal.start({ ...receipt, occurrenceId: "child", replyThreadId: "reply" })!.forkPoint(),
+    ).toBeUndefined();
+  },
+);
+
+test("a fork point is available only for the confirmed reply in the admitted office, never from chat coordinates", async () => {
+  let instance = "other";
+  const first = boot(async () => ({ instance, conversation: 1, entryId: "parent-session:7" }));
+  const parent = first.start({ ...receipt, replyThreadId: null })!;
+  parent.attachEngine("parent-instance", 1);
+  await parent.captureAnswer();
+  instance = "parent-instance";
+  await parent.captureAnswer();
+  parent.settle("answer");
+  const child = (office: string, replyTo: string) =>
+    first.start({
+      ...receipt,
+      privateOfficeId: office,
+      occurrenceId: crypto.randomUUID(),
+      replyThreadId: replyTo,
+    })!;
+  expect(child(receipt.privateOfficeId, "sent").forkPoint()).toBeUndefined();
+  await first.connectOutbox(undefined).send(parent.replyId, async (_text, confirm) => {
+    confirm?.({ channel: receipt.privateOfficeId, message: "sent" });
+  });
+  expect(child("other-dm", "sent").forkPoint()).toBeUndefined();
+  expect(child(receipt.privateOfficeId, "chat-log-only").forkPoint()).toBeUndefined();
+  const admitted = child(receipt.privateOfficeId, "sent");
+  expect(admitted.forkPoint()).toEqual({
+    parentInstance: "parent-instance",
+    entryId: "parent-session:7",
+  });
+  expect(Reflect.apply(admitted.forkPoint, undefined, ["sent"])).toBeUndefined();
+  admitted.settle();
+  expect(admitted.forkPoint()).toBeUndefined();
+  first.close();
+  const next = boot();
+  expect(
+    next.start({ ...receipt, occurrenceId: "after-restart", replyThreadId: "sent" })!.forkPoint(),
+  ).toEqual({ parentInstance: "parent-instance", entryId: "parent-session:7" });
+});
 
 test("a restarted daemon reports an unobserved job as unknown without creating personal work", async () => {
   const original = boot();

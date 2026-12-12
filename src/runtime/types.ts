@@ -66,6 +66,7 @@ export interface ReceiptRun {
   readonly occurrence: string;
   readonly workId: string;
   readonly sessionInstanceId: string;
+  forkPoint(): Readonly<{ parentInstance: string; entryId: string }> | undefined;
   current(): boolean;
 }
 export interface LiveReceiptOptions<H, C> {

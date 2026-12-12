@@ -383,6 +383,11 @@ async function consumeReceipt({
       workId: work.anchor.workId,
       sessionInstanceId: work.anchor.sessionInstanceId,
       current: work.current,
+      forkPoint() {
+        if (arguments.length || !issued.has(run) || !work.current()) return undefined;
+        scope.officeView();
+        return work.forkPoint();
+      },
       owner,
       recovered,
       issueButton: sendButton
@@ -433,6 +438,7 @@ async function finishExecution({ work, execute, outbox, reply }: ExecutionDelive
     if (!(error instanceof InterruptedReceiptExecution)) work.settle();
     throw error;
   }
+  if (result !== undefined) await work.captureAnswer();
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }
 

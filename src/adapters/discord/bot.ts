@@ -133,8 +133,8 @@ export class DiscordMessagingBot implements MessagingBot {
                 if (actor.id !== dm.recipientId || actor.bot !== false) return undefined;
                 return {
                   peer: actor.id,
-                  reply: async (text) => {
-                    await this.postReply(channel, occurrence, text);
+                  reply: async (text, confirm) => {
+                    await this.postReply(channel, occurrence, text, confirm);
                   },
                 };
               },
@@ -237,11 +237,18 @@ export class DiscordMessagingBot implements MessagingBot {
     });
   }
 
-  async postReply(channelId: string, replyToId: string, text: string): Promise<string> {
+  async postReply(
+    channelId: string,
+    replyToId: string,
+    text: string,
+    confirm?: (ref: { channel: string; message: string }) => void,
+  ): Promise<string> {
     return discordRetry(async () => {
       const ch = await this.fetchTextChannel(channelId);
       const replyTarget = await ch.messages.fetch(replyToId);
       const sent = await replyTarget.reply(discordTextPayload(text));
+      if (sent.channelId === channelId && sent.id)
+        confirm?.({ channel: sent.channelId, message: sent.id });
       return sent.id;
     });
   }
@@ -594,8 +601,8 @@ export class DiscordMessagingBot implements MessagingBot {
         text: "",
         thread: null,
         materialize: async () => [],
-        reply: async (text) => {
-          await this.postReply(channel, message, text);
+        reply: async (text, confirm) => {
+          await this.postReply(channel, message, text, confirm);
         },
       },
     );
@@ -693,8 +700,8 @@ export class DiscordMessagingBot implements MessagingBot {
             throw new Error("Discord did not confirm the owner button");
           return { channel: posted.channelId, message: posted.id };
         },
-        reply: async (text) => {
-          await this.postReply(conversationId, msgId, text);
+        reply: async (text, confirm) => {
+          await this.postReply(conversationId, msgId, text, confirm);
         },
       },
     );

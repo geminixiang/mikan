@@ -26,7 +26,7 @@ export interface NativeDelivery {
   text: string;
   thread: string | null;
   materialize(): Promise<readonly { name: string; workspaceFile: string }[]>;
-  reply(text: string): Promise<void>;
+  reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
   platform: string;
@@ -35,7 +35,7 @@ export interface NativeRecovery {
     office: string,
     thread: string | null,
     occurrence: string,
-  ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
+  ): Promise<{ peer: string; reply: NativeDelivery["reply"] } | undefined>;
 }
 export interface NativeSource {
   recovery?: NativeRecovery;

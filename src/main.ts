@@ -8,7 +8,7 @@ import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
 import { publicOfficeSnapshots } from "./office/public-snapshots.js";
-import { installSessionStorage } from "./sessions/session-store.js";
+import { installSessionStorage, SessionStore } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
@@ -442,6 +442,7 @@ const journal = startTurnJournal(
   join(stateDir, "run-journal.sqlite"),
   officeRecords,
   readNativeEvidence,
+  SessionStore.settledAnswer,
 );
 const noticeTransports = noticeTransportRegistry(journal);
 const identity = createIdentity({

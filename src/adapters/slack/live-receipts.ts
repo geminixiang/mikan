@@ -45,6 +45,17 @@ async function verifiedPeer({ web, installation, channel }: PeerCheck) {
   return user;
 }
 
+function slackReply(
+  web: SlackReceiptTransport["web"],
+  channel: string,
+  thread: string | null,
+): NativeDelivery["reply"] {
+  return async (text, confirm) => {
+    const sent = await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text });
+    if (sent.ok && sent.channel === channel && sent.ts)
+      confirm?.({ channel: sent.channel, message: sent.ts });
+  };
+}
 function slackRecovery(web: SlackReceiptTransport["web"], installation: string) {
   return {
     platform: "slack",
@@ -54,9 +65,7 @@ function slackRecovery(web: SlackReceiptTransport["web"], installation: string) 
       if (!peer) return undefined;
       return {
         peer,
-        reply: async (text: string) => {
-          await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text });
-        },
+        reply: slackReply(web, channel, thread),
       };
     },
   };
@@ -165,9 +174,7 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
         text: "",
         thread,
         materialize: async () => [],
-        reply: async (text) => {
-          await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text });
-        },
+        reply: slackReply(web, channel, thread),
       },
     );
   };
@@ -263,9 +270,7 @@ function messageListener({
         text,
         replyWithButton: slackButtonSender(web, channel, thread),
         materialize: async () => (files.length ? publishFiles(channel, files) : []),
-        reply: async (result) => {
-          await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text: result });
-        },
+        reply: slackReply(web, channel, thread),
       },
     );
     await ack();

@@ -1,4 +1,5 @@
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
+import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
@@ -80,10 +81,16 @@ const currentRows = `FROM turns t JOIN receipts r ON r.work=t.work AND t.anchor=
   AND json_extract(t.anchor,'$.sessionInstanceId')=s.instance`;
 
 import type { NativeReceiptEvidence as ReadNativeClick } from "./types.js";
+type ReadAnswer = (
+  storage: ReturnType<OfficeScope["sessionStorage"]>,
+  key: string,
+  work: string,
+) => Promise<AnswerPin | undefined>;
 export function startTurnJournal<H>(
   path: string,
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
+  readAnswer?: ReadAnswer,
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -95,7 +102,7 @@ export function startTurnJournal<H>(
     throw error;
   }
   try {
-    db.exec(schema);
+    db.exec(schema + forkSchema);
   } catch (error) {
     db.close();
     lease.close();
@@ -119,8 +126,9 @@ export function startTurnJournal<H>(
     { db, epoch, isClosed: () => closed, transaction },
     records,
     connectOffice((record) => records.get(record)?.()),
+    readAnswer,
   );
-  const outbox = openReplyOutbox(db);
+  const outbox = openReplyOutbox(db, transaction);
   return journalOperations({
     readNativeClick,
     connectOutbox: outbox.connect,
@@ -155,10 +163,40 @@ function replyDestination(db: DatabaseSync, anchor: Anchor) {
     occurrence: originOccurrence(db, anchor.workId) ?? anchor.occurrenceId,
   };
 }
+function officeAdmission(
+  db: DatabaseSync,
+  records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
+  anchor: Anchor,
+  current: () => boolean,
+  resetKey?: string,
+) {
+  const work = anchor.workId;
+  const record = Object.freeze({}) as BoundHostRecord;
+  records.set(record, () => {
+    const platform = anchor.platform;
+    if (!current() || (platform !== "slack" && platform !== "discord" && platform !== "telegram"))
+      return undefined;
+    return {
+      office: { platform, conversationId: anchor.privateOfficeId },
+      installation: anchor.installation,
+      owner: anchor.ownerUserId,
+      peer: anchor.privatePeerId,
+      occurrence: originOccurrence(db, work) ?? anchor.occurrenceId,
+      work,
+      sessionKey: anchor.replyThreadId
+        ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+        : anchor.privateOfficeId,
+      stored: anchor.encodedCause,
+      resetKey,
+    };
+  });
+  return record;
+}
 function bindTurn(
   { db, epoch, isClosed, transaction }: JournalContext,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
+  readAnswer?: ReadAnswer,
 ) {
   return (anchor: Anchor, fence: number, resetKey?: string) => {
     const work = anchor.workId;
@@ -173,25 +211,8 @@ function bindTurn(
       !!db
         .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
         .get(work, instance, conversation);
-    const record = Object.freeze({}) as BoundHostRecord;
-    records.set(record, () => {
-      const platform = anchor.platform;
-      if (!current() || (platform !== "slack" && platform !== "discord" && platform !== "telegram"))
-        return undefined;
-      return {
-        office: { platform, conversationId: anchor.privateOfficeId },
-        installation: anchor.installation,
-        owner: anchor.ownerUserId,
-        peer: anchor.privatePeerId,
-        occurrence: originOccurrence(db, work) ?? anchor.occurrenceId,
-        work,
-        sessionKey: anchor.replyThreadId
-          ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
-          : anchor.privateOfficeId,
-        stored: anchor.encodedCause,
-        resetKey,
-      };
-    });
+    const record = officeAdmission(db, records, anchor, current, resetKey);
+    const fork = replyFork(db, anchor, replyId, current, engineMatches);
     return Object.freeze({
       record,
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
@@ -212,6 +233,21 @@ function bindTurn(
         });
       },
       engineMatches,
+      forkPoint: fork.forkPoint,
+      async captureAnswer() {
+        if (
+          arguments.length ||
+          !readAnswer ||
+          !current() ||
+          !db.prepare("SELECT 1 FROM pi_sessions WHERE work=?").get(work)
+        )
+          return;
+        const key = anchor.replyThreadId
+          ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+          : anchor.privateOfficeId;
+        const pin = await enter(record, (scope) => readAnswer(scope.sessionStorage(), key, work));
+        if (pin) fork.pinAnswer(pin);
+      },
       resetSession() {
         return (
           !isClosed() &&

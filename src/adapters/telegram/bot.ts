@@ -130,10 +130,16 @@ export class TelegramMessagingBot implements MessagingBot {
           if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
           return {
             peer: String(chat.id),
-            reply: async (text) => {
-              await this.client.api.sendMessage(chat.id, text, {
+            reply: async (text, confirm) => {
+              const sent = await this.client.api.sendMessage(chat.id, text, {
                 reply_parameters: { message_id: Number(occurrence) },
               });
+              if (
+                sent?.chat &&
+                String(sent.chat.id) === String(chat.id) &&
+                Number.isSafeInteger(sent.message_id)
+              )
+                confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
             },
           };
         },
@@ -250,10 +256,16 @@ export class TelegramMessagingBot implements MessagingBot {
             throw new Error("Telegram did not confirm the owner button");
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
-        reply: async (text) => {
-          await this.client.api.sendMessage(chatId, text, {
+        reply: async (text, confirm) => {
+          const sent = await this.client.api.sendMessage(chatId, text, {
             reply_parameters: { message_id: copy.message_id },
           });
+          if (
+            sent?.chat &&
+            String(sent.chat.id) === String(chatId) &&
+            Number.isSafeInteger(sent.message_id)
+          )
+            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       },
     );
@@ -473,10 +485,16 @@ export class TelegramMessagingBot implements MessagingBot {
         text: "",
         thread: null,
         materialize: async () => [],
-        reply: async (text) => {
-          await this.client.api.sendMessage(channel, text, {
+        reply: async (text, confirm) => {
+          const sent = await this.client.api.sendMessage(channel, text, {
             reply_parameters: { message_id: msg.message_id },
           });
+          if (
+            sent?.chat &&
+            String(sent.chat.id) === String(channel) &&
+            Number.isSafeInteger(sent.message_id)
+          )
+            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       },
     );
