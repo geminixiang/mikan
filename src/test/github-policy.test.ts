@@ -1,10 +1,6 @@
 import { describe, expect, test } from "vitest";
-import {
-  parseGithubPolicy,
-  permissionMeets,
-  repoIsAllowed,
-  userIsAllowed,
-} from "../adapters/github/policy.js";
+import { permissionMeets, repoIsAllowed, userIsAllowed } from "../adapters/github/policy.js";
+import { parseGithubPolicy } from "../settings/github-policy.js";
 import type { GithubSettings } from "../settings/index.js";
 
 function env(overrides: GithubSettings = {}): GithubSettings {

@@ -110,6 +110,7 @@ const SettingsFileSchema = Type.Object({
 
 type SettingsFileConfig = Static<typeof SettingsFileSchema>;
 type SandboxFileSettings = NonNullable<SettingsFileConfig["sandbox"]>;
+import { parseGithubPolicy } from "./github-policy.js";
 export type GithubSettings = NonNullable<SettingsFileConfig["github"]>;
 
 interface SettingsFile {
@@ -268,8 +269,8 @@ export function loadGlobalSettings(store: SettingsStore): AgentConfig {
   return toAgentConfig(loadRawGlobalSettings(globalFile(store)));
 }
 
-export function loadGithubSettings(store: SettingsStore): GithubSettings | undefined {
-  return requireGlobalSettings(globalFile(store)).github;
+export function loadGithubPolicy(store: SettingsStore) {
+  return parseGithubPolicy(requireGlobalSettings(globalFile(store)).github);
 }
 
 function conversationSettings(office: Office): SettingsFile {

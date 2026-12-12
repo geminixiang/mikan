@@ -14,7 +14,6 @@ import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
-import { parseGithubPolicy } from "./adapters/github/policy.js";
 import type {
   GithubPolicy,
   GithubWebhookDelivery,
@@ -55,7 +54,7 @@ import { InMemorySessionViewTokenStore } from "./adapters/web/session-view/porta
 import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
   findUnusedSettings,
-  loadGithubSettings,
+  loadGithubPolicy,
   loadGlobalSettings,
   MissingGlobalSettingsError,
 } from "./settings/index.js";
@@ -424,7 +423,7 @@ if (!hasSlack && !hasTelegram && !hasDiscord && !hasGithub) {
 
 let githubPolicy: GithubPolicy | undefined;
 try {
-  githubPolicy = hasGithub ? parseGithubPolicy(loadGithubSettings(settingsStore)) : undefined;
+  githubPolicy = hasGithub ? loadGithubPolicy(settingsStore) : undefined;
   if (hasGithub && !LINK_PORT) {
     throw new Error("GitHub receives webhooks on the link server: set LINK_PORT and LINK_URL");
   }

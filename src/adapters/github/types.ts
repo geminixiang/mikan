@@ -24,7 +24,7 @@ export type GithubTrigger = "mention" | "assign" | "review" | "followup";
 
 export type GithubCapability = "triage" | "push";
 
-export type GithubTriggerPermission = "write" | "maintain" | "admin";
+type GithubTriggerPermission = "write" | "maintain" | "admin";
 
 export interface GithubPolicy {
   repos: string[];

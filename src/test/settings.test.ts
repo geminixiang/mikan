@@ -10,7 +10,7 @@ import {
   findUnusedSettings,
   loadGlobalSettings,
   resolveConversationSettings,
-  loadGithubSettings,
+  loadGithubPolicy,
   setSlackConversationAutoReply,
   slackConversationAutoReplyMode,
   updateConversationSettings,
@@ -145,13 +145,21 @@ describe("loadGlobalSettings", () => {
       join(stateDir, "settings.json"),
       JSON.stringify({
         llm: { provider: "openai", model: "gpt-4o", thinkingLevel: "off" },
-        github: { repos: ["acme/*"], publicRepos: true, triggers: ["mention"] },
+        github: {
+          repos: ["acme/*"],
+          publicRepos: true,
+          triggers: ["mention"],
+          operatorNote: "private fixture",
+        },
       }),
     );
-    expect(loadGithubSettings(settingsStore(stateDir))).toEqual({
+    expect(loadGithubPolicy(settingsStore(stateDir))).toEqual({
       repos: ["acme/*"],
       publicRepos: true,
-      triggers: ["mention"],
+      users: null,
+      minPermission: "write",
+      capabilities: new Set(),
+      triggers: new Set(["mention"]),
     });
   });
 
@@ -164,7 +172,7 @@ describe("loadGlobalSettings", () => {
       }),
     );
     updateGlobalSettings(settingsStore(stateDir), { model: "gpt-5" });
-    expect(loadGithubSettings(settingsStore(stateDir))).toEqual({ repos: ["acme/*"] });
+    expect(loadGithubPolicy(settingsStore(stateDir)).repos).toEqual(["acme/*"]);
   });
 
   test("reports a sentry.dsn left in settings.json as ignored", () => {
