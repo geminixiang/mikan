@@ -1,6 +1,7 @@
 import { publicTo } from "./public-fixture.js";
 import { replayProbe } from "./native-replay-probe.js";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -15,7 +16,7 @@ import type {
 } from "grammy/types";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConversationEvent, MessagingEventHandler } from "../runtime/types.js";
-import type { OfficeAddress } from "../office/types.js";
+import type { OfficeAddress, SavedAttachments } from "../office/types.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
@@ -815,7 +816,11 @@ describe("TelegramMessagingBot attachments", () => {
       }),
     );
 
-    await bot.stop();
+    try {
+      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+    } finally {
+      await bot.stop();
+    }
     const attachments = vi.mocked(handler.handleEvent).mock.calls[0]?.[0].attachments ?? [];
     expect(getFile).toHaveBeenCalledWith("large-photo");
     expect(getFile).toHaveBeenCalledWith("doc-1");
@@ -836,6 +841,50 @@ describe("TelegramMessagingBot attachments", () => {
     }
   });
 
+  test("expiry during a Telegram download returns SAVE_FAILED without publishing bytes", async () => {
+    const actual = {};
+    let active = true;
+    let stage!: () => Promise<SavedAttachments>;
+    const receipt = {
+      installation: "install",
+      nativeId: "1",
+      channel: "123",
+      user: "123",
+      direct: true,
+      ts: "1",
+      date: "2026-01-01",
+      text: "file",
+      files: ["late.txt"],
+      active: () => active,
+      replyId: () => undefined,
+      attachments: {
+        items: [
+          {
+            name: "late.txt",
+            download: async (path: string) => {
+              active = false;
+              await writeFile(path, "download completed");
+            },
+          },
+        ],
+        bind(read: typeof stage) {
+          stage = read;
+        },
+      },
+    };
+    const { installTelegramIntake } = publicOfficeSnapshots(workspace, installSessionStorage);
+    expect(
+      installTelegramIntake((candidate) => (candidate === actual ? receipt : undefined))(actual),
+    ).toBeTruthy();
+    const result = await stage();
+    const office = workspace.office(createOfficeAddress("telegram", "123"));
+    expect(readdirSync(office.dir).filter((name) => name.startsWith("attachment-"))).toEqual([]);
+    expect(existsSync(join(office.stateDir, "receipts"))).toBe(false);
+    expect(result).toStrictEqual({
+      saved: [],
+      failed: [{ name: "late.txt", error: "SAVE_FAILED" }],
+    });
+  });
   test("an underlying save path never reaches Telegram logs", async () => {
     const canary = "/host/private/save-path-canary";
     const { bot, client } = await startBot(makeHandler(), workspace, {
@@ -846,6 +895,9 @@ describe("TelegramMessagingBot attachments", () => {
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       await client.deliverMessage(makeMessage({ document: makeDocument("doc-1", "report.pdf") }));
+      await vi.waitFor(() =>
+        expect(output.mock.calls.flat().join("\n")).toContain("report.pdf: SAVE_FAILED"),
+      );
     } finally {
       await bot.stop();
     }
@@ -869,7 +921,11 @@ describe("TelegramMessagingBot attachments", () => {
       makeMessage({ message_id: 7, document: makeDocument("file-id", "photo.jpg") }),
     );
 
-    await bot.stop();
+    try {
+      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+    } finally {
+      await bot.stop();
+    }
     const [attachment] = vi.mocked(handler.handleEvent).mock.calls[0]?.[0].attachments ?? [];
     expect(getFile).toHaveBeenCalledWith("file-id");
     expect(fetchMock).toHaveBeenCalledWith(

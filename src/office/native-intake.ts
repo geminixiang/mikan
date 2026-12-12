@@ -1,4 +1,5 @@
 import { pinOfficeChat } from "./chat-file.js";
+import { saveIncomingAttachments } from "./receipt-files.js";
 import type { Workspace, OfficeAddress, IncomingAttachment, SavedAttachments } from "./types.js";
 
 import { confirmedReply } from "./confirmed-reply.js";
@@ -77,7 +78,7 @@ export function nativeIntake(
           attachments.bind(function () {
             if (arguments.length) throw new Error("Receipt takes no selectors");
             check();
-            return (result ??= office.receiveFiles(items));
+            return (result ??= saveIncomingAttachments(office, items, check));
           });
         }
         return (proof: object) => {
