@@ -20,7 +20,6 @@ import { GithubMessagingBot } from "../adapters/github/bot.js";
 import {
   buildGithubConversationId,
   createOfficeAddress,
-  createWorkspace,
   listRegisteredOffices,
   officeKey,
   parseGithubConversationId,
@@ -38,6 +37,7 @@ import type {
   GithubReviewComment,
   GithubWebhookDelivery,
 } from "../adapters/github/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const AGENT_TOKEN = "agent-token";
 

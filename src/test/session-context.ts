@@ -1,10 +1,11 @@
 import { basename, dirname, join } from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import type { MikanAgentSession } from "../harness/session.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { SessionStore } from "../sessions/session-store.js";
 import type { SessionInspection } from "../sessions/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 export async function contextMessages(session: MikanAgentSession): Promise<Message[]> {
   return (await session.sessionStore.buildSessionContext()).messages;

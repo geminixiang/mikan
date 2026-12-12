@@ -8,9 +8,10 @@ import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
 import { createSubagentTool } from "../harness/tools/subagent.js";
 import type { MikanToolContext } from "../harness/types.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { MAX_OWNED_CONVERSATIONS, SessionStore } from "../sessions/session-store.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const KEY = "C123";
 let dir: string;

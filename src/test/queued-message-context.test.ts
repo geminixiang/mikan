@@ -7,8 +7,9 @@ import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { ChatHistorySync } from "../sessions/chat-history-sync.js";
 import { formatHistoryLine } from "../sessions/history-line.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const BUSY_TEXT = "busy-queue e2e: run `sleep 10`, then reply with this token: QA_BUSY_TOKEN";
 const QUEUED_TEXT = "queue test: reply with this token directly: QA_QUEUED_TOKEN";

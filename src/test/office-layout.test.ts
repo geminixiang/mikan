@@ -2,12 +2,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import {
-  createOfficeAddress,
-  createWorkspace,
-  officeKey,
-  RESERVED_WORKSPACE_NAMES,
-} from "../office/index.js";
+import { createOfficeAddress, officeKey, RESERVED_WORKSPACE_NAMES } from "../office/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const temporaryDirectories: string[] = [];
 

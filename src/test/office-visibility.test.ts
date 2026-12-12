@@ -11,8 +11,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createGlobalSettingsFile, setOfficeVisibilityOverride } from "../settings/index.js";
 import { recordPlatformChannelKind, resolveOfficeVisibility } from "../office/projection.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let stateDir: string;
 let workspace: Workspace;

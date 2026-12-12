@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { OfficeEventStore, officeEventsDir } from "../events/index.js";
 import { listOfficeEvents, officeFromBody, officeFromQuery } from "../adapters/web/admin/portal.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { AdminToken } from "../adapters/web/admin/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const tempDirs: string[] = [];
 

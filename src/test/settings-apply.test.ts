@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
-import { createOfficeAddress, createWorkspace, officeStateDir } from "../office/index.js";
+import { createOfficeAddress, officeStateDir } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import {
   applyConversationSettings,
   applyOfficeVisibility,
   applyGlobalSettings,
 } from "../settings/apply.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const C1 = createOfficeAddress("slack", "C1");
 

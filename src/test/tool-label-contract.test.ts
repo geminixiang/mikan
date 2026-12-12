@@ -7,8 +7,9 @@ import { createMikanTools } from "../harness/tools/index.js";
 import { createGithubToolPack } from "../adapters/github/tool-pack.js";
 import type { PlatformGithubOps } from "../adapters/github/types.js";
 import type { EventStore } from "../events/types.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { isRecord } from "../unknown-values.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const address = createOfficeAddress("slack", "C1");
 const workspace = createWorkspace({

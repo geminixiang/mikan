@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { createOfficeAddress, createWorkspace, officesNotOwnedBy } from "../office/index.js";
+import { createOfficeAddress, officesNotOwnedBy } from "../office/index.js";
 import type { Office } from "../office/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let root: string;
 let offices: Office[];

@@ -11,7 +11,7 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { runtimeServices } from "./runtime-services.js";
@@ -23,6 +23,7 @@ import {
   interruptedTranscripts,
   SessionStore,
 } from "../sessions/session-store.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;
 beforeEach(() => {

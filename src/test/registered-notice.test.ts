@@ -2,13 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
-import { createWorkspace } from "../office/index.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords, connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, onTestFinished } from "vitest";
 import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
 import type { ConversationMessage, QueueOutcome } from "../runtime/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 function host() {
   const commits: (() => Promise<void>)[] = [];

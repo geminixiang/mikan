@@ -1,4 +1,4 @@
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -14,6 +14,7 @@ import {
 } from "../adapters/web/session-view/portal.js";
 import { commandForms, matchCommand } from "../adapters/commands/manifest.js";
 import { loadSessionViewModel } from "../adapters/web/session-view/portal.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let workspaceDir: string;
 let workspace: Workspace;

@@ -1,4 +1,3 @@
-import { createWorkspace } from "../office/index.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
@@ -18,6 +17,7 @@ import { publicOfficeJobs } from "../runtime/public-job.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { runTestTool } from "./tool-api.js";
 import type { MessagingBot, ConversationResponder, RunSessionOptions } from "../runtime/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 function fixture(
   claim: (key: string) => boolean = () => true,
@@ -88,7 +88,7 @@ test("Sandbox sees only the verified copy for this work; invalidation fences lau
   const root = mkdtempSync(join(tmpdir(), "verified-projection-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
-  mkdirSync(workspace.root);
+  mkdirSync(workspace.root, { recursive: true });
   const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
   const info = vi.fn(async ({ channel }: { channel: string }) => ({
     ok: true,
@@ -157,7 +157,7 @@ test("admitted channel launches once on its credentialless projection and delive
   const root = mkdtempSync(join(tmpdir(), "channel-job-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
-  mkdirSync(workspace.root);
+  mkdirSync(workspace.root, { recursive: true });
   const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
   const id = "a".repeat(64),
     occurrence = {};

@@ -1,8 +1,5 @@
-import {
-  appendFileNoFollow,
-  parseJsonValue,
-  readTextFileNoFollowIfExists,
-} from "../file-guards.js";
+import { parseJsonValue } from "../file-guards.js";
+import { OFFICE_LOG_FILENAME, workspaceFiles } from "./index.js";
 import * as log from "../log.js";
 import type { ConversationLogMessage, PlatformName, RunAnswer } from "./types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
@@ -37,7 +34,10 @@ export function appendMatchingBotChunk(
 
 export function appendOfficeLog(office: Office, entry: ConversationLogMessage): void {
   office.ensure();
-  appendFileNoFollow(office.logPath, `${JSON.stringify(entry)}\n`);
+  workspaceFiles(office.workspace).chat.append(
+    `${office.key}/${OFFICE_LOG_FILENAME}`,
+    Buffer.from(`${JSON.stringify(entry)}\n`),
+  );
 }
 
 export function appendBotResponseLog(office: Office, response: BotResponseLogEntry): void {
@@ -57,9 +57,10 @@ export function appendBotResponseLog(office: Office, response: BotResponseLogEnt
   });
 }
 
-export function readOfficeLog(office: Pick<Office, "logPath">): ConversationLogMessage[] {
-  const raw = readTextFileNoFollowIfExists(office.logPath);
-  if (raw === undefined) return [];
+export function readOfficeLog(office: Office): ConversationLogMessage[] {
+  const bytes = workspaceFiles(office.workspace).chat.read(`${office.key}/${OFFICE_LOG_FILENAME}`);
+  if (bytes === undefined) return [];
+  const raw = Buffer.from(bytes).toString("utf8");
   const entries: ConversationLogMessage[] = [];
   for (const [index, line] of raw.split("\n").entries()) {
     if (!line.trim()) continue;

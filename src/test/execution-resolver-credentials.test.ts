@@ -16,7 +16,8 @@ vi.mock("../sandbox/container.js", () => ({
 
 const { ActorExecutionResolver } = await import("../sandbox/workspace-launch.js");
 const { scrubRunCredentials } = await import("../harness/execution-resolver.js");
-const { createOfficeAddress, createWorkspace, officeKey } = await import("../office/index.js");
+const { createOfficeAddress, officeKey } = await import("../office/index.js");
+const { createWorkspace } = await import("./workspace-fixture.js");
 const { identityFixture } = await import("./identity-fixture.js");
 
 const CHANNEL = createOfficeAddress("slack", "C1");

@@ -7,8 +7,9 @@ import { RunEventHub } from "../harness/run-events.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
 import type { SessionViewInteractiveOptions } from "../adapters/web/session-view/types.js";
 import { closeWebServer, startWebServer } from "../adapters/web/server.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let root: string;
 

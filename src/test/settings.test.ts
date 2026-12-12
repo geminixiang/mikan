@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import {
   conversationSettingsPath,
@@ -16,6 +16,7 @@ import {
   updateConversationSettings,
   updateGlobalSettings,
 } from "../settings/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 function llmSettings(model: string): string {
   return JSON.stringify({ llm: { provider: "anthropic", model, thinkingLevel: "off" } });

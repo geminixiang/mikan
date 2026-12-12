@@ -1,6 +1,5 @@
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
-import { atomicWritePrivateFile, ensurePrivateDirExists } from "../file-guards.js";
+import { officeStateRef, workspaceFiles } from "./index.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
 import type { Office, PlatformChannelKind, WorkspaceProjection } from "./types.js";
 import * as log from "../log.js";
@@ -25,7 +24,7 @@ export function registerWorkspaceProjection(
   projections.set(handle, open);
   return () => projections.delete(handle);
 }
-const CHANNEL_KIND_FILE = "channel-kind";
+export const CHANNEL_KIND_FILE = "channel-kind";
 const CHANNEL_KINDS: readonly PlatformChannelKind[] = [
   "public_channel",
   "private_channel",
@@ -35,24 +34,27 @@ const CHANNEL_KINDS: readonly PlatformChannelKind[] = [
 
 export function recordPlatformChannelKind(office: Office, kind: PlatformChannelKind): void {
   if (readPlatformChannelKind(office) === kind) return;
-  ensurePrivateDirExists(office.stateDir);
-  atomicWritePrivateFile(join(office.stateDir, CHANNEL_KIND_FILE), kind + "\n");
+  workspaceFiles(office.workspace).state.writeAtomic(
+    officeStateRef(office, CHANNEL_KIND_FILE),
+    Buffer.from(kind + "\n"),
+  );
 }
 
 export function readPlatformChannelKind(office: Office): PlatformChannelKind | undefined {
-  const path = join(office.stateDir, CHANNEL_KIND_FILE);
-  let raw: string;
+  let raw: string | undefined;
   try {
-    raw = readFileSync(path, "utf-8");
+    const bytes = workspaceFiles(office.workspace).state.read(
+      officeStateRef(office, CHANNEL_KIND_FILE),
+    );
+    raw = bytes && Buffer.from(bytes).toString("utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     log.logWarning(
       "Could not read platform channel kind; treating the office as private",
-      `${path}: ${errorMessage(err)}`,
+      `${join(office.stateDir, CHANNEL_KIND_FILE)}: ${errorMessage(err)}`,
     );
     return undefined;
   }
-  const value = raw.trim();
+  const value = raw?.trim() ?? "";
   return (CHANNEL_KINDS as readonly string[]).includes(value)
     ? (value as PlatformChannelKind)
     : undefined;

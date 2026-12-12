@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { appendBotResponseLog, appendOfficeLog, readOfficeLog } from "../office/log.js";
 import type { Office } from "../office/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let root: string;
 let office: Office;

@@ -5,8 +5,9 @@ import {
   isPrivateConversation,
   replyPrivatelyWithContext,
 } from "../adapters/commands/utils.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { ConversationEvent, ConversationResponder, MessagingBot } from "../runtime/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 interface ContextOverrides {
   privateConversation?: boolean;

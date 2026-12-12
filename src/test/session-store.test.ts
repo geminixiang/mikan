@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;
 let office: Office;

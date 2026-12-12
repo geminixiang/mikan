@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import type { DockerContainerManager } from "../sandbox/provisioner.js";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const D123_OFFICE = officeKey(createOfficeAddress("slack", "D123"));
 

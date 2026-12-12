@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { createWorkspace } from "../office/index.js";
 import { publishReceiptFiles } from "../office/receipt-files.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
@@ -14,6 +13,7 @@ import { buildPromptPayload } from "../harness/prompt.js";
 import { MikanModels } from "../harness/models.js";
 import { runtimeServices } from "./runtime-services.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 test("queued DM receipts cannot exchange text, attachments, or reply destinations", async ({
   onTestFinished,

@@ -22,9 +22,11 @@ import type {
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
 import { registeredJobJournals } from "./job-recovery.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
+import type { OwnedFileAppend, OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
 import { isRecord } from "../unknown-values.js";
 
 export const OFFICE_LOG_FILENAME = "log.jsonl";
+const OFFICE_STATE_DIRNAME = "conversations";
 const OFFICE_SESSIONS_FILENAME = "sessions.db";
 const OFFICE_KEY_VERSION = "v1";
 const OFFICE_KEY_DOMAIN = "office-address-v1";
@@ -90,7 +92,7 @@ export function officeDir(workspaceRoot: string, address: OfficeAddress): string
 }
 
 export function officeStateDir(stateDir: string, address: OfficeAddress): string {
-  return join(stateDir, "conversations", officeKey(address));
+  return join(stateDir, OFFICE_STATE_DIRNAME, officeKey(address));
 }
 
 export function officesNotOwnedBy(offices: readonly Office[], uid: number): string[] {
@@ -152,13 +154,29 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
   new Set(["skills", "events", "agents", "MEMORY.md"]),
 );
 
+export interface WorkspaceFiles {
+  readonly state: OwnedFileRead & OwnedFileWrite;
+  readonly chat: OwnedFileRead & OwnedFileAppend;
+}
 interface CreateWorkspaceOptions {
   root: string;
   stateDir: string;
+  files: WorkspaceFiles;
 }
+const boundFiles = new WeakMap<Workspace, WorkspaceFiles>();
+export function workspaceFiles(workspace: Workspace): WorkspaceFiles {
+  const files = boundFiles.get(workspace);
+  if (!files) throw new Error("Workspace storage is not bound");
+  return files;
+}
+export const officeStateRef = (office: Office, leaf: string) =>
+  `${OFFICE_STATE_DIRNAME}/${office.key}/${leaf}`;
+export const officeStateRefPattern = (leaf: string) => [OFFICE_STATE_DIRNAME, "*", leaf].join("/");
+export const registryWriter = (state: OwnedFileWrite) => (content: string) =>
+  state.writeAtomic(REGISTRY_FILENAME, Buffer.from(content));
 
 export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
-  const { root, stateDir } = options;
+  const { root, stateDir, files } = options;
   let registry: OfficeRegistry | undefined;
   const recorded = new Set<string>();
   const offices = new Map<string, Office>();
@@ -176,7 +194,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
       if (existing) return existing;
 
       const dir = join(root, key);
-      const conversationStateDir = join(stateDir, "conversations", key);
+      const conversationStateDir = join(stateDir, OFFICE_STATE_DIRNAME, key);
       const office: Office = Object.freeze({
         address: normalized,
         key,
@@ -192,7 +210,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
           saveIncomingAttachments(office, items),
         ensure(): string {
           if (!recorded.has(key)) {
-            registry ??= new OfficeRegistry(stateDir);
+            registry ??= new OfficeRegistry(stateDir, { write: registryWriter(files.state) });
             registry.recordOffice(normalized);
             recorded.add(key);
           }
@@ -204,6 +222,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
       return office;
     },
   });
+  boundFiles.set(workspace, files);
   return workspace;
 }
 
@@ -225,14 +244,14 @@ import { saveIncomingAttachments } from "./receipt-files.js";
 import type { IncomingAttachment } from "./types.js";
 
 const REGISTRY_VERSION = 1;
-const REGISTRY_FILENAME = "office-registry.json";
+export const REGISTRY_FILENAME = "office-registry.json";
 const REGISTRY_LOCK_FILENAME = ".office-registry.lock";
 const REGISTRY_LOCK_RETRY_MS = 25;
 const REGISTRY_LOCK_TIMEOUT_MS = 5_000;
 const REGISTRY_LOCK_STALE_MS = 60_000;
 
 interface OfficeRegistryOptions {
-  writeState?: (path: string, content: string) => void;
+  write?: (content: string) => void;
   lockTimeoutMs?: number;
 }
 
@@ -240,7 +259,7 @@ export class OfficeRegistry {
   private readonly stateDir: string;
   private readonly registryPath: string;
   private readonly lockPath: string;
-  private readonly writeState: (path: string, content: string) => void;
+  private readonly write: ((content: string) => void) | undefined;
   private readonly lockTimeoutMs: number;
   private state: OfficeRegistryState;
 
@@ -250,7 +269,7 @@ export class OfficeRegistry {
     assertRegularDirectory(this.stateDir, "State directory");
     this.registryPath = resolve(this.stateDir, REGISTRY_FILENAME);
     this.lockPath = join(this.stateDir, REGISTRY_LOCK_FILENAME);
-    this.writeState = options.writeState ?? atomicWritePrivateFile;
+    this.write = options.write;
     this.lockTimeoutMs = options.lockTimeoutMs ?? REGISTRY_LOCK_TIMEOUT_MS;
     this.state = this.readState();
   }
@@ -361,7 +380,8 @@ export class OfficeRegistry {
 
   private replaceState(offices: readonly OfficeRecord[]): void {
     const candidate = freezeState(offices);
-    this.writeState(this.registryPath, `${JSON.stringify(candidate, null, 2)}\n`);
+    if (!this.write) throw new Error("Office registry is read-only without bound storage");
+    this.write(`${JSON.stringify(candidate, null, 2)}\n`);
     this.state = candidate;
   }
 

@@ -18,9 +18,9 @@ import { personalActionKernel, privateReceiptSelections } from "../runtime/live-
 import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
-import { createWorkspace } from "../office/index.js";
 
 import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
+import { createWorkspace } from "./workspace-fixture.js";
 interface TaskSelection {
   labels: readonly string[];
   boundActions: readonly {

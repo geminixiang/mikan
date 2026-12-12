@@ -11,14 +11,10 @@ import {
   operatorInstallation,
 } from "../office/operator-view.js";
 import { runOfficeCommand } from "../cli/office.js";
-import {
-  OfficeRegistry,
-  officeKey,
-  createOfficeAddress,
-  createWorkspace,
-} from "../office/index.js";
+import { OfficeRegistry, officeKey, createOfficeAddress } from "../office/index.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
+import { createWorkspace } from "./workspace-fixture.js";
 vi.mock("@clack/prompts", () => ({ confirm: vi.fn() }));
 const roots: string[] = [];
 const rebind = (dir: string) =>

@@ -11,7 +11,8 @@ import {
 } from "../harness/prompt.js";
 import { SUGGESTED_REPLIES_PROMPT } from "../harness/suggestions.js";
 import { normalizeAttachRuntimePath } from "../harness/tools/attach.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 function promptProjection(office: { address: { conversationId: string } }) {
   return {
     readableConversationIds: [office.address.conversationId],

@@ -10,6 +10,7 @@ import type {
 } from "@slack/web-api";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const evaluateWithJevMock = vi.fn();
 vi.mock("../harness/jev.js", async () => {
@@ -17,7 +18,7 @@ vi.mock("../harness/jev.js", async () => {
   return { ...actual, evaluateWithJev: (...args: unknown[]) => evaluateWithJevMock(...args) };
 });
 import type { MessagingEventHandler } from "../runtime/types.js";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 
 const C123_OFFICE = officeKey(createOfficeAddress("slack", "C123"));

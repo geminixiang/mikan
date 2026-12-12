@@ -16,9 +16,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { NativeEvent } from "../adapters/types.js";
 import { OfficeEventStore, officeEventsDir, parseEventPayload } from "../events/index.js";
 import { EventScheduler, buildEventPrompt } from "../events/scheduler.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 vi.mock("../observability/index.js", () => ({
   reportUserFacingError: vi.fn(),

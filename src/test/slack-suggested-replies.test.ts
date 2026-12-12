@@ -20,13 +20,14 @@ import type {
   SlackWebApi,
 } from "../adapters/slack/types.js";
 import { MikanModels } from "../harness/models.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { readOfficeLog } from "../office/log.js";
 import type { Workspace } from "../office/types.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import { localRunnerFactory } from "./local-execution.js";
 import { runtimeServices } from "./runtime-services.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const markdown = (text: string): KnownBlock => ({ type: "markdown", text });
 

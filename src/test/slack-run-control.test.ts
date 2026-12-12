@@ -29,7 +29,7 @@ import {
   fauxToolCall,
   type MutableModels,
 } from "@earendil-works/pi-ai";
-import { createWorkspace, createOfficeAddress } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { MikanModels } from "../harness/models.js";
@@ -52,6 +52,7 @@ import type {
 } from "../adapters/slack/types.js";
 import { runtimeServices } from "./runtime-services.js";
 import { localRunnerFactory } from "./local-execution.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const beforePromptPayload = vi.fn(async () => {});
 vi.mock("../harness/prompt.js", async (importOriginal) => {

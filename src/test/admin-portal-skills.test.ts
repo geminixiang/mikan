@@ -13,11 +13,12 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import { handleAdminRequest, InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import type { AdminServices } from "../adapters/web/admin/types.js";
 import { SessionStore, backfillImportedUsage } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const CONVERSATION_ID = "C-SKILLS";
 const ADDRESS = createOfficeAddress("slack", CONVERSATION_ID);

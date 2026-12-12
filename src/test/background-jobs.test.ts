@@ -15,9 +15,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { BackgroundJobs, isJobRunId, jobRunId, type JobContainers } from "../events/jobs.js";
 import type { BackgroundJobStart } from "../events/types.js";
-import { bindJobRecovery, createOfficeAddress, createWorkspace } from "../office/index.js";
+import { bindJobRecovery, createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import type { NativeEvent } from "../adapters/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;
 let now: number;

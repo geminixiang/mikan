@@ -8,13 +8,13 @@ import { officeDir } from "../office/index.js";
 import {
   assertConversationId,
   createOfficeAddress,
-  createWorkspace,
   isOfficeKey,
   officeKey,
   officeStateDir,
   sameOffice,
   validateOfficeAddress,
 } from "../office/index.js";
+import { layoutWorkspace } from "./workspace-fixture.js";
 
 describe("office address", () => {
   test("normalizes events and messages and rejects mismatched supplied addresses", () => {
@@ -137,7 +137,7 @@ describe("office address", () => {
     const address = createOfficeAddress("slack", "C123");
 
     test("host dir and runtime segment agree on the office key", () => {
-      const office = createWorkspace({ root: "/data/workspace", stateDir: "/data/state" }).office(
+      const office = layoutWorkspace({ root: "/data/workspace", stateDir: "/data/state" }).office(
         address,
       );
 
@@ -148,7 +148,7 @@ describe("office address", () => {
     });
 
     test("platforms sharing a raw id resolve to different directories", () => {
-      const workspace = createWorkspace({ root: "/w", stateDir: "/s" });
+      const workspace = layoutWorkspace({ root: "/w", stateDir: "/s" });
       const discord = createOfficeAddress("discord", "900100");
       const telegram = createOfficeAddress("telegram", "900100");
       expect(workspace.office(discord).dir).not.toBe(workspace.office(telegram).dir);

@@ -11,8 +11,9 @@ import {
   resolveOfficeVisibility,
   materializeWorkspace,
 } from "../office/projection.js";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const address = createOfficeAddress("slack", "C123");
 const officeSegment = officeKey(address);

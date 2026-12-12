@@ -81,6 +81,8 @@ import {
 } from "./env-manifest.js";
 import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
+import { CHANNEL_KIND_FILE } from "./office/projection.js";
+import { SETTINGS_FILENAME } from "./settings/index.js";
 import { personalActionKernel } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
@@ -97,6 +99,9 @@ import { runSlackCommand } from "./cli/slack.js";
 import {
   createOfficeAddress,
   bindJobRecovery,
+  OFFICE_LOG_FILENAME,
+  officeStateRefPattern,
+  REGISTRY_FILENAME,
   bindScheduleRecovery,
   createWorkspace,
   listRegisteredOffices,
@@ -125,6 +130,35 @@ const LINK_PORT = LINK_PORT_RAW ? parseInt(LINK_PORT_RAW, 10) : LINK_BASE_URL ? 
 
 const WORLD_WRITABLE_MODE = 0o002;
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 5 * 60_000;
+const SETTINGS_MAX_BYTES = 1024 * 1024;
+
+function pinStateFiles(stateDir: string) {
+  return bindOwnedFiles(
+    realpathSync(stateDir),
+    [
+      { ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: 16 * 1024 * 1024 },
+      { ref: SETTINGS_FILENAME, modes: ["read", "writeAtomic"], maxBytes: SETTINGS_MAX_BYTES },
+      {
+        ref: officeStateRefPattern(SETTINGS_FILENAME),
+        modes: ["read", "writeAtomic"],
+        maxBytes: SETTINGS_MAX_BYTES,
+      },
+      {
+        ref: officeStateRefPattern(CHANNEL_KIND_FILE),
+        modes: ["read", "writeAtomic"],
+        maxBytes: 64,
+      },
+    ],
+    { readableByOthers: true },
+  );
+}
+function pinChatFiles(workingDir: string) {
+  return bindOwnedFiles(
+    realpathSync(workingDir),
+    [{ ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 }],
+    { readableByOthers: true },
+  );
+}
 
 function ensureSecureStateDir(path: string): void {
   let stat;
@@ -310,7 +344,16 @@ try {
   handleStartupError(error);
 }
 
-const workspace = createWorkspace({ root: workingDir, stateDir });
+let workspace: ReturnType<typeof createWorkspace>;
+try {
+  workspace = createWorkspace({
+    root: workingDir,
+    stateDir,
+    files: { state: pinStateFiles(stateDir).files, chat: pinChatFiles(workingDir).files },
+  });
+} catch (error) {
+  handleStartupError(error);
+}
 
 scrubRunCredentials(stateDir);
 

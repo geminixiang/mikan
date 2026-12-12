@@ -8,11 +8,12 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const KEY = "C123:1.000001";
 const REQUEST = "slack:C123:1.000001";

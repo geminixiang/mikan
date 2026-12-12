@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const evaluateWithJevMock = vi.fn();
 vi.mock("../harness/jev.js", async () => {
@@ -10,7 +11,7 @@ vi.mock("../harness/jev.js", async () => {
   return { ...actual, evaluateWithJev: (...args: unknown[]) => evaluateWithJevMock(...args) };
 });
 import type { MessagingEventHandler } from "../runtime/types.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { receiptProbe } from "./native-receipt-probe.js";
 import type { ConnectNativeSource } from "../adapters/types.js";

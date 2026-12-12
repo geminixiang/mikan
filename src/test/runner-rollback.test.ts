@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const mocks = vi.hoisted(() => ({
   constructSession: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock("../harness/mcp.js", async (importOriginal) => {
 import { createRunner } from "../harness/runner.js";
 import { MikanModels } from "../harness/models.js";
 import { SessionStore } from "../sessions/session-store.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { localExecution } from "./local-execution.js";
 
 let dir: string;

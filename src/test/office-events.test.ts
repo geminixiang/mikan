@@ -17,9 +17,10 @@ import type { NativeEvent } from "../adapters/types.js";
 import { OfficeEventStore, takeEventRegistration } from "../events/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { createEventTool } from "../harness/tools/event.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { callableTool } from "./tool-api.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 vi.mock("../observability/index.js", () => ({ reportUserFacingError: vi.fn() }));
 

@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { createWorkspace } from "../office/index.js";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { connectOfficeRecords } from "../office/scope.js";
@@ -14,6 +13,7 @@ import { EventScheduler } from "../events/scheduler.js";
 import { OfficeEventStore } from "../events/index.js";
 import type { ConnectNotices, ConversationMessage } from "../runtime/types.js";
 import { runtimeServices } from "./runtime-services.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 test("the scheduler runs its stored occurrence and replies through the original queue without an Edge-built turn", async ({
   onTestFinished,

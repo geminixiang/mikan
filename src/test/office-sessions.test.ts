@@ -14,9 +14,10 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { GenerationTask, ProviderDoc, defineExtension, hook } from "@earendil-works/pi-durable";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { SessionStore } from "../sessions/session-store.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;
 let office: Office;

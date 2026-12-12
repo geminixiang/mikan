@@ -12,9 +12,10 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { RunEventHub } from "../harness/run-events.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
 import { closeWebServer, startWebServer } from "../adapters/web/server.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { SessionStore } from "../sessions/session-store.js";
 import type { ConversationEvent, MessagingBot } from "../runtime/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let root: string;
 let server: Server | undefined;

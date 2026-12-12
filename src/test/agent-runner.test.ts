@@ -38,9 +38,10 @@ import { buildThreadSessionName } from "../runtime/thread-session-name.js";
 import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { OfficeEventStore } from "../events/index.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office, OfficeAddress } from "../office/types.js";
 import { localExecution } from "./local-execution.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;
 

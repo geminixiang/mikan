@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import { recordPlatformChannelKind } from "../office/projection.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const C123_OFFICE = officeKey(createOfficeAddress("slack", "C123"));
 

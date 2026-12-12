@@ -25,8 +25,9 @@ import {
 } from "../adapters/shared.js";
 import { appendOfficeLog } from "../office/log.js";
 import { formatToolArgs } from "../harness/tool-args.js";
-import { createOfficeAddress, createWorkspace, officeKey, sameOffice } from "../office/index.js";
+import { createOfficeAddress, officeKey, sameOffice } from "../office/index.js";
 import type { Office } from "../office/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const slack = createOfficeAddress("slack", "C123");
 

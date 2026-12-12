@@ -2,8 +2,8 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, relative } from "node:path";
 import { test, expect, onTestFinished } from "vitest";
-import { createWorkspace } from "../office/index.js";
 import { publishReceiptFiles } from "../office/receipt-files.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 test.each(["D1", "C1"])(
   "office %s exposes two same-name PDFs as distinct workspace copies",

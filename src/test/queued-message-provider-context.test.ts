@@ -13,10 +13,11 @@ import type {
   MessagingInfo,
 } from "../runtime/types.js";
 import { MikanModels } from "../harness/models.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { runtimeServices } from "./runtime-services.js";
 import { localRunnerFactory } from "./local-execution.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const BUSY_TEXT = "busy-queue e2e: run `sleep 10`, then reply with this token: QA_BUSY_TOKEN";
 const QUEUED_TEXT = "queue test: reply with this token directly: QA_QUEUED_TOKEN";

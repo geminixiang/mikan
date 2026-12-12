@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
 import * as log from "../log.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const OFFICE = createWorkspace({
   root: "/tmp/mikan-token-test",

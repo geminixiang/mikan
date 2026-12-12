@@ -7,9 +7,10 @@ import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatHistorySync, registerThreadSession } from "../sessions/chat-history-sync.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import type { ThreadRootMessage } from "../runtime/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let root: string;
 let office: Office;

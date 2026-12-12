@@ -11,9 +11,10 @@ import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
 import { createSandboxTools } from "../harness/tools/pi-tools.js";
 import { withSecretRedaction } from "../harness/tools/secret-redaction.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { SessionStore } from "../sessions/session-store.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;
 let secretBefore: string | undefined;

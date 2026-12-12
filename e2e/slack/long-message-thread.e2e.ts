@@ -5,11 +5,12 @@ import { describe, expect, it } from "vitest";
 import { SlackMessagingBot } from "../../src/adapters/slack/bot.js";
 import { createSlackResponder } from "../../src/adapters/slack/context.js";
 import type { SlackResponderBot } from "../../src/adapters/slack/types.js";
-import { createOfficeAddress, createWorkspace } from "../../src/office/index.js";
+import { createOfficeAddress } from "../../src/office/index.js";
 import type { MessagingEventHandler } from "../../src/runtime/types.js";
 import { assertBotTokenShape } from "./helpers/env.js";
 import { loadContextOrSkip } from "./helpers/client.js";
 import { fetchThreadMessages, postMessage } from "./helpers/slack.js";
+import { createWorkspace } from "../../src/test/workspace-fixture.js";
 
 const ctx = loadContextOrSkip();
 

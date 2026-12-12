@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { containerEngine } from "../sandbox/engine.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const ENGINE = containerEngine();
 const IMAGE = "docker.io/library/debian:trixie-slim";

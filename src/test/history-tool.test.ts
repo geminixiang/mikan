@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runHistory } from "../harness/tools/history.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import {
   SessionStore,
   earlierSessionKey,
   importOfficeSessions,
 } from "../sessions/session-store.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;
 let clock = 0;

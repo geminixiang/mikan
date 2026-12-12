@@ -7,7 +7,8 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { InMemoryDesktopTokenStore } from "../adapters/web/desktop/index.js";
 import { startWebServer } from "../adapters/web/server.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let server: Server | undefined;
 const sockets = new Set<Socket>();

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { MessagingEventHandler } from "../runtime/types.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { receiptProbe } from "./native-receipt-probe.js";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
@@ -22,6 +22,7 @@ import type {
   DiscordIncomingMessage,
   DiscordReadyClient,
 } from "../adapters/discord/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 function makeHandler(): MessagingEventHandler {
   return {

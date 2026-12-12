@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Collection, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createWorkspace } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type { DiscordClient } from "../adapters/discord/types.js";
@@ -16,6 +15,7 @@ import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 import type { TelegramClient } from "../adapters/telegram/types.js";
 import { MessagingEventQueue, MessagingIntakeTracker } from "../adapters/shared.js";
 import type { MessagingEventHandler } from "../runtime/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;

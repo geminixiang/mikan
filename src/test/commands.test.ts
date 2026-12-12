@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { MessagingBot, ConversationResponder } from "../runtime/types.js";
 import type { Person } from "../identity/types.js";
 import { identityFixture } from "./identity-fixture.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const people = identityFixture();
 import { MikanModels } from "../harness/models.js";
@@ -21,7 +22,7 @@ import { SessionViewCommandHandler } from "../adapters/commands/session-view.js"
 import { DesktopCommandHandler } from "../adapters/commands/desktop.js";
 import { OfficeDesktop } from "../sandbox/desktop.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import type {
   CommandContext,
   CommandHandler,

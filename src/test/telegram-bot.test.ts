@@ -18,7 +18,7 @@ import type { ConversationEvent, MessagingEventHandler } from "../runtime/types.
 import type { OfficeAddress } from "../office/types.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
-import { createOfficeAddress, createWorkspace, officeKey } from "../office/index.js";
+import { createOfficeAddress, officeKey } from "../office/index.js";
 import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { conversationIdOf } from "../sessions/session-key.js";
@@ -31,6 +31,7 @@ import {
   tappedSuggestedReplyOf,
 } from "../adapters/telegram/suggested-replies.js";
 import type { TelegramClient, TelegramUpdateHandler } from "../adapters/telegram/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const officeOf = (sessionKey: string) =>
   createOfficeAddress("telegram", conversationIdOf(sessionKey));

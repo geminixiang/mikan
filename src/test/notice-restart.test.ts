@@ -7,10 +7,10 @@ import { test, expect, onTestFinished, vi } from "vitest";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
-import { createWorkspace } from "../office/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { BackgroundJobs } from "../events/jobs.js";
 import { OfficeEventStore } from "../events/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "notice-reboot-"));
   const workspace = createWorkspace({ root: join(root, "ws"), stateDir: join(root, "state") });

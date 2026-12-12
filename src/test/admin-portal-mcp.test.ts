@@ -5,9 +5,10 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { findMcpPreset, listMcpPresets, materializeMcpPreset } from "../harness/mcp.js";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import { handleAdminRequest, InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import type { AdminServices } from "../adapters/web/admin/types.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const CONVERSATION_ID = "C-MCP";
 const ADDRESS = createOfficeAddress("slack", CONVERSATION_ID);

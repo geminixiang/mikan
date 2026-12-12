@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createOfficeAddress, createWorkspace } from "../../src/office/index.js";
+import { createOfficeAddress } from "../../src/office/index.js";
 import type { Office } from "../../src/office/types.js";
 import { SessionStore } from "../../src/sessions/session-store.js";
 import { loadContextOrSkip } from "./helpers/client.js";
@@ -15,6 +15,7 @@ import {
   sleep,
   waitForBotReply,
 } from "./helpers/slack.js";
+import { createWorkspace } from "../../src/test/workspace-fixture.js";
 
 const RESET_SUCCESS = "Conversation reset. Send a new message to start fresh.";
 const RESET_FAILURE = /Could not preserve memory|current conversation was not reset/i;

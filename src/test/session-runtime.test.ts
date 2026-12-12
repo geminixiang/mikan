@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai";
-import { createOfficeAddress, createWorkspace } from "../office/index.js";
+import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import type {
@@ -30,6 +30,7 @@ import { isCommandText } from "../adapters/commands/manifest.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import { runtimeServices } from "./runtime-services.js";
 import { localExecution, localRunnerFactory } from "./local-execution.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const testAddress = createOfficeAddress("slack", "C123");
 

@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { officeDir } from "../office/index.js";
-import { createOfficeAddress, createWorkspace, OfficeRegistry } from "../office/index.js";
+import { createOfficeAddress, OfficeRegistry } from "../office/index.js";
+import { createWorkspace, writableRegistry } from "./workspace-fixture.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -53,7 +54,7 @@ describe("OfficeRegistry", () => {
     utimesSync(lockDir, old, old);
 
     expect(() =>
-      new OfficeRegistry(fixture.stateDir, { lockTimeoutMs: 50 }).recordOffice(
+      writableRegistry(fixture.stateDir, { lockTimeoutMs: 50 }).recordOffice(
         createOfficeAddress("slack", "C123"),
       ),
     ).toThrow(/Timed out acquiring office registry lock/);
@@ -62,22 +63,22 @@ describe("OfficeRegistry", () => {
 
   test("failed writes leave memory and disk unchanged", () => {
     const fixture = makeFixture();
-    const registry = new OfficeRegistry(fixture.stateDir);
+    const registry = writableRegistry(fixture.stateDir);
     const before = registry.getOffices();
     const failing = new OfficeRegistry(fixture.stateDir, {
-      writeState: throwRegistryWriteFailure,
+      write: throwRegistryWriteFailure,
     });
 
     expect(() => failing.recordOffice(createOfficeAddress("slack", "C123"))).toThrow(
       /injected registry write failure/,
     );
     expect(failing.getOffices()).toEqual(before);
-    expect(new OfficeRegistry(fixture.stateDir).getOffices()).toEqual(before);
+    expect(writableRegistry(fixture.stateDir).getOffices()).toEqual(before);
   });
 
   test("records offices idempotently and separates platforms sharing a raw id", () => {
     const fixture = makeFixture();
-    const registry = new OfficeRegistry(fixture.stateDir);
+    const registry = writableRegistry(fixture.stateDir);
     const discord = createOfficeAddress("discord", "900100");
     const telegram = createOfficeAddress("telegram", "900100");
 
@@ -87,7 +88,7 @@ describe("OfficeRegistry", () => {
 
     expect(again).toEqual(first);
     expect(registry.getOffices()).toHaveLength(2);
-    const reloaded = new OfficeRegistry(fixture.stateDir);
+    const reloaded = writableRegistry(fixture.stateDir);
     expect(
       reloaded
         .getOffices()
@@ -98,29 +99,29 @@ describe("OfficeRegistry", () => {
 
   test("rejects a registry file with duplicate office records", () => {
     const fixture = makeFixture();
-    new OfficeRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C123"));
+    writableRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C123"));
     const path = join(fixture.stateDir, "office-registry.json");
     const state = JSON.parse(readFileSync(path, "utf-8")) as { offices: unknown[] };
     state.offices.push(state.offices[0]);
     writeFileSync(path, JSON.stringify(state));
 
-    expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/Duplicate office record/);
+    expect(() => writableRegistry(fixture.stateDir)).toThrow(/Duplicate office record/);
   });
 
   test("a registry writable by other users cannot authorize recovery", () => {
     const fixture = makeFixture();
-    new OfficeRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C1"));
+    writableRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C1"));
     chmodSync(join(fixture.stateDir, "office-registry.json"), 0o666);
-    expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/registry/i);
+    expect(() => writableRegistry(fixture.stateDir)).toThrow(/registry/i);
   });
   test("rejects a truncated (torn) registry file instead of starting empty", () => {
     const fixture = makeFixture();
-    new OfficeRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C123"));
+    writableRegistry(fixture.stateDir).recordOffice(createOfficeAddress("slack", "C123"));
     const path = join(fixture.stateDir, "office-registry.json");
     const raw = readFileSync(path, "utf-8");
     writeFileSync(path, raw.slice(0, raw.length / 2));
 
-    expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/Invalid office registry JSON/);
+    expect(() => writableRegistry(fixture.stateDir)).toThrow(/Invalid office registry JSON/);
   });
 
   test("rejects unknown registry versions and malformed shapes", () => {
@@ -128,10 +129,10 @@ describe("OfficeRegistry", () => {
     const path = join(fixture.stateDir, "office-registry.json");
 
     writeFileSync(path, JSON.stringify({ version: 2, offices: [] }));
-    expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/Invalid office registry at/);
+    expect(() => writableRegistry(fixture.stateDir)).toThrow(/Invalid office registry at/);
 
     writeFileSync(path, JSON.stringify({ version: 1, offices: "slack" }));
-    expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/Invalid office registry at/);
+    expect(() => writableRegistry(fixture.stateDir)).toThrow(/Invalid office registry at/);
 
     writeFileSync(
       path,
@@ -140,7 +141,7 @@ describe("OfficeRegistry", () => {
         offices: [{ platform: "matrix", conversationId: "C1", recordedAt: "2026-01-01" }],
       }),
     );
-    expect(() => new OfficeRegistry(fixture.stateDir)).toThrow(/Unsupported platform/);
+    expect(() => writableRegistry(fixture.stateDir)).toThrow(/Unsupported platform/);
   });
 
   test("ignores fields that only prerelease registries wrote", () => {
@@ -156,7 +157,7 @@ describe("OfficeRegistry", () => {
       }),
     );
 
-    expect(new OfficeRegistry(fixture.stateDir).getOffices()).toEqual([office]);
+    expect(writableRegistry(fixture.stateDir).getOffices()).toEqual([office]);
   });
 
   describe("office.ensure()", () => {
@@ -173,7 +174,7 @@ describe("OfficeRegistry", () => {
       expect(dir).toBe(officeDir(fixture.workspaceRoot, office.address));
       expect(existsSync(dir)).toBe(true);
       expect(office.ensure()).toBe(dir);
-      const registry = new OfficeRegistry(fixture.stateDir);
+      const registry = writableRegistry(fixture.stateDir);
       expect(registry.getOffices()).toContainEqual(
         expect.objectContaining({ platform: "slack", conversationId: "C900" }),
       );

@@ -16,10 +16,10 @@ import { createIdentity } from "../identity/index.js";
 import { identityFixture } from "./identity-fixture.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
-import { createWorkspace } from "../office/index.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 let root: string;
 const receipt = Object.freeze({
