@@ -1,4 +1,5 @@
 import { inspect } from "node:util";
+export class CanaryFailure extends Error {}
 export interface Seed {
   label: string;
   base64: string;
@@ -59,12 +60,12 @@ export function assertClean(seeds: readonly Seed[], records: readonly Capture[])
             check(item, `${path}[${i}]`);
           }
         }
-        throw Error(`${s.label}: ${sink}: ${path}`);
+        throw new CanaryFailure(`${s.label}: ${sink}: ${path}`);
       };
       check(value, "$");
     }
   }
 }
 export function requireWitness(condition: unknown, label: string): asserts condition {
-  if (!condition) throw Error(`missing witness: ${label}`);
+  if (!condition) throw new CanaryFailure(`missing witness: ${label}`);
 }

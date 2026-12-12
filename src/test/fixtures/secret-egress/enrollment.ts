@@ -1,0 +1,288 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import {
+  createModels,
+  fauxProvider,
+  fauxAssistantMessage,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
+import { defineExtension } from "@earendil-works/pi-durable";
+import { startWebServer } from "../../../adapters/web/server.js";
+import { mountPersonalVault } from "../../../vault/personal-kernel.js";
+import { openInstallationSigningKey } from "../../../vault/signing-key.js";
+import { personalReceiptRouter } from "../../../runtime/personal-receipt-router.js";
+import { createIdentity } from "../../../identity/index.js";
+import { connectNativeReceipts } from "../../../adapters/native-receipts.js";
+import { SessionStore, personalToolInvocations } from "../../../sessions/session-store.js";
+import { personalActionKernel } from "../../../runtime/live-receipts.js";
+import { enrollmentNoticeDelivery } from "../../../runtime/reply-outbox.js";
+import { createWorkspace } from "../../workspace-fixture.js";
+import { privateReceiptFixture } from "../vault-private-receipt.js";
+import {
+  fixtureJournalFiles,
+  openConnectorFixture,
+  endpoint,
+  ownerA,
+} from "../open-connector/dispatch.js";
+import { requireWitness, seed, type Seed } from "./oracle.js";
+export async function enrollmentFlow(root: string, seeds: Seed[]) {
+  const stateDir = mkdtempSync(join(root, "vault-"));
+  const key = randomBytes(32);
+  seeds.push(seed("signing-key", key));
+  writeFileSync(join(stateDir, "installation-signing.key"), key, { mode: 0o600 });
+  const signing = openInstallationSigningKey(stateDir);
+  requireWitness(Buffer.from(signing.key).equals(key), "signing-key opened");
+  const secret = (name: string, prefix: string) => {
+    const value = prefix + randomUUID();
+    seeds.push(seed(name, value));
+    return value;
+  };
+  const admin = secret("oc-admin", "admin_"),
+    apiKey = secret("provider-api-key", "sk-"),
+    request = secret("oauth-request", "req-"),
+    state = secret("oauth-state", "state-");
+  const authorization = `https://issuer.example.com/authorize?state=${state}`;
+  seeds.push(seed("authorization-url", authorization));
+  let bearer = "",
+    matchedBearer = false,
+    removed = false,
+    malformed = false,
+    echoKey = false,
+    receivedKey = false,
+    now = Date.now();
+  const oc = openConnectorFixture(true, {
+    admin,
+    nextBearer: () => (bearer = secret("oc-runtime", "oct_")),
+  });
+  const issuer: typeof fetch = async (input, init) => {
+    const req = new Request(input, init),
+      path = new URL(req.url).pathname;
+    if (path.startsWith("/v1/") || path.startsWith("/api/"))
+      requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "issuer-admin");
+    const data = (d: object) => Response.json({ success: true, data: d });
+    if (path === "/v1/connections/sentry/connect")
+      return data(
+        malformed
+          ? { status: state }
+          : {
+              connectionRequestId: request,
+              status: "initiated",
+              authorizationUrl: authorization,
+              expiresAt: new Date(now + 600000).toISOString(),
+            },
+      );
+    if (path === `/v1/connection-requests/${request}`)
+      return data({
+        connectionRequestId: request,
+        status: "connected",
+        appId: ownerA.id,
+        service: "sentry",
+      });
+    const detail = (service: string) => ({
+      id: ownerA.id,
+      alias: ownerA.alias,
+      service,
+      status: "active",
+      authType: service === "sentry" ? "oauth2" : "api_key",
+      providerAccountId: "owner@example.com",
+    });
+    if (path === `/v1/connections/by-id/${ownerA.id}`) return data(detail("sentry"));
+    if (path === "/v1/connections/openai/connect/api-key") {
+      const body: unknown = await req.json();
+      receivedKey =
+        !!body && typeof body === "object" && "apiKey" in body && body.apiKey === apiKey;
+      if (echoKey) throw Error(`issuer refused ${apiKey}`, { cause: Error(admin) });
+      return data(detail("openai"));
+    }
+    if (path === "/mcp" && bearer && req.headers.get("authorization") === `Bearer ${bearer}`)
+      matchedBearer = true;
+    const response = await oc.fetch(input, init);
+    if (req.method === "DELETE" && response.ok) removed = true;
+    return response;
+  };
+  const receipt = await privateReceiptFixture(mkdtempSync(join(root, "receipt-"))),
+    actions = personalActionKernel(receipt.journal, personalToolInvocations());
+  let kernel!: Awaited<ReturnType<typeof mountPersonalVault>>;
+  const server = startWebServer({
+    host: "127.0.0.1",
+    port: 0,
+    enrollmentPage: (req) => kernel.handlePage(req),
+  });
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const notices: string[] = [];
+  try {
+    const submit = await connectNativeReceipts(
+      async (source) => {
+        const identity = createIdentity({
+          evidence: source.evidence,
+          hostRecords: receipt.journal.facts,
+          clock: () => now,
+        });
+        const router = personalReceiptRouter({
+          ...identity,
+          source,
+          journal: receipt.journal,
+          queue: () => {
+            throw Error("unexpected queue");
+          },
+          consume: async () => undefined,
+        });
+        kernel = await mountPersonalVault({
+          ...actions,
+          ...router,
+          stateDir,
+          signingKey: signing.key,
+          adminToken: admin,
+          endpoint,
+          fetch: issuer,
+          journalFiles: fixtureJournalFiles(stateDir),
+          clock: () => now,
+          pageOrigin: origin,
+          connectNotices: enrollmentNoticeDelivery([
+            {
+              platform: "slack",
+              installation: "acme",
+              locate: async () => ({
+                peer: "one",
+                reply: async (text) => {
+                  notices.push(text);
+                },
+              }),
+            },
+          ]),
+        });
+        await router.start();
+      },
+      { platform: "slack", installation: "acme", locate: async () => undefined },
+    );
+    let seq = 0;
+    async function link(family: string, expectDenial = false) {
+      let reply = "";
+      await submit(
+        {
+          installation: "acme",
+          user: "one",
+          office: { platform: "slack", conversationId: "dm-one" },
+          kind: "direct",
+          origin: "own_message",
+          peer: "one",
+          occurrence: `enroll-${++seq}`,
+        },
+        {
+          text: `/login ${family}`,
+          thread: null,
+          materialize: async () => [],
+          reply: async (text) => {
+            reply = text;
+          },
+        },
+      );
+      if (expectDenial) {
+        requireWitness(!reply, "malformed OAuth denied");
+        return reply;
+      }
+      requireWitness(
+        reply.startsWith(origin + "/enroll/"),
+        `enroll-private-reply-${family}-${seq}`,
+      );
+      seeds.push(seed("enroll-link", new URL(reply).pathname.slice(8)));
+      return reply;
+    }
+    const post = (url: string, body = "", caller = origin) =>
+      fetch(url, {
+        method: "POST",
+        redirect: "manual",
+        headers: { origin: caller, "content-type": "application/x-www-form-urlencoded" },
+        body,
+      });
+    const oauth = await link("sentry");
+    requireWitness(
+      (await (await fetch(oauth)).text()).includes("Connect your account"),
+      "oauth-form",
+    );
+    requireWitness((await post(oauth, "", "https://wrong.example")).status === 403, "wrong-origin");
+    const redirect = await post(oauth);
+    requireWitness(redirect.headers.get("location") === authorization, "oauth-redirect");
+    const providerRequest = new Request(redirect.headers.get("location")!);
+    requireWitness(
+      new URL(providerRequest.url).searchParams.get("state") === state,
+      "issuer-state",
+    );
+    now += 2100;
+    await kernel.poll();
+    requireWitness(
+      notices.some((t) => t.includes("owner@example.com")),
+      "oauth-linked-identity",
+    );
+    requireWitness((await post(oauth)).status === 404, "replayed-page");
+    const work = receipt.actual;
+    const office = createWorkspace({
+      root: join(root, "oc-workspace"),
+      stateDir: join(root, "oc-office"),
+    }).office({ platform: "slack", conversationId: "dm-one" });
+    const store = await SessionStore.open(office, "dm-one");
+    try {
+      const faux = fauxProvider(),
+        models = createModels();
+      models.setProvider(faux.provider);
+      const { registry, conversation } = await store.bindHarness({ models });
+      const tool = actions
+        .tools(work)
+        .find((t) => t.name === "personal_sentry_list_organization_integrations");
+      requireWitness(tool, "bound OC action");
+      const extension = defineExtension({ name: "egress", tools: [tool] });
+      registry.install(extension);
+      await conversation.configure(
+        { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools: [tool] },
+        context,
+      );
+      requireWitness(work.attachEngine(store.getSessionId(), conversation.id), "Pi invocation");
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall(tool.name, { organizationIdOrSlug: "acme" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("done"),
+      ]);
+      await (
+        await conversation.submit(
+          { type: "input", requestId: work.workId, content: "run" },
+          context,
+        )
+      ).wait(context);
+      requireWitness(
+        matchedBearer && oc.dispatches.includes(ownerA.principal),
+        "OC bearer dispatch",
+      );
+    } finally {
+      await store.close();
+    }
+    const api = await link("openai");
+    requireWitness((await (await fetch(api)).text()).includes('type="password"'), "api-key form");
+    requireWitness(
+      (await post(api, new URLSearchParams({ apiKey }).toString())).ok && receivedKey,
+      "exact provider key",
+    );
+    requireWitness(notices.length >= 2, "API key linked notice");
+    echoKey = true;
+    requireWitness(
+      !(await post(await link("openai"), new URLSearchParams({ apiKey }).toString())).ok,
+      "issuer echoed key failure",
+    );
+    malformed = true;
+    await link("sentry", true);
+    const expired = await link("openai");
+    now += 600001;
+    requireWitness((await fetch(expired)).status === 410, "expired page");
+  } finally {
+    await kernel?.close();
+    await receipt.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  requireWitness(removed, "OC bearer revoked");
+}

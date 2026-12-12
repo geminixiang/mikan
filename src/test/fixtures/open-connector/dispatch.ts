@@ -53,7 +53,10 @@ function matches(pattern: string, action: string): boolean {
   return pattern.endsWith(".*") ? action.startsWith(pattern.slice(0, -1)) : action === pattern;
 }
 
-export function openConnectorFixture(independentAuth = true) {
+export function openConnectorFixture(
+  independentAuth = true,
+  credentials?: { admin: string; nextBearer(): string },
+) {
   let count = 0;
   const accounts = [ownerA, ownerB];
   const settings: { independentAuth: boolean; output?: unknown } = { independentAuth };
@@ -61,7 +64,7 @@ export function openConnectorFixture(independentAuth = true) {
   const dispatches: string[] = [];
   const mint = (policy: Policy) => {
     const id = `token-${++count}`;
-    const token = `oct_runtime-canary-${count}`;
+    const token = credentials?.nextBearer() ?? `oct_runtime-canary-${count}`;
     const record = {
       allowedConnections: [],
       allowedActions: [],
@@ -80,7 +83,7 @@ export function openConnectorFixture(independentAuth = true) {
     const { pathname } = new URL(request.url);
     const bearer = request.headers.get("authorization")?.slice("Bearer ".length) ?? "";
     if (pathname.startsWith("/api/")) {
-      if (bearer !== adminToken) return new Response(null, { status: 401 });
+      if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
       if (pathname === "/api/runtime-tokens" && request.method === "POST") {
         return Response.json(mint((await request.json()) as Policy), { status: 201 });
       }
