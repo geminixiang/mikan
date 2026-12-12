@@ -7,7 +7,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="登入與憑證" icon="lock">
-    `/login`: 在 DM 查看個人帳號服務。
+    `/login`: 在 DM 查看個人帳號連結方式。
   </Card>
   <Card title="工作階段" icon="open-book">
     `session` 會開啟目前的工作階段檢視器；`/new` 會重設目前的 DM 工作階段，同時保留舊檔案供檢查。
@@ -21,7 +21,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 | 指令                                               | 用途與範圍                                                                                                              |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `/login` / `/pi-login`                             | 在 DM 查看個人帳號服務。                                                                                                |
+| `/login` / `/pi-login`                             | 在 DM 查看個人帳號連結方式。                                                                                            |
 | `session` / `/session` / `/pi-session`             | 開啟目前的工作階段檢視器。僅限 DM。                                                                                     |
 | `/desktop` / `/pi-desktop`                         | 私下取得這個對話桌面的 24 小時連結：查看或操作 sandbox 的桌面、開終端機。需要 `oci:*`。                                 |
 | `/new` / `/pi-new`                                 | 重設目前工作階段。僅限 DM。                                                                                             |
@@ -46,7 +46,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 ## 憑證指令
 
-在 DM 用 `/login` 查看服務、`/login <service>` 連結帳號、`/login forget <service>` 解除連結。個人帳號無法使用時，`/login` 會直接說明。詳見[個人帳號](/zh-tw/sandbox/vault/)。
+在 Slack 的 DM 用 `/pi-login` 看登入用法、`/pi-login <service>` 連結帳號、`/pi-login forget <service>` 解除連結。Discord 的原生指令是 `/login`。在 Slack 或 Discord 的頻道執行登入指令，只會私下提醒你改用 DM，不會啟動工作。見 [2.0 個人工作空間與常見問題](/zh-tw/personal-space/)
 
 ## Web portals
 
