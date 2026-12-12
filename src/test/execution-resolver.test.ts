@@ -59,7 +59,8 @@ describe("ActorExecutionResolver", () => {
           projection,
         }),
     );
-    expect(decision.projection.mounts.some((mount) => mount.source === workspaceDir)).toBe(false);
+    expect(decision.projection).not.toHaveProperty("mounts");
+    expect(JSON.stringify(decision.projection)).not.toContain(workspaceDir);
   });
 
   test("fails closed when conversation settings are malformed", async () => {
