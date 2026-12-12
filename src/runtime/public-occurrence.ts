@@ -99,6 +99,7 @@ type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
   readonly slackDelivery?: string;
   readonly stagedAttachments: boolean;
+  readonly fileOnly: boolean;
   admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
   githubIssue?: object;
@@ -191,7 +192,7 @@ function admittedViewer(
   address: Message["address"],
   sessionKey: string,
 ) {
-  if (facts.type === "session_view") return undefined;
+  if (facts.type === "session_view" || facts.verifiedSlackFileShare) return undefined;
   return Object.freeze({
     address: Object.freeze({ ...address }),
     sessionKey,
@@ -227,19 +228,13 @@ function slackDelivery(facts: DispatchAdmission["facts"]) {
     ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
     : undefined;
 }
-async function dispatchAdmitted({
-  actual,
-  facts,
-  sessionKey,
-  reset,
-  turn,
-  dispatch,
-  requestId,
-  stagedAttachments,
-}: DispatchAdmission) {
+async function dispatchAdmitted(admission: DispatchAdmission) {
+  const { actual, facts, sessionKey, reset, turn, dispatch, requestId, stagedAttachments } =
+    admission;
   const { address } = turn.context;
   const { kind, type, thread } = facts;
-  if (!reset) return type === "session_view" ? undefined : dispatch(turn);
+  if (!reset)
+    return type === "session_view" || facts.verifiedSlackFileShare ? undefined : dispatch(turn);
   if (!actual || typeof actual !== "object") return;
   const instruction =
     facts.nativeHumanInput && facts.actor && type !== "session_view"
@@ -303,6 +298,7 @@ async function dispatchAdmitted({
       });
       admissions.set(message, {
         stagedAttachments,
+        fileOnly: facts.verifiedSlackFileShare === true,
         slackDelivery: slackDelivery(facts),
         admitsLinkCommand: linkCommandAdmission(facts, turn.event),
         projection: message.projection,
@@ -338,13 +334,15 @@ async function claimAndMaterialize(
   failure?: PublicFailure,
 ) {
   const { kind, platform, type, actor } = facts;
+  const humanFiles =
+    facts.nativeHumanInput || (platform === "slack" && facts.verifiedSlackFileShare);
   const admitted = claim(
     deliveryId,
     platform === "slack" && facts.nativeId === facts.occurrence
       ? { key: sessionKey, user: actor, action: type === "slack_action" }
       : undefined,
     kind === "shared" &&
-      facts.nativeHumanInput &&
+      humanFiles &&
       facts.hasAttachments &&
       ["message", "mention"].includes(type) &&
       ["telegram", "slack", "discord"].includes(platform)
@@ -365,7 +363,7 @@ async function claimAndMaterialize(
   }
   const staging = typeof admitted === "function" ? admitted : undefined;
   if (staging && !staging(files ? "dispatching" : "failed")) return;
-  if (!files && facts.nativeHumanInput)
+  if (!files && humanFiles)
     await failure?.(
       facts,
       typeof admitted === "function" ? undefined : incompleteAttachmentNotice,
@@ -412,7 +410,8 @@ export function bindPublicRun<H>(
       const { files, staging } = batch;
       let accepted = false;
       try {
-        if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
+        if (!facts.verifiedSlackFileShare && text.trim() === "/new")
+          return resetPublicSession({ actual, facts, sessionKey, reset });
         const attachments = files.map(({ name, workspaceFile }) => ({
           name,
           workspaceFile,

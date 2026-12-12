@@ -50,6 +50,7 @@ interface HistoryListing {
 }
 interface LiveIntakeMessage {
   control?: true;
+  verifiedSlackFileShare?: true;
   interaction?: Readonly<Record<string, unknown>>;
   date?: string;
   directPeer?: string;

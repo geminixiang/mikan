@@ -82,7 +82,8 @@ function decodeStored(stored: StoredCause): StoredShape | undefined {
 function isOwnDM(found: EdgeFacts): boolean {
   return (
     found.kind === "direct" &&
-    found.origin === "own_message" &&
+    (found.origin === "own_message" ||
+      (found.origin === "human_file" && found.office.platform === "slack")) &&
     found.peer !== null &&
     found.peer === found.user
   );

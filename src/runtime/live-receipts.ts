@@ -32,11 +32,25 @@ export function verifiedComputerAdmission(journal: Journal, projection: object) 
 interface CurrentEngineInvocation {
   onInvocationEnd(close: () => Promise<void>): void;
   currentOccurrence(): object | undefined;
-  proof(): Promise<
+  proof(
+    signal?: AbortSignal,
+  ): Promise<
     { occurrence: object; workId: string; instance: string; conversation: number } | undefined
   >;
 }
+function untilAbort<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort!: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+  return Promise.race([result, interrupted]).finally(() =>
+    signal.removeEventListener("abort", abort),
+  );
+}
 interface VerifiedSelectionWork {
+  signal?: AbortSignal;
   work: object;
   owner: Person;
   office: string;
@@ -55,10 +69,11 @@ export function privateReceiptSelections<Result>(
       if (consume) throw new Error("Private selection already installed");
       consume = receiver;
     },
-    async select(run: ReceiptRun) {
+    async select(run: ReceiptRun, signal?: AbortSignal) {
       const receipt = issued.get(run);
-      if (!consume || !receipt || receipt.journal !== journal || !run.current()) return empty;
-      const proof = await engine.proof();
+      if (signal?.aborted || !consume || !receipt || receipt.journal !== journal || !run.current())
+        return empty;
+      const proof = await engine.proof(signal);
       if (
         !proof ||
         !run.current() ||
@@ -67,18 +82,20 @@ export function privateReceiptSelections<Result>(
       )
         return empty;
       const current = () =>
+        !signal?.aborted &&
         issued.get(run) === receipt &&
         engine.currentOccurrence() === proof.occurrence &&
         run.engineMatches(proof.instance, proof.conversation);
       if (!current()) return empty;
       return consume(
         Object.freeze({
+          signal,
           work: run,
           owner: run.owner,
           office: run.conversationId,
           current,
           async ownsInvocation() {
-            const actual = await engine.proof();
+            const actual = await engine.proof(signal);
             return (
               !!actual &&
               current() &&
@@ -94,7 +111,14 @@ export function privateReceiptSelections<Result>(
               receipt.cleanup.delete(close);
             };
             receipt.cleanup.add(close);
-            engine.onInvocationEnd(close);
+            engine.onInvocationEnd(
+              signal
+                ? () =>
+                    untilAbort(close(), signal).catch((error: unknown) => {
+                      if (!signal.aborted || error !== signal.reason) throw error;
+                    })
+                : close,
+            );
           },
         }),
       );
@@ -139,7 +163,10 @@ interface SelectedActions {
   boundActions: readonly {
     label: string;
     grantGeneration: string;
-    invoke(effect: object): Promise<{
+    invoke(
+      effect: object,
+      signal?: AbortSignal,
+    ): Promise<{
       outcome: string;
       text: string;
       reason?: "blocked" | "stale" | "invalid";
@@ -325,6 +352,25 @@ function effectClaims(effects: WeakMap<object, PersonalEffect>) {
     },
   };
 }
+function matchesReceiptProof(
+  run: ReceiptRun,
+  occurrence: object | undefined,
+  proof: Awaited<ReturnType<CurrentEngineInvocation["proof"]>>,
+) {
+  return (
+    occurrence &&
+    proof?.occurrence === occurrence &&
+    proof.workId === run.workId &&
+    run.engineMatches(proof.instance, proof.conversation)
+  );
+}
+function personalActionDeadline(caller?: AbortSignal) {
+  const budget = 30_000;
+  const expires = performance.now() + budget;
+  const timeout = AbortSignal.timeout(budget);
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+  return { signal, inTime: () => !signal.aborted && performance.now() < expires };
+}
 export function personalActionKernel(
   journal: Journal,
   engine: PersonalInvocation,
@@ -346,7 +392,8 @@ export function personalActionKernel(
               name: "personal_" + id.replaceAll(".", "_"),
               description: "description" in parameters ? parameters.description : id,
               parameters,
-              execute: async (args, _api, { abortSignal: signal }) => {
+              execute: async (args, _api, { abortSignal: caller }) => {
+                const { signal, inTime } = personalActionDeadline(caller);
                 const input = canonicalActionInput(id, args);
                 const occurrence = engine.currentOccurrence(),
                   task = engine.currentTask();
@@ -355,16 +402,9 @@ export function personalActionKernel(
                   run.current() &&
                   engine.currentOccurrence() === occurrence &&
                   engine.currentTask() === task;
-                const current = () => active() && !signal?.aborted;
-                const proof = await engine.proof();
-                if (
-                  !occurrence ||
-                  task === undefined ||
-                  !active() ||
-                  proof?.occurrence !== occurrence ||
-                  proof.workId !== run.workId ||
-                  !run.engineMatches(proof.instance, proof.conversation)
-                )
+                const current = () => active() && inTime();
+                const proof = await untilAbort(engine.proof(signal), signal).catch(() => undefined);
+                if (task === undefined || !active() || !matchesReceiptProof(run, occurrence, proof))
                   return personalOutput("Personal action unavailable");
                 const fail = (reason: FailureReason) =>
                   recordFailure(admission.work, reason, active());
@@ -372,7 +412,9 @@ export function personalActionKernel(
                 if (terminal) return terminal;
                 if (!current()) return fail("stale");
                 if (!input) return fail("invalid");
-                const selected = await selections.select(run).catch(() => undefined);
+                const selected = await untilAbort(selections.select(run, signal), signal).catch(
+                  () => undefined,
+                );
                 const concurrentFailure = terminalPersonalOutput(admission.work);
                 if (concurrentFailure) return concurrentFailure;
                 if (!current()) return fail("stale");
@@ -401,7 +443,7 @@ export function personalActionKernel(
                   claim: receipt.claim,
                 });
                 try {
-                  const result = await action.invoke(effect);
+                  const result = await untilAbort(action.invoke(effect, signal), signal);
                   if (result.outcome === "denied" && active()) {
                     const reason = result.reason ?? "blocked";
                     receipt.refuse(reason);
@@ -463,7 +505,9 @@ async function consumeReceipt({
               )?.peer === owner.user,
           })
         : undefined;
+    let consuming = true;
     const run: ReceiptRun = Object.freeze({
+      fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
       chat: scope.chat,
       sessionStorage: scope.sessionStorage,
@@ -487,7 +531,7 @@ async function consumeReceipt({
       sessionInstanceId: work.anchor.sessionInstanceId,
       current: work.current,
       forkPoint() {
-        if (arguments.length || !issued.has(run) || !work.current()) return undefined;
+        if (arguments.length || !consuming || !work.current()) return undefined;
         scope.officeView();
         return work.forkPoint();
       },
@@ -514,10 +558,11 @@ async function consumeReceipt({
       engineMatches: work.engineMatches,
     });
     const cleanup = new Set<() => Promise<void>>();
-    issued.set(run, { journal, work, cleanup });
+    if (!work.anchor.fileInputOnly) issued.set(run, { journal, work, cleanup });
     try {
       return await consume(input, run);
     } finally {
+      consuming = false;
       if (projection) computerAdmissions.delete(projection);
       issued.delete(run);
       await Promise.all([...cleanup].map((fn) => fn()));
@@ -637,7 +682,13 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
     if (
       !delivery ||
       receipt?.kind !== "direct" ||
-      (receipt.origin !== "own_message" && receipt.origin !== "owner_action") ||
+      (receipt.origin !== "own_message" &&
+        receipt.origin !== "owner_action" &&
+        !(
+          receipt.origin === "human_file" &&
+          receipt.office.platform === "slack" &&
+          delivery.hasAttachments
+        )) ||
       !receipt.peer ||
       receipt.peer !== receipt.user
     )
@@ -679,6 +730,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
     pending.add(occurrence);
     try {
       const anchor = {
+        ...(receipt.origin === "human_file" ? { fileInputOnly: true as const } : {}),
         platform: receipt.office.platform,
         privateOfficeId: receipt.office.conversationId,
         installation: receipt.installation,

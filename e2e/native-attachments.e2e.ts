@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { randomInt, randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ import { DockerContainerManager } from "../src/sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../src/sandbox/workspace-launch.js";
 import { installSessionStorage } from "../src/sessions/session-store.js";
 import { publicOccurrenceFixture } from "../src/test/fixtures/public-occurrence.js";
-import { runTestEngine } from "../src/test/fixtures/test-engine.js";
+const runEngine = promisify(execFile);
 import { runtimeServices } from "../src/test/runtime-services.js";
 import { TEST_CONTEXT } from "../src/test/tool-api.js";
 import { createWorkspace } from "../src/test/workspace-fixture.js";
@@ -169,7 +170,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       const manager = new DockerContainerManager(image, {
         execFileImpl: (file, args) => {
           if (args[0] === "pull") throw Error("Requires a cached sandbox image");
-          return runTestEngine(file, args);
+          return runEngine(file, args);
         },
       });
       execFileSync(manager.engine, ["image", "inspect", image], { stdio: "ignore" });

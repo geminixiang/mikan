@@ -38,5 +38,9 @@ export function canonicalActionInput(action: string, input: unknown): ActionInpu
       result[name] = items;
     } else return undefined;
   }
-  return Check(schema, result) ? result : undefined;
+  for (const [field, rule] of Object.entries(schema.properties)) {
+    if ("default" in rule && !Object.hasOwn(result, field)) result[field] = rule.default;
+  }
+  if (!Check(schema, result)) return undefined;
+  return Object.fromEntries(Object.entries(result).toSorted(([a], [b]) => a.localeCompare(b)));
 }

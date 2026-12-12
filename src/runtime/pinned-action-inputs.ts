@@ -84,23 +84,21 @@ export const pinnedActionInputs = {
       organizationIdOrSlug: {
         type: "string",
         minLength: 1,
-        description:
-          "The Sentry organization id or slug whose installed integrations should be listed.",
+        pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,62}$",
+        description: "Sentry organization id or slug.",
       },
       providerKey: {
         type: "string",
         minLength: 1,
+        pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,62}$",
         description: "Optional provider key filter such as slack, github, or jira.",
-      },
-      includeConfig: {
-        type: "boolean",
-        description: "Whether to ask Sentry to include expanded third-party configuration details.",
       },
       features: {
         type: "array",
+        maxItems: 16,
         items: {
           type: "string",
-          minLength: 1,
+          pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,62}$",
         },
         description: "Optional provider feature filters such as alert-rule or issue-sync.",
       },
@@ -111,12 +109,7 @@ export const pinnedActionInputs = {
   },
   "gmail.get_profile": {
     type: "object",
-    properties: {
-      userId: {
-        type: "string",
-        description: "Gmail user ID. Omit to use the connected mailbox.",
-      },
-    },
+    properties: {},
     additionalProperties: false,
     description: "The input payload for this action.",
   },
@@ -126,28 +119,9 @@ export const pinnedActionInputs = {
       maxResults: {
         type: "integer",
         minimum: 1,
-        maximum: 250,
+        maximum: 50,
+        default: 50,
         description: "Maximum calendar list entries to return.",
-      },
-      pageToken: {
-        type: "string",
-        description: "Page token.",
-      },
-      syncToken: {
-        type: "string",
-        description: "Incremental sync token.",
-      },
-      showHidden: {
-        type: "boolean",
-        description: "Include hidden calendars.",
-      },
-      showDeleted: {
-        type: "boolean",
-        description: "Include deleted calendars.",
-      },
-      minAccessRole: {
-        type: "string",
-        description: "Minimum access role.",
       },
     },
     additionalProperties: false,
@@ -159,22 +133,15 @@ export const pinnedActionInputs = {
     properties: {
       q: {
         type: "string",
+        maxLength: 256,
         description: "A query string to filter the shared drives.",
       },
       pageSize: {
         type: "integer",
         minimum: 1,
-        maximum: 100,
-        description: "The maximum number of shared drives to return per page (1–100).",
-      },
-      pageToken: {
-        type: "string",
-        minLength: 1,
-        description: "The token for continuing a previous list request on the next page.",
-      },
-      useDomainAdminAccess: {
-        type: "boolean",
-        description: "Issue the request as a domain administrator.",
+        maximum: 50,
+        default: 50,
+        description: "Maximum shared drives to return.",
       },
     },
     additionalProperties: false,
@@ -185,12 +152,9 @@ export const pinnedActionInputs = {
       maxResults: {
         type: "integer",
         minimum: 1,
-        description: "The maximum number of results to return.",
-      },
-      pageToken: {
-        type: "string",
-        minLength: 1,
-        description: "The opaque page token returned by a previous BigQuery response.",
+        maximum: 50,
+        default: 50,
+        description: "Maximum projects to return.",
       },
     },
     additionalProperties: false,
@@ -201,11 +165,11 @@ export const pinnedActionInputs = {
     properties: {
       owner: {
         type: "string",
-        minLength: 1,
+        pattern: "^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$",
       },
       repo: {
         type: "string",
-        minLength: 1,
+        pattern: "^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,99}$",
       },
     },
     additionalProperties: false,

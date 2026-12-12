@@ -32,6 +32,14 @@ mikan drives containers through the docker command set, which nerdctl (container
 
 On macOS every engine runs Linux in a VM, and a bind mount reaches the container only from a folder the VM shares; keep the workspace and `~/.mikan` under your home directory.
 
+### Sandbox bridge capacity
+
+Reserve a private IPv4 range that does not overlap LAN, VPN, or engine routes. `SANDBOX_NETWORK_POOL` defaults to `10.240.0.0/16` (4,096 isolated `/28` bridges); a smaller aligned RFC1918 range down to `/28` is supported. Set it before starting mikan. Changing it affects new bridges, not existing containers. If the pool fills, choose a larger non-overlapping range; do not prune a shared engine or restart it to expand its default pools.
+
+A persistent office and its desktop share one computer. Each distinct snapshot projection uses its own computer and bridge; projected jobs have no bridge. Idle stop preserves the persistent computer's writable layer and bridge. Stopping a disposable snapshot removes its container and bridge; keep files you need in the mounted workspace. Same-key replacement can reuse the bridge, not the retired computer’s personal listener.
+
+Startup removes unused bridges labelled for this workspace and leaves other workspaces and unlabelled networks alone. Legacy mikan bridges without a workspace label are not swept by name. During migration, inventory them with `docker network ls --filter label=mikan.managed=true --filter label=mikan.sandbox=image`. Inspect each candidate's network ID, labels, attached endpoints and corresponding container (including stopped containers); leave it alone if ownership or use is unclear.
+
 ### Who has to run mikan
 
 The sandbox container has no Linux capabilities, so its root can use an office directory only as that directory's owner. On Linux this means one of:

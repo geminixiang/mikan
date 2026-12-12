@@ -513,6 +513,8 @@ function githubComputerLeaf(root: string) {
 }
 const provisioner = new DockerContainerManager(sandbox.image, {
   limits: sandboxLimits,
+  workspaceRoot: workspace.root,
+  networkPool: readEnv("SANDBOX_NETWORK_POOL"),
   githubEgress: configuredGithubEgress(
     githubComputerLeaf(join(stateDir, "github-egress")),
     (projection) => personalVault?.githubOwnerFor(projection),

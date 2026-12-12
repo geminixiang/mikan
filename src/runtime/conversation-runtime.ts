@@ -337,11 +337,13 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     if (!actual.current() || this.isShuttingDown) return undefined;
     const { address } = actual.officeView();
     const { conversationId } = address;
-    const commandReply = this.liveCommandReply(input.text, actual, address);
-    if (commandReply !== undefined) return commandReply;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
-    if (input.text.trim() === "/new" && !actual.recovered)
-      return this.#resetAdmitted(actual, sessionKey);
+    if (!actual.fileInputOnly) {
+      const commandReply = this.liveCommandReply(input.text, actual, address);
+      if (commandReply !== undefined) return commandReply;
+      if (input.text.trim() === "/new" && !actual.recovered)
+        return this.#resetAdmitted(actual, sessionKey);
+    }
     const storage = actual.sessionStorage();
     let response: string | undefined;
     const dispatch = async () => {
@@ -380,7 +382,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   workId,
                   instance: engine.instance,
                   resume: actual.recovered,
-                  personalTools: this.options.personalTools?.(actual),
+                  personalTools: actual.fileInputOnly
+                    ? undefined
+                    : this.options.personalTools?.(actual),
                   conversation: engine.conversation,
                   current: actual.current,
                   claim: actual.claim,
@@ -585,9 +589,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   async runSession(options: RunSessionOptions): Promise<void> {
     const { event } = options;
+    const fileOnly = publicAdmission(options.context.message)?.fileOnly;
     if (
-      matchCommand(event.text, slashForms("new"), { stripMention: true }) ||
-      matchCommand(options.context.message.text, slashForms("new"), { stripMention: true })
+      !fileOnly &&
+      (matchCommand(event.text, slashForms("new"), { stripMention: true }) ||
+        matchCommand(options.context.message.text, slashForms("new"), { stripMention: true }))
     )
       return;
     const conversationId = event.address.conversationId;
@@ -599,7 +605,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
 
     const sessionKey = deriveSessionKey(event);
-    if (await this.handledBeforeRun(options, sessionKey)) return;
+    if (!fileOnly && (await this.dispatchSessionCommand(options, sessionKey))) return;
+    const activeSettlement = this.sessions.get(event.address, sessionKey)?.runSettlement;
+    if (activeSettlement) await activeSettlement;
 
     const history = admittedSessionHistory(options.context.message, event.address, sessionKey);
     await this.waitForParentSession(event.address, sessionKey, history);
@@ -614,15 +622,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     lease.release();
     recordGauge("agent.sessions.active", this.sessions.settlementCount());
     await runPromise;
-  }
-
-  private async handledBeforeRun(options: RunSessionOptions, sessionKey: string): Promise<boolean> {
-    const { event } = options;
-    if (await this.dispatchSessionCommand(options, sessionKey)) return true;
-
-    const activeSettlement = this.sessions.get(event.address, sessionKey)?.runSettlement;
-    if (activeSettlement) await activeSettlement;
-    return false;
   }
 
   private async acquireRunLease(

@@ -6,7 +6,9 @@ import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { writeFile } from "node:fs/promises";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
+import { verifiedComputerAdmission } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
+import { divertEnrollmentCommands } from "../adapters/enrollment-commands.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { createIdentity } from "../identity/index.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
@@ -40,8 +42,9 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   const firstQueued = new Promise<void>((resolve) => {
     releaseSecond = resolve;
   });
-  const source = await listenSlackReceipts({
-    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const native = await listenSlackReceipts({
+    installIntake: snapshots.installSlackIntake,
     current: () => true,
     download: async (url, dest) => {
       const id = new URL(url).pathname.slice(1);
@@ -77,6 +80,11 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
       files: { uploadV2: upload },
     },
   });
+  const enrollment = vi.fn(async () => {});
+  const source = divertEnrollmentCommands(
+    { ...native, evidence: snapshots.nativeIngress(native.evidence) },
+    enrollment,
+  );
   const identity = createIdentity({
     evidence: source.evidence,
     hostRecords: () => undefined,
@@ -96,6 +104,8 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
         dispose: async () => {},
         syncChatHistory: async () => {},
         run: async (message, responder) => {
+          expect(message.projection).toBeDefined();
+          expect(verifiedComputerAdmission(journal, message.projection!)).toBeUndefined();
           inputs.push(message.text);
           const payload = await buildPromptPayload(message);
           const path = payload.userMessage.match(/<attachments>\n([^\n]+)\n<\/attachments>/)?.[1];
@@ -122,25 +132,48 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
     },
   );
   onTestFinished(() => runtime.shutdown());
-  const deliver = (text: string, thread: string, ids = [text]) =>
-    receive({
+  const value = "a".repeat(32);
+  const buttonText = `mikan:confirm:${value}`;
+  const deliver = (text: string, thread: string, ids = [text], extra = {}) => {
+    const event = {
+      type: "message",
+      subtype: "file_share",
+      actions: [{ type: "button", action_id: "mikan:confirm", value }],
+      channel_type: "im",
+      channel: "D1",
+      user: "alice",
+      ts: thread + ".1",
+      thread_ts: thread,
+      text,
+      files: ids.map((id) => ({
+        name: `${id}.pdf`,
+        id,
+        url_private_download: id === "unavailable" ? undefined : `https://files.slack.com/${id}`,
+      })),
+      ...extra,
+    };
+    return receive({
       ack: async () => {},
-      body: { team_id: "install-a" },
-      event: {
-        type: "message",
-        channel_type: "im",
-        channel: "D1",
-        user: "alice",
-        ts: thread + ".1",
-        thread_ts: thread,
-        text,
-        files: ids.map((id) => ({
-          name: `${id}.pdf`,
-          id,
-          url_private_download: id === "unavailable" ? undefined : `https://files.slack.com/${id}`,
-        })),
-      },
+      body: { type: "event_callback", team_id: "install-a", event },
+      event,
     });
+  };
+  for (const [i, extra] of [
+    { user: "mallory" },
+    { bot_id: "B1" },
+    { app_id: "A1" },
+    { webhook_id: "W1" },
+    { user_team: "foreign" },
+    { text: "/login github" },
+    { text: "/admin" },
+    { text: "/new" },
+  ].entries()) {
+    await deliver("read", String(600 + i), ["denied"], extra);
+  }
+  expect(enrollment).not.toHaveBeenCalled();
+  expect(downloads).toEqual([]);
+  expect(post).not.toHaveBeenCalled();
+  expect(queued).toHaveLength(0);
   for (const [thread, ids] of [
     ["300", ["good", "broken"]],
     ["400", ["broken"]],
@@ -160,8 +193,8 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   expect(post).toHaveBeenCalledTimes(3);
   post.mockClear();
   downloads.length = 0;
-  await Promise.all([deliver("first", "100"), deliver("second", "200")]);
-  await deliver("first", "100");
+  await Promise.all([deliver(buttonText, "100", ["first"]), deliver("second", "200")]);
+  await deliver(buttonText, "100", ["first"]);
   expect(queued).toHaveLength(2);
   expect(downloads.toSorted()).toEqual(["first", "second"]);
   await Reflect.apply(queued[0]!, undefined, [{ text: "second", reply: post }]);
@@ -169,9 +202,9 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   await queued[1]!();
   await queued[0]!();
   await queued[1]!();
-  expect(inputs).toEqual(["second", "first"]);
+  expect(inputs).toEqual(["second", buttonText]);
   expect(upload.mock.calls).toEqual(
-    ["second", "first"].map((text) => [
+    ["second", buttonText].map((text) => [
       expect.objectContaining({
         channel_id: "D1",
         thread_ts: text === "second" ? "200" : "100",
@@ -182,6 +215,6 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   );
   expect(post.mock.calls).toEqual([
     [{ channel: "D1", thread_ts: "200", text: "second:second" }],
-    [{ channel: "D1", thread_ts: "100", text: "first:first" }],
+    [{ channel: "D1", thread_ts: "100", text: `${buttonText}:first` }],
   ]);
 });

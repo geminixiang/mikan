@@ -13,7 +13,6 @@ import { installSessionStorage } from "../sessions/session-store.js";
 import type { WorkspaceProjection } from "../office/types.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
-import { runTestEngine } from "./fixtures/test-engine.js";
 import { createWorkspace } from "./workspace-fixture.js";
 const run = promisify(execFile),
   image = "mikan-sandbox:local-arm64";
@@ -71,7 +70,6 @@ test.skipIf(!available)(
     });
     const manager = new DockerContainerManager(image, {
       engine: "docker",
-      execFileImpl: runTestEngine,
       githubEgress: { ownerFor, listen },
     });
     const keys: string[] = [];

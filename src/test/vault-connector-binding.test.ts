@@ -1,3 +1,4 @@
+import { isRecord } from "../unknown-values.js";
 import { expect, test, vi } from "vitest";
 import {
   bindOpenConnector,
@@ -42,6 +43,130 @@ const bob: ConnectorGrant = {
   ],
 };
 
+test.each([
+  "gmail.fetch_emails",
+  "googlecalendar.get_event",
+  "googledrive.files.export",
+  "github.search_code",
+  "github.list_pull_request_files",
+  "sentry.get_issue",
+  "google_bigquery.start_query_job",
+  "metabase.call_tool",
+  "sentry.surprise",
+])("an exact ID alone cannot mint a personal capability for %s", async (id) => {
+  const { options, fetch } = await setup();
+  fetch.mockClear();
+  const grant = { ...alice, actions: [{ ...alice.actions[0]!, id }] };
+  expect(await bindOpenConnector({ ...options, currentGrant: () => grant })).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("do not publish a selection or leave a mint when pinned metadata is unavailable", async () => {
+  const { options, fetch, oc } = await setup();
+  const id = "sentry.list_organization_integrations";
+  fetch.mockImplementation((u, i) =>
+    String(u).endsWith("/v1/actions/" + id)
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : oc.fetch(u, i),
+  );
+  const grant = { ...alice, actions: [{ ...alice.actions[0]!, id }] };
+  await expect(bindOpenConnector({ ...options, currentGrant: () => grant })).rejects.toThrow(
+    "metadata changed",
+  );
+  expect(oc.dispatches).toEqual([]);
+  const inventory = await oc.fetch(endpoint.replace("/mcp", "/api/runtime-tokens"), {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  expect(await inventory.json()).toEqual([]);
+});
+
+test("Vault rejects an expanded Sentry configuration request even in a claimed input", async () => {
+  const { options, oc } = await setup();
+  const id = "sentry.list_organization_integrations";
+  const grant = { ...alice, actions: [{ ...alice.actions[0]!, id, output: {} }] };
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => grant }))!;
+  await expect(
+    handle.execute(id, { organizationIdOrSlug: "acme", includeConfig: true }),
+  ).rejects.toThrow();
+  expect(oc.dispatches).toEqual([]);
+  await handle.revoke();
+});
+
+test.each(["inputSchema", "outputSchema", "requiredScopes", "operationType", "service"])(
+  "metadata %s drift after selection denies before claiming work",
+  async (field) => {
+    const { options, fetch, oc } = await setup();
+    const id = "sentry.list_organization_integrations";
+    const grant = { ...alice, actions: [{ ...alice.actions[0]!, id, output: {} }] };
+    const handle = (await bindOpenConnector({ ...options, currentGrant: () => grant }))!;
+    await expect(handle.execute(id, { organizationIdOrSlug: "acme" })).resolves.toMatchObject({
+      ok: true,
+    });
+    fetch.mockImplementation(async (url, init) => {
+      const response = await oc.fetch(url, init);
+      if (!String(url).endsWith("/v1/actions/" + id)) return response;
+      const detail = await response.json();
+      if (!isRecord(detail) || !isRecord(detail.data)) throw Error("Missing fixture metadata");
+      const previous = detail.data[field];
+      detail.data[field] =
+        isRecord(previous) && field.endsWith("Schema")
+          ? { ...previous, description: "changed" }
+          : "changed";
+      return Response.json(detail);
+    });
+    const claim = vi.fn(() => ({ input: { organizationIdOrSlug: "acme" } }));
+    await expect(handle.executeClaimed(id, claim)).rejects.toThrow("read metadata changed");
+    expect(claim).not.toHaveBeenCalled();
+    expect(oc.dispatches).toEqual(["alice"]);
+    await handle.revoke();
+  },
+);
+
+test("cancelling a late mint invalidates its bearer but not a sibling owner", async () => {
+  const { options, fetch, oc } = await setup();
+  const sibling = (await bindOpenConnector({ ...options, currentGrant: () => bob }))!;
+  let startMint!: () => void,
+    release!: () => void,
+    bearer = "";
+  const entered = new Promise<void>((resolve) => {
+    startMint = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fetch.mockImplementation(async (url, init) => {
+    if (!String(url).endsWith("/api/runtime-tokens") || init?.method !== "POST")
+      return oc.fetch(url, init);
+    startMint();
+    await held;
+    const reply = await oc.fetch(url, init);
+    const body = await reply.clone().json();
+    if (!isRecord(body) || typeof body.token !== "string") throw Error("Missing fixture mint");
+    bearer = body.token;
+    return reply;
+  });
+  const caller = new AbortController();
+  const binding = bindOpenConnector({
+    ...options,
+    currentGrant: () => alice,
+    signal: caller.signal,
+  });
+  try {
+    await entered;
+    caller.abort();
+    const other = sibling.execute("example.read", {});
+    release();
+    await expect(binding).rejects.toThrow();
+    expect(Boolean(bearer)).toBe(true);
+    expect(await rawAction(oc.fetch, bearer, { actionId: "example.read", input: {} })).toBe(401);
+    await expect(other).resolves.toEqual({ ok: true, data: { principal: "bob" } });
+    expect(oc.dispatches).toEqual(["bob"]);
+    expect(options.deployment.fence.aborted).toBe(false);
+  } finally {
+    release();
+    await sibling.revoke();
+  }
+});
 test.each(["unknown token", "unknown connection", "unconfirmed revoke"])(
   "an existing sibling cannot dispatch after %s",
   async (change) => {
@@ -304,6 +429,37 @@ test("offline cutover revokes historical broad Mikan tokens without touching oth
   });
 });
 
+test("contradictory MCP status never acknowledges success", async () => {
+  const { options, oc } = await setup();
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  const structuredContent = { ok: true, data: { principal: "alice" } };
+  const result = {
+    structuredContent,
+    content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+  };
+  for (const envelope of [
+    { result: { ...result, isError: true } },
+    { result: { ...result, isError: "false" } },
+    { result: { structuredContent: { ...structuredContent, error: { code: "invalid_input" } } } },
+    {
+      result: {
+        isError: true,
+        structuredContent: { ok: false, error: { code: "private provider detail" } },
+      },
+    },
+    { result, error: { message: "private provider detail" } },
+    { result: { ...result, content: [{ type: "text", text: JSON.stringify({ ok: false }) }] } },
+  ]) {
+    oc.replies.push(Response.json({ jsonrpc: "2.0", id: 1, ...envelope }));
+    await expect(handle.execute("example.read", {})).rejects.toThrow(
+      /^OpenConnector MCP request failed$/,
+    );
+  }
+  oc.replies.push(Response.json({ jsonrpc: "2.0", id: 1, result }));
+  await expect(handle.execute("example.read", {})).resolves.toEqual(structuredContent);
+  await handle.revoke();
+});
+
 test("a split SSE credential canary is filtered before any model result is available", async () => {
   const { options, bearer, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
@@ -376,6 +532,108 @@ test("oversize requests do not dispatch and oversize replies are cancelled befor
   await expect(handle.execute("example.read", {})).rejects.toThrow("MCP request failed");
   expect(cancel).toHaveBeenCalledOnce();
 });
+
+test("a valid JSON envelope over the pilot byte ceiling is not parsed and projected", async () => {
+  const { options, oc } = await setup();
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  oc.replies.push(
+    Response.json({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        structuredContent: {
+          ok: true,
+          data: { principal: "alice", debug: "界".repeat(11_000) },
+        },
+      },
+    }),
+  );
+  await expect(handle.execute("example.read", {})).rejects.toThrow("MCP request failed");
+  await handle.revoke();
+});
+
+test.each(["deadline", "caller"])(
+  "held inventory returns at %s without claiming or dispatching after release",
+  async (mode) => {
+    const { options, fetch, oc } = await setup();
+    const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+    const clock = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timer = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        ms === 30_000 && mode === "deadline" ? clock.signal : timeout(ms),
+      );
+    let started!: () => void, release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let inventorySignal: AbortSignal | null | undefined;
+    fetch.mockImplementationOnce(async (url, init) => {
+      expect(String(url)).toMatch(/\/api\/runtime-tokens$/);
+      inventorySignal = init?.signal;
+      started();
+      await hold;
+      return oc.fetch(url, init);
+    });
+    const claim = vi.fn(() => ({ input: {} }));
+    const pending = handle
+      .executeClaimed("example.read", claim, mode === "caller" ? clock.signal : undefined)
+      .then(
+        () => "success",
+        () => "refused",
+      );
+    try {
+      await entered;
+      clock.abort();
+      expect(
+        await Promise.race([
+          pending,
+          new Promise((resolve) => setImmediate(() => resolve("still waiting"))),
+        ]),
+      ).toBe("refused");
+      expect(inventorySignal?.aborted).toBe(true);
+      expect(claim).not.toHaveBeenCalled();
+      expect(oc.dispatches).toEqual([]);
+    } finally {
+      timer.mockRestore();
+      release();
+      await pending;
+      await handle.revoke();
+    }
+    expect(claim).not.toHaveBeenCalled();
+    expect(oc.dispatches).toEqual([]);
+    expect(options.deployment.fence.aborted).toBe(false);
+  },
+);
+
+test("an aborted receipt cancels a pending body read even after HTTP headers", async () => {
+  const { options, oc } = await setup();
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  const abort = new AbortController();
+  const cancel = vi.fn();
+  oc.replies.push(
+    new Response(
+      new ReadableStream(
+        {
+          pull() {
+            abort.abort();
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      ),
+    ),
+  );
+  await expect(handle.execute("example.read", {}, abort.signal)).rejects.toThrow(
+    "MCP request failed",
+  );
+  expect(cancel).toHaveBeenCalledOnce();
+  await handle.revoke();
+}, 1000);
 
 test("credential-bearing requests refuse redirects", async () => {
   const { options, fetch, oc } = await setup();

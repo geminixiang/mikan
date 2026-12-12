@@ -12,7 +12,10 @@ interface SafeResult {
   readonly outcome: "ok" | "denied" | "unknown";
 }
 
-type DispatchOC<Effect extends object> = (effect: Effect) => Promise<SafeResult>;
+type DispatchOC<Effect extends object> = (
+  effect: Effect,
+  signal?: AbortSignal,
+) => Promise<SafeResult>;
 
 type OperationData =
   | null
@@ -38,6 +41,7 @@ interface SelectionPort<Work extends object, Effect extends object> {
 
 interface SelectionOptions<Work extends object, Effect extends object> {
   readonly deployment: ConnectorDeployment;
+  readonly signal?: AbortSignal;
   readonly work: Work;
   currentGrant(): ConnectorGrant | undefined;
   claimEffect(
@@ -56,32 +60,10 @@ const EMPTY_SELECTION = Object.freeze({
   labels: Object.freeze([]),
   boundActions: Object.freeze([]),
 });
-const DENIED_CODES = new Set([
-  "action_blocked",
-  "action_not_allowed",
-  "connection_not_allowed",
-  "connection_not_found",
-  "executor_unavailable",
-  "invalid_input",
-  "unknown_action",
-]);
 
 function safeResult(value: unknown): SafeResult {
   if (isRecord(value) && value.ok === true) {
     return { outcome: "ok", text: JSON.stringify(value.data) ?? "OpenConnector action succeeded" };
-  }
-  if (
-    isRecord(value) &&
-    isRecord(value.error) &&
-    typeof value.error.code === "string" &&
-    DENIED_CODES.has(value.error.code)
-  ) {
-    const code = value.error.code;
-    return {
-      outcome: "denied",
-      reason: code === "invalid_input" ? "invalid" : "blocked",
-      text: "OpenConnector refused the action",
-    };
   }
   return { outcome: "unknown", text: "OpenConnector did not confirm the action outcome" };
 }
@@ -113,7 +95,14 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
     if (!binding) {
       if (!grant) return EMPTY_SELECTION;
       version = grant.version;
-      binding = bindOpenConnector({ deployment: options.deployment, currentGrant: readGrant });
+      binding = bindOpenConnector({
+        deployment: options.deployment,
+        signal: options.signal,
+        currentGrant: readGrant,
+      }).catch((error: unknown) => {
+        if (options.signal?.aborted && !options.deployment.fence.aborted) return undefined;
+        throw error;
+      });
     }
     if (!grant || grant.version !== version) {
       await revoke();
@@ -128,7 +117,7 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
       (actionId): BoundAction<Effect> =>
         Object.freeze({
           label: actionId,
-          async invoke(effect: Effect): Promise<SafeResult> {
+          async invoke(effect: Effect, signal?: AbortSignal): Promise<SafeResult> {
             if (readGrant()?.version !== grant.version) {
               await revoke();
               return {
@@ -137,20 +126,20 @@ export function createOpenConnectorSelection<Work extends object, Effect extends
                 text: "OpenConnector work is no longer authorized",
               };
             }
-            let claimed: ReturnType<typeof claimEffect>;
             try {
-              claimed = claimEffect(effect, actionId, grant.version);
-            } catch {
-              claimed = undefined;
-            }
-            if (!claimed)
-              return {
-                outcome: "denied",
-                reason: "stale",
-                text: "OpenConnector effect is not authorized",
-              };
-            try {
-              return safeResult(await handle.execute(actionId, claimed.input, claimed.signal));
+              return safeResult(
+                await handle.executeClaimed(
+                  actionId,
+                  () => {
+                    try {
+                      return claimEffect(effect, actionId, grant.version);
+                    } catch {
+                      return undefined;
+                    }
+                  },
+                  signal,
+                ),
+              );
             } catch (error) {
               if (error instanceof OpenConnectorDenied)
                 return { outcome: "denied", reason: error.reason, text: error.message };

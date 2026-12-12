@@ -58,6 +58,16 @@ interface DeliveryFixture {
   dir?: string;
   displayName?: string;
   rejectScopedBearer?: boolean;
+  discovery?:
+    | "empty tools"
+    | "wrong action"
+    | "unavailable"
+    | "conflicting text"
+    | "conflicting MCP status"
+    | "result error"
+    | "nested error"
+    | "tagged compact"
+    | "list RPC error";
   remote?: { scope?: string; completed: boolean; deletes: number };
   beforeSend?(): void;
   initiationFailure?: Response;
@@ -67,6 +77,11 @@ interface DeliveryFixture {
 }
 async function setup(service: string, identity?: string, delivery: DeliveryFixture = {}) {
   const oc = openConnectorFixture();
+  oc.accounts.push({
+    id: "verified",
+    alias: "verified-alias",
+    principal: identity ?? "fixture-principal",
+  });
   const stateDir = delivery.dir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-page-"));
   onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   let now = 1000;
@@ -85,6 +100,59 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     const remote = delivery.remote;
+    if (
+      delivery.discovery &&
+      path === "/mcp" &&
+      new Headers(init?.headers).get("authorization")?.startsWith("Bearer oct_runtime-")
+    ) {
+      const rpc = JSON.parse(String(init?.body));
+      if (rpc.method === "tools/list")
+        return Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          ...(delivery.discovery === "list RPC error" ? { error: { code: -1 } } : {}),
+          result: {
+            tools:
+              delivery.discovery === "empty tools"
+                ? []
+                : [{ name: "execute_action" }, { name: "search_actions" }],
+          },
+        });
+      if (rpc.params?.name === "search_actions")
+        return Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            ...(delivery.discovery === "conflicting MCP status" ? { isError: true } : {}),
+            ...(delivery.discovery === "result error" ? { error: { code: "action_blocked" } } : {}),
+            content: [
+              {
+                type: "text",
+                text:
+                  delivery.discovery === "conflicting text"
+                    ? '{"ok":false}'
+                    : "The complete result is available in structuredContent.",
+              },
+            ],
+            structuredContent: {
+              ok: true,
+              ...(delivery.discovery === "nested error"
+                ? { error: { code: "action_blocked" } }
+                : {}),
+              data: [
+                {
+                  id:
+                    delivery.discovery === "wrong action"
+                      ? "sentry.other"
+                      : "sentry.list_organization_integrations",
+                  description: "List organization integrations",
+                  available: delivery.discovery !== "unavailable",
+                },
+              ],
+            },
+          },
+        });
+    }
     if (
       delivery.rejectScopedBearer &&
       path === "/mcp" &&
@@ -115,6 +183,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     if (
       path === "/v1/connections" ||
       path === "/v1/actions" ||
+      path.startsWith("/v1/actions/") ||
       path.startsWith("/v1/git/") ||
       !path.startsWith("/v1/")
     )
@@ -488,6 +557,42 @@ test.each(["opaque-principal-1", "opaque-principal-2"])(
     expect(f.linked()).toBe(0);
   },
 );
+test("tagged compact discovery confirms and announces enrollment", async () => {
+  const f = await setup("sentry", "owner@example.com", { discovery: "tagged compact" });
+  await completedOAuth(f);
+  await confirmLatest(f);
+  expect(f.linked()).toBe(1);
+  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(true);
+});
+test.each([
+  "empty tools",
+  "wrong action",
+  "unavailable",
+  "conflicting text",
+  "conflicting MCP status",
+  "result error",
+  "nested error",
+  "list RPC error",
+] as const)("authenticated discovery with %s leaves enrollment inactive", async (discovery) => {
+  const f = await setup("sentry", "owner@example.com", { discovery });
+  await completedOAuth(f);
+  const reply = await confirmLatest(f);
+  expect(f.linked()).toBe(0);
+  const db = new DatabaseSync(join(f.stateDir, "personal-vault.sqlite"), { readOnly: true });
+  try {
+    expect(db.prepare("SELECT id FROM enrollment_notices WHERE id LIKE 'ready:%'").all()).toEqual(
+      [],
+    );
+  } finally {
+    db.close();
+  }
+  expect(reply).toMatch(
+    discovery === "list RPC error"
+      ? /not ready.*operator/i
+      : /connected.*not usable here yet.*operator/i,
+  );
+  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
+});
 test("refused scoped bearer cannot activate or announce a ready grant", async () => {
   const f = await setup("sentry", "owner@example.com", { rejectScopedBearer: true });
   await completedOAuth(f);

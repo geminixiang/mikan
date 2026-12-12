@@ -18,6 +18,10 @@ try {
   if (packResult.files.some((file) => file.path.includes("agent-sandbox"))) {
     throw new Error("npm package must not contain Agent Sandbox files");
   }
+  const runbook = "docs/testing/unattributed-connection.md";
+  if (!packResult.files.some((file) => file.path === runbook && file.size > 0)) {
+    throw new Error(`npm package is missing the issuer recovery runbook: ${runbook}`);
+  }
   const tarball = join(tempDir, packResult.filename);
   const prefix = join(tempDir, "global");
   execFileSync(

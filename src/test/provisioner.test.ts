@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,8 @@ import type { DockerExecFile } from "../sandbox/types.js";
 
 import { helperMount } from "../sandbox/helper.js";
 const helperSpec = `${helperMount.source}:${helperMount.target}:ro`;
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const workspaceLabel = "mikan.workspace=" + hash(process.cwd());
 const IMAGE = "ubuntu:24.04";
 
 interface FakeMount {
@@ -59,6 +62,10 @@ function parseRun(args: string[]): { name: string; container: FakeContainer } {
 class FakeEngine {
   readonly containers = new Map<string, FakeContainer>();
   readonly networks = new Set<string>();
+  readonly bridgeLabels = new Map<string, Record<string, string>>();
+  readonly subnets = new Map<string, string>();
+  readonly foreignEndpoints = new Set<string>();
+  exhaustDefaults = false;
   readonly images = new Map<string, string>([[IMAGE, "sha256:current"]]);
   readonly calls: string[][] = [];
   readonly failures = new Map<string, Error>();
@@ -73,6 +80,12 @@ class FakeEngine {
       startedAt: "2026-04-22T00:00:00Z",
       ...overrides,
       labels: {
+        "mikan.workspace": hash(
+          overrides.mounts
+            ?.find((m) => m.target === "/workspace")
+            ?.source.replace(/\/[^/]+$/, "") ?? process.cwd(),
+        ),
+        "mikan.vault-id": key,
         "mikan.managed": "true",
         "mikan.sandbox": "image",
         "mikan.network": DockerContainerManager.networkName(key),
@@ -83,6 +96,7 @@ class FakeEngine {
     container.mounts = [...container.mounts, helperMount];
     this.containers.set(name, container);
     this.networks.add(DockerContainerManager.networkName(key));
+    this.bridgeLabels.set(DockerContainerManager.networkName(key), { ...container.labels });
     return container;
   }
 
@@ -92,13 +106,17 @@ class FakeEngine {
 
   private async handle(args: string[]): Promise<{ stdout: string }> {
     this.calls.push(args);
-    const failure = this.failures.get(args[0] ?? "");
+    const op = this.failures.has(args.slice(0, 2).join(" "))
+      ? args.slice(0, 2).join(" ")
+      : (args[0] ?? "");
+    const failure = this.failures.get(op);
     if (failure) {
-      this.failures.delete(args[0] ?? "");
+      this.failures.delete(op);
       throw failure;
     }
     await this.holds.get(args[0] ?? "");
-    const name = args.at(-1) ?? "";
+    const last = args.at(-1) ?? "";
+    const name = [...this.containers.keys()].find((n) => hash(n) === last) ?? last;
     switch (args[0]) {
       case "ps":
         return { stdout: lines(this.listContainers(args)) };
@@ -127,7 +145,7 @@ class FakeEngine {
       case "run": {
         const run = parseRun(args);
         this.containers.set(run.name, run.container);
-        return { stdout: "new-container-id\n" };
+        return { stdout: hash(run.name) + "\n" };
       }
       case "start":
         this.mustGet(name).running = true;
@@ -165,6 +183,7 @@ class FakeEngine {
       })),
     );
     const fields: Record<string, string> = {
+      "{{.Id}}": hash(name),
       "{{.State.Running}}": String(container.running),
       "{{.State.StartedAt}}": container.startedAt,
       "{{.Config.Image}}": container.image ?? "",
@@ -182,14 +201,68 @@ class FakeEngine {
       .join("\t");
   }
 
+  networkId(name: string) {
+    return Buffer.from(name).toString("hex").slice(-64).padStart(64, "0");
+  }
   private network(args: string[]): string {
     const name = args.at(-1) ?? "";
+    if (args[1] === "inspect") {
+      if (args.includes("{{range .IPAM.Config}}{{println .Subnet}}{{end}}"))
+        return lines([...this.subnets.values()]);
+      if (!this.networks.has(name)) throw Error("network not found");
+      const key = name.replace(/^mikan-sandbox-net-/, "");
+      const labels = this.bridgeLabels.get(name) ?? {
+        "mikan.managed": "true",
+        "mikan.sandbox": "image",
+        "mikan.vault-id": key,
+      };
+      return JSON.stringify({
+        Id: this.networkId(name),
+        Name: name,
+        Driver: "bridge",
+        Labels: labels,
+        Containers: this.foreignEndpoints.has(name) ? { foreign: {} } : {},
+        IPAM: { Config: [{ Subnet: this.subnets.get(name) }] },
+      });
+    }
     if (args[1] === "ls") {
+      if (!args.some((a) => a.startsWith("name=^")))
+        return lines(
+          [...this.networks].filter((n) =>
+            args
+              .filter((a) => a.startsWith("label="))
+              .every((a) => {
+                const [k, v] = a.slice(6).split("=");
+                return this.bridgeLabels.get(n)?.[k!] === v;
+              }),
+          ),
+        );
       const wanted = (args.find((arg) => arg.startsWith("name=^")) ?? "").slice(6, -1);
       return lines(this.networks.has(wanted) ? [wanted] : []);
     }
-    if (args[1] === "create") this.networks.add(name);
-    if (args[1] === "rm") this.networks.delete(name);
+    if (args[1] === "create") {
+      const ix = args.indexOf("--subnet");
+      if (ix < 0 && this.exhaustDefaults)
+        throw Error("all predefined address pools have been fully subnetted");
+      if (ix >= 0) {
+        const subnet = args[ix + 1]!;
+        if ([...this.subnets.values()].includes(subnet))
+          throw Error("Pool overlaps with other one on this address space");
+        this.subnets.set(name, subnet);
+      }
+      this.networks.add(name);
+      this.bridgeLabels.set(
+        name,
+        Object.fromEntries(
+          args.flatMap((v, i) => (v === "--label" ? [args[i + 1]!.split("=")] : [])),
+        ),
+      );
+    }
+    if (args[1] === "rm") {
+      const victim = [...this.networks].find((n) => this.networkId(n) === name) ?? name;
+      this.networks.delete(victim);
+      this.subnets.delete(victim);
+    }
     return `${name}\n`;
   }
 
@@ -208,7 +281,10 @@ function lines(values: string[]): string {
   return values.map((value) => `${value}\n`).join("");
 }
 
-function manager(engine: FakeEngine, options: { limits?: object } = {}) {
+function manager(
+  engine: FakeEngine,
+  options: { limits?: object; workspaceRoot?: string; networkPool?: string } = {},
+) {
   return new DockerContainerManager(IMAGE, {
     ...options,
     engine: "docker",
@@ -248,7 +324,7 @@ describe("DockerContainerManager", () => {
     engine.containers.get("mikan-sandbox-slack-u123")!.running = false;
     await sandbox.provision("slack-u123");
 
-    expect(engine.callsOf("start")).toEqual([["start", "mikan-sandbox-slack-u123"]]);
+    expect(engine.callsOf("start")).toEqual([["start", hash("mikan-sandbox-slack-u123")]]);
     expect(engine.callsOf("run")).toEqual([]);
     expect(engine.callsOf("rm")).toEqual([]);
   });
@@ -282,7 +358,7 @@ describe("DockerContainerManager", () => {
         "--name",
         "mikan-sandbox-slack-u123",
         "--network",
-        "mikan-sandbox-net-slack-u123",
+        engine.networkId("mikan-sandbox-net-slack-u123"),
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -298,6 +374,8 @@ describe("DockerContainerManager", () => {
         "--label",
         "mikan.vault-id=slack-u123",
         "--label",
+        workspaceLabel,
+        "--label",
         "mikan.network=mikan-sandbox-net-slack-u123",
         "--label",
         "mikan.image-id=sha256:current",
@@ -309,7 +387,6 @@ describe("DockerContainerManager", () => {
       ],
     ]);
   });
-
   test("provisions a container with extra vault mounts", async () => {
     const engine = new FakeEngine();
     const sandbox = manager(engine);
@@ -320,17 +397,21 @@ describe("DockerContainerManager", () => {
     });
     await sandbox.stop("alice");
 
-    expect(engine.callsOf("network").at(-1)).toEqual([
+    expect(engine.callsOf("network").find((c) => c[1] === "create")).toEqual([
       "network",
       "create",
       "--driver",
       "bridge",
+      "--subnet",
+      expect.stringMatching(/^10\.240\.\d+\.\d+\/28$/),
       "--label",
       "mikan.managed=true",
       "--label",
       "mikan.sandbox=image",
       "--label",
       "mikan.vault-id=alice",
+      "--label",
+      workspaceLabel,
       "mikan-sandbox-net-alice",
     ]);
     expect(engine.callsOf("run")[0]).toEqual([
@@ -339,7 +420,7 @@ describe("DockerContainerManager", () => {
       "--name",
       "mikan-sandbox-alice",
       "--network",
-      "mikan-sandbox-net-alice",
+      engine.networkId("mikan-sandbox-net-alice"),
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -354,6 +435,8 @@ describe("DockerContainerManager", () => {
       "mikan.sandbox=image",
       "--label",
       "mikan.vault-id=alice",
+      "--label",
+      workspaceLabel,
       "--label",
       "mikan.conversation-id=D123",
       "--label",
@@ -370,9 +453,81 @@ describe("DockerContainerManager", () => {
       "sleep",
       "infinity",
     ]);
-    expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-alice"]]);
+    expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-alice")]]);
   });
 
+  test("60 concurrent offices can launch with exhausted Docker default pools, keeping a distinct /28 for each key", async () => {
+    const engine = new FakeEngine();
+    engine.exhaustDefaults = true;
+    const sandbox = manager(engine);
+    await Promise.all(Array.from({ length: 60 }, (_, i) => sandbox.provision(`fixture-${i}`)));
+    expect(new Set(engine.subnets.values()).size).toBe(60);
+    expect([...engine.subnets.values()].every((s) => s.endsWith("/28"))).toBe(true);
+  });
+  test("an idle snapshot is disposable, while the persistent office retains its writable layer", async () => {
+    const engine = new FakeEngine(),
+      sandbox = manager(engine);
+    const key = "v1-slack-fixture-snapshot-" + "a".repeat(24);
+    await sandbox.provision(key);
+    await sandbox.provision("office");
+    await sandbox.stopIdle(-1);
+    expect(engine.networks.has(DockerContainerManager.networkName(key))).toBe(false);
+    expect(engine.containers.has(DockerContainerManager.containerName(key))).toBe(false);
+    expect(engine.containers.get(DockerContainerManager.containerName("office"))?.running).toBe(
+      false,
+    );
+  });
+  test("restart reaps only its own unused bridge, preserving legacy, foreign and attached bridges", async () => {
+    const engine = new FakeEngine();
+    const ours = { workspaceRoot: "/workspace-a" },
+      first = manager(engine, ours);
+    for (const k of ["orphan", "attached", "stopped"]) await first.provision(k);
+    await first.stop("stopped");
+    await manager(engine, { workspaceRoot: "/workspace-b" }).provision("foreign");
+    await manager(engine).provision("legacy");
+    for (const k of ["orphan", "attached", "foreign", "legacy"])
+      engine.containers.delete(DockerContainerManager.containerName(k));
+    engine.foreignEndpoints.add(DockerContainerManager.networkName("attached"));
+    const other = "mikan-sandbox-net-unrelated";
+    engine.networks.add(other);
+    engine.bridgeLabels.set(other, {});
+    const restarted = manager(engine, ours);
+    await restarted.reconcile(ours.workspaceRoot);
+    expect([...engine.networks].toSorted()).toEqual(
+      ["attached", "stopped", "foreign", "legacy", "unrelated"]
+        .map(DockerContainerManager.networkName)
+        .toSorted(),
+    );
+    await expect(restarted.provision("unrelated")).rejects.toThrow("not owned");
+    expect(engine.networks.has(other)).toBe(true);
+  });
+  test("release failure is visible and crash recovery retries the unused network by ID", async () => {
+    const engine = new FakeEngine();
+    const opts = { workspaceRoot: "/workspace" };
+    const sandbox = manager(engine, opts);
+    await sandbox.provision("fixture");
+    engine.failures.set("network rm", Error("engine offline"));
+    await expect(sandbox.remove("fixture")).rejects.toThrow("engine offline");
+    expect(engine.networks.size).toBe(1);
+    await manager(engine, opts).reconcile(opts.workspaceRoot);
+    expect(engine.networks.size).toBe(0);
+  });
+  test("when the configured private range is full, refuse without deleting the existing bridge", async () => {
+    const engine = new FakeEngine();
+    const sandbox = manager(engine, { networkPool: "192.168.246.0/28" });
+    await sandbox.provision("one");
+    await expect(sandbox.provision("two")).rejects.toThrow("No unused /28");
+    expect([...engine.subnets.values()]).toEqual(["192.168.246.0/28"]);
+    expect(engine.callsOf("network").filter((c) => c[1] === "rm")).toEqual([]);
+  });
+  test.each(["127.0.0.0/16", "192.168.0.1/16", "10.5.0.0/29", "0.0.0.0/0", "10.0.0.0/8", "nope"])(
+    "rejects invalid sandbox pool %s before engine mutation",
+    (pool) => {
+      const engine = new FakeEngine();
+      expect(() => manager(engine, { networkPool: pool })).toThrow("SANDBOX_NETWORK_POOL");
+      expect(engine.calls).toEqual([]);
+    },
+  );
   test("checks for the per-office network by name and creates it only when absent", async () => {
     const engine = new FakeEngine();
     const sandbox = manager(engine);
@@ -382,40 +537,39 @@ describe("DockerContainerManager", () => {
     engine.networks.add("mikan-sandbox-net-slack-u123-d123");
     await sandbox.provision("slack-u123-d123");
 
+    const name = "mikan-sandbox-net-slack-u123-d123",
+      lookup = ["network", "ls", "--filter", "name=^" + name + "$", "--format", "{{.Name}}"],
+      inspect = ["network", "inspect", "--format", "{{json .}}", name];
     expect(engine.callsOf("network")).toEqual([
-      [
-        "network",
-        "ls",
-        "--filter",
-        "name=^mikan-sandbox-net-slack-u123-d123$",
-        "--format",
-        "{{.Name}}",
-      ],
+      lookup,
       [
         "network",
         "create",
         "--driver",
         "bridge",
+        "--subnet",
+        expect.stringMatching(/^10\.240\.\d+\.\d+\/28$/),
         "--label",
         "mikan.managed=true",
         "--label",
         "mikan.sandbox=image",
         "--label",
         "mikan.vault-id=slack-u123-d123",
-        "mikan-sandbox-net-slack-u123-d123",
+        "--label",
+        workspaceLabel,
+        name,
       ],
-      ["network", "rm", "mikan-sandbox-net-slack-u123-d123"],
-      [
-        "network",
-        "ls",
-        "--filter",
-        "name=^mikan-sandbox-net-slack-u123-d123$",
-        "--format",
-        "{{.Name}}",
-      ],
+      lookup,
+      inspect,
+      lookup,
+      inspect,
+      lookup,
+      inspect,
+      ["network", "rm", engine.networkId(name)],
+      lookup,
+      inspect,
     ]);
   });
-
   test("pulls the image before the first run, so the container records its image ID", async () => {
     const engine = new FakeEngine();
     engine.images.clear();
@@ -475,7 +629,7 @@ describe("DockerContainerManager", () => {
     expect(logs).toHaveBeenCalledWith(
       "Container mikan-sandbox-alice is out of date (binds); replacing container",
     );
-    expect(engine.callsOf("rm")).toEqual([["rm", "-f", "mikan-sandbox-alice"]]);
+    expect(engine.callsOf("rm")).toEqual([["rm", "-f", hash("mikan-sandbox-alice")]]);
     expect(engine.callsOf("run")[0]).toContain("/state/shared/data:/opt/shared/data:ro");
   });
 
@@ -490,7 +644,7 @@ describe("DockerContainerManager", () => {
       conversationId: "D123",
     });
 
-    expect(engine.callsOf("rm")).toEqual([["rm", "-f", "mikan-sandbox-alice"]]);
+    expect(engine.callsOf("rm")).toEqual([["rm", "-f", hash("mikan-sandbox-alice")]]);
     const runArgs = engine.callsOf("run")[0];
     expect(runArgs).toContain("/tmp/vaults/alice/.kube:/root/.kube");
     expect(runArgs).not.toContain("/tmp/vaults/alice/.ssh:/root/.ssh");
@@ -512,8 +666,8 @@ describe("DockerContainerManager", () => {
     expect(logs).toHaveBeenCalledWith(
       "Container mikan-sandbox-slack-u123 is out of date (network); replacing container",
     );
-    expect(engine.callsOf("rm")).toEqual([["rm", "-f", "mikan-sandbox-slack-u123"]]);
-    expect(engine.callsOf("run")[0]).toContain("mikan-sandbox-net-slack-u123");
+    expect(engine.callsOf("rm")).toEqual([["rm", "-f", hash("mikan-sandbox-slack-u123")]]);
+    expect(engine.callsOf("run")[0]).toContain(engine.networkId("mikan-sandbox-net-slack-u123"));
   });
 
   test.each([
@@ -700,7 +854,7 @@ describe("DockerContainerManager", () => {
       expect(replaced).toHaveBeenCalledWith(
         "Container mikan-sandbox-alice is out of date (mount-content); replacing container",
       );
-      expect(engine.callsOf("rm")).toEqual([["rm", "-f", "mikan-sandbox-alice"]]);
+      expect(engine.callsOf("rm")).toEqual([["rm", "-f", hash("mikan-sandbox-alice")]]);
       expect(engine.callsOf("run")).toHaveLength(2);
     } finally {
       rmSync(source, { recursive: true, force: true });
@@ -718,17 +872,18 @@ describe("DockerContainerManager", () => {
     await sandbox.provision("slack-u222");
     await sandbox.stopIdle(3600000);
 
-    expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-slack-u111"]]);
+    expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u111")]]);
   });
 
   test("exec runs a command in the office's container without provisioning it", async () => {
     const engine = new FakeEngine();
     const sandbox = manager(engine);
 
+    engine.seed("mikan-sandbox-slack-u111", "slack-u111");
     await sandbox.exec("slack-u111", ["sh", "-c", "true"]).catch(() => undefined);
 
     expect(engine.callsOf("exec")).toEqual([
-      ["exec", "mikan-sandbox-slack-u111", "sh", "-c", "true"],
+      ["exec", hash("mikan-sandbox-slack-u111"), "sh", "-c", "true"],
     ]);
     expect(engine.callsOf("run")).toEqual([]);
     expect(engine.callsOf("start")).toEqual([]);
@@ -752,7 +907,7 @@ describe("DockerContainerManager", () => {
 
     vi.setSystemTime(provisionedAt + 7200000 + 3600001);
     await sandbox.stopIdle(3600000);
-    expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-slack-u111"]]);
+    expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u111")]]);
   });
 
   test.each([
@@ -772,7 +927,7 @@ describe("DockerContainerManager", () => {
     expect(engine.callsOf("stop")).toEqual([]);
 
     await sandbox.stopIdle(999);
-    expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-slack-u123-d123"]]);
+    expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u123-d123")]]);
   });
 
   test("reconcile leaves containers of another workspace alone", async () => {
@@ -787,7 +942,7 @@ describe("DockerContainerManager", () => {
     await sandbox.reconcile("/srv/a/workspace");
     await sandbox.stopIdle(-1);
 
-    expect(engine.callsOf("stop")).toEqual([["stop", "mikan-sandbox-slack-u1"]]);
+    expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u1")]]);
   });
 
   test("concurrent provision calls for the same vaultId share one run", async () => {
@@ -835,7 +990,7 @@ describe("DockerContainerManager", () => {
     ];
     expect(engine.callsOf("run")[0]?.join(" ")).toContain(limitArgs.join(" "));
     expect(engine.callsOf("update")).toEqual([
-      ["update", ...limitArgs, "mikan-sandbox-slack-u123"],
+      ["update", ...limitArgs, hash("mikan-sandbox-slack-u123")],
     ]);
   });
 
@@ -856,7 +1011,7 @@ describe("DockerContainerManager", () => {
         "1g",
         "--memory-swap",
         "1g",
-        "mikan-sandbox-slack-u123",
+        hash("mikan-sandbox-slack-u123"),
       ],
     ]);
   });
@@ -889,7 +1044,7 @@ describe("DockerContainerManager", () => {
       "4g",
       "--memory-swap",
       "4g",
-      "mikan-sandbox-slack-u123",
+      hash("mikan-sandbox-slack-u123"),
     ]);
   });
 
@@ -936,8 +1091,8 @@ describe("DockerContainerManager", () => {
 
     const removal = engine.calls.filter((args) => args[0] === "kill" || args[0] === "rm");
     expect(removal).toEqual([
-      ["kill", "mikan-sandbox-alice"],
-      ["rm", "-f", "mikan-sandbox-alice"],
+      ["kill", hash("mikan-sandbox-alice")],
+      ["rm", "-f", hash("mikan-sandbox-alice")],
     ]);
   });
 
@@ -949,10 +1104,10 @@ describe("DockerContainerManager", () => {
     await sandbox.remove("slack-u123");
     await sandbox.remove("slack-u123");
 
-    expect(engine.callsOf("rm")).toEqual([["rm", "-f", "mikan-sandbox-slack-u123"]]);
+    expect(engine.callsOf("rm")).toEqual([["rm", "-f", hash("mikan-sandbox-slack-u123")]]);
     expect(engine.callsOf("network").slice(-2)).toEqual([
-      ["network", "rm", "mikan-sandbox-net-slack-u123"],
-      ["network", "rm", "mikan-sandbox-net-slack-u123"],
+      ["network", "rm", engine.networkId("mikan-sandbox-net-slack-u123")],
+      ["network", "ls", "--filter", "name=^mikan-sandbox-net-slack-u123$", "--format", "{{.Name}}"],
     ]);
   });
   test("checks that a new container can use its mounts before anything runs in it", async () => {
@@ -966,8 +1121,8 @@ describe("DockerContainerManager", () => {
     });
 
     expect(engine.callsOf("exec")).toEqual([
-      ["exec", "mikan-sandbox-slack-u123", "test", "-w", "/workspace/office"],
-      ["exec", "mikan-sandbox-slack-u123", "test", "-r", "/workspace/public"],
+      ["exec", hash("mikan-sandbox-slack-u123"), "test", "-w", "/workspace/office"],
+      ["exec", hash("mikan-sandbox-slack-u123"), "test", "-r", "/workspace/public"],
     ]);
   });
 

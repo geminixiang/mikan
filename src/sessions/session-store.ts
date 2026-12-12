@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, Models, Usage } from "@earendil-works/pi-ai";
 import { calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
@@ -141,31 +141,34 @@ export function personalToolInvocations() {
       const call = executing.getStore();
       return call?.open ? call.occurrence : undefined;
     },
-    async proof() {
+    async proof(signal?: AbortSignal) {
       const call = executing.getStore();
       if (!call?.open) return undefined;
       const { api, callContext } = call;
       return api
-        .commit(async (tx) => {
-          const { run } = await tx.doc(LiveDoc, api.conversationId);
-          if (run?.inputs.length !== 1) return undefined;
-          const submission = await tx.submission(run.inputs[0]!);
-          const workId = submission?.requestId;
-          if (!workId || !(await ownsInvocationTask(tx, api.conversationId, workId, api.taskId)))
-            return undefined;
-          const index = await tx.doc(SessionIndexDoc);
-          const records = Object.values(index.sessions).filter(
-            (record) => record.conversationId === api.conversationId,
-          );
-          if (records.length !== 1 || !call.open) return undefined;
-          const record = records[0]!;
-          return {
-            occurrence: call.occurrence,
-            workId,
-            instance: record.instanceId ?? record.id,
-            conversation: api.conversationId,
-          };
-        }, callContext)
+        .commit(
+          async (tx) => {
+            const { run } = await tx.doc(LiveDoc, api.conversationId);
+            if (run?.inputs.length !== 1) return undefined;
+            const submission = await tx.submission(run.inputs[0]!);
+            const workId = submission?.requestId;
+            if (!workId || !(await ownsInvocationTask(tx, api.conversationId, workId, api.taskId)))
+              return undefined;
+            const index = await tx.doc(SessionIndexDoc);
+            const records = Object.values(index.sessions).filter(
+              (record) => record.conversationId === api.conversationId,
+            );
+            if (records.length !== 1 || !call.open) return undefined;
+            const record = records[0]!;
+            return {
+              occurrence: call.occurrence,
+              workId,
+              instance: record.instanceId ?? record.id,
+              conversation: api.conversationId,
+            };
+          },
+          signal ? withAbortSignal(signal, callContext) : callContext,
+        )
         .catch(() => undefined);
     },
   });

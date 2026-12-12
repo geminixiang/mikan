@@ -74,28 +74,30 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
   await bot.start();
   return {
     stop: () => bot.stop(),
-    deliver: () =>
-      events.get("message")!({
+    deliver: () => {
+      const event = {
+        type: "message",
+        channel: id,
+        channel_type: dm ? "im" : "channel",
+        user,
+        ts: `${Math.ceil(Date.now() / 1000) + 1}.0001`,
+        text: "<@BOT> inspect",
+        subtype: "file_share",
+        files: [
+          {
+            id: "file",
+            name,
+            url_private_download: `https://files.slack.com/${name}`,
+            url_private: `https://files.slack.com/${name}`,
+          },
+        ],
+      };
+      return events.get("message")!({
         ack: async () => {},
-        body: { team_id: team },
-        event: {
-          type: "message",
-          channel: id,
-          channel_type: dm ? "im" : "channel",
-          user,
-          ts: `${Math.ceil(Date.now() / 1000) + 1}.0001`,
-          text: "<@BOT> inspect",
-          subtype: "file_share",
-          files: [
-            {
-              id: "file",
-              name,
-              url_private_download: `https://files.slack.com/${name}`,
-              url_private: `https://files.slack.com/${name}`,
-            },
-          ],
-        },
-      }),
+        body: { type: "event_callback", team_id: team, event },
+        event,
+      });
+    },
   };
 }
 export async function telegram(input: Ingress, id: string, dm: boolean, name: string) {

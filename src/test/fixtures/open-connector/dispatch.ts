@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { bindOwnedFiles } from "../../../infrastructure/owned-files.js";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
@@ -33,7 +33,12 @@ interface Call {
   method: string;
   params: {
     name: string;
-    arguments: { actionId: string; connectionName?: string; input?: Record<string, unknown> };
+    arguments: {
+      query?: string;
+      actionId: string;
+      connectionName?: string;
+      input?: Record<string, unknown>;
+    };
   };
 }
 
@@ -89,6 +94,23 @@ export function openConnectorFixture(
       bearer === (credentials?.admin ?? adminToken)
     )
       return Response.json({ success: true, data: [], meta: {} });
+    if (pathname.startsWith("/v1/actions/")) {
+      const id = pathname.slice("/v1/actions/".length),
+        policy = tokens.get(hash(bearer));
+      if (policy?.allowedActions?.length !== 1 || policy.allowedActions[0] !== id)
+        return new Response(null, { status: 403 });
+      const file =
+        id === "sentry.list_organization_integrations"
+          ? "sentry-integration-metadata.json"
+          : id === "github.get_repository"
+            ? "github-repo-metadata.json"
+            : undefined;
+      if (!file) return new Response(null, { status: 404 });
+      return Response.json({
+        success: true,
+        data: JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8")),
+      });
+    }
     if (pathname === "/v1/actions" || pathname.startsWith("/v1/git/"))
       return new Response(null, { status: settings.independentAuth || tokens.size ? 401 : 200 });
     if (pathname.startsWith("/api/")) {
@@ -116,14 +138,34 @@ export function openConnectorFixture(
     const rpc = (await request.json()) as Call;
     if (policy && rpc.method === "tools/call" && replies.length) return replies.shift()!;
     if (rpc.method === "tools/list")
-      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } });
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: { tools: [{ name: "execute_action" }, { name: "search_actions" }] },
+      });
     const { actionId, connectionName, input } = rpc.params.arguments;
     const payload = (structuredContent: unknown) =>
       Response.json({
         jsonrpc: "2.0",
         id: rpc.id,
-        result: { structuredContent, content: [{ type: "text", text: bearer }] },
+        result: {
+          structuredContent,
+          content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+        },
       });
+    if (rpc.params.name === "search_actions") {
+      const query = rpc.params.arguments.query;
+      return payload({
+        ok: true,
+        data:
+          query &&
+          ["sentry.list_organization_integrations", "github.get_repository"].includes(query) &&
+          policy?.allowedActions?.includes(query) &&
+          accounts.some((a) => policy.allowedConnections?.includes(a.id))
+            ? [{ id: query, available: true }]
+            : [],
+      });
+    }
     const deny = (code: string) => payload({ ok: false, error: { code } });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
     if (

@@ -40,27 +40,19 @@ Keep the old service stopped. Record the engine, connection and user the old ser
 
 Office logs from 1.8 may contain session, desktop, or admin link URLs. Once every 1.8 daemon is stopped, those links no longer work: their tokens were kept only in the issuing process. No cleanup is required, though you can remove the URLs before sharing or exporting logs. Provider grants are separate; revoke them in [step 3](#3-retire-shared-access-and-review-settings). In 2.0, session and desktop command replies are not written to Office history, and registered link tokens are redacted on new Office log writes, including backfill. Existing logs are not rewritten.
 
-Run this Bash example with the old service's engine user and connection settings. Pick one engine line and substitute the recorded target. `rm -f` removes container-local data; it does not remove the host workspace bind.
+Inventory containers (including stopped ones) and networks on the recorded connection. The labels select candidates, not owners. For example, on Docker:
 
 ```bash
-(
-  engine=(nerdctl --address /run/containerd/containerd.sock --namespace acme-mikan)
-  # engine=(docker --context acme-mikan)
-
-  ids=$("${engine[@]}" ps -aq --filter label=mikan.managed=true) || exit 1
-  if [[ -n $ids ]]; then
-    while IFS= read -r id; do
-      [[ $id =~ ^[0-9a-f]+$ ]] || exit 1
-      "${engine[@]}" rm -f "$id" || exit 1
-    done <<< "$ids"
-  fi
-  remaining=$("${engine[@]}" ps -aq --filter label=mikan.managed=true) || exit 1
-  [[ -z $remaining ]] || { echo 'Managed containers remain' >&2; exit 1; }
-  echo 'Verified empty managed-container inventory on this target'
-)
+engine=(docker --context acme-mikan)
+"${engine[@]}" ps -a --no-trunc --filter label=mikan.managed=true --filter label=mikan.sandbox=image
+"${engine[@]}" network ls --no-trunc --filter label=mikan.managed=true --filter label=mikan.sandbox=image
 ```
 
-Continue only after a successful empty re-list on every target. Do not pipe the listing into a count: a listing error must block the upgrade. Version 2.0 mounts the packaged OCI helper from the host read-only, verifies its bytes on startup of each connection, and sends the connection secret on standard input. A pre-existing container without the expected mount cannot start a helper; do not reuse it.
+For each candidate, verify its full ID, registered office key in the old state root, exact writable office bind source and destination, and attached network ID against the stopped instance's service configuration. Record its endpoints and subnet. Preserve any required container-local data before removal. Another workspace can use the same key and name. A legacy bridge has no workspace label: leave an orphan untouched unless an earlier corroborated inventory proves that exact engine and network ID belongs to this instance. If uncertain, stop and resolve with the operator.
+
+On the recorded engine, retire only the individually verified container by full ID (`rm -f "$CID"`). Confirm no remaining container references its bridge, including stopped containers, and the inspected bridge has zero endpoints. Remove only that verified bridge (`network rm "$NID"`). Never prune or bulk-remove a label selection. Provisioning creates a fresh workspace-labelled `/28`; it does not adopt or relabel legacy networks. Re-list and verify that the retired IDs are absent before starting 2.0. Other workspaces' resources should remain intact.
+
+Version 2.0 mounts the packaged OCI helper from the host read-only, verifies its bytes on startup of each connection, and sends the connection secret on standard input. A pre-existing container without the expected mount cannot start a helper; do not reuse it.
 
 ## 3. Retire shared access and review settings
 

@@ -81,9 +81,10 @@ class FakeSlackSocket implements SlackSocketConnection {
   async disconnect(): Promise<void> {}
 
   async deliver(event: string, payload: unknown): Promise<void> {
+    const message = { type: "message", ...(typeof payload === "object" ? payload : {}) };
     const args: SlackSocketEventArgs = {
-      body: { team_id: "T1" },
-      event: { type: "message", ...(typeof payload === "object" ? payload : {}) },
+      body: { type: "event_callback", team_id: "T1", event: message },
+      event: message,
       ack: async () => {},
     };
     await Promise.all((this.listeners.get(event) ?? []).map((listener) => listener(args)));
@@ -274,79 +275,176 @@ afterEach(async () => {
 });
 const callHold = () => fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" });
 
-test("a durable Slack attachment submission retires recovery only for its own request", async () => {
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-  const path = join(dir, "shared.sqlite");
-  let journal = startTurnJournal(path, snapshots.officeRecords);
-  const finished = deferred();
-  let connectPublic!: PublicConnection;
-  const run = createConversationRuntime(
-    { ...services, models, runnerFactory: localRunnerFactory(workspace, models) },
-    undefined,
-    (install) => {
-      connectPublic = (source) => {
-        const bind = install(
-          snapshots.nativeIngress(source.lookup),
-          journal.claimPublic,
-          snapshots.officeRecords,
-          journal.publicFailure,
-        );
-        return (actual) => {
-          const commit = bind(actual);
-          return async () => {
-            await commit();
-            finished.resolve();
+test.each([undefined, "100.1"])(
+  "a verified Slack file_share with a bare session caption is ordinary input in thread %s",
+  async (thread) => {
+    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+    const path = join(dir, "shared.sqlite");
+    let journal = startTurnJournal(path, snapshots.officeRecords);
+    const finished = deferred();
+    let connectPublic!: PublicConnection;
+    const run = createConversationRuntime(
+      {
+        ...services,
+        models,
+        portalBaseUrl: "https://example.com",
+        runnerFactory: async (options) => {
+          const runner = await localRunnerFactory(workspace, models)(options);
+          const invoke = runner.run.bind(runner);
+          runner.run = (message, ...args) => {
+            ranMessages.push(message);
+            return invoke(message, ...args);
+          };
+          return runner;
+        },
+      },
+      undefined,
+      (install) => {
+        connectPublic = (source) => {
+          const bind = install(
+            snapshots.nativeIngress(source.lookup),
+            journal.claimPublic,
+            snapshots.officeRecords,
+            journal.publicFailure,
+          );
+          return (actual) => {
+            const commit = bind(actual);
+            return async () => {
+              await commit();
+              finished.resolve();
+            };
           };
         };
-      };
-    },
-  );
-  const transport = new FakeSlackSocket();
-  const listener = new SlackMessagingBot(run, {
-    connectPublic,
-    appToken: "fixture",
-    botToken: "fixture",
-    installIntake: slackTestIntake(workspace, run),
-    receiptJournal: slackReceiptJournal(workspace.stateDir),
-    webApi: fakeSlackWebApi(),
-    socket: transport,
-    fetch: async () => new Response("data"),
-  });
-  try {
-    await startAfterEpoch(listener);
-    faux.setResponses([fauxAssistantMessage("done")]);
-    const ts = eventTs();
-    await transport.deliver("message", {
-      channel: "C123",
-      channel_type: "channel",
-      user: "U1",
-      text: "<@BOT> read",
-      ts,
-      files: [{ name: "a.txt", url_private: "https://files.slack.com/a.txt" }],
+      },
+    );
+    const transport = new FakeSlackSocket();
+    const web = fakeSlackWebApi();
+    web.users.info = async ({ user }) => ({
+      ok: true,
+      user: {
+        id: user === "U2" ? "U1" : user,
+        team_id: user === "foreign" ? "T2" : "T1",
+        is_bot: user === "bot",
+        is_app_user: user === "app" ? true : user === "unknown" ? undefined : false,
+      },
     });
-    await finished.promise;
-    expect(
-      await SessionStore.hasRequest(workspace.office(address), "C123", `slack:C123:${ts}`),
-    ).toBe(true);
-    await listener.stop();
-    journal.close();
-    journal = startTurnJournal(path, snapshots.officeRecords);
-    const deliverSharedFailure = vi.fn(async () => {});
-    await journal
-      .connectOutbox({
-        platform: "slack",
-        installation: "T1",
-        locate: vi.fn(),
-        deliverSharedFailure,
-      })
-      .retry();
-    expect(deliverSharedFailure).not.toHaveBeenCalled();
-  } finally {
-    await listener.stop();
-    await run.shutdown();
-    journal.close();
-  }
-});
+    const download = vi.fn(async (_url: Parameters<typeof fetch>[0]) => new Response("data"));
+    const privateReceipt = vi.fn(async () => {
+      throw Error("Unexpected private receipt");
+    });
+    const listener = new SlackMessagingBot(run, {
+      connectPublic,
+      connectLive: (source) => source.install(privateReceipt),
+      appToken: "fixture",
+      botToken: "fixture",
+      installIntake: slackTestIntake(workspace, run),
+      receiptJournal: slackReceiptJournal(workspace.stateDir),
+      webApi: web,
+      socket: transport,
+      fetch: download,
+    });
+    const diagnostic = vi.spyOn(listener, "postPrivateDiagnostic");
+    const ephemeral = vi.spyOn(web.chat, "postEphemeral");
+    const posts = vi.spyOn(web.chat, "postMessage");
+    const updates = vi.spyOn(web.chat, "update");
+    const sessionLink = vi.spyOn(services.sessionViewTokenStore, "create");
+    const adminLink = vi.spyOn(services.adminTokenStore, "create");
+    const reset = vi.spyOn(SessionStore, "bindReset");
+    const stop = vi.spyOn(run, "handleStop");
+    try {
+      await startAfterEpoch(listener);
+      faux.setResponses([fauxAssistantMessage("done")]);
+      const ts = eventTs();
+      const upload = {
+        subtype: "file_share",
+        channel: "C123",
+        channel_type: "channel",
+        user: "U1",
+        text: "<@BOT> session notes",
+        ts,
+        thread_ts: thread,
+        actions: [{ type: "button", action_id: "mikan:confirm", value: "a".repeat(32) }],
+        files: [{ id: "F1", name: "a.txt", url_private: "https://files.slack.com/a.txt" }],
+      };
+      for (const forged of [
+        { bot_id: "B1" },
+        { app_id: "A1" },
+        { webhook_id: "W1" },
+        { user: "U2" },
+        { user: "foreign" },
+        { user: "unknown" },
+        { user: "bot" },
+        { user: "app" },
+        { user_team: "T2" },
+        { text: "<@BOT> /admin" },
+        { text: "<@BOT> /new" },
+        { text: "<@BOT> /login github" },
+        { text: "<@BOT> stop" },
+      ])
+        await transport.deliver("message", { ...upload, ...forged, ts: eventTs() });
+      await transport.deliver("message", upload);
+      await finished.promise;
+      await transport.deliver("message", upload);
+      expect(diagnostic).not.toHaveBeenCalled();
+      expect(ephemeral).not.toHaveBeenCalled();
+      expect(sessionLink).not.toHaveBeenCalled();
+      expect(adminLink).not.toHaveBeenCalled();
+      expect(reset).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      expect(privateReceipt).not.toHaveBeenCalled();
+      expect(JSON.stringify([...posts.mock.calls, ...updates.mock.calls])).not.toMatch(
+        /button|\/login|\/admin|token=|reset|\[Slack action\]/i,
+      );
+      expect(ranMessages).toHaveLength(1);
+      const [message] = ranMessages;
+      expect(message?.text).toBe("session notes");
+      expect(message?.attachments).toEqual([
+        { name: "a.txt", workspaceFile: expect.stringMatching(/^attachment-[\da-f-]+-0-a\.txt$/) },
+      ]);
+      const sessionKey = thread ? `C123:${thread}` : "C123";
+      expect(message?.sessionKey).toBe(sessionKey);
+      expect(
+        await SessionStore.hasRequest(workspace.office(address), sessionKey, `slack:C123:${ts}`),
+      ).toBe(true);
+      expect(
+        download.mock.calls.filter(([url]) => String(url) === "https://files.slack.com/a.txt"),
+      ).toHaveLength(1);
+      expect(
+        readFileSync(
+          join(workspace.office(address).dir, message!.attachments![0]!.workspaceFile),
+          "utf8",
+        ),
+      ).toBe("data");
+      await transport.deliver("message", {
+        channel: upload.channel,
+        channel_type: upload.channel_type,
+        user: upload.user,
+        text: upload.text,
+        thread_ts: thread,
+        ts: eventTs(),
+      });
+      await vi.waitFor(() => expect(diagnostic).toHaveBeenCalledTimes(1));
+      expect(ranMessages).toHaveLength(1);
+      await listener.stop();
+      journal.close();
+      journal = startTurnJournal(path, snapshots.officeRecords);
+      const deliverSharedFailure = vi.fn(async () => {});
+      await journal
+        .connectOutbox({
+          platform: "slack",
+          installation: "T1",
+          locate: vi.fn(),
+          deliverSharedFailure,
+        })
+        .retry();
+      expect(deliverSharedFailure).not.toHaveBeenCalled();
+    } finally {
+      await listener.stop();
+      await run.shutdown();
+      journal.close();
+    }
+  },
+);
 
 async function dm(text: string, thread_ts?: string) {
   await socket.deliver("message", {
@@ -423,6 +521,15 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
       thread_ts: "100.1",
       text: expect.stringContaining("/admin?token="),
     });
+    for (const text of ["/login github", "/admin", "/new"]) {
+      await transport.deliver("message", {
+        ...actual,
+        text,
+        ts: eventTs(),
+        subtype: "file_share",
+        files: [{ id: "F1", name: "file.txt", url_private: "https://files.slack.com/file" }],
+      });
+    }
     await transport.deliver("message", { ...actual, ts: eventTs(), app_id: "APP" });
     await transport.deliver("message", actual);
     expect(issue).toHaveBeenCalledTimes(1);
@@ -602,6 +709,7 @@ test.each([
       fauxAssistantMessage(fauxToolCall("interruption_probe", {}), { stopReason: "toolUse" }),
     ]);
     const occurrence = {
+      subtype: file ? "file_share" : undefined,
       thread_ts: file ? "100.1" : undefined,
       files: file
         ? [

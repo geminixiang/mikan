@@ -15,6 +15,7 @@ import { slackRoutingSnapshot } from "../settings/index.js";
 import { registerSlackReplyTarget } from "./slack-reply.js";
 interface SlackReceipt {
   readonly control?: true;
+  readonly verifiedSlackFileShare?: true;
   readonly interaction?: Readonly<Record<string, unknown>>;
   readonly date?: string;
   readonly directPeer?: string;
@@ -71,7 +72,11 @@ function recent(file: ReturnType<typeof pinOfficeChat>, receipt: SlackReceipt) {
   return lines.slice(-12);
 }
 function verifiedPeer(r: SlackReceipt) {
-  return r.control && r.directPeer && r.directPeer === r.user;
+  return (
+    (r.control || (r.verifiedSlackFileShare && !r.bot && r.files.length > 0)) &&
+    r.directPeer &&
+    r.directPeer === r.user
+  );
 }
 const intake = new AsyncLocalStorage<object>();
 interface ReceiptReads {
@@ -215,7 +220,8 @@ export function slackIntakeChat(
                 },
                 readRecent() {
                   check(arguments.length);
-                  if (receipt.control) throw new Error("A control cannot read chat history");
+                  if (direct || receipt.control)
+                    throw new Error("A control cannot read chat history");
                   return recent(file, receipt);
                 },
               }),

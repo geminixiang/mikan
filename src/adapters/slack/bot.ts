@@ -1,6 +1,11 @@
 import { connectPublicListener } from "../public-occurrence.js";
 import type { NativeEvent } from "../types.js";
-import { listenSlackReceipts, verifiedPeer } from "./live-receipts.js";
+import {
+  humanFileShare,
+  listenSlackReceipts,
+  verifiedHuman,
+  verifiedPeer,
+} from "./live-receipts.js";
 import { SlackReplyHistory } from "./reply-history.js";
 type ReplyHistory = ReturnType<SlackReplyHistory["forTarget"]>;
 import { SocketModeClient } from "@slack/socket-mode";
@@ -1120,6 +1125,23 @@ export class SlackMessagingBot implements MessagingBot {
     }
   }
 
+  async #verifiedSharedFile(body: unknown, event: unknown, input?: SlackInput) {
+    const team = this.teamId;
+    const users = this.webClient.users;
+    if (
+      !input?.user ||
+      input.direct ||
+      !team ||
+      !users.info ||
+      !humanFileShare(body, event, input.text, team) ||
+      !/^[CG]/.test(input.channel) ||
+      !["channel", "group", "mpim"].includes(String(input.message.channel_type))
+    )
+      return;
+    const actor = await verifiedHuman({ info: users.info.bind(users) }, team, input.user);
+    return actor && this.teamId === team && !this.stopped ? true : undefined;
+  }
+
   async #handleMessageEvent(
     { body, event, ack }: SlackSocketEventArgs,
     mention = false,
@@ -1144,8 +1166,13 @@ export class SlackMessagingBot implements MessagingBot {
       await read;
       return;
     }
+    void ack();
+    const fileShare = message.subtype === "file_share";
+    const verifiedSlackFileShare = fileShare
+      ? await this.#verifiedSharedFile(body, event, input)
+      : undefined;
+    if (fileShare && !verifiedSlackFileShare) return;
     const claim = input && this.receipts(input.channel).claim(input, Date.now());
-    ack();
     if (!input) return;
     if (!claim) {
       log.logInfo(`[${input.channel}] Ignoring redelivered message ${input.ts}`);
@@ -1185,6 +1212,7 @@ export class SlackMessagingBot implements MessagingBot {
         Object.freeze({
           installation: this.teamId,
           control: peer ? true : undefined,
+          verifiedSlackFileShare,
           directPeer: peer,
           channel: input.channel,
           ts: input.ts,
@@ -1356,6 +1384,7 @@ export class SlackMessagingBot implements MessagingBot {
         nativeId: input.ts,
         ...this.#messageAttachments(input),
         nativeHumanInput: input.authority === "own_message" ? true : undefined,
+        verifiedSlackFileShare: this.#liveMessages.get(input)?.verifiedSlackFileShare,
         actor: input.user,
         actorName: this.getUser(input.user)?.userName,
         text: input.text,
