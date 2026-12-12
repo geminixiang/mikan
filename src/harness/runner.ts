@@ -258,7 +258,10 @@ async function driveSession(
   prepared: PreparedRunContext,
 ): Promise<void> {
   if (message.taskFence?.resume || isContinuedRunId(message.id)) {
-    await session.continueInterrupted({ taskFence: message.taskFence });
+    await session.continueInterrupted({
+      taskFence: message.taskFence,
+      transcriptPin: message.transcriptPin,
+    });
     return;
   }
   await session.prompt(prepared.userMessage, {

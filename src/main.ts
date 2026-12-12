@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { publicOfficeSnapshots } from "./office/public-snapshots.js";
 import { installSessionStorage } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
-import type { MessagingBot } from "./runtime/types.js";
+import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
 import { GithubMessagingBot } from "./adapters/github/bot.js";
 import { createGithubToolPack } from "./adapters/github/tool-pack.js";
 import { parseGithubPolicy } from "./adapters/github/policy.js";
@@ -81,7 +81,7 @@ import { bindOwnedFiles } from "./infrastructure/owned-files.js";
 import { personalActionKernel } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
-import { personalToolInvocations } from "./sessions/session-store.js";
+import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { runOfficeCommand } from "./cli/office.js";
@@ -90,6 +90,7 @@ import {
   createOfficeAddress,
   createWorkspace,
   listRegisteredOffices,
+  registeredSlackAddresses,
   officesNotOwnedBy,
   assertPlatformName,
 } from "./office/index.js";
@@ -549,6 +550,9 @@ async function closePersonalVault(): Promise<void> {
 }
 
 let eventScheduler: EventScheduler | undefined;
+let slackStartupReady: (() => Promise<void>) | undefined;
+let slackStartupInspect: Parameters<BindNoticeTarget>[0] | undefined;
+let slackStartupTarget: ReturnType<BindNoticeTarget> | undefined;
 process.once("exit", () => journal.close());
 let connectPublic!: PublicConnection;
 let connectViewer!: PublicConnection;
@@ -558,6 +562,20 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     workspace,
     models: mikanModels,
+    githubCapabilities: githubPolicy?.capabilities,
+    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
+    slackStartup: hasSlack
+      ? {
+          bind: (inspect) => {
+            slackStartupInspect = inspect;
+            return (actual) => slackStartupTarget?.(actual);
+          },
+          install: (ready) => {
+            slackStartupReady = ready;
+          },
+          admit: journal.admitNotice,
+        }
+      : undefined,
     notices: {
       connect: noticeTransports.connect,
       install: (connect) => {
@@ -637,6 +655,7 @@ if (hasSlack) {
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
     installNoticeTarget: (bind) => {
       noticeTransports.install("slack", bind);
+      if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);
     },
     connectPublic,
     installPublicVisibility: snapshots.installSlack,
@@ -839,6 +858,7 @@ await Promise.all(
   Object.entries(botsByPlatform).map(([platform, bot]) =>
     bot
       .start()
+      .then(() => (platform === "slack" ? slackStartupReady?.() : undefined))
       .then(() => noticeTransports.ready(assertPlatformName(platform), connectNotices))
       .catch((err) => {
         log.logWarning("Failed to start bot", errorMessage(err));

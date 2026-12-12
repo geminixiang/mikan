@@ -140,6 +140,20 @@ export interface ConversationRuntimeOptions extends Omit<
   openDesktop?(
     target: Pick<ActorContext, "projection" | "address">,
   ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
+  githubCapabilities?: ReadonlySet<string>;
+  startupTranscripts?: () => AsyncIterable<{
+    address: OfficeAddress;
+    sessionKey: string;
+    requestId: string;
+    id: string;
+    pin: object;
+    current(): Promise<boolean>;
+  }>;
+  slackStartup?: {
+    bind: BindNoticeTarget;
+    install(ready: () => Promise<void>): void;
+    admit(id: string, offer: () => QueueOutcome): QueueOutcome;
+  };
   notices?: {
     connect(
       lookup: NoticeLookup,
@@ -225,6 +239,7 @@ export interface ConversationMessage {
   requestId?: string;
   personal?: PersonalRun;
   taskFence?: TaskFence;
+  transcriptPin?: object;
   turnEntry?: TurnEntry;
 }
 

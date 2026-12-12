@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { WebClient } from "@slack/web-api";
 import { describe, expect, it } from "vitest";
 import { SlackMessagingBot } from "../../src/adapters/slack/bot.js";
-import { createSlackAdapters } from "../../src/adapters/slack/context.js";
+import { createSlackResponder } from "../../src/adapters/slack/context.js";
 import type { SlackResponderBot } from "../../src/adapters/slack/types.js";
 import { createOfficeAddress, createWorkspace } from "../../src/office/index.js";
 import type { MessagingEventHandler } from "../../src/runtime/types.js";
@@ -83,7 +83,7 @@ describe.skipIf(!ctx || !ctx.env.streamingBotToken)("Slack long-message continua
       rootTs = await postMessage(client, env.channel, `Slack long-message E2E root ${token}`);
       const userReplyTs = await postMessage(client, env.channel, "trigger", rootTs);
       const slack = createRealSlackResponderBot(botClient);
-      const { responder } = createSlackAdapters(
+      const responder = createSlackResponder(
         {
           type: "mention",
           address: createOfficeAddress("slack", env.channel),

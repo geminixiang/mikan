@@ -20,6 +20,7 @@ function fixture(
   claim: (key: string) => boolean = () => true,
   snapshots?: ReturnType<typeof publicOfficeSnapshots>,
   installation = "T1",
+  platform: "slack" | "github" = "slack",
 ) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
@@ -33,7 +34,7 @@ function fixture(
     getMessagingInfo: () => ({ name: "slack", channels: [], users: [], formattingGuide: "" }),
   };
   const bind = connectPublicListener(
-    "slack",
+    platform,
     (source) =>
       (reopen = bindPublicRun<PublicOccurrence>(
         (handle) => {
@@ -44,6 +45,8 @@ function fixture(
           dispatched.push(turn);
         },
         claim,
+        undefined,
+        new Set(["triage"] as const),
       )),
     () => installation,
   );
@@ -126,6 +129,25 @@ test("Sandbox sees only the verified copy for this work; invalidation fences lau
   expect(info).toHaveBeenCalledTimes(2);
 });
 
+test.each(["github", "slack"] as const)(
+  "dispatched %s presentation follows verified office, not the supplied bot",
+  async (platform) => {
+    const f = fixture(undefined, undefined, undefined, platform);
+    await f.receipt("GH_acme_widgets_17", "")();
+    const info = f.dispatched[0]!.context.platform;
+    if (platform === "slack") {
+      expect(info.formattingGuide).not.toContain("github_review_reply");
+      return;
+    }
+    expect(info.formattingGuide).toContain("acme/widgets#17");
+    expect(info.formattingGuide).toContain("github_review_reply");
+    expect(info.formattingGuide).toContain("comment_id");
+    expect(info.formattingGuide).toContain("no GitHub credentials");
+    expect(info.formattingGuide).toContain("github_issue");
+    expect(info.formattingGuide).not.toContain("github_pr");
+    expect(info.diagnostics?.showUsageSummary).toBe(false);
+  },
+);
 test("a queued public occurrence rejects forged, retained, and cross-office handles", async () => {
   const { receipt, handles, dispatched, reopen } = fixture();
   const first = receipt("C1", "1"),
