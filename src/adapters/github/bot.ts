@@ -14,9 +14,7 @@ import { permissionMeets, repoIsAllowed, userIsAllowed } from "./policy.js";
 import {
   buildGithubConversationId,
   createOfficeAddress,
-  listRegisteredOffices,
   parseGithubConversationId,
-  sameOffice,
 } from "../../office/index.js";
 import type { Office, GithubConversationRef } from "../../office/types.js";
 import { GITHUB_ISSUE_BODY_TS, githubReviewCommentTs, parseReviewCommentTs } from "./ids.js";
@@ -24,6 +22,7 @@ import type {
   GithubActivity,
   GithubApi,
   GithubBotConfig,
+  GithubParticipation,
   GithubCapability,
   GithubEvent,
   GithubIssue,
@@ -58,6 +57,7 @@ const GITHUB_REACTIONS: Record<string, GithubReactionContent> = {
 
 interface IncomingItem {
   guid: string | undefined;
+  participating: boolean;
   ref: GithubConversationRef;
   ts: string;
   user: string;
@@ -91,12 +91,19 @@ export class GithubMessagingBot implements MessagingBot {
   private readonly handler: MessagingEventHandler;
   private readonly config: GithubBotConfig;
   readonly ops: GithubOps;
-  private identity: { login: string } | null = null;
+  private identity: { login: string; installation: string } | null = null;
   private readonly queues = new MessagingQueueMap("GitHub");
   private permissionCache = new Map<string, { allowed: boolean; expiresAt: number }>();
   private bodyTriggers = new Map<string, number>();
   private stopped = true;
 
+  #receipts = new WeakMap<
+    object,
+    { conversation: string; installation: string; control: boolean }
+  >();
+  readonly #participation:
+    | ReturnType<NonNullable<GithubBotConfig["connectParticipation"]>>
+    | undefined;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: GithubBotConfig, client?: GithubApi) {
     config.installNoticeTarget?.(
@@ -107,8 +114,9 @@ export class GithubMessagingBot implements MessagingBot {
         post: this.postMessage.bind(this),
       }),
     );
+    this.#participation = config.connectParticipation?.((receipt) => this.#receipts.get(receipt));
     this.#publicReceipt = config.connectPublic
-      ? connectPublicListener("github", config.connectPublic, () => this.identity?.login)
+      ? connectPublicListener("github", config.connectPublic, () => this.identity?.installation)
       : undefined;
     this.handler = handler;
     config.installWebhook?.((delivery) => this.#receiveVerified(delivery));
@@ -116,6 +124,7 @@ export class GithubMessagingBot implements MessagingBot {
       ...config,
       connectPublic: undefined,
       installWebhook: undefined,
+      connectParticipation: undefined,
       installNoticeTarget: undefined,
     };
     this.client = client ?? new GithubClient({ token: config.token });
@@ -128,7 +137,10 @@ export class GithubMessagingBot implements MessagingBot {
 
   async start(): Promise<void> {
     const user = await this.client.getAuthenticatedUser();
-    this.identity = { login: user.login };
+    if (!Number.isSafeInteger(user.id) || user.id <= 0)
+      throw new Error("Missing authenticated GitHub account ID");
+    this.#receipts = new WeakMap();
+    this.identity = { login: user.login, installation: String(user.id) };
     this.stopped = false;
     log.logConnected("GitHub");
     log.logInfo(
@@ -138,6 +150,7 @@ export class GithubMessagingBot implements MessagingBot {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.#receipts = new WeakMap();
     await this.queues.close();
   }
 
@@ -224,7 +237,7 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   async receive(delivery: GithubWebhookDelivery): Promise<void> {
-    if (!this.#publicReceipt) await this.#receiveVerified(delivery);
+    if (!this.#publicReceipt && !this.#participation) await this.#receiveVerified(delivery);
   }
 
   async #receiveVerified(delivery: GithubWebhookDelivery): Promise<void> {
@@ -232,7 +245,18 @@ export class GithubMessagingBot implements MessagingBot {
     const activity = readGithubActivity(delivery);
     if (!activity) return;
     try {
-      await this.#handleActivity(activity, delivery.guid);
+      const receipt = Object.freeze({});
+      this.#receipts.set(receipt, {
+        installation: this.identity.installation,
+        control: matchMagicWord(this.stripMention(activity.text)) === "stop",
+        conversation: buildGithubConversationId({ ...activity.repo, number: activity.number }),
+      });
+      try {
+        const binding = this.#participation?.(receipt);
+        if (binding) await this.#handleActivity(activity, delivery.guid, binding);
+      } finally {
+        this.#receipts.delete(receipt);
+      }
     } catch (err) {
       log.logWarning(
         `GitHub: failed to handle ${delivery.event} for ${activity.repo.owner}/${activity.repo.repo}#${activity.number}`,
@@ -245,7 +269,7 @@ export class GithubMessagingBot implements MessagingBot {
     return login.toLowerCase() === this.identity?.login.toLowerCase();
   }
 
-  private triggerOf(activity: GithubActivity, conversationId: string): GithubTrigger | null {
+  private triggerOf(activity: GithubActivity, participating: boolean): GithubTrigger | null {
     switch (activity.kind) {
       case "assigned":
         return activity.target !== null && this.isAgent(activity.target) ? "assign" : null;
@@ -256,7 +280,7 @@ export class GithubMessagingBot implements MessagingBot {
       case "comment":
       case "review_comment":
         if (this.isMentioned(activity.text)) return "mention";
-        return this.isParticipating(conversationId) ? "followup" : null;
+        return participating ? "followup" : null;
       default:
         return activity.kind satisfies never;
     }
@@ -272,13 +296,18 @@ export class GithubMessagingBot implements MessagingBot {
     return true;
   }
 
-  async #handleActivity(activity: GithubActivity, guid: string | undefined): Promise<void> {
+  async #handleActivity(
+    activity: GithubActivity,
+    guid: string | undefined,
+    binding: GithubParticipation,
+  ): Promise<void> {
+    const { participating } = binding;
     const { policy } = this.config;
     if (activity.sender.isBot || this.isAgent(activity.sender.login)) return;
     if (!repoIsAllowed(policy, activity.repo)) return;
     const ref = { owner: activity.repo.owner, repo: activity.repo.repo, number: activity.number };
     const conversationId = buildGithubConversationId(ref);
-    const trigger = this.triggerOf(activity, conversationId);
+    const trigger = this.triggerOf(activity, participating);
     if (trigger === null || !policy.triggers.has(trigger)) return;
     if (!userIsAllowed(policy, activity.sender.login)) {
       log.logInfo(
@@ -293,9 +322,11 @@ export class GithubMessagingBot implements MessagingBot {
       return;
     }
     if (activity.ts === GITHUB_ISSUE_BODY_TS && !this.claimBodyTrigger(conversationId)) return;
+    if (!binding.admit()) return;
     const note = bodyTriggerNote(activity);
     await this.#handleIncoming({
       guid,
+      participating,
       ref,
       ts: activity.ts,
       user: activity.sender.login,
@@ -325,13 +356,6 @@ export class GithubMessagingBot implements MessagingBot {
     return this.config.workspace.office(createOfficeAddress("github", conversationId));
   }
 
-  private isParticipating(conversationId: string): boolean {
-    const { address } = this.office(conversationId);
-    return listRegisteredOffices(this.config.workspace.stateDir).some((recorded) =>
-      sameOffice(recorded, address),
-    );
-  }
-
   private async hasTriggerPermission(ref: GithubConversationRef, user: string): Promise<boolean> {
     const cacheKey = `${ref.owner}/${ref.repo}#${user.toLowerCase()}`;
     const cached = this.permissionCache.get(cacheKey);
@@ -358,7 +382,7 @@ export class GithubMessagingBot implements MessagingBot {
 
   async #handleIncoming(item: IncomingItem): Promise<void> {
     const conversationId = buildGithubConversationId(item.ref);
-    const participating = this.isParticipating(conversationId);
+    const { participating } = item;
     const cleanedText = this.stripMention(item.text);
     const sessionKey = resolveChatSessionKey({
       conversationId,
@@ -384,19 +408,22 @@ export class GithubMessagingBot implements MessagingBot {
 
     await processMessageIntake({
       eventBase,
-      commitPublic: this.#publicReceipt?.({
-        conversation: conversationId,
-        kind: "shared",
-        type: eventBase.type,
-        occurrence: item.ts,
-        nativeId: item.guid,
-        actor: item.user,
-        actorName: item.user,
-        text: messageText,
-        materialize: async () => [],
-        bot: this,
-        responder: createGithubResponder(eventBase, this),
-      }),
+      commitPublic:
+        matchMagicWord(cleanedText) === "stop"
+          ? undefined
+          : this.#publicReceipt?.({
+              conversation: conversationId,
+              kind: "shared",
+              type: eventBase.type,
+              occurrence: item.ts,
+              nativeId: item.guid,
+              actor: item.user,
+              actorName: item.user,
+              text: messageText,
+              materialize: async () => [],
+              bot: this,
+              responder: createGithubResponder(eventBase, this),
+            }),
       addressed: true,
       magicWord: { text: cleanedText, addressed: item.addressed, scopeFallback: "never" },
       busyPolicy: "queue",

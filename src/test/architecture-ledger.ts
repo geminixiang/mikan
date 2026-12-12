@@ -28,7 +28,6 @@ export const LEDGER: LedgerCause[] = [
       "Edge and Run list offices from the raw registry and use Office path and layout helpers",
     exit: "Callers list and open offices through Office operations; no raw registry or path helper outside Office",
     keys: [
-      "import src/adapters/github/bot.ts -> src/office/index.ts#listRegisteredOffices",
       "import src/adapters/slack/jev-context.ts -> src/office/index.ts#OFFICE_LOG_FILENAME",
       "import src/events/jobs.ts -> src/office/index.ts#listRegisteredOffices",
       "import src/events/scheduler.ts -> src/office/index.ts#listRegisteredOffices",

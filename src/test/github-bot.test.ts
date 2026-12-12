@@ -1,6 +1,8 @@
 import { publicTo } from "./public-fixture.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { OfficeEventStore } from "../events/index.js";
@@ -352,17 +354,23 @@ describe("GithubMessagingBot", () => {
   function makeBot(
     overrides: { handler?: MessagingEventHandler; policy?: Partial<GithubPolicy> } = {},
   ) {
+    const workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
+    const registrations = publicOfficeSnapshots(workspace, installSessionStorage);
     let webhook: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
     const bot = new GithubMessagingBot(
       overrides.handler ?? handler,
       {
-        connectPublic: publicTo(overrides.handler ?? handler),
+        connectParticipation: registrations.githubParticipation,
+        connectPublic: (source) =>
+          publicTo(overrides.handler ?? handler)({
+            lookup: registrations.nativeIngress(source.lookup),
+          }),
         installWebhook: (receive) => {
           webhook = receive;
         },
         token: AGENT_TOKEN,
         policy: makePolicy(overrides.policy),
-        workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+        workspace,
       },
       client,
     );
@@ -400,6 +408,10 @@ describe("GithubMessagingBot", () => {
             workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
             token: AGENT_TOKEN,
             policy: makePolicy(),
+            connectParticipation: publicOfficeSnapshots(
+              createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+              installSessionStorage,
+            ).githubParticipation,
             connectPublic: probe.connectPublic,
             installWebhook: (fn) => {
               receive = fn;
@@ -472,10 +484,11 @@ describe("GithubMessagingBot", () => {
       }
     },
   );
-  function participate(): void {
-    createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") })
-      .office(createOfficeAddress("github", CONVERSATION_ID))
-      .ensure();
+  async function participate() {
+    const initial = await startedBot();
+    await deliver(initial, commentDelivery("@acme-agent first contact", { id: 8900 }));
+    await initial.stop();
+    vi.clearAllMocks();
   }
 
   test("start fails when the agent token is rejected", async () => {
@@ -562,6 +575,43 @@ describe("GithubMessagingBot", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
+  test("a reused login cannot use another account's office", async () => {
+    await participate();
+    client.getAuthenticatedUser.mockResolvedValue({ login: "Acme-Agent", id: 1000 });
+    const bot = await startedBot();
+    await deliver(
+      bot,
+      commentDelivery("follow up"),
+      commentDelivery("@acme-agent look", { id: 9123 }),
+    );
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(client.getCollaboratorPermission).not.toHaveBeenCalled();
+  });
+  test("stopping during permission verification revokes the pending participation check", async () => {
+    const bot = await startedBot();
+    let grant!: () => void;
+    client.getCollaboratorPermission.mockReturnValue(
+      new Promise((resolve) => {
+        grant = () => resolve({ permission: "write" });
+      }),
+    );
+    const delivery = deliver(bot, commentDelivery("@acme-agent look"));
+    await vi.waitFor(() => expect(client.getCollaboratorPermission).toHaveBeenCalled());
+    await bot.stop();
+    grant();
+    await delivery;
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(listRegisteredOffices(join(workingDir, "state"))).toEqual([]);
+  });
+  test("a registered office without an admitted GitHub trigger cannot authorize an unmentioned follow-up", async () => {
+    createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") })
+      .office(createOfficeAddress("github", CONVERSATION_ID))
+      .ensure();
+    const bot = await startedBot();
+    await deliver(bot, commentDelivery("follow-up question"));
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(client.getCollaboratorPermission).not.toHaveBeenCalled();
+  });
   test("a log file in the office directory does not make a conversation participating", async () => {
     mkdirSync(join(workingDir, CONVERSATION_OFFICE), { recursive: true });
     writeFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "{}\n");
@@ -581,7 +631,7 @@ describe("GithubMessagingBot", () => {
   });
 
   test("an unmentioned comment in a participating conversation triggers", async () => {
-    participate();
+    await participate();
     const bot = await startedBot();
     await deliver(bot, commentDelivery("follow-up question"));
 
@@ -590,7 +640,7 @@ describe("GithubMessagingBot", () => {
   });
 
   test("bots and the agent account itself never trigger, even in a participating thread", async () => {
-    participate();
+    await participate();
     const bot = await startedBot();
     await deliver(
       bot,
@@ -746,7 +796,7 @@ describe("GithubMessagingBot", () => {
     });
 
     test("disabled triggers are ignored", async () => {
-      participate();
+      await participate();
       const bot = await startedBot({ policy: { triggers: new Set(["mention"]) } });
       await deliver(bot, commentDelivery("follow-up"), assignedDelivery("acme-agent"));
       expect(handler.handleEvent).not.toHaveBeenCalled();

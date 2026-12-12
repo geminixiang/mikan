@@ -710,6 +710,7 @@ if (hasDiscord) {
 let receiveGithub: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
 if (githubPolicy && GITHUB_AGENT_TOKEN) {
   botsByPlatform.github = new GithubMessagingBot(handler, {
+    connectParticipation: snapshots.githubParticipation,
     installNoticeTarget: (bind) => {
       noticeTransports.install("github", bind);
     },

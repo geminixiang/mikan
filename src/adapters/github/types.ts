@@ -37,7 +37,16 @@ export interface GithubPolicy {
   capabilities: ReadonlySet<GithubCapability>;
 }
 
+export interface GithubParticipation {
+  participating: boolean;
+  admit(): boolean;
+}
 export interface GithubBotConfig {
+  connectParticipation?: (
+    lookup: (
+      actual: object,
+    ) => { conversation: string; installation: string; control: boolean } | undefined,
+  ) => (actual: object) => GithubParticipation | undefined;
   installWebhook?: (receive: (delivery: GithubWebhookDelivery) => Promise<void>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;

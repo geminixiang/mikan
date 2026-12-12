@@ -156,6 +156,42 @@ function refreshListedKind(workspace: Workspace, binding: Binding, verifier?: Vi
   if (kind && (binding.kind === "direct") === (kind === "im"))
     recordPlatformChannelKind(workspace.office(binding.office), kind);
 }
+interface GithubReceipt {
+  conversation: string;
+  installation: string;
+  control: boolean;
+}
+function githubParticipation(registry: string, check: () => void) {
+  return <H extends object>(lookup: (receipt: H) => GithubReceipt | undefined) =>
+    function inspect(receipt: H) {
+      const facts = lookup(receipt);
+      if (arguments.length !== 1 || !facts?.installation) return;
+      check();
+      const office = { platform: "github" as const, conversationId: facts.conversation };
+      const key = officeKey(office);
+      const existing = readBinding(registry, key);
+      if (existing && (existing.kind !== "shared" || existing.installation !== facts.installation))
+        return;
+      return Object.freeze({
+        participating: !!existing,
+        admit() {
+          if (arguments.length || lookup(receipt) !== facts) return false;
+          check();
+          if (facts.control) {
+            const current = readBinding(registry, key);
+            return (
+              !current || (current.kind === "shared" && current.installation === facts.installation)
+            );
+          }
+          return bindFirst(registry, key, {
+            office,
+            kind: "shared",
+            installation: facts.installation,
+          });
+        },
+      });
+    };
+}
 export function publicOfficeSnapshots(
   workspace: Workspace,
   install: Parameters<typeof storedOfficeRecords>[1],
@@ -225,6 +261,7 @@ export function publicOfficeSnapshots(
     }
   }
   return {
+    githubParticipation: githubParticipation(registry, check),
     installSlack(verifier: Visibility) {
       check();
       verifiers.set(verifier.installation, verifier);
