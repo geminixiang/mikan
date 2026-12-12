@@ -7,6 +7,7 @@ import {
   mkdirSync,
   writeFileSync,
   appendFileSync,
+  existsSync,
   readFileSync,
   rmSync,
 } from "node:fs";
@@ -604,10 +605,11 @@ test("slow stop acknowledgement is finalized even when the run settles before it
   );
 });
 
-test("thread stop updates the platform acknowledgement without recording Stopped in Office history", async () => {
+test("thread stop posts and updates the platform acknowledgement without recording either status", async () => {
   faux.setResponses([callHold()]);
   await startRun(THREAD);
   const office = workspace.office(createOfficeAddress("slack", "D123"));
+  vi.mocked(bot.postMessage).mockResolvedValueOnce("STOP_ACK");
   const stop = runtime.handleStop(
     createOfficeAddress("slack", "D123"),
     `D123:${THREAD}`,
@@ -616,21 +618,15 @@ test("thread stop updates the platform acknowledgement without recording Stopped
   );
   await vi.waitFor(() => expect(runtime.getRunningSessions()).toHaveLength(0));
   await stop;
-  const entries = readFileSync(office.logPath, "utf-8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  const stopped = entries.filter(
-    (e) => e.user === "bot" && typeof e.text === "string" && e.text.includes("Stopped"),
-  );
-  const stopping = entries.find((e) => e.user === "bot" && e.text?.includes("Stopping"));
-  expect(stopping?.threadTs).toBe(THREAD);
+  expect(bot.postMessage).toHaveBeenCalledWith("D123", expect.stringContaining("Stopping"), THREAD);
   expect(bot.updateMessage).toHaveBeenCalledWith(
     "D123",
-    stopping.ts,
+    "STOP_ACK",
     expect.stringContaining("Stopped"),
   );
-  expect(stopped).toHaveLength(0);
+  const history = existsSync(office.logPath) ? readFileSync(office.logPath, "utf8") : "";
+  expect(history).not.toContain("Stopping");
+  expect(history).not.toContain("Stopped");
 });
 
 test("stop during final presentation settles its acknowledgement even after Pi completed", async () => {

@@ -77,9 +77,7 @@ async function postAbortNotice(
 ): Promise<void> {
   if (state.shutdownAborted) {
     recordCounter("agent.run.shutdown_aborted", 1, { platform: platformName });
-    const text = formatRestarting(bot);
-    const ts = await bot.postMessage(conversationId, text);
-    bot.logBotResponse?.(conversationId, text, ts);
+    await bot.postMessage(conversationId, formatRestarting(bot));
     return;
   }
   if (!state.stopRequested) return;
@@ -382,9 +380,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     state.stopNoticeOwned = true;
     requestStop(state);
     try {
-      const stoppingText = formatStopping(bot);
-      const ts = await post(stoppingText);
-      bot.logBotResponse?.(address.conversationId, stoppingText, ts, replyThreadTs);
+      const ts = await post(formatStopping(bot));
       await settlement;
       const stoppedText = formatStopped(bot);
       await bot.updateMessage(address.conversationId, ts, stoppedText);

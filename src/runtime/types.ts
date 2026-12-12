@@ -97,7 +97,6 @@ import type { PlatformToolPackFactory } from "../harness/tools/types.js";
 import type {
   ConversationKind,
   PublishedAttachment,
-  RunAnswer,
   ConversationLogMessage,
   Office,
 } from "../office/types.js";
@@ -310,13 +309,6 @@ export interface MessagingBot {
   postMessage(channel: string, text: string): Promise<string>;
   updateMessage(channel: string, ts: string, text: string): Promise<void>;
   postInThread?(channel: string, threadTs: string, text: string): Promise<string>;
-  logBotResponse?(
-    channel: string,
-    text: string,
-    ts: string,
-    threadTs?: string,
-    extra?: { answer?: RunAnswer },
-  ): void;
   conversationKindOf(conversationId: string): ConversationKind;
   getMessagingInfo(): MessagingInfo;
   postPrivate?(conversationId: string, userId: string, text: string): Promise<void>;

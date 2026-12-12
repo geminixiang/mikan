@@ -636,7 +636,8 @@ describe("ConversationRuntime lifecycle", () => {
       },
     ]);
     const { event, context } = makeEventAndContext("1000.4");
-    const run = runtime.handleEvent(event, bot, context);
+    const transport = { ...bot, logBotResponse: vi.fn() };
+    const run = runtime.handleEvent(event, transport, context);
     await vi.waitFor(() => expect(started).toBe(true));
 
     const shutdown = runtime.shutdown(0);
@@ -648,6 +649,7 @@ describe("ConversationRuntime lifecycle", () => {
       "C123",
       expect.stringContaining("Restarting for an update"),
     );
+    expect(transport.logBotResponse).not.toHaveBeenCalled();
     expect(runtime.isRunning(testAddress, "C123")).toBe(false);
   });
 
