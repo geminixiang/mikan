@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 type Confirm = (ref: { channel: string; message: string }) => void;
 type Reply = (text: string, confirm?: Confirm) => Promise<void>;
 import { fileOutbox } from "./file-outbox.js";
-import type { FileTransport } from "./types.js";
+import type { FileTarget, FileTransport } from "./types.js";
 interface DestinationLookup extends FileTransport {
   deliverSharedFailure?(
     office: string,
@@ -180,10 +180,26 @@ function publicStaging(
     };
   };
 }
-export function openReplyOutbox(db: DatabaseSync, transaction: Transaction) {
-  db.exec(`CREATE TABLE IF NOT EXISTS replies${replyColumns}`);
+export function openReplyOutbox(
+  db: DatabaseSync,
+  transaction: Transaction,
+  admissions: () => Iterable<{ work: string; target: FileTarget }>,
+) {
+  db.exec(`CREATE TABLE IF NOT EXISTS replies${replyColumns};
+    CREATE TABLE IF NOT EXISTS legacy_notice_attempts(id TEXT PRIMARY KEY)`);
   let closed = false;
-  const files = fileOutbox(db, () => closed);
+  const files = fileOutbox(db, () => closed, {
+    admissions,
+    notice(id, target) {
+      if (target.occurrence === null) throw Error("Missing original occurrence");
+      enqueueReply(
+        db,
+        `legacy-file:${id}`,
+        { ...target, occurrence: target.occurrence },
+        "I could not confirm the earlier file delivery. I did not resend it; please check the original conversation.",
+      );
+    },
+  });
   const sending = new Set<string>();
   const timers = new Set<NodeJS.Timeout>();
   const retries = new Set<() => void>();
@@ -221,7 +237,8 @@ export function openReplyOutbox(db: DatabaseSync, transaction: Transaction) {
         if (!row || typeof row.text !== "string") return;
         sending.add(id);
         try {
-          if (!reply) {
+          const reconciliation = id.startsWith("legacy-file:");
+          if (!reply || reconciliation) {
             if (
               !native ||
               native.platform !== row.platform ||
@@ -244,6 +261,12 @@ export function openReplyOutbox(db: DatabaseSync, transaction: Transaction) {
           if (closed) return;
           let confirmed: string | undefined,
             seen = false;
+          // Like an upload, a reconciliation notice must not be repeated after an ambiguous send.
+          if (
+            reconciliation &&
+            !db.prepare("INSERT OR IGNORE INTO legacy_notice_attempts VALUES(?)").run(id).changes
+          )
+            return;
           await reply(row.text, (ref) => {
             confirmed =
               !seen &&
@@ -254,7 +277,12 @@ export function openReplyOutbox(db: DatabaseSync, transaction: Transaction) {
                 : undefined;
             seen = true;
           });
-          if (!closed) transaction(() => acknowledgeReply(db, id, confirmed));
+          if (!closed)
+            transaction(() => {
+              acknowledgeReply(db, id, confirmed);
+              if (reconciliation)
+                db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
+            });
         } catch {
           if (native) retryLater();
           else for (const schedule of retries) schedule();
@@ -265,7 +293,9 @@ export function openReplyOutbox(db: DatabaseSync, transaction: Transaction) {
       async function retry() {
         if (closed || !native) return;
         const rows = db
-          .prepare("SELECT id FROM replies WHERE platform=? AND installation=? ORDER BY rowid")
+          .prepare(
+            "SELECT id FROM replies WHERE platform=? AND installation=? AND NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id) ORDER BY rowid",
+          )
           .all(native.platform, native.installation);
         for (const row of rows) if (typeof row.id === "string") await send(row.id);
         if (!closed) await files.retry(native, retryLater);

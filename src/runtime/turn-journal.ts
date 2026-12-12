@@ -147,7 +147,27 @@ export function startTurnJournal<H>(
   }
   const records = new WeakMap<object, () => OfficeRecordFacts | undefined>();
   const schedules = connectSchedules?.((record) => records.get(record)?.());
-  const outbox = openReplyOutbox(db, transaction);
+  let outbox: ReturnType<typeof openReplyOutbox>;
+  try {
+    outbox = openReplyOutbox(db, transaction, function* () {
+      for (const row of db
+        .prepare(
+          "SELECT r.work,r.original FROM receipts r JOIN turns t ON r.work=t.work AND r.original=t.anchor",
+        )
+        .iterate()) {
+        const anchor: unknown = JSON.parse(String(row.original));
+        if (Value.Check(anchorSchema, anchor) && row.work === anchor.workId)
+          yield {
+            work: anchor.workId,
+            target: { ...replyDestination(db, anchor), kind: "direct" as const },
+          };
+      }
+    });
+  } catch (error) {
+    db.close();
+    lease.close();
+    throw error;
+  }
   const bind = bindTurn(
     { db, epoch, isClosed: () => closed, transaction, schedules, file: outbox.file },
     records,

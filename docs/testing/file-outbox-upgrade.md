@@ -1,0 +1,13 @@
+# File outbox upgrade evidence
+
+**Released source, not a deployment inventory.** `git rev-parse '1.8.0^{commit}'` resolves to `3987b06781f1398a7d04a171af724bdec60e661c`. `git grep -n file_replies 1.8.0 -- src` has no matches. The tag's `src/cli/migrate.ts` runs the ordered steps in `src/migrations/index.ts` and records applied IDs in `migrations.json`. `0009-sessions-sqlite` imports session files into per-office `sessions.db`; `0013-session-usage` backfills imported usage through the session store. Neither owns a delivery outbox.
+
+`src/sessions/session-store.ts` opens those stores with `openNodeSqliteStorage`. The tag locks `@earendil-works/pi-durable` at 1.8.0. Its matching local package (`dist/storage/sqlite/{schema,migrations}.js`) owns the schema history and tables for metadata, record IDs, conversations, entries, tasks, submissions, documents and document revisions. A Pi submission is not a file delivery receipt. No sanitized deployment inventory was identified in this worktree. No production database was opened; the number of deployed prototype rows is unknown.
+
+**Prototype evidence.** `0d3056e3:src/runtime/file-outbox.ts` keyed each outcome by a hash of work, serialized target, filename, title and bytes. Neither work nor a Pi task was stored separately. Dispatch erased the bytes before upload. A valid hash is not proof that the work was admitted to the target.
+
+- Compare the original private receipt and turn to the complete prototype route. With bytes present, reproduce the prototype hash for the admitted work. Only both matches authorize a notice. Acknowledged rows need no message.
+- With bytes absent, the receipt supplies only a candidate. Keep the outcome in `legacy_file_review`; an exact replay can supply the missing bytes for the hash check. Unattributable routes (including shared targets without independent route evidence) stay offline. Do not infer a recipient from a channel or retry the upload manually.
+- The notice and work fence commit with retirement. The text outbox checks installation, office, thread, occurrence and peer before dispatch. If dispatch loses its acknowledgement, `legacy_notice_attempts` and the text row remain for offline review rather than another send. A crash between claiming the notice and posting it can therefore leave it unsent.
+
+`src/test/file-outbox-upgrade.test.ts` uses synthetic private SQLite journals and local transports. It covers multiple outcomes, interrupted notice insertion, ambiguous notice dispatch, erased bytes, fabricated work or target, stale routes, replay under another task ID and independent file delivery. These are migration fixtures, not observations of deployed state.

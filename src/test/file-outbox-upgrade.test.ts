@@ -2,8 +2,8 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, test, vi } from "vitest";
-import { fileOutbox } from "../runtime/file-outbox.js";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { piFileCalls } from "./fixtures/pi-file-calls.js";
@@ -18,37 +18,179 @@ const target = {
   occurrence: "2",
   thread: "1",
 };
-test("prototype rows drain only from pending and block new unidentified replays", async () => {
-  const db = new DatabaseSync(":memory:");
-  try {
-    db.exec(
-      "CREATE TABLE file_replies(id TEXT PRIMARY KEY,platform TEXT,installation TEXT,target TEXT,filename TEXT,title TEXT,content BLOB,status TEXT)",
+test.each([
+  "pending",
+  "two pending",
+  "already queued replay",
+  "unknown",
+  "acknowledged",
+  "fabricated work",
+  "fabricated work already queued",
+  "fabricated target",
+  "ambiguous notice",
+  "notice write interrupted",
+])("retire prototype %s without resending", async (scenario) => {
+  const root = mkdtempSync(join(tmpdir(), "legacy-file-")),
+    path = join(root, "journal");
+  const boot = () => startTurnJournal(path, connectOfficeRecords);
+  let j = boot();
+  onTestFinished(() => {
+    j.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const { platform, installation, office, thread, peer, occurrence, kind } = target;
+  const work = j.start({
+    platform,
+    installation,
+    privateOfficeId: office,
+    privatePeerId: peer,
+    ownerUserId: peer,
+    replyThreadId: thread,
+    occurrenceId: occurrence,
+    encodedCause: "fixture",
+  })!.anchor.workId;
+  j.close();
+  const db = new DatabaseSync(path);
+  const dest = JSON.stringify({
+    platform,
+    installation,
+    office,
+    thread,
+    peer: scenario === "fabricated target" ? "foreign" : peer,
+    occurrence,
+    kind,
+  });
+  const bytes = Buffer.from("old"),
+    id = createHash("sha256")
+      .update(
+        JSON.stringify([
+          scenario.startsWith("fabricated work") ? "invented" : work,
+          dest,
+          "old.txt",
+          null,
+        ]),
+      )
+      .update(bytes)
+      .digest("hex");
+  const status = ["unknown", "acknowledged"].includes(scenario) ? scenario : "pending";
+  db.exec(
+    "DROP TABLE file_replies; CREATE TABLE file_replies(id TEXT PRIMARY KEY,platform TEXT,installation TEXT,target TEXT,filename TEXT,title TEXT,content BLOB,status TEXT)",
+  );
+  db.prepare("INSERT INTO file_replies VALUES(?,?,?,?,?,?,?,?)").run(
+    id,
+    platform,
+    installation,
+    dest,
+    "old.txt",
+    null,
+    status === "pending" ? bytes : null,
+    status,
+  );
+  if (scenario === "already queued replay" || scenario === "fabricated work already queued") {
+    db.exec("ALTER TABLE file_replies ADD COLUMN digest TEXT");
+    db.prepare("INSERT INTO file_replies VALUES(?,?,?,?,?,?,?,?,?)").run(
+      JSON.stringify([scenario.startsWith("fabricated work") ? "invented" : work, 76]),
+      platform,
+      installation,
+      dest,
+      "old.txt",
+      null,
+      bytes,
+      "pending",
+      "modern",
     );
-    for (const status of ["pending", "unknown", "acknowledged"]) {
-      db.prepare("INSERT INTO file_replies VALUES(?,?,?,?,?,?,?,?)").run(
-        status,
-        target.platform,
-        target.installation,
-        JSON.stringify(target),
-        "old.txt",
-        null,
-        Buffer.from("old"),
-        status,
-      );
-    }
-    const files = fileOutbox(db, () => false),
-      upload = vi.fn(async () => {});
-    const native = { ...target, locateFile: async () => upload };
-    files.connect(native);
-    await files.retry(native, () => {});
-    await files.retry(native, () => {});
-    await expect(
-      files.enqueue("work", target, Buffer.from("new"), "new.txt", undefined, 1),
-    ).rejects.toThrow(/reconciliation/);
-    expect(upload).toHaveBeenCalledTimes(1);
-  } finally {
-    db.close();
   }
+  if (scenario === "two pending") {
+    const other = createHash("sha256")
+      .update(JSON.stringify([work, dest, "second.txt", null]))
+      .update(bytes)
+      .digest("hex");
+    db.prepare("INSERT INTO file_replies VALUES(?,?,?,?,?,?,?,?)").run(
+      other,
+      platform,
+      installation,
+      dest,
+      "second.txt",
+      null,
+      bytes,
+      status,
+    );
+  }
+  if (scenario === "notice write interrupted") {
+    db.exec(
+      "CREATE TRIGGER interrupt BEFORE INSERT ON replies BEGIN SELECT RAISE(ABORT,'cannot stage notice'); END",
+    );
+    expect(boot).toThrow("cannot stage notice");
+    expect(db.prepare("SELECT status FROM file_replies WHERE id=?").get(id)?.status).toBe(
+      "pending",
+    );
+    db.exec("DROP TRIGGER interrupt");
+  }
+  db.close();
+  const reply = vi.fn(async (_text: string) => {
+      if (scenario === "ambiguous notice") throw Error("lost acknowledgement");
+    }),
+    upload = vi.fn(async () => {});
+  const locate = vi.fn((o: string, t: string | null, n: string) => [o, t, n]);
+  const retry = (installation: string, peer: string) =>
+    j
+      .connectOutbox({
+        platform,
+        installation,
+        locate: async (o, t, n) => {
+          locate(o, t, n);
+          return { peer, reply };
+        },
+        locateFile: async () => upload,
+      })
+      .retry();
+  j = boot();
+  await retry("other", peer);
+  await retry(installation, "stale");
+  expect.soft(upload).not.toHaveBeenCalled();
+  expect.soft(reply).not.toHaveBeenCalled();
+  j.close();
+  j = boot();
+  await retry(installation, peer);
+  await retry(installation, peer);
+  expect.soft(upload).not.toHaveBeenCalled();
+  const proven = !scenario.startsWith("fabricated");
+  const outcomes = scenario === "two pending" ? 2 : 1;
+  expect.soft(reply).toHaveBeenCalledTimes(proven && status === "pending" ? outcomes : 0);
+  const replayWork = scenario.startsWith("fabricated work") ? "invented" : work;
+  if (!scenario.startsWith("fabricated work"))
+    await expect(
+      j.file(work, target, Buffer.from("regenerated"), "new.txt", undefined, 76),
+    ).rejects.toThrow(/reconciliation/);
+  for (const task of [77, 78]) {
+    const replay = j.file(replayWork, JSON.parse(dest), bytes, "old.txt", undefined, task);
+    if (status === "acknowledged") await expect(replay).resolves.toBeUndefined();
+    else await expect(replay).rejects.toThrow(/reconciliation/);
+  }
+  j.close();
+  j = boot();
+  await retry(installation, peer);
+  await retry(installation, peer);
+  expect(reply).toHaveBeenCalledTimes(proven && status !== "acknowledged" ? outcomes : 0);
+  if (reply.mock.calls.length) {
+    expect(reply.mock.calls[0][0]).toMatch(/did not resend/);
+    for (const call of locate.mock.calls) expect(call).toEqual([office, thread, occurrence]);
+  } else expect(locate).not.toHaveBeenCalled();
+  await expect(
+    j.file(replayWork, target, Buffer.from("regenerated"), "new.txt", undefined, 79),
+  ).rejects.toThrow(/reconciliation/);
+  const independent = j.start({
+    platform,
+    installation,
+    privateOfficeId: office,
+    privatePeerId: peer,
+    ownerUserId: peer,
+    replyThreadId: thread,
+    occurrenceId: "3",
+    encodedCause: "fixture",
+  })!;
+  await independent.attachBytes(bytes, "old.txt", undefined, 1);
+  expect(upload).toHaveBeenCalledTimes(1);
 });
 
 test("upgrade drains the original pending text and only undispatched files; acknowledged and uncertain uploads survive restart", async ({
