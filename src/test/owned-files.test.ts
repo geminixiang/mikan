@@ -64,6 +64,17 @@ test("a create-only receipt leaf cannot replace an existing publication", () => 
   expect(readFileSync(join(root, "attachment"), "utf8")).toBe("original");
 });
 
+test("rejects a symlink in the root path even when it leads to the original inode", () => {
+  const { base, root, files } = fixture();
+  files.writeAtomic("journal", Buffer.from("original"));
+  const moved = join(base, "moved");
+  renameSync(root, moved);
+  symlinkSync(moved, root);
+  expect(() => files.read("journal")).toThrow();
+  expect(() => files.writeAtomic("journal", Buffer.from("replaced"))).toThrow();
+  expect(readFileSync(join(moved, "journal"), "utf8")).toBe("original");
+});
+
 test("replacing the root cannot retarget a live port", () => {
   const { base, root, files } = fixture();
   renameSync(root, join(base, "old"));

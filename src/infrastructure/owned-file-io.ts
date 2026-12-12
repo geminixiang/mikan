@@ -100,16 +100,19 @@ function operate(ref: string, mode: string, limit: number) {
   fsyncSync(3);
 }
 const [ref, mode, limit] = process.argv.slice(2);
-const root = fstatSync(3);
+const root = fstatSync(3, { bigint: true });
+if (process.platform === "linux") process.chdir("/proc/self/fd/3");
+else if (process.platform === "darwin") process.chdir(`/.vol/${root.dev}/${root.ino}`);
+else throw new Error("Pinned root unavailable");
 const cwd = openSync(".", C.O_DIRECTORY | C.O_RDONLY);
 try {
-  const actual = fstatSync(cwd);
+  const actual = fstatSync(cwd, { bigint: true });
   if (
     !root.isDirectory() ||
     root.dev !== actual.dev ||
     root.ino !== actual.ino ||
-    root.uid !== process.getuid?.() ||
-    (root.mode & 0o077) !== 0
+    root.uid !== BigInt(process.getuid!()) ||
+    (root.mode & 0o077n) !== 0n
   )
     throw new Error("Vault root changed");
   if (

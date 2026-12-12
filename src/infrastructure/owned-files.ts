@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, openSync, realpathSync, fstatSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { closeSync, fstatSync } from "node:fs";
+import { extname } from "node:path";
+import { checkDirectoryBinding, openDirectoryNoLinks } from "./directory-descriptor.js";
 import { fileURLToPath } from "node:url";
 import type { OwnedFileRead, OwnedFileWrite, OwnedFileAppend } from "./types.js";
 
@@ -15,8 +16,7 @@ const worker = fileURLToPath(
   new URL(`./owned-file-io${extname(import.meta.url)}`, import.meta.url),
 );
 function privateRoot(root: string) {
-  if (realpathSync(root) !== resolve(root)) throw new Error("Expected canonical file root");
-  const fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const fd = openDirectoryNoLinks(root);
   const info = fstatSync(fd);
   if (info.uid === process.getuid?.() && (info.mode & 0o077) === 0) return fd;
   closeSync(fd);
@@ -54,11 +54,14 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], privateStag
     if (closed || !rule?.modes.includes(mode) || (input?.byteLength ?? 0) > rule.maxBytes)
       throw new Error("Vault file operation not permitted");
     const create = rule.createOnly && mode === "writeAtomic";
+    checkDirectoryBinding(root, fd);
+    if (create && privateStagingRoot && staging !== undefined)
+      checkDirectoryBinding(privateStagingRoot, staging);
     const child = spawnSync(
       process.execPath,
       [worker, ref, create ? "create" : mode, String(rule.maxBytes)],
       {
-        cwd: root,
+        cwd: "/",
         env: {},
         input,
         stdio: ["pipe", "pipe", "pipe", fd, create ? staging : undefined],
