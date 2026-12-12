@@ -918,7 +918,7 @@ export async function mountPersonalVault(options: Options) {
       pages.clear();
       notices.clear();
       kernel.outbox.close();
-      computers.close();
+      await computers.close();
       store.close();
       await Promise.all(
         [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),

@@ -12,6 +12,8 @@ Use your own verified DM and a canonical HTTPS remote, e.g. `https://github.com/
 
 For a disposable installation, build the trust image with `node scripts/build-github-egress-image.mjs BASE_IMAGE TEST_IMAGE PUBLIC_CA_PEM`. Use that image for the sandbox. Under the daemon's state directory create a private `github-egress/` directory (0700), owned by the daemon, containing `leaf.pem` and `leaf-key.pem` (0600). Use a non-CA server leaf for `github.com` and `api.github.com`, signed by the trusted CA. Never put the CA signer, a runtime bearer or a GitHub credential in this directory or image. Restart after replacing the leaf. Omitting the directory leaves existing installations without personal GitHub egress.
 
+Patched OC `48992009` has no expiration field on stored runtime tokens. The host starts deletion after 120 seconds at the latest while it is running. Forget, idle and replacement wait for OC to confirm the exact token is absent; a failed delete is not successful cleanup. After a daemon crash, the token can remain in OC until reconciliation. Restart the same pinned deployment with its private mint journal intact before resuming work. If recovery cannot confirm deletion, stop and have the operator reconcile the issuer inventory; do not delete the journal or switch credentials.
+
 The loopback test uses fixture credentials and temporary storage. It needs git, gh, openssl and the patched OC checkout with dependencies installed:
 
 ```sh

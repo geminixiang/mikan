@@ -113,6 +113,30 @@ test("an upstream 401 immediately fences concurrent calls without retiring the l
   expect(await live.dispatch(request)).toEqual(first);
   expect(send).toHaveBeenCalledTimes(2);
 });
+test("a submitted mutation with a lost result is never described as a login failure", async () => {
+  const { live, send } = rig();
+  send.mockImplementationOnce(async (req?: { submitted?: () => void }) => {
+    req?.submitted?.();
+    throw Error("private result");
+  });
+  const reply = await live.dispatch({ ...request, path: "/repos/acme/example/pulls" });
+  expect(reply.status).toBe(502);
+  expect(reply.body.toString()).toMatch(/check GitHub before retrying/i);
+  expect(send).toHaveBeenCalledOnce();
+});
+test("stock OC disables API too without looking up a grant", async () => {
+  const { owner } = rig();
+  const live = openGithubComputer({
+    instance: "a",
+    observe: async () => "a",
+    generation: new AbortController().signal,
+    owner: { ...owner, gitSupported: false },
+  });
+  const reply = await live.dispatch(request);
+  expect(reply.status).toBe(422);
+  expect(reply.body.toString()).toContain("not supported on this installation");
+  expect(owner.grant).not.toHaveBeenCalled();
+});
 test("a bridge exception becomes fixed local 401 guidance without replay or raw diagnostics", async () => {
   const { live, send } = rig();
   send.mockRejectedValueOnce(new Error("private-bridge-canary"));

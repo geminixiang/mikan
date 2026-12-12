@@ -7,6 +7,8 @@ export interface GithubEgressRequest {
   body: Buffer;
 }
 interface UpstreamRequest {
+  submitted(): void;
+  trackRevoke(revoke: () => Promise<void>): () => void;
   beforeSend(): Promise<boolean>;
   path: string;
   method: string;
@@ -81,12 +83,7 @@ function route(request: GithubEgressRequest) {
     );
   return git && ((git[1] && method === "GET") || (git[2] && method === "POST")) ? "git" : undefined;
 }
-export function openGithubComputer({
-  instance,
-  generation,
-  observe,
-  owner,
-}: GithubComputerOptions) {
+function computerLifetime({ instance, generation, observe, owner }: GithubComputerOptions) {
   const retired = new AbortController();
   const signal = AbortSignal.any([retired.signal, generation, owner.signal]);
   const upstreamFence = new AbortController();
@@ -98,6 +95,15 @@ export function openGithubComputer({
     return denial();
   }
   let grantSignal: AbortSignal | undefined;
+  const revocations = new Set<() => Promise<void>>();
+  const drain = () => Promise.all([...revocations].map((revoke) => revoke()));
+  signal.addEventListener(
+    "abort",
+    () => {
+      void drain().catch(() => undefined);
+    },
+    { once: true },
+  );
   const close = () => {
     retired.abort();
   };
@@ -126,21 +132,75 @@ export function openGithubComputer({
   return {
     signal,
     close,
+    drain,
+    upstreamSignal,
+    revocations,
+    present,
+    watch,
+    fence,
+    get denial() {
+      return denial;
+    },
+    get hadGrant() {
+      return !!grantSignal;
+    },
+  };
+}
+function uncertain(request: GithubEgressRequest): UpstreamReply {
+  const message = "Write outcome unknown. Check GitHub before retrying.";
+  if (request.sni !== "github.com" || !request.path.endsWith("/git-receive-pack"))
+    return failure(502, message);
+  const first = request.body.subarray(
+    0,
+    parseInt(request.body.subarray(0, 4).toString("ascii"), 16),
+  );
+  const caps = first.toString("ascii").split("\0")[1]?.trim().split(" ") ?? [];
+  const packet = caps.some((c) => c === "side-band-64k" || c === "side-band")
+    ? `\x03${message}\n`
+    : caps.some((c) => c === "report-status" || c === "report-status-v2")
+      ? `unpack ${message}\n`
+      : undefined;
+  if (!packet) return failure(502, message);
+  return {
+    status: 200,
+    contentType: "application/x-git-receive-pack-result",
+    body: Buffer.from(
+      (4 + Buffer.byteLength(packet)).toString(16).padStart(4, "0") + packet + "0000",
+    ),
+  };
+}
+export function openGithubComputer(options: GithubComputerOptions) {
+  const { owner } = options;
+  const lifetime = computerLifetime(options);
+  const { signal, close, drain, upstreamSignal, revocations, present, watch, fence } = lifetime;
+  return {
+    signal,
+    close,
+    async retire() {
+      close();
+      await drain();
+    },
     get needsReattachment() {
       return upstreamSignal.aborted;
     },
     async dispatch(request: GithubEgressRequest): Promise<UpstreamReply> {
+      let submittedWrite = false;
       try {
         const service = route(request);
         if (!service) return unsupported();
         if (!(await present())) return refused();
-        if (denial) return denial();
-        if (service === "git" && owner.gitSupported === false)
-          return failure(422, "Git push is not supported on this installation.");
+        if (lifetime.denial) return lifetime.denial();
+        if (owner.gitSupported === false)
+          return failure(
+            422,
+            service === "git"
+              ? "Git push is not supported on this installation."
+              : "GitHub API forwarding is not supported on this installation. Contact the operator.",
+          );
         const grant = await owner.grant();
         if (!(await present())) return refused();
-        if (upstreamFence.signal.aborted) return fence(expired);
-        if (!grant) return grantSignal ? fence(expired) : unavailable();
+        if (upstreamSignal.aborted) return fence(expired);
+        if (!grant) return lifetime.hadGrant ? fence(expired) : unavailable();
         if (signal.aborted || !owner.current()) {
           close();
           return refused();
@@ -153,14 +213,26 @@ export function openGithubComputer({
           path: request.path,
           body: request.body,
           signal: upstreamSignal,
+          trackRevoke(revoke) {
+            revocations.add(revoke);
+            return () => revocations.delete(revoke);
+          },
+          submitted() {
+            submittedWrite =
+              !["GET", "HEAD"].includes(request.method) &&
+              (service !== "git" || request.path.endsWith("/git-receive-pack"));
+          },
           beforeSend: async () => (await present()) && !upstreamSignal.aborted && grant.current(),
         });
         if (reply.status === 401) return fence(expired);
-        if (!(await present()) || signal.aborted) return refused();
-        if (upstreamFence.signal.aborted || !grant.current()) return fence(expired);
+        if (!(await present()) || signal.aborted)
+          return submittedWrite ? uncertain(request) : refused();
+        if (upstreamSignal.aborted || !grant.current())
+          return submittedWrite ? uncertain(request) : fence(expired);
         if (reply.status >= 300 && reply.status < 400)
           return failure(502, `Redirect refused. ${githubRouteGuidance} ${githubRetryGuidance}`);
         if (reply.status === 413) return failure(413, githubSizeGuidance);
+        if (submittedWrite && reply.status >= 500) return uncertain(request);
         if (reply.status < 200 || reply.status >= 300)
           return failure(502, `GitHub request failed. ${githubRetryGuidance}`);
         const contentType =
@@ -172,7 +244,11 @@ export function openGithubComputer({
             : undefined;
         return { status: reply.status, body: reply.body, contentType };
       } catch {
-        return signal.aborted ? refused() : fence(denial ?? unavailable);
+        return submittedWrite
+          ? uncertain(request)
+          : signal.aborted
+            ? refused()
+            : fence(lifetime.denial ?? unavailable);
       }
     },
   };

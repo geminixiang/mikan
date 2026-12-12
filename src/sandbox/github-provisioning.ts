@@ -46,12 +46,12 @@ export class GithubComputerProvisioning {
       (await this.inspect(key)) !== prior.stamp
     );
   }
-  retire(key: string) {
-    this.registrations.get(key)?.computer.close();
+  async retire(key: string) {
+    await this.registrations.get(key)?.computer.retire();
     this.registrations.delete(key);
   }
-  reset() {
-    for (const key of this.registrations.keys()) this.retire(key);
+  async reset() {
+    await Promise.all([...this.registrations.keys()].map((key) => this.retire(key)));
   }
   async attach(key: string, id: string, owner: GithubComputerOwner) {
     const stamp = await this.inspect(key);
@@ -81,7 +81,7 @@ export class GithubComputerProvisioning {
       if (computer.signal.aborted || !owner.current() || (await this.inspect(key)) !== stamp)
         throw new Error("Computer replaced during attachment");
     } catch (error) {
-      this.retire(key);
+      await this.retire(key);
       throw error;
     }
   }

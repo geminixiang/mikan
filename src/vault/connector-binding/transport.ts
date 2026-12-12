@@ -613,6 +613,8 @@ interface ComputerGithubForward {
     path: string;
     body: Buffer;
     signal: AbortSignal;
+    submitted?(): void;
+    trackRevoke?(revoke: () => Promise<void>): () => void;
     beforeSend?(): Promise<boolean>;
   };
 }
@@ -637,6 +639,7 @@ async function githubRequest(
     )
       throw Error("Unsupported Git request");
     if (m[2]) headers.set("content-type", `application/x-${m[2]}-request`);
+    request.submitted?.();
     const res = await endpoint.runtime(`/v1/git/github/${connection.id}${path}`, {
       method,
       headers,
@@ -658,14 +661,16 @@ async function githubRequest(
     throw Error("Unsupported API path");
   headers.set("x-oo-connector-app-id", connection.id);
   headers.set("content-type", "application/json");
+  const payload = JSON.stringify({
+    method,
+    endpoint: path,
+    body: body.length ? JSON.parse(body.toString()) : undefined,
+  });
+  request.submitted?.();
   const response = await endpoint.runtime("/v1/proxy/github", {
     headers,
     method: "POST",
-    body: JSON.stringify({
-      method,
-      endpoint: path,
-      body: body.length ? JSON.parse(body.toString()) : undefined,
-    }),
+    body: payload,
     signal: abort,
   });
   if (!response.ok) {
@@ -704,8 +709,23 @@ export async function forwardComputerGithub(options: ComputerGithubForward) {
       throw Error("GitHub computer grant changed");
   };
   await check();
-  const token = await runtime.mint({ githubConnection: connection.id }, connection.scope);
+  if (!live()) throw Error("GitHub computer retired");
+  const mint = runtime.mint({ githubConnection: connection.id }, connection.scope);
+  const lifetime = AbortSignal.any([
+    request.signal,
+    deployment.fence,
+    AbortSignal.timeout(120_000),
+  ]);
+  let deleting: Promise<void> | undefined;
+  const revoke = () => (deleting ??= mint.then((token) => token.revoke()));
+  const untrack = request.trackRevoke?.(revoke);
+  const retire = () => {
+    void revoke().catch(() => undefined);
+  };
+  lifetime.addEventListener("abort", retire, { once: true });
   try {
+    const token = await mint;
+    lifetime.throwIfAborted();
     await check();
     if (
       (options.verify && !(await options.verify())) ||
@@ -713,11 +733,14 @@ export async function forwardComputerGithub(options: ComputerGithubForward) {
       !live()
     )
       throw Error("GitHub computer changed before dispatch");
-    const reply = await token.github(options);
+    lifetime.throwIfAborted();
+    const reply = await token.github({ ...options, request: { ...request, signal: lifetime } });
     if (!live()) throw Error("GitHub computer grant changed");
     return reply;
   } finally {
-    await token.revoke();
+    lifetime.removeEventListener("abort", retire);
+    await revoke();
+    untrack?.();
   }
 }
 export async function prepareOpenConnector(

@@ -170,7 +170,7 @@ export class DockerContainerManager {
     try {
       const drift = snapshot ? await this.runtimeDrift(containerKey, snapshot, mounts) : undefined;
       if (snapshot && (drift || (await this.github?.changed(containerKey, owner)))) {
-        this.github?.retire(containerKey);
+        await this.github?.retire(containerKey);
         log.logInfo(`Container ${containerName} is out of date (${drift}); replacing container`);
         const leftBehind = await this.imageLeftBehind(snapshot);
         created = await this.replaceContainer(containerKey, containerName, mounts, options);
@@ -180,12 +180,12 @@ export class DockerContainerManager {
         await this.run(["start", containerName]);
         log.logInfo(`Container ${containerName} started`);
       } else if (!snapshot) {
-        this.github?.retire(containerKey);
+        await this.github?.retire(containerKey);
         created = await this.runContainer(containerKey, containerName, mounts, options);
         log.logInfo(`Container ${containerName} created`);
       }
     } catch (err) {
-      this.github?.retire(containerKey);
+      await this.github?.retire(containerKey);
       this.state.delete(containerKey);
       throw err;
     }
@@ -244,7 +244,7 @@ export class DockerContainerManager {
   }
 
   private async stopInner(containerKey: string): Promise<void> {
-    this.github?.retire(containerKey);
+    await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     try {
       await this.run(["stop", containerName]);
@@ -261,7 +261,7 @@ export class DockerContainerManager {
   }
 
   private async removeInner(containerKey: string): Promise<void> {
-    this.github?.retire(containerKey);
+    await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     const networkName = DockerContainerManager.networkName(containerKey);
 
@@ -298,7 +298,7 @@ export class DockerContainerManager {
   }
 
   async reconcile(workspaceRoot: string): Promise<void> {
-    this.github?.reset();
+    await this.github?.reset();
     const names = await this.listContainerNamesByLabel();
     this.state.clear();
 

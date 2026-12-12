@@ -18,7 +18,9 @@ const { createCustomCaFetch } = await import(
 const cert = await readFile(join(root, "cert"), "utf8");
 const tlsFetch = createCustomCaFetch(cert);
 const effects = [];
+let calls = 0;
 const upstream = createServer({ cert, key: await readFile(join(root, "key")) }, (req, res) => {
+  calls++;
   const parsed = new URL(req.url, "https://localhost");
   const bearer = req.headers.authorization;
   const who = ["alice", "bob"].find(
@@ -125,7 +127,7 @@ const runtime = await createConnectorRuntime({
 const server = serve({ fetch: (r) => runtime.fetch(r), hostname: "127.0.0.1", port: 0 });
 await once(server, "listening");
 process.send({ port: server.address().port });
-process.on("message", () => process.send({ effects }));
+process.on("message", () => process.send({ effects, calls }));
 process.on("disconnect", async () => {
   server.closeAllConnections();
   server.close();

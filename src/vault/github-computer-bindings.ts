@@ -14,20 +14,30 @@ interface BindingOptions {
   verifyConnection(connection: Forward["connection"]): Promise<boolean>;
   track(scope: string, lease: { revoke(): Promise<void> }): () => void;
 }
+function grantLifetime(options: BindingOptions, scope: string, version: string) {
+  const controller = new AbortController();
+  const pending = new Set<() => Promise<void>>();
+  async function revoke() {
+    controller.abort();
+    await Promise.all([...pending].map((remove) => remove()));
+    untrack();
+  }
+  const untrack = options.track(scope, { revoke });
+  return {
+    version,
+    signal: controller.signal,
+    revoke,
+    track(remove: () => Promise<void>) {
+      pending.add(remove);
+      return () => pending.delete(remove);
+    },
+  };
+}
 function computer(options: BindingOptions, admission: ComputerAdmission) {
   const life = new AbortController();
   const signal = AbortSignal.any([life.signal, options.deployment.fence]);
-  let version: string | undefined;
-  let generation: AbortController | undefined;
-  let untrack: (() => void) | undefined;
+  let generation: ReturnType<typeof grantLifetime> | undefined;
   const current = () => !signal.aborted;
-  function clear() {
-    generation?.abort();
-    generation = undefined;
-    version = undefined;
-    untrack?.();
-    untrack = undefined;
-  }
   return {
     person: admission.person,
     refresh(next: ComputerAdmission) {
@@ -35,7 +45,7 @@ function computer(options: BindingOptions, admission: ComputerAdmission) {
     },
     close() {
       life.abort();
-      clear();
+      return generation?.revoke();
     },
     owner: {
       signal,
@@ -44,32 +54,38 @@ function computer(options: BindingOptions, admission: ComputerAdmission) {
       async grant() {
         if (!current() || !(await admission.verify())) {
           life.abort();
-          clear();
+          await generation?.revoke();
           return;
         }
         const binding = options.read(admission);
         if (!binding) {
-          clear();
+          await generation?.revoke();
           return;
         }
-        if (version !== binding.version) {
-          clear();
-          version = binding.version;
-          generation = new AbortController();
-          const mine = generation;
-          untrack = options.track(binding.scope, {
-            async revoke() {
-              if (generation === mine) clear();
-            },
-          });
+        if (generation?.version !== binding.version) {
+          const old = generation;
+          generation = grantLifetime(options, binding.scope, binding.version);
+          if (old) await old.revoke();
         }
-        const grantSignal = generation!.signal;
+        const mine = generation;
+        const grantSignal = mine.signal;
         const valid = () =>
           current() && !grantSignal.aborted && options.read(admission)?.version === binding.version;
         const send = (route: Forward["route"]) => (request: Forward["request"]) =>
           forwardComputerGithub({
             route,
-            request,
+            request: {
+              ...request,
+              signal: AbortSignal.any([request.signal, grantSignal, signal]),
+              trackRevoke(remove) {
+                const drop = mine.track(remove),
+                  detach = request.trackRevoke?.(remove);
+                return () => {
+                  drop();
+                  detach?.();
+                };
+              },
+            },
             deployment: options.deployment,
             connection: binding.connection,
             current: valid,
@@ -101,14 +117,14 @@ export function githubComputerBindings(options: BindingOptions) {
         bound.person.user !== person.user ||
         bound.person.installation !== person.installation
       ) {
-        bound?.close();
+        void bound?.close()?.catch(() => undefined);
         bound = computer(options, admission);
         offices.set(key, bound);
       } else bound.refresh(admission);
       return bound.owner;
     },
-    close() {
-      for (const entry of offices.values()) entry.close();
+    async close() {
+      await Promise.all([...offices.values()].map((entry) => entry.close()));
       offices.clear();
     },
   };
