@@ -87,11 +87,17 @@ function stage(dir: string, bytes: Uint8Array) {
   }
   return temp;
 }
+function isPatternPart(part: string) {
+  return part === "*" || SEGMENT.test(part.endsWith("*") ? part.slice(0, -1) : part);
+}
+function matchesPart(part: string, actual: string) {
+  return part.endsWith("*") ? actual.startsWith(part.slice(0, -1)) : part === actual;
+}
 function compile(rules: readonly Rule[], options: BindOptions) {
   return rules.map((rule) => {
     const pattern = rule.ref.split("/");
     if (
-      !pattern.every((part) => part === "*" || SEGMENT.test(part)) ||
+      !pattern.every(isPatternPart) ||
       rules.some((other) => other !== rule && other.ref === rule.ref) ||
       (rule.createOnly &&
         (!options.staging ||
@@ -219,7 +225,7 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
       ? permissions.find(
           ({ pattern }) =>
             pattern.length === parts.length &&
-            pattern.every((part, index) => part === "*" || part === parts[index]),
+            pattern.every((part, index) => matchesPart(part, parts[index]!)),
         )
       : undefined;
     if (closed || !rule?.modes.includes(mode))

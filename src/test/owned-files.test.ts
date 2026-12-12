@@ -150,3 +150,15 @@ test("a readable-by-others root accepts 0755 but still refuses group or world wr
   chmodSync(writable, 0o777);
   expect(() => bindOwnedFiles(writable, [], { readableByOthers: true })).toThrow();
 });
+
+test("a trailing wildcard grants only names with that prefix", () => {
+  const { root } = fixture();
+  const pin = bindOwnedFiles(root, [
+    { ref: "*/attachment-*", modes: ["read", "writeAtomic"], maxBytes: 8 },
+  ]);
+  onTestFinished(pin.close);
+  pin.files.writeAtomic("a/attachment-1", Buffer.from("x"));
+  expect(pin.files.read("a/attachment-1")?.toString()).toBe("x");
+  for (const ref of ["a/log.jsonl", "a/attachment", "a/xattachment-1", "attachment-1"])
+    expect(() => pin.files.writeAtomic(ref, Buffer.from("x"))).toThrow();
+});
