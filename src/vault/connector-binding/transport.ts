@@ -45,6 +45,7 @@ interface BindOpenConnectorOptions {
 
 interface BoundOpenConnector {
   readonly actionIds: readonly string[];
+  available(actionId: string): Promise<boolean>;
   execute(actionId: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   revoke(): Promise<void>;
 }
@@ -386,6 +387,26 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
   if (unresolved) throw new Error("OpenConnector has an unresolved mint intent");
 }
 
+function exactAvailableAction(reply: unknown, actionId: string) {
+  if (
+    !isRecord(reply) ||
+    reply.jsonrpc !== "2.0" ||
+    reply.id !== 1 ||
+    "error" in reply ||
+    !isRecord(reply.result) ||
+    reply.result.isError
+  )
+    return false;
+  const payload = reply.result.structuredContent;
+  return (
+    isRecord(payload) &&
+    payload.ok === true &&
+    Array.isArray(payload.data) &&
+    payload.data.some(
+      (item: unknown) => isRecord(item) && item.id === actionId && item.available === true,
+    )
+  );
+}
 async function mintScopedToken(
   endpoint: Endpoint,
   journal: Journal,
@@ -446,10 +467,28 @@ async function mintScopedToken(
       !Array.isArray(probe.result.tools)
     )
       throw Error("OpenConnector did not accept the scoped runtime token");
+    const names = new Set(probe.result.tools.map((tool: unknown) => schemaField(tool, "name")));
     await endpoint.checkAuthentication();
     return {
       record,
       revoke: () => revoke(id),
+      async available(actionId: string) {
+        if (!names.has("execute_action") || !names.has("search_actions")) return false;
+        const body = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "search_actions",
+            arguments: { query: actionId, service: actionId.split(".")[0], limit: 1 },
+          },
+        });
+        const result = await json(
+          await endpoint.mcp(token, body, AbortSignal.timeout(10000)),
+          "MCP action discovery",
+        );
+        return exactAvailableAction(result, actionId);
+      },
       github: (options: ComputerGithubForward) => githubRequest(endpoint, token, options),
       call: (body: string, signal?: AbortSignal) => endpoint.mcp(token, body, signal),
     };
@@ -596,6 +635,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         const id = String(token.record.id);
         active.set(id, { ...token.record, lastUsedAt: undefined });
         return {
+          available: token.available,
           call: token.call,
           github: token.github,
           revoke: () =>
@@ -891,6 +931,12 @@ export async function bindOpenConnector(
 
   return Object.freeze({
     actionIds: Object.freeze([...actions.keys()]),
+    async available(actionId: string) {
+      const token = tokens.get(actionId);
+      if (!token || !authorized()) return false;
+      await deployment.beforeDispatch();
+      return authorized() && (await token.available(actionId)) && authorized();
+    },
     execute: call,
     revoke,
   });

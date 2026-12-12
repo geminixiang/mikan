@@ -33,7 +33,12 @@ interface Call {
   method: string;
   params: {
     name: string;
-    arguments: { actionId: string; connectionName?: string; input?: Record<string, unknown> };
+    arguments: {
+      query?: string;
+      actionId: string;
+      connectionName?: string;
+      input?: Record<string, unknown>;
+    };
   };
 }
 
@@ -116,7 +121,11 @@ export function openConnectorFixture(
     const rpc = (await request.json()) as Call;
     if (policy && rpc.method === "tools/call" && replies.length) return replies.shift()!;
     if (rpc.method === "tools/list")
-      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } });
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: { tools: [{ name: "execute_action" }, { name: "search_actions" }] },
+      });
     const { actionId, connectionName, input } = rpc.params.arguments;
     const payload = (structuredContent: unknown) =>
       Response.json({
@@ -124,6 +133,19 @@ export function openConnectorFixture(
         id: rpc.id,
         result: { structuredContent, content: [{ type: "text", text: bearer }] },
       });
+    if (rpc.params.name === "search_actions") {
+      const query = rpc.params.arguments.query;
+      return payload({
+        ok: true,
+        data:
+          query &&
+          ["sentry.list_organization_integrations", "github.get_repository"].includes(query) &&
+          policy?.allowedActions?.includes(query) &&
+          accounts.some((a) => policy.allowedConnections?.includes(a.id))
+            ? [{ id: query, available: true }]
+            : [],
+      });
+    }
     const deny = (code: string) => payload({ ok: false, error: { code } });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
     if (

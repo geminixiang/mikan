@@ -70,14 +70,16 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
           tokenEndpointAuthMethod: "client_secret_post",
         },
       ],
-      actions: [],
+      actions: (await load("providers/github/definition.ts")).provider.actions.filter(
+        (action) => action.id === "github.get_repository",
+      ),
     };
     const { app } = await createConnectApp({
       logger: { info() {}, warn() {}, error() {} },
       adminToken,
       authMode: "runtime_token",
       requireRuntimeAuth: true,
-      catalog: createCatalogStore([definition]),
+      catalog: createCatalogStore([definition], { executableActionIds: ["github.get_repository"] }),
       runtimeDatabase: db,
       providerLoader: new ProviderLoader({
         github: async () => ({

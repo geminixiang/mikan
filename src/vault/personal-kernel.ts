@@ -325,6 +325,8 @@ async function requestOwnerConfirmation(
   await kernel.outbox.retry();
   return !kernel.deployment.fence.aborted;
 }
+const serviceUnavailable =
+  "Account connected, but this service is not usable here yet. Ask the operator to check the approved action before confirming again.";
 async function confirmAccount(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
   const { store, deployment } = kernel;
   const prior = store.row(scope, family.family, "confirmation");
@@ -369,9 +371,13 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
   try {
     const probe = await bindOpenConnector({ deployment, currentGrant });
     if (!probe) return unavailable;
-    await probe.revoke();
+    try {
+      if (!(await probe.available(action.id))) return serviceUnavailable;
+    } finally {
+      await probe.revoke();
+    }
   } catch {
-    return issuerInterrupted;
+    return deployment.fence.aborted ? issuerInterrupted : serviceUnavailable;
   }
   if (!currentGrant()) return unavailable;
   const body = JSON.stringify(binding);
