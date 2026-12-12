@@ -79,9 +79,10 @@ async function interrupt(env: ReturnType<typeof setup>, keys: readonly string[])
   await Promise.all(pending.map(({ run }) => run));
 }
 
-test.each(["accepted", "full", "closed"] as const)(
+test.each(["accepted", "full", "closed", "settled"] as const)(
   "ready queue %s cannot substitute a Slack continuation or reply",
-  async (outcome) => {
+  async (scenario) => {
+    const outcome = scenario === "settled" ? "accepted" : scenario;
     const env = setup();
     env.office.ensure();
     const key = "C123:1.000001";
@@ -144,13 +145,21 @@ test.each(["accepted", "full", "closed"] as const)(
       }),
     });
     try {
-      await ready();
+      await Reflect.apply(ready, undefined, [key]);
+      expect(commits).toEqual([]);
+      await Promise.all([ready(), ready()]);
+      if (scenario === "settled") {
+        const store = await SessionStore.open(env.office, key);
+        env.faux.setResponses([fauxAssistantMessage("finished")]);
+        await env.wrap(store).continueInterrupted();
+        await store.close();
+      }
       expect(commits).toHaveLength(1);
       await Reflect.apply(commits[0]!, undefined, [{ sessionKey: "foreign" }]);
       expect(messages).toEqual([]);
       await commits[0]!();
       await commits[0]!();
-      if (outcome === "accepted") {
+      if (scenario === "accepted") {
         expect(messages).toHaveLength(1);
         expect(messages[0]).toMatchObject({
           address: env.office.address,

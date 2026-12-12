@@ -46,6 +46,7 @@ import {
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationRuntimeState } from "./types.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
 import { bindPublicRun, type MountPublicRun } from "./public-occurrence.js";
+import { installSlackStartup } from "./slack-startup.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
 
 type ConversationState = ConversationRuntimeState;
@@ -141,6 +142,7 @@ export function createConversationRuntime<H, C>(
       lookup,
       ({ event, bot, context }) => runtime.handleEvent(event, bot, context),
       claim,
+      options.githubCapabilities,
     ),
   );
   return runtime;
@@ -165,10 +167,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       const { install, connect } = options.notices;
       install((lookup) => connect(lookup, (message) => this.#runNotice(message)));
     }
+    if (options.slackStartup)
+      installSlackStartup(options.workspace, options.slackStartup, (message, current) =>
+        this.#runNotice(message, current),
+      );
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
   }
 
-  async #runNotice(message: ConversationMessage) {
+  async #runNotice(message: ConversationMessage, current?: () => Promise<boolean>) {
     let result: string | undefined;
     const { address, sessionKey } = message;
     await this.sessions.enqueue(address, sessionKey, async () => {
@@ -176,7 +182,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       const lease = await this.acquireState({ address, sessionKey, trustModel: "open-trigger" });
       try {
         await this.sessions.settle(lease.state, async () => {
-          result = await collectedReply(lease.state.runner, message);
+          if (!current || (await current()))
+            result = await collectedReply(lease.state.runner, message);
         });
       } finally {
         lease.release();

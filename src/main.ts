@@ -540,6 +540,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
   {
     workspace,
     models: mikanModels,
+    githubCapabilities: githubPolicy?.capabilities,
     notices: {
       connect: noticeTransports.connect,
       install: (connect) => {

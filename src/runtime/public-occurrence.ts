@@ -13,10 +13,12 @@ export type MountPublicRun = (
     claim: (key: string) => boolean,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
+import { githubPresentation } from "./github-presentation.js";
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: (turn: RunSessionOptions) => Promise<void>,
   claim: (key: string) => boolean,
+  githubCapabilities?: ReadonlySet<string>,
 ) {
   return (actual: H) => {
     const facts = lookup(actual);
@@ -93,9 +95,11 @@ export function bindPublicRun<H>(
           message,
           responder,
           platform:
-            type === "session_view"
-              ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
-              : bot.getMessagingInfo(),
+            platform === "github" && kind === "shared"
+              ? githubPresentation(address.conversationId, githubCapabilities)
+              : type === "session_view"
+                ? { ...bot.getMessagingInfo(), diagnostics: { showUsageSummary: false } }
+                : bot.getMessagingInfo(),
         },
       });
     };

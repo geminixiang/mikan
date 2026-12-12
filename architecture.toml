@@ -491,6 +491,26 @@ witness = "`office/log.ts:38–60`; `office-log.test.ts`"
 tests = ["src/test/office-log.test.ts"]
 
 [[concepts]]
+id = "office-slack-startup-addresses"
+name = "Registered Slack addresses"
+owner = "office"
+meaning = "Read-only startup enumeration of registered Slack addresses. Returns no session or continuation authority."
+contract = ["src/office/index.ts#registeredSlackAddresses"]
+consumers = ["run"]
+witness = "runtime/slack-startup.ts"
+tests = ["src/test/run-continuation.test.ts"]
+
+[[concepts]]
+id = "pi-interrupted-transcripts"
+name = "Interrupted transcripts"
+owner = "pi"
+meaning = "Enumerate unfinished submissions in the bound office. Each transcript continuation has a session-instance and generation check, not a personal grant."
+contract = ["src/sessions/session-store.ts#interruptedTranscripts"]
+consumers = ["run"]
+witness = "runtime/slack-startup.ts"
+tests = ["src/test/run-continuation.test.ts"]
+
+[[concepts]]
 id = "run-public-input"
 name = "Public occurrence facts"
 owner = "run"

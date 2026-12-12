@@ -23,10 +23,10 @@ flowchart LR
   edge -->|enroll (planned), forget (planned)| vault
   edge -->|Address data, Address codec, GitHub address codec, DTO, Channel metadata, setting value, IncomingAttachment, PublishedAttachment, channelKind.read (planned), channelKind.record (planned), settings.read (planned), settings.apply (planned), chat.append (planned), chat.read (planned), RunAnswer| office
   run -->|BoundHostRecord, HostFacts, encodeCause (planned), restoreCause (planned), Person, Cause (planned)| identity
-  run -->|Address data, Address codec, GitHub address codec, DTO, Channel metadata, setting value, PublishedAttachment, officeView (planned), workspaceProjection (planned), settings.read (planned), chat.append (planned), chat.read (planned), RunAnswer| office
+  run -->|Address data, Address codec, GitHub address codec, DTO, Channel metadata, setting value, PublishedAttachment, officeView (planned), workspaceProjection (planned), settings.read (planned), chat.append (planned), chat.read (planned), Registered Slack addresses, RunAnswer| office
   run -->|select (planned)| vault
   run -->|personalSpace (planned), publicReads (planned), lease.execute (planned), lease.release (planned), dmLease.startJob (planned), jobHandle.signal (planned)| sandbox
-  run -->|TaskFence, Compaction result, Transcript result, execute (planned), inspect (planned), compact (planned)| pi
+  run -->|TaskFence, Interrupted transcripts, Compaction result, Transcript result, execute (planned), inspect (planned), compact (planned)| pi
   vault -->|Person, Cause (planned)| identity
 ```
 
@@ -84,6 +84,8 @@ flowchart LR
 | settings.apply | Office | Bound office and allowed setting fields; separate installation-admin binding for global settings. No scope switch, raw file or runtime control returned. | Edge | none yet | `settings.apply(validatedPatch)` | `settings/apply.ts:20–50`; `settings-apply.test.ts` |
 | chat.append | Office | One admitted office log. No caller-chosen reply destination, host attachment path, registry, or `logPath`; range cannot change office. | Edge, Run | none yet | `chat.append(entry)` | `office/log.ts:38–60`; `office-log.test.ts` |
 | chat.read | Office | One admitted office log. No caller-chosen reply destination, host attachment path, registry, or `logPath`; range cannot change office. | Edge, Run | none yet | `chat.read(range)` | `office/log.ts:38–60`; `office-log.test.ts` |
+| Registered Slack addresses | Office | Read-only startup enumeration of registered Slack addresses. Returns no session or continuation authority. | Run | `src/office/index.ts#registeredSlackAddresses` | none | runtime/slack-startup.ts |
+| Interrupted transcripts | Pi driver | Enumerate unfinished submissions in the bound office. Each transcript continuation has a session-instance and generation check, not a personal grant. | Run | `src/sessions/session-store.ts#interruptedTranscripts` | none | runtime/slack-startup.ts |
 | Public occurrence facts | Run | Read-only facts and delivery resolved at authenticated listener registration; no supplied session or execution authority. | Edge | `src/runtime/types.ts#PublicInput` | none | runtime/public-occurrence.ts |
 | Session codecs | Run | Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission. | Edge | `src/sessions/session-key.ts#makeThreadSessionKey` | none | `sessions/session-key.ts:43–98`; `session-key.test.ts` |
 | Session codecs | Run | Encode, parse or validate supplied values; no creation of a backing session, no routing decision or admission. | Edge | `src/sessions/session-key.ts#isThreadSessionKey` | none | `sessions/session-key.ts:43–98`; `session-key.test.ts` |

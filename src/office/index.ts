@@ -441,6 +441,12 @@ function sleepSync(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
+export function registeredSlackAddresses(workspace: Workspace): readonly OfficeAddress[] {
+  return listRegisteredOffices(workspace.stateDir)
+    .filter((record) => record.platform === "slack")
+    .map(({ platform, conversationId }) => ({ platform, conversationId }));
+}
+
 export function listRegisteredOffices(stateDir: string): readonly OfficeRecord[] {
   return new OfficeRegistry(stateDir).getOffices();
 }

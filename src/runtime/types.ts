@@ -120,6 +120,12 @@ export interface SessionStateOptions {
 }
 
 export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
+  githubCapabilities?: ReadonlySet<string>;
+  slackStartup?: {
+    bind: BindNoticeTarget;
+    install(ready: () => Promise<void>): void;
+    admit(id: string, offer: () => QueueOutcome): QueueOutcome;
+  };
   notices?: {
     connect(
       lookup: NoticeLookup,

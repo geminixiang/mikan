@@ -58,6 +58,7 @@ import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harne
 import * as log from "../log.js";
 import { compactionSummaryOf, wrapCompactionSummary } from "./compaction-summary.js";
 import { isThreadSessionKey } from "./session-key.js";
+import { continuedRunId } from "../harness/continued-run.js";
 import { interruptedSubmissionTask, ownsInvocationTask } from "./interrupted-submission.js";
 import { SlotPool } from "./slot-pool.js";
 import { errorMessage, isRecord, toJsonValue } from "../unknown-values.js";
@@ -838,6 +839,18 @@ async function withOfficeStorage<T>(
   }
 }
 
+export async function* interruptedTranscripts(office: Office) {
+  for (const sessionKey of await SessionStore.continueInterrupted(office)) {
+    const requestId = await SessionStore.interruptionId(office, sessionKey);
+    if (requestId)
+      yield {
+        sessionKey,
+        requestId,
+        id: continuedRunId(sessionKey),
+        current: async () => requestId === (await SessionStore.interruptionId(office, sessionKey)),
+      };
+  }
+}
 export class SessionStore implements SessionInspection {
   private mcp: McpToolsResult | undefined;
   private mutationTail: Promise<void> = Promise.resolve();
@@ -1036,6 +1049,31 @@ export class SessionStore implements SessionInspection {
     }
   }
 
+  static async interruptionId(office: Office, key: string) {
+    if (!existsSync(office.sessionsPath)) return undefined;
+    const storage = await OfficeStorage.acquire(office.sessionsPath, true);
+    try {
+      return await storage.harness.commit(async (tx) => {
+        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
+        if (!record) return undefined;
+        const conversation = record.conversationId as ConversationId;
+        const { run } = await tx.doc(LiveDoc, conversation);
+        if (!run) return undefined;
+        const task = await tx.task(run.taskId);
+        if (!task || task.abortRequested || task.conversationId !== conversation) return undefined;
+        return JSON.stringify([
+          "slack-startup",
+          office.key,
+          key,
+          record.instanceId ?? record.id,
+          conversation,
+          run.taskId,
+        ]);
+      }, context);
+    } finally {
+      await storage.release();
+    }
+  }
   static async inspectExecution(office: Office, key: string): Promise<SessionExecution> {
     if (!existsSync(office.sessionsPath)) return { open: false };
     return withOfficeStorage(office, async (storage) => {
