@@ -260,7 +260,8 @@ test.each(["slack", "telegram", "discord"] as const)(
       for (const j of journals) j.close();
       rmSync(dir, { recursive: true, force: true });
     });
-    const notice = "Couldn't start; the operator has been notified";
+    const notice =
+      "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.";
     const execute = vi.fn(async (turn: RunSessionOptions) => {
       if (turn.event.address.conversationId === "C2")
         vi.mocked(turn.context.responder.postNotice!).mockRejectedValueOnce(
@@ -286,7 +287,7 @@ test.each(["slack", "telegram", "discord"] as const)(
       .receipt("C1", "thread")()
       .catch(() => {});
     expect(first.dispatched[0]?.context.responder.postNotice).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't start; the operator has been notified",
+      notice,
     );
     await first
       .receipt("C2", "sibling")()

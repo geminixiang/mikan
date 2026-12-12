@@ -67,9 +67,15 @@ describe("desktop web routes", () => {
 
     const page = await fetch(`${base}/desktop?token=${token}`);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain("desktop/novnc/core/rfb.js");
+    const html = await page.text();
+    expect(html).toContain("desktop/novnc/core/rfb.js");
+    expect(html).toContain(">Reconnect</button>");
+    expect(html).toContain("/pi-desktop");
+    expect(html).not.toContain(token);
 
-    expect((await fetch(`${base}/desktop?token=forged`)).status).toBe(404);
+    const denied = await fetch(`${base}/desktop?token=forged`);
+    expect(denied.status).toBe(404);
+    expect(await denied.text()).toContain("/pi-desktop");
   });
 
   test("serves the noVNC client modules and nothing outside them", async () => {

@@ -46,7 +46,7 @@ test("failed setup notice stays in its thread and is retried without posting tra
     Array.from({ length: 2 }, () => [
       event.address.conversationId,
       "1001",
-      "Couldn't start; the operator has been notified",
+      "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
     ]),
   );
 });

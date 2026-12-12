@@ -57,7 +57,7 @@ function tokenOf(store: InMemoryDesktopTokenStore | undefined, url: URL): Deskto
 function notFound(res: ServerResponse): void {
   res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
   res.end(
-    "This desktop link is invalid or has expired. Ask for a new one with the desktop command.",
+    "This desktop link is invalid or has expired. Send /pi-desktop again in the original conversation for a new link.",
   );
 }
 

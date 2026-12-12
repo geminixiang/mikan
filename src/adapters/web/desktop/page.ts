@@ -23,8 +23,11 @@ rfb.resizeSession = true;
 rfb.scaleViewport = true;
 rfb.focusOnClick = true;
 rfb.addEventListener("connect", () => { state.textContent = "Connected"; rfb.focus(); });
-rfb.addEventListener("disconnect", (event) => {
-  state.textContent = event.detail.clean ? "Disconnected" : "Connection lost. Reload or ask for a new link.";
+const reconnect = document.getElementById("reconnect");
+reconnect.addEventListener("click", () => location.reload());
+rfb.addEventListener("disconnect", () => {
+  state.textContent = "Desktop disconnected. Reconnect, or send /pi-desktop again in the original conversation if the link has expired.";
+  reconnect.hidden = false;
 });
 `;
 
@@ -41,7 +44,8 @@ export function renderDesktopPage(): string {
 <body>
 <header>
 <strong>mikan desktop</strong>
-<span id="state">Connecting…</span>
+<span id="state" role="status">Connecting…</span>
+<button id="reconnect" type="button" hidden>Reconnect</button>
 </header>
 <div id="screen"></div>
 <script type="module">${SCRIPT}</script>

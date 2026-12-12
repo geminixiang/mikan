@@ -234,11 +234,21 @@ async function resolveSessionRequestTarget(
   const token = rawToken?.trim() ?? "";
   const entry = token ? sessionViewTokenStore.peek(token) : undefined;
   if (!entry) {
-    return { ok: false, status: 400, message: "This session link is invalid or has expired." };
+    return {
+      ok: false,
+      status: 400,
+      message:
+        "This session link is invalid or has expired. Send /pi-session again in the original conversation.",
+    };
   }
   const requested = requestedSession?.trim() || entry.sessionKey;
   if (requested !== entry.sessionKey || !(await entry.current())) {
-    return { ok: false, status: 400, message: "The selected session is invalid." };
+    return {
+      ok: false,
+      status: 400,
+      message:
+        "This link cannot open the selected session. Send /pi-session again in the original conversation.",
+    };
   }
   return { ok: true, entry, activeSessionKey: requested };
 }

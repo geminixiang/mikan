@@ -216,7 +216,15 @@ describe("session view selection", () => {
       const old = viewToken(tokens);
       expect(await old.current()).toBe(true);
       await session.reset();
-      expect(await requestSessionPage(tokens, old.token, "D123")).toBe(400);
+      for (const invalid of [old.token, "invalid-link-canary"]) {
+        expect(
+          await requestSessionPage(tokens, invalid, "D123", (html) => {
+            expect(html).toContain("/pi-session");
+            expect(html).not.toContain(invalid);
+            expect(html).not.toContain("?token=");
+          }),
+        ).toBe(400);
+      }
       const fresh = viewToken(tokens);
       expect(await requestSessionPage(tokens, fresh.token, "D123")).toBe(200);
     } finally {
