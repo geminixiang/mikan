@@ -613,7 +613,8 @@ async function admitDmInput(
       await outbox.send(work.replyId, reply);
     return;
   }
-  if (!staged || staged.finishAttachments(input.attachments)) return { work, input };
+  if (staged && !staged.finishAttachments(input.attachments)) return;
+  return { work, input };
 }
 export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const {
