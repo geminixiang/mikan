@@ -61,9 +61,23 @@ test("chat methods follow the live Office invocation, not the holder of a retain
       await other.append({ text: "B" });
       await expect(chat.read(bounds)).rejects.toThrow();
       await expect(chat.append({ text: "foreign" })).rejects.toThrow();
-      expect(await other.read(bounds)).toEqual([{ text: "B" }]);
+      expect(await other.read(bounds)).toEqual([
+        expect.objectContaining({
+          text: "B",
+          threadTs: "thread-a",
+          date: expect.any(String),
+          isMessagingBot: true,
+        }),
+      ]);
     });
-    expect(await chat.read(bounds)).toEqual([{ text: "A" }]);
+    expect(await chat.read(bounds)).toEqual([
+      expect.objectContaining({
+        text: "A",
+        threadTs: "thread-a",
+        date: expect.any(String),
+        isMessagingBot: true,
+      }),
+    ]);
     await expect(
       Reflect.apply(chat.append, null, [
         {

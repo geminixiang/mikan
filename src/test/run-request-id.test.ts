@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -75,6 +75,78 @@ test("an input submitted twice under one request ID is answered once", async () 
   expect(faux.state.callCount).toBe(1);
   expect(JSON.stringify(entries).match(/hello/g)).toHaveLength(1);
   expect(session.getLastRunStats().status).toBe("completed");
+});
+
+test("a thread ID read from chat cannot open a transcript even with exact Pi coordinates", async () => {
+  const { office, wrap, faux } = setup();
+  const journal = startTurnJournal(
+    join(dir, "chat.sqlite"),
+    storedOfficeRecords(office.workspace.stateDir, installSessionStorage, office.workspace),
+  );
+  const parent = await SessionStore.open(office, KEY);
+  try {
+    faux.setResponses([fauxAssistantMessage("transcript-only answer")]);
+    await wrap(parent).prompt("parent", { requestId: REQUEST });
+    const ts = (await parent.getEntries()).at(-1)!.id,
+      threadTs = parent.getSessionId();
+    const date = "2026-01-01T12:00:00.000Z";
+    office.ensure();
+    appendFileSync(
+      office.logPath,
+      JSON.stringify({
+        ts,
+        threadTs,
+        date,
+        user: "user-a",
+        displayName: "Alice",
+        isMessagingBot: false,
+        text: "public reply",
+        sessionKey: KEY,
+        attachments: [{ workspaceFile: "private-ref" }],
+      }) + "\n",
+    );
+    const receipt = {
+      platform: "slack",
+      installation: "acme",
+      privateOfficeId: "C123",
+      ownerUserId: "one",
+      privatePeerId: "one",
+      occurrenceId: "reader",
+      replyThreadId: null,
+      encodedCause: "fixture",
+    };
+    const reader = journal.start(receipt)!;
+    const [line] = await reader.withOffice((scope) => scope.chat.read({ offset: 0, limit: 1 }));
+    expect(line).toEqual({
+      ts,
+      threadTs,
+      date,
+      user: "user-a",
+      displayName: "Alice",
+      isMessagingBot: false,
+      text: "public reply",
+    });
+    expect(Object.isFrozen(line)).toBe(true);
+    const child = journal.start({
+      ...receipt,
+      occurrenceId: "unregistered",
+      replyThreadId: line!.threadTs!,
+    })!;
+    const key = `C123:${line!.threadTs}`;
+    expect(child.forkPoint()).toBeUndefined();
+    await child.withOffice(async (scope) => {
+      await expect(
+        SessionStore.forkRegistered(scope.sessionStorage(), key, {
+          parentInstance: line!.threadTs!,
+          entryId: line!.ts!,
+        }),
+      ).rejects.toThrow("Foreign transcript fork");
+    });
+    expect(await SessionStore.exists(office, key)).toBe(false);
+  } finally {
+    await parent.close();
+    journal.close();
+  }
 });
 
 test("the confirmed reply pins its own settled Pi submission, not the later transcript head", async () => {

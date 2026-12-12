@@ -49,9 +49,17 @@ import type { OfficeView, WorkspaceProjection } from "../office/scope.js";
 export interface ReceiptRun {
   readonly chat: Readonly<{
     append(entry: Readonly<{ text: string }>): Promise<void>;
-    read(
-      range: Readonly<{ offset: number; limit: number }>,
-    ): Promise<readonly Readonly<{ text: string }>[]>;
+    read(range: Readonly<{ offset: number; limit: number }>): Promise<
+      readonly Readonly<{
+        text: string;
+        ts: string | undefined;
+        threadTs: string | undefined;
+        date: string | undefined;
+        user: string | undefined;
+        displayName: string | undefined;
+        isMessagingBot: boolean | undefined;
+      }>[]
+    >;
   }>;
   sessionStorage(): BoundSessionStorage;
   officeView(): OfficeView;

@@ -30,6 +30,8 @@ export interface OfficeScope {
 }
 
 interface OfficeFacts {
+  occurrence?: string;
+  threadId?: string;
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined;
   installation?: string;
   office: OfficeAddress;

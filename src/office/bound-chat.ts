@@ -4,16 +4,32 @@ type ChatLine = Readonly<{ text: string }>;
 type Bounds = Readonly<{ offset: number; limit: number }>;
 export interface BoundChat {
   append(entry: ChatLine): Promise<void>;
-  read(range: Bounds): Promise<readonly ChatLine[]>;
+  read(range: Bounds): Promise<readonly ReturnType<typeof historyLine>[]>;
 }
 
 function field(object: unknown, key: string) {
   if (!object || typeof object !== "object" || !Object.hasOwn(object, key)) return undefined;
   return Object.getOwnPropertyDescriptor(object, key)?.value;
 }
+function stringField(row: unknown, key: string): string | undefined {
+  const value: unknown = field(row, key);
+  return typeof value === "string" ? value : undefined;
+}
+function historyLine(row: unknown, text: string) {
+  const bot: unknown = field(row, "isMessagingBot");
+  return Object.freeze({
+    text,
+    ts: stringField(row, "ts"),
+    threadTs: stringField(row, "threadTs"),
+    date: stringField(row, "date"),
+    user: stringField(row, "user"),
+    displayName: stringField(row, "displayName") ?? stringField(row, "userName"),
+    isMessagingBot: typeof bot === "boolean" ? bot : undefined,
+  });
+}
 export function bindChat(
   file: ReturnType<typeof pinOfficeChat> | undefined,
-  current: () => void,
+  current: () => { occurrence?: string; threadId?: string; sessionKey?: string },
 ): BoundChat {
   return Object.freeze({
     async append(entry: ChatLine) {
@@ -25,8 +41,10 @@ export function bindChat(
         !file
       )
         throw new Error("Invalid chat entry");
-      current();
-      file.append(`${JSON.stringify({ text })}\n`);
+      const receipt = current();
+      file.append(
+        `${JSON.stringify({ text, date: new Date().toISOString(), threadTs: receipt.threadId, replyTo: receipt.occurrence, sessionKey: receipt.sessionKey, isMessagingBot: true })}\n`,
+      );
     },
     async read(range: Bounds) {
       const offset = field(range, "offset"),
@@ -42,13 +60,14 @@ export function bindChat(
       )
         throw new Error("Invalid chat range");
       current();
-      const lines: ChatLine[] = [];
+      const lines: ReturnType<typeof historyLine>[] = [];
       let skipped = 0;
       for (const line of file.read().split("\n")) {
         if (lines.length >= limit) break;
         try {
-          const text: unknown = field(JSON.parse(line), "text");
-          if (typeof text === "string" && skipped++ >= offset) lines.push(Object.freeze({ text }));
+          const row: unknown = JSON.parse(line);
+          const text = stringField(row, "text");
+          if (text !== undefined && skipped++ >= offset) lines.push(historyLine(row, text));
         } catch {
           continue;
         }

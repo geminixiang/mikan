@@ -17,6 +17,7 @@ type EnterOffice = <T>(
   consume: (scope: OfficeScope) => T,
 ) => Promise<Awaited<T>>;
 type OfficeRecordFacts = HostFacts & {
+  threadId?: string;
   sessionKey: string;
   resetKey?: string;
   forkPoint: ReturnType<typeof replyFork>["forkPoint"];
@@ -190,6 +191,7 @@ function officeAdmission(
       peer: anchor.privatePeerId,
       occurrence: originOccurrence(db, work) ?? anchor.occurrenceId,
       work,
+      threadId: anchor.replyThreadId ?? undefined,
       sessionKey: anchor.replyThreadId
         ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
         : anchor.privateOfficeId,
