@@ -19,6 +19,7 @@ import { officeKey, isOfficeKey } from "./index.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
+import { githubIntake } from "./github-intake.js";
 import { slackIntakeChat } from "./intake-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
 import type { ConversationLogMessage } from "./types.js";
@@ -223,8 +224,8 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
   };
 }
 
-function registeredSlackIntake(workspace: Workspace, registry: string, check: () => void) {
-  return slackIntakeChat(workspace, (office, installation) => {
+function sharedInstallation(registry: string, check: () => void) {
+  return (office: OfficeAddress, installation: string) => {
     check();
     const key = officeKey(office);
     if (!installation || !bindFirst(registry, key, { office, installation, kind: "shared" }))
@@ -234,7 +235,7 @@ function registeredSlackIntake(workspace: Workspace, registry: string, check: ()
       const binding = readBinding(registry, key);
       return binding?.kind === "shared" && binding.installation === installation;
     };
-  });
+  };
 }
 
 export function publicOfficeSnapshots(
@@ -307,7 +308,8 @@ export function publicOfficeSnapshots(
   }
   return {
     ...officeHistory(workspace, registry, check),
-    installSlackIntake: registeredSlackIntake(workspace, registry, check),
+    installSlackIntake: slackIntakeChat(workspace, sharedInstallation(registry, check)),
+    installGithubIntake: githubIntake(workspace, sharedInstallation(registry, check)),
     installSlack(verifier: Visibility) {
       verifiers.set(verifier.installation, verifier);
     },

@@ -731,6 +731,7 @@ if (githubPolicy && GITHUB_AGENT_TOKEN) {
     },
     connectPublic,
     token: GITHUB_AGENT_TOKEN,
+    installIntake: snapshots.installGithubIntake,
     installWebhook: (receive) => {
       receiveGithub = receive;
     },

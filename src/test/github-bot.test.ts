@@ -1,4 +1,6 @@
 import { publicTo } from "./public-fixture.js";
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
@@ -352,6 +354,7 @@ describe("GithubMessagingBot", () => {
   function makeBot(
     overrides: { handler?: MessagingEventHandler; policy?: Partial<GithubPolicy> } = {},
   ) {
+    const workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
     let webhook: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
     const bot = new GithubMessagingBot(
       overrides.handler ?? handler,
@@ -362,7 +365,8 @@ describe("GithubMessagingBot", () => {
         },
         token: AGENT_TOKEN,
         policy: makePolicy(overrides.policy),
-        workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+        workspace,
+        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installGithubIntake,
       },
       client,
     );
@@ -382,7 +386,8 @@ describe("GithubMessagingBot", () => {
     for (const delivery of deliveries) {
       const received = { ...delivery, guid: crypto.randomUUID() };
       const webhook = webhooks.get(bot);
-      await (webhook ? webhook(received) : bot.receive(received));
+      if (!webhook) throw new Error("Missing verified webhook receiver");
+      await webhook(received);
     }
     await settleQueues();
   }
@@ -398,6 +403,10 @@ describe("GithubMessagingBot", () => {
           handler,
           {
             workspace: createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+            installIntake: publicOfficeSnapshots(
+              createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
+              installSessionStorage,
+            ).installGithubIntake,
             token: AGENT_TOKEN,
             policy: makePolicy(),
             connectPublic: probe.connectPublic,
@@ -410,7 +419,8 @@ describe("GithubMessagingBot", () => {
         try {
           await bot.start();
           const actual = i === 2 ? make("acme-agent") : delivery;
-          await (receive ? receive(actual) : bot.receive(actual));
+          if (!receive) throw new Error("Missing verified webhook receiver");
+          await receive(actual);
           await settleQueues();
         } finally {
           await bot.stop();
@@ -550,6 +560,21 @@ describe("GithubMessagingBot", () => {
       if (source === "webhook body") expect(log).toContain("API body for issue 5");
     },
   );
+
+  test("an existing GitHub office rejects a changed startup login before intake", async () => {
+    const original = await startedBot();
+    await deliver(original, commentDelivery("@acme-agent first"));
+    await original.stop();
+    const path = join(workingDir, CONVERSATION_OFFICE, "log.jsonl");
+    const before = readFileSync(path, "utf8");
+    vi.clearAllMocks();
+    client.getAuthenticatedUser.mockResolvedValue({ login: "replacement-agent", id: 1000 });
+    const restarted = await startedBot();
+    await deliver(restarted, commentDelivery("@replacement-agent do not import", { id: 9002 }));
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(client.getIssue).not.toHaveBeenCalled();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
 
   test("first contact via comment logs the issue body before the comment", async () => {
     const bot = await startedBot();
@@ -693,7 +718,9 @@ describe("GithubMessagingBot", () => {
     expect(event.text).toContain("[Assigned to you by @alice]");
     expect(event.text).toContain("# Widget breaks");
     expect(event.text).toContain("Please handle this.");
-    expect(client.getIssue).not.toHaveBeenCalled();
+    const history = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8");
+    expect(history).toContain("It broke.");
+    expect(history).not.toContain("Please handle this.");
   });
 
   test("assigning someone else does not trigger", async () => {

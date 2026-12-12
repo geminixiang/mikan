@@ -1,6 +1,6 @@
 import { connectPublicListener } from "../public-occurrence.js";
-import type { ConversationKind, ConversationLogMessage, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog, appendOfficeLog } from "../../office/log.js";
+import type { ConversationKind, RunAnswer } from "../../office/types.js";
+import { appendBotResponseLog } from "../../office/log.js";
 import type { MessagingBot, MessagingEventHandler, MessagingInfo } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { resolveChatSessionKey } from "../../sessions/session-key.js";
@@ -26,7 +26,7 @@ import type {
   GithubBotConfig,
   GithubCapability,
   GithubEvent,
-  GithubIssue,
+  GithubIntakeReceipt,
   GithubReactionContent,
   GithubReviewAnchor,
   GithubTrigger,
@@ -91,12 +91,14 @@ export class GithubMessagingBot implements MessagingBot {
   private readonly handler: MessagingEventHandler;
   private readonly config: GithubBotConfig;
   readonly ops: GithubOps;
-  private identity: { login: string } | null = null;
+  #identity: { login: string } | null = null;
   private readonly queues = new MessagingQueueMap("GitHub");
   private permissionCache = new Map<string, { allowed: boolean; expiresAt: number }>();
   private bodyTriggers = new Map<string, number>();
   private stopped = true;
 
+  #intakeReceipts = new WeakMap<object, GithubIntakeReceipt>();
+  readonly #appendVerified: ReturnType<NonNullable<GithubBotConfig["installIntake"]>> | undefined;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, config: GithubBotConfig, client?: GithubApi) {
     config.installNoticeTarget?.(
@@ -108,8 +110,11 @@ export class GithubMessagingBot implements MessagingBot {
       }),
     );
     this.#publicReceipt = config.connectPublic
-      ? connectPublicListener("github", config.connectPublic, () => this.identity?.login)
+      ? connectPublicListener("github", config.connectPublic, () => this.#identity?.login)
       : undefined;
+    this.#appendVerified = config.installIntake?.((actual) =>
+      this.stopped ? undefined : this.#intakeReceipts.get(actual),
+    );
     this.handler = handler;
     config.installWebhook?.((delivery) => this.#receiveVerified(delivery));
     this.config = {
@@ -128,7 +133,10 @@ export class GithubMessagingBot implements MessagingBot {
 
   async start(): Promise<void> {
     const user = await this.client.getAuthenticatedUser();
-    this.identity = { login: user.login };
+    if (!user.login?.trim()) throw new Error("GitHub transport login is unavailable");
+    this.#intakeReceipts = new WeakMap();
+    this.permissionCache.clear();
+    this.#identity = Object.freeze({ login: user.login });
     this.stopped = false;
     log.logConnected("GitHub");
     log.logInfo(
@@ -209,10 +217,6 @@ export class GithubMessagingBot implements MessagingBot {
     await githubRetry(() => this.client.deleteIssueComment(ref.owner, ref.repo, commentId));
   }
 
-  logToFile(conversationId: string, entry: ConversationLogMessage): void {
-    appendOfficeLog(this.office(conversationId), entry);
-  }
-
   logBotResponse(
     conversationId: string,
     text: string,
@@ -223,12 +227,8 @@ export class GithubMessagingBot implements MessagingBot {
     appendBotResponseLog(this.office(conversationId), { text, ts, threadTs, answer });
   }
 
-  async receive(delivery: GithubWebhookDelivery): Promise<void> {
-    if (!this.#publicReceipt) await this.#receiveVerified(delivery);
-  }
-
   async #receiveVerified(delivery: GithubWebhookDelivery): Promise<void> {
-    if (this.stopped || !this.identity || !delivery.guid?.trim()) return;
+    if (this.stopped || !this.#identity || !delivery.guid?.trim()) return;
     const activity = readGithubActivity(delivery);
     if (!activity) return;
     try {
@@ -242,7 +242,7 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   private isAgent(login: string): boolean {
-    return login.toLowerCase() === this.identity?.login.toLowerCase();
+    return login.toLowerCase() === this.#identity?.login.toLowerCase();
   }
 
   private triggerOf(activity: GithubActivity, conversationId: string): GithubTrigger | null {
@@ -273,6 +273,7 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   async #handleActivity(activity: GithubActivity, guid: string | undefined): Promise<void> {
+    const identity = this.#identity;
     const { policy } = this.config;
     if (activity.sender.isBot || this.isAgent(activity.sender.login)) return;
     if (!repoIsAllowed(policy, activity.repo)) return;
@@ -292,6 +293,7 @@ export class GithubMessagingBot implements MessagingBot {
       );
       return;
     }
+    if (this.stopped || this.#identity !== identity) return;
     if (activity.ts === GITHUB_ISSUE_BODY_TS && !this.claimBodyTrigger(conversationId)) return;
     const note = bodyTriggerNote(activity);
     await this.#handleIncoming({
@@ -307,7 +309,7 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   private mentionPattern(): RegExp | null {
-    const login = this.identity?.login;
+    const login = this.#identity?.login;
     return login ? new RegExp(`@${login}(?![\\w-])`, "gi") : null;
   }
 
@@ -367,10 +369,37 @@ export class GithubMessagingBot implements MessagingBot {
       persistentTopLevel: true,
     });
 
+    const identity = this.#identity;
+    if (!identity || !this.#appendVerified) return;
+    const actual = Object.freeze({});
+    this.#intakeReceipts.set(
+      actual,
+      Object.freeze({
+        installation: identity.login,
+        ref: Object.freeze({ ...item.ref }),
+        ts: item.ts,
+        user: item.user,
+        date: item.createdAt,
+        text: cleanedText,
+        firstContact: !participating,
+        skipLog: !participating && matchMagicWord(cleanedText) === "stop",
+        bodyEvent: item.ts === GITHUB_ISSUE_BODY_TS,
+        fetchBody: () =>
+          githubRetry(() => this.client.getIssue(item.ref.owner, item.ref.repo, item.ref.number)),
+      }),
+    );
+    try {
+      if (!(await this.#appendVerified(actual))) return;
+    } finally {
+      this.#intakeReceipts.delete(actual);
+    }
+    if (this.stopped || this.#identity !== identity) return;
+
     const messageText = item.review
       ? await this.formatReviewMessage(item.ref, item.review, cleanedText)
       : cleanedText;
 
+    if (this.stopped || this.#identity !== identity) return;
     const eventBase: GithubEvent = {
       type: item.ts === GITHUB_ISSUE_BODY_TS ? "issue" : "message",
       address: createOfficeAddress("github", conversationId),
@@ -408,16 +437,7 @@ export class GithubMessagingBot implements MessagingBot {
         text: messageText,
         isMessagingBot: false,
       },
-      log: (entry) => {
-        if (!participating && matchMagicWord(cleanedText) === "stop") return;
-        this.logToFile(conversationId, entry);
-      },
-      processAttachments: async () => {
-        if (!participating && item.ts !== GITHUB_ISSUE_BODY_TS) {
-          await this.logIssueContext(item.ref, conversationId, item.createdAt);
-        }
-        return [];
-      },
+      processAttachments: async () => [],
       queueKey: conversationId,
       enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
       handler: this.handler,
@@ -478,41 +498,5 @@ export class GithubMessagingBot implements MessagingBot {
       );
       return [];
     }
-  }
-
-  private async logIssueContext(
-    ref: GithubConversationRef,
-    conversationId: string,
-    triggerCreatedAt: string,
-  ): Promise<void> {
-    let issue: GithubIssue;
-    try {
-      issue = await githubRetry(() => this.client.getIssue(ref.owner, ref.repo, ref.number));
-    } catch (err) {
-      log.logWarning(
-        `GitHub: could not fetch issue context for ${conversationId}`,
-        errorMessage(err),
-      );
-      return;
-    }
-    if (issue.number !== ref.number || !issue.repository_url) return;
-    const confirmed = URL.parse(issue.repository_url);
-    if (
-      !confirmed ||
-      confirmed.pathname.toLowerCase() !==
-        "/repos/" + ref.owner.toLowerCase() + "/" + ref.repo.toLowerCase()
-    )
-      return;
-    const triggerMs = Date.parse(triggerCreatedAt);
-    const contextDate = new Date((Number.isFinite(triggerMs) ? triggerMs : Date.now()) - 1000);
-    this.logToFile(conversationId, {
-      date: contextDate.toISOString(),
-      ts: GITHUB_ISSUE_BODY_TS,
-      user: issue.user.login,
-      userName: issue.user.login,
-      text: `# ${issue.title}\n\n${issue.body ?? ""}`.trim(),
-      attachments: [],
-      isMessagingBot: false,
-    });
   }
 }

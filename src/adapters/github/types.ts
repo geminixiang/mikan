@@ -37,7 +37,22 @@ export interface GithubPolicy {
   capabilities: ReadonlySet<GithubCapability>;
 }
 
+export interface GithubIntakeReceipt {
+  installation: string;
+  ref: { owner: string; repo: string; number: number };
+  ts: string;
+  user: string;
+  date: string;
+  text: string;
+  bodyEvent: boolean;
+  firstContact: boolean;
+  skipLog: boolean;
+  fetchBody(): Promise<GithubIssue>;
+}
 export interface GithubBotConfig {
+  installIntake?: (
+    lookup: (actual: object) => GithubIntakeReceipt | undefined,
+  ) => (actual: object) => Promise<boolean>;
   installWebhook?: (receive: (delivery: GithubWebhookDelivery) => Promise<void>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
