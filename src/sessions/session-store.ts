@@ -839,17 +839,105 @@ async function withOfficeStorage<T>(
   }
 }
 
-export async function* interruptedTranscripts(office: Office) {
-  for (const sessionKey of await SessionStore.continueInterrupted(office)) {
-    const requestId = await SessionStore.interruptionId(office, sessionKey);
-    if (requestId)
-      yield {
-        sessionKey,
-        requestId,
-        id: continuedRunId(sessionKey),
-        current: async () => requestId === (await SessionStore.interruptionId(office, sessionKey)),
-      };
-  }
+interface TranscriptPin {
+  storage: OfficeStorage;
+  sessionKey: string;
+  instance: string;
+  conversation: ConversationId;
+  task: TaskId;
+}
+const transcriptPins = new WeakMap<object, TranscriptPin>();
+async function pinnedTask(tx: Tx, conversation: ConversationId) {
+  const { run } = await tx.doc(LiveDoc, conversation);
+  if (!run) return;
+  const task = await tx.task(run.taskId);
+  if (
+    task &&
+    task.conversationId === conversation &&
+    !task.owner &&
+    !task.background &&
+    !task.abortRequested &&
+    task.state.status !== "terminal" &&
+    task.state.status !== "completing"
+  )
+    return task.id;
+  return undefined;
+}
+async function currentPin(pin: TranscriptPin) {
+  return pin.storage.harness.commit(async (tx) => {
+    const record = (await tx.doc(SessionIndexDoc)).sessions[pin.sessionKey];
+    return (
+      record?.conversationId === pin.conversation &&
+      (record.instanceId ?? record.id) === pin.instance &&
+      (await pinnedTask(tx, pin.conversation)) === pin.task
+    );
+  }, context);
+}
+export function interruptedTranscripts(lookup: (ref: object) => Office | undefined) {
+  return async function* read(ref: object) {
+    if (arguments.length !== 1) return;
+    const office = lookup(ref);
+    if (
+      !office ||
+      !existsSync(office.sessionsPath) ||
+      Date.now() - lastWriteMs(office.sessionsPath) > CONTINUATION_WINDOW_MS
+    )
+      return;
+    const storage = await OfficeStorage.acquire(office.sessionsPath, true);
+    try {
+      const pins = await storage.harness.commit(async (tx) => {
+        const snapshot: TranscriptPin[] = [];
+        for (const [sessionKey, record] of Object.entries(
+          (await tx.doc(SessionIndexDoc)).sessions,
+        )) {
+          const conversation = record.conversationId as ConversationId,
+            task = await pinnedTask(tx, conversation);
+          if (task)
+            snapshot.push({
+              storage,
+              sessionKey,
+              instance: record.instanceId ?? record.id,
+              conversation,
+              task,
+            });
+        }
+        return snapshot;
+      }, context);
+      if (!pins.length) return;
+      const ids = new Set(pins.map((p) => p.conversation));
+      const planned = await storage.planContinuation((id) => ids.has(id));
+      for (const facts of pins) {
+        if (!planned.includes(facts.conversation)) continue;
+        const pin = Object.freeze({});
+        transcriptPins.set(pin, facts);
+        const { sessionKey, instance, conversation, task } = facts;
+        yield {
+          address: Object.freeze({ ...office.address }),
+          sessionKey,
+          id: continuedRunId(sessionKey),
+          requestId: JSON.stringify([
+            "slack-startup",
+            office.key,
+            sessionKey,
+            instance,
+            conversation,
+            task,
+          ]),
+          pin,
+          current: async () => {
+            const active = await OfficeStorage.acquire(office.sessionsPath, true);
+            try {
+              return active === storage && (await currentPin(facts));
+            } finally {
+              await active.release();
+            }
+          },
+        };
+      }
+    } finally {
+      await storage.release();
+    }
+  };
 }
 export class SessionStore implements SessionInspection {
   private mcp: McpToolsResult | undefined;
@@ -1049,31 +1137,6 @@ export class SessionStore implements SessionInspection {
     }
   }
 
-  static async interruptionId(office: Office, key: string) {
-    if (!existsSync(office.sessionsPath)) return undefined;
-    const storage = await OfficeStorage.acquire(office.sessionsPath, true);
-    try {
-      return await storage.harness.commit(async (tx) => {
-        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
-        if (!record) return undefined;
-        const conversation = record.conversationId as ConversationId;
-        const { run } = await tx.doc(LiveDoc, conversation);
-        if (!run) return undefined;
-        const task = await tx.task(run.taskId);
-        if (!task || task.abortRequested || task.conversationId !== conversation) return undefined;
-        return JSON.stringify([
-          "slack-startup",
-          office.key,
-          key,
-          record.instanceId ?? record.id,
-          conversation,
-          run.taskId,
-        ]);
-      }, context);
-    } finally {
-      await storage.release();
-    }
-  }
   static async inspectExecution(office: Office, key: string): Promise<SessionExecution> {
     if (!existsSync(office.sessionsPath)) return { open: false };
     return withOfficeStorage(office, async (storage) => {
@@ -1190,7 +1253,21 @@ export class SessionStore implements SessionInspection {
     return this.mcp?.servers ?? [];
   }
 
-  async continueInterruptedRun(): Promise<boolean> {
+  async continueInterruptedRun(pin?: object): Promise<boolean> {
+    if (pin !== undefined) {
+      const expected = transcriptPins.get(pin);
+      if (
+        !expected ||
+        expected.storage !== this.storage ||
+        expected.conversation !== this.conversation.id ||
+        !(await currentPin(expected))
+      )
+        return false;
+      transcriptPins.delete(pin);
+      await this.storage.continueConversation(this.conversation.id);
+      await this.conversation.waitForIdle(context);
+      return true;
+    }
     const live = await this.storage.harness.snapshot(LiveDoc, this.conversation.id, context);
     await this.storage.continueConversation(this.conversation.id);
     if (live?.run === undefined) return false;

@@ -492,22 +492,22 @@ tests = ["src/test/office-log.test.ts"]
 
 [[concepts]]
 id = "office-slack-startup-addresses"
-name = "Registered Slack addresses"
+name = "Registered Slack startup offices"
 owner = "office"
-meaning = "Read-only startup enumeration of registered Slack addresses. Returns no session or continuation authority."
 contract = ["src/office/index.ts#registeredSlackAddresses"]
-consumers = ["run"]
-witness = "runtime/slack-startup.ts"
+consumers = ["src/main.ts"]
+meaning = "At daemon composition bind the installation registry and install its private reference lookup into Pi. Run receives only zero-argument startup enumeration: Office issues references only for registered Slack offices of this installation. No registry, path, office or transcript selector; no personal authority."
+witness = "Manager-provisional; owner review pending. src/main.ts; reject foreign registry substitution."
 tests = ["src/test/run-continuation.test.ts"]
 
 [[concepts]]
 id = "pi-interrupted-transcripts"
-name = "Interrupted transcripts"
+name = "Pinned interrupted Slack transcripts"
 owner = "pi"
-meaning = "Enumerate unfinished submissions in the bound office. Each transcript continuation has a session-instance and generation check, not a personal grant."
 contract = ["src/sessions/session-store.ts#interruptedTranscripts"]
-consumers = ["run"]
-witness = "runtime/slack-startup.ts"
+consumers = ["src/main.ts"]
+meaning = "At composition bind the private Office lookup. Reject raw, forged or foreign-installation references before planning. Snapshot the originally unfinished session instance, conversation and task together in one Pi transaction before planning; the bound store compares that same pin immediately before resume. Never reselect by key; no caller-chosen transcript or personal authority."
+witness = "Manager-provisional; owner review pending. src/main.ts; reject foreign office and same-key replacement."
 tests = ["src/test/run-continuation.test.ts"]
 
 [[concepts]]

@@ -79,7 +79,7 @@ import { bindOwnedFiles } from "./infrastructure/owned-files.js";
 import { privateReceiptSelections } from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
-import { personalToolInvocations } from "./sessions/session-store.js";
+import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { runOfficeCommand } from "./cli/office.js";
@@ -88,6 +88,7 @@ import {
   createOfficeAddress,
   createWorkspace,
   listRegisteredOffices,
+  registeredSlackAddresses,
   officesNotOwnedBy,
   assertPlatformName,
 } from "./office/index.js";
@@ -541,6 +542,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     workspace,
     models: mikanModels,
     githubCapabilities: githubPolicy?.capabilities,
+    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
     notices: {
       connect: noticeTransports.connect,
       install: (connect) => {

@@ -441,10 +441,26 @@ function sleepSync(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
-export function registeredSlackAddresses(workspace: Workspace): readonly OfficeAddress[] {
-  return listRegisteredOffices(workspace.stateDir)
-    .filter((record) => record.platform === "slack")
-    .map(({ platform, conversationId }) => ({ platform, conversationId }));
+export function registeredSlackAddresses<T>(
+  workspace: Workspace,
+  connect: (lookup: (ref: object) => Office | undefined) => (ref: object) => AsyncIterable<T>,
+) {
+  const issued = new WeakMap<object, Office>();
+  const read = connect((ref) => issued.get(ref));
+  const { stateDir, office } = workspace;
+  return async function* enumerate() {
+    if (arguments.length) return;
+    for (const record of listRegisteredOffices(stateDir)) {
+      if (record.platform !== "slack") continue;
+      const ref = Object.freeze({});
+      issued.set(ref, office(record));
+      try {
+        yield* read(ref);
+      } finally {
+        issued.delete(ref);
+      }
+    }
+  };
 }
 
 export function listRegisteredOffices(stateDir: string): readonly OfficeRecord[] {

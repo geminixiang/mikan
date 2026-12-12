@@ -121,6 +121,14 @@ export interface SessionStateOptions {
 
 export interface ConversationRuntimeOptions extends Omit<CommandServices, "runtime"> {
   githubCapabilities?: ReadonlySet<string>;
+  startupTranscripts?: () => AsyncIterable<{
+    address: OfficeAddress;
+    sessionKey: string;
+    requestId: string;
+    id: string;
+    pin: object;
+    current(): Promise<boolean>;
+  }>;
   slackStartup?: {
     bind: BindNoticeTarget;
     install(ready: () => Promise<void>): void;
@@ -209,6 +217,7 @@ export interface ConversationMessage {
   requestId?: string;
   personal?: PersonalRun;
   taskFence?: TaskFence;
+  transcriptPin?: object;
   turnEntry?: TurnEntry;
 }
 

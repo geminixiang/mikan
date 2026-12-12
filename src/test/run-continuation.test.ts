@@ -13,7 +13,8 @@ import type { Office } from "../office/types.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { runtimeServices } from "./runtime-services.js";
 import type { BindNoticeTarget, ConversationMessage, QueueOutcome } from "../runtime/types.js";
-import { SessionStore } from "../sessions/session-store.js";
+import { registeredSlackAddresses } from "../office/index.js";
+import { interruptedTranscripts, SessionStore } from "../sessions/session-store.js";
 
 let dir: string;
 beforeEach(() => {
@@ -79,6 +80,103 @@ async function interrupt(env: ReturnType<typeof setup>, keys: readonly string[])
   await Promise.all(pending.map(({ run }) => run));
 }
 
+async function collect<T>(items: AsyncIterable<T>) {
+  const values: T[] = [];
+  for await (const item of items) values.push(item);
+  return values;
+}
+
+test("startup enumeration cannot switch installation or consume a foreign Office reference", async () => {
+  const env = setup();
+  env.office.ensure();
+  const foreign = createWorkspace({
+    root: join(dir, "foreign"),
+    stateDir: join(dir, "foreign-state"),
+  });
+  const otherOffice = foreign.office(createOfficeAddress("slack", "OTHER"));
+  otherOffice.ensure();
+  await interrupt({ ...env, office: otherOffice }, ["OTHER"]);
+  const enumerate = registeredSlackAddresses(
+    env.office.workspace,
+    (lookup) =>
+      async function* (ref) {
+        const office = lookup(ref);
+        if (office) yield office.address.conversationId;
+      },
+  );
+  expect(await collect(Reflect.apply(enumerate, undefined, [foreign]))).toEqual([]);
+  expect(await collect(enumerate())).toEqual(["C123"]);
+  let read!: ReturnType<typeof interruptedTranscripts>;
+  const own = registeredSlackAddresses(
+    env.office.workspace,
+    (lookup) => (read = interruptedTranscripts(lookup)),
+  );
+  await collect(own());
+  const other = registeredSlackAddresses(foreign, () => read);
+  expect(await collect(other())).toEqual([]);
+  expect(await collect(read(otherOffice))).toEqual([]);
+});
+
+test("a replacement task under the same session key cannot resume using the original transcript pin", async () => {
+  const env = setup();
+  env.office.ensure();
+  const key = "C123:1.000001";
+  await interrupt(env, [key]);
+  const source = registeredSlackAddresses(env.office.workspace, interruptedTranscripts);
+  const [first] = await collect(source());
+  expect(first).toBeDefined();
+  const store = await SessionStore.open(env.office, key);
+  env.faux.setResponses([fauxAssistantMessage("settled")]);
+  await env.wrap(store).continueInterrupted();
+  await store.close();
+  await interrupt(env, [key]);
+  const [second] = await collect(source());
+  expect(second?.requestId).not.toBe(first!.requestId);
+  const replacement = await SessionStore.open(env.office, key);
+  env.faux.setResponses([fauxAssistantMessage("replacement")]);
+  try {
+    expect(await replacement.continueInterruptedRun(first!.pin)).toBe(false);
+    expect(await replacement.continueInterruptedRun(second!.pin)).toBe(true);
+  } finally {
+    await replacement.close();
+  }
+});
+
+test("all tasks are pinned before enumeration yields its first transcript", async () => {
+  const env = setup();
+  env.office.ensure();
+  const keys = ["C123:1.000001", "C123:2.000002"];
+  await interrupt(env, keys);
+  const source = registeredSlackAddresses(env.office.workspace, interruptedTranscripts)();
+  const first = await source.next();
+  if (first.done) throw Error("expected first transcript");
+  const other = keys.find((key) => key !== first.value.sessionKey)!;
+  const stores = await Promise.all(
+    [first.value.sessionKey, other].map((key) => SessionStore.open(env.office, key)),
+  );
+  const [a, b] = stores.map((store) => env.wrap(store));
+  env.faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+  await Promise.all([a!.continueInterrupted(), b!.continueInterrupted()]);
+  env.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("slow", {}), { stopReason: "toolUse" }),
+  ]);
+  const started = env.toolStarted();
+  const running = b!.prompt("replacement").catch(() => undefined);
+  await started;
+  try {
+    const second = await source.next();
+    if (second.done) throw Error("lost the original snapshot");
+    expect(second.value.sessionKey).toBe(other);
+    expect(await second.value.current()).toBe(false);
+    expect(await stores[1]!.continueInterruptedRun(second.value.pin)).toBe(false);
+  } finally {
+    b!.abort();
+    await running;
+    await source.return(undefined);
+    await Promise.all(stores.map((store) => store.close()));
+  }
+});
+
 test.each(["accepted", "full", "closed", "settled"] as const)(
   "ready queue %s cannot substitute a Slack continuation or reply",
   async (scenario) => {
@@ -114,6 +212,7 @@ test.each(["accepted", "full", "closed", "settled"] as const)(
       workspace,
       ...runtimeServices(workspace.stateDir),
       models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
+      startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts),
       slackStartup: {
         bind,
         install(fn: () => Promise<void>) {

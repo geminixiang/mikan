@@ -167,8 +167,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       const { install, connect } = options.notices;
       install((lookup) => connect(lookup, (message) => this.#runNotice(message)));
     }
-    if (options.slackStartup)
-      installSlackStartup(options.workspace, options.slackStartup, (message, current) =>
+    if (options.slackStartup && options.startupTranscripts)
+      installSlackStartup(options.startupTranscripts, options.slackStartup, (message, current) =>
         this.#runNotice(message, current),
       );
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
