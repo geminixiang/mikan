@@ -155,7 +155,7 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
 
 export interface WorkspaceFiles {
   readonly state: OwnedFileRead & OwnedFileWrite;
-  readonly chat: OwnedFileRead & OwnedFileAppend;
+  readonly chat: OwnedFileRead & OwnedFileAppend & OwnedFileWrite;
 }
 interface CreateWorkspaceOptions {
   root: string;

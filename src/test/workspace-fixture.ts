@@ -1,4 +1,5 @@
 import { mkdirSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll } from "vitest";
 import { bindOwnedFiles } from "../infrastructure/owned-files.js";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../office/index.js";
 import { CHANNEL_KIND_FILE } from "../office/projection.js";
 import { JOB_JOURNAL_FILENAME } from "../office/job-recovery.js";
+import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "../office/receipt-files.js";
 import { SETTINGS_FILENAME } from "../settings/index.js";
 
 const pins: { close(): void }[] = [];
@@ -41,6 +43,11 @@ export function pinTestStateFiles(stateDir: string) {
         modes: ["writeAtomic"],
         maxBytes: 16 * 1024 * 1024,
       },
+      {
+        ref: officeStateRefPattern([RECEIPT_STORE_DIRNAME, "*", "*"].join("/")),
+        modes: ["read", "writeAtomic"],
+        maxBytes: 1024 * 1024 * 1024,
+      },
     ],
     { readableByOthers: true },
   );
@@ -48,12 +55,26 @@ export function pinTestStateFiles(stateDir: string) {
   return pin.files;
 }
 
+function publicationStaging(root: string) {
+  const staging = join(realpathSync(root), ".mikan-staging");
+  mkdirSync(staging, { recursive: true, mode: 0o700 });
+  return staging;
+}
+
 export function createWorkspace(options: { root: string; stateDir: string }) {
   mkdirSync(options.root, { recursive: true, mode: 0o700 });
   const chat = bindOwnedFiles(
     realpathSync(options.root),
-    [{ ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 }],
-    { readableByOthers: true },
+    [
+      { ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 },
+      {
+        ref: ["*", `${PUBLISHED_ATTACHMENT_PREFIX}*`].join("/"),
+        modes: ["writeAtomic"],
+        maxBytes: 1024 * 1024 * 1024,
+        createOnly: true,
+      },
+    ],
+    { readableByOthers: true, staging: publicationStaging(options.root) },
   );
   pins.push(chat);
   return createBoundWorkspace({
