@@ -19,6 +19,8 @@ import { officeKey, isOfficeKey } from "./index.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { copySnapshotFiles } from "./snapshot-files.js";
+import { githubBindings, type GithubBinding } from "./github-bindings.js";
+import type { DatabaseSync } from "node:sqlite";
 import { githubIntake } from "./github-intake.js";
 import { slackIntakeChat } from "./intake-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
@@ -98,7 +100,66 @@ function readBinding(path: string, key: string): Binding | undefined {
     closeSync(fd);
   }
 }
+function withGithubBindings<T>(registry: string, operate: (db: DatabaseSync) => T) {
+  return githubBindings(registry, operate, () => {
+    const rows: GithubBinding[] = [];
+    for (const key of readdirSync(registry).filter(isOfficeKey)) {
+      const record = readBinding(registry, key);
+      if (record?.office.platform === "github") {
+        if (record.kind !== "shared") throw new Error("Invalid GitHub office binding");
+        rows.push({ conversation: record.office.conversationId, login: record.installation });
+      }
+    }
+    return rows;
+  });
+}
+
+export function localGithubRebind(stateDir: string, login: string) {
+  if (!login.trim()) throw new Error("Missing authenticated GitHub login");
+  const registry = join(stateDir, "office-installations");
+  const check = pinRegistry(registry);
+  const pending = (db: DatabaseSync) =>
+    db
+      .prepare("SELECT conversation,login FROM bindings WHERE login!=? ORDER BY conversation")
+      .all(login);
+  const shown = withGithubBindings(registry, pending);
+  const first = shown[0];
+  if (!first) return undefined;
+  const old = String(first.login);
+  if (shown.some((row) => row.login !== old))
+    throw new Error("Cannot identify a single prior GitHub installation");
+  return {
+    old: String(old),
+    offices: shown.map((row) => String(row.conversation)),
+    apply() {
+      check();
+      return withGithubBindings(registry, (db) => {
+        if (JSON.stringify(pending(db)) !== JSON.stringify(shown)) return false;
+        db.prepare("UPDATE bindings SET login=? WHERE login=?").run(login, old);
+        return true;
+      });
+    },
+  };
+}
+
+function boundGithub(db: DatabaseSync, office: OfficeAddress, installation: string) {
+  return Boolean(
+    db
+      .prepare("SELECT 1 FROM bindings WHERE conversation=? AND login=?")
+      .get(office.conversationId, installation),
+  );
+}
 function bindFirst(path: string, key: string, record: Binding) {
+  if (record.office.platform === "github") {
+    if (record.kind !== "shared") return false;
+    return withGithubBindings(path, (db) => {
+      db.prepare("INSERT INTO bindings VALUES (?,?) ON CONFLICT DO NOTHING").run(
+        record.office.conversationId,
+        record.installation,
+      );
+      return boundGithub(db, record.office, record.installation);
+    });
+  }
   if (!readBinding(path, key)) {
     const tmp = join(path, randomUUID());
     writeFileSync(tmp, JSON.stringify(record), { flag: "wx", mode: 0o600 });
@@ -232,6 +293,8 @@ function sharedInstallation(registry: string, check: () => void) {
       return undefined;
     return () => {
       check();
+      if (office.platform === "github")
+        return withGithubBindings(registry, (db) => boundGithub(db, office, installation));
       const binding = readBinding(registry, key);
       return binding?.kind === "shared" && binding.installation === installation;
     };

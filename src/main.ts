@@ -7,7 +7,7 @@ import { scrubRunCredentials } from "./harness/execution-resolver.js";
 import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
-import { publicOfficeSnapshots } from "./office/public-snapshots.js";
+import { localGithubRebind, publicOfficeSnapshots } from "./office/public-snapshots.js";
 import { installSessionStorage, SessionStore } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
@@ -188,7 +188,12 @@ if (plan.mode === "slack") {
 }
 
 if (plan.mode === "office") {
-  process.exit(runOfficeCommand(plan.officeArgs ?? []));
+  process.exit(
+    await runOfficeCommand(plan.officeArgs ?? [], {
+      token: GITHUB_AGENT_TOKEN,
+      prepare: localGithubRebind,
+    }),
+  );
 }
 
 const httpIdleTimeoutMs = configureHttpDispatcher();
