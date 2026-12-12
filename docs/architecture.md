@@ -24,7 +24,6 @@ flowchart LR
   edge -->|Address data, Address codec, GitHub address codec, DTO, Channel metadata, setting value, IncomingAttachment, PublishedAttachment, channelKind.read (planned), channelKind.record (planned), Admin OfficeScope.workspaceBrowser, settings.read (planned), settings.apply (planned), chat.append (planned), chat.read (planned), RunAnswer| office
   run -->|BoundHostRecord, HostFacts, Person, Cause| identity
   run -->|Address data, Address codec, GitHub address codec, DTO, Channel metadata, setting value, PublishedAttachment, officeView, sessionStorage, workspaceProjection, settings.read (planned), chat.append (planned), chat.read (planned), slackBlockKitStore, RunAnswer| office
-  run -->|no contract yet| vault
   run -->|personalSpace (planned), publicReads (planned), lease.execute (planned), lease.release (planned), dmLease.startJob (planned), jobHandle.signal (planned)| sandbox
   run -->|TaskFence, Compaction result, Transcript result, execute (planned), inspect (planned), compact (planned)| pi
   vault -->|Person| identity

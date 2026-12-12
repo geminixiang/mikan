@@ -33,7 +33,7 @@ files = ["src/office/", "src/settings/"]
 id = "run"
 name = "Run"
 owns = "turn admission, session binding, schedule/event and job records, deadlines and delivery"
-consumes = ["identity", "office", "vault", "sandbox", "pi"]
+consumes = ["identity", "office", "sandbox", "pi"]
 files = [
   "src/runtime/",
   "src/events/",
