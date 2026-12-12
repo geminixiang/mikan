@@ -21,6 +21,7 @@
   },
   "files": [
     "dist",
+    "docs/testing/unattributed-connection.md",
     "CHANGELOG.md"
   ],
   "type": "module",
