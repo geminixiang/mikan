@@ -48,6 +48,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 在 DM 用 `/login` 查看服務、`/login <service>` 連結帳號、`/login forget <service>` 解除連結。個人帳號無法使用時，`/login` 會直接說明。詳見[個人帳號](/zh-tw/sandbox/vault/)。
 
+Slack 的原生指令是 `/pi-login`，Discord 是 `/login`。在頻道裡只會私下提醒你使用 DM，不會啟動工作。
+
 ## Web portals
 
 Admin、login/vault 與 session portals 使用同一個 HTTP server。Production 環境請設定公開 base URL：

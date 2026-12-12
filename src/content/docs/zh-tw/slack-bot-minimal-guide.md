@@ -83,7 +83,7 @@ Token 會以 `xoxb-` 開頭。
 
 範例 manifest 包含常用控制用的 slash commands：
 
-- `/pi-login` → login portal
+- `/pi-login` → 在 DM 查看服務，用 `/pi-login <service>` 連結，或用 `/pi-login forget <service>` 解除。在頻道裡只有你會看到使用 DM 的提醒。
 - `/pi-new` → 開始新的 DM session
 - `/pi-compact` → 摘要較早的訊息以騰出上下文
 - `/pi-session` → session viewer

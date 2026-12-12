@@ -105,7 +105,7 @@ If you only use Socket Mode for local development, you do not need a public requ
 
 The example manifest includes common control slash commands:
 
-- `/pi-login` → login portal
+- `/pi-login` → in a DM, list or connect personal services (`/pi-login <service>`), or disconnect with `/pi-login forget <service>`. In a channel, only you see a reminder to use your DM.
 - `/pi-new` → start a new DM session
 - `/pi-compact` → summarize older messages to free up context
 - `/pi-session` → session viewer

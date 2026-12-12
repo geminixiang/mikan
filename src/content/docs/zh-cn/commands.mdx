@@ -46,6 +46,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 在私信中使用 `/login` 查看服务、`/login <service>` 连接账户、`/login forget <service>` 断开连接。个人账户不可用时，`/login` 会明确说明。详见[个人账户](/zh-cn/sandbox/vault/)。
 
+Slack 的原生命令是 `/pi-login`，Discord 是 `/login`。在频道中只会私下提醒你使用私信，不会启动工作。
+
 ## Web portals
 
 管理、登录/vault 和会话 portal 使用同一个 HTTP 服务器。生产环境请配置公开 base URL：

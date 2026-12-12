@@ -51,6 +51,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 DM で `/login` を実行してサービスを確認します。`/login <service>` で接続し、`/login forget <service>` で解除します。個人アカウントを利用できない場合は `/login` に表示されます。[個人アカウント](/ja/sandbox/vault/) を参照してください。
 
+ネイティブコマンドは Slack では `/pi-login`、Discord では `/login` です。チャンネルでは本人にだけ DM を使うよう案内し、work は開始しません。
+
 ## Web portals
 
 admin、login/vault、session portals は同じ HTTP server を使います。本番環境では public base URL を設定します：

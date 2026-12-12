@@ -83,7 +83,7 @@ Socket Mode だけでローカル開発する場合、公開 request URL は不�
 
 サンプル manifest には、よく使う制御用 slash commands が含まれています。
 
-- `/pi-login` → login portal
+- `/pi-login` → DM でサービスを確認し、`/pi-login <service>` で接続、`/pi-login forget <service>` で解除します。チャンネルでは本人にだけ DM を使うよう案内します。
 - `/pi-new` → 新しい DM session を開始
 - `/pi-compact` → 古いメッセージを要約して context を空ける
 - `/pi-session` → session viewer

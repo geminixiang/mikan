@@ -11,7 +11,9 @@ change in a minor release.
 
 ## [Unreleased]
 
-## [2.0.0]
+## [2.0.0-beta.1]
+
+This prerelease ships a demo-level personal action catalog, not the full OpenConnector catalog. The full personal catalog and the Claw/team identity are planned for a later release; they are not available in this beta.
 
 ### Breaking changes
 
@@ -22,14 +24,20 @@ change in a minor release.
 - Connect only credential-free operator MCP servers from installation settings. Entries carrying credentials stay stored but disconnected. Old per-conversation MCP entries stay disconnected even when credential-free. Use OpenConnector for per-person access.
 - Do not use 1.8 Slack receipts to resume in-flight Slack work. Slack history backfill still populates the chat log.
 
+### Added
+
+- Admit native Slack and Discord slash commands for verified DM owners. In a channel, Slack `/pi-login` and Discord `/login` reply privately with instructions to use a DM, without starting work.
+- Allow verified owner buttons to start work in the existing DM. Accept each button once and only for the original owner, confirmed message, and action before it expires.
+
 ### Changed
 
-- Allow verified owner buttons to start work in the existing DM. Accept each button once and only for the original owner, confirmed message, and action before it expires.
+- Keep registered DM jobs and schedules tied to the DM that created them. Channel jobs run without personal credentials. Verify job completion through the container engine rather than guest-written status files.
 - Share eligible public workspaces as read-only snapshots taken when work starts. Later updates are visible only to new work.
 - Say when personal accounts are unavailable in `/login`. After enrollment, confirm the provider account in the DM if the provider reports its identity.
 
 ### Security
 
+- Prevent app-attributed Slack DMs from starting personal turns, including messages posted with `chat.postMessage` using a user token when Slack marks them as app-posted. Keep native Slack slash-command replay claims across restarts.
 - Close a 1.8 privilege gap: any DM admin link could change global skills. A DM admin link can no longer change installation-wide settings.
 - Reject group- or other-writable state and workspace roots, and untrusted ancestors. Startup errors name the offending path.
 - Keep session and desktop command replies out of Office history. Redact registered link tokens on new Office log writes, including history backfill, without rewriting earlier logs.

@@ -1,7 +1,7 @@
 {
   "name": "@geminixiang/mikan",
-  "version": "1.8.0",
-  "description": "Self-hosted AI coding agent for organizations: every Slack channel and DM gets its own sandboxed workspace, credentials, and memory.",
+  "version": "2.0.0-beta.1",
+  "description": "Self-hosted AI coding agent with sandboxed conversation workspaces and personal account access in DMs.",
   "keywords": [
     "agent",
     "ai",

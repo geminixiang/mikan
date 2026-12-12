@@ -70,7 +70,7 @@ Continue only after a successful empty re-list on every target. Do not pipe the 
 
 ## 4. Start and re-link
 
-Install the approved 2.0 build and start with the reviewed service configuration. If using personal accounts, configure `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, and a public `LINK_URL` on the host. If personal accounts are unavailable, `/login` says so.
+Install the approved 2.0 build and start with the reviewed service configuration. If using personal accounts, configure `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, and a public `LINK_URL` on the host. If personal accounts are unavailable, `/login` says so. In Slack use `/pi-login` in your DM; Discord uses `/login`. A channel invocation replies privately with directions to use a DM instead. Slack messages marked as app-posted do not start personal turns, even if posted on behalf of a user.
 
 Old personal logins and ad-hoc environment keys are not imported into the personal vault. Everyone who needs linked access must run `/login` again **in their DM**. Login links are short-lived, single-use, and personal. Never open someone else's link. After connecting, check the DM confirmation for the provider account if the provider reported it.
 
