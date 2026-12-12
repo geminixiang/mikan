@@ -361,6 +361,16 @@ export type TurnResponder = Pick<
   ): Promise<void>;
   attachBytes(content: Uint8Array, filename: string, title?: string): Promise<void>;
 };
+export interface PiTurnExecution {
+  readonly turn: Readonly<{ text: string; images: readonly ImageContent[] }>;
+  readonly boundTools: readonly ToolRegistration[];
+  execute(
+    turn: PiTurnExecution["turn"],
+    boundTools: PiTurnExecution["boundTools"],
+    emit: RunEventListener,
+    abortSignal: AbortSignal,
+  ): Promise<void>;
+}
 export interface PiAgentWrapper {
   compact(instructions?: string): Promise<CompactOutcome>;
   syncChatHistory(
@@ -370,8 +380,8 @@ export interface PiAgentWrapper {
     message: ConversationMessage,
     responder: TurnResponder,
     platform: MessagingInfo,
-    publishRunEvent?: RunEventListener,
-    signal?: AbortSignal,
+    submission: { emit: RunEventListener; dispatch: (prepared: PiTurnExecution) => Promise<void> },
+    signal: AbortSignal,
   ): Promise<{ stopReason: string; errorMessage?: string }>;
   dispose(): Promise<void>;
 }

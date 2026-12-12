@@ -24,7 +24,7 @@ flowchart LR
   run -->|BoundHostRecord, HostFacts, Person| identity
   run -->|Address data, Address codec, GitHub address codec, DTO, Channel metadata, setting value, PublishedAttachment, officeView, sessionStorage, workspaceProjection, settings.read (planned), chat.append (planned), chat.read (planned), slackBlockKitStore, RunAnswer| office
   run -->|personalSpace (planned), publicReads (planned), lease.execute (planned), lease.release (planned), dmLease.startJob (planned), jobHandle.signal (planned)| sandbox
-  run -->|TaskFence, Compaction result, Run presentation event, Transcript result, execute (planned), inspect (planned), compact (planned)| pi
+  run -->|TaskFence, Compaction result, Run presentation event, Transcript result, execute, inspect (planned), compact (planned)| pi
   vault -->|Person| identity
   sandbox -->|materializeWorkspace| office
 ```
@@ -101,7 +101,7 @@ flowchart LR
 | Compaction result | Pi driver | Data only: flag and token counts. | Run | `src/harness/types.ts#CompactOutcome` | none | `harness/types.ts:366–369`; `harness-runner.test.ts` |
 | Run presentation event | Pi driver | Data only. The publisher is bound by Run; event data cannot select a session or delivery operation. | Run | `src/harness/types.ts#RunEvent` | none | `runtime/conversation-runtime.ts`: publication is scoped to the running session. |
 | Transcript result | Pi driver | Entry data only; cannot open store or select session. Run filters custom/internal metadata from Edge views. | Run | `src/sessions/types.ts#SessionEntry` | none | `sessions/types.ts:32–64`; `office-sessions.test.ts` |
-| execute | Pi driver | One accepted binding; `emit(event)` cannot pick address/session. No message-supplied responder, direct env/secret grant, `MikanModels`, store, engine or options bag carrying any of them. | Run | none yet | `execute(input, boundTools, emit, abortSignal) → result` | `harness/runner.ts:424–480`; `harness/types.ts:370–403` |
+| execute | Pi driver | One accepted binding; `emit(event)` cannot pick address/session. No message-supplied responder, direct env/secret grant, `MikanModels`, store, engine or options bag carrying any of them. | Run | `src/harness/types.ts#PiTurnExecution` | none | `runtime/conversation-runtime.ts` executes the prepared submission with the original publisher and cancellation signal; native options are pinned before handoff. |
 | inspect | Pi driver | Bound Pi binding, distinct from mikan address; no arbitrary session selection or raw store. | Run | none yet | `inspect(range) → entries` | `sessions/session-store.ts`; `office-sessions.test.ts` |
 | compact | Pi driver | Bound Pi binding, distinct from mikan address; no arbitrary session selection or raw store. | Run | none yet | `compact(options) → outcome` | `sessions/session-store.ts`; `office-sessions.test.ts` |
 | enroll | Vault | `mountReceipts` receives the verified private enrollment command; owner, installation, family and reply route come from its original receipt. No general Edge enrollment API. | `src/main.ts` (composition root) | `src/vault/personal-kernel.ts#mountPersonalVault` | none | Main-only bootstrap: `mountPersonalVault(…)` → `mountReceipts` enrollment command, injected by `src/main.ts`; manager-provisional, owner review pending |

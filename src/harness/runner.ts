@@ -16,6 +16,7 @@ import type {
   PreparedRunContext,
   RunPresentation,
   RunEventListener,
+  PiTurnExecution,
   RunnerSessionState,
   MikanToolContext,
 } from "./types.js";
@@ -175,7 +176,9 @@ async function createRunnerAgentSession(params: {
 
 interface PreparedTurnParams {
   boundTools: readonly ToolRegistration[];
-  signal?: AbortSignal;
+  signal: AbortSignal;
+  emit: RunEventListener;
+  dispatch: (prepared: PiTurnExecution) => Promise<void>;
   prepared: PreparedRunContext;
   presentation: RunPresentation;
   message: ConversationMessage;
@@ -188,26 +191,77 @@ interface PreparedTurnParams {
   sessionUuid: string;
 }
 
-async function driveSession(
-  session: MikanAgentSession,
-  message: ConversationMessage,
-  prepared: PreparedRunContext,
-  boundTools: readonly ToolRegistration[],
-): Promise<void> {
-  if (message.taskFence?.resume || message.transcriptPin !== undefined) {
-    await session.continueInterrupted({
-      tools: boundTools,
-      taskFence: message.taskFence,
-      transcriptPin: message.transcriptPin,
-    });
-    return;
+interface AcceptedPiSubmission {
+  turn: PiTurnExecution["turn"];
+  boundTools: PiTurnExecution["boundTools"];
+  emit: RunEventListener;
+  signal: AbortSignal;
+  dispatch: (prepared: PiTurnExecution) => Promise<void>;
+  submit: (input: PiTurnExecution["turn"], tools: PiTurnExecution["boundTools"]) => Promise<void>;
+  publish(listener: RunEventListener | undefined): void;
+}
+async function executeAcceptedSubmission(binding: AcceptedPiSubmission) {
+  const { turn, boundTools, emit, signal } = binding;
+  let open = true;
+  let submitted: Promise<void> | undefined;
+  const execute: PiTurnExecution["execute"] = async (input, tools, publish, abortSignal) => {
+    if (
+      !open ||
+      abortSignal !== signal ||
+      signal.aborted ||
+      publish !== emit ||
+      input !== turn ||
+      tools !== boundTools
+    )
+      throw new Error("Unbound or retired Pi execution");
+    open = false;
+    binding.publish(publish);
+    submitted = binding.submit(input, tools);
+    try {
+      await submitted;
+    } finally {
+      binding.publish(undefined);
+    }
+  };
+  try {
+    await binding.dispatch(Object.freeze({ turn, boundTools, execute }));
+    if (!submitted) throw new Error("Prepared Pi turn was not submitted");
+  } finally {
+    open = false;
+    await submitted;
   }
-  await session.prompt(prepared.userMessage, {
-    tools: boundTools,
-    images: prepared.imageAttachments.length > 0 ? prepared.imageAttachments : undefined,
-    budget: isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined,
-    requestId: message.requestId,
-    taskFence: message.taskFence,
+}
+
+function dispatchPreparedTurn(params: PreparedTurnParams) {
+  const { session, message, prepared, boundTools, signal, emit, dispatch, runState } = params;
+  const taskFence = message.taskFence,
+    transcriptPin = message.transcriptPin,
+    requestId = message.requestId,
+    budget = isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined;
+  const submit: AcceptedPiSubmission["submit"] =
+    taskFence?.resume || transcriptPin !== undefined
+      ? (_input, tools) => session.continueInterrupted({ tools, taskFence, transcriptPin })
+      : (input, tools) =>
+          session.prompt(input.text, {
+            tools,
+            images: input.images.length ? [...input.images] : undefined,
+            budget,
+            requestId,
+            taskFence,
+          });
+  const images = Object.freeze(
+    prepared.imageAttachments.map((image) => Object.freeze({ ...image })),
+  );
+  return executeAcceptedSubmission({
+    turn: Object.freeze({ text: prepared.userMessage, images }),
+    boundTools,
+    signal,
+    emit,
+    dispatch,
+    submit,
+    publish(listener) {
+      runState.publishRunEvent = listener;
+    },
   });
 }
 
@@ -255,7 +309,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
     await session.sessionStore.appendCustomEntry(message.turnEntry.type, message.turnEntry.data);
   }
   if (params.signal?.aborted) return { stopReason: "aborted" };
-  await driveSession(session, message, prepared, params.boundTools);
+  await dispatchPreparedTurn(params);
   await presentation.wait();
   if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";
 
@@ -354,7 +408,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
         }),
       ),
 
-    async run(message, responder, platform, publishRunEvent, signal) {
+    async run(message, responder, platform, { emit: publishRunEvent, dispatch }, signal) {
       if (
         message.sessionKey !== params.sessionKey ||
         message.address.platform !== office.address.platform ||
@@ -386,7 +440,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
               userName: message.userName,
               sessionUuid,
               triggerAttribution: prepared.triggerAttribution,
-              publishRunEvent,
+              publishRunEvent: undefined,
             });
             const registrations =
               message.publicJob && !message.taskFence
@@ -402,6 +456,8 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
             return await runPreparedTurn({
               boundTools,
               signal,
+              dispatch,
+              emit: publishRunEvent,
               prepared,
               presentation,
               message,

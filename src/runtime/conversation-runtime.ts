@@ -13,7 +13,7 @@ import type {
 import type { CompactOutcome } from "../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { Office } from "../office/types.js";
-import type { PiAgentWrapper } from "../harness/types.js";
+import type { PiTurnExecution, RunEvent } from "../harness/types.js";
 import { isCommandText, matchCommand, slashForms } from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
 import type { CommandHandler, CommandServices } from "../adapters/commands/types.js";
@@ -68,7 +68,7 @@ import { SessionStore } from "../sessions/session-store.js";
 import { withTurnAttachment } from "./turn-attachment.js";
 
 import type { SubmitSessionTurn } from "./types.js";
-type RunResult = Awaited<ReturnType<PiAgentWrapper["run"]>>;
+type RunResult = Awaited<ReturnType<SubmitSessionTurn>>;
 
 function requestStop(state: ConversationRuntimeState): void {
   state.retireActiveWork?.();
@@ -879,12 +879,23 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const submit = this.submissions.get(state);
     if (!submit) throw new Error("Session has no bound submission");
     const bind = this.options.withRunPublisher;
+    const run = (emit: (event: RunEvent) => void) =>
+      submit(
+        message,
+        sink,
+        display,
+        {
+          emit,
+          dispatch: ({ execute, turn, boundTools }: PiTurnExecution) => {
+            if (!live || state.stopRequested || signal.aborted)
+              throw new Error("Turn execution retired");
+            return execute(turn, boundTools, emit, signal);
+          },
+        },
+        signal,
+      );
     try {
-      return await (bind
-        ? bind(state.address, state.sessionKey, (emit) =>
-            submit(message, sink, display, emit, signal),
-          )
-        : submit(message, sink, display, undefined, signal));
+      return await (bind ? bind(state.address, state.sessionKey, run) : run(() => {}));
     } finally {
       live = false;
     }
@@ -893,7 +904,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     options: SessionStateOptions,
     sessionScope: Awaited<ReturnType<ChatHistorySync["resolveSessionScope"]>>,
     signal: AbortSignal,
-  ): Promise<PiAgentWrapper> {
+  ) {
     return this.options.runnerFactory({
       address: options.address,
       sessionKey: options.sessionKey,

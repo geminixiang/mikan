@@ -38,15 +38,6 @@ export const LEDGER: LedgerCause[] = [
     keys: ["import src/adapters/slack/bot.ts -> src/office/log.ts#appendBotResponseLog"],
   },
   {
-    id: "b4-runner-composition",
-    milestone: "M1-c5",
-    lead: "8 · Run",
-    reason:
-      "Run builds the Pi runner from CreateRunnerOptions, which carries the vault, provisioner, sinks, model catalog, and resolver into the driver. Inbound context may expose responder/desktop/other authority.",
-    exit: "Run composes once and calls execute(turn, boundTools, emit, abortSignal); the driver receives no store, model catalog, vault, engine, or resolver. Pass accepted work and bounded callbacks, never broad ConversationContext.",
-    keys: ["import src/runtime/conversation-runtime.ts -> src/harness/types.ts#PiAgentWrapper"],
-  },
-  {
     id: "c3-turn-reconstruction",
     milestone: "M2",
     lead: "C3 Pi",

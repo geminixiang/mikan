@@ -83,6 +83,7 @@ function createFauxModels(): { models: MikanModels; faux: ReturnType<typeof faux
   return { models, faux };
 }
 
+import type { PiTurnExecution, PiAgentWrapper, RunEventListener } from "../harness/types.js";
 async function createTestRunner(
   options: {
     trustModel?: "membership" | "open-trigger";
@@ -116,7 +117,33 @@ async function createTestRunner(
     models,
     platformToolPackFactories: options.platformToolPackFactories ?? [],
   });
-  return { runner, faux, office, sessionKey };
+  const binding = runner;
+  return {
+    binding,
+    runner: {
+      ...binding,
+      run: (
+        message: Parameters<PiAgentWrapper["run"]>[0],
+        reply: Parameters<PiAgentWrapper["run"]>[1],
+        display: Parameters<PiAgentWrapper["run"]>[2],
+        emit: RunEventListener = () => {},
+        signal = new AbortController().signal,
+      ) =>
+        binding.run(
+          message,
+          reply,
+          display,
+          {
+            emit,
+            dispatch: ({ turn, boundTools, execute }) => execute(turn, boundTools, emit, signal),
+          },
+          signal,
+        ),
+    },
+    faux,
+    office,
+    sessionKey,
+  };
 }
 
 function makeResponder(): ConversationResponder & {
@@ -161,6 +188,35 @@ const platform: MessagingInfo = {
 };
 
 describe("PiAgentWrapper.run", () => {
+  test("only the accepted prepared turn and tools may submit once to Pi", async () => {
+    const { binding, faux } = await createTestRunner();
+    const native = vi.fn(() => fauxAssistantMessage("accepted"));
+    faux.setResponses([native]);
+    const emit = vi.fn(),
+      signal = new AbortController().signal;
+    const dispatch = vi.fn(async (prepared: PiTurnExecution) => {
+      const { turn, boundTools, execute } = prepared;
+      expect(Object.keys(turn).toSorted()).toEqual(["images", "text"]);
+      await expect(
+        execute({ ...turn, text: "foreign" }, boundTools, emit, signal),
+      ).rejects.toThrow();
+      await expect(execute(turn, [], emit, signal)).rejects.toThrow();
+      const foreignSink = vi.fn();
+      await expect(execute(turn, boundTools, foreignSink, signal)).rejects.toThrow();
+      await expect(execute(turn, boundTools, emit, new AbortController().signal)).rejects.toThrow();
+      expect(foreignSink).not.toHaveBeenCalled();
+      expect(native).not.toHaveBeenCalled();
+      await execute(turn, boundTools, emit, signal);
+      await expect(execute(turn, boundTools, emit, signal)).rejects.toThrow();
+    });
+    try {
+      await binding.run(makeMessage(), makeResponder(), platform, { emit, dispatch }, signal);
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(native).toHaveBeenCalledOnce();
+    } finally {
+      await binding.dispose();
+    }
+  });
   test("Pi receives a distinct immutable tool set per submission; retained tools cannot run in a later prompt", async () => {
     const prompt = vi.spyOn(MikanAgentSession.prototype, "prompt");
     const { runner, faux } = await createTestRunner();

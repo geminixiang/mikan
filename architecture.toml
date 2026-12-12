@@ -698,11 +698,10 @@ id = "pi-execute"
 name = "execute"
 owner = "pi"
 meaning = "One accepted binding; `emit(event)` cannot pick address/session. No message-supplied responder, direct env/secret grant, `MikanModels`, store, engine or options bag carrying any of them."
-contract = []
-planned = ["execute(input, boundTools, emit, abortSignal) → result"]
+contract = ["src/harness/types.ts#PiTurnExecution"]
 consumers = ["run"]
-witness = "`harness/runner.ts:424–480`; `harness/types.ts:370–403`"
-tests = []
+witness = "`runtime/conversation-runtime.ts` executes the prepared submission with the original publisher and cancellation signal; native options are pinned before handoff."
+tests = ["src/test/agent-runner.test.ts"]
 
 [[concepts]]
 id = "pi-inspect"

@@ -100,7 +100,7 @@ export interface LiveReceiptOptions<H, C> {
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
 }
-import type { CompactOutcome, RunEvent } from "../harness/types.js";
+import type { CompactOutcome, PiTurnExecution, RunEvent } from "../harness/types.js";
 
 import type { OfficeAddress } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -129,8 +129,11 @@ export type SubmitSessionTurn = (
     MessagingInfo,
     "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies" | "diagnostics"
   >,
-  emit?: (event: RunEvent) => void,
-  signal?: AbortSignal,
+  submission: {
+    emit: (event: RunEvent) => void;
+    dispatch: (prepared: PiTurnExecution) => Promise<void>;
+  },
+  signal: AbortSignal,
 ) => Promise<{ stopReason: string; errorMessage?: string }>;
 interface SessionControls {
   compact(instructions?: string): Promise<CompactOutcome>;
@@ -229,7 +232,7 @@ export interface ConversationRuntimeOptions extends Omit<
   withRunPublisher?<T>(
     address: OfficeAddress,
     key: string,
-    execute: (emit: NonNullable<Parameters<SubmitSessionTurn>[3]>) => Promise<T>,
+    execute: (emit: (event: RunEvent) => void) => Promise<T>,
   ): Promise<T>;
 }
 
