@@ -589,9 +589,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   async runSession(options: RunSessionOptions): Promise<void> {
     const { event } = options;
+    const fileOnly = publicAdmission(options.context.message)?.fileOnly;
     if (
-      matchCommand(event.text, slashForms("new"), { stripMention: true }) ||
-      matchCommand(options.context.message.text, slashForms("new"), { stripMention: true })
+      !fileOnly &&
+      (matchCommand(event.text, slashForms("new"), { stripMention: true }) ||
+        matchCommand(options.context.message.text, slashForms("new"), { stripMention: true }))
     )
       return;
     const conversationId = event.address.conversationId;
@@ -603,7 +605,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
 
     const sessionKey = deriveSessionKey(event);
-    if (await this.handledBeforeRun(options, sessionKey)) return;
+    if (!fileOnly && (await this.dispatchSessionCommand(options, sessionKey))) return;
+    const activeSettlement = this.sessions.get(event.address, sessionKey)?.runSettlement;
+    if (activeSettlement) await activeSettlement;
 
     const history = admittedSessionHistory(options.context.message, event.address, sessionKey);
     await this.waitForParentSession(event.address, sessionKey, history);
@@ -618,15 +622,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     lease.release();
     recordGauge("agent.sessions.active", this.sessions.settlementCount());
     await runPromise;
-  }
-
-  private async handledBeforeRun(options: RunSessionOptions, sessionKey: string): Promise<boolean> {
-    const { event } = options;
-    if (await this.dispatchSessionCommand(options, sessionKey)) return true;
-
-    const activeSettlement = this.sessions.get(event.address, sessionKey)?.runSettlement;
-    if (activeSettlement) await activeSettlement;
-    return false;
   }
 
   private async acquireRunLease(

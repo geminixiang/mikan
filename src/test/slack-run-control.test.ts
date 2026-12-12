@@ -276,7 +276,7 @@ afterEach(async () => {
 const callHold = () => fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" });
 
 test.each([undefined, "100.1"])(
-  "a durable Slack file_share reaches the runner in its actual thread %s",
+  "a verified Slack file_share with a bare session caption is ordinary input in thread %s",
   async (thread) => {
     const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
     const path = join(dir, "shared.sqlite");
@@ -287,6 +287,7 @@ test.each([undefined, "100.1"])(
       {
         ...services,
         models,
+        portalBaseUrl: "https://example.com",
         runnerFactory: async (options) => {
           const runner = await localRunnerFactory(workspace, models)(options);
           const invoke = runner.run.bind(runner);
@@ -328,12 +329,12 @@ test.each([undefined, "100.1"])(
       },
     });
     const download = vi.fn(async (_url: Parameters<typeof fetch>[0]) => new Response("data"));
+    const privateReceipt = vi.fn(async () => {
+      throw Error("Unexpected private receipt");
+    });
     const listener = new SlackMessagingBot(run, {
       connectPublic,
-      connectLive: (source) =>
-        source.install(async () => {
-          throw Error("Unexpected private receipt");
-        }),
+      connectLive: (source) => source.install(privateReceipt),
       appToken: "fixture",
       botToken: "fixture",
       installIntake: slackTestIntake(workspace, run),
@@ -342,6 +343,14 @@ test.each([undefined, "100.1"])(
       socket: transport,
       fetch: download,
     });
+    const diagnostic = vi.spyOn(listener, "postPrivateDiagnostic");
+    const ephemeral = vi.spyOn(web.chat, "postEphemeral");
+    const posts = vi.spyOn(web.chat, "postMessage");
+    const updates = vi.spyOn(web.chat, "update");
+    const sessionLink = vi.spyOn(services.sessionViewTokenStore, "create");
+    const adminLink = vi.spyOn(services.adminTokenStore, "create");
+    const reset = vi.spyOn(SessionStore, "bindReset");
+    const stop = vi.spyOn(run, "handleStop");
     try {
       await startAfterEpoch(listener);
       faux.setResponses([fauxAssistantMessage("done")]);
@@ -351,7 +360,7 @@ test.each([undefined, "100.1"])(
         channel: "C123",
         channel_type: "channel",
         user: "U1",
-        text: "<@BOT> read",
+        text: "<@BOT> session notes",
         ts,
         thread_ts: thread,
         actions: [{ type: "button", action_id: "mikan:confirm", value: "a".repeat(32) }],
@@ -370,13 +379,28 @@ test.each([undefined, "100.1"])(
         { text: "<@BOT> /admin" },
         { text: "<@BOT> /new" },
         { text: "<@BOT> /login github" },
+        { text: "<@BOT> stop" },
       ])
         await transport.deliver("message", { ...upload, ...forged, ts: eventTs() });
       await transport.deliver("message", upload);
       await finished.promise;
       await transport.deliver("message", upload);
+      expect(diagnostic).not.toHaveBeenCalled();
+      expect(ephemeral).not.toHaveBeenCalled();
+      expect(sessionLink).not.toHaveBeenCalled();
+      expect(adminLink).not.toHaveBeenCalled();
+      expect(reset).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      expect(privateReceipt).not.toHaveBeenCalled();
+      expect(JSON.stringify([...posts.mock.calls, ...updates.mock.calls])).not.toMatch(
+        /button|\/login|\/admin|token=|reset|\[Slack action\]/i,
+      );
       expect(ranMessages).toHaveLength(1);
       const [message] = ranMessages;
+      expect(message?.text).toBe("session notes");
+      expect(message?.attachments).toEqual([
+        { name: "a.txt", workspaceFile: expect.stringMatching(/^attachment-[\da-f-]+-0-a\.txt$/) },
+      ]);
       const sessionKey = thread ? `C123:${thread}` : "C123";
       expect(message?.sessionKey).toBe(sessionKey);
       expect(
@@ -391,6 +415,16 @@ test.each([undefined, "100.1"])(
           "utf8",
         ),
       ).toBe("data");
+      await transport.deliver("message", {
+        channel: upload.channel,
+        channel_type: upload.channel_type,
+        user: upload.user,
+        text: upload.text,
+        thread_ts: thread,
+        ts: eventTs(),
+      });
+      await vi.waitFor(() => expect(diagnostic).toHaveBeenCalledTimes(1));
+      expect(ranMessages).toHaveLength(1);
       await listener.stop();
       journal.close();
       journal = startTurnJournal(path, snapshots.officeRecords);
