@@ -53,16 +53,20 @@ export function publicOccurrenceFixture(
       )),
     () => installation,
   );
-  const receipt = (office: string, thread: string) => {
+  const receipt = (
+    office: string,
+    thread: string,
+    command?: Pick<PublicInput, "kind" | "actor" | "text" | "type">,
+  ) => {
     const input: PublicInput = {
       conversation: office,
       thread,
       occurrence: "9",
       nativeId: "9",
-      actor: "actor-" + office,
-      text: office,
-      kind: "shared",
-      type: "message",
+      actor: command?.actor ?? "actor-" + office,
+      text: command?.text ?? office,
+      kind: command?.kind ?? "shared",
+      type: command?.type ?? "message",
       materialize: async () => [],
       responder: {
         respond: vi.fn(),
