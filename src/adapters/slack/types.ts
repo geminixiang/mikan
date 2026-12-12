@@ -62,9 +62,7 @@ interface LiveIntakeMessage {
   files: readonly string[];
   bot: boolean;
 }
-import type { OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
 export interface SlackMessagingBotOptions {
-  blockKitFiles?: OwnedFileRead & OwnedFileWrite;
   installIntake?: (
     lookup: (actual: object) => LiveIntakeMessage | undefined,
   ) => <T>(
@@ -224,16 +222,20 @@ export interface SlackBlockActionBody {
   user?: { id?: string; username?: string; name?: string };
 }
 
+export interface ToolBlockTarget {
+  readonly installation: string;
+  readonly channel: string;
+  readonly thread: string | undefined;
+}
 export interface PlatformSlackOps {
   postBlocks(
-    conversationId: string,
-    args: { text: string; blocks: object[]; threadTs?: string },
+    store: ToolBlockTarget,
+    args: { text: string; blocks: object[] },
   ): Promise<{ ts: string }>;
   updateBlocks(
-    conversationId: string,
-    args: { ts: string; text: string; blocks: object[]; threadTs?: string },
+    store: ToolBlockTarget,
+    args: { ts: string; text: string; blocks: object[] },
   ): Promise<void>;
-  ownsBlockKitMessage(conversationId: string, ts: string, threadTs?: string): boolean;
   resolveMentions(text: string): string;
 }
 

@@ -7,7 +7,10 @@ import type { ConversationRuntimeOptions, RunSessionOptions } from "./types.js";
 export type PublicLookup<H> = (
   actual: H,
 ) => Readonly<PublicInput & { platform: PlatformName; installation: string }> | undefined;
-type Scope = Pick<ReceiptRun, "officeView" | "sessionStorage" | "workspaceProjection">;
+type Scope = Pick<
+  ReceiptRun,
+  "officeView" | "sessionStorage" | "workspaceProjection" | "slackBlockKitStore"
+>;
 type ConnectResetOffice = (
   lookup: (record: object) =>
     | {
@@ -15,6 +18,7 @@ type ConnectResetOffice = (
         kind: "direct" | "shared";
         resetKey?: string;
         installation?: string;
+        threadId?: string;
         sessionKey: string;
       }
     | undefined,
@@ -72,6 +76,7 @@ function presentation(
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
   projection: NonNullable<Message["projection"]>;
+  blockKit?: Message["blockKit"];
   job?: Message["publicJob"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
@@ -104,13 +109,21 @@ async function dispatchAdmitted({
           kind,
           sessionKey,
           installation: type === "session_view" ? undefined : facts.installation,
+          threadId: thread,
         }
       : undefined,
   );
   let live = true;
   try {
     await enter(actual, async (scope) => {
-      const message = { ...turn.context.message, projection: scope.workspaceProjection() };
+      const message = {
+        ...turn.context.message,
+        projection: scope.workspaceProjection(),
+        blockKit:
+          address.platform === "slack" && type !== "session_view"
+            ? scope.slackBlockKitStore()
+            : undefined,
+      };
       const jobs =
         kind === "shared" && type !== "session_view"
           ? reset.jobs?.({
@@ -124,6 +137,7 @@ async function dispatchAdmitted({
           : undefined;
       admissions.set(message, {
         projection: message.projection,
+        blockKit: message.blockKit,
         job: jobs,
         viewer:
           type === "session_view"

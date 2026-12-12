@@ -601,7 +601,6 @@ describe("PiAgentWrapper.run", () => {
           createSlackToolPack({
             postBlocks,
             updateBlocks: vi.fn(async () => {}),
-            ownsBlockKitMessage: () => false,
             resolveMentions: (text) => text,
           }),
       ],
@@ -619,9 +618,17 @@ describe("PiAgentWrapper.run", () => {
     ]);
     const responder = makeResponder();
 
-    await runner.run(makeMessage(), responder, { ...platform, name: "slack" });
+    const blockKit = {
+      installation: "T1",
+      channel: "C1",
+      thread: undefined,
+      confirmed: vi.fn(),
+      owns: vi.fn(() => false),
+    };
+    await runner.run({ ...makeMessage(), blockKit }, responder, { ...platform, name: "slack" });
 
     expect(postBlocks).toHaveBeenCalledOnce();
+    expect(blockKit.confirmed).toHaveBeenCalledWith("block-message");
     const visibleText = [
       ...responder.respond.mock.calls,
       ...responder.replaceResponse.mock.calls,

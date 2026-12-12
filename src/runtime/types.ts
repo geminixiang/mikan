@@ -256,6 +256,7 @@ export interface PublicInput {
 export interface ConversationMessage {
   publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
+  blockKit?: SlackBlockKitScope;
   id: string;
   address: OfficeAddress;
   sessionKey: string;

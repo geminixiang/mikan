@@ -75,7 +75,7 @@ export function createMikanTools(
         pack.bindRun({
           conversationId: address.conversationId,
           platformName,
-          threadTs: message.threadTs,
+          blockKit: message.blockKit,
         });
       }
     },

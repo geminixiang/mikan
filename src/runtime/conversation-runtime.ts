@@ -280,7 +280,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           );
         if (actual.recovered && !registered) return;
         const message: ConversationMessage = {
-          projection: actual.workspaceProjection(),
+          ...admittedSurfaces(actual),
           id: actual.occurrence,
           taskFence:
             registered && engine
@@ -569,6 +569,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 workspaceFile,
               })),
               projection: admission?.projection,
+              blockKit: admission?.blockKit,
               publicJob: admission?.job,
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
@@ -886,4 +887,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     log.logInfo("Shutting down gracefully...");
     await this.sessions.shutdown(timeoutMs);
   }
+}
+
+function admittedSurfaces(actual: ReceiptRun) {
+  return {
+    projection: actual.workspaceProjection(),
+    blockKit: actual.platform === "slack" ? actual.slackBlockKitStore() : undefined,
+  };
 }

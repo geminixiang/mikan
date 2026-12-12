@@ -2,9 +2,7 @@ import { isRecord } from "../unknown-values.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { publicTo } from "./public-fixture.js";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { bindOwnedFiles } from "../infrastructure/owned-files.js";
-import { blockKitReceiptPolicy } from "../adapters/slack/blockkit-ownership.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -53,7 +51,6 @@ const POSTED_TS = "1700000000.000100";
 let dir: string;
 let faux: ReturnType<typeof fauxProvider>;
 let runtime: ReturnType<typeof createConversationRuntime>;
-let receiptFiles: ReturnType<typeof bindOwnedFiles>;
 let bot: SlackMessagingBot;
 let socket: FakeSlackSocket;
 let posted: Array<{ blocks?: unknown; thread_ts?: string }>;
@@ -63,7 +60,6 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "mikan-blockkit-roundtrip-"));
   const stateDir = join(dir, "state");
   mkdirSync(stateDir, { mode: 0o700 });
-  receiptFiles = bindOwnedFiles(realpathSync(stateDir), blockKitReceiptPolicy);
   createGlobalSettingsFile(settingsStore(stateDir));
   writeFileSync(
     join(stateDir, "settings.json"),
@@ -114,25 +110,22 @@ beforeEach(async () => {
     runnerFactory: localRunnerFactory(workspace, models, [
       () =>
         createSlackToolPack({
-          postBlocks: async (conversationId, { text, blocks, threadTs }) => {
-            const ts = await bot.postToolBlocks(conversationId, text, blocks, threadTs);
-            bot.logBotResponse(conversationId, text, ts, threadTs, { slackBlocks: blocks });
+          postBlocks: async (store, { text, blocks }) => {
+            const ts = await bot.postToolBlocks(store, text, blocks);
+            bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
             return { ts };
           },
-          updateBlocks: async (conversationId, { ts, text, blocks, threadTs }) => {
-            await bot.updateMessageBlocks(conversationId, ts, text, blocks);
-            bot.logBotResponse(conversationId, text, ts, threadTs, { slackBlocks: blocks });
+          updateBlocks: async (store, { ts, text, blocks }) => {
+            await bot.updateToolBlocks(store, ts, text, blocks);
+            bot.logBotResponse(store.channel, text, ts, store.thread, { slackBlocks: blocks });
           },
-          ownsBlockKitMessage: (conversationId, ts, threadTs) =>
-            bot.ownsBlockKitMessage(conversationId, ts, threadTs),
           resolveMentions: (text) => bot.resolveMentions(text),
         }),
     ]),
   });
   socket = new FakeSlackSocket();
   bot = new SlackMessagingBot(runtime, {
-    blockKitFiles: receiptFiles.files,
-    connectPublic: publicTo(runtime),
+    connectPublic: publicTo(runtime, { root: stateDir, observed: () => {}, workspace }),
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
     appToken: "test",
     botToken: "test",
@@ -155,7 +148,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await bot.stop();
   await runtime.shutdown();
-  receiptFiles.close();
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });

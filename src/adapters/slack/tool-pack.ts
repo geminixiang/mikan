@@ -8,19 +8,23 @@ export function createSlackToolPack(ops: PlatformSlackOps): PlatformToolPack {
   return {
     tools: [blockkitTool],
     finalResponseTools: [SLACK_BLOCKKIT_TOOL],
-    bindRun({ conversationId, platformName, threadTs }) {
-      if (platformName !== "slack") {
+    bindRun({ platformName, blockKit }) {
+      if (platformName !== "slack" || !blockKit) {
         setSlackBlockKitOps(null);
         return;
       }
       setSlackBlockKitOps({
         resolveMentions: (text) => ops.resolveMentions(text),
-        postBlocks: (args) => ops.postBlocks(conversationId, { ...args, threadTs }),
+        postBlocks: async (args) => {
+          const posted = await ops.postBlocks(blockKit, args);
+          blockKit.confirmed(posted.ts);
+          return posted;
+        },
         updateBlocks: async (args) => {
-          if (!ops.ownsBlockKitMessage(conversationId, args.ts, threadTs)) {
+          if (!blockKit.owns(args.ts)) {
             throw new Error("slack_blockkit can only update messages posted by this tool");
           }
-          await ops.updateBlocks(conversationId, { ...args, threadTs });
+          await ops.updateBlocks(blockKit, args);
         },
       });
     },

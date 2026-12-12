@@ -7,7 +7,7 @@ import type { ConversationMessage } from "../../runtime/types.js";
 interface PlatformToolRunContext {
   conversationId: string;
   platformName: string;
-  threadTs?: string;
+  blockKit?: ConversationMessage["blockKit"];
 }
 
 export interface PlatformToolPack {
@@ -21,7 +21,7 @@ export type PlatformToolPackFactory = () => PlatformToolPack;
 export interface MikanToolRunContext {
   message: Pick<
     ConversationMessage,
-    "address" | "sessionKey" | "conversationKind" | "userId" | "threadTs"
+    "address" | "sessionKey" | "conversationKind" | "userId" | "threadTs" | "blockKit"
   >;
   responder: TurnResponder;
   platformName: string;
