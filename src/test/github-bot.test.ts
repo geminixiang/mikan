@@ -502,6 +502,41 @@ describe("GithubMessagingBot", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 
+  test.each([5, 6])(
+    "reply history requires a send confirmed in the admitted issue (returned #%i)",
+    async (number) => {
+      const bot = await startedBot();
+      client.createIssueComment.mockResolvedValueOnce(
+        makeComment({
+          id: 735,
+          issue_url: `https://api.github.com/repos/octo/widgets/issues/${number}`,
+        }),
+      );
+      await deliver(bot, commentDelivery("@acme-agent answer"));
+      const [, , context] = firstHandledEvent(handler);
+      if (number === 5) {
+        await context!.responder.respond("outbound-one");
+        await context!.responder.respond("outbound-two");
+      } else {
+        await context!.responder.respond("outbound-one").catch(() => {});
+      }
+      const rows = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((row) => row.isMessagingBot);
+      expect(rows.map((row) => [row.ts, row.text])).toEqual(
+        number === 5
+          ? [
+              ["735", "outbound-one"],
+              ["735", "outbound-two"],
+            ]
+          : [],
+      );
+      if (number !== 5) expect(client.updateIssueComment).not.toHaveBeenCalled();
+    },
+  );
+
   test("a mentioned comment triggers a run with the mention stripped", async () => {
     const bot = await startedBot();
     await deliver(bot, commentDelivery("@acme-agent please fix this"));

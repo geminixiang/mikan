@@ -1,6 +1,5 @@
 import { connectPublicListener } from "../public-occurrence.js";
-import type { ConversationKind, RunAnswer } from "../../office/types.js";
-import { appendBotResponseLog } from "../../office/log.js";
+import type { ConversationKind } from "../../office/types.js";
 import type { MessagingBot, MessagingEventHandler, MessagingInfo } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { resolveChatSessionKey } from "../../sessions/session-key.js";
@@ -217,16 +216,6 @@ export class GithubMessagingBot implements MessagingBot {
     await githubRetry(() => this.client.deleteIssueComment(ref.owner, ref.repo, commentId));
   }
 
-  logBotResponse(
-    conversationId: string,
-    text: string,
-    ts: string,
-    threadTs?: string,
-    { answer }: { answer?: RunAnswer } = {},
-  ): void {
-    appendBotResponseLog(this.office(conversationId), { text, ts, threadTs, answer });
-  }
-
   async #receiveVerified(delivery: GithubWebhookDelivery): Promise<void> {
     if (this.stopped || !this.#identity || !delivery.guid?.trim()) return;
     const activity = readGithubActivity(delivery);
@@ -384,12 +373,19 @@ export class GithubMessagingBot implements MessagingBot {
         firstContact: !participating,
         skipLog: !participating && matchMagicWord(cleanedText) === "stop",
         bodyEvent: item.ts === GITHUB_ISSUE_BODY_TS,
+        active: () => !this.stopped && this.#identity === identity,
+        send: (text: string) =>
+          githubRetry(() =>
+            this.client.createIssueComment(item.ref.owner, item.ref.repo, item.ref.number, text),
+          ),
         fetchBody: () =>
           githubRetry(() => this.client.getIssue(item.ref.owner, item.ref.repo, item.ref.number)),
       }),
     );
+    let admitted;
     try {
-      if (!(await this.#appendVerified(actual))) return;
+      admitted = await this.#appendVerified(actual);
+      if (!admitted) return;
     } finally {
       this.#intakeReceipts.delete(actual);
     }
@@ -424,7 +420,11 @@ export class GithubMessagingBot implements MessagingBot {
         text: messageText,
         materialize: async () => [],
         bot: this,
-        responder: createGithubResponder(eventBase, this),
+        responder: createGithubResponder(
+          eventBase,
+          this,
+          typeof admitted === "function" ? admitted : undefined,
+        ),
       }),
       addressed: true,
       magicWord: { text: cleanedText, addressed: item.addressed, scopeFallback: "never" },

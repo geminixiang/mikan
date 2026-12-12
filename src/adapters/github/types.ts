@@ -17,7 +17,6 @@ export type GithubConversationBot = Pick<
   | "updateMessage"
   | "deleteComment"
   | "addReaction"
-  | "logBotResponse"
   | "getMessagingInfo"
   | "capabilities"
 >;
@@ -37,7 +36,10 @@ export interface GithubPolicy {
   capabilities: ReadonlySet<GithubCapability>;
 }
 
+export type GithubReplyPost = (text: string) => Promise<{ id: string; append(text: string): void }>;
 export interface GithubIntakeReceipt {
+  active(): boolean;
+  send(text: string): Promise<GithubIssueComment>;
   installation: string;
   ref: { owner: string; repo: string; number: number };
   ts: string;
@@ -52,7 +54,7 @@ export interface GithubIntakeReceipt {
 export interface GithubBotConfig {
   installIntake?: (
     lookup: (actual: object) => GithubIntakeReceipt | undefined,
-  ) => (actual: object) => Promise<boolean>;
+  ) => (actual: object) => Promise<boolean | GithubReplyPost>;
   installWebhook?: (receive: (delivery: GithubWebhookDelivery) => Promise<void>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;

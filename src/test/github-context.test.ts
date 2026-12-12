@@ -29,7 +29,6 @@ function makeFakeBot(capabilities: ReadonlySet<GithubCapability> = new Set()) {
     updateMessage: vi.fn<GithubConversationBot["updateMessage"]>().mockResolvedValue(undefined),
     deleteComment: vi.fn<GithubConversationBot["deleteComment"]>().mockResolvedValue(undefined),
     addReaction: vi.fn<GithubConversationBot["addReaction"]>().mockResolvedValue(undefined),
-    logBotResponse: vi.fn<GithubConversationBot["logBotResponse"]>(),
     getMessagingInfo: GithubMessagingBot.prototype.getMessagingInfo,
   } satisfies GithubConversationBot;
 }

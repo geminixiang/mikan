@@ -59,6 +59,12 @@ export function pinOfficeChat(root: string, address: OfficeAddress) {
     check();
     return {
       close,
+      identity: held
+        .map((fd) => {
+          const { dev, ino } = fstatSync(fd, { bigint: true });
+          return `${dev}:${ino}`;
+        })
+        .join("/"),
       read() {
         check();
         const reader = openSync(leaf, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);

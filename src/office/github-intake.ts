@@ -12,6 +12,8 @@ interface GithubReceipt {
   bodyEvent: boolean;
   firstContact: boolean;
   skipLog: boolean;
+  active(): boolean;
+  send(text: string): Promise<{ id: number; issue_url: string }>;
   fetchBody(): Promise<{
     number: number;
     repository_url?: string;
@@ -21,6 +23,58 @@ interface GithubReceipt {
   }>;
 }
 type Binding = (office: OfficeAddress, installation: string) => (() => boolean) | undefined;
+function confirmedReplyPost(
+  workspace: Workspace,
+  address: OfficeAddress,
+  receipt: GithubReceipt,
+  current: () => boolean,
+  identity: string,
+) {
+  const { owner, repo, number } = receipt.ref;
+  const expected = "/repos/" + owner.toLowerCase() + "/" + repo.toLowerCase() + "/issues/" + number;
+  function check() {
+    if (!current() || !receipt.active()) throw new Error("Inactive GitHub reply");
+  }
+  return async (commentBody: string) => {
+    check();
+    const sent = await receipt.send(commentBody);
+    check();
+    const url = URL.parse(sent.issue_url);
+    if (
+      !Number.isSafeInteger(sent.id) ||
+      sent.id <= 0 ||
+      url?.origin !== "https://api.github.com" ||
+      url.pathname.toLowerCase() !== expected
+    )
+      throw new Error("GitHub did not confirm this issue comment");
+    const id = String(sent.id);
+    return Object.freeze({
+      id,
+      append: function (text: string) {
+        check();
+        if (arguments.length !== 1 || typeof text !== "string")
+          throw new Error("Expected reply text");
+        const file = pinOfficeChat(workspace.root, address);
+        try {
+          if (file.identity !== identity) throw new Error("Office chat changed");
+          file.append(
+            JSON.stringify({
+              date: new Date().toISOString(),
+              ts: id,
+              user: receipt.installation,
+              text,
+              isMessagingBot: true,
+              replyTo: receipt.ts,
+              sessionKey: address.conversationId,
+            }) + "\n",
+          );
+        } finally {
+          file.close();
+        }
+      },
+    });
+  };
+}
 export function githubIntake(workspace: Workspace, bind: Binding) {
   return <H extends object>(lookup: (actual: H) => GithubReceipt | undefined) => {
     const spent = new WeakSet<H>();
@@ -80,7 +134,7 @@ export function githubIntake(workspace: Workspace, bind: Binding) {
             });
         const lines = [header, comment].filter((value) => value !== undefined);
         if (lines.length) file.append(lines.join("\n") + "\n");
-        return true;
+        return confirmedReplyPost(workspace, address, receipt, current, file.identity);
       } finally {
         file.close();
       }
