@@ -160,6 +160,54 @@ const platform: MessagingInfo = {
 };
 
 describe("PiAgentWrapper.run", () => {
+  test.each([{ sessionKey: "C1:sibling" }, { address: createOfficeAddress("discord", "C1") }])(
+    "rejects a different bound session before publication or submission: %o",
+    async (override) => {
+      const { runner, faux } = await createTestRunner();
+      const submitted = vi.fn(() => fauxAssistantMessage("unexpected"));
+      faux.setResponses([submitted]);
+      const publish = vi.fn();
+      try {
+        await expect(
+          runner.run(makeMessage(override), makeResponder(), platform, publish),
+        ).rejects.toThrow(/session binding/i);
+        expect(publish).not.toHaveBeenCalled();
+        expect(submitted).not.toHaveBeenCalled();
+      } finally {
+        await runner.dispose();
+      }
+    },
+  );
+  test("a second invocation cannot prepare tools or publish events during the first", async () => {
+    const { runner, faux } = await createTestRunner();
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      }),
+      released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    faux.setResponses([
+      async () => {
+        enter();
+        await released;
+        return fauxAssistantMessage("first");
+      },
+    ]);
+    const first = runner.run(makeMessage(), makeResponder(), platform);
+    try {
+      await entered;
+      const publish = vi.fn();
+      await expect(
+        runner.run(makeMessage({ id: "second" }), makeResponder(), platform, publish),
+      ).rejects.toThrow();
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await first;
+      await runner.dispose();
+    }
+  });
   test("offers history everywhere, so a thread finds its channel's tool output", async () => {
     const { runner, faux } = await createTestRunner({
       sessionKey: "C1:1000.1",

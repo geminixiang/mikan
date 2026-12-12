@@ -280,6 +280,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
 type MikanToolBindings = ReturnType<typeof createMikanTools>;
 
 interface RunnerInterfaceParams {
+  sessionKey: string;
   office: Office;
   sessionUuid: string;
   runState: RunnerSessionState;
@@ -322,6 +323,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
     toolBindings,
   } = params;
   const abort = () => session.abort();
+  let active = false;
   return {
     compact: (instructions) => session.compact(instructions),
     syncChatHistory: (apply) =>
@@ -333,7 +335,15 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
       ),
 
     async run(message, responder, platform, publishRunEvent, signal) {
+      if (
+        message.sessionKey !== params.sessionKey ||
+        message.address.platform !== office.address.platform ||
+        message.address.conversationId !== office.address.conversationId
+      )
+        throw new Error("Turn does not match session binding");
+      if (active) throw new Error("Session already executing a turn");
       if (signal?.aborted) return { stopReason: "aborted" };
+      active = true;
       signal?.addEventListener("abort", abort, { once: true });
       try {
         let presentation: RunPresentation | undefined;
@@ -376,6 +386,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
           }
         });
       } finally {
+        active = false;
         signal?.removeEventListener("abort", abort);
       }
     },
@@ -431,6 +442,7 @@ async function finishRunnerCreation(params: {
     attachSessionEventHandlers({ session, runState, model, agentConfig, platformToolRoles });
 
     return createRunnerInterface({
+      sessionKey,
       office,
       sessionUuid,
 
