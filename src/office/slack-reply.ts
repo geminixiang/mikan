@@ -2,6 +2,7 @@ import { confirmedReply } from "./confirmed-reply.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 interface ReplyTarget {
   workspace: Workspace;
+  confirmed?(reply: string): void;
   address: OfficeAddress;
   identity: string;
   installation: string;
@@ -40,7 +41,7 @@ export function slackReplyTransport(workspace: Workspace) {
     )
       throw new Error("Foreign Slack reply confirmation");
     bound.check();
-    return confirmedReply({
+    const result = confirmedReply({
       workspace,
       address: bound.address,
       identity: bound.identity,
@@ -55,6 +56,14 @@ export function slackReplyTransport(workspace: Workspace) {
       replyTo: bound.occurrence,
       threadTs: sent.thread,
       suggestions: sent.suggestions,
+    });
+    return Object.freeze({
+      id: result.id,
+      append(text: string) {
+        if (arguments.length !== 1) throw new Error("Expected confirmed reply text");
+        result.append(text);
+        if (text.trim()) bound.confirmed?.(result.id);
+      },
     });
   };
 }

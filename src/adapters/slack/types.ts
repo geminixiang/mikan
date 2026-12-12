@@ -87,6 +87,8 @@ export interface SlackMessagingBotOptions {
     actual: object,
     decide: (scope: {
       routing: SlackRouting;
+      threadExists(): Promise<boolean>;
+      requestState(): Promise<"unseen" | "admitted" | "answered">;
       append(): void;
       readRecent(): readonly RecentLine[];
     }) => Promise<T>,

@@ -1138,7 +1138,13 @@ describe("SlackMessagingBot queues follow-up messages", () => {
         return (actual, consume) =>
           enter(actual, (handle) => {
             held = handle;
-            expect(Object.keys(handle).toSorted()).toEqual(["append", "readRecent", "routing"]);
+            expect(Object.keys(handle).toSorted()).toEqual([
+              "append",
+              "readRecent",
+              "requestState",
+              "routing",
+              "threadExists",
+            ]);
             expect(() => Reflect.apply(handle.readRecent, null, [foreign.address])).toThrow();
             expect(() => Reflect.apply(handle.append, null, [{ text: "replacement" }])).toThrow();
             return consume(handle);

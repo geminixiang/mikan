@@ -609,6 +609,28 @@ witness = "`sessions/session-key.ts:43–98`; `session-key.test.ts`"
 tests = ["src/test/session-key.test.ts"]
 
 [[concepts]]
+id = "run-receipt-thread-exists"
+name = "threadExists"
+owner = "run"
+meaning = "Queue routing only. Pin installation, office and native thread from authenticated intake and its Office binding; compare against Run’s active session or existing session registration in that office’s bound storage. No create/fork/read-transcript. No thread → false. Chat metadata may identify the native thread, not prove a Run session exists."
+contract = []
+planned = ["receipt.threadExists(): Promise<boolean>"]
+consumers = ["edge"]
+witness = "Manager-provisional, owner review pending. Verified Slack intake → bound Run receipt reads."
+tests = ["src/test/slack-receipt-reads.test.ts"]
+
+[[concepts]]
+id = "run-receipt-request-state"
+name = "requestState"
+owner = "run"
+meaning = "Pin original native occurrence (including action identity), installation, office and thread/session; consult exact durable Run submission/claim, including its original instance on replay. `hasRequest` is admission only. `answered` requires separately recorded platform-confirmed reply correlated to that occurrence; absent confirmation, an existing claim remains `admitted` (Run owns recovery, no fresh execution). `unseen` is not admission. Unknown, mismatched or unavailable binding is refusal, not `unseen`."
+contract = []
+planned = ['receipt.requestState(): Promise<"unseen" | "admitted" | "answered">']
+consumers = ["edge"]
+witness = "Manager-provisional, owner review pending. Durable occurrence registration and separately confirmed Slack reply."
+tests = ["src/test/slack-receipt-reads.test.ts"]
+
+[[concepts]]
 id = "run-validate-event-filename"
 name = "Event codecs"
 owner = "run"

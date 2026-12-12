@@ -773,6 +773,7 @@ const handler = createConversationRuntime<VerifiedInteraction, Cause>(
     sessionViewTokenStore,
     openDesktop,
     adminTokenStore,
+    registerSlackSubmission: journal.registerSlackSubmission,
     withRunPublisher: runEvents.withPublisher.bind(runEvents),
     portalBaseUrl: portalBaseUrl(),
   },
@@ -845,7 +846,15 @@ if (hasSlack) {
     },
     connectPublic,
     installPublicVisibility: snapshots.installSlack,
-    installIntake: snapshots.installSlackIntake,
+    installIntake: (lookup) =>
+      snapshots.installSlackIntake(
+        lookup,
+        journal.slackReceiptReads({
+          active: handler.isRunning.bind(handler),
+          historyExists: SessionStore.historyExists,
+          receiptSubmission: SessionStore.receiptSubmission,
+        }),
+      ),
     installReplyHistory: snapshots.installSlackReply,
     installHistory: snapshots.installHistory,
     installJoinedHistory: snapshots.installJoinedHistory,

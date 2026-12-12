@@ -30,10 +30,11 @@ type ConnectResetOffice = (
       }
     | undefined,
 ) => <T>(record: object, consume: (scope: Scope) => Promise<T>) => Promise<T>;
+type PublicClaim = (id: string, slack?: { key: string; user: string; action: boolean }) => boolean;
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
-    claim: (key: string) => boolean,
+    claim: PublicClaim,
     bindOffice?: ConnectResetOffice,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
@@ -84,6 +85,7 @@ function presentation(
 }
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
+  readonly slackDelivery?: string;
   admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
   githubIssue?: object;
@@ -183,6 +185,11 @@ function admittedViewer(
     userName: facts.actorName,
   });
 }
+function slackDelivery(facts: DispatchAdmission["facts"]) {
+  return facts.platform === "slack" && facts.occurrence === facts.nativeId
+    ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
+    : undefined;
+}
 async function dispatchAdmitted({
   actual,
   facts,
@@ -257,6 +264,7 @@ async function dispatchAdmitted({
         ...historyOperations(scope),
       });
       admissions.set(message, {
+        slackDelivery: slackDelivery(facts),
         admitsLinkCommand: linkCommandAdmission(facts, turn.event),
         projection: message.projection,
         githubIssue: message.githubIssue,
@@ -279,7 +287,7 @@ async function dispatchAdmitted({
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: (turn: RunSessionOptions) => Promise<void>,
-  claim: (key: string) => boolean,
+  claim: PublicClaim,
   reset?: PublicReset,
   githubCapabilities?: ReadonlySet<string>,
 ) {
@@ -321,7 +329,11 @@ export function bindPublicRun<H>(
         platform === "slack" && facts.nativeId === occurrence
           ? `slack:${conversation}:${occurrence}`
           : deliveryId;
-      if (!claim(deliveryId)) return;
+      const admitted =
+        platform === "slack" && facts.nativeId === occurrence
+          ? claim(deliveryId, { key: sessionKey, user: actor, action: type === "slack_action" })
+          : claim(deliveryId);
+      if (!admitted) return;
       if (text.trim() === "/new") return resetPublicSession({ actual, facts, sessionKey, reset });
       const attachments = (await facts.materialize()).map(({ name, workspaceFile }) => ({
         name,

@@ -1191,6 +1191,25 @@ export class SessionStore implements SessionInspection {
     return new SessionStore(storage, conversation, { id: randomUUID(), createdAt: Date.now() });
   }
 
+  static async receiptSubmission(handle: BoundSessionStorage, key: string, request: string) {
+    if (!key || !request) throw new Error("Missing Slack submission binding");
+    const path = sessionDatabase(handle, undefined, key);
+    if (!path) return undefined;
+    const storage = await OfficeStorage.acquire(path, true);
+    try {
+      const row = (await storage.index())[key];
+      const result = row
+        ? {
+            instance: row.instanceId ?? row.id,
+            admitted: await admitted(storage, row.conversationId as ConversationId, request),
+          }
+        : undefined;
+      sessionDatabase(handle, undefined, key);
+      return result;
+    } finally {
+      await storage.release();
+    }
+  }
   static async historyExists(handle: BoundSessionStorage, key: string) {
     if (!key) throw new Error("Missing admitted session");
     const path = sessionDatabase(handle, undefined, key);

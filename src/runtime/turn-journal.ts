@@ -1,5 +1,6 @@
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { noticeId } from "./registered-notice.js";
+import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -118,7 +119,7 @@ export function startTurnJournal<H>(
     throw error;
   }
   try {
-    db.exec(schema + forkSchema);
+    db.exec(schema + forkSchema + slackReceiptSchema);
   } catch (error) {
     db.close();
     lease.close();
@@ -988,7 +989,16 @@ function journalOperations<H>({
     ...dueFires(fireContext),
     ...buttonClaims({ ...fireContext, readNativeClick }),
     ...noticeAdmissions({ db, transaction, isClosed }),
-    claimPublic(id: string) {
+    ...slackReceiptJournal(db),
+    claimPublic(id: string, slack?: { key: string; user: string; action: boolean }) {
+      if (slack && !isClosed()) {
+        const row = db.prepare("SELECT route FROM slack_receipt_bindings WHERE delivery=?").get(id);
+        if (row) {
+          const [key, user, action] = JSON.parse(String(row.route));
+          if (slack.key !== key || slack.user !== user || slack.action !== (action !== null))
+            throw new Error("Mismatched Slack admission");
+        }
+      }
       return (
         !isClosed() &&
         db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1

@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { storedOfficeRecords } from "./scope.js";
+import type { BoundSessionStorage } from "./types.js";
 import { pinOfficeChat } from "./chat-file.js";
 import type { Workspace, OfficeAddress } from "./types.js";
 
@@ -61,6 +63,56 @@ function recent(file: ReturnType<typeof pinOfficeChat>, receipt: SlackReceipt) {
   return lines.slice(-12);
 }
 const intake = new AsyncLocalStorage<object>();
+interface ReceiptReads {
+  threadExists(): Promise<boolean>;
+  requestState(): Promise<"unseen" | "admitted" | "answered">;
+  confirmed(reply: string): void;
+}
+interface QueryBinding {
+  source: Pick<SlackReceipt, "channel" | "ts" | "thread" | "user" | "installation"> & {
+    actionId?: unknown;
+    actionMessage?: unknown;
+  };
+  check(): void;
+  storage<T>(run: (handle: BoundSessionStorage) => Promise<T>): Promise<T>;
+}
+interface ReceiptQueryOptions<H extends object> {
+  records: ReturnType<typeof storedOfficeRecords>;
+  actual: H;
+  receipt: SlackReceipt;
+  address: OfficeAddress;
+  check(n: number): void;
+}
+function receiptQuery<H extends object>({
+  records,
+  actual,
+  receipt,
+  address,
+  check,
+}: ReceiptQueryOptions<H>): QueryBinding {
+  const { channel, ts, thread, user, installation, interaction } = receipt;
+  const sessionKey = thread ? channel + ":" + thread : channel;
+  const enter = records<H>((candidate) => {
+    check(0);
+    return candidate === actual ? { office: address, sessionKey, installation } : undefined;
+  });
+  return {
+    source: {
+      channel,
+      ts,
+      thread,
+      user,
+      installation,
+      actionId: interaction?.actionId,
+      actionMessage: interaction?.messageTs,
+    },
+    check: () => check(0),
+    storage: (run) => enter(actual, (scope) => run(scope.sessionStorage())),
+  };
+}
+const unavailable = async (): Promise<never> => {
+  throw new Error("Run receipt reads unavailable");
+};
 export function slackIntakeChat(
   workspace: Workspace,
   admit: (
@@ -68,13 +120,19 @@ export function slackIntakeChat(
     installation: string,
     kind: "shared" | "direct",
   ) => (() => boolean) | undefined,
+  records: ReturnType<typeof storedOfficeRecords>,
 ) {
-  return <H extends object>(lookup: (actual: H) => SlackReceipt | undefined) => {
+  return <H extends object>(
+    lookup: (actual: H) => SlackReceipt | undefined,
+    bindReads?: (binding: QueryBinding) => ReceiptReads,
+  ) => {
     const spent = new WeakSet<H>();
     return async function enter<T>(
       actual: H,
       decide: (operations: {
         routing: ReturnType<typeof slackRoutingSnapshot>;
+        threadExists(): Promise<boolean>;
+        requestState(): Promise<"unseen" | "admitted" | "answered">;
         append(): void;
         readRecent(): readonly Line[];
       }) => Promise<T>,
@@ -110,10 +168,13 @@ export function slackIntakeChat(
           throw new Error("Intake operation is outside the original decision");
       }
       try {
-        return await intake.run(actual, () =>
-          decide(
+        return await intake.run(actual, () => {
+          const reads = bindReads?.(receiptQuery({ records, actual, receipt, address, check }));
+          return decide(
             registerSlackReplyTarget(
               Object.freeze({
+                threadExists: reads?.threadExists ?? unavailable,
+                requestState: reads?.requestState ?? unavailable,
                 routing: slackRoutingSnapshot(office),
                 append() {
                   check(arguments.length);
@@ -133,6 +194,7 @@ export function slackIntakeChat(
                 workspace,
                 address,
                 identity: file.identity,
+                confirmed: reads?.confirmed,
                 installation: receipt.installation,
                 occurrence: receipt.ts,
                 thread: receipt.thread,
@@ -141,8 +203,8 @@ export function slackIntakeChat(
                 },
               },
             ),
-          ),
-        );
+          );
+        });
       } finally {
         active = false;
         file.close();

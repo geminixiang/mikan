@@ -208,6 +208,7 @@ export interface ConversationRuntimeOptions extends Omit<
     target: Pick<ConversationMessage, "projection" | "address">,
   ): ReturnType<NonNullable<CommandServices["openDesktop"]>>;
   githubCapabilities?: ReadonlySet<string>;
+  registerSlackSubmission?(delivery: string, key: string, instance: string): void;
   bindGithubIssue?(issue: string, current: () => boolean): object;
   startupTranscripts?: () => AsyncIterable<{
     address: OfficeAddress;

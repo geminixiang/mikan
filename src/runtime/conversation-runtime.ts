@@ -571,6 +571,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         },
         history,
       );
+      const delivery = publicAdmission(context.message)?.slackDelivery;
+      if (history && delivery && this.options.registerSlackSubmission) {
+        const original = await SessionStore.engineRegistration(
+          history.sessionStorage(),
+          sessionKey,
+        );
+        if (!original) throw new Error("Missing original Slack session instance");
+        this.options.registerSlackSubmission(delivery, sessionKey, original.instance);
+      }
       const update = await this.chatSessionManager.readSessionUpdate({
         chat: history?.chat,
         sessionKey,

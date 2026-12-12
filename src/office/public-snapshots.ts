@@ -410,7 +410,11 @@ export function publicOfficeSnapshots(
     githubParticipation: githubParticipation(workspace, check),
     ...officeHistory(workspace, registry, check),
     installSlackReply: slackReplyTransport(workspace),
-    installSlackIntake: slackIntakeChat(workspace, intakeInstallation(registry, check)),
+    installSlackIntake: slackIntakeChat(
+      workspace,
+      intakeInstallation(registry, check),
+      storedOfficeRecords(workspace.stateDir, install),
+    ),
     installTelegramIntake: nativeIntake("telegram", workspace, intakeInstallation(registry, check)),
     installDiscordIntake: nativeIntake("discord", workspace, intakeInstallation(registry, check)),
     installDiscordOffice: nativeReceiptOffice(
