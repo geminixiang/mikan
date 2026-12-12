@@ -9,7 +9,7 @@ export type PublicLookup<H> = (
 ) => Readonly<PublicInput & { platform: PlatformName; installation: string }> | undefined;
 type Scope = Pick<
   ReceiptRun,
-  "officeView" | "sessionStorage" | "workspaceProjection" | "slackBlockKitStore"
+  "chat" | "officeView" | "sessionStorage" | "workspaceProjection" | "slackBlockKitStore"
 > & { commandSettings?(): NativeCommandSettings | undefined };
 interface Instruction {
   family: "model" | "autoreply";
@@ -117,6 +117,30 @@ export function consumeSettingsOccurrence({ context, event }: RunSessionOptions)
   commands.delete(context.message);
   return grant.settings;
 }
+const chatReaders = new WeakMap<
+  Message,
+  {
+    address: string;
+    platform: PlatformName;
+    sessionKey: string;
+    chat: Pick<ReceiptRun["chat"], "read">;
+  }
+>();
+export function admittedSessionChat(
+  message: Message,
+  address: { platform: PlatformName; conversationId: string },
+  sessionKey: string,
+) {
+  const bound = chatReaders.get(message);
+  if (!bound) return undefined;
+  if (
+    bound.address !== address.conversationId ||
+    bound.platform !== address.platform ||
+    bound.sessionKey !== sessionKey
+  )
+    throw new Error("Foreign session history");
+  return bound.chat;
+}
 const admissions = new WeakMap<Message, PublicAdmission>();
 export function publicAdmission(message: Message) {
   return admissions.get(message);
@@ -193,6 +217,12 @@ async function dispatchAdmitted({
           kind: facts.kind,
           responder: facts.responder,
         });
+      chatReaders.set(message, {
+        address: facts.conversation,
+        platform: facts.platform,
+        sessionKey,
+        chat: scope.chat,
+      });
       admissions.set(message, {
         projection: message.projection,
         githubIssue: message.githubIssue,
@@ -211,6 +241,7 @@ async function dispatchAdmitted({
       try {
         await dispatch({ ...turn, context: { ...turn.context, message } });
       } finally {
+        chatReaders.delete(message);
         commands.delete(message);
         admissions.delete(message);
       }

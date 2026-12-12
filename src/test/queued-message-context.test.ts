@@ -101,7 +101,7 @@ function newManager(): ChatHistorySync {
 
 test("the runner can apply only the captured chat snapshot, once, without an office selector", async () => {
   writeLog(EARLIER_TURN);
-  const update = newManager().readSessionUpdate({ office, sessionKey: SESSION_KEY });
+  const update = await newManager().readSessionUpdate({ office, sessionKey: SESSION_KEY });
   writeLog([QUEUED_RECORD]);
   const session = await SessionStore.open(office, SESSION_KEY);
   try {

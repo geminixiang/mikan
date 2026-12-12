@@ -425,11 +425,8 @@ export interface ResolveChatSessionScopeOptions {
   currentMessageId?: string;
 }
 
-export interface SyncChatSessionOptions {
-  office: Office;
-  sessionKey: string;
+export interface SyncChatSessionOptions extends ResolveChatSessionScopeOptions {
   sessionManager: Pick<SessionStore, "getEntries" | "appendEntries">;
-  currentMessageId?: string;
 }
 
 export interface ResetChatSessionOptions {

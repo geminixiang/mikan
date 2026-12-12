@@ -138,6 +138,25 @@ describe("ChatHistorySync", () => {
     expect(lines.map((line) => line.text)).toEqual(["first", " second"]);
   });
 
+  test("incremental sync rejects an expired receipt reader without importing raw office bytes", async () => {
+    writeLog([{ ts: "735", text: "not admitted" }]);
+    const session = await SessionStore.open(office, "C123");
+    try {
+      const options = {
+        office,
+        sessionKey: "C123",
+        sessionManager: session,
+        chat: { read: vi.fn().mockRejectedValue(new Error("expired receipt")) },
+      };
+      await expect(
+        new ChatHistorySync({ isCommandText }).syncSessionManager(options),
+      ).rejects.toThrow("expired receipt");
+      expect(JSON.stringify(await session.getEntries())).not.toContain("not admitted");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("failed bound history read does not fall back to raw Office bytes", async () => {
     writeLog([{ ts: "root", text: "unbound bytes" }]);
     const options = {

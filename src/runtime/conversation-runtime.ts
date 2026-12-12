@@ -47,6 +47,7 @@ import { SessionLifecycle } from "./session-lifecycle.js";
 import {
   consumeSettingsOccurrence,
   publicAdmission,
+  admittedSessionChat,
   bindPublicRun,
   type MountPublicRun,
 } from "./public-occurrence.js";
@@ -548,13 +549,18 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   ): Promise<{ state: ConversationState; release: () => void }> {
     let lease: { state: ConversationState; release: () => void } | undefined;
     try {
-      lease = await this.acquireState({
-        address: event.address,
-        sessionKey,
-        currentMessageId: event.ts,
-        trustModel: context.platform.trustModel ?? "membership",
-      });
-      const update = this.chatSessionManager.readSessionUpdate({
+      const chat = admittedSessionChat(context.message, event.address, sessionKey);
+      lease = await this.acquireState(
+        {
+          address: event.address,
+          sessionKey,
+          currentMessageId: event.ts,
+          trustModel: context.platform.trustModel ?? "membership",
+        },
+        chat,
+      );
+      const update = await this.chatSessionManager.readSessionUpdate({
+        chat,
         office: this.options.workspace.office(event.address),
         sessionKey,
         currentMessageId: event.ts,

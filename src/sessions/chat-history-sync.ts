@@ -104,11 +104,12 @@ export class ChatHistorySync {
   }
 
   async syncSessionManager(options: SyncChatSessionOptions): Promise<void> {
-    await this.readSessionUpdate(options)(options.sessionManager);
+    const apply = await this.readSessionUpdate(options);
+    await apply(options.sessionManager);
   }
 
-  readSessionUpdate(options: Omit<SyncChatSessionOptions, "sessionManager">) {
-    const records = selectExistingSessionSyncMessages(readConversationLog(options.office), {
+  async readSessionUpdate(options: Omit<SyncChatSessionOptions, "sessionManager">) {
+    const records = selectExistingSessionSyncMessages(await sessionHistory(options), {
       sessionKey: isThreadSessionKey(options.sessionKey) ? options.sessionKey : null,
       excludeMessageId: options.currentMessageId,
       isCommandText: this.isCommandText,
@@ -147,7 +148,7 @@ export class ChatHistorySync {
 
   private async bootstrapTopLevelSession(options: ResolveChatSessionScopeOptions): Promise<void> {
     if (await SessionStore.exists(options.office, options.sessionKey)) return;
-    const records = await bootstrapHistory(options);
+    const records = await sessionHistory(options);
     const bootstrapRecords = selectRecentTopLevelMessages(records, {
       recentDays: this.recentDays,
       maxMessages: this.maxTopLevelMessages,
@@ -170,7 +171,7 @@ export class ChatHistorySync {
     options: ResolveChatSessionScopeOptions,
   ): Promise<ResolvedSessionScope> {
     const threadId = extractSessionSuffix(options.sessionKey);
-    const records = await bootstrapHistory(options);
+    const records = await sessionHistory(options);
     const threadRootMessage = buildThreadRootSeed(findLogRecordById(records, threadId)?.message);
     if (await SessionStore.exists(options.office, options.sessionKey)) {
       return { threadRootMessage };
@@ -187,7 +188,7 @@ export class ChatHistorySync {
   }
 }
 
-async function bootstrapHistory({
+async function sessionHistory({
   office,
   chat,
 }: ResolveChatSessionScopeOptions): Promise<LogRecord[]> {
