@@ -96,7 +96,9 @@ beforeEach(async () => {
     conversationId: CONVERSATION_ID,
   }).token;
   const started = await startServer({
-    ...portalOfficeAccess(workspace, (bearer) => adminTokenStore.peek(bearer), mutateOfficeSkill),
+    ...portalOfficeAccess(workspace, (bearer) => adminTokenStore.peek(bearer), mutateOfficeSkill, {
+      registeredModel: (provider, model) => provider === "acme" && model === "registered",
+    }),
     adminTokenStore,
     workspace,
   });
@@ -110,6 +112,22 @@ afterEach(async () => {
 });
 
 describe("Admin conversation scope", () => {
+  test("a valid office bearer cannot set an unregistered model", async () => {
+    const accepted = await post("/admin/api/conversations/model", {
+      conversationId: CONVERSATION_ID,
+      provider: "acme",
+      model: "registered",
+    });
+    expect(accepted.status).toBe(200);
+    const response = await post("/admin/api/conversations/model", {
+      conversationId: CONVERSATION_ID,
+      provider: "acme",
+      model: "not-registered",
+    });
+    expect(response.status).toBe(400);
+    const state = await get<{ model?: string }>("/admin/api/conversation-state");
+    expect(state.body.model).toBe("registered");
+  });
   test("every conversation endpoint refuses an invalid conversation the same way", async () => {
     const query = "conversationId=..%2Fescape";
     const responses = await Promise.all([

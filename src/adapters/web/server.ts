@@ -12,7 +12,7 @@ import * as log from "../../log.js";
 import { OfficeEventStore } from "../../events/index.js";
 import type { EventScheduleSink } from "../../events/types.js";
 import { handleAdminRequest } from "./admin/portal.js";
-import type { AdminRuntimeBridge, AdminServices } from "./admin/types.js";
+import type { AdminServices } from "./admin/types.js";
 import type { InMemoryAdminTokenStore } from "./admin/portal.js";
 import { readRawBody, requestBaseUrl } from "./portal-shell.js";
 import { handleSessionViewRequest } from "./session-view/portal.js";
@@ -34,7 +34,7 @@ interface StartWebServerOptions {
     mutateSkill: AdminServices["mutateSkill"];
     adminTokenStore: InMemoryAdminTokenStore;
     workspace: Workspace;
-    runtime?: AdminRuntimeBridge;
+    officeSettings: AdminServices["officeSettings"];
     botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;
     eventScheduler?: () => EventScheduleSink | undefined;
   };
@@ -98,7 +98,7 @@ export function startWebServer(options: StartWebServerOptions): Server {
           readOffice: adminOptions.readOffice,
           mutateSkill: adminOptions.mutateSkill,
           eventStore: adminEventStore,
-          runtime: adminOptions.runtime,
+          officeSettings: adminOptions.officeSettings,
           botsByPlatform: adminOptions.botsByPlatform,
         }))
       ) {
