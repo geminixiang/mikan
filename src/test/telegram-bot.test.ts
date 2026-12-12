@@ -392,6 +392,52 @@ describe("TelegramMessagingBot verified intake", () => {
     expect(await admitted(makeMessage({ chat: privateChat(123) }))).toBe(false);
   });
 
+  test.each(["/login github", "/login@mikan_bot github", "/pi-login forget github"])(
+    "channel login text %s gives only a DM next step to a native human",
+    async (text) => {
+      const handler = makeHandler();
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      const send = vi.fn().mockResolvedValue(makeMessage());
+      const { bot, client } = await startBot(handler, workspace, { sendMessage: send });
+      try {
+        const msg = makeMessage({ chat: groupChat(-999), text });
+        await client.deliverMessage({ ...msg, via_bot: msg.from });
+        await client.deliverMessage(makeMessage({ chat: privateChat(123), text }));
+        expect(send).not.toHaveBeenCalled();
+        await client.deliverMessage(msg);
+        expect(send).toHaveBeenCalledExactlyOnceWith(-999, "Run /login in your DM with me.", {
+          reply_parameters: { message_id: 100 },
+        });
+        expect(handler.handleEvent).not.toHaveBeenCalled();
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+  test("a verified sender whose private send fails gets only a bearer-free reply at the group message", async () => {
+    const handler = makeHandler();
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("user has not started the bot"))
+      .mockResolvedValue(makeMessage());
+    const getChat = vi.fn().mockResolvedValue(privateChat(42));
+    const { bot, client } = await startBot(handler, workspace, { getChat, sendMessage: send });
+    try {
+      const msg = makeMessage({ chat: groupChat(-999), text: "/login private-canary" });
+      await client.deliverMessage({ ...msg, via_bot: msg.from });
+      expect(getChat).not.toHaveBeenCalled();
+      await client.deliverMessage(msg);
+      expect(send.mock.calls).toEqual([
+        [42, "Account setup is private. Send /login <service> here in this DM."],
+        [-999, "Run /login in your DM with me.", { reply_parameters: { message_id: 100 } }],
+      ]);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      expect(existsSync(officeLogPath(workingDir, "-999"))).toBe(false);
+    } finally {
+      await bot.stop();
+    }
+  });
   test("a group message is admitted but not personal", async () => {
     expect(
       await admitted(makeMessage({ chat: groupChat(999), message_id: 51, text: "@mikan_bot hi" })),

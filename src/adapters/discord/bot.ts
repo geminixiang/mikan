@@ -50,6 +50,7 @@ import {
   withRetry,
 } from "../shared.js";
 import type { IncomingAttachment } from "../../office/types.js";
+import { enrollmentCommandOf } from "../enrollment-commands.js";
 import { COMMAND_MANIFEST, isPersonalCommand, isOrdinaryControl } from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createDiscordResponder } from "./context.js";
@@ -72,6 +73,10 @@ interface DiscordConversationCoordinates {
   isThread: boolean;
   parentChannelId?: string | null;
   referencedMsgId?: string;
+}
+
+function ownHumanMessage(msg: DiscordIncomingMessage) {
+  return msg.author.bot === false && !msg.webhookId && !msg.applicationId && !msg.system;
 }
 
 export class DiscordMessagingBot implements MessagingBot {
@@ -764,6 +769,16 @@ export class DiscordMessagingBot implements MessagingBot {
     }
   }
 
+  async #guideChannelLogin(msg: DiscordIncomingMessage) {
+    if (
+      this.botUserId &&
+      msg.author.id &&
+      msg.channel.type !== ChannelType.DM &&
+      msg.channel.type !== ChannelType.GroupDM &&
+      ownHumanMessage(msg)
+    )
+      await this.postReply(msg.channelId, msg.id, "Run /login in your DM with me.");
+  }
   async #handleMessageCreate(msg: DiscordIncomingMessage): Promise<void> {
     if (!msg.id?.trim() || msg.createdTimestamp < this.startupTime) return;
     if (msg.author.bot) return;
@@ -796,6 +811,8 @@ export class DiscordMessagingBot implements MessagingBot {
 
     const cleanedText = this.stripMessagingBotMention(msg.content);
 
+    if (enrollmentCommandOf(cleanedText) && (!isDM || !this.#capture))
+      return this.#guideChannelLogin(msg);
     const eventBase: DiscordEvent = {
       type: isDM ? "dm" : "mention",
       address: createOfficeAddress("discord", conversationId),
@@ -808,8 +825,7 @@ export class DiscordMessagingBot implements MessagingBot {
       userName,
       text: cleanedText,
     };
-    if (isDM && (msg.author.bot !== false || msg.webhookId || msg.applicationId || msg.system))
-      return;
+    if (isDM && !ownHumanMessage(msg)) return;
     if (
       !this.#record({
         nativeId: msgId,
@@ -839,10 +855,7 @@ export class DiscordMessagingBot implements MessagingBot {
         type: eventBase.type,
         occurrence: msgId,
         nativeId: msgId,
-        nativeHumanInput:
-          msg.author.bot === false && !msg.webhookId && !msg.applicationId && !msg.system
-            ? true
-            : undefined,
+        nativeHumanInput: ownHumanMessage(msg) ? true : undefined,
         actor: userId,
         actorName: userName,
         text: cleanedText,

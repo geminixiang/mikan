@@ -306,6 +306,20 @@ describe("DiscordMessagingBot message routing", () => {
     expect(event.sessionKey).toBe("C1");
   });
 
+  test("channel login text replies to the human message, without opening a DM or starting work", async () => {
+    const handler = makeHandler();
+    const { bot, client } = await startBot(handler, workspace);
+    const reply = vi.spyOn(bot, "postReply").mockResolvedValue("M3");
+    client.deliverMessage(
+      makeDiscordMessage({ id: "app", applicationId: "APP", content: "/login github" }),
+    );
+    client.deliverMessage(
+      makeDiscordMessage({ id: "owner", content: "<@BOT> /pi-login forget github" }),
+    );
+    await bot.stop();
+    expect(reply).toHaveBeenCalledExactlyOnceWith("C1", "owner", "Run /login in your DM with me.");
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
   test("uses reply target as the scoped session key in shared channels", async () => {
     const handler = makeHandler();
     const { client } = await startBot(handler, workspace);

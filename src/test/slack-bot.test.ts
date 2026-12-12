@@ -564,6 +564,37 @@ describe("SlackMessagingBot slash commands", () => {
     expect(web.chat.postMessage).not.toHaveBeenCalled();
   });
 
+  test("channel login text guides only the human sender ephemerally in the original thread", async () => {
+    const handler = makeHandler();
+    const { bot, web, socket } = await startSlackHarness({ handler, workspace, members: [alice] });
+    const event = {
+      type: "message",
+      user: "U123",
+      channel: "C123",
+      channel_type: "channel",
+      thread_ts: "1000.0001",
+      text: "<@B123> /login github",
+    };
+    try {
+      await socket.deliver("message", {
+        event: { ...event, ts: "1001.0001", app_id: "APP" },
+        ack: makeAck(),
+      });
+      await socket.deliver("message", { event: { ...event, ts: "1002.0001" }, ack: makeAck() });
+      expect(web.chat.postEphemeral).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          channel: "C123",
+          user: "U123",
+          thread_ts: "1000.0001",
+          text: "Run /pi-login in your DM with me.",
+        }),
+      );
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      expect(web.conversations.open).not.toHaveBeenCalled();
+    } finally {
+      await bot.stop();
+    }
+  });
   const aliceDm = { id: "D123", is_im: true, user: "U123" };
   test.each(["foreign sender", "bot peer", "wrong installation"])(
     "a DM slash command rejects a %s before appending or dispatching",

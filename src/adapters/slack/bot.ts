@@ -17,6 +17,7 @@ import type {
 import type { ConversationKind, PublishedAttachment } from "../../office/types.js";
 import { createOfficeAddress } from "../../office/index.js";
 import type { PlatformChannelKind } from "../../office/types.js";
+import { enrollmentCommandOf } from "../enrollment-commands.js";
 import { COMMAND_MANIFEST, isPersonalCommand } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
 import { evaluateWithJev, JevNotConfiguredError } from "../../harness/jev.js";
@@ -1235,6 +1236,21 @@ export class SlackMessagingBot implements MessagingBot {
     return receipts;
   }
 
+  async #guideChannelLogin(input: SlackInput) {
+    if (
+      !input.direct &&
+      input.authority === "own_message" &&
+      input.user &&
+      this.users.get(input.user)?.isBot === false
+    )
+      await this.postEphemeral(
+        input.channel,
+        input.user,
+        "Run /pi-login in your DM with me.",
+        input.thread,
+      );
+  }
+
   async #handleInput(input: SlackInput, claim: SlackReceiptClaim): Promise<void> {
     const receipts = this.receipts(input.channel);
     if (
@@ -1245,7 +1261,8 @@ export class SlackMessagingBot implements MessagingBot {
       return;
     }
     const withIntake = this.#liveMessages.has(input) ? this.#withIntake : undefined;
-    if (!withIntake) {
+    if (!withIntake || enrollmentCommandOf(input.text)) {
+      if (withIntake) await this.#guideChannelLogin(input);
       receipts.finish(input.id, "record");
       return;
     }

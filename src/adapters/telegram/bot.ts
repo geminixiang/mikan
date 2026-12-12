@@ -667,6 +667,31 @@ export class TelegramMessagingBot implements MessagingBot {
     if (commit) await commit();
   }
 
+  async #guideGroupLogin(mc: MessageContext) {
+    if (
+      !mc.nativeId ||
+      !this.botUserId ||
+      (mc.chatType !== "group" && mc.chatType !== "supergroup") ||
+      !fromNativeHuman(mc.msg)
+    )
+      return;
+    try {
+      const peer = await this.client.api.getChat?.(mc.userId);
+      if (peer?.type === "private" && String(peer.id) === mc.userId) {
+        await this.client.api.sendMessage(
+          peer.id,
+          "Account setup is private. Send /login <service> here in this DM.",
+        );
+        return;
+      }
+    } catch {
+      log.logWarning("Telegram private login guidance could not be delivered");
+    }
+    await this.client.api.sendMessage(mc.msg.chat.id, "Run /login in your DM with me.", {
+      reply_parameters: { message_id: mc.msg.message_id },
+    });
+  }
+
   private setupEventHandlers(): void {
     this.client.on("callback_query:data", (ctx) =>
       this.intake.run(async () => {
@@ -696,19 +721,9 @@ export class TelegramMessagingBot implements MessagingBot {
           ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
           : null;
         if (!mc) return;
-        if (mc.chatType !== "private" && enrollmentCommandOf(this.cleanText(mc.text))) {
-          if (!mc.nativeId || !fromNativeHuman(mc.msg)) return;
-          try {
-            const peer = await this.client.api.getChat?.(mc.userId);
-            if (peer?.type === "private" && String(peer.id) === mc.userId)
-              await this.client.api.sendMessage(
-                peer.id,
-                "Account setup is private. Send /login <service> here in this DM.",
-              );
-          } catch {
-            log.logWarning("Telegram private login guidance could not be delivered");
-          }
-          return;
+        if (enrollmentCommandOf(this.cleanText(mc.text))) {
+          if (mc.chatType !== "private") return this.#guideGroupLogin(mc);
+          if (!this.#capture) return;
         }
         const receipt = this.#recordMessage(mc);
         if (!receipt || (await this.#submitDirect(mc, receipt.materialize))) return;
