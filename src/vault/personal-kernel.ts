@@ -135,7 +135,9 @@ function officeKey(scope: Scope | undefined) {
 const issuerInterrupted =
   "Login is not ready. Ask the operator to check OpenConnector before trying /login again. Do not retry a write.";
 const empty = Object.freeze({ labels: Object.freeze([]), boundActions: Object.freeze([]) });
-type ConnectorRetire = Awaited<ReturnType<typeof prepareOpenConnector>>["retire"];
+type StoredConnection = Parameters<
+  NonNullable<Parameters<typeof prepareOpenConnector>[0]["ownsStoredConnection"]>
+>[0];
 interface FamilyLookup {
   db: ReturnType<typeof privateDatabase>["db"];
   catalog: Map<string, Family>;
@@ -144,7 +146,7 @@ interface FamilyLookup {
 }
 function ownsFamilyConnection(
   { db, catalog, scopes, row }: FamilyLookup,
-  actual: Parameters<ConnectorRetire>[0],
+  actual: StoredConnection,
 ) {
   return db
     .prepare(
@@ -184,6 +186,11 @@ function grantStore(options: Options) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS commands(receipt TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family));CREATE TABLE IF NOT EXISTS families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL);`,
   );
+  // Recognize retained issuer inventory after unlink, without granting access to it.
+  db.exec("CREATE TABLE IF NOT EXISTS unlinked(signature TEXT PRIMARY KEY)");
+  function unlinkSignature(c: StoredConnection) {
+    return marker(c.scope, c.service, c.id, "unlinked", JSON.stringify([c.alias, c.principal]));
+  }
   let closed = false;
   function marker(scope: string, family: string, version: string, phase: string, body: string) {
     return (
@@ -224,7 +231,10 @@ function grantStore(options: Options) {
   }
   return {
     consents: consentJournal(db, marker),
-    ownsStoredConnection: (actual: Parameters<ConnectorRetire>[0]) =>
+    rememberUnlinked: (actual: StoredConnection) =>
+      db.prepare("INSERT OR IGNORE INTO unlinked VALUES(?)").run(unlinkSignature(actual)),
+    ownsStoredConnection: (actual: StoredConnection) =>
+      !!db.prepare("SELECT 1 FROM unlinked WHERE signature=?").get(unlinkSignature(actual)) ||
       ownsFamilyConnection({ db, catalog, scopes, row }, actual),
     db,
     scopes,
@@ -321,9 +331,10 @@ async function requestOwnerConfirmation(
     destination: target.destination,
   });
   const label = family.label ?? family.service;
+  const login = target.destination.platform === "slack" ? "/pi-login" : "/login";
   const message = identity
-    ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send /login confirm ${family.family} ${version}. If it is not yours, send /login forget ${family.family}.`
-    : `Account connected (identity not reported) for ${label}. Personal access is not active; send /login forget ${family.family} and reconnect with a verifiable account.`;
+    ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send ${login} confirm ${family.family} ${version}. If it is not yours, send ${login} forget ${family.family}.`
+    : `Account connected (identity not reported) for ${label}. Personal access is not active; send ${login} forget ${family.family} and reconnect with a verifiable account.`;
   db.exec("BEGIN IMMEDIATE");
   try {
     const committed = db
@@ -514,6 +525,33 @@ function mountReceipts(kernel: Kernel) {
     }
   });
 }
+function retainUnlinked(store: Kernel["store"], scope: string, family: Family, body?: string) {
+  if (body) {
+    const c: unknown = JSON.parse(body);
+    if (!Value.Check(connectionSchema, c)) throw Error("Invalid connection binding");
+    store.rememberUnlinked({
+      id: c[0],
+      alias: c[1],
+      scope: c[2],
+      principal: c[3],
+      service: family.service,
+    });
+  }
+  for (const { scope: office, ...consent } of store.consents.entries()) {
+    if (office === scope && consent.intent.family === family.family)
+      store.consents.record(scope, { ...consent, unlinked: true });
+  }
+}
+function unlinkReply(receipt: Receipt, linked: boolean, pending: boolean) {
+  if (!linked && !pending) {
+    const login = receipt.person.platform === "slack" ? "/pi-login" : "/login";
+    return `No personal connection is enrolled for ${receipt.family} in this DM. Use ${login} ${receipt.family} to connect.`;
+  }
+  const retained = linked
+    ? "The account connection still exists"
+    : "If you completed sign-in, the account connection still exists";
+  return `Mikan can no longer use ${receipt.family} for you. ${retained} in your team’s OpenConnector. You can ask the operator to remove it.`;
+}
 async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
   const {
     options,
@@ -556,7 +594,8 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
       db.exec("ROLLBACK");
       return;
     }
-    if (linked) {
+    if (!enroll) retainUnlinked(kernel.store, scope, family, linked?.body);
+    else if (linked) {
       db.prepare("UPDATE families SET phase='retiring',body=?,marker=? WHERE version=?").run(
         linked.body,
         marker(scope, family.family, linked.version, "retiring", linked.body),
@@ -595,10 +634,8 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     throw e;
   }
   await invalidate(leases, scope, family.family);
-  if (!enroll && !linked && !pending)
-    return `No personal connection is enrolled for ${family.family} in this DM. Use /login ${family.family} to connect.`;
-  if (!enroll)
-    return `Personal ${family.family} access is disconnected in this DM. Use /login ${family.family} to reconnect.`;
+  if (kernel.deployment.fence.aborted) return issuerInterrupted;
+  if (!enroll) return unlinkReply(receipt, !!linked, !!pending);
   if (row(scope, family.family, "pending")?.version !== version) return;
   return issuePage(kernel, body, scope, family, {
     platform: receipt.person.platform,
@@ -638,13 +675,17 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
           connection: detail,
         });
     } else {
-      await deployment.retire({
+      const connection = {
         scope: ownerScope,
         id: app.id,
         alias: detail.alias,
         principal: detail.principal,
         service,
-      });
+      };
+      const consent = store.consents.entries().find((c) => c.intent.nonce === nonce);
+      if (!consent) continue;
+      if (consent.unlinked) store.rememberUnlinked(connection);
+      else await deployment.retire(connection);
       store.consents.forget(nonce);
     }
   }
@@ -848,25 +889,38 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
     const controller = new AbortController();
     const stop = AbortSignal.any([signal, controller.signal, deployment.fence]);
     // The issuer-wide inventory may legitimately include a connection awaiting
-    // DM confirmation. An unrestricted scope token must never include that row.
+    // DM confirmation or retained after unlink. Mint only for confirmed IDs.
     const current = () =>
       !stop.aborted &&
       admission.current() &&
       store.current() &&
       store.scopes.existing(owner) === scope;
-    const confirmed = (storedIds: readonly string[]) => {
-      if (store.consents.entries().some(({ intent }) => intent.ownerScope === scope)) return false;
+    const confirmed = (stored: readonly StoredConnection[]) => {
+      if (
+        store.consents
+          .entries()
+          .some(({ intent, unlinked }) => !unlinked && intent.ownerScope === scope)
+      )
+        return;
       const ids = new Set<string>();
       for (const r of ownerRows()) {
         if (r.phase === null) continue; // a completed forget leaves a generation tombstone
         if (typeof r.scope !== "string" || typeof r.family !== "string" || r.phase !== "confirmed")
-          return false;
+          return;
         const record = store.row(r.scope, r.family, "confirmed");
         const c: unknown = record && JSON.parse(record.body);
-        if (!Value.Check(connectionSchema, c) || c[2] !== scope) return false;
+        if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
+        const service = store.catalog.get(r.family)?.service;
+        if (
+          !stored.some(
+            (s) =>
+              s.id === c[0] && s.alias === c[1] && s.principal === c[3] && s.service === service,
+          )
+        )
+          return;
         ids.add(c[0]);
       }
-      return storedIds.length === ids.size && storedIds.every((id) => ids.has(id));
+      return [...ids];
     };
     if (!current()) return;
     const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);

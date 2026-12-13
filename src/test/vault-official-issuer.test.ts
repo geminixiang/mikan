@@ -141,7 +141,8 @@ test.skipIf(!binary || !ip)(
           service,
         });
         const retired = await connect("retired", scopeA);
-        const signed = [a, a2, b, retired].map(stored);
+        const unlinked = await connect("unlinked", scopeA);
+        const signed = [a, a2, b, retired, unlinked].map(stored);
         let runtimeToken = "";
         const config = {
           ...oc,
@@ -179,7 +180,8 @@ test.skipIf(!binary || !ip)(
             scope,
             () => true,
             new AbortController().signal,
-            (ids) => ids.length === accounts.length && accounts.every((c) => ids.includes(c.id)),
+            (storedRows) =>
+              storedRows.filter((r) => accounts.some((c) => c.id === r.id)).map((r) => r.id),
           );
           const client = await connectOwnerMcp(lease!);
           try {
@@ -227,6 +229,8 @@ test.skipIf(!binary || !ip)(
               input: { scope: foreign.scope },
             });
             await invoke(other, foreign.id);
+            await invoke(other, unlinked.id);
+            await invoke(other, unlinked.alias);
             expect(witness.calls.splice(0).toSorted()).toEqual(
               scope === scopeA ? ["A2:other", "A:other"] : ["B:other"],
             );

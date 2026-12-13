@@ -4,7 +4,7 @@ import { test } from "vitest";
 
 const tagged = process.env.MIKAN_TEST_OC_V111_CHECKOUT;
 test.skipIf(!tagged)(
-  "real v1.11 callback stored during downtime is bound to the original owner or retired after forget",
+  "real v1.11 callback stored during downtime is bound to the original owner or left unlinked after forget",
   () => {
     const probe = new URL("./fixtures/open-connector/consent-restart.mjs", import.meta.url);
     execFileSync(process.execPath, [fileURLToPath(probe), tagged!], { encoding: "utf8" });

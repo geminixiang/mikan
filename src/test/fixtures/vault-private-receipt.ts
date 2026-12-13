@@ -2,6 +2,12 @@ import { join } from "node:path";
 import { onTestFinished } from "vitest";
 import { listenSlackReceipts } from "../../adapters/slack/live-receipts.js";
 import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
+import {
+  divertEnrollmentCommands,
+  enrollmentCommandOf,
+} from "../../adapters/enrollment-commands.js";
+import { enrollmentRouting } from "../../runtime/enrollment-routing.js";
+import type { VerifiedInteraction, Cause } from "../../identity/types.js";
 import { createIdentity } from "../../identity/index.js";
 import type { ReceiptRun } from "../../runtime/types.js";
 import { runTestTool } from "../tool-api.js";
@@ -20,6 +26,7 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
   );
   const postedButtons: string[] = [];
   const messages: { channel: string; text: string | undefined }[] = [];
+  let slash!: (args: SlackSocketEventArgs) => unknown;
   let deliver!: (args: SlackSocketEventArgs) => unknown;
   let commit!: () => Promise<void>;
   let actual!: ReceiptRun;
@@ -30,11 +37,14 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
   });
   const source = await listenSlackReceipts({
     socket: {
-      on(_event, listener) {
-        deliver = listener;
+      on(event, listener) {
+        if (event === "slash_commands") slash = listener;
+        else deliver = listener;
       },
     },
 
+    current: () => true,
+    slash: { claim: () => true, ordinary: async () => {} },
     web: {
       auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
       users: {
@@ -51,7 +61,11 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
       conversations: {
         info: async ({ channel }: { channel: string }) => ({
           ok: true,
-          channel: { id: channel, is_im: true, user: channel === "dm-two" ? "two" : "one" },
+          channel: {
+            id: channel,
+            is_im: true,
+            user: channel.toLowerCase() === "dm-two" ? "two" : "one",
+          },
         }),
       },
       chat: {
@@ -71,9 +85,20 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
     hostRecords: () => undefined,
     clock: Date.now,
   });
+  const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
+    ...identity,
+    evidence: source.evidence,
+    delivery: (handle) => {
+      const delivery = source.delivery(handle);
+      const parsed = delivery && enrollmentCommandOf(delivery.text);
+      return parsed && delivery
+        ? { ...parsed, thread: delivery.thread, reply: delivery.reply }
+        : undefined;
+    },
+  });
   await mountLiveReceipts({
     ...identity,
-    source,
+    source: divertEnrollmentCommands(source, enrollment.route),
     journal,
     queue(c) {
       commit = c;
@@ -216,5 +241,32 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
     });
     return { journal: restored, actual: await ready, close: finishChild };
   }
-  return { journal, actual: first, another, close, restart, registered, postedButtons, messages };
+  async function loginSlash(user: string, args: string) {
+    const count = messages.length;
+    await slash({
+      ack: async () => {},
+      envelope_id: `envelope-${++sequence}`,
+      body: {
+        command: "/pi-login",
+        text: args,
+        user_id: user,
+        channel_id: `DM-${user}`,
+        team_id: "acme",
+        trigger_id: `trigger-${sequence}`,
+      },
+    });
+    return messages.length > count ? messages.at(-1)?.text : undefined;
+  }
+  return {
+    journal,
+    actual: first,
+    another,
+    close,
+    restart,
+    registered,
+    postedButtons,
+    messages,
+    enrollment,
+    loginSlash,
+  };
 }

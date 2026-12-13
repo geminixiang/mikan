@@ -458,7 +458,7 @@ test("unknown service lists supported choices; forgetting without a grant explai
   const unknown = await setup("not-a-service");
   expect(await unknown.commandReply()).toMatch(/supported.*github/is);
   const f = await setup("github");
-  expect(await f.commandReply("forget")).toMatch(/no.*connection.*\/login github/is);
+  expect(await f.commandReply("forget")).toMatch(/no.*connection.*\/pi-login github/is);
   expect(f.calls).toEqual([]);
 });
 test("expired and already-used pages give no-store recovery without replaying a connect", async () => {
@@ -532,7 +532,8 @@ test.each([true, false])(
     const next = await setup("sentry", "owner@example.com", { dir: f.stateDir, remote });
     next.advance(2100);
     await next.poll();
-    expect(remote.deletes).toBe(forgotten ? 1 : 0);
+    expect(remote.deletes).toBe(0);
+    if (forgotten) expect(next.notices.join(" ")).not.toMatch(/confirm sentry/i);
     expect(next.linked()).toBe(0);
     if (!forgotten) expect(next.notices.join(" ")).toMatch(/confirm sentry/i);
   },

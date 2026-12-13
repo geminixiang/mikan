@@ -6,6 +6,7 @@ interface Consent {
   intent: Intent;
   destination: NoticeDestination;
   redeemed: boolean;
+  unlinked?: boolean;
 }
 export function consentJournal(
   db: DatabaseSync,
@@ -45,6 +46,7 @@ export function consentJournal(
             intent: consent.intent,
             destination: consent.destination,
             redeemed: consent.redeemed,
+            unlinked: consent.unlinked,
           };
         });
     },

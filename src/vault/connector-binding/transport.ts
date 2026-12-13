@@ -814,14 +814,17 @@ export async function bindOwnerMcp(
   scope: string,
   current: () => boolean,
   stop: AbortSignal,
-  confirmed: (storedIds: readonly string[]) => boolean,
+  confirmed: (stored: readonly StoredConnection[]) => readonly string[] | undefined,
 ) {
   const runtime = deployments.get(deployment);
   if (!runtime || !current()) return;
   const eligible = async (signal?: AbortSignal) => {
     const inventory = await runtime.beforeDispatch(signal);
-    const ids = inventory.filter((r) => r.scope === scope).map((r) => r.id);
-    return ids.length && current() && confirmed(ids) ? ids : undefined;
+    const stored = inventory.filter((r) => r.scope === scope);
+    const allowed = current() ? confirmed(stored) : undefined;
+    return allowed?.length && allowed.every((id) => stored.some((r) => r.id === id))
+      ? allowed
+      : undefined;
   };
   // Drain initial inspection on retirement rather than surfacing an aborted
   // pre-mint lookup as an unconfirmed revoke to /forget.
@@ -837,7 +840,9 @@ export async function bindOwnerMcp(
     async post(body: string, caller?: AbortSignal) {
       const signal = AbortSignal.any([stop, deployment.fence, ...(caller ? [caller] : [])]);
       signal.throwIfAborted();
-      if (!(await eligible(signal)) || !current()) throw Error("Owner MCP work retired");
+      const allowed = await eligible(signal);
+      if (!ownerConnections.every((id) => allowed?.includes(id)) || !current())
+        throw Error("Owner MCP work retired");
       const response = await token.ownerPost(body, signal);
       if (!current()) throw Error("Owner MCP work retired");
       return response;

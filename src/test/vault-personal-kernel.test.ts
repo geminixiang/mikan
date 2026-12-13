@@ -71,6 +71,7 @@ async function fixture(
   const submitted = barrier();
   const release = barrier();
   const retirements: string[] = [];
+  const nonTokenDeletes: string[] = [];
   let hold = false,
     holdSelection = false,
     holdMint = false,
@@ -95,6 +96,8 @@ async function fixture(
   const fetch: typeof globalThis.fetch = async (input, init) => {
     issuerRequests++;
     const path = new URL(String(input)).pathname;
+    if (init?.method === "DELETE" && !path.startsWith("/api/runtime-tokens/"))
+      nonTokenDeletes.push(path);
     if (holdSelection && path === "/v1/connections" && init?.method === "GET") {
       submitted.resolve();
       await Promise.race([
@@ -138,7 +141,7 @@ async function fixture(
           authType: "oauth2",
         });
       return data({
-        connectionRequestId: `req-${++request}`,
+        connectionRequestId: `req-${at ? "reopened-" : ""}${++request}`,
         status: "initiated",
         authorizationUrl: "https://example.com/authorize",
         expiresAt,
@@ -233,6 +236,8 @@ async function fixture(
           command,
         }
       : undefined;
+  const native = receipt.enrollment;
+  const commandAdmitted = barrier();
   interface Result {
     labels: readonly string[];
     boundActions: readonly { invoke(effect: object): Promise<{ outcome: string }> }[];
@@ -257,8 +262,9 @@ async function fixture(
   const kernel = engine?.realEffects
     ? personalActionKernel(receipt.journal, engine.hooks)
     : undefined;
+  let ownerAdmission = kernel?.ownerAdmission;
   const k = await mountPersonalVault({
-    ownerAdmission: (candidate) => kernel?.ownerAdmission(candidate),
+    ownerAdmission: (candidate) => ownerAdmission?.(candidate),
     issuerIdentity: "fixture-issuer",
     computerAdmission: (projection) =>
       projection === actual ? { person, office, verify: async () => matched } : undefined,
@@ -284,8 +290,13 @@ async function fixture(
 
     installReceipt: (handler: typeof receive) => {
       receive = handler;
+      native.installReceipt((handle) => {
+        const reply = handler(handle);
+        commandAdmitted.resolve();
+        return reply;
+      });
     },
-    readReceipt,
+    readReceipt: (handle) => native.readReceipt(handle) ?? readReceipt(handle),
     readEffectGeneration: kernel?.readEffectGeneration ?? ((e: object) => pins.get(e)),
     claimEffect:
       (kernel
@@ -316,6 +327,11 @@ async function fixture(
     close,
     openMcp: (candidate: object = work) => k.openOwnerMcp(candidate),
     anotherOwner: () => receipt.another("two"),
+    async registeredJob() {
+      const job = await receipt.registered("job");
+      ownerAdmission = personalActionKernel(job.journal, personalToolInvocations()).ownerAdmission;
+      return job.actual;
+    },
     useFamily(next: string) {
       family = next;
       if (next !== initialFamily && !oc.accounts.some((c) => c.id === next + "-" + ownerA.id))
@@ -341,6 +357,8 @@ async function fixture(
     writes,
     oc,
     retirements,
+    nonTokenDeletes,
+    commandAdmitted: commandAdmitted.promise,
     accounts,
     rejectRevoke: () => {
       failTokenDelete = true;
@@ -439,6 +457,7 @@ async function fixture(
       command = "confirm";
       return receive(actual);
     },
+    nativeForget: () => receipt.loginSlash(person.user, `forget ${family}`),
     forget: async () => {
       seq++;
       command = "forget";
@@ -487,6 +506,7 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   f.overlapAliases();
   await f.enroll();
   f.asOwner("two");
+  f.setReceipt({ office: "DM-two" });
   await f.enroll();
   const a = await f.openMcp(),
     b = await f.openMcp(await f.anotherOwner());
@@ -509,9 +529,12 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   await call(a, "account-b", foreign);
   await call(b, "account-a");
   expect(f.oc.dispatches).toEqual(["alice", "bob"]);
-  // The legacy disconnect endpoint accepts an alias, not an owner and ID.
-  expect(await f.forget()).toContain("could not be confirmed");
-  expect(f.retirements).toEqual([]);
+  expect(await f.nativeForget()).toMatch(
+    /Mikan can no longer use sentry for you.*connection still exists.*team.s OpenConnector.*operator.*remove it/i,
+  );
+  expect(f.accounts.size).toBe(2);
+  await expect(call(b, "shared")).rejects.toThrow();
+  expect(f.nonTokenDeletes).toEqual([]);
   await call(a, "shared");
   expect(f.oc.dispatches).toEqual(["alice", "bob", "alice"]);
 });
@@ -533,7 +556,7 @@ test("owner MCP is journaled for the original work and forget retires an already
   expect(f.accounts.size).toBe(2);
   await f.forget();
   expect(await f.tokenIds()).toEqual([]);
-  expect([...f.accounts.values()].map((c) => c.service)).toEqual(["github"]);
+  expect([...f.accounts.values()].map((c) => c.service)).toEqual(["sentry", "github"]);
   const fresh = await f.openMcp();
   expect(fresh).toBeDefined();
   await fresh!.revoke();
@@ -543,28 +566,104 @@ test("owner MCP is journaled for the original work and forget retires an already
 });
 
 test.each(["inspection", "late mint"] as const)(
-  "forget waits for owner MCP %s and drains every bearer before removing one connection",
+  "native unlink waits for owner MCP %s and drains every bearer before replying",
   async (phase) => {
     const f = await fixture(undefined, undefined, {
       realEffects: true,
       hooks: personalToolInvocations(),
       claims: [],
     });
+    f.setReceipt({ office: "DM-one" });
     await f.enroll();
     const live = await f.openMcp();
     expect(live).toBeDefined();
     const hold = phase === "inspection" ? f.holdSelection() : f.holdMint(false);
     const pending = f.openMcp();
     await hold.entered;
-    const forget = f.forget();
-    hold.release();
+    const forget = f.nativeForget();
+    // Wait until the command has fenced the live client before releasing the issuer response.
+    try {
+      await f.commandAdmitted;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.messages).toEqual([]);
+    } finally {
+      hold.release();
+    }
     const [retired, late] = await Promise.all([forget, pending]);
-    expect(retired).toContain("disconnected");
+    expect(retired).toContain("can no longer use");
     expect(late).toBeUndefined();
     expect(await f.tokenIds()).toEqual([]);
-    expect(f.retirements).toHaveLength(1);
+    expect(f.nonTokenDeletes).toEqual([]);
   },
 );
+
+test("an admitted job and fresh work after restart can use only the sibling until explicit enrollment", async () => {
+  const engine = { realEffects: true, hooks: personalToolInvocations(), claims: [] };
+  const f = await fixture(undefined, undefined, engine);
+  f.setReceipt({ office: "DM-one" });
+  await f.enroll();
+  f.useFamily("github");
+  await f.enroll();
+  f.useFamily("sentry");
+  const job = await f.registeredJob();
+  const stale = await f.openMcp(job);
+  expect(stale).toBeDefined();
+  const call = (alias: string) =>
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "execute_action",
+        arguments: { actionId: "example.write", connectionName: alias, input: {} },
+      },
+    });
+  await stale!.post(call("alice"));
+  expect(await f.nativeForget()).toContain("can no longer use");
+  await expect(stale!.post(call("alice"))).rejects.toThrow();
+  const fresh = await f.openMcp(job);
+  await fresh!.post(call("alice"));
+  expect(f.oc.dispatches).toEqual(["alice"]);
+  await fresh!.post(call("github-alice"));
+  expect(f.oc.dispatches).toHaveLength(2);
+  await f.close();
+  const next = await fixture(undefined, undefined, engine, {
+    stateDir: f.stateDir,
+    signingKey: Buffer.alloc(32, 7),
+    accounts: f.accounts,
+  });
+  next.useFamily("github");
+  const restarted = await next.openMcp();
+  await restarted!.post(call("alice"));
+  expect(next.oc.dispatches).toEqual([]);
+  await restarted!.post(call("github-alice"));
+  expect(next.oc.dispatches).toHaveLength(1);
+  next.useFamily("sentry");
+  next.setReceipt({ office: "DM-one" });
+  expect(await next.enroll()).toMatch(/^https:/);
+  expect(next.notices.at(-1)).toMatch(/Connected to sentry/);
+  await (await next.openMcp())!.post(call("alice"));
+  expect(next.oc.dispatches).toHaveLength(2);
+  expect([...f.nonTokenDeletes, ...next.nonTokenDeletes]).toEqual([]);
+});
+
+test("native unlink does not report success when token revocation fails", async () => {
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    hooks: personalToolInvocations(),
+    claims: [],
+  });
+  f.setReceipt({ office: "DM-one" });
+  await f.enroll();
+  expect(await f.openMcp()).toBeDefined();
+  f.rejectRevoke();
+  expect(await f.nativeForget()).toMatch(/could not be confirmed.*operator/i);
+  expect(await f.tokenIds()).toHaveLength(1);
+  expect(f.nonTokenDeletes).toEqual([]);
+  await expect(f.closeWork()).rejects.toThrow(/revocation/);
+  await f.reopenIssuer();
+  expect(await f.tokenIds()).toEqual([]);
+});
 
 test.each(["failed call", "retired work", "restart"] as const)(
   "owner MCP %s invalidates the outstanding token",
@@ -1229,17 +1328,15 @@ test.each([
   expect(f.oc.dispatches).toEqual([]);
 });
 test.each(["forget", "enroll"] as const)(
-  "replacement via %s retires precisely the signed account",
+  "issuer connection retirement applies to replacement enrollment, not local unlink (%s)",
   async (command) => {
     const f = await fixture();
     await f.enroll();
     await f[command]();
-    expect(f.retirements).toEqual(["alice"]);
+    expect(f.retirements).toEqual(command === "forget" ? [] : ["alice"]);
   },
 );
 test.each([
-  ["forget", "before"],
-  ["forget", "after"],
   ["enroll", "before"],
   ["enroll", "after"],
 ] as const)(
@@ -1426,7 +1523,7 @@ test("migration from a signed pre-confirmation grant requires owner re-enrollmen
   });
   expect((await next.select()).labels).toEqual([]);
   await next.forget();
-  expect(next.accounts.size).toBe(0);
+  expect(next.accounts.size).toBe(1);
 });
 test("a lost signing key quarantines old grants: they stay inert and a fresh /login enrolls again", async () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-lost-key-"));

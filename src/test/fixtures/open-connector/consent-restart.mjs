@@ -42,8 +42,8 @@ globalThis.fetch = async (target, init) => {
   assert(actor);
   return Response.json({ login: `user-${actor}`, id: actor, type: "User" });
 };
-for (const scenario of ["forgotten", "pending", "past-retention"]) {
-  const forget = scenario === "forgotten";
+for (const scenario of ["forgotten", "pending", "past-retention", "forgotten-past-retention"]) {
+  const forget = scenario.startsWith("forgotten");
   const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "consent-restart-")),
     db = new SqliteRuntimeDatabase(":memory:"),
     origin = "https://issuer.example",
@@ -131,6 +131,8 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
         fetch: async (u, init) => {
           const r = new Request(u, init);
           assert.equal(new URL(r.url).origin, origin);
+          if (forget && r.method === "DELETE")
+            assert(new URL(r.url).pathname.startsWith("/api/runtime-tokens/"));
           const response = await app.fetch(r);
           if (response.ok && new URL(r.url).pathname === "/v1/connections/github/connect")
             latestRequest = (await response.clone().json()).data.connectionRequestId;
@@ -144,6 +146,14 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
         installReceipt: (fn) => {
           receive = fn;
         },
+        ownerAdmission: (h) =>
+          h === handle
+            ? {
+                person: { platform: "slack", installation: "fixture", user: owner },
+                current: () => true,
+                onClose() {},
+              }
+            : undefined,
         readReceipt: (h) =>
           h === handle
             ? {
@@ -228,7 +238,7 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
     kernel = undefined;
     await callback(state, "one");
     assert.equal((await db.connectionStore.list()).length, 2);
-    if (scenario === "past-retention") {
+    if (scenario.endsWith("past-retention")) {
       assert(latestRequest);
       const completion = await db.connectionRequestStore.get(latestRequest);
       assert.equal(completion.status, "connected");
@@ -252,7 +262,30 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
     await kernel.poll();
     const rows = await db.connectionStore.list();
     assert(rows.some((r) => r.id === sibling));
-    assert.equal(rows.length, forget ? 1 : 2);
+    assert.equal(rows.length, 2);
+    if (forget) {
+      assert.equal(await kernel.openOwnerMcp(handle), undefined);
+      owner = "two";
+      const client = await kernel.openOwnerMcp(handle);
+      assert(client);
+      const response = await client.post(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "list_connections", arguments: { service: "github" } },
+        }),
+      );
+      const wire = await response.text();
+      const data = JSON.parse(wire.startsWith("event:") ? wire.split("\ndata: ")[1].trim() : wire);
+      const connections = data.result.structuredContent;
+      assert(connections.ok);
+      assert.deepEqual(
+        connections.data.map((r) => r.connectionName),
+        [rows.find((r) => r.id === sibling).connectionName],
+      );
+      await client.revoke();
+    }
     assert.equal(
       sent.filter((r) => r.office === "dm-one" && r.text.includes("confirm github")).length,
       forget ? 0 : 1,
