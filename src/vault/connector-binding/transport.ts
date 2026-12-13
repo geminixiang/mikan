@@ -780,7 +780,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
           !isDeepStrictEqual(match, target) ||
           rows.filter((r) => r.service === target.service && r.alias === target.alias).length !== 1
         )
-          throw Error("Ambiguous connection retirement");
+          return false;
         await json(
           await endpoint.admin("DELETE", "/api/connections/" + encodeURIComponent(target.service), {
             connectionName: target.alias,
@@ -794,6 +794,8 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
           )
         )
           throw Error("Connection retirement unconfirmed");
+      }).then((retired) => {
+        if (retired === false) throw Error("Ambiguous connection retirement");
       }),
     fence: fence.signal,
     checkAuthentication: (signal?: AbortSignal) =>

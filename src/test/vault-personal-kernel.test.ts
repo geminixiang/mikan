@@ -509,6 +509,11 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   await call(a, "account-b", foreign);
   await call(b, "account-a");
   expect(f.oc.dispatches).toEqual(["alice", "bob"]);
+  // The legacy disconnect endpoint accepts an alias, not an owner and ID.
+  expect(await f.forget()).toContain("could not be confirmed");
+  expect(f.retirements).toEqual([]);
+  await call(a, "shared");
+  expect(f.oc.dispatches).toEqual(["alice", "bob", "alice"]);
 });
 
 test("owner MCP is journaled for the original work and forget retires an already open client", async () => {
