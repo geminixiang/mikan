@@ -411,8 +411,10 @@ describe("TelegramMessagingBot verified intake", () => {
   test("only the verified owner tap on the confirmed Telegram message starts the pending operation", async () => {
     const probe = receiptProbe(workingDir, true);
     const chat = privateChat(42);
-    const msg = makeMessage({ chat, text: "issue" });
-    const send = vi.fn().mockResolvedValue(makeMessage({ chat, message_id: 500 }));
+    const msg = makeMessage({ chat, text: "issue", reply_to_message: replyTo(91) });
+    const send = vi
+      .fn()
+      .mockResolvedValue(makeMessage({ chat, message_id: 500, message_thread_id: 91 }));
     const answerCallbackQuery = vi.fn().mockResolvedValue(true);
     const { client, bot } = await startBot(
       makeHandler(),
@@ -426,6 +428,10 @@ describe("TelegramMessagingBot verified intake", () => {
       expect(send).toHaveBeenCalledOnce();
       const keyboard: InlineKeyboardMarkup = send.mock.calls[0]![2].reply_markup;
       const tap = tapOn(chat, keyboard, 0, msg.from!);
+      await client.deliverCallbackQuery({
+        ...tap,
+        message: { ...tap.message!, is_topic_message: true, message_thread_id: 8 },
+      });
       await client.deliverCallbackQuery({ ...tap, from: { ...msg.from!, id: 43 } });
       await client.deliverCallbackQuery({ ...tap, message: { ...tap.message!, message_id: 501 } });
       expect(probe.commits).toHaveLength(0);
@@ -486,15 +492,30 @@ describe("TelegramMessagingBot verified intake", () => {
     }
   });
 
-  test.each([8, undefined])(
-    "an issuance receipt from topic %s cannot register a topic 7 button",
-    async (returnedTopic) => {
+  test.each([
+    [7, true, 8],
+    [7, true, undefined],
+    [7, undefined, 7],
+    [undefined, true, 8],
+  ] as const)(
+    "button issuance rejects requested topic %s with returned topic flag %s and thread %s",
+    async (requestedTopic, topicFlag, returnedTopic) => {
       const probe = receiptProbe(workingDir, true);
       const chat = privateChat(42),
-        msg = makeMessage({ chat, is_topic_message: true, message_thread_id: 7 });
+        msg = makeMessage({
+          chat,
+          reply_to_message: replyTo(91),
+          is_topic_message: requestedTopic ? true : undefined,
+          message_thread_id: requestedTopic,
+        });
       const send = vi
         .fn()
-        .mockResolvedValue({ ...msg, message_id: 500, message_thread_id: returnedTopic });
+        .mockResolvedValue({
+          ...msg,
+          message_id: 500,
+          is_topic_message: topicFlag,
+          message_thread_id: returnedTopic,
+        });
       const { client, bot } = await startBot(
         makeHandler(),
         createWorkspace({ root: workingDir, stateDir: workingDir }),

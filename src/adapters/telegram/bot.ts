@@ -429,7 +429,10 @@ export class TelegramMessagingBot implements MessagingBot {
               ],
             },
           });
-          if (!isPrivateReplyReceipt(posted, Number(chatId), topic))
+          if (
+            !isPrivateReplyReceipt(posted, Number(chatId), topic) ||
+            Boolean(posted.is_topic_message) !== (topic !== undefined)
+          )
             throw new Error("Telegram did not confirm the owner button");
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
