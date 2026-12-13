@@ -6,6 +6,7 @@ import { bindPublicWork } from "./public-work.js";
 import {
   bindPublicTopStories,
   bindOpenConnector,
+  bindOwnerMcp,
   prepareOpenConnector,
   readGithubEnrollmentActor,
 } from "./connector-binding/transport.js";
@@ -81,6 +82,13 @@ interface Family {
 }
 interface Options extends ParametersOfJournal {
   issuerIdentity: string;
+  ownerAdmission?(work: object):
+    | {
+        person: Owner;
+        current(): boolean;
+        onClose(close: () => Promise<void>): void;
+      }
+    | undefined;
   computerAdmission?(projection: object): ComputerAdmission | undefined;
   pageOrigin: string;
   issueLinkToken: () => string;
@@ -92,7 +100,7 @@ interface Options extends ParametersOfJournal {
   ): void;
   publicJournalFiles?: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
-  installPrivateSelection(
+  installPrivateSelection?(
     receive: (binding: {
       action?: string;
       work: object;
@@ -111,8 +119,8 @@ interface Options extends ParametersOfJournal {
   };
   installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
   readReceipt(actual: object): Receipt | undefined;
-  readEffectGeneration(effect: object): string | undefined;
-  claimEffect(
+  readEffectGeneration?(effect: object): string | undefined;
+  claimEffect?(
     effect: object,
     work: object,
     action: string,
@@ -268,7 +276,12 @@ interface Kernel {
   leases: Map<string, Set<Pick<Selection, "revoke">>>;
 }
 async function invalidate(leases: Kernel["leases"], scope: string, family: string) {
-  const id = JSON.stringify([scope, family]);
+  await Promise.all([
+    invalidateKey(leases, JSON.stringify([scope, family])),
+    invalidateKey(leases, JSON.stringify(["owner-mcp", ...JSON.parse(scope).slice(0, 3)])),
+  ]);
+}
+async function invalidateKey(leases: Kernel["leases"], id: string) {
   const set = leases.get(id);
   if (!set) return;
   await Promise.all(
@@ -810,7 +823,7 @@ function selectionFamilies(store: Kernel["store"], scope: string, action?: strin
 }
 function mountInvocations({ options, store, intents, deployment, leases }: Kernel) {
   const { row, current, scopes } = store;
-  options.installPrivateSelection(async (binding) => {
+  options.installPrivateSelection?.(async (binding) => {
     const { work, owner, office } = binding;
     const scope = officeKey({ person: owner, office, peer: owner.user });
     const live = () => current() && binding.current() && !deployment.fence.aborted;
@@ -849,7 +862,7 @@ function mountInvocations({ options, store, intents, deployment, leases }: Kerne
             ? grant
             : undefined,
         claimEffect: (effect, action, version) => {
-          const pinned = options.readEffectGeneration(effect);
+          const pinned = options.readEffectGeneration?.(effect);
           if (
             !pinned ||
             !live() ||
@@ -858,7 +871,7 @@ function mountInvocations({ options, store, intents, deployment, leases }: Kerne
             pinned !== row(scope, family.family, "confirmed")?.version
           )
             return;
-          return options.claimEffect(effect, work, action, version);
+          return options.claimEffect?.(effect, work, action, version);
         },
       });
       const id = JSON.stringify([scope, family.family]);
@@ -907,6 +920,68 @@ function mountInvocations({ options, store, intents, deployment, leases }: Kerne
       boundActions: Object.freeze(actions),
     });
   });
+}
+function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
+  return async (work: object) => {
+    const admission = options.ownerAdmission?.(work);
+    if (!admission?.current() || signal.aborted || deployment.fence.aborted) return;
+    const owner = admission.person;
+    const ownerRows = () =>
+      store.db
+        .prepare(
+          `SELECT scope,family,phase FROM generations LEFT JOIN families USING(version) WHERE json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=? AND json_extract(scope,'$[2]')=?`,
+        )
+        .all(owner.platform, owner.installation, owner.user);
+    const existing = store.scopes.existing(owner);
+    if (!existing && ownerRows().length) return;
+    const scope = existing ?? store.scopes.enroll(owner);
+    const controller = new AbortController();
+    const stop = AbortSignal.any([signal, controller.signal, deployment.fence]);
+    // The issuer-wide inventory may legitimately include a connection awaiting
+    // DM confirmation. An unrestricted scope token must never include that row.
+    const current = () =>
+      !stop.aborted &&
+      admission.current() &&
+      store.current() &&
+      store.scopes.existing(owner) === scope;
+    const confirmed = (storedIds: readonly string[]) => {
+      const ids = new Set<string>();
+      for (const r of ownerRows()) {
+        if (r.phase === null) continue; // a completed forget leaves a generation tombstone
+        if (typeof r.scope !== "string" || typeof r.family !== "string" || r.phase !== "confirmed")
+          return false;
+        const record = store.row(r.scope, r.family, "confirmed");
+        const c: unknown = record && JSON.parse(record.body);
+        if (!Value.Check(connectionSchema, c) || c[2] !== scope) return false;
+        ids.add(c[0]);
+      }
+      return storedIds.length === ids.size && storedIds.every((id) => ids.has(id));
+    };
+    if (!current()) return;
+    const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);
+    const set = leases.get(key) ?? new Set();
+    leases.set(key, set);
+    const mint = bindOwnerMcp(deployment, scope, current, stop, confirmed);
+    let closing: Promise<void> | undefined;
+    const revoke = () => {
+      controller.abort();
+      return (closing ??= mint
+        .then((h) => h?.revoke())
+        .finally(() => {
+          set.delete(lease);
+          if (!set.size && leases.get(key) === set) leases.delete(key);
+        }));
+    };
+    const lease = { revoke };
+    set.add(lease);
+    admission.onClose(revoke);
+    const handle = await mint;
+    if (!handle || !current()) {
+      await revoke();
+      return;
+    }
+    return { post: handle.post, revoke };
+  };
 }
 function mountComputerBindings({ options, intents, store, deployment, leases }: Kernel) {
   return githubComputerBindings({
@@ -1082,6 +1157,7 @@ export async function mountPersonalVault(options: Options) {
   mountInvocations(kernel);
   const drainPublic = mountPublicReads(deployment, controller.signal, options.connectPublicReads);
   return Object.freeze({
+    openOwnerMcp: mountOwnerMcp(kernel),
     githubOwnerFor: computers.ownerFor,
     fence: deployment.fence,
     handlePage: pages.handle,

@@ -53,7 +53,7 @@ import type {
 
 import * as log from "../log.js";
 import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
-import { connectOwnerMcp, mcpServerNamespace } from "./mcp.js";
+import { mcpServerNamespace } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
@@ -304,26 +304,9 @@ export class MikanAgentSession {
       });
       const bound = tools.map((tool) => bind(tool, fence));
       for (const tool of fence?.personalTools ?? []) bound.push(bind(tool, undefined));
-      if (fence?.current() && fence.openOwnerMcp) {
-        const owner = await fence.openOwnerMcp();
-        if (owner) {
-          retireOwner = owner.revoke;
-          if (
-            bound.some((t) => t.name.startsWith("mcp__owner__")) ||
-            this.sessionStore.mcpServers().some((s) => s.name === "owner")
-          )
-            throw Error("Conflicting owner MCP registration");
-          const server = await connectOwnerMcp(owner.post);
-          retireOwner = async () => {
-            try {
-              await server.client.close();
-            } finally {
-              await owner.revoke();
-            }
-          };
-          bound.push(...server.tools.map((tool) => bind(tool, fence)));
-        }
-      }
+      const owner = await this.ownerServer(options, bound);
+      retireOwner = owner?.close;
+      if (owner) bound.push(...owner.tools.map((tool) => bind(tool, fence)));
       await this.installRunTools(attached, bound);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
@@ -349,6 +332,22 @@ export class MikanAgentSession {
         await this.cleanupRun(runFailure, watch, status);
       }
     }
+  }
+
+  private async ownerServer(options: RunOptions | undefined, bound: ToolRegistration[]) {
+    const fence = options?.taskFence;
+    if (
+      !fence?.openOwnerMcp ||
+      !fence.current() ||
+      (options?.requestId !== fence.workId && !(options?.continueInterrupted && fence.resume))
+    )
+      return;
+    if (
+      bound.some((t) => t.name.startsWith("mcp__owner__")) ||
+      this.sessionStore.mcpServers().some((s) => s.name === "owner")
+    )
+      throw Error("Conflicting owner MCP registration");
+    return fence.openOwnerMcp();
   }
 
   private async continueRun(pin?: object): Promise<SessionRunStatus> {

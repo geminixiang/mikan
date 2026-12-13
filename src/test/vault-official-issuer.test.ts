@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import { randomBytes } from "node:crypto";
-import { bindOpenConnector, prepareOpenConnector } from "../vault/connector-binding/transport.js";
+import { connectOwnerMcp } from "../harness/mcp.js";
+import { runTestTool } from "./tool-api.js";
+import {
+  bindOwnerMcp,
+  bindOpenConnector,
+  prepareOpenConnector,
+} from "../vault/connector-binding/transport.js";
 import { fixtureJournalFiles } from "./fixtures/open-connector/dispatch.js";
 import { officialIssuer } from "./fixtures/open-connector/official.js";
 import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
@@ -136,8 +142,18 @@ test.skipIf(!binary || !ip)(
         });
         const retired = await connect("retired", scopeA);
         const signed = [a, a2, b, retired].map(stored);
+        let runtimeToken = "";
         const config = {
           ...oc,
+          fetch: async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+            const reply = await fetch(input, init);
+            if (
+              new URL(String(input)).pathname === "/api/runtime-tokens" &&
+              init?.method === "POST"
+            )
+              runtimeToken = ((await reply.clone().json()) as { token: string }).token;
+            return reply;
+          },
           journalFiles: fixtureJournalFiles(),
           ownsStoredConnection: (r: ReturnType<typeof stored>) =>
             signed.some(
@@ -154,6 +170,49 @@ test.skipIf(!binary || !ip)(
         await prepareOpenConnector(config);
         expect((await oc.request("/v1/connections/by-id/" + retired.id)).status).toBe(404);
         expect((await oc.request("/v1/connections/by-id/" + b.id)).ok).toBe(true);
+        for (const [scope, accounts, foreign] of [
+          [scopeA, [a, a2], b],
+          [scopeB, [b], a],
+        ] as const) {
+          const lease = await bindOwnerMcp(
+            deployment,
+            scope,
+            () => true,
+            new AbortController().signal,
+            (ids) => ids.length === accounts.length && accounts.every((c) => ids.includes(c.id)),
+          );
+          const client = await connectOwnerMcp(lease!);
+          try {
+            const tool = client.tools.find((t) => t.name === "mcp__owner__execute_action")!;
+            const invoke = (actionId: string, connectionName: string) =>
+              runTestTool(tool, { label: "Invoke", actionId, connectionName, input: {} });
+            await Promise.all(accounts.map((c) => invoke(other, c.alias)));
+            const proxy = await oc.request(
+              "/v1/proxy/github",
+              "POST",
+              { endpoint: "/user", method: "GET" },
+              runtimeToken,
+            );
+            expect(proxy.status).toBe(403);
+            expect(await proxy.json()).toMatchObject({ errorCode: "proxy_not_allowed" });
+            expect(
+              (await oc.request("/api/runtime-tokens", "GET", undefined, runtimeToken)).status,
+            ).toBe(401);
+            const trigger = await oc.request(
+              "/v1/providers/github/triggers/github.on_repo_event/execute",
+              "POST",
+              { operation: "read", config: {}, checkpoint: null },
+              runtimeToken,
+            );
+            expect(trigger.status).toBe(403);
+            await invoke(other, foreign.id);
+            expect(witness.calls.splice(0).toSorted()).toEqual(
+              scope === scopeA ? ["A2:other", "A:other"] : ["B:other"],
+            );
+          } finally {
+            await client.close();
+          }
+        }
         const grant = {
           ownerScope: scopeA,
           version: "a",

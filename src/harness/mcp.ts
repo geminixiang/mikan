@@ -238,20 +238,38 @@ async function connectServer(
 
 // Only a bound POST crosses the host seam. Pi cannot supply a destination,
 // request headers, authentication recovery, or a second transport.
-export function connectOwnerMcp(post: (body: string, signal?: AbortSignal) => Promise<Response>) {
-  return connectServer(
-    "owner",
-    new StreamableHttpTransport({
-      url: "https://bound.invalid/mcp",
-      openGetStream: false,
-      reconnect: { maxRetries: 0 },
-      fetch: async (_url, init) => {
-        if (init?.method !== "POST" || typeof init.body !== "string")
-          return new Response(null, { status: 405 });
-        return post(init.body, init.signal ?? undefined);
+export async function connectOwnerMcp(lease: {
+  post(body: string, signal?: AbortSignal): Promise<Response>;
+  revoke(): Promise<void>;
+}) {
+  try {
+    const server = await connectServer(
+      "owner",
+      new StreamableHttpTransport({
+        url: "https://bound.invalid/mcp",
+        openGetStream: false,
+        reconnect: { maxRetries: 0 },
+        fetch: async (_url, init) => {
+          if (init?.method !== "POST" || typeof init.body !== "string")
+            return new Response(null, { status: 405 });
+          return lease.post(init.body, init.signal ?? undefined);
+        },
+      }),
+    );
+    return {
+      tools: server.tools,
+      close: async () => {
+        try {
+          await server.client.close();
+        } finally {
+          await lease.revoke();
+        }
       },
-    }),
-  );
+    };
+  } catch (error) {
+    await lease.revoke();
+    throw error;
+  }
 }
 
 type McpInputSchema = McpTool["inputSchema"];

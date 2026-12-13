@@ -505,8 +505,25 @@ function searchExactAction(actionId: string) {
     },
   });
 }
-type MintAction = GrantAction | { githubConnection: string } | { publicIssuer: string };
+type MintAction =
+  | GrantAction
+  | { githubConnection: string }
+  | { publicIssuer: string }
+  | { ownerMcp: true };
 function mintPolicy(action: MintAction, ownerScope: string, name: string) {
+  if ("ownerMcp" in action) {
+    if (!/^p2:[a-f0-9]{64}$/.test(ownerScope)) throw Error("Invalid owner MCP scope");
+    return {
+      name,
+      scope: ownerScope,
+      allowConnect: false,
+      allowedConnections: [],
+      allowedActions: [],
+      blockedActions: [],
+      allowedProxies: [],
+      allowedTriggers: [],
+    };
+  }
   return "publicIssuer" in action
     ? { name, ...publicReadPolicy(action.publicIssuer) }
     : {
@@ -521,6 +538,22 @@ function mintPolicy(action: MintAction, ownerScope: string, name: string) {
         allowedProxies: "id" in action ? [] : ["github", "github-git"],
         allowedTriggers: [],
       };
+}
+function ownerPost(endpoint: Endpoint, token: string) {
+  return async (body: string, signal: AbortSignal) => {
+    const response = await endpoint.mcp(token, body, signal);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw Error("Owner MCP request failed");
+    }
+    const bytes = await boundedBytes(response, MAX_REPLY_BYTES, signal);
+    if (bytes.includes(token)) throw Error("Unsafe issuer reply");
+    const sse = response.headers.get("content-type")?.startsWith("text/event-stream");
+    return new Response(bytes.byteLength ? new Uint8Array(bytes) : null, {
+      status: response.status,
+      headers: { "content-type": sse ? "text/event-stream" : "application/json" },
+    });
+  };
 }
 async function mintScopedToken(
   endpoint: Endpoint,
@@ -582,6 +615,7 @@ async function mintScopedToken(
     signal?.throwIfAborted();
     return {
       record,
+      ownerPost: ownerPost(endpoint, token),
       revoke: () => revoke(id),
       async available(actionId: string) {
         if (!names.has("execute_action") || !names.has("search_actions")) return false;
@@ -803,6 +837,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         const id = String(token.record.id);
         active.set(id, { ...token.record, lastUsedAt: undefined });
         return {
+          ownerPost: token.ownerPost,
           available: token.available,
           metadata: token.metadata,
           call: token.call,
@@ -814,6 +849,38 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
             }),
         };
       }, signal);
+    },
+  };
+}
+
+export async function bindOwnerMcp(
+  deployment: ConnectorDeployment,
+  scope: string,
+  current: () => boolean,
+  stop: AbortSignal,
+  confirmed: (storedIds: readonly string[]) => boolean,
+) {
+  const runtime = deployments.get(deployment);
+  if (!runtime || !current()) return;
+  const eligible = async (signal: AbortSignal) => {
+    const inventory = await runtime.beforeDispatch(signal);
+    return current() && confirmed(inventory.filter((r) => r.scope === scope).map((r) => r.id));
+  };
+  if (!(await eligible(stop))) return;
+  const token = await runtime.mint({ ownerMcp: true }, scope);
+  if (!current()) {
+    await token.revoke();
+    return;
+  }
+  return {
+    revoke: token.revoke,
+    async post(body: string, caller?: AbortSignal) {
+      const signal = AbortSignal.any([stop, deployment.fence, ...(caller ? [caller] : [])]);
+      signal.throwIfAborted();
+      if (!(await eligible(signal)) || !current()) throw Error("Owner MCP work retired");
+      const response = await token.ownerPost(body, signal);
+      if (!current()) throw Error("Owner MCP work retired");
+      return response;
     },
   };
 }

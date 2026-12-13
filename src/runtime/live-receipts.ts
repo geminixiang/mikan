@@ -22,6 +22,7 @@ interface ActiveReceipt {
   work: Work;
   journal: Journal;
   cleanup: Set<() => Promise<void>>;
+  retired: AbortSignal;
 }
 const issued = new WeakMap<object, ActiveReceipt>();
 type Projection = ReturnType<ReceiptRun["workspaceProjection"]>;
@@ -411,6 +412,46 @@ function personalActionDeadline(caller?: AbortSignal) {
   const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
   return { signal, inTime: () => !signal.aborted && performance.now() < expires };
 }
+function admittedOwnerWork(journal: Journal, candidate: object) {
+  const receipt = issued.get(candidate);
+  if (!receipt || receipt.journal !== journal || !receipt.work.current()) return;
+  const { anchor } = receipt.work;
+  return {
+    person: {
+      platform: anchor.platform,
+      installation: anchor.installation,
+      user: anchor.ownerUserId,
+    },
+    current: () => issued.get(candidate) === receipt && receipt.work.current(),
+    onClose(close: () => Promise<void>) {
+      receipt.cleanup.add(close);
+      receipt.retired.addEventListener(
+        "abort",
+        () => {
+          void close().catch(() => undefined);
+        },
+        { once: true },
+      );
+    },
+  };
+}
+function admittedWorkTools(
+  journal: Journal,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+  publicRead?: ReturnType<typeof publicReadTools>["tool"],
+) {
+  return (run: ReceiptRun) => {
+    const admission = issued.get(run);
+    if (!admission || admission.journal !== journal || !run.current()) return [];
+    return ownerButtonTool(run, engine).concat(
+      admission.ownMessage && publicRead
+        ? [publicRead({ workId: run.workId, current: run.current, matches: run.engineMatches })]
+        : [],
+      registeredWorkTools(run, admission.work, engine, openJobs),
+    );
+  };
+}
 export function personalActionKernel(
   journal: Journal,
   engine: PersonalInvocation,
@@ -419,18 +460,17 @@ export function personalActionKernel(
 ) {
   const selections = privateReceiptSelections<SelectedActions>(journal, engine);
   const effects = new WeakMap<object, PersonalEffect>();
+  const workTools = admittedWorkTools(journal, engine, openJobs, publicRead);
   return {
     ...effectClaims(effects),
     installPrivateSelection: selections.installPrivateSelection,
+    ownerAdmission: (candidate: object) => admittedOwnerWork(journal, candidate),
+    workTools,
     tools(run: ReceiptRun): readonly ToolRegistration[] {
       const admission = issued.get(run);
       if (!admission || admission.journal !== journal || !run.current()) return [];
       return Object.freeze(
-        ownerButtonTool(run, engine).concat(
-          admission.ownMessage && publicRead
-            ? [publicRead({ workId: run.workId, current: run.current, matches: run.engineMatches })]
-            : [],
-          registeredWorkTools(run, admission.work, engine, openJobs),
+        workTools(run).concat(
           Object.entries(pinnedActionInputs).map(([id, parameters]) =>
             engine.wrap({
               name: "personal_" + id.replaceAll(".", "_"),
@@ -711,6 +751,7 @@ async function consumeReceipt({
       { native, recovered, owner, work },
       () => consuming,
     );
+    const retirement = new AbortController();
     const run: ReceiptRun = Object.freeze({
       messagingInfo:
         admission && native?.messagingInfo
@@ -768,14 +809,18 @@ async function consumeReceipt({
               throw new Error("Owner button was not registered");
           }
         : undefined,
-      retire: work.settle,
+      retire: (...args: Parameters<typeof work.settle>) => {
+        retirement.abort();
+        return work.settle(...args);
+      },
       claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
       acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
       attachEngine: work.attachEngine,
       engineMatches: work.engineMatches,
     });
     const cleanup = new Set<() => Promise<void>>();
-    if (!work.anchor.fileInputOnly) issued.set(run, { journal, work, cleanup, ownMessage });
+    if (!work.anchor.fileInputOnly)
+      issued.set(run, { journal, work, cleanup, ownMessage, retired: retirement.signal });
     try {
       return await consume(input, run);
     } finally {

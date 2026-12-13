@@ -376,6 +376,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   workId,
                   instance: engine.instance,
                   resume: actual.recovered,
+                  openOwnerMcp:
+                    actual.fileInputOnly || !this.options.openOwnerMcp
+                      ? undefined
+                      : () => this.options.openOwnerMcp!(actual),
                   personalTools: actual.fileInputOnly
                     ? undefined
                     : this.options.personalTools?.(actual),

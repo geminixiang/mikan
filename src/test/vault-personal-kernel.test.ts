@@ -265,6 +265,7 @@ async function fixture(
         candidate === publicHandle ? { current: () => true, verify: async () => true } : undefined,
       );
     },
+    ownerAdmission: (candidate) => kernel?.ownerAdmission(candidate),
     issuerIdentity: "fixture-issuer",
     computerAdmission: (projection) =>
       projection === actual ? { person, office, verify: async () => matched } : undefined,
@@ -322,6 +323,7 @@ async function fixture(
     publicWork: () => bind(publicHandle)!,
     bind,
     close,
+    openMcp: (candidate: object = work) => k.openOwnerMcp(candidate),
     computer: () => k.githubOwnerFor(actual),
     tools: () => kernel?.tools(work) ?? [],
     dueFires: receipt.journal.acceptDueFires,
@@ -468,6 +470,24 @@ test.each([
     expect((await f.select()).labels).toEqual([]);
   },
 );
+
+test("owner MCP is journaled for the original work and forget retires an already open client", async () => {
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    hooks: personalToolInvocations(),
+    claims: [],
+  });
+  await f.enroll();
+  expect(await f.openMcp({ ...f.work })).toBeUndefined();
+  const handle = await f.openMcp();
+  expect(handle).toBeDefined();
+  expect(await f.tokenIds()).toHaveLength(1);
+  await f.forget();
+  expect(await f.tokenIds()).toEqual([]);
+  await expect(
+    handle!.post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })),
+  ).rejects.toThrow();
+});
 
 test("review public: Vault shutdown drains a public mint accepted before close", async () => {
   const f = await fixture();

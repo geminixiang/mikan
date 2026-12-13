@@ -90,6 +90,7 @@ import { personalActionKernel, verifiedComputerAdmission } from "./runtime/live-
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
+import { connectOwnerMcp } from "./harness/mcp.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
@@ -762,12 +763,10 @@ async function startPersonalVault(): Promise<void> {
       signingKey: signingKey(root),
       pageOrigin,
       clock: () => Date.now(),
-      installPrivateSelection: personalSelections.installPrivateSelection,
+      ownerAdmission: personalSelections.ownerAdmission,
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
-      readEffectGeneration: personalSelections.readEffectGeneration,
-      claimEffect: personalSelections.claimEffect,
     });
     personalVaultPoll = setInterval(() => {
       void personalVault
@@ -852,7 +851,11 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       finish: journal.finishPublicJob,
       delivery: createRegistrationSource(connectNotices),
     }),
-    personalTools: personalSelections.tools,
+    personalTools: personalSelections.workTools,
+    openOwnerMcp: async (run) => {
+      const lease = await personalVault?.openOwnerMcp(run);
+      return lease && connectOwnerMcp(lease);
+    },
     runnerFactory: ({ address, ...input }) =>
       createRunner({
         ...input,
