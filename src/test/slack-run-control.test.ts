@@ -639,6 +639,83 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
     }
   },
 );
+test("only a Slack DM waiting behind another turn gets a queued hourglass on its own message", async () => {
+  const journal = startTurnJournal(
+    join(dir, "queue.sqlite"),
+    storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
+  );
+  const turns: Promise<void>[] = [];
+  let connectLive!: ConnectNativeSource;
+  const actual = createConversationRuntime<VerifiedInteraction, Cause>(
+    { ...services, models, runnerFactory: localRunnerFactory(workspace, models) },
+    (install) => {
+      connectLive = (source) => {
+        const issuer = createIdentity({
+          evidence: source.evidence,
+          hostRecords: () => undefined,
+          clock: Date.now,
+        });
+        install({
+          source,
+          journal,
+          attestDM: issuer.attestDM,
+          bindAdmission: issuer.bindAdmission,
+          causeOwner: issuer.causeOwner,
+          persistenceFor: issuer.persistenceFor,
+          queue: (work) => {
+            turns.push(work());
+          },
+        });
+      };
+    },
+  );
+  const web = fakeSlackWebApi(),
+    transport = new FakeSlackSocket(),
+    react = vi.spyOn(web.reactions, "add");
+  const listener = new SlackMessagingBot(actual, {
+    connectLive,
+    connectPublic: publicTo(actual),
+    installIntake: slackTestIntake(workspace, actual),
+    receiptJournal: slackReceiptJournal(workspace.stateDir),
+    socket: transport,
+    webApi: web,
+    botToken: "fixture",
+    appToken: "fixture",
+    fetch: async () => Response.json({ ok: true }),
+  });
+  const channel = "D123",
+    first = { channel, channel_type: "im", user: "U1", ts: eventTs(), text: "first" },
+    second = { ...first, ts: eventTs(), text: "second" };
+  faux.setResponses([fauxAssistantMessage("First answer"), fauxAssistantMessage("Second answer")]);
+  beforePromptPayload.mockImplementationOnce(async () => {
+    started.resolve();
+    await hold.promise;
+  });
+  try {
+    await startAfterEpoch(listener);
+    await transport.deliver("message", first);
+    await started.promise;
+    expect(react).not.toHaveBeenCalled();
+    await transport.deliver("message", second);
+    await transport.deliver("message", second);
+    await vi.waitFor(() =>
+      expect(react).toHaveBeenCalledWith({
+        channel,
+        timestamp: second.ts,
+        name: "hourglass_flowing_sand",
+      }),
+    );
+    hold.resolve();
+    await Promise.all(turns);
+    expect(react).toHaveBeenCalledTimes(1);
+  } finally {
+    hold.resolve();
+    await Promise.all(turns);
+    await listener.stop();
+    await actual.shutdown();
+    journal.close();
+  }
+});
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
   const journal = startTurnJournal(
     join(dir, "journal.sqlite"),

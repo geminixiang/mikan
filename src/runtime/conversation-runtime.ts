@@ -408,8 +408,16 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       }
     };
     try {
-      await this.sessions.enqueue(address, sessionKey, () =>
-        actual.recovered ? SessionStore.whileCheckingInterruption(storage, dispatch) : dispatch(),
+      await this.sessions.enqueue(
+        address,
+        sessionKey,
+        () =>
+          actual.recovered ? SessionStore.whileCheckingInterruption(storage, dispatch) : dispatch(),
+        actual.platform === "slack" && !actual.recovered
+          ? () => {
+              void actual.signal?.("queued");
+            }
+          : undefined,
       );
     } catch (error) {
       await this.rethrowExecutionError(sessionKey, actual, error);

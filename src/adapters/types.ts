@@ -60,7 +60,7 @@ export interface NativeDelivery {
   materialize(): Promise<readonly { name: string; workspaceFile: string }[] | undefined>;
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
-export type WorkSignal = "typing" | "idle" | "acknowledge";
+export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
 export interface PrivateStream {
   reserve(): boolean;
   start(

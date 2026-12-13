@@ -1020,13 +1020,16 @@ export class SlackMessagingBot implements MessagingBot {
   ) {
     if (!active()) return;
     const prefix = `slack:${channel}:`;
-    const ts = occurrence.startsWith(prefix) ? occurrence.slice(prefix.length) : occurrence;
-    const root = thread ?? (/^\d+\.\d+$/.test(ts) ? ts : undefined);
-    if (kind === "acknowledge") {
+    const fromMessage = occurrence.startsWith(prefix);
+    const ts = fromMessage ? occurrence.slice(prefix.length) : occurrence;
+    const messageTs = /^\d+\.\d+$/.test(ts) ? ts : undefined;
+    const root = thread ?? messageTs;
+    if (kind === "acknowledge" || kind === "queued") {
+      if (kind === "queued" && !(fromMessage && messageTs)) return;
       await this.webClient.reactions.add({
         channel,
         timestamp: ts,
-        name: "saluting_face",
+        name: kind === "queued" ? "hourglass_flowing_sand" : "saluting_face",
       });
     } else if (root) {
       await this.statusClient.assistant.threads.setStatus({

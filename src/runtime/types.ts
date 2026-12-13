@@ -104,7 +104,7 @@ export interface PrivateStream {
   ): Promise<{ message: string; append(text: string): Promise<void> }>;
   stop(id: string): Promise<void>;
 }
-export type WorkSignal = "typing" | "idle" | "acknowledge";
+export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
 export interface ReceiptRun {
   messagingInfo?: () => Promise<MessagingInfo | undefined>;
   diagnosticNotice?: () => string;
