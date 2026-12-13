@@ -36,6 +36,10 @@ export function storyIds(reply: unknown): readonly number[] {
       connection.default === true &&
       (connection.virtual === undefined || connection.virtual === true) &&
       connection.authType === "no_auth" &&
+      isRecord(connection.profile) &&
+      connection.profile.accountId === "hackernews:public" &&
+      Array.isArray(connection.profile.grantedScopes) &&
+      connection.profile.grantedScopes.length === 0 &&
       isRecord(data) &&
       Object.keys(data).length === 2 &&
       Array.isArray(data.story_ids) &&

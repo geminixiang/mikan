@@ -203,6 +203,7 @@ export function openConnectorFixture(
           connectionName: "default",
           default: true,
           authType: "no_auth",
+          profile: { accountId: "hackernews:public", grantedScopes: [] },
         },
         data: { story_ids: [123, 456], count: 2 },
       });

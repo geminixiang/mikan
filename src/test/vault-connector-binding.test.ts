@@ -368,6 +368,42 @@ test("review public: registration replacement during final discovery prevents th
   expect(checks).toBe(2);
   expect(calls).toBe(0);
 });
+test.each([
+  ["public", { accountId: "hackernews:public", grantedScopes: [] }, true],
+  ["personal", { accountId: "fixture-personal-account", grantedScopes: [] }, false],
+  ["nonempty scopes", { accountId: "hackernews:public", grantedScopes: ["read"] }, false],
+  ["missing scopes", { accountId: "hackernews:public" }, false],
+  ["missing profile", undefined, false],
+] as const)("review HN response profile actor: %s", async (_name, profile, allowed) => {
+  const { options, oc } = await setup();
+  const h = await bindPublicTopStories(options.deployment, publicProof);
+  try {
+    oc.replies.push(
+      Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          structuredContent: {
+            ok: true,
+            connection: {
+              service: "hackernews",
+              id: "hackernews:default",
+              connectionName: "default",
+              default: true,
+              authType: "no_auth",
+              profile,
+            },
+            data: { story_ids: [123], count: 1 },
+          },
+        },
+      }),
+    );
+    if (allowed) await expect(h.read()).resolves.toEqual([123]);
+    else await expect(h.read()).rejects.toThrow();
+  } finally {
+    await h.revoke();
+  }
+});
 test.each(["foreign OAuth", "missing summary", "too many IDs", "oversize wire"])(
   "rejects public response with %s",
   async (mode) => {
@@ -379,6 +415,7 @@ test.each(["foreign OAuth", "missing summary", "too many IDs", "oversize wire"])
       connectionName: "default",
       default: true,
       authType: "no_auth",
+      profile: { accountId: "hackernews:public", grantedScopes: [] },
     };
     const ids = Array.from({ length: mode === "too many IDs" ? 20000 : 2 }, (_, i) => i + 1);
     oc.replies.push(
