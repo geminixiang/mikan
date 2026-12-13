@@ -1,7 +1,7 @@
 import { catalogFamilies } from "./catalog-families.js";
 import { pinnedAction } from "./read-metadata.js";
 const services = new Set(Object.keys(catalogFamilies));
-const baseline = new Set<string | null>(Object.values(catalogFamilies).map((f) => f.existing));
+const baseline = new Set<string | null>(Object.values(catalogFamilies));
 export function catalogAllows(id: string) {
   return !services.has(id.split(".")[0]!) || (baseline.has(id) && !!pinnedAction(id));
 }
