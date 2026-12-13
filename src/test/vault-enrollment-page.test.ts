@@ -484,7 +484,10 @@ test.each(["opaque-principal-1", "opaque-principal-2"])(
     await f.poll();
     expect(f.notices.join(" ")).not.toContain("presentation@example.com");
     expect(f.notices.join(" ")).toMatch(/identity not reported/i);
-    expect(f.linked()).toBe(0);
+    expect(f.notices.join(" ")).not.toContain(principal);
+    await confirmLatest(f);
+    expect(f.linked()).toBe(1);
+    expect(f.notices.join(" ")).not.toContain(principal);
   },
 );
 test("confirming the connected account does not depend on a particular provider action", async () => {

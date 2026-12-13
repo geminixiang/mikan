@@ -8,7 +8,6 @@ import { Value } from "typebox/value";
 const intentSchema = Type.Object(
   {
     nonce: Type.String(),
-    actorProof: Type.Optional(Type.Literal("github-user-v1")),
     ownerScope: Type.String({ pattern: "^p2:[a-f0-9]{64}$" }),
     platform: Type.String(),
     installation: Type.String(),
@@ -20,11 +19,7 @@ const intentSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-const connectionFields = [Type.String(), Type.String(), Type.String(), Type.String()] as const;
-const connectionSchema = Type.Union([
-  Type.Tuple([...connectionFields]),
-  Type.Tuple([...connectionFields, Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })]),
-]);
+const connectionSchema = Type.Tuple([Type.String(), Type.String(), Type.String(), Type.String()]);
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
 import { enrollmentAuth, personalCatalog } from "./personal-catalog.js";
 import { openConnectionIntents } from "./connection-intents.js";
@@ -318,12 +313,7 @@ async function requestOwnerConfirmation(
     return false;
   const until = Math.min(expiresAt, target.expiresAt);
   const identity = connection.identity;
-  const binding: (number | string)[] = [
-    connection.id,
-    connection.alias,
-    connection.ownerScope,
-    connection.principal,
-  ];
+  const binding = [connection.id, connection.alias, connection.ownerScope, connection.principal];
   const body = JSON.stringify({
     binding,
     until,
@@ -334,7 +324,7 @@ async function requestOwnerConfirmation(
   const login = target.destination.platform === "slack" ? "/pi-login" : "/login";
   const message = identity
     ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send ${login} confirm ${family.family} ${version}. If it is not yours, send ${login} forget ${family.family}.`
-    : `Account connected (identity not reported) for ${label}. Personal access is not active; send ${login} forget ${family.family} and reconnect with a verifiable account.`;
+    : `Account connected (identity not reported) for ${label}. If you completed this login, send ${login} confirm ${family.family} ${version} in this DM. Otherwise send ${login} forget ${family.family}.`;
   db.exec("BEGIN IMMEDIATE");
   try {
     const committed = db
@@ -372,7 +362,6 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
   const { binding, until, destination, identity } = JSON.parse(prior.body);
   if (
     !Value.Check(connectionSchema, binding) ||
-    typeof identity !== "string" ||
     destination.peer !== receipt.peer ||
     destination.thread !== receipt.thread ||
     kernel.options.clock() >= until
@@ -385,12 +374,7 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     !detail ||
     detail.alias !== alias ||
     detail.principal !== principal ||
-    (detail.identity !== identity &&
-      !(
-        family.service === "github" &&
-        binding.length === 5 &&
-        identity === `GitHub user ID ${binding[4]}`
-      )) ||
+    detail.identity !== identity ||
     deployment.fence.aborted ||
     store.row(scope, family.family, "confirmation")?.version !== prior.version ||
     kernel.options.clock() >= until
@@ -423,7 +407,7 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     store.notices.enqueue(
       `ready:${prior.version}`,
       destination,
-      `Connected to ${family.label ?? family.service} as ${identity}.`,
+      `Connected to ${family.label ?? family.service}${identity ? ` as ${identity}` : ""}.`,
     );
     store.db.exec("COMMIT");
   } catch (error) {
