@@ -222,6 +222,9 @@ function slackRecovery(
     async locate(channel: string, thread: string | null, occurrence: string) {
       const peer = await verifiedPeer({ web, installation, channel });
       if (!peer) return undefined;
+      const prefix = `slack:${channel}:`;
+      const incoming = occurrence.startsWith(prefix) ? occurrence.slice(prefix.length) : "";
+      const diagnosticThread = thread ?? (/^\d+\.\d+$/.test(incoming) ? incoming : null);
       return {
         peer,
         stream: thread ? stream?.(channel, thread, peer, installation) : undefined,
@@ -238,7 +241,7 @@ function slackRecovery(
         postDiagnostic: slackDiagnostic(
           web,
           channel,
-          thread,
+          diagnosticThread,
           () => current?.(installation) !== false,
           renderReply,
         ),

@@ -367,8 +367,6 @@ function livePresentation(
                 if (text === undefined) return report(kind, "display text unavailable");
                 if (!dest.postDiagnostic) return report(kind, "diagnostic posting unavailable");
                 const message = work.confirmedPreview();
-                if (native.platform === "slack" && !message && !a.replyThreadId)
-                  return report(kind, "no confirmed answer thread");
                 try {
                   await dest.postDiagnostic(`_${text}_`, message, active);
                 } catch {

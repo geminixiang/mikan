@@ -459,7 +459,7 @@ async function dm(text: string, thread_ts?: string) {
     channel_type: "im",
   });
 }
-test.each(["accepted", "unconfirmed"] as const)(
+test.each(["accepted", "unconfirmed", "before an answer"] as const)(
   "top-level Slack DM native status and message-end SSE thinking: %s",
   async (delivery) => {
     const channel = "D123",
@@ -485,9 +485,11 @@ test.each(["accepted", "unconfirmed"] as const)(
         );
       chunk({ role: "assistant", content: "" });
       for (const reasoning_content of parts) chunk({ reasoning_content });
-      chunk({ content: chunks[0] });
-      await firstAnswer.promise;
-      for (const content of chunks.slice(1)) chunk({ content });
+      if (delivery !== "before an answer") {
+        chunk({ content: chunks[0] });
+        await firstAnswer.promise;
+        for (const content of chunks.slice(1)) chunk({ content });
+      }
       chunk({}, "stop");
       res.end("data: [DONE]\n\n");
     });
@@ -596,6 +598,15 @@ test.each(["accepted", "unconfirmed"] as const)(
         text: "Show the fixture answer",
       });
       expect(turn).toBeDefined();
+      if (delivery === "before an answer") {
+        await turn;
+        expect(writes[0]).toMatchObject({ channel, thread_ts: ts });
+        expect(JSON.stringify(writes[0]?.blocks)).toContain(
+          "_First display. Second display. Third display [REDACTED]._",
+        );
+        expect(writes.filter((w) => w.thread_ts)).toHaveLength(1);
+        return;
+      }
       await lastEdit.promise;
       await vi.waitFor(() => expect(writes.some((w) => w.thread_ts === answerTs)).toBe(true));
       releaseEdit.resolve();
