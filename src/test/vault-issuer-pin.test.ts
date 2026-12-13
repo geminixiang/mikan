@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect, onTestFinished, vi } from "vitest";
+import { issuerRefusal } from "../cli/doctor.js";
 import { verifyIssuerPin, pinCleanIssuer } from "../infrastructure/issuer-pin.js";
 const origin = "https://oc.example",
   endpoint = origin + "/mcp",
@@ -31,6 +32,17 @@ test("only explicit clean setup creates a pin; reads and failed re-pins do not c
   expect(() => verifyIssuerPin(dir, "http://oc.example/mcp", pin)).toThrow();
   chmodSync(join(dir, "issuer-pin.json"), 0o644);
   expect(() => verifyIssuerPin(dir, endpoint, pin)).toThrow();
+});
+test("a malformed saved pin is not attributed to a valid fresh observation", () => {
+  const dir = state();
+  writeFileSync(join(dir, "issuer-pin.json"), "{", { mode: 0o600 });
+  let failure: unknown;
+  try {
+    verifyIssuerPin(dir, endpoint, pin);
+  } catch (error) {
+    failure = error;
+  }
+  expect(issuerRefusal(failure)).toBe("pin");
 });
 test("a symlink pin cannot authorize a boot", () => {
   const dir = state();

@@ -1,3 +1,4 @@
+import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { sharedReplyPeer } from "./file-outbox.js";
 import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-error.js";
 import type { PlatformName } from "../office/types.js";
@@ -41,7 +42,7 @@ type PublicClaim = (
   id: string,
   slack?: { key: string; user: string; action: boolean },
   staging?: NonNullable<ReturnType<PublicLookup<unknown>>>,
-) => boolean | ((phase: "dispatching" | "accepted" | "failed") => boolean);
+) => boolean | ((phase: "dispatching" | "accepted" | "failed" | "maintenance") => boolean);
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
@@ -54,6 +55,7 @@ import { githubPresentation } from "./github-presentation.js";
 interface PublicReset {
   instruction?(facts: NonNullable<ReturnType<PublicLookup<unknown>>>): Instruction | undefined;
   bindGithubIssue?: ConversationRuntimeOptions["bindGithubIssue"];
+  publicRead?: ConversationRuntimeOptions["publicRead"];
   jobs?: ConversationRuntimeOptions["publicJobs"];
   connect: ConnectResetOffice;
   run: (scope: Scope, key: string) => Promise<string>;
@@ -104,6 +106,7 @@ interface PublicAdmission {
   projection: NonNullable<Message["projection"]>;
   githubIssue?: object;
   blockKit?: Message["blockKit"];
+  publicRead?: Message["publicRead"];
   job?: Message["publicJob"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
@@ -228,6 +231,14 @@ function slackDelivery(facts: DispatchAdmission["facts"]) {
     ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
     : undefined;
 }
+function admitsPublicRead(facts: DispatchAdmission["facts"]) {
+  return (
+    facts.kind === "shared" &&
+    facts.nativeHumanInput === true &&
+    !!facts.actor &&
+    (facts.type === "message" || facts.type === "mention")
+  );
+}
 async function dispatchAdmitted(admission: DispatchAdmission) {
   const { actual, facts, sessionKey, reset, turn, dispatch, requestId, stagedAttachments } =
     admission;
@@ -305,6 +316,9 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
         githubIssue: message.githubIssue,
         blockKit: message.blockKit,
         job: jobs,
+        publicRead: admitsPublicRead(facts)
+          ? reset.publicRead?.(requestId, () => live, scope.sessionStorage(), sessionKey)
+          : undefined,
         viewer: admittedViewer(facts, address, sessionKey),
       });
       try {
@@ -461,7 +475,9 @@ export function bindPublicRun<H>(
             },
           })) === true;
       } catch (error) {
-        if (!staging) await failure?.(facts, startFailureNotice(error));
+        if (staging && error instanceof ComputerProvisioningFailure) {
+          if (staging("maintenance")) await failure?.(facts, undefined, "native-route-only");
+        } else if (!staging) await failure?.(facts, startFailureNotice(error));
         throw error;
       } finally {
         staging?.(accepted ? "accepted" : "failed");

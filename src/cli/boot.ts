@@ -4,7 +4,7 @@ import { parseSandboxArg, PUBLISHED_SANDBOX_SPEC } from "../sandbox/registry.js"
 import type { BootPlan } from "./types.js";
 import { cliCommand, nonEmptyValue, stateDirPath } from "./arg-grammar.js";
 
-const SUBCOMMANDS = ["office", "env", "slack"] as const;
+const SUBCOMMANDS = ["doctor", "office", "env", "slack"] as const;
 
 interface BootOptions {
   sandbox?: string;
@@ -72,6 +72,7 @@ export function helpText(): string {
     bootCommand().helpInformation() +
     `
 Commands:
+  mikan doctor               Show the last issuer verification and blocked offices.
   mikan office list          List office keys with their platform and conversation id.
   mikan env                  Show environment-variable inventory.
   mikan slack token          Store a Slack configuration token; mikan then keeps the Slack app configured.

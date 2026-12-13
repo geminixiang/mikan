@@ -1,3 +1,4 @@
+import type { ConnectPublicReads } from "../runtime/types.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { runTestTool } from "./tool-api.js";
 import { issueTestLink } from "./fixtures/host-links.js";
@@ -160,7 +161,11 @@ async function fixture(
       writes.push("synthetic write");
       throw new Error("lost ACK /private/provider");
     }
-    if (hold && path === "/mcp" && oc.dispatches.length > before) {
+    if (
+      hold &&
+      path === "/mcp" &&
+      (oc.dispatches.length > before || String(init?.body).includes("hackernews.get_top_stories"))
+    ) {
       submitted.resolve();
       await release.promise;
     }
@@ -172,6 +177,7 @@ async function fixture(
     adminToken,
     fetch,
     journalFiles: fixtureJournalFiles(stateDir),
+    publicJournalFiles: fixtureJournalFiles(stateDir),
   };
   const receipt = await privateReceiptFixture(
     at ? mkdtempSync(join(stateDir, "receipt-")) : stateDir,
@@ -235,7 +241,14 @@ async function fixture(
   const kernel = engine?.realEffects
     ? personalActionKernel(receipt.journal, engine.hooks)
     : undefined;
+  const publicHandle = Object.freeze({});
+  let bind!: ReturnType<Parameters<ConnectPublicReads>[0]>;
   const k = await mountPersonalVault({
+    connectPublicReads: (install) => {
+      bind = install((candidate) =>
+        candidate === publicHandle ? { current: () => true, verify: async () => true } : undefined,
+      );
+    },
     issuerIdentity: "fixture-issuer",
     computerAdmission: (projection) =>
       projection === actual ? { person, office, verify: async () => matched } : undefined,
@@ -289,6 +302,8 @@ async function fixture(
   };
   onTestFinished(close);
   return {
+    publicWork: () => bind(publicHandle)!,
+    bind,
     close,
     computer: () => k.githubOwnerFor(actual),
     tools: () => kernel?.tools(work) ?? [],
@@ -425,6 +440,53 @@ test.each([
   },
 );
 
+test("review public: Vault shutdown drains a public mint accepted before close", async () => {
+  const f = await fixture();
+  const h = f.holdMint(false);
+  expect(f.bind({})).toBeUndefined();
+  const read = f
+    .publicWork()
+    .publicActions()
+    .topStoryIds()
+    .catch(() => undefined);
+  await h.entered;
+  let done = false;
+  const closing = f.close().then(() => {
+    done = true;
+  });
+  try {
+    await new Promise((r) => setImmediate(r));
+    expect(await f.tokenIds()).toHaveLength(1);
+    expect(done).toBe(false);
+  } finally {
+    h.release();
+    await Promise.all([closing, read]);
+    expect(await f.tokenIds()).toEqual([]);
+  }
+});
+test("review public: Vault shutdown drains an in-flight public read", async () => {
+  const f = await fixture();
+  const h = f.holdReply();
+  const read = f
+    .publicWork()
+    .publicActions()
+    .topStoryIds()
+    .catch(() => undefined);
+  await h.submitted;
+  let done = false;
+  const closing = f.close().then(() => {
+    done = true;
+  });
+  try {
+    await new Promise((r) => setImmediate(r));
+    expect(done).toBe(false);
+  } finally {
+    h.release();
+    await closing;
+    expect(await read).toBeUndefined();
+    expect(await f.tokenIds()).toEqual([]);
+  }
+});
 test("a retained action checks the executing task before claiming even an inert effect", async () => {
   const claims: object[] = [];
   const own = { source: "owner tool" },

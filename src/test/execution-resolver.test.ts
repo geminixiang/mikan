@@ -35,6 +35,7 @@ describe("ActorExecutionResolver", () => {
   test("session sandbox refuses a foreign admitted projection and retires its environment and limit authority", async () => {
     const address = createOfficeAddress("slack", "C123");
     const manager = new DockerContainerManager("fixture");
+    vi.spyOn(manager, "provision").mockResolvedValue("fixture");
     const status = vi.spyOn(manager, "getLimitStatus");
     const execution = new ActorExecutionResolver(manager).session(address, manager);
     await withAdmittedProjection(
@@ -76,15 +77,18 @@ describe("ActorExecutionResolver", () => {
       expect(provision).toHaveBeenCalledTimes(1);
       await b.release();
       const session = resolver.session(address, manager);
+      await expect(session.resolveForRun(projection)).rejects.toThrow("needs maintenance");
+      expect(session.env()).toBeUndefined();
+      provision.mockResolvedValue("fixture");
       await session.resolveForRun(projection);
       const old = session.env()!;
       await session.resolveForRun(projection);
       await old.exec("true", undefined, TEST_CONTEXT);
-      expect(provision).toHaveBeenCalledTimes(1);
+      expect(provision).toHaveBeenCalledTimes(4);
       const next = session.env()!;
       session.endRun();
       await next.exec("true", undefined, TEST_CONTEXT);
-      expect(provision).toHaveBeenCalledTimes(1);
+      expect(provision).toHaveBeenCalledTimes(4);
     });
   });
 

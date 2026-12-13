@@ -67,14 +67,14 @@ async function verifiedHelper(engine: string, id: string, image: string) {
 }
 export function instanceTransport(
   resolveEngine: () => string,
-  container: string,
+  expectedId: string,
   lease?: AbortSignal,
 ) {
-  let pinned: string | undefined;
+  if (!/^[0-9a-f]{64}$/.test(expectedId)) throw Error("Invalid provisioned OCI instance ID");
   return async (token: string, events: TransportEvents) => {
     const engine = resolveEngine();
     const info: unknown = JSON.parse(
-      (await run(engine, ["inspect", "--format", "{{json .}}", container])).stdout,
+      (await run(engine, ["inspect", "--format", "{{json .}}", expectedId])).stdout,
     );
     if (
       !isRecord(info) ||
@@ -85,8 +85,7 @@ export function instanceTransport(
     )
       throw Error("Invalid OCI instance");
     const id = info.Id;
-    if (pinned && pinned !== id) throw Error("Sandbox instance replaced");
-    pinned = id;
+    if (expectedId !== id) throw Error("Sandbox instance replaced");
     if (
       !trustedMounts(info.Mounts) ||
       !isRecord(info.HostConfig) ||

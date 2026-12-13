@@ -10,6 +10,13 @@ test.skipIf(!tagged)(
     execFileSync(process.execPath, [fileURLToPath(probe), tagged!], { encoding: "utf8" });
   },
 );
+test.skipIf(!tagged)(
+  "public scope permits the reviewed read and denies unrelated and post-mint actions",
+  () => {
+    const script = new URL("./fixtures/open-connector/verify-public-policy.mjs", import.meta.url);
+    execFileSync(process.execPath, [fileURLToPath(script), tagged!], { encoding: "utf8" });
+  },
+);
 const checkout = process.env.MIKAN_TEST_OPENCONNECTOR_CHECKOUT;
 const probe = new URL("./fixtures/open-connector/verify-upstream.mjs", import.meta.url);
 

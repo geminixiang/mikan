@@ -13,7 +13,7 @@ export interface SandboxConfig {
 interface SandboxEnvOptions {
   cwd: string;
   env?: Record<string, string>;
-  ensureReady?: () => Promise<void>;
+  ensureReady?: () => Promise<string>;
   markUsed?: () => void;
 }
 

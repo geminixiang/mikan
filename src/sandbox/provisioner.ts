@@ -211,7 +211,9 @@ export class DockerContainerManager {
     }
     this.setState(containerKey, "running");
     await this.applyResourceLimits(containerKey);
-    return containerName;
+    const id = created ?? snapshot?.id;
+    if (!id || !/^[a-f0-9]{64}$/.test(id)) throw Error("Missing provisioned container ID");
+    return id;
   }
 
   async setLimits(containerKey: string, limits: ResourceLimits): Promise<SandboxLimitStatus> {
@@ -432,6 +434,8 @@ export class DockerContainerManager {
       "sleep",
       "infinity",
     ]);
+    if (!/^[a-f0-9]{64}$/.test(launched.stdout.trim()))
+      throw Error("Invalid launched container ID");
     await this.assertMountsUsable(launched.stdout.trim(), mounts);
     return launched.stdout.trim();
   }

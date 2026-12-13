@@ -12,6 +12,9 @@ import type { publicOfficeSnapshots } from "../src/office/public-snapshots.js";
 import { slackReceiptJournal } from "../src/test/workspace-fixture.js";
 
 interface Ingress {
+  receiptReads: Parameters<ReturnType<typeof publicOfficeSnapshots>["installSlackIntake"]>[1];
+  onPost?: (message: { channel: string; text?: string; thread_ts?: string }) => void;
+  thread?: string;
   handler: MessagingEventHandler;
   snapshots: ReturnType<typeof publicOfficeSnapshots>;
   stateDir: string;
@@ -25,7 +28,7 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
     user = "U-fixture";
   const bot = new SlackMessagingBot(input.handler, {
     ...input,
-    installIntake: input.snapshots.installSlackIntake,
+    installIntake: (lookup) => input.snapshots.installSlackIntake(lookup, input.receiptReads),
     installReplyHistory: input.snapshots.installSlackReply,
     installPublicVisibility: input.snapshots.installSlack,
     receiptJournal: slackReceiptJournal(input.stateDir),
@@ -36,7 +39,10 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
     webApi: {
       auth: { test: async () => ({ ok: true, team_id: team, user_id: "BOT" }) },
       chat: {
-        postMessage: async ({ channel }) => ({ ok: true, channel, ts: "12.1" }),
+        postMessage: async (message) => {
+          input.onPost?.(message);
+          return { ok: true, channel: message.channel, ts: "12.1" };
+        },
         postEphemeral: ok,
         update: ok,
         delete: ok,
@@ -82,6 +88,7 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
         user,
         ts: `${Math.ceil(Date.now() / 1000) + 1}.0001`,
         text: "<@BOT> inspect",
+        thread_ts: input.thread,
         subtype: "file_share",
         files: [
           {

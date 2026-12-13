@@ -63,7 +63,8 @@ import { useJevModels } from "./harness/jev.js";
 import { defaultModelsJsonPath, MikanModels } from "./harness/models.js";
 import { RunEventHub } from "./harness/run-events.js";
 import { readEnv } from "./env-manifest.js";
-import { ensureDirExists } from "./file-guards.js";
+import { atomicWritePrivateFile, ensureDirExists } from "./file-guards.js";
+import { doctor, issuerReadinessRecorder, issuerRefusal } from "./cli/doctor.js";
 import { packageVersion } from "./package-version.js";
 import { SandboxError } from "./sandbox/utils.js";
 import { validateSandbox } from "./sandbox/registry.js";
@@ -119,6 +120,7 @@ import {
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
+import { publicReadTools } from "./runtime/public-read.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
@@ -311,6 +313,10 @@ try {
   handleStartupError(error);
 }
 
+if (plan.mode === "doctor") {
+  console.log(doctor(plan.stateDir));
+  process.exit(0);
+}
 if (plan.mode === "slack") {
   process.exit(await runSlackCommand(plan.slackArgs ?? []));
 }
@@ -534,7 +540,9 @@ const sessionViewTokenStore = new InMemorySessionViewTokenStore(hostLinks.issue,
 );
 const desktopTokenStore = new InMemoryDesktopTokenStore(hostLinks.issue);
 const desktop = provisioner ? new OfficeDesktop(provisioner) : undefined;
-const sandboxLaunch = new ActorExecutionResolver(provisioner);
+const sandboxLaunch = new ActorExecutionResolver(provisioner, (...args) =>
+  journal.recordComputerReadiness(...args),
+);
 const openDesktop = desktop
   ? desktopTokenStore.bindLaunch(
       (target: Parameters<typeof sandboxLaunch.prepare>[0]) => sandboxLaunch.prepare(target),
@@ -664,14 +672,24 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
+const { tool: publicRead, connect: connectPublicReads } =
+  publicReadTools(personalToolInvocations());
 const personalSelections = personalActionKernel(
   journal,
   personalToolInvocations(),
   provisioner.projectedJobs.bind(provisioner),
+  publicRead,
 );
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
+const recordIssuerReadiness = issuerReadinessRecorder((record) =>
+  atomicWritePrivateFile(join(stateDir, "issuer-readiness.json"), record),
+);
+function reportIssuerStatus(status: "configured" | "verified" | "stopped") {
+  const { persisted, message } = recordIssuerReadiness(status);
+  if (!persisted) log.logWarning(message);
+}
 const PERSONAL_VAULT_POLL_MS = 5_000;
 
 function signingKey(root: string): Uint8Array {
@@ -690,13 +708,11 @@ async function startPersonalVault(): Promise<void> {
   const adminToken = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
   const pageOrigin = portalBaseUrl();
   if (!endpoint || !adminToken || !pageOrigin) {
-    log.logWarning(
-      "Personal accounts are unavailable",
-      "set OPENCONNECTOR_ENDPOINT, OPENCONNECTOR_ADMIN_TOKEN and a link URL to enable them",
-    );
+    log.logWarning(recordIssuerReadiness("configuration").message);
     return;
   }
   try {
+    reportIssuerStatus("configured");
     const root = join(realpathSync(stateDir), "personal-vault");
     const issuerIdentity = verifyIssuerPin(
       root,
@@ -704,6 +720,11 @@ async function startPersonalVault(): Promise<void> {
       launcherObservation(readEnv("OPENCONNECTOR_PREFLIGHT_FD")),
     );
     personalVaultFiles = bindOwnedFiles(root, [
+      {
+        ref: "public-mint-intents.json",
+        modes: ["read", "writeAtomic"],
+        maxBytes: 4194304,
+      },
       {
         ref: "open-connector-mint-intents.json",
         modes: ["read", "writeAtomic"],
@@ -718,6 +739,8 @@ async function startPersonalVault(): Promise<void> {
       adminToken,
       stateDir: root,
       journalFiles: personalVaultFiles.files,
+      publicJournalFiles: personalVaultFiles.files,
+      connectPublicReads,
       signingKey: signingKey(root),
       pageOrigin,
       clock: () => Date.now(),
@@ -728,6 +751,12 @@ async function startPersonalVault(): Promise<void> {
       readEffectGeneration: personalSelections.readEffectGeneration,
       claimEffect: personalSelections.claimEffect,
     });
+    reportIssuerStatus("verified");
+    personalVault.fence.addEventListener(
+      "abort",
+      () => log.logWarning(recordIssuerReadiness("fenced").message),
+      { once: true },
+    );
     personalVaultPoll = setInterval(() => {
       void personalVault
         ?.poll()
@@ -740,14 +769,17 @@ async function startPersonalVault(): Promise<void> {
     enrollment.unavailable();
     personalVaultFiles?.close();
     personalVaultFiles = undefined;
-    log.logWarning("Personal accounts are unavailable", errorMessage(error));
+    log.logWarning(recordIssuerReadiness(issuerRefusal(error)).message);
   }
 }
 
 async function closePersonalVault(): Promise<void> {
   if (personalVaultPoll) clearInterval(personalVaultPoll);
   enrollment.unavailable();
-  await personalVault?.close();
+  if (personalVault) {
+    await personalVault.close();
+    reportIssuerStatus("stopped");
+  }
   personalVault = undefined;
   personalVaultFiles?.close();
   personalVaultFiles = undefined;
@@ -792,6 +824,15 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
     },
     attachBytes: journal.attachBytes,
     retireEngine: journal.retireEngine,
+    publicRead: (workId, current, storage, key) =>
+      publicRead({
+        workId,
+        current,
+        matches: async (instance, conversation) => {
+          const r = await SessionStore.engineRegistration(storage, key);
+          return r?.instance === instance && r.conversation === conversation;
+        },
+      }),
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),

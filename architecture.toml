@@ -824,6 +824,17 @@ witness = "Main-only bootstrap: `mountPersonalVault(…)` → `mountInvocations`
 tests = ["src/test/vault-personal-kernel.test.ts", "src/test/vault-enrollment-page.test.ts"]
 
 [[concepts]]
+id = "sandbox-provisioning-failure"
+name = "Computer provisioning failure"
+owner = "sandbox"
+meaning = "Sandbox classifies a provisioning refusal. Run may recognize that class and use its fixed notice only for the failed admitted work, via Run’s already-bound destination. The error is not authority to select or retarget a recipient, claim work, retry provisioning, inspect the cause, or publish engine diagnostics."
+contract = ["src/sandbox/provisioning-failure.ts#ComputerProvisioningFailure"]
+consumers = ["run"]
+approval = "manager-provisional, owner review pending"
+witness = "src/sandbox/workspace-launch.ts produces the failure; src/runtime/conversation-runtime.ts preserves it; src/runtime/public-occurrence.ts, src/runtime/turn-start-error.ts and src/runtime/reply-outbox.ts classify or emit fixed guidance."
+tests = ["src/test/public-occurrence.test.ts", "src/test/execution-resolver.test.ts"]
+
+[[concepts]]
 id = "sandbox-personal-space"
 name = "personalSpace"
 owner = "sandbox"

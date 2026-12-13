@@ -95,6 +95,16 @@ function fixture() {
 }
 
 describe("OC ownership proof, downstream of verified DM enrollment", () => {
+  it("refuses enrollment in the reserved public scope before contacting the issuer", () => {
+    const f = fixture();
+    const journal = f.open();
+    try {
+      expect(() => journal.bind({ ...f.original, ownerScope: "pub2:" + "a".repeat(64) })).toThrow();
+      expect(f.calls).toEqual([]);
+    } finally {
+      journal.close();
+    }
+  });
   it("uses only the server request bound to this intent, never a connection ID from a callback", async () => {
     const f = fixture();
     const journal = f.open();

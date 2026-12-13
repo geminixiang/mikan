@@ -57,7 +57,9 @@ describe("ActorExecutionResolver image mode", () => {
             address: createOfficeAddress("slack", "D123"),
           });
           const ran = await decision.env.exec("pwd", undefined, BACKGROUND_CONTEXT);
-          expect(ran.ok ? "ran" : ran.error.message).toContain("provisioning stops the call");
+          expect(ran.ok ? "ran" : ran.error.message).toBe(
+            "This conversation's computer needs maintenance by the operator before it can run. The operator has been notified.",
+          );
 
           expect(provision.mock.calls[0]?.[1]?.projection).toBe(projection);
           expect(provision).toHaveBeenCalledWith(D123_OFFICE, {

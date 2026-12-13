@@ -2,14 +2,22 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { canonicalActionInput } from "./personal-action-input.js";
 import { pinnedActionInputs } from "./pinned-action-inputs.js";
 import { randomBytes } from "node:crypto";
-import type { LiveReceiptOptions, ReceiptRun, ReceiptInput } from "./types.js";
+import type {
+  CurrentEngineInvocation,
+  PersonalInvocation,
+  LiveReceiptOptions,
+  ReceiptRun,
+  ReceiptInput,
+} from "./types.js";
 import type { Person } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
 
 type Journal = ReturnType<typeof startTurnJournal>;
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 
+import type { publicReadTools } from "./public-read.js";
 interface ActiveReceipt {
+  ownMessage?: boolean;
   work: Work;
   journal: Journal;
   cleanup: Set<() => Promise<void>>;
@@ -28,15 +36,6 @@ const computerAdmissions = new WeakMap<
 export function verifiedComputerAdmission(journal: Journal, projection: object) {
   const item = computerAdmissions.get(projection);
   return item?.journal === journal ? item.admission : undefined;
-}
-interface CurrentEngineInvocation {
-  onInvocationEnd(close: () => Promise<void>): void;
-  currentOccurrence(): object | undefined;
-  proof(
-    signal?: AbortSignal,
-  ): Promise<
-    { occurrence: object; workId: string; instance: string; conversation: number } | undefined
-  >;
 }
 function untilAbort<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
   let abort!: () => void;
@@ -172,10 +171,6 @@ interface SelectedActions {
       reason?: "blocked" | "stale" | "invalid";
     }>;
   }[];
-}
-export interface PersonalInvocation extends CurrentEngineInvocation {
-  currentTask(): number | undefined;
-  wrap(tool: ToolRegistration): ToolRegistration;
 }
 function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegistration[] {
   const send = run.issueButton;
@@ -375,6 +370,7 @@ export function personalActionKernel(
   journal: Journal,
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
+  publicRead?: ReturnType<typeof publicReadTools>["tool"],
 ) {
   const selections = privateReceiptSelections<SelectedActions>(journal, engine);
   const effects = new WeakMap<object, PersonalEffect>();
@@ -386,6 +382,9 @@ export function personalActionKernel(
       if (!admission || admission.journal !== journal || !run.current()) return [];
       return Object.freeze(
         ownerButtonTool(run, engine).concat(
+          admission.ownMessage && publicRead
+            ? [publicRead({ workId: run.workId, current: run.current, matches: run.engineMatches })]
+            : [],
           registeredWorkTools(run, admission.work, engine, openJobs),
           Object.entries(pinnedActionInputs).map(([id, parameters]) =>
             engine.wrap({
@@ -467,6 +466,7 @@ export function personalActionKernel(
 }
 
 interface AdmittedReceipt {
+  ownMessage?: boolean;
   native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
   journal: Journal;
   work: Work;
@@ -479,6 +479,7 @@ interface AdmittedReceipt {
   consume: LiveReceiptOptions<unknown, unknown>["consume"];
 }
 async function consumeReceipt({
+  ownMessage,
   native,
   journal,
   work,
@@ -558,7 +559,7 @@ async function consumeReceipt({
       engineMatches: work.engineMatches,
     });
     const cleanup = new Set<() => Promise<void>>();
-    if (!work.anchor.fileInputOnly) issued.set(run, { journal, work, cleanup });
+    if (!work.anchor.fileInputOnly) issued.set(run, { journal, work, cleanup, ownMessage });
     try {
       return await consume(input, run);
     } finally {
@@ -745,6 +746,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       enqueueReceipt({
         ...admission,
         ...batch,
+        ownMessage: receipt.origin === "own_message",
         owner,
         sendButton: delivery.replyWithButton,
         reply,

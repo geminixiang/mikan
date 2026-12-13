@@ -1,3 +1,4 @@
+import { publicStorySchemas } from "../../../vault/public-story-schemas.js";
 import { createHash } from "node:crypto";
 import { bindOwnedFiles } from "../../../infrastructure/owned-files.js";
 import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
@@ -13,6 +14,11 @@ function fixtureStateDir(): string {
 
 export function fixtureJournalFiles(dir = fixtureStateDir()) {
   const pin = bindOwnedFiles(realpathSync(dir), [
+    {
+      ref: "public-mint-intents.json",
+      modes: ["read", "writeAtomic"],
+      maxBytes: 4 * 1024 * 1024,
+    },
     {
       ref: "open-connector-mint-intents.json",
       modes: ["read", "writeAtomic"],
@@ -115,6 +121,21 @@ export function openConnectorFixture(
       return new Response(null, { status: settings.independentAuth || tokens.size ? 401 : 200 });
     if (pathname.startsWith("/api/")) {
       if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
+      if (pathname === "/api/providers/hackernews")
+        return Response.json({
+          service: "hackernews",
+          authTypes: ["no_auth"],
+          actions: [
+            {
+              ...publicStorySchemas,
+              id: "hackernews.get_top_stories",
+              service: "hackernews",
+              operationType: "read",
+              requiredScopes: [],
+              providerPermissions: [],
+            },
+          ],
+        });
       if (pathname === "/api/connections" && request.method === "GET") return Response.json([]);
       if (pathname === "/api/runtime-tokens" && request.method === "POST") {
         return Response.json(mint((await request.json()) as Policy), { status: 201 });
@@ -167,6 +188,25 @@ export function openConnectorFixture(
       });
     }
     const deny = (code: string) => payload({ ok: false, error: { code } });
+    if (
+      actionId === "hackernews.get_top_stories" &&
+      rpc.params.name === "execute_action" &&
+      connectionName === "default" &&
+      policy?.allowedActions?.includes(actionId) &&
+      policy.allowedConnections?.includes("hackernews:default")
+    )
+      return payload({
+        ok: true,
+        connection: {
+          service: "hackernews",
+          id: "hackernews:default",
+          connectionName: "default",
+          default: true,
+          authType: "no_auth",
+          profile: { accountId: "hackernews:public", grantedScopes: [] },
+        },
+        data: { story_ids: [123, 456], count: 2 },
+      });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
     if (
       !["example.read", "example.write", "sentry.list_organization_integrations"].includes(actionId)
