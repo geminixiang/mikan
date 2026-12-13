@@ -935,6 +935,7 @@ export async function mountPersonalVault(options: Options) {
   mountInvocations(kernel);
   return Object.freeze({
     githubOwnerFor: computers.ownerFor,
+    fence: deployment.fence,
     handlePage: pages.handle,
     poll: pollEnrollments(kernel),
     async close() {

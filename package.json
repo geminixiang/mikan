@@ -22,6 +22,8 @@
   "files": [
     "dist",
     "docs/testing/unattributed-connection.md",
+    "docs/testing/issuer-startup.md",
+    "scripts/with-issuer-observation.sh",
     "CHANGELOG.md"
   ],
   "type": "module",

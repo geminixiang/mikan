@@ -11,6 +11,9 @@ afterEach(() => {
 });
 
 describe("resolveBoot", () => {
+  test("routes doctor without starting a daemon in a directory called doctor", () => {
+    expect(resolveBoot(["doctor"]).mode).toBe("doctor");
+  });
   test("no args: run mode with all defaults", () => {
     expect(resolveBoot([])).toMatchObject({
       mode: "run",

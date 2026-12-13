@@ -63,7 +63,8 @@ import { useJevModels } from "./harness/jev.js";
 import { defaultModelsJsonPath, MikanModels } from "./harness/models.js";
 import { RunEventHub } from "./harness/run-events.js";
 import { readEnv } from "./env-manifest.js";
-import { ensureDirExists } from "./file-guards.js";
+import { atomicWritePrivateFile, ensureDirExists } from "./file-guards.js";
+import { doctor, issuerReadinessRecorder, issuerRefusal } from "./cli/doctor.js";
 import { packageVersion } from "./package-version.js";
 import { SandboxError } from "./sandbox/utils.js";
 import { validateSandbox } from "./sandbox/registry.js";
@@ -311,6 +312,10 @@ try {
   handleStartupError(error);
 }
 
+if (plan.mode === "doctor") {
+  console.log(doctor(plan.stateDir));
+  process.exit(0);
+}
 if (plan.mode === "slack") {
   process.exit(await runSlackCommand(plan.slackArgs ?? []));
 }
@@ -674,6 +679,9 @@ const personalSelections = personalActionKernel(
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
+const recordIssuerReadiness = issuerReadinessRecorder((record) =>
+  atomicWritePrivateFile(join(stateDir, "issuer-readiness.json"), record),
+);
 const PERSONAL_VAULT_POLL_MS = 5_000;
 
 function signingKey(root: string): Uint8Array {
@@ -692,13 +700,11 @@ async function startPersonalVault(): Promise<void> {
   const adminToken = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
   const pageOrigin = portalBaseUrl();
   if (!endpoint || !adminToken || !pageOrigin) {
-    log.logWarning(
-      "Personal accounts are unavailable",
-      "set OPENCONNECTOR_ENDPOINT, OPENCONNECTOR_ADMIN_TOKEN and a link URL to enable them",
-    );
+    log.logWarning(recordIssuerReadiness("configuration"));
     return;
   }
   try {
+    recordIssuerReadiness("configured");
     const root = join(realpathSync(stateDir), "personal-vault");
     const issuerIdentity = verifyIssuerPin(
       root,
@@ -730,6 +736,12 @@ async function startPersonalVault(): Promise<void> {
       readEffectGeneration: personalSelections.readEffectGeneration,
       claimEffect: personalSelections.claimEffect,
     });
+    recordIssuerReadiness("verified");
+    personalVault.fence.addEventListener(
+      "abort",
+      () => log.logWarning(recordIssuerReadiness("fenced")),
+      { once: true },
+    );
     personalVaultPoll = setInterval(() => {
       void personalVault
         ?.poll()
@@ -742,13 +754,14 @@ async function startPersonalVault(): Promise<void> {
     enrollment.unavailable();
     personalVaultFiles?.close();
     personalVaultFiles = undefined;
-    log.logWarning("Personal accounts are unavailable", errorMessage(error));
+    log.logWarning(recordIssuerReadiness(issuerRefusal(error)));
   }
 }
 
 async function closePersonalVault(): Promise<void> {
   if (personalVaultPoll) clearInterval(personalVaultPoll);
   enrollment.unavailable();
+  if (personalVault) recordIssuerReadiness("stopped");
   await personalVault?.close();
   personalVault = undefined;
   personalVaultFiles?.close();
