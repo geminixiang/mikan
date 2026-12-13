@@ -3,7 +3,6 @@ import { expect, test, vi } from "vitest";
 import {
   bindOpenConnector,
   prepareOpenConnector,
-  retireLegacyOpenConnectorTokens,
   type ConnectorGrant,
 } from "../vault/connector-binding/transport.js";
 import {
@@ -427,28 +426,6 @@ test("runtime/admin authorization never appears in the handle, MCP output or err
   expect(
     await rawAction(oc.fetch, bearer(), { actionId: "example.read", connectionName: ownerA.alias }),
   ).toBe(401);
-});
-
-test("offline cutover revokes historical broad Mikan tokens without touching other deployments' tokens", async () => {
-  const { config, oc } = await setup();
-  const old = oc.mint({ name: "mikan:slack:T1:C2" }).token;
-  const oldGithub = oc.mint({
-    name: "mikan:github:GH_acme_widgets_42",
-    allowedConnections: [],
-  }).token;
-  // Another 1.8 installation on this issuer uses the same legacy naming convention.
-  const other = oc.mint({ name: "mikan:github:GH_example_other_7" }).token;
-  const request = { actionId: "example.read", connectionName: ownerB.alias };
-  await expect(rawAction(oc.fetch, old, request)).resolves.toMatchObject({
-    data: { principal: "bob" },
-  });
-  const revoked = await retireLegacyOpenConnectorTokens(config);
-  await expect(rawAction(oc.fetch, old, request)).resolves.toBe(401);
-  await expect(rawAction(oc.fetch, oldGithub, request)).resolves.toBe(401);
-  await expect(rawAction(oc.fetch, other, request)).resolves.toMatchObject({
-    data: { principal: "bob" },
-  });
-  expect(revoked).toBe(2);
 });
 
 test("contradictory MCP status never acknowledges success", async () => {

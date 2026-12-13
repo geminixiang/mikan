@@ -66,7 +66,6 @@ export class OpenConnectorDenied extends Error {
 }
 
 const EXACT_ACTION_ID = /^[^\s.*]+\.[^\s*]+$/;
-const LEGACY_TOKEN_NAME = /^(?:mikan:slack:[^:]+:|mikan:github:)\S/;
 const deploymentBrand = Symbol("OpenConnector deployment");
 type StoredConnection = Parameters<
   NonNullable<PrepareOpenConnectorOptions["ownsStoredConnection"]>
@@ -424,7 +423,6 @@ async function tokenInventory(endpoint: Endpoint, signal?: AbortSignal) {
       record: { ...token, lastUsedAt: undefined },
       id: token.id,
       name: token.name,
-      broad: !token.allowedConnections.length,
     };
   });
 }
@@ -1206,13 +1204,4 @@ export async function bindOpenConnector(
     executeClaimed: call,
     revoke,
   });
-}
-
-export async function retireLegacyOpenConnectorTokens(options: ConnectorEndpoint): Promise<number> {
-  const endpoint = connectorEndpoint(options);
-  const tokens = (await tokenInventory(endpoint)).filter(
-    (token) => LEGACY_TOKEN_NAME.test(token.name) && token.broad,
-  );
-  for (const token of tokens) await revokeToken(endpoint, token.id);
-  return tokens.length;
 }
