@@ -8,7 +8,11 @@ import { createWorkspace } from "./workspace-fixture.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 
-export function receiptProbe(dir: string, issueButton = false) {
+export function receiptProbe(
+  dir: string,
+  issueButton = false,
+  bindings?: Parameters<typeof startTurnJournal>[4],
+) {
   let native: NativeSource | undefined;
   const workspace = createWorkspace({
     root: join(dir, "probe-workspace"),
@@ -20,6 +24,8 @@ export function receiptProbe(dir: string, issueButton = false) {
     join(dir, "probe.sqlite"),
     snapshots.officeRecords,
     (h: Parameters<NativeSource["evidence"]>[0]) => native?.evidence(h),
+    undefined,
+    bindings,
   );
   onTestFinished(() => journal.close());
   const commits: (() => Promise<void>)[] = [];
@@ -52,5 +58,5 @@ export function receiptProbe(dir: string, issueButton = false) {
       },
     });
   };
-  return { connect, commits, runs };
+  return { connect, commits, runs, close: journal.close };
 }

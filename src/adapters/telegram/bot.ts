@@ -429,11 +429,7 @@ export class TelegramMessagingBot implements MessagingBot {
               ],
             },
           });
-          if (
-            String(posted.chat.id) !== chatId ||
-            !Number.isSafeInteger(posted.message_id) ||
-            posted.message_id <= 0
-          )
+          if (!isPrivateReplyReceipt(posted, Number(chatId), topic))
             throw new Error("Telegram did not confirm the owner button");
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
@@ -666,6 +662,8 @@ export class TelegramMessagingBot implements MessagingBot {
     )
       return;
     const { signal } = this.lifetime;
+    const topic = msg.is_topic_message ? msg.message_thread_id : undefined;
+    if (msg.is_topic_message && (!Number.isSafeInteger(topic) || !topic || topic < 0)) return;
     const channel = String(msg.chat.id),
       message = String(msg.message_id);
     await this.#capture(
@@ -681,15 +679,16 @@ export class TelegramMessagingBot implements MessagingBot {
       },
       {
         text: "",
-        thread: null,
+        thread: topic === undefined ? null : `topic-${topic}`,
         materialize: async () => [],
         ephemeral,
         reply: async (text, confirm) => {
           signal.throwIfAborted();
           const sent = await this.client.api.sendMessage(channel, text, {
+            ...(topic !== undefined ? { message_thread_id: topic } : {}),
             reply_parameters: { message_id: msg.message_id },
           });
-          if (isPrivateReplyReceipt(sent, Number(channel), undefined))
+          if (isPrivateReplyReceipt(sent, Number(channel), topic))
             confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       },

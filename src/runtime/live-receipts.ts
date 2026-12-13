@@ -654,7 +654,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       return;
     if (receipt.origin === "owner_action") {
       if (!receipt.click || !recoveryFor) return;
-      const work = journal.consumeButton(actual);
+      const work = journal.consumeButton(actual, delivery.thread);
       if (work === "unavailable") return delivery.ephemeral?.(STALE_BUTTON_HINT);
       if (!work) return;
       const owner = causeOwner(recoveryFor(work.record).restoreCause());

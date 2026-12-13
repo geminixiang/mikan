@@ -1035,7 +1035,7 @@ function buttonClaims<H>({
   readNativeClick,
 }: FireContext & { readNativeClick?: ReadNativeClick<H> }) {
   return {
-    consumeButton(handle: H) {
+    consumeButton(handle: H, callbackThread: string | null) {
       if (isClosed() || !handle || typeof handle !== "object") return undefined;
       const facts = readNativeClick?.(handle);
       if (
@@ -1066,6 +1066,8 @@ function buttonClaims<H>({
         if (
           !Value.Check(anchorSchema, a) ||
           a.platform !== actual.platform ||
+          (a.platform === "telegram" &&
+            (a.replyThreadId?.startsWith("topic-") ? a.replyThreadId : null) !== callbackThread) ||
           a.installation !== actual.installation ||
           a.privateOfficeId !== actual.office ||
           a.ownerUserId !== actual.user ||

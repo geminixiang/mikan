@@ -445,6 +445,174 @@ describe("TelegramMessagingBot verified intake", () => {
       await bot.stop();
     }
   });
+  test("only the registered topic can consume an owner button and receive its live reply", async () => {
+    const probe = receiptProbe(workingDir, true);
+    const chat = privateChat(42);
+    const msg = makeMessage({ chat, is_topic_message: true, message_thread_id: 7 });
+    const send = vi.fn().mockResolvedValue({ ...msg, message_id: 500 });
+    const { client, bot } = await startBot(
+      makeHandler(),
+      createWorkspace({ root: workingDir, stateDir: workingDir }),
+      {
+        sendMessage: send,
+        answerCallbackQuery: vi.fn().mockResolvedValue(true),
+      },
+      { connect: probe.connect, observed: () => {} },
+    );
+    try {
+      await client.deliverMessage(msg);
+      await probe.commits.shift()!();
+      const tap = tapOn(chat, send.mock.calls[0]![2].reply_markup, 0, msg.from!);
+      await client.deliverCallbackQuery(tap);
+      const inTopic = (topic: number) => ({
+        ...tap,
+        id: `tap-${topic}`,
+        message: { ...msg, message_id: 500, message_thread_id: topic },
+      });
+      await client.deliverCallbackQuery(inTopic(8));
+      expect(probe.commits).toHaveLength(0);
+      await client.deliverCallbackQuery(inTopic(7));
+      expect(probe.commits).toHaveLength(1);
+      await probe.commits.shift()!();
+      expect(send).toHaveBeenLastCalledWith("42", "approve", {
+        message_thread_id: 7,
+        reply_parameters: { message_id: 500 },
+      });
+      await client.deliverCallbackQuery({ ...inTopic(7), id: "another-click" });
+      expect(probe.commits).toHaveLength(0);
+      expect(probe.runs).toEqual(["hello", "approve"]);
+    } finally {
+      await bot.stop();
+    }
+  });
+
+  test.each([8, undefined])(
+    "an issuance receipt from topic %s cannot register a topic 7 button",
+    async (returnedTopic) => {
+      const probe = receiptProbe(workingDir, true);
+      const chat = privateChat(42),
+        msg = makeMessage({ chat, is_topic_message: true, message_thread_id: 7 });
+      const send = vi
+        .fn()
+        .mockResolvedValue({ ...msg, message_id: 500, message_thread_id: returnedTopic });
+      const { client, bot } = await startBot(
+        makeHandler(),
+        createWorkspace({ root: workingDir, stateDir: workingDir }),
+        { sendMessage: send, answerCallbackQuery: vi.fn().mockResolvedValue(true) },
+        { connect: probe.connect, observed: () => {} },
+      );
+      try {
+        await client.deliverMessage(msg);
+        await expect(probe.commits.shift()!()).rejects.toThrow(
+          "Telegram did not confirm the owner button",
+        );
+        const tap = tapOn(chat, send.mock.calls[0]![2].reply_markup, 0, msg.from!);
+        await client.deliverCallbackQuery({ ...tap, message: { ...msg, message_id: 500 } });
+        expect(probe.commits).toHaveLength(0);
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+
+  test("a planned button result recovers to its registered topic without running the action again", async () => {
+    const probe = receiptProbe(workingDir, true, { planPrivateReply: (_, text) => [text] });
+    const chat = privateChat(42),
+      msg = makeMessage({ chat, is_topic_message: true, message_thread_id: 7 });
+    const send = vi.fn().mockResolvedValue({ ...msg, message_id: 500 });
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+    const { client, bot } = await startBot(
+      makeHandler(),
+      workspace,
+      { sendMessage: send, answerCallbackQuery: vi.fn().mockResolvedValue(true) },
+      { connect: probe.connect, observed: () => {} },
+    );
+    try {
+      await client.deliverMessage(msg);
+      await probe.commits.shift()!();
+      const tap = tapOn(chat, send.mock.calls[0]![2].reply_markup, 0, msg.from!);
+      await client.deliverCallbackQuery({ ...tap, message: { ...msg, message_id: 500 } });
+      await probe.commits.shift()!();
+      expect(probe.runs).toEqual(["hello", "approve"]);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      await bot.stop();
+      probe.close();
+    }
+    const journal = startTurnJournal(join(workingDir, "probe.sqlite"), connectOfficeRecords);
+    try {
+      const restarted = await startBot(
+        makeHandler(),
+        workspace,
+        { sendMessage: send, getChat: vi.fn().mockResolvedValue(chat) },
+        {
+          observed: () => {},
+          connect: async (source) => {
+            source.install(async () => {
+              throw Error("unexpected work");
+            });
+            const outbox = journal.connectOutbox(source.recovery);
+            await outbox.retry();
+            await outbox.retry();
+          },
+        },
+      );
+      try {
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send).toHaveBeenLastCalledWith(42, "approve", {
+          message_thread_id: 7,
+          reply_parameters: { message_id: 100 },
+        });
+      } finally {
+        await restarted.bot.stop();
+      }
+    } finally {
+      journal.close();
+    }
+  });
+
+  test.each([7, 8, undefined])("owner button reply receipt in topic %s", async (returnedTopic) => {
+    const chat = privateChat(42),
+      msg = makeMessage({ chat, is_topic_message: true, message_thread_id: 7 });
+    const send = vi
+      .fn()
+      .mockResolvedValue({ chat, message_id: 501, message_thread_id: returnedTopic });
+    const confirm = vi.fn();
+    const { client, bot } = await startBot(
+      makeHandler(),
+      createWorkspace({ root: workingDir, stateDir: workingDir }),
+      {
+        sendMessage: send,
+        answerCallbackQuery: vi.fn().mockResolvedValue(true),
+      },
+      {
+        observed: () => {},
+        connect: (source) =>
+          source.install(async (actual) => {
+            await source.delivery(actual)!.reply("result", confirm);
+          }),
+      },
+    );
+    try {
+      const keyboard = {
+        inline_keyboard: [[{ text: "approve", callback_data: `mikan:approve:${"a".repeat(32)}` }]],
+      };
+      await client.deliverCallbackQuery({
+        ...tapOn(chat, keyboard, 0, msg.from!),
+        message: { ...msg, message_id: 500 },
+      });
+      expect(send).toHaveBeenCalledExactlyOnceWith("42", "result", {
+        message_thread_id: 7,
+        reply_parameters: { message_id: 500 },
+      });
+      expect(confirm.mock.calls).toEqual(
+        returnedTopic === 7 ? [[{ channel: "42", message: "501" }]] : [],
+      );
+    } finally {
+      await bot.stop();
+    }
+  });
+
   test("the sender's own private chat is an admitted personal cause", async () => {
     expect(await admitted(makeMessage({ chat: privateChat(42) }))).toBe(true);
   });
