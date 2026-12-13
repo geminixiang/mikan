@@ -4,7 +4,7 @@ import type { WorkSignal, PrivateStream, NativeDisplay } from "../types.js";
 import type { NativeDelivery, NativeRecovery } from "../types.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton } from "../owner-button.js";
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
-import type { WebClient } from "@slack/web-api";
+import { WebAPIPlatformError, type ChatPostMessageResponse, type WebClient } from "@slack/web-api";
 import type {
   SlackSocketConnection,
   SlackSocketEventArgs,
@@ -42,6 +42,7 @@ interface SlackReceiptTransport {
   socket: Pick<SlackSocketConnection, "on">;
   web: {
     files?: SlackWebApi["files"];
+    postOnce?: SlackWebApi["chat"]["postMessage"];
     auth: SlackWebApi["auth"];
     users: Pick<WebClient["users"], "info">;
     conversations: Pick<SlackWebApi["conversations"], "info">;
@@ -95,13 +96,28 @@ function slackReply(
   active?: () => boolean | undefined,
   renderReply?: SlackReceiptTransport["renderReply"],
 ): NativeDelivery["reply"] {
-  return async (text, confirm) => {
+  return async (text, confirm, refused) => {
     if (active?.() === false) throw Error("Slack installation retired");
-    const sent = await web.chat.postMessage({
+    const payload = {
       channel,
       thread_ts: thread ?? undefined,
       ...(renderReply ? renderReply(text) : { text }),
-    });
+    };
+    const sent: ChatPostMessageResponse =
+      refused && web.postOnce
+        ? await web.postOnce(payload).catch((error: unknown) => {
+            if (error instanceof WebAPIPlatformError && error.data.ok === false) return error.data;
+            throw error;
+          })
+        : await web.chat.postMessage(payload);
+    if (
+      refused &&
+      sent.ok === false &&
+      !sent.ts &&
+      !sent.message &&
+      (sent.error === "not_in_channel" || sent.error === "channel_not_found")
+    )
+      return refused();
     if (!sent.ok || sent.channel !== channel || !sent.ts)
       throw new Error("Slack did not confirm the reply in this channel");
     confirm?.({ channel, message: sent.ts });

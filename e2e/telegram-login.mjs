@@ -8,9 +8,19 @@ registerHooks({
 });
 
 export const InputFile = Blob;
-export class Bot {
+export class GrammyError extends Error {}
+export class Api {
   answered = new Set();
+  sendMessage = async (chat, text) => {
+    console.log("DM reply:", chat, text);
+    if (String(text).includes("First answer")) this.answered.add(String(chat));
+    if (this.answered.size === 2) process.kill(process.pid, "SIGTERM");
+    return { message_id: 3, chat: { id: Number(chat), type: "private" } };
+  };
+}
+export class Bot {
   api = {
+    ...new Api(),
     getMe: async () => ({ id: 42, username: "example_bot" }),
     setMyCommands: async () => true,
     getChat: async (id) => ({ id: Number(id), type: "private" }),
@@ -18,12 +28,6 @@ export class Bot {
     setMessageReaction: async () => true,
     editMessageText: async (chat, id, text) => this.api.sendMessage(chat, text),
     sendRichMessage: async (chat, text) => this.api.sendMessage(chat, JSON.stringify(text)),
-    sendMessage: async (chat, text) => {
-      console.log("DM reply:", chat, text);
-      if (String(text).includes("First answer")) this.answered.add(String(chat));
-      if (this.answered.size === 2) process.kill(process.pid, "SIGTERM");
-      return { message_id: 3, chat: { id: Number(chat), type: "private" } };
-    },
   };
   command() {}
   catch() {}

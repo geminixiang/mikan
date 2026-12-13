@@ -11,9 +11,14 @@ import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
 import { MikanModels } from "../harness/models.js";
 import { createIdentity } from "../identity/index.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
+import { Bot } from "grammy";
+import { slackReceiptJournal } from "./workspace-fixture.js";
+import type { ConnectNativeSource, NativeRecovery } from "../adapters/types.js";
+import { SlackMessagingBot } from "../adapters/slack/bot.js";
+import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 
 test.each(["live", "recovered", "terminal failure", "missing model", "confirmed preview"] as const)(
-  "%s retries a confirmed edit but never replaces an uncertain post",
+  "%s delivery retries without leaving execution current",
   async (mode) => {
     const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
       path = join(root, "journal.db");
@@ -81,7 +86,7 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
               });
               seen.push(isCurrent());
               if (mode !== "confirmed preview" && sent.length === 1)
-                return { ok: false, error: "private-transport-canary" };
+                return { ok: false, error: "not_in_channel" };
               return { ok: true, channel: msg.channel, ts: "confirmed" };
             },
           },
@@ -176,13 +181,156 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
     journals.at(-1)!.close();
     const retry = await boot();
     await retry.ready;
-    expect(sent).toEqual([{ channel: "D", thread_ts: "1", text }]);
-    expect(seen).toEqual([false]);
+    expect(sent).toEqual(Array.from({ length: 2 }, () => ({ channel: "D", thread_ts: "1", text })));
+    expect(seen).toEqual([false, false]);
     expect(consume.mock.calls).toEqual([[mode === "recovered"]]);
     retry.journal.close();
     const last = await boot();
     await last.ready;
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
     expect(consume).toHaveBeenCalledTimes(1);
   },
 );
+
+for (const platform of ["slack", "telegram"] as const) {
+  const extra = platform === "telegram" ? ["transformed", "redirects allowed"] : [];
+  test.each(["refusal", "lost then denied", "transport 403", "server error", "timeout", ...extra])(
+    platform + " private recovery: %s",
+    async (mode) => {
+      const root = mkdtempSync(join(tmpdir(), "private-recovery-"));
+      const path = join(root, "journal.db");
+      const slack = platform === "slack";
+      const installation = slack ? "T" : "999";
+      const office = slack ? "D" : "42";
+      const initial = startTurnJournal(path, connectOfficeRecords);
+      const work = initial.start({
+        platform,
+        installation,
+        privateOfficeId: office,
+        privatePeerId: slack ? "U" : office,
+        ownerUserId: slack ? "U" : office,
+        replyThreadId: null,
+        occurrenceId: "11",
+        encodedCause: "test",
+      })!;
+      work.registerJob("test");
+      work.settle();
+      initial.close();
+      let journal = startTurnJournal(path, connectOfficeRecords);
+      const db = new DatabaseSync(path, { readOnly: true });
+      const state = () =>
+        ["replies", "legacy_notice_attempts"].map(
+          (table) => db.prepare("SELECT count(*) n FROM " + table).get()?.n,
+        );
+      let posts = 0,
+        accepted = 0;
+      const response = (body: unknown, status = 200) => Response.json(body, { status });
+      const chat = { id: 42, type: "private" };
+      async function transport(input: unknown) {
+        const method = String(input).split("/").at(-1);
+        switch (method) {
+          case "auth.test":
+            return response({ ok: true, team_id: installation, user_id: "bot" });
+          case "users.list":
+            return response({ ok: true, members: [] });
+          case "conversations.list":
+            return response({ ok: true, channels: [] });
+          case "conversations.info":
+            return response({ ok: true, channel: { id: office, is_im: true, user: "U" } });
+          case "users.info":
+            return response({
+              ok: true,
+              user: { id: "U", team_id: installation, is_bot: false, is_app_user: false },
+            });
+          case "getMe":
+            return response({ ok: true, result: { id: 999 } });
+          case "getChat":
+            return response({ ok: true, result: chat });
+          case "setMyCommands":
+            return response({ ok: true, result: true });
+          case "chat.postMessage":
+          case "sendMessage":
+            break;
+          default:
+            throw Error("Unexpected API method");
+        }
+        posts++;
+        if (mode === "lost then denied" && posts === 1) {
+          accepted++;
+          throw Error("lost response");
+        }
+        if (mode === "timeout") throw new DOMException("Timed out", "TimeoutError");
+        if (mode === "transport 403")
+          throw Object.assign(Error("403 Forbidden"), { error_code: 403 });
+        if (mode === "server error")
+          return slack
+            ? response({ ok: false, error: "internal_error" })
+            : response({ ok: false, error_code: 500, description: "error" }, 500);
+        if (posts === 1 || mode === "lost then denied")
+          return slack
+            ? response({ ok: false, error: "channel_not_found" })
+            : response({ ok: false, error_code: 403, description: "Forbidden" }, 403);
+        accepted++;
+        return slack
+          ? response({ ok: true, channel: office, ts: "101.1" })
+          : response({ ok: true, result: { chat, message_id: 101 } });
+      }
+      let route: NativeRecovery | undefined;
+      const connectLive: ConnectNativeSource = (source) => {
+        route = source.recovery;
+        source.install(async () => {});
+      };
+      const handler = {
+        isRunning: vi.fn(),
+        getRunningSessions: vi.fn(),
+        handleEvent: vi.fn(),
+        handleStop: vi.fn(),
+        forceStop: vi.fn(),
+      };
+      const client = new Bot("1:fixture", {
+        client: {
+          fetch: vi.fn().mockImplementation(transport),
+          baseFetchConfig: { redirect: mode === "redirects allowed" ? "follow" : "error" },
+        },
+      });
+      if (mode === "transformed")
+        client.api.config.use((prev, method, payload, signal) => prev(method, payload, signal));
+      vi.spyOn(client, "start").mockResolvedValue();
+      vi.spyOn(client, "stop").mockResolvedValue();
+      const bot = slack
+        ? new SlackMessagingBot(handler, {
+            connectLive,
+            receiptJournal: slackReceiptJournal(root),
+            appToken: "fixture",
+            botToken: "fixture",
+            socket: { on: vi.fn(), start: async () => {}, disconnect: async () => {} },
+            fetch: transport,
+          })
+        : new TelegramMessagingBot(handler, { connectLive, client, token: "fixture" });
+      onTestFinished(async () => {
+        vi.useRealTimers();
+        await bot.stop();
+        db.close();
+        journal.close();
+        rmSync(root, { force: true, recursive: true });
+      });
+      await bot.start();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const box = journal.connectOutbox(route);
+      await box.retry();
+      expect(posts).toBe(1);
+      const refused = mode === "refusal";
+      expect(state()).toEqual([1, refused ? 0 : 1]);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(posts).toBe(refused ? 2 : 1);
+      expect(state()).toEqual(refused ? [0, 0] : [1, 1]);
+      await box.retry();
+      journal.close();
+      journal = startTurnJournal(path, connectOfficeRecords);
+      await journal.connectOutbox(route).retry();
+      expect(posts).toBe(refused ? 2 : 1);
+      expect(accepted).toBe(refused || mode === "lost then denied" ? 1 : 0);
+      expect(state()).toEqual(refused ? [0, 0] : [1, 1]);
+    },
+  );
+}

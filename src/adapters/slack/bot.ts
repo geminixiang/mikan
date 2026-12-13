@@ -258,7 +258,7 @@ export class SlackMessagingBot implements MessagingBot {
   private socketClient: SlackSocketConnection;
   private webClient: SlackWebApi;
   private readonly statusClient: WebClient;
-  private readonly uploadApi: SlackWebApi["files"];
+  private readonly singleAttemptClient: WebClient | undefined;
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
@@ -340,13 +340,13 @@ export class SlackMessagingBot implements MessagingBot {
       rejectRateLimitedCalls: true,
       fetch: config.fetch,
     });
-    this.uploadApi = config.webApi
-      ? config.webApi.files
+    this.singleAttemptClient = config.webApi
+      ? undefined
       : new WebClient(config.botToken, {
           retryConfig: { retries: 0 },
           rejectRateLimitedCalls: true,
           fetch: config.fetch,
-        }).files;
+        });
   }
 
   setEventScheduler(scheduler: EventScheduler): void {
@@ -999,7 +999,8 @@ export class SlackMessagingBot implements MessagingBot {
   }
   private receiptWeb(): Parameters<typeof listenSlackReceipts>[0]["web"] {
     return {
-      files: this.uploadApi,
+      files: this.singleAttemptClient?.files ?? this.webClient.files,
+      postOnce: this.singleAttemptClient?.chat.postMessage,
       auth: this.webClient.auth,
       users: {
         info: (args) =>

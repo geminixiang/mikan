@@ -58,7 +58,11 @@ export interface NativeDelivery {
   thread: string | null;
   hasAttachments?: boolean;
   materialize(): Promise<readonly { name: string; workspaceFile: string }[] | undefined>;
-  reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
+  reply(
+    text: string,
+    confirm?: (ref: { channel: string; message: string }) => void,
+    refused?: () => void,
+  ): Promise<void>;
 }
 export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
 export interface PrivateStream {

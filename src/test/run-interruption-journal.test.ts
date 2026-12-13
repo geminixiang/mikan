@@ -781,7 +781,7 @@ test.each([
     { text: "read", attachments: [{ name: "new.txt", workspaceFile: "attachments/new.txt" }] },
     expect.objectContaining({ occurrence: "fresh" }),
   );
-  expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function));
+  expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function), expect.any(Function));
 });
 
 test.each(["peer-a", "reassigned", "offline"])(
@@ -852,6 +852,7 @@ test.each(["peer-a", "reassigned", "offline"])(
     expect(reply).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("Do not repeat it until you've checked the provider state"),
       expect.any(Function),
+      expect.any(Function),
     );
   },
 );
@@ -912,6 +913,11 @@ test.each([
   "duplicate",
   "conflicting",
   "throw after confirm",
+  "refusal after confirm",
+  "refusal before confirm",
+  "double refusal",
+  "throw after refusal",
+  "late refusal",
   "late",
   "rollback",
 ])(
@@ -930,15 +936,31 @@ test.each([
         );
       const id = parent.replyId;
       let attempts = 0;
-      await journal.connectOutbox(undefined).send(id, async (_text, confirm) => {
+      await journal.connectOutbox(undefined).send(id, async (_text, confirm, refuse) => {
         attempts++;
         if (reason === "missing") return;
         if (reason === "late") journal.close();
+        if (reason === "late refusal") {
+          journal.close();
+          refuse?.();
+          return;
+        }
+        if (reason === "double refusal") {
+          refuse?.();
+          refuse?.();
+          return;
+        }
+        if (reason === "throw after refusal") {
+          refuse?.();
+          throw Error("lost");
+        }
+        if (reason === "refusal before confirm") refuse?.();
         const ref = {
           channel: reason === "wrong channel" ? "other" : receipt.privateOfficeId,
           message: reason === "blank" ? " " : "ack",
         };
         confirm?.(ref);
+        if (reason === "refusal after confirm") refuse?.();
         if (reason === "duplicate") confirm?.(ref);
         if (reason === "conflicting") confirm?.({ ...ref, message: "other" });
         if (reason === "throw after confirm") throw Error("lost");

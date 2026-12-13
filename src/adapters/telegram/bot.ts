@@ -1,5 +1,5 @@
 import { privateResponseParts, telegramTypingRefreshMs } from "../response-parts.js";
-import type { NativeRecovery, WorkSignal } from "../types.js";
+import type { NativeDelivery, NativeRecovery, WorkSignal } from "../types.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
@@ -7,7 +7,7 @@ import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
 import type { ConfirmChatReply } from "../types.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { Bot as GrammyMessagingBot, InputFile } from "grammy";
+import { Api, Bot as GrammyMessagingBot, GrammyError, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
 import type { MessagingEventHandler, MessagingInfo, MessagingBot } from "../../runtime/types.js";
 import type { ConversationKind } from "../../office/types.js";
@@ -51,6 +51,13 @@ function confirmedMessageId(chatId: number, sent: Pick<Message, "chat" | "messag
   if (sent.chat?.id !== chatId || !Number.isSafeInteger(sent.message_id) || sent.message_id <= 0)
     throw new Error("Telegram did not confirm a reply in this chat");
   return sent.message_id;
+}
+
+interface PrivateReplyTarget {
+  channel: string | number;
+  topic: number | undefined;
+  replyTo: number;
+  signal: AbortSignal;
 }
 
 function isPrivateReplyReceipt(sent: Message, chatId: number, topic: number | undefined) {
@@ -112,6 +119,7 @@ function withKeyboard<T extends object>(
 
 export class TelegramMessagingBot implements MessagingBot {
   private client: TelegramClient;
+  private readonly privateTextApi: TelegramClient["api"];
   private handler: MessagingEventHandler;
   private botToken: string;
   readonly #connect: TelegramMessagingBotOptions["connectLive"];
@@ -149,12 +157,51 @@ export class TelegramMessagingBot implements MessagingBot {
     this.botToken = options.token;
     this.#connect = options.connectLive;
     this.client = options.client ?? new GrammyMessagingBot(options.token);
+    this.privateTextApi =
+      options.client?.api ?? new Api(options.token, { baseFetchConfig: { redirect: "error" } });
     this.onPollingFailure =
       options.onPollingFailure ??
       ((error) => log.logWarning("Telegram polling error", error.message));
     this.client.catch((err) => {
       log.logWarning("Telegram error", errorMessage(err));
     });
+  }
+
+  private privateReply({
+    channel,
+    topic,
+    replyTo,
+    signal,
+  }: PrivateReplyTarget): NativeDelivery["reply"] {
+    return async (text, confirm, refused) => {
+      signal.throwIfAborted();
+      const api = refused ? this.privateTextApi : this.client.api;
+      const singleAttempt =
+        api instanceof Api &&
+        api.options?.baseFetchConfig?.redirect === "error" &&
+        !api.config.installedTransformers().length;
+      let sent: Message;
+      try {
+        sent = await api.sendMessage(channel, text, {
+          ...(topic !== undefined ? { message_thread_id: topic } : {}),
+          reply_parameters: { message_id: replyTo },
+        });
+      } catch (error) {
+        if (
+          refused &&
+          singleAttempt &&
+          error instanceof GrammyError &&
+          error.method === "sendMessage" &&
+          error.error_code === 403 &&
+          error.payload.chat_id === channel &&
+          error.payload.text === text
+        )
+          return refused();
+        throw error;
+      }
+      if (isPrivateReplyReceipt(sent, Number(channel), topic))
+        confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
+    };
   }
 
   private privateRoute(signal: AbortSignal): NonNullable<NativeRecovery["locate"]> {
@@ -170,15 +217,7 @@ export class TelegramMessagingBot implements MessagingBot {
         signal: (kind, active) => this.privateWorkSignal(chat.id, topic, occurrence, kind, active),
         editPreview: (message, text, buttons) =>
           this.editPrivatePreview(chat.id, topic, message, text, buttons),
-        reply: async (text, confirm) => {
-          signal.throwIfAborted();
-          const sent = await this.client.api.sendMessage(chat.id, text, {
-            ...(topic !== undefined ? { message_thread_id: topic } : {}),
-            reply_parameters: { message_id: Number(occurrence) },
-          });
-          if (isPrivateReplyReceipt(sent, chat.id, topic))
-            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
-        },
+        reply: this.privateReply({ channel: chat.id, topic, replyTo: Number(occurrence), signal }),
       };
     };
   }
@@ -436,12 +475,7 @@ export class TelegramMessagingBot implements MessagingBot {
             throw new Error("Telegram did not confirm the owner button");
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
-        reply: async (text, confirm) => {
-          signal.throwIfAborted();
-          const sent = await this.client.api.sendMessage(chatId, text, target);
-          if (isPrivateReplyReceipt(sent, Number(chatId), topic))
-            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
-        },
+        reply: this.privateReply({ channel: chatId, topic, replyTo: copy.message_id, signal }),
       },
     );
     return true;
@@ -685,15 +719,7 @@ export class TelegramMessagingBot implements MessagingBot {
         thread: topic === undefined ? null : `topic-${topic}`,
         materialize: async () => [],
         ephemeral,
-        reply: async (text, confirm) => {
-          signal.throwIfAborted();
-          const sent = await this.client.api.sendMessage(channel, text, {
-            ...(topic !== undefined ? { message_thread_id: topic } : {}),
-            reply_parameters: { message_id: msg.message_id },
-          });
-          if (isPrivateReplyReceipt(sent, Number(channel), topic))
-            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
-        },
+        reply: this.privateReply({ channel, topic, replyTo: msg.message_id, signal }),
       },
     );
   }

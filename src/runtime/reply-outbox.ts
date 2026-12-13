@@ -4,7 +4,7 @@ import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js"
 import type { DatabaseSync } from "node:sqlite";
 
 type Confirm = (ref: { channel: string; message: string }) => void;
-type Reply = (text: string, confirm?: Confirm) => Promise<void>;
+type Reply = (text: string, confirm?: Confirm, refused?: () => void) => Promise<void>;
 import { replyText } from "./recovery-notices.js";
 import { deliveryOrder } from "./delivery-order.js";
 import { fileOutbox } from "./file-outbox.js";
@@ -325,7 +325,7 @@ async function resolveStoredReply(options: ReplyPresentation) {
               .run(id, part.part!).changes
           )
             throw Error("Unconfirmed continuation; replacement refused");
-          message = await sendForConfirmation(next.reply, String(part.text), office);
+          message = (await sendForConfirmation(next.reply, String(part.text), office)).message;
           if (closed()) return;
           if (!message) throw Error("Unconfirmed continuation");
           db.prepare("UPDATE private_reply_parts SET message=? WHERE reply=? AND part=?").run(
@@ -349,17 +349,24 @@ async function resolveStoredReply(options: ReplyPresentation) {
   if (!reply) retryLater();
   return reply;
 }
-async function sendForConfirmation(reply: Reply, text: string, office: unknown) {
-  let confirmed: string | undefined,
-    seen = false;
-  await reply(text, (ref) => {
-    confirmed =
-      !seen && ref.channel === office && typeof ref.message === "string" && ref.message.trim()
-        ? ref.message
-        : undefined;
-    seen = true;
-  });
-  return confirmed;
+async function sendForConfirmation(reply: Reply, text: string, office: unknown, once = false) {
+  let message: string | undefined;
+  let confirmations = 0,
+    refusals = 0;
+  const confirm: Confirm = (ref) => {
+    confirmations++;
+    if (ref.channel === office && typeof ref.message === "string" && ref.message.trim())
+      message = ref.message;
+  };
+  if (once)
+    await reply(text, confirm, () => {
+      refusals++;
+    });
+  else await reply(text, confirm);
+  return {
+    message: confirmations === 1 && !refusals ? message : undefined,
+    refused: refusals === 1 && !confirmations,
+  };
 }
 const unattempted = "NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id)";
 const unknownDelivery = "Private delivery unconfirmed; automatic resend suppressed.";
@@ -404,7 +411,16 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
   )
     return;
   try {
-    const ack = await sendForConfirmation(reply, text, row.office);
+    const { message: ack, refused } = await sendForConfirmation(
+      reply,
+      text,
+      row.office,
+      privateText,
+    );
+    if (refused && !closed()) {
+      db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
+      return options.retryLater();
+    }
     if (privateText && (!ack || closed())) return logWarning(unknownDelivery);
     if (!closed())
       transaction(() => {
