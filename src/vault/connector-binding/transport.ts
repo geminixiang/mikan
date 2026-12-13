@@ -735,7 +735,6 @@ async function prepareJournals(options: PrepareOpenConnectorOptions, endpoint: E
   await reconcileMints(endpoint, journal);
   if (publicJournal) await reconcileMints(endpoint, publicJournal);
   await endpoint.checkAuthentication();
-  await checkConnectionInventory(endpoint, options.ownsStoredConnection);
   return journal;
 }
 async function startDeployment(options: PrepareOpenConnectorOptions) {

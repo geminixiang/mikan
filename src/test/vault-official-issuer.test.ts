@@ -262,7 +262,7 @@ test.skipIf(!binary || !ip)(
         await bound!.revoke();
         await expect(
           prepareOpenConnector({ ...oc, journalFiles: fixtureJournalFiles() }),
-        ).rejects.toThrow("stored connections");
+        ).resolves.toBeDefined();
         async function mint(scope: string | undefined, ids: string[]) {
           const r = await oc.request("/api/runtime-tokens", "POST", {
             name: "fixture-token",
