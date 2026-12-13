@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync, realpathSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
+import { privateDatabase } from "../vault/private-database.js";
+import { ownerScopes } from "../vault/owner-scopes.js";
 import { once } from "node:events";
 import { officialIssuer } from "./fixtures/open-connector/official.js";
 import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
@@ -76,12 +78,32 @@ test.each([
     const admin = randomUUID();
     const issuer = openConnectorFixture(true, { admin, nextBearer: () => bearer });
     const actors: string[] = [];
+    const key = Buffer.alloc(32, 7);
+    const person = { platform: "slack", installation: "acme", user: "one" };
+    let scope = "";
     const server = createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = Buffer.concat(chunks).toString();
       const url = `http://127.0.0.1${req.url}`;
       const headers = { authorization: req.headers.authorization ?? "" };
+      if (req.url === "/v1/connections" && req.headers.authorization === `Bearer ${admin}`) {
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            success: true,
+            data: [
+              {
+                scope,
+                id: "account-a",
+                service: "sentry",
+                alias: "acme",
+                providerAccountId: "one@example.com",
+              },
+            ],
+          }),
+        );
+        return;
+      }
       const delegated = req.url !== "/mcp" || req.headers.authorization !== `Bearer ${bearer}`;
       const check = await issuer.fetch(url, {
         method: req.method,
@@ -158,12 +180,48 @@ test.each([
       const instance = store.getSessionId();
       expect(run.attachEngine(instance, conversation.id)).toBe(true);
       const kernel = personalActionKernel(receipt.journal, personalToolInvocations());
+      // Open the same signed grant format written by earlier releases, rather
+      // than exercising a bearer with an empty connection allowlist.
+      const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+      const { db } = privateDatabase(realpathSync(dir), "personal-vault.sqlite");
+      scope = ownerScopes(db, key, "fixture-issuer").enroll(person);
+      const office = JSON.stringify([person.platform, person.installation, person.user, "dm-one"]);
+      const family = {
+        family: "sentry",
+        service: "sentry",
+        label: "sentry",
+        actions: [{ id: "sentry.list_organization_integrations", output: {} }],
+      };
+      const version = randomUUID();
+      const body = JSON.stringify(["account-a", "acme", scope, "one@example.com"]);
+      const marker =
+        "v2." +
+        createHmac("sha256", key)
+          .update(
+            JSON.stringify([
+              "v2",
+              "fixture-issuer",
+              endpoint,
+              office,
+              family,
+              version,
+              "confirmed",
+              body,
+            ]),
+          )
+          .digest("base64url");
+      db.exec(
+        "CREATE TABLE generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family)); CREATE TABLE families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL)",
+      );
+      db.prepare("INSERT INTO generations VALUES(?,?,?)").run(office, family.family, version);
+      db.prepare("INSERT INTO families VALUES(?,?,?,?)").run(version, "confirmed", body, marker);
+      db.close();
       const vault = await mountPersonalVault({
         issuerIdentity: "fixture-issuer",
         stateDir: realpathSync(dir),
-        endpoint: `http://127.0.0.1:${address.port}/mcp`,
+        endpoint,
         adminToken: admin,
-        signingKey: Buffer.alloc(32, 7),
+        signingKey: key,
         pageOrigin: "https://example.com",
         issueLinkToken: randomUUID,
         journalFiles: fixtureJournalFiles(dir),
