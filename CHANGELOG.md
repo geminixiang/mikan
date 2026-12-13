@@ -11,6 +11,26 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.5]
+
+Prerelease for testing only. Do not deploy to production.
+
+### Added
+
+- Give operators a read-only `mikan doctor`, actionable issuer refusal messages, shipped recovery guides, and a PM2 launcher pipe (#107, #113).
+- Offer the first public tool: Hacker News top-story IDs in DMs and channels without a personal connection (#97).
+
+### Fixed
+
+- Send a maintenance notice to the original destination when sandbox provisioning is refused (#115, #116). Pin the first helper connection to the verified container ID.
+- Harden personal reads with deadlines and cancellation. Reject conflicting statuses and redact secrets from filenames.
+
+### Known limitations
+
+- No new personal catalog reads are enabled pending the owner's actor-continuity decision. New API-key enrollment remains refused.
+- Sandbox `git push` still requires a patched OpenConnector with Git smart HTTP.
+- Claw, the company MCP integration in mikan, and confirmed writes are not included.
+
 ## [2.0.0-beta.4]
 
 Overnight testing only. Do not deploy this prerelease to production.
