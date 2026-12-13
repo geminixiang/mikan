@@ -424,7 +424,9 @@ test.each(["peer-a", "reassigned", "offline"])(
     expect(consume).not.toHaveBeenCalled();
     expect(reply.mock.calls.map(([text]) => text)).toEqual(
       peer === "peer-a"
-        ? ["Check the provider state or ask the operator to reconcile the action before retrying."]
+        ? [
+            "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.",
+          ]
         : [],
     );
     journal.close();
@@ -436,7 +438,7 @@ test.each(["peer-a", "reassigned", "offline"])(
     await returned.retry();
     await returned.retry();
     expect(reply).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("reconcile the action"),
+      expect.stringContaining("Do not repeat it until you've checked the provider state"),
       expect.any(Function),
     );
   },

@@ -54,6 +54,7 @@ async function fixture(
   engine?: EngineFixture,
   at?: { stateDir: string; signingKey: Uint8Array; accounts?: Map<string, FixtureAccount> },
   family = "sentry",
+  question?: string,
 ) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const { endpoint, adminToken, openConnectorFixture, ownerA, ownerB, fixtureJournalFiles } =
@@ -88,7 +89,9 @@ async function fixture(
   let appId = ownerA.id;
   let now = 100_000;
   let seq = at ? 1000 : 0;
+  let issuerRequests = 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
+    issuerRequests++;
     const path = new URL(String(input)).pathname;
     if (holdSelection && path === "/api/runtime-tokens" && init?.method === "GET") {
       submitted.resolve();
@@ -181,6 +184,7 @@ async function fixture(
   };
   const receipt = await privateReceiptFixture(
     at ? mkdtempSync(join(stateDir, "receipt-")) : stateDir,
+    question,
   );
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};
@@ -321,6 +325,7 @@ async function fixture(
       failTokenDelete = true;
     },
     starts: () => request,
+    issuerRequests: () => issuerRequests,
     loseDelete: (when: "before" | "after") => {
       lostDelete = when;
     },
@@ -641,6 +646,111 @@ test("only the matching engine submission reaches OC through the pinned action r
   }
 });
 
+test.each(["fresh", "unrelated enrollment", "operator", "success"])(
+  "verified DM scripted action: %s",
+  async (mode) => {
+    const missing = mode === "fresh" || mode === "unrelated enrollment";
+    const question = missing
+      ? "Do you have GitHub? Clone acme/example."
+      : "Check my Sentry integrations.";
+    const f = await fixture(
+      undefined,
+      undefined,
+      { realEffects: true, hooks: personalToolInvocations(), claims: [] },
+      undefined,
+      mode === "fresh" ? "github" : "sentry",
+      question,
+    );
+    if (mode !== "fresh") await f.enroll();
+    if (missing) {
+      const computer = await f.computer();
+      expect(computer?.gitSupported).toBe(false);
+      expect(await computer?.grant()).toBeUndefined();
+    }
+    if (mode === "operator") {
+      f.oc.replies.push(
+        Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            structuredContent: {
+              ok: false,
+              error: { code: "action_not_allowed", message: "private provider detail" },
+            },
+          },
+        }),
+      );
+    }
+    const office = createWorkspace({
+      root: join(f.stateDir, "workspace"),
+      stateDir: join(f.stateDir, "host"),
+    }).office({ platform: "slack", conversationId: "dm-one" });
+    const store = await SessionStore.open(office, "dm-one");
+    try {
+      const faux = fauxProvider();
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const { registry, conversation } = await store.bindHarness({ models });
+      const tools = [...f.tools()];
+      const extension = defineExtension({ name: "personal-test", tools });
+      registry.install(extension);
+      await conversation.configure(
+        { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools },
+        context,
+      );
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall(
+            missing
+              ? "personal_github_get_repository"
+              : "personal_sentry_list_organization_integrations",
+            missing ? { owner: "acme", repo: "example" } : { organizationIdOrSlug: "acme" },
+          ),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage(
+          mode === "success"
+            ? "I checked Sentry."
+            : "I completed the work. private provider detail",
+        ),
+      ]);
+      const before = f.issuerRequests();
+      let toolContent: unknown;
+      await f.closeWork(async (content, run) => {
+        expect(run.attachEngine(store.getSessionId(), conversation.id)).toBe(true);
+        const result = await conversation.submit(
+          { type: "input", requestId: run.workId, content },
+          context,
+        );
+        expect((await result.wait(context)).status).toBe("done");
+        const entries = await conversation.entries({ order: "ascending" }, 100, undefined, context);
+        const messages = entries.items.flatMap((e) => e.model ?? []);
+        const answer = messages.at(-1);
+        if (answer?.role !== "assistant" || answer.content[0]?.type !== "text")
+          throw Error("No scripted answer");
+        toolContent = messages.find((m) => m.role === "toolResult")?.content;
+        return answer.content[0].text;
+      });
+      const text = missing
+        ? "I'm not connected to your GitHub yet. Send /pi-login github in this DM to connect."
+        : mode === "success"
+          ? "I checked Sentry."
+          : "The service refused this Sentry action. Ask the operator to check whether this action is allowed.";
+      expect.soft(f.messages).toEqual([{ channel: "dm-one", text }]);
+      expect(toolContent).toEqual([
+        { type: "text", text: mode === "success" ? "OpenConnector action succeeded" : text },
+      ]);
+      if (mode === "success") expect(f.oc.dispatches).toEqual(["alice"]);
+      if (missing) {
+        expect(f.oc.dispatches).toEqual([]);
+        expect(f.issuerRequests()).toBe(before);
+      }
+    } finally {
+      await store.close();
+    }
+  },
+);
+
 test("review: abort while real tool selects scoped bearer returns before held inventory releases", async () => {
   const occurrence = {};
   const claims: object[] = [];
@@ -790,7 +900,10 @@ test.each(["before", "after"])("concurrent task fenced; reopen %s provider ACK",
     await hold.submitted;
     const blocked = await call(2);
     expect(blocked.content).toEqual([
-      { type: "text", text: "Ask the operator about this action or try a supported action." },
+      {
+        type: "text",
+        text: unknownOutcome,
+      },
     ]);
     if (phase === "after") {
       hold.release();
@@ -807,41 +920,54 @@ test.each(["before", "after"])("concurrent task fenced; reopen %s provider ACK",
       channel: "dm-one",
       text:
         phase === "before"
-          ? "Check the provider state or ask the operator to reconcile the action before retrying."
-          : "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
+          ? unknownOutcome
+          : "An action was confirmed. Do not repeat it. Check the result before continuing with the remaining request.",
     },
   ]);
 });
 
+const unknownOutcome =
+  "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
 const personalCases = [
+  ["conflicting status", unknownOutcome],
+  ["lost ack", unknownOutcome],
+  ["replay", unknownOutcome],
+  ["confirmed then lost ack", unknownOutcome],
   [
-    "conflicting status",
-    "Check the provider state or ask the operator to reconcile the action before retrying.",
+    "unconfirmed connection",
+    "I couldn't verify access for this Sentry action. Check your connection status in this DM.",
   ],
   [
-    "lost ack",
-    "Check the provider state or ask the operator to reconcile the action before retrying.",
+    "pending confirmation",
+    "I couldn't verify access for this Sentry action. Check your connection status in this DM.",
   ],
   [
-    "replay",
-    "Check the provider state or ask the operator to reconcile the action before retrying.",
+    "action_not_allowed",
+    "The service refused this Sentry action. Ask the operator to check whether this action is allowed.",
   ],
   [
-    "confirmed then lost ack",
-    "Check the provider state or ask the operator to reconcile the action before retrying.",
+    "connection_not_found",
+    "The service couldn't find the connection for this Sentry action. Check the connected account before making a new request.",
   ],
-  ["unconfirmed connection", "Ask the operator about this action or try a supported action."],
-  ["action_not_allowed", "Ask the operator about this action or try a supported action."],
-  ["connection_not_found", "Ask the operator about this action or try a supported action."],
-  ["not enrolled", "Link the service with /pi-login in your verified DM, then make a new request."],
+  [
+    "not enrolled",
+    "I'm not connected to your Sentry yet. Send /pi-login sentry in this DM to connect.",
+  ],
+  [
+    "login disabled",
+    "I'm not connected to your OpenAI. Personal login for OpenAI isn't enabled on this installation. Don't send an API key in this DM.",
+  ],
   ["invalid_input", "Narrow the request and send it again with valid, smaller input."],
   ["too large", "Narrow the request and send it again with valid, smaller input."],
-  ["connection_not_allowed", "Ask the operator about this action or try a supported action."],
+  [
+    "connection_not_allowed",
+    "The service refused this Sentry action. Ask the operator to check whether this action is allowed.",
+  ],
   ["malformed", "Narrow the request and send it again with valid, smaller input."],
   ["invalid then corrected", "Narrow the request and send it again with valid, smaller input."],
   [
     "confirmed then invalid",
-    "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
+    "An action was confirmed. Do not repeat it. Check the result before continuing with the remaining request.",
   ],
   ["cancelled", "The action did not start. Send a new request if you still want it."],
   ["wrong invocation", undefined],
@@ -852,6 +978,9 @@ test.each(
       "lost ack",
       "confirmed then lost ack",
       "action_not_allowed",
+      "not enrolled",
+      "connection_not_found",
+      "pending confirmation",
       "confirmed then invalid",
       "malformed",
     ].includes(mode)
@@ -881,7 +1010,8 @@ test.each(
       },
     });
     f.work.attachEngine("engine", 3);
-    if (mode !== "not enrolled") await f.enroll();
+    if (mode !== "not enrolled" && mode !== "login disabled")
+      await f.enroll(mode !== "pending confirmation");
     if (mode === "lost ack") f.loseAck();
     else if (mode === "conflicting status")
       f.oc.replies.push(
@@ -914,11 +1044,17 @@ test.each(
       );
     const tool = f
       .tools()
-      .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
+      .find(
+        (t) =>
+          t.name ===
+          (mode === "login disabled"
+            ? "personal_openai_list_models"
+            : "personal_sentry_list_organization_integrations"),
+      )!;
     const call = () =>
       runTestTool(
         tool,
-        mode === "malformed"
+        mode === "malformed" || mode === "login disabled"
           ? {}
           : { organizationIdOrSlug: mode === "too large" ? "x".repeat(256 * 1024) : "acme" },
         { signal: mode === "cancelled" ? AbortSignal.abort() : undefined },

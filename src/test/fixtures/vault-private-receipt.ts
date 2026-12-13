@@ -9,7 +9,7 @@ import { connectOfficeRecords } from "../../office/scope.js";
 import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
-export async function privateReceiptFixture(dir: string) {
+export async function privateReceiptFixture(dir: string, text = "probe") {
   const journal = startTurnJournal(
     join(dir, "receipt.sqlite"),
     connectOfficeRecords,
@@ -22,8 +22,9 @@ export async function privateReceiptFixture(dir: string) {
   let deliver!: (args: SlackSocketEventArgs) => unknown;
   let commit!: () => Promise<void>;
   let actual!: ReceiptRun;
-  let finish!: (answer?: string) => void;
-  const hold = new Promise<string | undefined>((r) => {
+  type Answer = string | ((text: string, run: ReceiptRun) => Promise<string>);
+  let finish!: (answer?: Answer) => void;
+  const hold = new Promise<Answer | undefined>((r) => {
     finish = r;
   });
   const source = await listenSlackReceipts({
@@ -71,9 +72,10 @@ export async function privateReceiptFixture(dir: string) {
     queue(c) {
       commit = c;
     },
-    consume: async (_input, run) => {
+    consume: async (input, run) => {
       actual = run;
-      return hold;
+      const answer = await hold;
+      return typeof answer === "function" ? answer(input.text, run) : answer;
     },
   });
   const executing: Promise<void>[] = [];
@@ -88,7 +90,7 @@ export async function privateReceiptFixture(dir: string) {
         channel: "dm-one",
         user: "one",
         ts: `100.${++sequence}`,
-        text: "probe",
+        text,
       },
     });
     executing.push(commit());
@@ -96,7 +98,7 @@ export async function privateReceiptFixture(dir: string) {
     return actual;
   }
   const first = await another();
-  async function close(answer?: string) {
+  async function close(answer?: Answer) {
     finish(answer);
     await Promise.all(executing.splice(0));
   }

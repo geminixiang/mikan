@@ -49,6 +49,7 @@ function untilAbort<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
   );
 }
 interface VerifiedSelectionWork {
+  action?: string;
   signal?: AbortSignal;
   work: object;
   owner: Person;
@@ -68,7 +69,7 @@ export function privateReceiptSelections<Result>(
       if (consume) throw new Error("Private selection already installed");
       consume = receiver;
     },
-    async select(run: ReceiptRun, signal?: AbortSignal) {
+    async select(run: ReceiptRun, signal?: AbortSignal, action?: string) {
       const receipt = issued.get(run);
       if (signal?.aborted || !consume || !receipt || receipt.journal !== journal || !run.current())
         return empty;
@@ -89,6 +90,7 @@ export function privateReceiptSelections<Result>(
       return consume(
         Object.freeze({
           signal,
+          action,
           work: run,
           owner: run.owner,
           office: run.conversationId,
@@ -126,38 +128,73 @@ export function privateReceiptSelections<Result>(
 }
 
 type FailureReason = Parameters<Work["recordPersonalFailure"]>[0];
-const personalNotices = {
+const safetyNotices = {
   confirmed:
-    "An action was confirmed. Do not repeat it. Ask the operator about the remaining request.",
-  unknown: "Check the provider state or ask the operator to reconcile the action before retrying.",
-  blocked: "Ask the operator about this action or try a supported action.",
-  absent: "Link the service with /pi-login in your verified DM, then make a new request.",
+    "An action was confirmed. Do not repeat it. Check the result before continuing with the remaining request.",
+  unknown:
+    "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.",
   invalid: "Narrow the request and send it again with valid, smaller input.",
   stale: "The action did not start. Send a new request if you still want it.",
 };
 
-function personalFailureNotice(work: Work) {
-  const reason = work.personalFailure();
-  return reason && personalNotices[reason === "claimed" ? "unknown" : reason];
+const serviceNames = new Map(
+  Object.entries({
+    github: "GitHub",
+    sentry: "Sentry",
+    gmail: "Gmail",
+    googlecalendar: "Google Calendar",
+    googledrive: "Google Drive",
+    google_bigquery: "Google BigQuery",
+    cloudflare_worker: "Cloudflare Workers",
+    openai: "OpenAI",
+    anthropic: "Anthropic",
+    openrouter: "OpenRouter",
+    gemini: "Gemini",
+    vercel: "Vercel",
+  }),
+);
+function personalFailureNotice(work: Work, failure = work.personalFailure()) {
+  if (!failure) return;
+  const { reason, action } = failure;
+  const service =
+    action && Object.hasOwn(pinnedActionInputs, action) ? action.split(".")[0] : undefined;
+  const name = service && serviceNames.get(service);
+  const subject = name ? `this ${name} action` : "this action";
+  if (reason === "absent") {
+    const command = work.anchor.platform === "slack" ? "/pi-login" : "/login";
+    if (!name)
+      return `Link the service with ${command} in your verified DM, then make a new request.`;
+    return `I'm not connected to your ${name} yet. Send ${command} ${service} in this DM to connect.`;
+  }
+  if (reason === "login_disabled")
+    return name
+      ? `I'm not connected to your ${name}. Personal login for ${name} isn't enabled on this installation. Don't send an API key in this DM.`
+      : "Personal login isn't enabled for this service. Don't send an API key in this DM.";
+  if (reason === "policy")
+    return `The service refused ${subject}. Ask the operator to check whether this action is allowed.`;
+  if (reason === "provider_miss")
+    return `The service couldn't find the connection for ${subject}. Check the connected account before making a new request.`;
+  if (reason === "blocked")
+    return `I couldn't verify access for ${subject}. Check your connection status in this DM.`;
+  return safetyNotices[reason === "claimed" ? "unknown" : reason];
 }
 function terminalPersonalOutput(work: Work) {
-  const reason = work.personalFailure();
-  if (!reason) return;
-  if (reason === "claimed") {
-    work.recordPersonalFailure("blocked");
-    return personalOutput(personalNotices.blocked);
-  }
-  return personalOutput(personalNotices[reason]);
+  const failure = work.personalFailure();
+  if (!failure) return;
+  if (failure.reason === "claimed") work.recordPersonalFailure("blocked");
+  const notice = personalFailureNotice(work, failure);
+  return notice ? personalOutput(notice) : undefined;
 }
-function recordFailure(work: Work, reason: FailureReason, active: boolean) {
-  if (active) work.recordPersonalFailure(reason);
-  return (active && terminalPersonalOutput(work)) || personalOutput(personalNotices[reason]);
+function recordFailure(work: Work, reason: FailureReason, active: boolean, action: string) {
+  if (!active) return personalOutput("Personal action unavailable");
+  work.recordPersonalFailure(reason, action);
+  return terminalPersonalOutput(work) ?? personalOutput(safetyNotices.unknown);
 }
 function personalOutput(text: string) {
   return { output: [{ type: "text" as const, text }], details: undefined };
 }
 interface SelectedActions {
-  absent?: readonly string[];
+  absent?: Readonly<{ action: string; loginAvailable: boolean }>;
   labels: readonly string[];
   boundActions: readonly {
     label: string;
@@ -168,9 +205,16 @@ interface SelectedActions {
     ): Promise<{
       outcome: string;
       text: string;
-      reason?: "blocked" | "stale" | "invalid";
+      reason?: "blocked" | "policy" | "provider_miss" | "stale" | "invalid";
     }>;
   }[];
+}
+function selectedAction(selection: SelectedActions | undefined, id: string) {
+  const matches = selection?.boundActions.filter((a) => a.label === id);
+  if (matches?.length === 1) return matches[0]!;
+  if (matches?.length === 0 && selection?.absent?.action === id)
+    return selection.absent.loginAvailable ? "absent" : "login_disabled";
+  return "blocked";
 }
 function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegistration[] {
   const send = run.issueButton;
@@ -406,24 +450,19 @@ export function personalActionKernel(
                 if (task === undefined || !active() || !matchesReceiptProof(run, occurrence, proof))
                   return personalOutput("Personal action unavailable");
                 const fail = (reason: FailureReason) =>
-                  recordFailure(admission.work, reason, active());
+                  recordFailure(admission.work, reason, active(), id);
                 const terminal = terminalPersonalOutput(admission.work);
                 if (terminal) return terminal;
                 if (!current()) return fail("stale");
                 if (!input) return fail("invalid");
-                const selected = await untilAbort(selections.select(run, signal), signal).catch(
+                const selected = await untilAbort(selections.select(run, signal, id), signal).catch(
                   () => undefined,
                 );
                 const concurrentFailure = terminalPersonalOutput(admission.work);
                 if (concurrentFailure) return concurrentFailure;
                 if (!current()) return fail("stale");
-                if (!selected) return fail("blocked");
-                const matches = selected.boundActions.filter((a) => a.label === id);
-                if (matches.length !== 1)
-                  return fail(
-                    "absent" in selected && selected.absent?.includes(id) ? "absent" : "blocked",
-                  );
-                const action = matches[0]!;
+                const action = selectedAction(selected, id);
+                if (typeof action === "string") return fail(action);
                 const receipt = admission.work.stagePersonalOperation(
                   task,
                   id,

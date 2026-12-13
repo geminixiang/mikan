@@ -478,28 +478,47 @@ function registrations(
   };
 }
 function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
-  type Reason = "blocked" | "stale" | "absent" | "invalid" | "unknown";
-  function recordPersonalFailure(reason: Reason) {
+  type Reason =
+    | "blocked"
+    | "policy"
+    | "provider_miss"
+    | "stale"
+    | "absent"
+    | "login_disabled"
+    | "invalid"
+    | "unknown";
+  function recordPersonalFailure(reason: Reason, action?: string) {
     if (current())
       db.prepare(
         `INSERT INTO personal_failures VALUES(?,?) ON CONFLICT(work) DO UPDATE SET reason=excluded.reason WHERE excluded.reason='unknown'`,
-      ).run(work, reason);
+      ).run(work, action && reason !== "unknown" ? `${reason}:${action}` : reason);
   }
-  function personalFailure(): Reason | "confirmed" | "claimed" | undefined {
+  function personalFailure():
+    | { reason: Reason | "confirmed" | "claimed"; action?: string }
+    | undefined {
     if (!current()) return;
     const effect = (state: string) =>
       !!db
         .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state=? LIMIT 1")
         .get(work, state);
-    const reason = db
+    const stored = db
       .prepare("SELECT reason FROM personal_failures WHERE work=?")
       .get(work)?.reason;
-    if (reason === "unknown") return "unknown";
-    if (effect("claimed")) return "claimed";
-    if (reason === undefined) return;
-    if (reason !== "blocked" && reason !== "stale" && reason !== "absent" && reason !== "invalid")
-      return "unknown";
-    return effect("acknowledged") ? "confirmed" : reason;
+    if (stored === "unknown") return { reason: "unknown" };
+    if (effect("claimed")) return { reason: "claimed" };
+    if (stored === undefined) return;
+    const [reason, action] = typeof stored === "string" ? stored.split(":") : [];
+    if (
+      reason !== "blocked" &&
+      reason !== "policy" &&
+      reason !== "provider_miss" &&
+      reason !== "stale" &&
+      reason !== "absent" &&
+      reason !== "login_disabled" &&
+      reason !== "invalid"
+    )
+      return { reason: "unknown" };
+    return { reason: effect("acknowledged") ? "confirmed" : reason, action };
   }
   return {
     recordPersonalFailure,
@@ -552,7 +571,7 @@ function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
         refuse: (reason: Reason) =>
           transaction(() => {
             advance("claimed", "refused");
-            recordPersonalFailure(reason);
+            recordPersonalFailure(reason, action);
           }),
       });
     },

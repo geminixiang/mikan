@@ -63,7 +63,7 @@ interface BoundOpenConnector {
 export class OpenConnectorDenied extends Error {
   constructor(
     message: string,
-    readonly reason: "blocked" | "stale" | "invalid",
+    readonly reason: "blocked" | "policy" | "provider_miss" | "stale" | "invalid",
   ) {
     super(message);
   }
@@ -322,14 +322,14 @@ function projectOutput(data: unknown, output: OutputShape | undefined): unknown 
   );
 }
 
-const DENIED_CODES = new Set([
-  "action_blocked",
-  "action_not_allowed",
-  "connection_not_allowed",
-  "connection_not_found",
-  "executor_unavailable",
-  "invalid_input",
-  "unknown_action",
+const denialReasons = new Map<string, OpenConnectorDenied["reason"]>([
+  ["action_blocked", "policy"],
+  ["action_not_allowed", "policy"],
+  ["connection_not_allowed", "policy"],
+  ["connection_not_found", "provider_miss"],
+  ["executor_unavailable", "blocked"],
+  ["invalid_input", "invalid"],
+  ["unknown_action", "blocked"],
 ]);
 function rpcResult(reply: unknown) {
   if (
@@ -378,11 +378,8 @@ function safeMcpReply(reply: unknown, output: OutputShape | undefined): unknown 
   const payload = validatedPayload(reply);
   if (payload.ok) return { ok: true, data: projectOutput(payload.data, output) };
   const code = isRecord(payload.error) ? payload.error.code : undefined;
-  if (!payload.ok && typeof code === "string" && DENIED_CODES.has(code))
-    throw new OpenConnectorDenied(
-      "OpenConnector refused the action",
-      code === "invalid_input" ? "invalid" : "blocked",
-    );
+  const reason = typeof code === "string" ? denialReasons.get(code) : undefined;
+  if (reason) throw new OpenConnectorDenied("OpenConnector refused the action", reason);
   throw new Error("OpenConnector MCP request failed");
 }
 

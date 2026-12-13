@@ -72,7 +72,7 @@ test.each([
   const expected =
     filename === "src/a.ts"
       ? '{"files":[{"path":"src/a.ts","status":"added"}]}'
-      : "Check the provider state or ask the operator to reconcile the action before retrying.";
+      : "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
   expect(receipt.messages).toEqual([{ channel: "dm-one", text: expected }]);
   expect(modelText).toBe(expected);
   for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true }))

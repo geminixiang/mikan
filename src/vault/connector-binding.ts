@@ -7,7 +7,7 @@ import {
 } from "./connector-binding/transport.js";
 
 interface SafeResult {
-  readonly reason?: "blocked" | "stale" | "invalid";
+  readonly reason?: OpenConnectorDenied["reason"];
   readonly text: string;
   readonly outcome: "ok" | "denied" | "unknown";
 }

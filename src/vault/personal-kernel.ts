@@ -38,7 +38,7 @@ import { privateDatabase } from "./private-database.js";
 type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
 type BrokerSelection = Awaited<ReturnType<Selection["port"]["select"]>>;
 interface Selected {
-  readonly absent?: readonly string[];
+  readonly absent?: Readonly<{ action: string; loginAvailable: boolean }>;
   readonly labels: readonly string[];
   readonly boundActions: readonly (BrokerSelection["boundActions"][number] & {
     readonly grantGeneration: string;
@@ -88,6 +88,7 @@ interface Options extends ParametersOfJournal {
   signingKey: Uint8Array;
   installPrivateSelection(
     receive: (binding: {
+      action?: string;
       work: object;
       owner: Owner;
       office: string;
@@ -724,27 +725,33 @@ function pollEnrollments(kernel: Kernel) {
     }
   };
 }
-function absentActions(store: Kernel["store"], scope: string) {
-  const enrolled = new Set(
-    store.db
-      .prepare("SELECT family FROM generations JOIN families USING(version) WHERE scope=?")
-      .all(scope)
-      .map((row) => row.family),
+function selectionFamilies(store: Kernel["store"], scope: string, action?: string) {
+  const families = [...store.catalog.values()].filter(
+    (f) => !action || f.actions.some((a) => a.id === action),
   );
-  return [...store.catalog.values()].flatMap((f) =>
-    enrolled.has(f.family) ? [] : f.actions.map((a) => a.id),
-  );
+  const family = families.length === 1 ? families[0] : undefined;
+  const absent =
+    action &&
+    family &&
+    !store.db
+      .prepare("SELECT 1 FROM generations JOIN families USING(version) WHERE scope=? AND family=?")
+      .get(scope, family.family)
+      ? Object.freeze({ action, loginAvailable: enrollmentAuth(family.service) === "oauth2" })
+      : undefined;
+  return { families, absent };
 }
 function mountInvocations({ options, store, intents, deployment, leases }: Kernel) {
-  const { row, catalog, current, scopes } = store;
+  const { row, current, scopes } = store;
   options.installPrivateSelection(async (binding) => {
     const { work, owner, office } = binding;
     const scope = officeKey({ person: owner, office, peer: owner.user });
     const live = () => current() && binding.current() && !deployment.fence.aborted;
-    if (!scope || !live() || !(await binding.ownsInvocation())) return empty;
+    if (!scope || !live() || !(await binding.ownsInvocation()) || !live()) return empty;
+    const { families, absent } = selectionFamilies(store, scope, binding.action);
+    if (absent) return Object.freeze({ ...empty, absent });
     const ownerScope = scopes.existing(owner);
     const actions = [];
-    for (const family of catalog.values()) {
+    for (const family of families) {
       const record = row(scope, family.family, "confirmed");
       if (!record || !ownerScope) continue;
       const connection: unknown = JSON.parse(record.body);
@@ -828,7 +835,6 @@ function mountInvocations({ options, store, intents, deployment, leases }: Kerne
     }
     if (!live()) return empty;
     return Object.freeze({
-      absent: Object.freeze(absentActions(store, scope)),
       labels: Object.freeze(actions.map((a) => a.label)),
       boundActions: Object.freeze(actions),
     });
