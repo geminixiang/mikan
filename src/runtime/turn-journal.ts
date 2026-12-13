@@ -7,6 +7,13 @@ import { noticeId } from "./registered-notice.js";
 import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { sharedReplyPeer } from "./file-outbox.js";
+import {
+  interruptedJob,
+  interruptedSchedule,
+  jobOutcomePrefix,
+  missedRuns,
+  offlinePrefix,
+} from "./recovery-notices.js";
 import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
@@ -837,19 +844,14 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
 function reportUnobservedJobs(db: DatabaseSync) {
   const rows = db
     .prepare(
-      `SELECT j.id,j.command,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work WHERE j.child IS NULL AND (j.outcome IS NULL OR json_extract(j.outcome,'$.status')='unknown')`,
+      `SELECT j.id,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work WHERE j.child IS NULL AND (j.outcome IS NULL OR json_extract(j.outcome,'$.status')='unknown')`,
     )
     .all();
   for (const row of rows) {
     const a: unknown = JSON.parse(String(row.original));
     if (!Value.Check(anchorSchema, a)) throw new Error("Invalid job registration");
-    const notice = `job-outcome:${row.id}`;
-    enqueueReply(
-      db,
-      notice,
-      replyDestination(db, a),
-      `Job ${row.command}: Interrupted; outcome unknown`,
-    );
+    const notice = jobOutcomePrefix + row.id;
+    enqueueReply(db, notice, replyDestination(db, a), interruptedJob);
     db.prepare("UPDATE personal_jobs SET outcome=?, child=? WHERE id=?").run(
       JSON.stringify({ status: "unknown" }),
       notice,
@@ -872,9 +874,9 @@ function reportOfflineTicks(db: DatabaseSync, now: Date, files?: ScheduleFiles) 
     const missed = advancePeriodic(db, String(row.id), rule, String(row.due), now)!;
     enqueueReply(
       db,
-      `offline:${row.id}:${row.due}`,
+      `${offlinePrefix}${row.id}:${row.due}`,
       replyDestination(db, a),
-      `Missed ${missed.count} runs of ${scheduleLabel(rule.text)} while offline; next run at ${missed.next}`,
+      missedRuns(missed.count, missed.next),
     );
   }
 }
@@ -888,18 +890,18 @@ function reportInterruptedFires({
     reportOfflineTicks(db, new Date(), schedules);
     const unfinished = db
       .prepare(
-        `SELECT f.id,f.child,f.phase,f.due,f.label,r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
+        `SELECT f.id,f.child,f.phase,f.due,r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
       )
       .all();
     for (const row of unfinished) {
       const a: unknown = JSON.parse(String(row.original));
       if (!Value.Check(anchorSchema, a) || typeof row.id !== "string")
         throw new Error("Invalid schedule fire registration");
-      const message =
-        row.phase === "queued" && row.child === null
-          ? "Missed after restart; did not start"
-          : "Interrupted; outcome unknown";
-      enqueueReply(db, row.id, replyDestination(db, a), `${row.label} (${row.due}): ${message}`);
+      const notice = interruptedSchedule(
+        String(row.due),
+        row.phase === "queued" && row.child === null,
+      );
+      enqueueReply(db, row.id, replyDestination(db, a), notice);
       if (typeof row.child === "string")
         db.prepare("UPDATE turns SET settled=? WHERE work=? AND settled IS NULL").run(
           Date.now(),

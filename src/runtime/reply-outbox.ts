@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 type Confirm = (ref: { channel: string; message: string }) => void;
 type Reply = (text: string, confirm?: Confirm) => Promise<void>;
+import { replyText } from "./recovery-notices.js";
 import { fileOutbox } from "./file-outbox.js";
 import type { FileTarget, FileTransport } from "./types.js";
 interface DestinationLookup extends FileTransport {
@@ -412,10 +413,10 @@ export function openReplyOutbox(
             !db.prepare("INSERT OR IGNORE INTO legacy_notice_attempts VALUES(?)").run(id).changes
           )
             return;
-          const confirmed = await sendForConfirmation(reply, row.text, row.office);
+          const ack = await sendForConfirmation(reply, replyText(db, id, row.text), row.office);
           if (!closed)
             transaction(() => {
-              acknowledgeReply(db, id, confirmed);
+              acknowledgeReply(db, id, ack);
               if (reconciliation)
                 db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
             });

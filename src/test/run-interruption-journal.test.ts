@@ -619,7 +619,71 @@ test("a restarted daemon reports an unobserved job as unknown without creating p
       },
     })
     .retry();
-  expect(messages).toEqual(["Job check inventory: Interrupted; outcome unknown"]);
+  expect(messages).toEqual(["Background job: Interrupted; outcome unknown"]);
+});
+
+test("pending recovery notices never quote old commands or labels, even after secrets rotate", async () => {
+  const first = boot();
+  const parent = first.start(receipt)!;
+  parent.registerOnce({ text: "private label", at: new Date(0).toISOString() });
+  parent.registerJob("private command");
+  parent.settle();
+  expect(first.acceptDueFires()).toHaveLength(1);
+  first.close();
+  const offline = boot();
+  await offline
+    .connectOutbox({
+      platform: receipt.platform,
+      installation: receipt.installation,
+      locate: async () => undefined,
+    })
+    .retry();
+  offline.close();
+  const link = "https://example.com/admin?token=mikan_link_" + "a".repeat(64);
+  const db = new DatabaseSync(path());
+  try {
+    expect(db.prepare("SELECT text FROM replies ORDER BY rowid").all()).toEqual([
+      { text: "Background job: Interrupted; outcome unknown" },
+      { text: "Scheduled task (1970-01-01T00:00:00.000Z): Missed after restart; did not start" },
+    ]);
+    db.prepare("UPDATE replies SET text=?").run("rotated-secret " + link);
+    const insert = db.prepare(
+      "INSERT INTO replies SELECT ?,platform,installation,office,peer,thread,occurrence,? FROM replies LIMIT 1",
+    );
+    insert.run(
+      "offline:old:1",
+      "Missed 3 runs of private label while offline; next run at 2026-01-01T00:04:00.000Z",
+    );
+    insert.run("offline:old:2", "unverified private label 999");
+    insert.run("offline:old:3", "Missed 8 runs of label while offline; next run at " + link);
+    insert.run(JSON.stringify(["missing", "2026-01-01T00:01:00.000Z"]), "private label " + link);
+    insert.run("ordinary", link);
+  } finally {
+    db.close();
+  }
+  const sent: string[] = [];
+  const restored = boot();
+  const outbox = restored.connectOutbox({
+    platform: receipt.platform,
+    installation: receipt.installation,
+    locate: async () => ({
+      peer: receipt.privatePeerId,
+      reply: async (text) => {
+        sent.push(text);
+      },
+    }),
+  });
+  await outbox.retry();
+  await outbox.retry();
+  expect(sent).toEqual([
+    "Background job: Interrupted; outcome unknown",
+    "Scheduled task (1970-01-01T00:00:00.000Z): Missed after restart; did not start",
+    "Missed 3 runs while offline; next run at 2026-01-01T00:04:00.000Z",
+    "Scheduled runs were missed while offline.",
+    "Scheduled runs were missed while offline.",
+    "Scheduled task: outcome unknown after restart.",
+    link,
+  ]);
 });
 
 test("a job completion uses its registered parent after foreground exit and cannot substitute another DM", () => {
@@ -688,9 +752,7 @@ test("offline periodic ticks yield one original-DM notice, no catch-up work, and
         },
       })
       .retry();
-    expect(notices).toEqual([
-      "Missed 3 runs of check stock while offline; next run at 2026-01-01T00:04:00.000Z",
-    ]);
+    expect(notices).toEqual(["Missed 3 runs while offline; next run at 2026-01-01T00:04:00.000Z"]);
     vi.setSystemTime(new Date("2026-01-01T00:04:00Z"));
     const fires = again.acceptDueFires();
     expect(fires).toHaveLength(1);
@@ -750,7 +812,7 @@ test.each(["queued", "started", "settled"] as const)(
     if (phase === "settled") expect(delivered).toEqual([]);
     else {
       expect(delivered).toHaveLength(1);
-      expect(delivered[0]).toContain(registration!.label);
+      expect(delivered[0]).not.toContain(registration!.label);
       expect(delivered[0]).toContain(due);
       expect(delivered[0]).toContain(
         phase === "queued" ? "Missed after restart; did not start" : "Interrupted; outcome unknown",
