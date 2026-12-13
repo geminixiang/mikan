@@ -8,6 +8,15 @@ import {
 } from "../../../../dist/vault/public-read-policy.js";
 
 import { publicStorySchemas as schemas } from "../../../../dist/vault/public-story-schemas.js";
+import { bindOwnedFiles } from "../../../../dist/infrastructure/owned-files.js";
+import { mintJournal } from "../../../../dist/vault/connector-binding/journal.js";
+import {
+  bindPublicTopStories,
+  prepareOpenConnector,
+} from "../../../../dist/vault/connector-binding/transport.js";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 const checkout = resolve(process.argv[2]);
 const git = (...args) =>
   execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
@@ -116,4 +125,101 @@ try {
   );
 } finally {
   db.close();
+}
+
+const root = mkdtempSync(resolve(realpathSync(tmpdir()), "oc-public-restart-"));
+const endpoint = "https://issuer.example/mcp",
+  issuerIdentity = "restart-fixture",
+  adminToken = randomUUID();
+const pin = () =>
+  bindOwnedFiles(
+    root,
+    ["open-connector-mint-intents.json", "public-mint-intents.json"].map((ref) => ({
+      ref,
+      modes: ["read", "writeAtomic"],
+      maxBytes: 4194304,
+    })),
+  );
+let files = pin(),
+  store = new SqliteRuntimeDatabase(resolve(root, "issuer.sqlite"));
+try {
+  const issuer = new RuntimeTokenService(store.runtimeTokenStore);
+  for (const kind of ["dm", "public"]) {
+    const journal = mintJournal(files.files, endpoint, issuerIdentity, kind),
+      name = `mikan-${kind}:${randomUUID()}`;
+    journal.record(name, null);
+    const pub = publicReadPolicy(issuerIdentity);
+    const policy =
+      kind === "public"
+        ? pub
+        : {
+            ...pub,
+            scope: "p2:" + "a".repeat(64),
+            allowedConnections: ["owner-fixture"],
+            allowedActions: ["sentry.list_organization_integrations"],
+            blockedActions: [],
+          };
+    const { record } = await issuer.createToken(name, readTokenPolicy(policy), policy);
+    if (kind === "dm") journal.record(name, record.id);
+  }
+  assert.equal((await issuer.listTokens()).length, 2);
+  files.close();
+  store.close();
+  files = pin();
+  store = new SqliteRuntimeDatabase(resolve(root, "issuer.sqlite"));
+  const { createConnectApp } = await load("server/connect-app");
+  const { ProviderLoader } = await load("providers/provider-loader");
+  const { PlainTextSecretCodec } = await load("server/secrets/secret-codec-core");
+  const { TransitFileService } = await load("server/files/transit-files");
+  const origin = new URL(endpoint).origin;
+  const { app } = await createConnectApp({
+    logger: { info() {}, warn() {}, error() {} },
+    publicOrigin: origin,
+    authMode: "runtime_token",
+    requireRuntimeAuth: true,
+    adminToken,
+    runtimeDatabase: store,
+    catalog: original,
+    providerLoader: new ProviderLoader({
+      hackernews: async () => ({
+        executors: {
+          [reviewed]: async () => ({ ok: true, output: { story_ids: [123, 456], count: 2 } }),
+        },
+      }),
+    }),
+    secretCodec: new PlainTextSecretCodec(),
+    transitFiles: new TransitFileService({
+      rootDir: root,
+      publicOrigin: origin,
+      ttlSeconds: 60,
+      maxBytes: 1024,
+    }),
+  });
+  const recovered = await prepareOpenConnector({
+    endpoint,
+    issuerIdentity,
+    adminToken,
+    journalFiles: files.files,
+    publicJournalFiles: files.files,
+    fetch: (url, init) => {
+      assert.equal(new URL(url).origin, origin);
+      return app.fetch(new Request(url, init));
+    },
+  });
+  assert.deepEqual(await new RuntimeTokenService(store.runtimeTokenStore).listTokens(), []);
+  const next = await bindPublicTopStories(recovered, {
+    current: () => true,
+    verify: async () => true,
+  });
+  try {
+    assert.deepEqual(await next.read(), [123, 456]);
+  } finally {
+    await next.revoke();
+  }
+  for (const kind of ["dm", "public"])
+    assert.deepEqual(mintJournal(files.files, endpoint, issuerIdentity, kind).entries(), []);
+} finally {
+  files.close();
+  store.close();
+  rmSync(root, { recursive: true, force: true });
 }

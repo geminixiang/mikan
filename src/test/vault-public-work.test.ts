@@ -8,7 +8,17 @@ function fixture() {
       jsonrpc: "2.0",
       id: 1,
       result: {
-        structuredContent: { ok: true, data: { story_ids: [123, 456], private: "not for chat" } },
+        structuredContent: {
+          ok: true,
+          connection: {
+            service: "hackernews",
+            id: "hackernews:default",
+            connectionName: "default",
+            default: true,
+            authType: "no_auth",
+          },
+          data: { story_ids: [123, 456], count: 2 },
+        },
       },
     }),
   );
@@ -50,6 +60,28 @@ test("public selection dispatches only the reviewed HN read and projects only st
   expect(f.revoke).toHaveBeenCalledOnce();
 });
 
+test("bounds a normal 500-story tagged response to the first 50 IDs", () => {
+  const ids = Array.from({ length: 500 }, (_, i) => i + 1);
+  expect(
+    storyIds({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        structuredContent: {
+          ok: true,
+          connection: {
+            id: "hackernews:default",
+            service: "hackernews",
+            default: true,
+            authType: "no_auth",
+            connectionName: "default",
+          },
+          data: { count: 500, story_ids: ids },
+        },
+      },
+    }),
+  ).toEqual(ids.slice(0, 50));
+});
 test("work ending during mint revokes without using the bearer or returning a result", async () => {
   const f = fixture();
   f.mint.mockImplementationOnce(async () => {

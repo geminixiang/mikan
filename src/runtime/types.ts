@@ -78,6 +78,18 @@ export interface CurrentEngineInvocation {
   >;
 }
 
+export interface PublicReadProof {
+  current(): boolean;
+  verify(): Promise<boolean>;
+  signal?: AbortSignal;
+}
+export type ConnectPublicReads = (
+  install: (
+    lookup: (work: object) => PublicReadProof | undefined,
+  ) => (
+    work: object,
+  ) => { publicActions(): { topStoryIds(): Promise<readonly number[]> } } | undefined,
+) => void;
 export interface PersonalInvocation extends CurrentEngineInvocation {
   currentTask(): number | undefined;
   wrap(tool: ToolRegistration): ToolRegistration;

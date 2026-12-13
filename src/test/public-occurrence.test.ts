@@ -109,7 +109,11 @@ test("verified DM and native shared work offer the same public read without sele
     proof: async () => ({ occurrence, workId, instance: "engine", conversation: 1 }),
   };
   const read = vi.fn(async () => [123, 456]);
-  const tools = publicReadTools(engine, () => ({ publicActions: () => ({ topStoryIds: read }) }));
+  const { tool: tools, connect } = publicReadTools(engine);
+  connect(
+    (lookup) => (work) =>
+      lookup(work) ? { publicActions: () => ({ topStoryIds: read }) } : undefined,
+  );
   const kernel = personalActionKernel(dm.journal, engine, undefined, tools);
   const personal = vi.fn(async () => ({ labels: [], boundActions: [] }));
   kernel.installPrivateSelection(personal);

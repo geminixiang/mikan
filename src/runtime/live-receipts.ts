@@ -370,7 +370,7 @@ export function personalActionKernel(
   journal: Journal,
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
-  publicRead?: ReturnType<typeof publicReadTools>,
+  publicRead?: ReturnType<typeof publicReadTools>["tool"],
 ) {
   const selections = privateReceiptSelections<SelectedActions>(journal, engine);
   const effects = new WeakMap<object, PersonalEffect>();

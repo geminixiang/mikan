@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { createOpenConnectorSelection } from "./connector-binding.js";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
+import type { PublicWorkAdmission } from "./types.js";
 import { bindPublicWork } from "./public-work.js";
 import {
   bindPublicTopStories,
@@ -78,6 +79,11 @@ interface Options extends ParametersOfJournal {
   pageOrigin: string;
   issueLinkToken: () => string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
+  connectPublicReads?(
+    install: (
+      lookup: (work: object) => PublicWorkAdmission | undefined,
+    ) => (work: object) => ReturnType<typeof bindPublicWork> | undefined,
+  ): void;
   publicJournalFiles?: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
   installPrivateSelection(
@@ -862,11 +868,50 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
     },
   });
 }
-function publicWorkForDeployment(deployment: Kernel["deployment"], closed: AbortSignal) {
-  return (current: () => boolean) => {
-    const live = () => current() && !closed.aborted && !deployment.fence.aborted;
-    return bindPublicWork(live, () => bindPublicTopStories(deployment, live));
+function mountPublicReads(
+  deployment: Kernel["deployment"],
+  closed: AbortSignal,
+  connect: Options["connectPublicReads"],
+) {
+  const pending = new Set<Promise<readonly number[]>>();
+  connect?.((lookup) => (actual) => {
+    const admitted = lookup(actual);
+    if (!admitted || !admitted.current() || closed.aborted) return;
+    const signal = admitted.signal ? AbortSignal.any([closed, admitted.signal]) : closed;
+    const work = {
+      signal,
+      current: () => !signal.aborted && !deployment.fence.aborted && admitted.current(),
+      verify: admitted.verify,
+    };
+    const bound = bindPublicWork(work.current, () => bindPublicTopStories(deployment, work));
+    return {
+      publicActions: () => ({
+        async topStoryIds() {
+          if (arguments.length || !work.current()) throw Error("Public read unavailable");
+          const operation = Promise.resolve().then(() => bound.publicActions().topStoryIds());
+          pending.add(operation);
+          try {
+            return await operation;
+          } finally {
+            pending.delete(operation);
+          }
+        },
+      }),
+    };
+  });
+  return async () => {
+    await Promise.allSettled(pending);
+    deployment.assertPublicRetired();
   };
+}
+async function resumeRetirements(store: Kernel["store"], deployment: Kernel["deployment"]) {
+  for (const r of store.db
+    .prepare(
+      "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='retiring'",
+    )
+    .all()) {
+    await retireFamily(store, deployment, String(r.scope), String(r.family));
+  }
 }
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
@@ -900,13 +945,7 @@ export async function mountPersonalVault(options: Options) {
     throw error;
   });
   try {
-    for (const r of store.db
-      .prepare(
-        "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='retiring'",
-      )
-      .all()) {
-      await retireFamily(store, deployment, String(r.scope), String(r.family));
-    }
+    await resumeRetirements(store, deployment);
   } catch (error) {
     controller.abort();
     intents.close();
@@ -945,8 +984,8 @@ export async function mountPersonalVault(options: Options) {
   }
   mountReceipts(kernel);
   mountInvocations(kernel);
+  const drainPublic = mountPublicReads(deployment, controller.signal, options.connectPublicReads);
   return Object.freeze({
-    bindPublicWork: publicWorkForDeployment(deployment, controller.signal),
     githubOwnerFor: computers.ownerFor,
     fence: deployment.fence,
     handlePage: pages.handle,
@@ -957,13 +996,17 @@ export async function mountPersonalVault(options: Options) {
       pages.clear();
       notices.clear();
       kernel.outbox.close();
-      await computers.close();
-      store.close();
-      await Promise.all(
-        [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
-      );
-      leases.clear();
-      intents.close();
+      try {
+        await drainPublic();
+      } finally {
+        await computers.close();
+        store.close();
+        await Promise.all(
+          [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
+        );
+        leases.clear();
+        intents.close();
+      }
     },
   });
 }

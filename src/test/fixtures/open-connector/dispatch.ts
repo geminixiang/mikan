@@ -195,7 +195,17 @@ export function openConnectorFixture(
       policy?.allowedActions?.includes(actionId) &&
       policy.allowedConnections?.includes("hackernews:default")
     )
-      return payload({ ok: true, data: { story_ids: [123, 456] } });
+      return payload({
+        ok: true,
+        connection: {
+          service: "hackernews",
+          id: "hackernews:default",
+          connectionName: "default",
+          default: true,
+          authType: "no_auth",
+        },
+        data: { story_ids: [123, 456], count: 2 },
+      });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
     if (
       !["example.read", "example.write", "sentry.list_organization_integrations"].includes(actionId)

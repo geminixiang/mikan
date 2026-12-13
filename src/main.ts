@@ -672,9 +672,8 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
-const publicRead = publicReadTools(personalToolInvocations(), (current) =>
-  personalVault?.bindPublicWork(current),
-);
+const { tool: publicRead, connect: connectPublicReads } =
+  publicReadTools(personalToolInvocations());
 const personalSelections = personalActionKernel(
   journal,
   personalToolInvocations(),
@@ -741,6 +740,7 @@ async function startPersonalVault(): Promise<void> {
       stateDir: root,
       journalFiles: personalVaultFiles.files,
       publicJournalFiles: personalVaultFiles.files,
+      connectPublicReads,
       signingKey: signingKey(root),
       pageOrigin,
       clock: () => Date.now(),

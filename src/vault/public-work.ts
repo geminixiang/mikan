@@ -1,4 +1,5 @@
 import { isRecord } from "../unknown-values.js";
+import { pilotLimits } from "./read-metadata.js";
 import { topStories } from "./public-read-policy.js";
 
 interface PublicMint {
@@ -24,15 +25,27 @@ export function storyIds(reply: unknown): readonly number[] {
     isRecord(reply.result.structuredContent)
   ) {
     const payload = reply.result.structuredContent;
+    const connection = payload.connection,
+      data = payload.data;
     if (
       payload.ok === true &&
-      isRecord(payload.data) &&
-      Array.isArray(payload.data.story_ids) &&
-      payload.data.story_ids.every(
+      isRecord(connection) &&
+      connection.service === "hackernews" &&
+      connection.id === "hackernews:default" &&
+      connection.connectionName === "default" &&
+      connection.default === true &&
+      (connection.virtual === undefined || connection.virtual === true) &&
+      connection.authType === "no_auth" &&
+      isRecord(data) &&
+      Object.keys(data).length === 2 &&
+      Array.isArray(data.story_ids) &&
+      data.story_ids.length <= 500 &&
+      data.count === data.story_ids.length &&
+      data.story_ids.every(
         (id: unknown) => typeof id === "number" && Number.isSafeInteger(id) && id > 0,
       )
     )
-      return Object.freeze([...payload.data.story_ids]);
+      return Object.freeze(data.story_ids.slice(0, pilotLimits.listRows));
   }
   throw Error("Public read unavailable");
 }

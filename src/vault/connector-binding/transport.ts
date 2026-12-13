@@ -5,6 +5,7 @@ import { catalogAllows, validReadInput } from "../catalog-admission.js";
 import { matchesReadMetadata, pinnedAction, pilotLimits } from "../read-metadata.js";
 import { publicStorySchemas } from "../public-story-schemas.js";
 import { publicReadPolicy, topStories, verifyPublicReadPolicy } from "../public-read-policy.js";
+import type { PublicWorkAdmission } from "../types.js";
 import { publicStoryRequest, storyIds } from "../public-work.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
@@ -77,6 +78,7 @@ type StoredConnection = Parameters<
 export type ConnectorDeployment = Readonly<{
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
+  assertPublicRetired(): void;
   fence: AbortSignal;
   retire(connection: StoredConnection): Promise<void>;
 }>;
@@ -755,6 +757,9 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   return {
     githubSmartHttp,
     publicIssuer: options.issuerIdentity,
+    assertPublicRetired: () => {
+      if (publicJournal?.entries().length) throw Error("Public token retirement is unconfirmed");
+    },
     checkPublicProvider: () => checkPublicProvider(endpoint),
     retire: (target: StoredConnection) =>
       serialize(async () => {
@@ -959,15 +964,22 @@ export async function forwardComputerGithub(options: ComputerGithubForward) {
 }
 export async function bindPublicTopStories(
   deployment: ConnectorDeployment,
-  current: () => boolean,
+  work: PublicWorkAdmission,
 ) {
+  const { current } = work;
+  const stop = AbortSignal.any([
+    deployment.fence,
+    AbortSignal.timeout(pilotLimits.timeoutMs),
+    ...(work.signal ? [work.signal] : []),
+  ]);
   const runtime = deployments.get(deployment);
   if (!runtime || !current() || deployment.fence.aborted) throw Error("Public work unavailable");
   await runtime.checkPublicProvider();
-  if (!current()) throw Error("Public work unavailable");
+  if (!(await work.verify()) || !current() || stop.aborted) throw Error("Public work unavailable");
   const token = await runtime.mint(
     { publicIssuer: runtime.publicIssuer },
     publicReadPolicy(runtime.publicIssuer).scope,
+    stop,
   );
   let closed = false;
   return Object.freeze({
@@ -978,14 +990,14 @@ export async function bindPublicTopStories(
     async read() {
       if (arguments.length || closed || !current()) throw Error("Public work unavailable");
       await runtime.checkPublicProvider();
-      await runtime.beforeDispatch();
-      if (closed || !current() || deployment.fence.aborted) throw Error("Public work unavailable");
+      await runtime.beforeDispatch(stop);
+      if (!(await work.verify()) || closed || !current() || stop.aborted)
+        throw Error("Public work unavailable");
       const reply = await json(
-        await token.call(
-          publicStoryRequest,
-          AbortSignal.any([deployment.fence, AbortSignal.timeout(10000)]),
-        ),
+        await token.call(publicStoryRequest, stop),
         "public read",
+        pilotLimits.bytes,
+        stop,
       );
       validatedPayload(reply);
       if (closed || !current() || deployment.fence.aborted) throw Error("Public work unavailable");
@@ -1000,6 +1012,7 @@ export async function prepareOpenConnector(
   const deployment: ConnectorDeployment = Object.freeze({
     [deploymentBrand]: true as const,
     retire: runtime.retire,
+    assertPublicRetired: runtime.assertPublicRetired,
     githubSmartHttp: runtime.githubSmartHttp,
     fence: runtime.fence,
   });

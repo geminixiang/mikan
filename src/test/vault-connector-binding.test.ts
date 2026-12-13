@@ -18,6 +18,7 @@ import {
 } from "./fixtures/open-connector/dispatch.js";
 
 import { issuerRefusal, issuerReadinessRecorder } from "../cli/doctor.js";
+const publicProof = { current: () => true, verify: async () => true };
 const alice: ConnectorGrant = {
   ownerScope: "p2:" + "a".repeat(64),
   version: "alice-1",
@@ -319,16 +320,113 @@ test.each(["policy mismatch", "provider changed", "public scope populated"])(
       }
       return res;
     });
-    await expect(bindPublicTopStories(options.deployment, () => true)).rejects.toThrow();
+    await expect(bindPublicTopStories(options.deployment, publicProof)).rejects.toThrow();
     expect(discarded.length).toBe(reason === "policy mismatch" ? 1 : 0);
     expect(oc.dispatches).toEqual([]);
   },
 );
+test("review public: registration replacement during final discovery prevents the HN call", async () => {
+  const { publicReadTools } = await import("../runtime/public-read.js");
+  const { runTestTool } = await import("./tool-api.js");
+  const { bindPublicWork } = await import("../vault/public-work.js");
+  const { options, fetch, oc } = await setup();
+  let registered = "A",
+    checks = 0,
+    calls = 0;
+  const occurrence = {};
+  const reads = publicReadTools({
+    wrap: (t) => t,
+    currentOccurrence: () => occurrence,
+    currentTask: () => 1,
+    onInvocationEnd: () => {},
+    proof: async () => ({ occurrence, workId: "w", instance: "A", conversation: 1 }),
+  });
+  reads.connect((lookup) => (work) => {
+    const proof = lookup(work);
+    return (
+      proof && bindPublicWork(proof.current, () => bindPublicTopStories(options.deployment, proof))
+    );
+  });
+  const tool = reads.tool({
+    workId: "w",
+    current: () => true,
+    matches: (instance) => instance === registered,
+  });
+  fetch.mockImplementation(async (url, init) => {
+    const req = new Request(url, init);
+    if (new URL(req.url).pathname === "/api/providers/hackernews" && ++checks === 2)
+      registered = "B";
+    if (
+      typeof init?.body === "string" &&
+      init.body.includes("execute_action") &&
+      init.body.includes("hackernews.get_top_stories")
+    )
+      calls++;
+    return oc.fetch(req);
+  });
+  await expect(runTestTool(tool, {})).rejects.toThrow();
+  expect(checks).toBe(2);
+  expect(calls).toBe(0);
+});
+test.each(["foreign OAuth", "missing summary", "too many IDs", "oversize wire"])(
+  "rejects public response with %s",
+  async (mode) => {
+    const { options, oc } = await setup();
+    const h = await bindPublicTopStories(options.deployment, publicProof);
+    const connection = {
+      service: "hackernews",
+      id: "hackernews:default",
+      connectionName: "default",
+      default: true,
+      authType: "no_auth",
+    };
+    const ids = Array.from({ length: mode === "too many IDs" ? 20000 : 2 }, (_, i) => i + 1);
+    oc.replies.push(
+      Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          structuredContent: {
+            ok: true,
+            connection:
+              mode === "missing summary"
+                ? undefined
+                : mode === "foreign OAuth"
+                  ? { ...connection, authType: "oauth2", id: "other" }
+                  : connection,
+            data: { story_ids: ids, count: ids.length },
+            executionId: mode === "oversize wire" ? "x".repeat(65536) : "one",
+          },
+        },
+      }),
+    );
+    try {
+      await expect(h.read()).rejects.toThrow();
+    } finally {
+      await h.revoke();
+    }
+  },
+);
+test("review public: restart reconciles own abandoned public mint", async () => {
+  const { options, config, oc } = await setup();
+  await bindPublicTopStories(options.deployment, publicProof);
+  await bindOpenConnector({ ...options, currentGrant: () => alice });
+  const fresh = await prepareOpenConnector(config);
+  const inventory = await (
+    await oc.fetch(endpoint.replace("/mcp", "/api/runtime-tokens"), {
+      headers: { authorization: "Bearer " + adminToken },
+    })
+  ).json();
+  expect(inventory).toEqual([]);
+  const next = await bindPublicTopStories(fresh, publicProof);
+  await expect(next.read()).resolves.toEqual([123, 456]);
+  await next.revoke();
+});
 test("public and personal grants share inventory but never selection or revocation", async () => {
   const { options, oc } = await setup();
   const personal = async () =>
     (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
-  const read = () => bindPublicTopStories(options.deployment, () => true);
+  const read = () => bindPublicTopStories(options.deployment, publicProof);
   const a = await personal();
   const first = await read();
   await first.revoke();
@@ -345,7 +443,7 @@ test("public and personal grants share inventory but never selection or revocati
 });
 test("personal selection of the public-only HN read never falls back to public", async () => {
   const { options, fetch } = await setup();
-  const publicHandle = await bindPublicTopStories(options.deployment, () => true);
+  const publicHandle = await bindPublicTopStories(options.deployment, publicProof);
   fetch.mockClear();
   expect(
     await bindOpenConnector({
