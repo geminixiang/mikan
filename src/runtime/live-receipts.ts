@@ -1,5 +1,6 @@
 import { deliveryOrder, privateDeliveryRoute } from "./delivery-order.js";
 import { logWarning } from "../log.js";
+import { UnavailableJobHandle } from "../sandbox/job-lease.js";
 import type { WorkSignal, PrivateReply } from "./types.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { randomBytes } from "node:crypto";
@@ -87,6 +88,16 @@ interface RunningJob {
   finished: Promise<void>;
   signal(action: "stop", caller: object): Promise<void>;
 }
+async function requestPrivateJobStop(job: RunningJob | undefined, run: ReceiptRun) {
+  if (!job) throw new UnavailableJobHandle();
+  try {
+    await job.signal("stop", run);
+    return "Stop requested";
+  } catch (error) {
+    if (error instanceof UnavailableJobHandle) throw new UnavailableJobHandle();
+  }
+  throw new Error("The job engine did not confirm the stop request. The job may still be running.");
+}
 export type OpenJobs = (
   projection: ReturnType<ReceiptRun["workspaceProjection"]>,
   registration: {
@@ -169,37 +180,40 @@ function registeredWorkTools(
   if (openJobs)
     tools.push(
       tool("start_job", ["command"], async ({ command }) => {
-        const handle = await work.withOffice((scope) =>
-          openJobs(scope.workspaceProjection(), {
-            work: run,
-            currentWork,
-            register: work.registerJob,
-            async verifyStop(caller) {
-              const request = issued.get(caller);
-              if (
-                !request ||
-                request.work.anchor.sessionInstanceId !== work.anchor.sessionInstanceId
-              )
-                return;
-              const current = await verifyWorkInvocation(engine, caller);
-              if (!current?.()) return;
-              if (caller !== run && request.work.registeredInput()) return;
-              return (await request.computer?.verify().catch(() => false)) ? current : undefined;
-            },
-          }).lease.startJob(command!),
-        );
+        const handle = await work
+          .withOffice((scope) =>
+            openJobs(scope.workspaceProjection(), {
+              work: run,
+              currentWork,
+              register: work.registerJob,
+              async verifyStop(caller) {
+                const request = issued.get(caller);
+                if (
+                  !request ||
+                  request.work.anchor.sessionInstanceId !== work.anchor.sessionInstanceId
+                )
+                  return;
+                const current = await verifyWorkInvocation(engine, caller);
+                if (!current?.()) return;
+                if (caller !== run && request.work.registeredInput()) return;
+                return (await request.computer?.verify().catch(() => false)) ? current : undefined;
+              },
+            }).lease.startJob(command!),
+          )
+          .catch(() => {
+            throw new Error(
+              "Job start was not confirmed. Do not repeat the command until you know whether it ran.",
+            );
+          });
         const ref = randomBytes(18).toString("base64url");
         const key = jobKey(ref);
         handles.set(key, handle);
         void handle.finished.then(() => handles.delete(key));
         return ref;
       }),
-      tool("stop_job", ["handle"], async ({ handle }) => {
-        const job = handles.get(jobKey(handle!));
-        if (!job) throw new Error("Unknown job handle");
-        await job.signal("stop", run);
-        return "Stop requested";
-      }),
+      tool("stop_job", ["handle"], ({ handle }) =>
+        requestPrivateJobStop(handles.get(jobKey(handle!)), run),
+      ),
     );
   return tools;
 }

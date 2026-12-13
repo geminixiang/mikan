@@ -1,3 +1,8 @@
+export class UnavailableJobHandle extends Error {
+  constructor() {
+    super("Unknown job handle");
+  }
+}
 type Outcome = Readonly<{ status: "exited"; exitCode: number } | { status: "unknown" }>;
 interface Options {
   engine(args: readonly string[]): Promise<{ stdout: string }>;
@@ -73,12 +78,17 @@ export function jobLease({
         finished,
         async signal(action: "stop", caller?: object) {
           if (action !== "stop" || settled || closed || arguments.length > 2)
-            throw new Error("Unknown job handle");
-          const allowed =
-            arguments.length === 1
-              ? await authorized()
-              : caller && (await verifyStop?.(caller))?.();
-          if (!allowed || settled || closed) throw new Error("Unknown job handle");
+            throw new UnavailableJobHandle();
+          let allowed;
+          try {
+            allowed =
+              arguments.length === 1
+                ? await authorized()
+                : caller && (await verifyStop?.(caller))?.();
+          } catch {
+            throw new UnavailableJobHandle();
+          }
+          if (!allowed || settled || closed) throw new UnavailableJobHandle();
           await engine(["kill", instance]);
         },
       });

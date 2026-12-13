@@ -27,7 +27,10 @@ test.each(["exited", "session replaced", "restart unknown", "kill failed"])(
       exited = new Promise<{ stdout: string }>((resolve) => {
         exit = resolve;
       });
-    const killError = new Error("Fixture engine could not signal the job");
+    const killError = Object.assign(
+      new Error("Unknown job handle", { cause: "fixture-private-stderr" }),
+      { stderr: "fixture-private-stderr" },
+    );
     const engine = vi.fn(async ([op]: readonly string[]) => {
       if (op === "kill" && end === "kill failed") throw killError;
       return op === "wait" ? exited : { stdout: "" };
@@ -184,8 +187,15 @@ test.each(["exited", "session replaced", "restart unknown", "kill failed"])(
     } else
       await turn("one", async () => {
         if (end === "exited") expect(await stop()).toBe("Stop requested");
-        else if (end === "kill failed") await expect(stop()).rejects.toBe(killError);
-        else await expect(stop()).rejects.toThrow();
+        else if (end === "kill failed") {
+          const response = stop();
+          await expect(response).rejects.toThrow(
+            /^The job engine did not confirm the stop request\. The job may still be running\.$/,
+          );
+          await expect(response).rejects.not.toBe(killError);
+          await expect(response).rejects.not.toHaveProperty("cause");
+          await expect(response).rejects.not.toHaveProperty("stderr");
+        } else await expect(stop()).rejects.toThrow();
       });
     const kills = () => engine.mock.calls.filter(([[op]]) => op === "kill");
     const expected = end === "exited" || end === "kill failed" ? [[["kill", id]]] : [];
