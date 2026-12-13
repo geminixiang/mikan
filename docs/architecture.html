@@ -137,10 +137,7 @@
       </defs>
       <text x="70" y="77" class="title">mikan architecture</text>
       <text x="70" y="120" class="subtitle">Conversations → Pi execution → sandbox → delivery</text>
-      <text x="2130" y="74" text-anchor="end" class="small">1.0.0</text>
-      <text x="2130" y="106" text-anchor="end" class="small">
-        Implemented topology · 2026-10-06
-      </text>
+      <text x="2130" y="74" text-anchor="end" class="small">Schematic overview</text>
 
       <!-- Office is an identity/resource scope, not another process. -->
       <rect x="400" y="166" width="1730" height="717" class="boundary" />
@@ -165,13 +162,13 @@
       <text x="945" y="275" class="heading">SessionStore → pi-durable</text>
       <text x="945" y="314" class="body">sessions.db · one SQLite per office</text>
       <text x="945" y="346" class="body">Top-level + thread sessions</text>
-      <text x="945" y="378" class="small">Host-only · ~/.mikan/conversations/</text>
+      <text x="945" y="378" class="small">Host-only state</text>
 
       <rect x="1720" y="235" width="375" height="165" class="box" fill="#fff6c9" stroke="#e8cf70" />
       <text x="1745" y="275" class="heading">Office + Vault</text>
       <text x="1745" y="314" class="body">Public / private · workspace mounts</text>
-      <text x="1745" y="346" class="body">Authorized credentials / files</text>
-      <text x="1745" y="378" class="small">ActorExecutionResolver</text>
+      <text x="1745" y="346" class="body">Personal tools: verified DM only</text>
+      <text x="1745" y="378" class="small">Credentials stay on the host</text>
 
       <!-- Main execution row. -->
       <rect x="70" y="485" width="280" height="230" class="box" fill="#f2f3f5" stroke="#cbd1db" />
@@ -206,8 +203,8 @@
       <text x="1745" y="525" class="heading">Sandbox execution</text>
       <text x="1745" y="566" class="body">Authorized ExecutionEnv</text>
       <text x="1745" y="600" class="body">ExecutionEnv → filesystem / shell</text>
-      <text x="1745" y="634" class="body">Host · container · image per office</text>
-      <text x="1745" y="677" class="small">One vault per office with image</text>
+      <text x="1745" y="634" class="body">Isolated office computer</text>
+      <text x="1745" y="677" class="small">No linked credentials in the guest</text>
 
       <!-- Connections: arrows have reserved gutters, never run through text. -->
       <path d="M350 312 H435" class="edge" />

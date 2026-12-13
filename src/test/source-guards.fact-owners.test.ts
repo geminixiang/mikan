@@ -17,7 +17,6 @@ interface FactOwnerGuard {
   find: (source: ts.SourceFile) => number[];
   copies: string[];
   legitimate: string[];
-  pending?: { files: string[]; removal: string };
 }
 
 const minimumProductionFiles = 120;
@@ -742,18 +741,6 @@ describe("fact-owner guard patterns", () => {
 });
 
 describe("fact-owner source guards", () => {
-  test("each pending copy still exists until its removal milestone", () => {
-    const stale = guards.flatMap((guard) =>
-      (guard.pending?.files ?? [])
-        .filter((file) => {
-          const source = productionSources.find((candidate) => candidate.file === file);
-          return !source || guard.find(source.ast).length === 0;
-        })
-        .map((file) => `${guard.id}: ${file} no longer copies the fact; drop it from pending`),
-    );
-    expect(stale).toEqual([]);
-  });
-
   test("scans the production source tree", () => {
     expect(productionSources.length).toBeGreaterThanOrEqual(minimumProductionFiles);
   });
@@ -763,7 +750,6 @@ describe("fact-owner source guards", () => {
     (_id, guard) => {
       const offenders = productionSources
         .filter((source) => !guard.ownerFiles.includes(source.file))
-        .filter((source) => !guard.pending?.files.includes(source.file))
         .flatMap((source) =>
           guard.find(source.ast).map((position) => describeLocation(source.ast, position)),
         );
