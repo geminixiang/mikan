@@ -258,6 +258,7 @@ export async function connectOwnerMcp(lease: {
     );
     return {
       tools: server.tools,
+      instructions: server.instructions,
       close: async () => {
         try {
           await server.client.close();

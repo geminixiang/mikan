@@ -4,14 +4,17 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { connectOwnerMcp } from "../../../harness/mcp.js";
+import { MikanAgentSession } from "../../../harness/session.js";
+import { MikanModels } from "../../../harness/models.js";
 import {
-  createModels,
+  type Api,
+  type Model,
+  type MutableModels,
   fauxProvider,
   fauxAssistantMessage,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { defineExtension } from "@earendil-works/pi-durable";
 import { startWebServer } from "../../../adapters/web/server.js";
 import { mountPersonalVault } from "../../../vault/personal-kernel.js";
 import { openInstallationSigningKey } from "../../../vault/signing-key.js";
@@ -29,7 +32,7 @@ import {
   endpoint,
   ownerA,
 } from "../open-connector/dispatch.js";
-import { requireWitness, seed, type Seed } from "./oracle.js";
+import { assertClean, requireWitness, seed, type Seed } from "./oracle.js";
 export async function enrollmentFlow(root: string, seeds: Seed[]) {
   const stateDir = mkdtempSync(join(root, "vault-"));
   const key = randomBytes(32);
@@ -118,6 +121,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       providerAccountId: "owner@example.com",
       scope: ownerScope,
     });
+    if (path === "/v1/connections" && authorized) return data([detail("sentry")]);
     if (path === `/v1/connections/by-id/${ownerA.id}`) return data(detail("sentry"));
     if (path === "/v1/connections/openai/connect/api-key") {
       const body: unknown = await req.json();
@@ -260,35 +264,50 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       root: join(root, "oc-workspace"),
       stateDir: join(root, "oc-office"),
     }).office({ platform: "slack", conversationId: "dm-one" });
+    const models = MikanModels.create({ modelsJsonPath: join(root, "models.json") });
+    const faux = fauxProvider();
+    (models.models as MutableModels).setProvider(faux.provider);
+    const probe = await SessionStore.open(office, "dm-one");
+    const { conversation } = await probe.bindHarness({ models: models.models });
+    await probe.close();
     const store = await SessionStore.open(office, "dm-one");
     try {
-      const faux = fauxProvider(),
-        models = createModels();
-      models.setProvider(faux.provider);
-      const { registry, conversation } = await store.bindHarness({ models });
-      const tool = actions
-        .tools(work)
-        .find((t) => t.name === "personal_sentry_list_organization_integrations");
-      requireWitness(tool, "bound OC action");
-      const extension = defineExtension({ name: "egress", tools: [tool] });
-      registry.install(extension);
-      await conversation.configure(
-        { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools: [tool] },
-        context,
-      );
-      requireWitness(work.attachEngine(store.getSessionId(), conversation.id), "Pi invocation");
+      const instance = store.getSessionId();
+      requireWitness(work.attachEngine(instance, conversation.id), "Pi invocation");
+      const session = new MikanAgentSession({
+        sessionStore: store,
+        models,
+        model: faux.getModel() as Model<Api>,
+        thinkingLevel: "off",
+        tools: [],
+      });
       faux.setResponses([
-        fauxAssistantMessage(fauxToolCall(tool.name, { organizationIdOrSlug: "acme" }), {
-          stopReason: "toolUse",
-        }),
-        fauxAssistantMessage("done"),
+        fauxAssistantMessage(
+          fauxToolCall("codemode", {
+            label: "Call company tool",
+            code: `text(await tools.mcp__owner__execute_action({label:'Submit',actionId:'example.write',connectionName:'alice',input:{}}));`,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        (ctx) => {
+          assertClean(seeds, [{ sink: "owner-mcp-model", value: ctx }]);
+          return fauxAssistantMessage("done");
+        },
       ]);
-      await (
-        await conversation.submit(
-          { type: "input", requestId: work.workId, content: "run" },
-          context,
-        )
-      ).wait(context);
+      await session.prompt("run", {
+        requestId: work.workId,
+        taskFence: {
+          ...work,
+          instance,
+          conversation: conversation.id,
+          resume: false,
+          openOwnerMcp: async () => {
+            const lease = await kernel.openOwnerMcp(work);
+            return lease && connectOwnerMcp(lease);
+          },
+        },
+      });
+      assertClean(seeds, [{ sink: "owner-mcp-transcript", value: await store.getEntries() }]);
       requireWitness(
         matchedBearer && oc.dispatches.includes(ownerA.principal),
         "OC bearer dispatch",

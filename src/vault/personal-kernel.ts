@@ -945,6 +945,7 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
       store.current() &&
       store.scopes.existing(owner) === scope;
     const confirmed = (storedIds: readonly string[]) => {
+      if (store.consents.entries().some(({ intent }) => intent.ownerScope === scope)) return false;
       const ids = new Set<string>();
       for (const r of ownerRows()) {
         if (r.phase === null) continue; // a completed forget leaves a generation tombstone
@@ -980,7 +981,17 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
       await revoke();
       return;
     }
-    return { post: handle.post, revoke };
+    return {
+      async post(body: string, caller?: AbortSignal) {
+        try {
+          return await handle.post(body, caller);
+        } catch (error) {
+          await revoke();
+          throw error;
+        }
+      },
+      revoke,
+    };
   };
 }
 function mountComputerBindings({ options, intents, store, deployment, leases }: Kernel) {

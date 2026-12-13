@@ -133,6 +133,8 @@ test("verified DM and native shared work offer the same public read without sele
     "slack",
     undefined,
     async ({ context }) => {
+      expect(context.message.taskFence).toBeUndefined();
+      expect(kernel.ownerAdmission(context.message)).toBeUndefined();
       const t = publicAdmission(context.message)?.publicRead;
       if (!t) return;
       workId = context.message.requestId!;

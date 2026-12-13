@@ -183,6 +183,13 @@ test.skipIf(!binary || !ip)(
           );
           const client = await connectOwnerMcp(lease!);
           try {
+            const discovery = client.tools.find((t) => t.name === "mcp__owner__search_actions")!;
+            const found = await runTestTool(discovery, {
+              label: "Find custom tools",
+              service,
+              query: other,
+            });
+            expect(JSON.stringify(found.content).includes(other)).toBe(true);
             const tool = client.tools.find((t) => t.name === "mcp__owner__execute_action")!;
             const invoke = (actionId: string, connectionName: string) =>
               runTestTool(tool, { label: "Invoke", actionId, connectionName, input: {} });
@@ -198,6 +205,13 @@ test.skipIf(!binary || !ip)(
             expect(
               (await oc.request("/api/runtime-tokens", "GET", undefined, runtimeToken)).status,
             ).toBe(401);
+            const enrollment = await oc.request(
+              `/v1/connections/${service}/connect/custom-credential`,
+              "POST",
+              { values: { "X-Fixture": witness.credential("unused") } },
+              runtimeToken,
+            );
+            expect(enrollment.status).toBe(401);
             const trigger = await oc.request(
               "/v1/providers/github/triggers/github.on_repo_event/execute",
               "POST",
@@ -205,6 +219,13 @@ test.skipIf(!binary || !ip)(
               runtimeToken,
             );
             expect(trigger.status).toBe(403);
+            await runTestTool(tool, {
+              label: "Foreign scope is not authority",
+              actionId: other,
+              connectionName: foreign.alias,
+              scope: foreign.scope,
+              input: { scope: foreign.scope },
+            });
             await invoke(other, foreign.id);
             expect(witness.calls.splice(0).toSorted()).toEqual(
               scope === scopeA ? ["A2:other", "A:other"] : ["B:other"],
@@ -212,6 +233,16 @@ test.skipIf(!binary || !ip)(
           } finally {
             await client.close();
           }
+          expect(
+            (
+              await oc.request(
+                "/mcp",
+                "POST",
+                { jsonrpc: "2.0", id: 10, method: "tools/list" },
+                runtimeToken,
+              )
+            ).status,
+          ).toBe(401);
         }
         const grant = {
           ownerScope: scopeA,

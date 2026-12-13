@@ -85,6 +85,7 @@ export interface TaskFence {
   openOwnerMcp?(): Promise<
     | {
         tools: readonly ToolRegistration[];
+        instructions?: string;
         close(): Promise<void>;
       }
     | undefined

@@ -97,6 +97,24 @@ const requireDenied = (response: Response) => {
   if (response.status !== 401) throw Error("OpenConnector runtime authentication is not enforced");
 };
 
+function safeOwnerReply(admin: string, bytes: Buffer, bearer: string) {
+  // Inspect the JSON/SSE wire before Pi can parse, spill, or persist it.
+  const text = bytes
+    .toString()
+    .replace(/\\u([0-9a-f]{4})/gi, (_match, digits: string) =>
+      String.fromCharCode(parseInt(digits, 16)),
+    );
+  return !text.includes(admin) && !text.includes(bearer);
+}
+function mcpHeaders(token?: string) {
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    "MCP-Protocol-Version": "2025-03-26",
+  });
+  if (token !== undefined) headers.set("Authorization", `Bearer ${token}`);
+  return headers;
+}
 function connectorEndpoint(options: ConnectorEndpoint) {
   const { endpoint, adminToken, fetch: fetchFn = globalThis.fetch } = options;
   const url = URL.parse(endpoint);
@@ -150,27 +168,17 @@ function connectorEndpoint(options: ConnectorEndpoint) {
   }
 
   function mcpRequest(body: string, signal: AbortSignal, operation: string, token?: string) {
-    const headers = new Headers({
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": "2025-03-26",
-    });
-    if (token !== undefined) headers.set("Authorization", `Bearer ${token}`);
-    return request(runtimeUrl, { method: "POST", headers, body, signal }, operation);
+    return request(
+      runtimeUrl,
+      { method: "POST", headers: mcpHeaders(token), body, signal },
+      operation,
+    );
   }
 
   return {
     url: url.href,
     admin,
-    safeOwnerReply(bytes: Buffer, bearer: string) {
-      // Inspect the JSON/SSE wire before Pi can parse, spill, or persist it.
-      const text = bytes
-        .toString()
-        .replace(/\\u([0-9a-f]{4})/gi, (_match, digits: string) =>
-          String.fromCharCode(parseInt(digits, 16)),
-        );
-      return !text.includes(bearer) && !text.includes(adminToken);
-    },
+    safeOwnerReply: safeOwnerReply.bind(null, adminToken),
     metadata(actionId: string, token: string, signal: AbortSignal) {
       return request(
         new URL(`/v1/actions/${encodeURIComponent(actionId)}`, origin),

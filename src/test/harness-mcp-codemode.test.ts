@@ -55,11 +55,13 @@ function setup() {
   return { faux, file, wrap, models, model: faux.getModel() as Model<Api> };
 }
 
-test.each(["success", "lost acknowledgement", "reflected credential"] as const)(
+test.each(["success", "lost acknowledgement", "reflected credential", "job", "schedule"] as const)(
   "verified work executes a custom write once through authenticated host MCP and native codemode: %s",
   async (outcome) => {
     const { faux, file, wrap, models } = setup();
-    const receipt = await privateReceiptFixture(dir);
+    const original = await privateReceiptFixture(dir);
+    const receipt =
+      outcome === "job" || outcome === "schedule" ? await original.registered(outcome) : original;
     const run = receipt.actual;
     const bearer = `oct_${randomUUID()}`;
     const admin = randomUUID();
@@ -107,6 +109,7 @@ test.each(["success", "lost acknowledgement", "reflected credential"] as const)(
               protocolVersion: "2025-03-26",
               capabilities: { tools: {} },
               serverInfo: { name: "OC", version: "1" },
+              instructions: "Use the scoped service guide.",
             }
           : method === "tools/list"
             ? {
@@ -150,6 +153,8 @@ test.each(["success", "lost acknowledgement", "reflected credential"] as const)(
         clock: Date.now,
         connectNotices: () => ({ hasRoute: () => false, retry: async () => {}, close() {} }),
       });
+      expect(await vault.openOwnerMcp({ ...run })).toBeUndefined();
+      if (original !== receipt) expect(await vault.openOwnerMcp(original.actual)).toBeUndefined();
       const taskFence = {
         ...run,
         instance,
@@ -160,14 +165,18 @@ test.each(["success", "lost acknowledgement", "reflected credential"] as const)(
           return lease && connectOwnerMcp(lease);
         },
       };
+      const code = `const ns = await describeNamespace('mcp__owner'); text(ns?.instructions); const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'company.publish'}));`;
       faux.setResponses([
-        fauxAssistantMessage(
-          fauxToolCall("codemode", {
-            label: "Publish",
-            code: `const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'company.publish'}));`,
-          }),
-          { stopReason: "toolUse" },
-        ),
+        (ctx) => {
+          expect(getCurrentTools(ctx.messages).map((t) => t.name)).toEqual(["codemode"]);
+          return fauxAssistantMessage(
+            fauxToolCall("codemode", {
+              label: "Publish",
+              code,
+            }),
+            { stopReason: "toolUse" },
+          );
+        },
         ...(outcome === "lost acknowledgement"
           ? [
               fauxAssistantMessage(
@@ -189,9 +198,11 @@ test.each(["success", "lost acknowledgement", "reflected credential"] as const)(
       expect(actors).toEqual(["owner-one"]);
       const messages = JSON.stringify(await contextMessages(session));
       expect(messages.includes(bearer)).toBe(false);
+      if (outcome === "success")
+        expect(messages.includes("Use the scoped service guide.")).toBe(true);
       expect(
         messages.includes(
-          outcome === "success"
+          ["success", "job", "schedule"].includes(outcome)
             ? "published"
             : outcome === "lost acknowledgement"
               ? "cannot safely be repeated"

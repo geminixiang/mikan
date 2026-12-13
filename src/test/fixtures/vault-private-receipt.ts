@@ -4,7 +4,8 @@ import { listenSlackReceipts } from "../../adapters/slack/live-receipts.js";
 import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
 import { createIdentity } from "../../identity/index.js";
 import type { ReceiptRun } from "../../runtime/types.js";
-import { mountLiveReceipts } from "../../runtime/live-receipts.js";
+import { runTestTool } from "../tool-api.js";
+import { personalActionKernel, mountLiveReceipts } from "../../runtime/live-receipts.js";
 import { connectOfficeRecords } from "../../office/scope.js";
 import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
@@ -37,15 +38,20 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
     web: {
       auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
       users: {
-        info: async () => ({
+        info: async ({ user }: { user: string }) => ({
           ok: true,
-          user: { id: "one", team_id: "acme", is_bot: false, is_app_user: false },
+          user: {
+            id: user === "two" ? "two" : "one",
+            team_id: "acme",
+            is_bot: false,
+            is_app_user: false,
+          },
         }),
       },
       conversations: {
         info: async ({ channel }: { channel: string }) => ({
           ok: true,
-          channel: { id: channel, is_im: true, user: "one" },
+          channel: { id: channel, is_im: true, user: channel === "dm-two" ? "two" : "one" },
         }),
       },
       chat: {
@@ -80,15 +86,15 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
   });
   const executing: Promise<void>[] = [];
   let sequence = 0;
-  async function another() {
+  async function another(user: "one" | "two" = "one") {
     await deliver({
       ack: async () => {},
       body: { team_id: "acme" },
       event: {
         type: "message",
         channel_type: "im",
-        channel: "dm-one",
-        user: "one",
+        channel: `dm-${user}`,
+        user,
         ts: `100.${++sequence}`,
         text,
       },
@@ -127,5 +133,88 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
       reopened.close();
     }
   }
-  return { journal, actual: first, another, close, restart, postedButtons, messages };
+  async function registered(kind: "job" | "schedule") {
+    const occurrence = {};
+    if (!first.attachEngine("parent-engine", 1)) throw Error("Unadmitted parent");
+    const engine = {
+      currentTask: () => 1,
+      currentOccurrence: () => occurrence,
+      proof: async () => ({
+        occurrence,
+        workId: first.workId,
+        instance: "parent-engine",
+        conversation: 1,
+      }),
+      onInvocationEnd() {},
+      wrap: <T>(t: T) => t,
+    };
+    const parent = personalActionKernel(journal, engine, (_projection, registration) => ({
+      lease: {
+        async startJob(command) {
+          const job = registration.register(command);
+          if (!job) throw Error("Job not registered");
+          job.complete({ status: "exited", exitCode: 0 });
+          return { async signal() {} };
+        },
+      },
+    }));
+    const tool = parent
+      .workTools(first)
+      .find((t) => t.name === (kind === "job" ? "start_job" : "schedule_once"))!;
+    await runTestTool(
+      tool,
+      kind === "job"
+        ? { command: "inventory" }
+        : { text: "inventory", at: new Date(0).toISOString() },
+    );
+    await close("registered");
+    journal.close();
+    const restored = startTurnJournal(
+      join(dir, "receipt.sqlite"),
+      connectOfficeRecords,
+      undefined,
+      undefined,
+      { connectSchedules: registeredScheduleFiles(dir, "acme", ["dm-one"]) },
+    );
+    let tick!: () => void, queued!: () => Promise<void>;
+    let admit!: (run: ReceiptRun) => void, release!: () => void;
+    const ready = new Promise<ReceiptRun>((r) => {
+        admit = r;
+      }),
+      held = new Promise<void>((r) => {
+        release = r;
+      });
+    await mountLiveReceipts({
+      ...createIdentity({
+        evidence: source.evidence,
+        hostRecords: restored.facts,
+        clock: Date.now,
+      }),
+      source: { ...source, install() {} },
+      journal: restored,
+      installRegisteredTick(fn) {
+        tick = fn;
+      },
+      queue(fn) {
+        queued = fn;
+      },
+      consume: async (_input, run) => {
+        admit(run);
+        await held;
+        return "finished";
+      },
+    });
+    tick();
+    const done = queued();
+    const finishChild = async () => {
+      release();
+      await done;
+    };
+    onTestFinished(async () => {
+      await finishChild();
+      restored.close();
+    });
+    return { journal: restored, actual: await ready, close: finishChild };
+  }
+  return { journal, actual: first, another, close, restart, registered, postedButtons, messages };
 }

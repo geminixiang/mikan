@@ -183,6 +183,7 @@ test("a message sent through a shared session link never runs as the link's issu
         bindPublicRun(
           lookup,
           async ({ event, context }) => {
+            expect(context.message.taskFence).toBeUndefined();
             const launch = await new ActorExecutionResolver(undefined).resolve(context.message);
             expect(launch.projection.readableConversationIds).toEqual(["C1"]);
             dispatched.push(event);

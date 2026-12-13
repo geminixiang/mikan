@@ -53,6 +53,7 @@ import type {
 
 import * as log from "../log.js";
 import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
+import { isRecord } from "../unknown-values.js";
 import { withoutLabel } from "./tools/host-fn-tool.js";
 import { mcpServerNamespace } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
@@ -126,12 +127,17 @@ function liveState(view: ConversationView): LiveState {
 // native task IDs; a new task cannot repeat an unacknowledged identical call.
 function ownerCallIdentity(name: string, args: unknown) {
   return JSON.stringify([name, withoutLabel(args)], (_key, value: unknown) =>
-    value && typeof value === "object" && !Array.isArray(value)
+    isRecord(value)
       ? Object.fromEntries(
           Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
         )
       : value,
   );
+}
+
+function dispatchDigest(tool: string, params: unknown, ownerMcp: boolean) {
+  const identity = ownerMcp ? ownerCallIdentity(tool, params) : JSON.stringify([tool, params]);
+  return createHash("sha256").update(identity).digest("hex");
 }
 
 export class MikanAgentSession {
@@ -306,13 +312,7 @@ export class MikanAgentSession {
             !current()
           )
             throw new Error("Tool invocation is not owned by current work");
-          const digest = createHash("sha256")
-            .update(
-              ownerMcp
-                ? ownerCallIdentity(tool.name, args[0])
-                : JSON.stringify([tool.name, args[0]]),
-            )
-            .digest("hex");
+          const digest = dispatchDigest(tool.name, args[0], ownerMcp);
           if (claim.claim(api.taskId, digest) !== "claimed")
             throw new Error(
               "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
@@ -328,7 +328,7 @@ export class MikanAgentSession {
       const owner = await this.ownerServer(options, bound);
       retireOwner = owner?.close;
       if (owner) bound.push(...owner.tools.map((tool) => bind(tool, fence, true)));
-      await this.installRunTools(attached, bound);
+      await this.installRunTools(attached, bound, owner);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);
@@ -363,12 +363,16 @@ export class MikanAgentSession {
       (options?.requestId !== fence.workId && !(options?.continueInterrupted && fence.resume))
     )
       return;
+    const owner = await fence.openOwnerMcp();
+    if (!owner) return;
     if (
       bound.some((t) => t.name.startsWith("mcp__owner__")) ||
       this.sessionStore.mcpServers().some((s) => s.name === "owner")
-    )
+    ) {
+      await owner.close();
       throw Error("Conflicting owner MCP registration");
-    return fence.openOwnerMcp();
+    }
+    return owner;
   }
 
   private async continueRun(pin?: object): Promise<SessionRunStatus> {
@@ -529,8 +533,11 @@ export class MikanAgentSession {
   private async installRunTools(
     attached: AttachedSessionHarness,
     registered: ToolRegistration[],
+    owner?: { instructions?: string },
   ): Promise<void> {
-    const servers = this.sessionStore.mcpServers();
+    const servers = this.sessionStore
+      .mcpServers()
+      .concat(owner ? [{ name: "owner", instructions: owner.instructions }] : []);
     const { conversation, registry, extensionName } = attached;
     const own = (id: ConversationId) => id === conversation.id;
     const serverExtensions = servers.map((server) => {

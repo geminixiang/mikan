@@ -89,6 +89,7 @@ async function fixture(
   const accounts = at?.accounts ?? new Map<string, FixtureAccount>();
   let lostDelete: "before" | "after" | undefined;
   let appId = ownerA.id;
+  const initialFamily = family;
   let now = 100_000;
   let seq = at ? 1000 : 0;
   let issuerRequests = 0;
@@ -115,12 +116,16 @@ async function fixture(
       if (lostDelete === "before") throw Error("offline");
       const alias = JSON.parse(String(init.body)).connectionName;
       retirements.push(alias);
-      for (const r of accounts.values()) if (r.alias === alias) accounts.delete(r.id);
+      for (const r of accounts.values())
+        if (r.service === family && r.alias === alias) accounts.delete(r.id);
       if (lostDelete === "after") throw Error("lost reply");
       return Response.json({ configured: false });
     }
     if (path === `/v1/connections/${family}/connect`) {
-      const target = person.user === "two" ? ownerB : ownerA;
+      const prefix = family === initialFamily ? "" : family + "-";
+      const target = oc.accounts.find(
+        (a) => a.id === prefix + (person.user === "two" ? ownerB.id : ownerA.id),
+      )!;
       appId = target.id;
       if (present)
         accounts.set(appId, {
@@ -324,6 +329,21 @@ async function fixture(
     bind,
     close,
     openMcp: (candidate: object = work) => k.openOwnerMcp(candidate),
+    anotherOwner: () => receipt.another("two"),
+    useFamily(next: string) {
+      family = next;
+      if (next !== initialFamily && !oc.accounts.some((c) => c.id === next + "-" + ownerA.id))
+        oc.accounts.push({
+          ...ownerA,
+          id: next + "-" + ownerA.id,
+          alias: next + "-" + ownerA.alias,
+        });
+    },
+    overlapAliases() {
+      oc.settings.scopeOf = (id) => accounts.get(id)?.scope;
+      for (const [i, account] of oc.accounts.entries())
+        oc.accounts[i] = { ...account, alias: "shared" };
+    },
     computer: () => k.githubOwnerFor(actual),
     tools: () => kernel?.tools(work) ?? [],
     dueFires: receipt.journal.acceptDueFires,
@@ -471,6 +491,39 @@ test.each([
   },
 );
 
+test("owner MCP resolves an overlapping alias independently inside each enrolled scope", async () => {
+  const f = await fixture(undefined, undefined, {
+    realEffects: true,
+    hooks: personalToolInvocations(),
+    claims: [],
+  });
+  f.overlapAliases();
+  await f.enroll();
+  f.asOwner("two");
+  await f.enroll();
+  const a = await f.openMcp(),
+    b = await f.openMcp(await f.anotherOwner());
+  if (!a || !b) throw Error("Both confirmed owners must receive a client");
+  const call = (h: typeof a, alias: string, scope?: string) =>
+    h.post(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "execute_action",
+          arguments: { actionId: "example.write", connectionName: alias, scope, input: { scope } },
+        },
+      }),
+    );
+  const foreign = f.accounts.get("account-b")!.scope;
+  await call(a, "shared", foreign);
+  await call(b, "shared");
+  await call(a, "account-b", foreign);
+  await call(b, "account-a");
+  expect(f.oc.dispatches).toEqual(["alice", "bob"]);
+});
+
 test("owner MCP is journaled for the original work and forget retires an already open client", async () => {
   const f = await fixture(undefined, undefined, {
     realEffects: true,
@@ -478,12 +531,20 @@ test("owner MCP is journaled for the original work and forget retires an already
     claims: [],
   });
   await f.enroll();
+  f.useFamily("github");
+  await f.enroll();
+  f.useFamily("sentry");
   expect(await f.openMcp({ ...f.work })).toBeUndefined();
   const handle = await f.openMcp();
   expect(handle).toBeDefined();
   expect(await f.tokenIds()).toHaveLength(1);
+  expect(f.accounts.size).toBe(2);
   await f.forget();
   expect(await f.tokenIds()).toEqual([]);
+  expect([...f.accounts.values()].map((c) => c.service)).toEqual(["github"]);
+  const fresh = await f.openMcp();
+  expect(fresh).toBeDefined();
+  await fresh!.revoke();
   await expect(
     handle!.post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })),
   ).rejects.toThrow();
@@ -510,6 +571,38 @@ test.each(["inspection", "late mint"] as const)(
     expect(late).toBeUndefined();
     expect(await f.tokenIds()).toEqual([]);
     expect(f.retirements).toHaveLength(1);
+  },
+);
+
+test.each(["failed call", "retired work", "restart"] as const)(
+  "owner MCP %s invalidates the outstanding token",
+  async (mode) => {
+    const f = await fixture(undefined, undefined, {
+      realEffects: true,
+      hooks: personalToolInvocations(),
+      claims: [],
+    });
+    await f.enroll();
+    const lease = await f.openMcp();
+    if (!lease) throw Error("Missing positive control");
+    if (mode === "failed call") {
+      f.oc.replies.push(new Response(null, { status: 502 }));
+      await expect(
+        lease.post(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "execute_action", arguments: {} },
+          }),
+        ),
+      ).rejects.toThrow();
+    } else if (mode === "restart") await f.reopenIssuer();
+    else f.fence();
+    await vi.waitFor(async () => expect(await f.tokenIds()).toEqual([]));
+    await expect(
+      lease.post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })),
+    ).rejects.toThrow();
   },
 );
 

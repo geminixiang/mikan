@@ -75,7 +75,11 @@ export function openConnectorFixture(
   const replies: Response[] = [];
   let count = 0;
   const accounts = [ownerA, ownerB];
-  const settings: { independentAuth: boolean; output?: unknown } = { independentAuth };
+  const settings: {
+    independentAuth: boolean;
+    output?: unknown;
+    scopeOf?(id: string): string | undefined;
+  } = { independentAuth };
   const tokens = new Map<string, Policy & { id: string }>();
   const dispatches: string[] = [];
   const mint = (policy: Policy) => {
@@ -164,11 +168,40 @@ export function openConnectorFixture(
       return new Response(null, { status: 401 });
     const rpc = (await request.json()) as Call;
     if (policy && rpc.method === "tools/call" && replies.length) return replies.shift()!;
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (rpc.method === "initialize")
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          protocolVersion: "2025-03-26",
+          capabilities: { tools: {} },
+          serverInfo: { name: "fixture", version: "1" },
+        },
+      });
     if (rpc.method === "tools/list")
       return Response.json({
         jsonrpc: "2.0",
         id: rpc.id,
-        result: { tools: [{ name: "execute_action" }, { name: "search_actions" }] },
+        result: {
+          tools: [
+            {
+              name: "execute_action",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  actionId: { type: "string" },
+                  connectionName: { type: "string" },
+                  input: { type: "object" },
+                },
+              },
+            },
+            {
+              name: "search_actions",
+              inputSchema: { type: "object", properties: { query: { type: "string" } } },
+            },
+          ],
+        },
       });
     const { actionId, connectionName, input } = rpc.params.arguments;
     const payload = (structuredContent: unknown) =>
@@ -231,7 +264,11 @@ export function openConnectorFixture(
     ) {
       return deny("action_not_allowed");
     }
-    const connection = accounts.find((account) => account.alias === (connectionName ?? "default"));
+    const connection = accounts.find(
+      (account) =>
+        (account.alias === (connectionName ?? "default") || account.id === connectionName) &&
+        (!settings.scopeOf || settings.scopeOf(account.id) === policy?.scope),
+    );
     if (
       policy?.allowedConnections?.length &&
       !policy.allowedConnections.includes(connection?.id ?? "")
