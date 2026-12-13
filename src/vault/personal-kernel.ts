@@ -1,10 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { createOpenConnectorSelection } from "./connector-binding.js";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
-import type { PublicWorkAdmission } from "./types.js";
-import { bindPublicWork } from "./public-work.js";
 import {
-  bindPublicTopStories,
   bindOpenConnector,
   bindOwnerMcp,
   prepareOpenConnector,
@@ -93,11 +90,6 @@ interface Options extends ParametersOfJournal {
   pageOrigin: string;
   issueLinkToken: () => string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
-  connectPublicReads?(
-    install: (
-      lookup: (work: object) => PublicWorkAdmission | undefined,
-    ) => (work: object) => ReturnType<typeof bindPublicWork> | undefined,
-  ): void;
   publicJournalFiles?: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
   installPrivateSelection?(
@@ -1037,42 +1029,6 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
     },
   });
 }
-function mountPublicReads(
-  deployment: Kernel["deployment"],
-  closed: AbortSignal,
-  connect: Options["connectPublicReads"],
-) {
-  const pending = new Set<Promise<readonly number[]>>();
-  connect?.((lookup) => (actual) => {
-    const admitted = lookup(actual);
-    if (!admitted || !admitted.current() || closed.aborted) return;
-    const signal = admitted.signal ? AbortSignal.any([closed, admitted.signal]) : closed;
-    const work = {
-      signal,
-      current: () => !signal.aborted && !deployment.fence.aborted && admitted.current(),
-      verify: admitted.verify,
-    };
-    const bound = bindPublicWork(work.current, () => bindPublicTopStories(deployment, work));
-    return {
-      publicActions: () => ({
-        async topStoryIds() {
-          if (arguments.length || !work.current()) throw Error("Public read unavailable");
-          const operation = Promise.resolve().then(() => bound.publicActions().topStoryIds());
-          pending.add(operation);
-          try {
-            return await operation;
-          } finally {
-            pending.delete(operation);
-          }
-        },
-      }),
-    };
-  });
-  return async () => {
-    await Promise.allSettled(pending);
-    deployment.assertPublicRetired();
-  };
-}
 async function resumeRetirements(store: Kernel["store"], deployment: Kernel["deployment"]) {
   for (const r of store.db
     .prepare(
@@ -1166,7 +1122,6 @@ export async function mountPersonalVault(options: Options) {
   }
   mountReceipts(kernel);
   mountInvocations(kernel);
-  const drainPublic = mountPublicReads(deployment, controller.signal, options.connectPublicReads);
   return Object.freeze({
     openOwnerMcp: mountOwnerMcp(kernel),
     githubOwnerFor: computers.ownerFor,
@@ -1179,17 +1134,13 @@ export async function mountPersonalVault(options: Options) {
       pages.clear();
       notices.clear();
       kernel.outbox.close();
-      try {
-        await drainPublic();
-      } finally {
-        await computers.close();
-        store.close();
-        await Promise.all(
-          [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
-        );
-        leases.clear();
-        intents.close();
-      }
+      await computers.close();
+      store.close();
+      await Promise.all(
+        [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
+      );
+      leases.clear();
+      intents.close();
     },
   });
 }

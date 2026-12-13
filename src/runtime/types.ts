@@ -94,18 +94,6 @@ export interface CurrentEngineInvocation {
   >;
 }
 
-export interface PublicReadProof {
-  current(): boolean;
-  verify(): Promise<boolean>;
-  signal?: AbortSignal;
-}
-export type ConnectPublicReads = (
-  install: (
-    lookup: (work: object) => PublicReadProof | undefined,
-  ) => (
-    work: object,
-  ) => { publicActions(): { topStoryIds(): Promise<readonly number[]> } } | undefined,
-) => void;
 export interface PersonalInvocation extends CurrentEngineInvocation {
   currentTask(): number | undefined;
   wrap(tool: ToolRegistration): ToolRegistration;
@@ -319,12 +307,6 @@ export interface ConversationRuntimeOptions extends Omit<
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
-  publicRead?(
-    workId: string,
-    current: () => boolean,
-    storage: BoundSessionStorage,
-    key: string,
-  ): ToolRegistration;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: Journal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
@@ -402,7 +384,6 @@ export interface PublicInput {
 export interface ConversationMessage {
   chat?: Pick<ReceiptRun["chat"], "read">;
   githubIssue?: object;
-  publicRead?: ToolRegistration;
   publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;

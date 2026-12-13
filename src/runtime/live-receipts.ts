@@ -16,9 +16,7 @@ import type { startTurnJournal } from "./turn-journal.js";
 type Journal = ReturnType<typeof startTurnJournal>;
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 
-import type { publicReadTools } from "./public-read.js";
 interface ActiveReceipt {
-  ownMessage?: boolean;
   work: Work;
   journal: Journal;
   cleanup: Set<() => Promise<void>>;
@@ -435,19 +433,11 @@ function admittedOwnerWork(journal: Journal, candidate: object) {
     },
   };
 }
-function admittedWorkTools(
-  journal: Journal,
-  engine: PersonalInvocation,
-  openJobs?: OpenJobs,
-  publicRead?: ReturnType<typeof publicReadTools>["tool"],
-) {
+function admittedWorkTools(journal: Journal, engine: PersonalInvocation, openJobs?: OpenJobs) {
   return (run: ReceiptRun) => {
     const admission = issued.get(run);
     if (!admission || admission.journal !== journal || !run.current()) return [];
     return ownerButtonTool(run, engine).concat(
-      admission.ownMessage && publicRead
-        ? [publicRead({ workId: run.workId, current: run.current, matches: run.engineMatches })]
-        : [],
       registeredWorkTools(run, admission.work, engine, openJobs),
     );
   };
@@ -456,11 +446,10 @@ export function personalActionKernel(
   journal: Journal,
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
-  publicRead?: ReturnType<typeof publicReadTools>["tool"],
 ) {
   const selections = privateReceiptSelections<SelectedActions>(journal, engine);
   const effects = new WeakMap<object, PersonalEffect>();
-  const workTools = admittedWorkTools(journal, engine, openJobs, publicRead);
+  const workTools = admittedWorkTools(journal, engine, openJobs);
   return {
     ...effectClaims(effects),
     installPrivateSelection: selections.installPrivateSelection,
@@ -546,7 +535,6 @@ export function personalActionKernel(
 }
 
 interface AdmittedReceipt {
-  ownMessage?: boolean;
   native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
   journal: Journal;
   work: Work;
@@ -732,7 +720,6 @@ function privateComputerAdmission({
     : undefined;
 }
 async function consumeReceipt({
-  ownMessage,
   native,
   journal,
   work,
@@ -820,7 +807,7 @@ async function consumeReceipt({
     });
     const cleanup = new Set<() => Promise<void>>();
     if (!work.anchor.fileInputOnly)
-      issued.set(run, { journal, work, cleanup, ownMessage, retired: retirement.signal });
+      issued.set(run, { journal, work, cleanup, retired: retirement.signal });
     try {
       return await consume(input, run);
     } finally {
@@ -1008,7 +995,6 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       enqueueReceipt({
         ...admission,
         ...batch,
-        ownMessage: receipt.origin === "own_message",
         owner,
         sendButton: delivery.replyWithButton,
         reply,
