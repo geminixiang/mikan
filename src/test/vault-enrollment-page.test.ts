@@ -481,11 +481,13 @@ test.each([
     expect(f.notices[0]).not.toContain("private provider detail");
   },
 );
-test("unknown service explains the issuer limitation; forgetting without a grant explains how to link", async () => {
+test("unknown service explains the issuer limitation; forget does not suggest reconnecting", async () => {
   const unknown = await setup("not-a-service");
   expect(await unknown.commandReply()).toMatch(/issuer does not support OAuth/i);
   const f = await setup("github");
-  expect(await f.commandReply("forget")).toMatch(/no.*connection.*\/pi-login github/is);
+  const reply = await f.commandReply("forget");
+  expect(reply).toMatch(/can no longer use github.*team.s OpenConnector.*operator/i);
+  expect(reply).not.toMatch(/\/login|\/pi-login|reconnect/i);
   expect(f.calls).toEqual([]);
 });
 test("expired and already-used pages give no-store recovery without replaying a connect", async () => {

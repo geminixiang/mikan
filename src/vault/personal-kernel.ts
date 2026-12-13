@@ -415,15 +415,11 @@ function mountReceipts(kernel: Kernel) {
     }
   });
 }
-function unlinkReply(receipt: Receipt, linked: boolean, pending: boolean) {
-  if (!linked && !pending) {
-    const login = receipt.person.platform === "slack" ? "/pi-login" : "/login";
-    return `No DM enrollment record for this connection. Its issuer status could not be confirmed; nothing was deleted. Use ${login} ${receipt.family} to connect.`;
-  }
-  const retained = linked
-    ? "The account connection still exists"
-    : "If you completed sign-in, the account connection still exists";
-  return `Mikan can no longer use ${receipt.family} for you. ${retained} in your team’s OpenConnector. You can ask the operator to remove it.`;
+function unlinkReply(service: string, pending: boolean) {
+  const retained = pending
+    ? "If you completed sign-in, the account connection still exists"
+    : "The account connection still exists";
+  return `Mikan can no longer use ${service} for you. ${retained} in your team’s OpenConnector. Ask the operator if you want it removed.`;
 }
 async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
   const {
@@ -494,7 +490,7 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
   }
   await invalidate(leases, scope, family.family);
   if (kernel.signal.aborted) return issuerInterrupted;
-  if (!enroll) return unlinkReply(receipt, !!linked, !!pending);
+  if (!enroll) return unlinkReply(family.service, !!pending);
   if (row(scope, family.family, "pending")?.version !== version) return;
   return issuePage(kernel, body, scope, family, {
     platform: receipt.person.platform,

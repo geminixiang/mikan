@@ -434,7 +434,7 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   await call(b, "account-a");
   expect(f.oc.dispatches).toEqual(["alice", "bob"]);
   expect(await f.nativeForget()).toMatch(
-    /Mikan can no longer use sentry for you.*connection still exists.*team.s OpenConnector.*operator.*remove it/i,
+    /Mikan can no longer use sentry for you.*connection still exists.*team.s OpenConnector.*operator if you want it removed/i,
   );
   expect(f.accounts.size).toBe(2);
   await expect(call(b, "shared")).rejects.toThrow();
@@ -467,7 +467,9 @@ test("forget of an issuer-managed service does not claim it was absent or delete
   };
   f.accounts.set(other.id, other);
   f.useFamily(other.service);
-  expect(await f.forget()).toMatch(/could not be confirmed/i);
+  expect(await f.forget()).toBe(
+    `Mikan can no longer use ${other.service} for you. The account connection still exists in your team’s OpenConnector. Ask the operator if you want it removed.`,
+  );
   expect(f.retirements).toEqual([]);
   expect(f.accounts.get(other.id)).toEqual(other);
 });
