@@ -85,8 +85,6 @@ CREATE TABLE IF NOT EXISTS blocked_computers(platform TEXT NOT NULL,conversation
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS schedule_bindings(id TEXT PRIMARY KEY,work TEXT NOT NULL,due TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE,label TEXT NOT NULL, UNIQUE(schedule,due));
-  CREATE TABLE IF NOT EXISTS personal_failures(work TEXT PRIMARY KEY, reason TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS public_jobs(id TEXT PRIMARY KEY,target TEXT NOT NULL,command TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
@@ -546,7 +544,6 @@ function bindTurn(
       },
       ...boundReply(context, anchor, replyId, current, fence),
       ...registrations({ db, work, current, isClosed, transaction }, schedules, record),
-      ...operationReceipts({ db, work, current, isClosed, transaction }),
       ...mutationClaims({ db, transaction, isClosed, current, work }),
     });
   };
@@ -620,106 +617,6 @@ function registrations(
     },
   };
 }
-function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
-  type Reason =
-    | "blocked"
-    | "policy"
-    | "provider_miss"
-    | "stale"
-    | "absent"
-    | "login_disabled"
-    | "invalid"
-    | "unknown";
-  function recordPersonalFailure(reason: Reason, action?: string) {
-    if (current())
-      db.prepare(
-        `INSERT INTO personal_failures VALUES(?,?) ON CONFLICT(work) DO UPDATE SET reason=excluded.reason WHERE excluded.reason='unknown'`,
-      ).run(work, action && reason !== "unknown" ? `${reason}:${action}` : reason);
-  }
-  function personalFailure():
-    | { reason: Reason | "confirmed" | "claimed"; action?: string }
-    | undefined {
-    if (!current()) return;
-    const effect = (state: string) =>
-      !!db
-        .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state=? LIMIT 1")
-        .get(work, state);
-    const stored = db
-      .prepare("SELECT reason FROM personal_failures WHERE work=?")
-      .get(work)?.reason;
-    if (stored === "unknown") return { reason: "unknown" };
-    if (effect("claimed")) return { reason: "claimed" };
-    if (stored === undefined) return;
-    const [reason, action] = typeof stored === "string" ? stored.split(":") : [];
-    if (
-      reason !== "blocked" &&
-      reason !== "policy" &&
-      reason !== "provider_miss" &&
-      reason !== "stale" &&
-      reason !== "absent" &&
-      reason !== "login_disabled" &&
-      reason !== "invalid"
-    )
-      return { reason: "unknown" };
-    return { reason: effect("acknowledged") ? "confirmed" : reason, action };
-  }
-  return {
-    recordPersonalFailure,
-    personalFailure,
-    stagePersonalOperation(task: number, action: string, generation: string, input: string) {
-      if (!current() || !Number.isSafeInteger(task) || task < 0 || !generation || !action)
-        return undefined;
-      const receipt = transaction(() => {
-        if (
-          !current() ||
-          db
-            .prepare(
-              "SELECT 1 FROM personal_effects WHERE work=? AND action=? AND input=? AND state='claimed'",
-            )
-            .get(work, action, input)
-        )
-          return undefined;
-        db.prepare("INSERT OR IGNORE INTO personal_effects VALUES(?,?,?,?,?,?,'prepared')").run(
-          work,
-          task,
-          action,
-          generation,
-          input,
-          randomUUID(),
-        );
-        return db
-          .prepare(
-            "SELECT receipt FROM personal_effects WHERE work=? AND task=? AND action=? AND generation=? AND input=? AND state='prepared'",
-          )
-          .get(work, task, action, generation, input)?.receipt;
-      });
-      if (typeof receipt !== "string") return undefined;
-      const binding = [receipt, work, task, action, generation, input];
-      const match = "receipt=? AND work=? AND task=? AND action=? AND generation=? AND input=?";
-      const advance = (before: string, after: string) =>
-        current() &&
-        db
-          .prepare(`UPDATE personal_effects SET state=? WHERE ${match} AND state=?`)
-          .run(after, ...binding, before).changes === 1;
-      return Object.freeze({
-        readGeneration() {
-          if (!current()) return undefined;
-          const stored = db
-            .prepare(`SELECT generation FROM personal_effects WHERE ${match} AND state='prepared'`)
-            .get(...binding)?.generation;
-          return typeof stored === "string" ? stored : undefined;
-        },
-        claim: () => !personalFailure() && advance("prepared", "claimed"),
-        acknowledge: () => advance("claimed", "acknowledged"),
-        refuse: (reason: Reason) =>
-          transaction(() => {
-            advance("claimed", "refused");
-            recordPersonalFailure(reason, action);
-          }),
-      });
-    },
-  };
-}
 function mutationClaims({
   db,
   transaction,
@@ -728,6 +625,16 @@ function mutationClaims({
   work,
 }: Pick<JournalContext, "db" | "transaction" | "isClosed"> & { current(): boolean; work: string }) {
   return {
+    hasUnconfirmedDispatch() {
+      return (
+        current() &&
+        !!db
+          .prepare(
+            "SELECT 1 FROM effects WHERE work=? AND outcome IN ('claimed','unknown') LIMIT 1",
+          )
+          .get(work)
+      );
+    },
     claimMutation(step: number, ordinal: number, digest: string) {
       if (
         isClosed() ||

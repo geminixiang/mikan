@@ -257,6 +257,12 @@ test.each([
       } finally {
         await vault.close();
       }
+      if (outcome === "lost acknowledgement") {
+        await original.restart();
+        expect(original.messages).toEqual([
+          { channel: "dm-one", text: expect.stringMatching(/couldn't confirm.*do not repeat/i) },
+        ]);
+      }
       expect(actors).toEqual(["owner-one"]);
       const messages = JSON.stringify(await contextMessages(session));
       expect(messages.includes(bearer)).toBe(false);
