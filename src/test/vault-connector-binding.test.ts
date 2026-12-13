@@ -181,7 +181,7 @@ test("cancelling a late mint invalidates its bearer but not a sibling owner", as
   }
 });
 test.each(["unknown connection", "unconfirmed revoke"])(
-  "an existing sibling cannot dispatch after %s",
+  "a sibling remains subject to its own authorization after %s",
   async (change) => {
     const { oc, fetch, options } = await setup();
     const a = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!,
@@ -195,6 +195,13 @@ test.each(["unknown connection", "unconfirmed revoke"])(
     else {
       fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
       await expect(a.revoke()).rejects.toThrow();
+      await expect(b.execute("example.read", {})).resolves.toEqual({
+        ok: true,
+        data: { principal: "bob" },
+      });
+      expect(oc.dispatches).toEqual(["bob"]);
+      await b.revoke();
+      return;
     }
     await expect(b.execute("example.read", {})).rejects.toThrow();
     expect(oc.dispatches).toEqual([]);

@@ -747,15 +747,13 @@ function waitForInspection<T>(result: Promise<T>, signal: AbortSignal) {
 function cancelled() {
   return new OpenConnectorDenied("OpenConnector effect was cancelled", "stale");
 }
-function deploymentQueue(fence: AbortController) {
+function deploymentQueue() {
   let tail = Promise.resolve();
-  return function serialize<T>(task: () => Promise<T>, readSignal?: AbortSignal) {
+  return function serialize<T>(task: () => Promise<T>) {
     const result = tail.then(task);
     tail = result.then(
       () => {},
-      (error) => {
-        if (!readSignal?.aborted || error !== readSignal.reason) fence.abort();
-      },
+      () => {},
     );
     return result;
   };
@@ -776,7 +774,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   const journal = await prepareJournals(options, endpoint);
   const githubSmartHttp = await detectGithubGit(endpoint);
   const fence = new AbortController();
-  const serialize = deploymentQueue(fence);
+  const serialize = deploymentQueue();
   async function inspect(signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (fence.signal.aborted)
@@ -834,9 +832,9 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       serialize(async () => {
         await inspect(signal);
         await endpoint.checkAuthentication(signal);
-      }, signal),
+      }),
     beforeDispatch: (signal?: AbortSignal) => {
-      const inspection = serialize(() => inspect(signal), signal);
+      const inspection = serialize(() => inspect(signal));
       return signal ? waitForInspection(inspection, signal) : inspection;
     },
     async mint(action: MintAction, ownerScope: string, signal?: AbortSignal) {
@@ -853,7 +851,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
           github: token.github,
           revoke: () => serialize(token.revoke),
         };
-      }, signal);
+      });
     },
   };
 }

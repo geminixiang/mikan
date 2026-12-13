@@ -1375,7 +1375,7 @@ test.each([
     expect(reopened.retirements).toEqual(when === "before" ? ["alice"] : []);
   },
 );
-test("an unconfirmed execution token revoke disables login for another owner", async () => {
+test("an unconfirmed execution token revoke leaves another owner's login available", async () => {
   const f = await fixture();
   await f.enroll();
   expect((await f.select()).labels).not.toEqual([]);
@@ -1383,9 +1383,9 @@ test("an unconfirmed execution token revoke disables login for another owner", a
   expect(await f.forget()).toMatch(/operator/i);
   const n = f.starts();
   f.asOwner("two");
-  expect(await f.enroll()).toMatch(/operator/i);
-  expect(f.starts()).toBe(n);
-  expect(f.accounts.has("account-b")).toBe(false);
+  await f.enroll();
+  expect(f.starts()).toBe(n + 1);
+  expect(f.accounts.has("account-b")).toBe(true);
 });
 test("an enrolled action calls only the attested connection, never a retargeted alias", async () => {
   const f = await fixture();
