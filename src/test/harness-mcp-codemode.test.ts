@@ -24,9 +24,9 @@ import { connectOwnerMcp } from "../harness/mcp.js";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
 import { mountPersonalVault } from "../vault/personal-kernel.js";
-import { personalActionKernel } from "../runtime/live-receipts.js";
+import { admittedOwnerWork } from "../runtime/live-receipts.js";
 import { fixtureJournalFiles, openConnectorFixture } from "./fixtures/open-connector/dispatch.js";
-import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
+import { SessionStore } from "../sessions/session-store.js";
 import { contextMessages, openSessionAt } from "./session-context.js";
 
 let dir: string;
@@ -195,7 +195,6 @@ test.each([
       const session = wrap(store);
       const instance = store.getSessionId();
       expect(run.attachEngine(instance, conversation.id)).toBe(true);
-      const kernel = personalActionKernel(receipt.journal, personalToolInvocations());
       // The custom service is already connected at the issuer, not in a local menu.
       const endpoint = `http://127.0.0.1:${address.port}/mcp`;
       const { db } = privateDatabase(realpathSync(dir), "personal-vault.sqlite");
@@ -212,7 +211,7 @@ test.each([
         journalFiles: fixtureJournalFiles(dir),
         installReceipt() {},
         readReceipt: () => undefined,
-        ownerAdmission: kernel.ownerAdmission,
+        ownerAdmission: (candidate) => admittedOwnerWork(receipt.journal, candidate),
         clock: Date.now,
         connectNotices: () => ({ hasRoute: () => false, retry: async () => {}, close() {} }),
       });
@@ -309,7 +308,6 @@ test.skipIf(!binary || !privateIp)(
             })
           ).status,
         ).toBe(201);
-        const kernel = personalActionKernel(receipt.journal, personalToolInvocations());
         const vault = await mountPersonalVault({
           ...oc,
           stateDir: realpathSync(dir),
@@ -319,7 +317,7 @@ test.skipIf(!binary || !privateIp)(
           journalFiles: fixtureJournalFiles(dir),
           installReceipt() {},
           readReceipt: () => undefined,
-          ownerAdmission: kernel.ownerAdmission,
+          ownerAdmission: (candidate) => admittedOwnerWork(receipt.journal, candidate),
           clock: Date.now,
           connectNotices: () => ({ hasRoute: () => false, retry: async () => {}, close() {} }),
         });

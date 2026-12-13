@@ -21,8 +21,8 @@ import { openInstallationSigningKey } from "../../../vault/signing-key.js";
 import { personalReceiptRouter } from "../../../runtime/personal-receipt-router.js";
 import { createIdentity } from "../../../identity/index.js";
 import { connectNativeReceipts } from "../../../adapters/native-receipts.js";
-import { SessionStore, personalToolInvocations } from "../../../sessions/session-store.js";
-import { personalActionKernel } from "../../../runtime/live-receipts.js";
+import { SessionStore } from "../../../sessions/session-store.js";
+import { admittedOwnerWork } from "../../../runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "../../../runtime/reply-outbox.js";
 import { createWorkspace } from "../../workspace-fixture.js";
 import { privateReceiptFixture } from "../vault-private-receipt.js";
@@ -68,6 +68,13 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       path = new URL(req.url).pathname;
     if (req.method === "POST" && path.startsWith("/v1/connections/"))
       ownerScope = JSON.parse(await req.clone().text()).scope;
+    if (path === "/v1/apps" || path.startsWith("/v1/providers/")) {
+      requireWitness(
+        !!bearer && req.headers.get("authorization") === `Bearer ${bearer}`,
+        "scoped issuer discovery",
+      );
+      return oc.fetch(req);
+    }
     if (path === "/v1/actions" || path.startsWith("/v1/git/")) {
       requireWitness(
         !req.headers.has("authorization") ||
@@ -135,8 +142,11 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     if (req.method === "DELETE" && response.ok) removed = true;
     return response;
   };
-  const receipt = await privateReceiptFixture(mkdtempSync(join(root, "receipt-"))),
-    actions = personalActionKernel(receipt.journal, personalToolInvocations());
+  oc.settings.apps = (scope) =>
+    authorized && scope === ownerScope
+      ? [{ id: ownerA.id, service: "sentry", scope, status: "active", authType: "oauth2" }]
+      : [];
+  const receipt = await privateReceiptFixture(mkdtempSync(join(root, "receipt-")));
   let kernel!: Awaited<ReturnType<typeof mountPersonalVault>>;
   const server = startWebServer({
     host: "127.0.0.1",
@@ -166,7 +176,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
         kernel = await mountPersonalVault({
           issuerIdentity: "fixture-issuer",
           issueLinkToken: issueTestLink,
-          ...actions,
+          ownerAdmission: (candidate) => admittedOwnerWork(receipt.journal, candidate),
           ...router,
           stateDir,
           signingKey: signing.key,

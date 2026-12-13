@@ -11,7 +11,7 @@ import type { VerifiedInteraction, Cause } from "../../identity/types.js";
 import { createIdentity } from "../../identity/index.js";
 import type { ReceiptRun } from "../../runtime/types.js";
 import { runTestTool } from "../tool-api.js";
-import { personalActionKernel, mountLiveReceipts } from "../../runtime/live-receipts.js";
+import { admittedWorkTools, mountLiveReceipts } from "../../runtime/live-receipts.js";
 import { connectOfficeRecords } from "../../office/scope.js";
 import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
@@ -173,7 +173,7 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
       onInvocationEnd() {},
       wrap: <T>(t: T) => t,
     };
-    const parent = personalActionKernel(journal, engine, (_projection, registration) => ({
+    const workTools = admittedWorkTools(journal, engine, (_projection, registration) => ({
       lease: {
         async startJob(command) {
           const job = registration.register(command);
@@ -183,9 +183,9 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
         },
       },
     }));
-    const tool = parent
-      .workTools(first)
-      .find((t) => t.name === (kind === "job" ? "start_job" : "schedule_once"))!;
+    const tool = workTools(first).find(
+      (t) => t.name === (kind === "job" ? "start_job" : "schedule_once"),
+    )!;
     await runTestTool(
       tool,
       kind === "job"
