@@ -758,7 +758,7 @@ function presentAssistantMessage(
 ): void {
   for (const thinking of event.thinking) presentThinking(thinking, context);
   if (!event.text.trim() || event.callsTools || context.runState.finalResponseHandledByTool) return;
-  log.logResponse(context.logCtx, event.text);
+  log.logResponse(context.logCtx, event.text.length);
 }
 
 function presentNotice(notice: string, errorContext: string, context: FrontProjectionContext) {

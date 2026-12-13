@@ -101,6 +101,18 @@ afterEach(() => {
 });
 
 describe("presenter event routing", () => {
+  test("completed answers log their length without printing answer text or credentials", async () => {
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { emit, runQueue } = attachPresenter();
+    const answer = "Private example sentence.\noct_SYNTHETIC_ONLY";
+    await emit({ type: "message_end", message: fauxAssistantMessage(answer) });
+    await runQueue.wait();
+    const logged = stdout.mock.calls.flat().join("\n");
+    expect.soft(logged).not.toContain("Private example sentence.");
+    expect.soft(logged).not.toContain("oct_SYNTHETIC_ONLY");
+    expect(logged).toContain(`Response (${answer.length} chars)`);
+  });
+
   test("disposal ignores events until reactivation", async () => {
     const { emit, responder, runQueue, runState } = attachPresenter();
     runQueue.dispose();

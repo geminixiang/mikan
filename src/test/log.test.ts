@@ -30,13 +30,13 @@ describe("log context formatting", () => {
 
   test("formats DM conversations using the user name", () => {
     const ctx: LogContext = { conversationId: "D123", userName: "alice" };
-    log.logResponse(ctx, "hi there");
+    log.logResponse(ctx, 8);
     expect(cap.output()).toContain("[DM:alice]");
-    expect(cap.output()).toContain("hi there");
+    expect(cap.output()).toContain("Response (8 chars)");
   });
 
   test("falls back to the conversation id for DMs without a user name", () => {
-    log.logResponse({ conversationId: "D999" }, "anon");
+    log.logResponse({ conversationId: "D999" }, 4);
     expect(cap.output()).toContain("[DM:D999]");
   });
 
@@ -47,18 +47,18 @@ describe("log context formatting", () => {
       userName: "bob",
       sessionId: "s7",
     };
-    log.logResponse(ctx, "hello");
+    log.logResponse(ctx, 5);
     expect(cap.output()).toContain("[#general:bob:s7]");
   });
 
   test("does not double-prefix a conversation name already starting with #", () => {
-    log.logResponse({ conversationId: "C1", conversationName: "#ops", userName: "bob" }, "x");
+    log.logResponse({ conversationId: "C1", conversationName: "#ops", userName: "bob" }, 1);
     expect(cap.output()).toContain("[#ops:bob]");
     expect(cap.output()).not.toContain("##ops");
   });
 
   test("uses 'unknown' for a channel message without a user name", () => {
-    log.logResponse({ conversationId: "C1", conversationName: "general" }, "x");
+    log.logResponse({ conversationId: "C1", conversationName: "general" }, 1);
     expect(cap.output()).toContain("[#general:unknown]");
   });
 });
@@ -109,12 +109,9 @@ describe("log tool + response output", () => {
 
   test("logs the thinking part length without its content", () => {
     log.logThinking(ctx, 18);
-    log.logResponse(ctx, "the answer");
     const out = cap.output();
     expect(out).not.toContain("oct_SYNTHETIC_ONLY");
     expect(out).toContain("💭 Thinking (18 chars)");
-    expect(out).toContain("💬 Response");
-    expect(out).toContain("the answer");
   });
 
   test("shows the model display name only when it differs from the model id", () => {
