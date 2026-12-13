@@ -185,6 +185,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     }
     if (
       path === "/v1/connections" ||
+      path.startsWith("/v1/providers/") ||
       path === "/v1/actions" ||
       path.startsWith("/v1/actions/") ||
       path.startsWith("/v1/git/") ||
@@ -454,9 +455,9 @@ test.each([
     expect(f.notices[0]).not.toContain("private provider detail");
   },
 );
-test("unknown service lists supported choices; forgetting without a grant explains how to link", async () => {
+test("unknown service explains the issuer limitation; forgetting without a grant explains how to link", async () => {
   const unknown = await setup("not-a-service");
-  expect(await unknown.commandReply()).toMatch(/supported.*github/is);
+  expect(await unknown.commandReply()).toMatch(/issuer does not support OAuth/i);
   const f = await setup("github");
   expect(await f.commandReply("forget")).toMatch(/no.*connection.*\/pi-login github/is);
   expect(f.calls).toEqual([]);
@@ -490,6 +491,12 @@ test.each(["opaque-principal-1", "opaque-principal-2"])(
     expect(f.notices.join(" ")).not.toContain(principal);
   },
 );
+test("a service supplied only by issuer discovery can enroll and confirm in its own DM", async () => {
+  const f = await setup("company_fixture", "owner@example.com");
+  await completedOAuth(f);
+  await confirmLatest(f);
+  expect(f.linked()).toBe(1);
+});
 test("confirming the connected account does not depend on a particular provider action", async () => {
   const f = await setup("sentry", "owner@example.com", { discovery: "empty tools" });
   await completedOAuth(f);

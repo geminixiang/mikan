@@ -29,7 +29,6 @@ async function envelope(reply: Response) {
   return isRecord(json) && json.success === true && isRecord(json.data) ? json.data : undefined;
 }
 
-import { enrollmentAuth } from "./personal-catalog.js";
 const email = (v: unknown): v is string =>
   typeof v === "string" &&
   v.length <= 254 &&
@@ -43,8 +42,7 @@ function verifiedConnection(data: unknown, service: string, ownerScope: string) 
     typeof data.providerAccountId !== "string" ||
     !data.providerAccountId.trim() ||
     data.status !== "active" ||
-    !enrollmentAuth(service) ||
-    data.authType !== enrollmentAuth(service) ||
+    data.authType !== "oauth2" ||
     data.marketplace !== undefined ||
     typeof data.alias !== "string" ||
     !data.alias ||
@@ -137,7 +135,6 @@ function bindStart({
   return async function start() {
     if (
       arguments.length ||
-      enrollmentAuth(service) !== "oauth2" ||
       !safeId(service) ||
       !safeId(nonce) ||
       !current() ||

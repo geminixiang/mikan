@@ -4,9 +4,6 @@ import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHmac } from "node:crypto";
-import { personalCatalog } from "../vault/personal-catalog.js";
-import { endpoint as fixtureEndpoint } from "./fixtures/open-connector/dispatch.js";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, onTestFinished, vi } from "vitest";
 
@@ -20,7 +17,7 @@ import {
   fauxText,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { personalActionKernel, privateReceiptSelections } from "../runtime/live-receipts.js";
+import { admittedOwnerWork, personalActionKernel, privateReceiptSelections } from "../runtime/live-receipts.js";
 import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
@@ -1486,43 +1483,23 @@ test.each(["tampered", "v1.legacy"])(
     } finally {
       db.close();
     }
-    expect((await f.select()).labels).toEqual([]);
+    expect(await f.openMcp()).toBeUndefined();
+    expect(await f.forget()).toMatch(/could not be confirmed/i);
+    expect(await f.openMcp()).toBeUndefined();
+    expect(f.retirements).toEqual([]);
   },
 );
 
-test("migration from a signed pre-confirmation grant requires owner re-enrollment", async () => {
+test("a current confirmed grant reopens and can be disconnected", async () => {
   const first = await fixture();
   await first.enroll();
   await first.close();
-  const db = new DatabaseSync(join(first.stateDir, "personal-vault.sqlite"));
-  const g = db
-    .prepare("SELECT scope,family,version,body FROM generations JOIN families USING(version)")
-    .get()!;
-  const catalog = personalCatalog().find((c) => c.family === g.family);
-  const marker =
-    "v2." +
-    createHmac("sha256", Buffer.alloc(32, 7))
-      .update(
-        JSON.stringify([
-          "v2",
-          "fixture-issuer",
-          fixtureEndpoint,
-          g.scope,
-          catalog,
-          g.version,
-          "linked",
-          g.body,
-        ]),
-      )
-      .digest("base64url");
-  db.prepare("UPDATE families SET phase='linked', marker=?").run(marker);
-  db.close();
   const next = await fixture(undefined, undefined, undefined, {
     stateDir: first.stateDir,
     signingKey: Buffer.alloc(32, 7),
     accounts: first.accounts,
   });
-  expect((await next.select()).labels).toEqual([]);
+  expect(await next.openMcp()).toBeDefined();
   await next.forget();
   expect(next.accounts.size).toBe(1);
 });

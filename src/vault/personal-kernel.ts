@@ -135,24 +135,23 @@ type StoredConnection = Parameters<
 >[0];
 interface FamilyLookup {
   db: ReturnType<typeof privateDatabase>["db"];
-  catalog: Map<string, Family>;
   scopes: ReturnType<typeof ownerScopes>;
   row(scope: string, family: string, phase: string): { version: string; body: string } | undefined;
 }
 function ownsFamilyConnection(
-  { db, catalog, scopes, row }: FamilyLookup,
+  { db, scopes, row }: FamilyLookup,
   actual: StoredConnection,
 ) {
   return db
     .prepare(
-      "SELECT scope,family,phase FROM generations JOIN families USING(version) WHERE phase IN ('confirmed','linked','retiring','confirmation')",
+      "SELECT scope,family,phase FROM generations JOIN families USING(version) WHERE phase IN ('confirmed','retiring','confirmation')",
     )
     .all()
     .some((g) => {
       if (
         typeof g.scope !== "string" ||
         typeof g.family !== "string" ||
-        catalog.get(g.family)?.service !== actual.service
+        g.family !== actual.service
       )
         return false;
       const linked = row(g.scope, g.family, String(g.phase));
@@ -197,7 +196,7 @@ function grantStore(options: Options) {
             options.issuerIdentity,
             options.endpoint,
             scope,
-            catalog.get(family),
+            family,
             version,
             phase,
             body,
@@ -230,7 +229,7 @@ function grantStore(options: Options) {
       db.prepare("INSERT OR IGNORE INTO unlinked VALUES(?)").run(unlinkSignature(actual)),
     ownsStoredConnection: (actual: StoredConnection) =>
       !!db.prepare("SELECT 1 FROM unlinked WHERE signature=?").get(unlinkSignature(actual)) ||
-      ownsFamilyConnection({ db, catalog, scopes, row }, actual),
+      ownsFamilyConnection({ db, scopes, row }, actual),
     db,
     scopes,
     row,
@@ -428,7 +427,6 @@ async function issuePage(
   if (!Value.Check(intentSchema, parsed)) return;
   const { nonce, expiresAt } = parsed;
   const intent = kernel.intents.bind(parsed);
-  if (enrollmentAuth(family.service) !== "oauth2") return;
   const isCurrent = () =>
     !kernel.deployment.fence.aborted &&
     kernel.store.row(scope, family.family, "pending")?.version === nonce;
@@ -470,7 +468,7 @@ async function retireFamily(
   family: string,
 ) {
   const record = store.row(scope, family, "retiring"),
-    service = store.catalog.get(family)?.service;
+    service = family;
   if (!record || !service) throw Error("Unverified connection retirement");
   const c: unknown = JSON.parse(record.body);
   if (!Value.Check(connectionSchema, c)) throw Error("Invalid connection retirement");
@@ -480,7 +478,7 @@ async function retireFamily(
 function mountReceipts(kernel: Kernel) {
   const {
     options,
-    store: { current, catalog },
+    store: { current },
   } = kernel;
   options.installReceipt(async (actual) => {
     const receipt = options.readReceipt(actual);
@@ -496,13 +494,21 @@ function mountReceipts(kernel: Kernel) {
     )
       return;
     if (kernel.deployment.fence.aborted) return issuerInterrupted;
-    const family = catalog.get(receipt.family);
-    if (!family)
-      return `Unsupported personal service. In this DM use /login with one of: ${[...catalog.keys()].join(", ")}.`;
-    if (receipt.command === "enroll" && enrollmentAuth(family.service) === "api_key")
-      return "API-key enrollment is disabled because a lost issuer acknowledgement cannot be recovered. Do not send your key. Ask the operator about supported OAuth services.";
+    const service = receipt.family;
+    if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) return "Invalid personal service name.";
+    const family = { family: service, service, actions: [] };
     if (receipt.command === "confirm") return confirmAccount(kernel, scope, family, receipt);
     try {
+      if (receipt.command === "enroll") {
+        const auth = await kernel.deployment.enrollment(
+          kernel.store.scopes.enroll(receipt.person),
+          service,
+        );
+        if (!auth.includes("oauth2"))
+          return auth.includes("api_key") || auth.includes("custom_credential")
+            ? `${auth.includes("api_key") ? "API-key" : "Custom credential"} enrollment is disabled in this DM. Do not send your key. Accounts already connected in your owner scope are available through OpenConnector.`
+            : "This issuer does not support OAuth login for that service. Check the service name and its setup.";
+      }
       return await replaceEnrollment(kernel, scope, family, receipt);
     } catch {
       return "Account setup or disconnect could not be confirmed. Do not retry a write. Ask the installation operator to reconcile the connection.";
@@ -563,11 +569,18 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
   const candidate = row(scope, family.family, "confirmation");
   const linked =
     row(scope, family.family, "confirmed") ??
-    row(scope, family.family, "linked") ??
     (candidate && {
       version: candidate.version,
       body: JSON.stringify(JSON.parse(candidate.body).binding),
     });
+  if (
+    !linked &&
+    !pending &&
+    db
+      .prepare("SELECT 1 FROM generations JOIN families USING(version) WHERE scope=? AND family=?")
+      .get(scope, family.family)
+  )
+    throw Error("Unverified enrollment");
   db.exec("BEGIN IMMEDIATE");
   try {
     if (
@@ -649,15 +662,13 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
     const detail = await intents.connection(app.id, service, ownerScope);
     if (!detail || !store.current() || deployment.fence.aborted) continue;
     if (redeemed && pending() && kernel.options.clock() < app.expiresAt) {
-      const policy = store.catalog.get(family);
-      if (policy)
-        await requestOwnerConfirmation(kernel, {
-          scope,
-          family: policy,
-          version: nonce,
-          expiresAt: Math.min(expiresAt, app.expiresAt),
-          connection: detail,
-        });
+      await requestOwnerConfirmation(kernel, {
+        scope,
+        family: { family, service, actions: [] },
+        version: nonce,
+        expiresAt: Math.min(expiresAt, app.expiresAt),
+        connection: detail,
+      });
     } else {
       const connection = {
         scope: ownerScope,
@@ -676,7 +687,7 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
 }
 function pollEnrollments(kernel: Kernel) {
   const {
-    store: { db, row, current, catalog },
+    store: { db, row, current },
     intents,
   } = kernel;
   return async function poll() {
@@ -726,14 +737,13 @@ function pollEnrollments(kernel: Kernel) {
         continue;
       }
       const connection = await intents.connection(app.id, intent.service, intent.ownerScope);
-      const policy = catalog.get(family);
-      if (!connection || !policy) {
+      if (!connection) {
         await progress("unverified");
         continue;
       }
       await requestOwnerConfirmation(kernel, {
         scope,
-        family: policy,
+        family: { family, service: intent.service, actions: [] },
         version: expected.version,
         expiresAt: Math.min(intent.expiresAt, app.expiresAt),
         connection,

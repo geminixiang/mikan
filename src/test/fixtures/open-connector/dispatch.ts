@@ -108,6 +108,26 @@ export function openConnectorFixture(
       bearer === (credentials?.admin ?? adminToken)
     )
       return Response.json({ success: true, data: [], meta: {} });
+    if (pathname.startsWith("/v1/providers/") && pathname.endsWith("/setup")) {
+      const policy = tokens.get(hash(bearer));
+      if (!policy?.scope || !policy.blockedActions?.includes("*") || policy.allowConnect !== false)
+        return new Response(null, { status: 403 });
+      const service = pathname.split("/")[3];
+      if (!service || service === "not-a-service") return new Response(null, { status: 404 });
+      return Response.json({
+        success: true,
+        data: {
+          service,
+          auth: [
+            {
+              type: ["openai", "anthropic", "openrouter", "gemini", "vercel"].includes(service)
+                ? "api_key"
+                : "oauth2",
+            },
+          ],
+        },
+      });
+    }
     if (pathname === "/v1/apps") {
       const policy = tokens.get(hash(bearer));
       if (!policy?.scope || !policy.blockedActions?.includes("*") || policy.allowConnect !== false)
