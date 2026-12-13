@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -50,6 +50,7 @@ test.skipIf(!available)(
       ],
       { stdio: "ignore" },
     );
+    chmodSync(cert, 0o644);
     const listen = vi.fn(
       githubComputerListener("docker", { cert: readFileSync(cert), key: readFileSync(key) }),
     );
