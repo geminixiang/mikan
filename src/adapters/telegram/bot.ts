@@ -7,7 +7,7 @@ import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
 import type { ConfirmChatReply } from "../types.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { Api, Bot as GrammyMessagingBot, GrammyError, InputFile } from "grammy";
+import { Api, Bot as GrammyMessagingBot, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
 import type { MessagingEventHandler, MessagingInfo, MessagingBot } from "../../runtime/types.js";
 import type { ConversationKind } from "../../office/types.js";
@@ -51,6 +51,24 @@ function confirmedMessageId(chatId: number, sent: Pick<Message, "chat" | "messag
   if (sent.chat?.id !== chatId || !Number.isSafeInteger(sent.message_id) || sent.message_id <= 0)
     throw new Error("Telegram did not confirm a reply in this chat");
   return sent.message_id;
+}
+
+class PrivateSendRefused extends Error {}
+
+function privateTextTransport(token: string) {
+  const api = new Api(token, { baseFetchConfig: { redirect: "error" } });
+  api.config.use(async (prev, method, payload, signal) => {
+    const response = await prev(method, payload, signal);
+    if (
+      method === "sendMessage" &&
+      response.ok === false &&
+      response.error_code === 403 &&
+      !("result" in response)
+    )
+      throw new PrivateSendRefused();
+    return response;
+  });
+  return api;
 }
 
 interface PrivateReplyTarget {
@@ -157,8 +175,7 @@ export class TelegramMessagingBot implements MessagingBot {
     this.botToken = options.token;
     this.#connect = options.connectLive;
     this.client = options.client ?? new GrammyMessagingBot(options.token);
-    this.privateTextApi =
-      options.client?.api ?? new Api(options.token, { baseFetchConfig: { redirect: "error" } });
+    this.privateTextApi = options.client?.api ?? privateTextTransport(options.token);
     this.onPollingFailure =
       options.onPollingFailure ??
       ((error) => log.logWarning("Telegram polling error", error.message));
@@ -176,10 +193,6 @@ export class TelegramMessagingBot implements MessagingBot {
     return async (text, confirm, refused) => {
       signal.throwIfAborted();
       const api = refused ? this.privateTextApi : this.client.api;
-      const singleAttempt =
-        api instanceof Api &&
-        api.options?.baseFetchConfig?.redirect === "error" &&
-        !api.config.installedTransformers().length;
       let sent: Message;
       try {
         sent = await api.sendMessage(channel, text, {
@@ -187,20 +200,18 @@ export class TelegramMessagingBot implements MessagingBot {
           reply_parameters: { message_id: replyTo },
         });
       } catch (error) {
-        if (
-          refused &&
-          singleAttempt &&
-          error instanceof GrammyError &&
-          error.method === "sendMessage" &&
-          error.error_code === 403 &&
-          error.payload.chat_id === channel &&
-          error.payload.text === text
-        )
-          return refused();
+        if (refused && error instanceof PrivateSendRefused) return refused();
         throw error;
       }
-      if (isPrivateReplyReceipt(sent, Number(channel), topic))
-        confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
+      if (!isPrivateReplyReceipt(sent, Number(channel), topic)) return;
+      if (sent.is_topic_message && topic === undefined) return;
+      const parent = sent.reply_to_message;
+      if (
+        parent &&
+        (parent.message_id !== replyTo || (parent.chat && parent.chat.id !== sent.chat.id))
+      )
+        return;
+      confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
     };
   }
 

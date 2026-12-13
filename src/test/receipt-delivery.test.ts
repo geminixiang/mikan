@@ -10,15 +10,43 @@ import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
 import { MikanModels } from "../harness/models.js";
 import { createIdentity } from "../identity/index.js";
-import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
+import type { SlackSocketEventArgs, SlackWebApi } from "../adapters/slack/types.js";
 import { Bot } from "grammy";
 import { slackReceiptJournal } from "./workspace-fixture.js";
 import type { ConnectNativeSource, NativeRecovery } from "../adapters/types.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 
-test.each(["live", "recovered", "terminal failure", "missing model", "confirmed preview"] as const)(
-  "%s delivery retries without leaving execution current",
+const telegramFetch = vi.hoisted(() => vi.fn());
+vi.mock("grammy", async (load) => {
+  const sdk = await load<typeof import("grammy")>();
+  return {
+    ...sdk,
+    Api: class extends sdk.Api {
+      constructor(token: string, options?: import("grammy").ApiClientOptions) {
+        super(token, { ...options, fetch: telegramFetch });
+      }
+    },
+    Bot: class extends sdk.Bot {
+      constructor(token: string, options?: ConstructorParameters<typeof sdk.Bot>[1]) {
+        super(token, { client: { ...options?.client, fetch: telegramFetch } });
+      }
+      override async start() {}
+      override async stop() {}
+    },
+  };
+});
+
+const privateDeliveryCases = [
+  "live",
+  "recovered",
+  "terminal failure",
+  "missing model",
+  "confirmed preview",
+  "composite",
+] as const;
+test.each(privateDeliveryCases)(
+  "%s delivery retries only proven refusals without leaving execution current",
   async (mode) => {
     const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
       path = join(root, "journal.db");
@@ -47,6 +75,17 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
       journals.push(journal);
       let receive!: (args: SlackSocketEventArgs) => unknown;
       let commit!: () => Promise<void>;
+      const post: SlackWebApi["chat"]["postMessage"] = async (msg) => {
+        sent.push({
+          channel: msg.channel,
+          thread_ts: msg.thread_ts,
+          text: "text" in msg ? msg.text : undefined,
+        });
+        seen.push(isCurrent());
+        if (mode !== "confirmed preview" && sent.length === 1)
+          return { ok: false, error: "not_in_channel" };
+        return { ok: true, channel: msg.channel, ts: "confirmed" };
+      };
       const source = await listenSlackReceipts({
         socket: {
           on: (_event, fn) => {
@@ -55,6 +94,7 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
         },
 
         web: {
+          postOnce: mode === "composite" ? undefined : post,
           auth: { test: async () => ({ ok: true, team_id: "T", user_id: "bot" }) },
           users: {
             info: async () => ({
@@ -78,17 +118,7 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
               if (edits.length === 1) return { ok: false, error: "transient" };
               return { ok: true, channel: msg.channel, ts: msg.ts };
             },
-            postMessage: async (msg) => {
-              sent.push({
-                channel: msg.channel,
-                thread_ts: msg.thread_ts,
-                text: "text" in msg ? msg.text : undefined,
-              });
-              seen.push(isCurrent());
-              if (mode !== "confirmed preview" && sent.length === 1)
-                return { ok: false, error: "not_in_channel" };
-              return { ok: true, channel: msg.channel, ts: "confirmed" };
-            },
+            postMessage: mode === "composite" || mode === "confirmed preview" ? post : vi.fn(),
           },
         },
       });
@@ -181,6 +211,11 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
     journals.at(-1)!.close();
     const retry = await boot();
     await retry.ready;
+    if (mode === "composite") {
+      expect(sent).toEqual([{ channel: "D", thread_ts: "1", text }]);
+      expect(consume).toHaveBeenCalledOnce();
+      return;
+    }
     expect(sent).toEqual(Array.from({ length: 2 }, () => ({ channel: "D", thread_ts: "1", text })));
     expect(seen).toEqual([false, false]);
     expect(consume.mock.calls).toEqual([[mode === "recovered"]]);
@@ -193,9 +228,31 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
 );
 
 for (const platform of ["slack", "telegram"] as const) {
-  const extra = platform === "telegram" ? ["transformed", "redirects allowed"] : [];
-  test.each(["refusal", "lost then denied", "transport 403", "server error", "timeout", ...extra])(
-    platform + " private recovery: %s",
+  const extra =
+    platform === "telegram"
+      ? [
+          "injected SDK",
+          "transformed",
+          "redirects allowed",
+          "wrong reply",
+          "wrong reply chat",
+          "unexpected topic",
+          "reply chain",
+          "wrong topic",
+        ]
+      : ["wrong thread", "unexpected thread", "outer thread"];
+  const privateRecoveryCases = [
+    "refusal",
+    "lost then denied",
+    "transport 403",
+    "server error",
+    "timeout",
+    "contradiction",
+    "smaller id",
+    ...extra,
+  ];
+  test.each(privateRecoveryCases)(
+    platform + " private recovery with a single submission boundary: %s",
     async (mode) => {
       const root = mkdtempSync(join(tmpdir(), "private-recovery-"));
       const path = join(root, "journal.db");
@@ -209,7 +266,14 @@ for (const platform of ["slack", "telegram"] as const) {
         privateOfficeId: office,
         privatePeerId: slack ? "U" : office,
         ownerUserId: slack ? "U" : office,
-        replyThreadId: null,
+        replyThreadId:
+          mode === "wrong thread"
+            ? "9"
+            : mode === "wrong topic"
+              ? "topic-9"
+              : mode === "reply chain"
+                ? "8"
+                : null,
         occurrenceId: "11",
         encodedCause: "test",
       })!;
@@ -255,6 +319,60 @@ for (const platform of ["slack", "telegram"] as const) {
             throw Error("Unexpected API method");
         }
         posts++;
+        if (mode === "outer thread")
+          return response({ ok: true, channel: office, ts: "101.1", thread_ts: "99" });
+        if (mode === "wrong thread" || mode === "unexpected thread")
+          return response({ ok: true, channel: office, ts: "101.1", message: { thread_ts: "99" } });
+        if (mode === "wrong topic" || mode === "unexpected topic")
+          return response({
+            ok: true,
+            result: { chat, message_id: 101, is_topic_message: true, message_thread_id: 99 },
+          });
+        if (mode === "wrong reply chat")
+          return response({
+            ok: true,
+            result: {
+              chat,
+              message_id: 101,
+              reply_to_message: { message_id: 11, chat: { id: 99 } },
+            },
+          });
+        if (mode === "wrong reply")
+          return response({
+            ok: true,
+            result: { chat, message_id: 101, reply_to_message: { message_id: 99 } },
+          });
+        if (mode === "contradiction") {
+          accepted++;
+          return slack
+            ? response({ ok: false, error: "not_in_channel", channel: office, ts: "101.1" })
+            : response(
+                {
+                  ok: false,
+                  error_code: 403,
+                  description: "Forbidden",
+                  result: { chat, message_id: 101 },
+                },
+                403,
+              );
+        }
+        if (mode === "smaller id" || mode === "reply chain") {
+          accepted++;
+          return slack
+            ? response({ ok: true, channel: office, ts: "7.000001" })
+            : response({
+                ok: true,
+                result:
+                  mode === "smaller id"
+                    ? { chat, message_id: 7 }
+                    : {
+                        chat,
+                        message_id: 101,
+                        message_thread_id: 8,
+                        reply_to_message: { message_id: 11 },
+                      },
+              });
+        }
         if (mode === "lost then denied" && posts === 1) {
           accepted++;
           throw Error("lost response");
@@ -287,16 +405,17 @@ for (const platform of ["slack", "telegram"] as const) {
         handleStop: vi.fn(),
         forceStop: vi.fn(),
       };
-      const client = new Bot("1:fixture", {
-        client: {
-          fetch: vi.fn().mockImplementation(transport),
-          baseFetchConfig: { redirect: mode === "redirects allowed" ? "follow" : "error" },
-        },
-      });
+      telegramFetch.mockImplementation(transport);
+      const client =
+        mode === "injected SDK" || mode === "transformed" || mode === "redirects allowed"
+          ? new Bot("1:fixture", {
+              client: {
+                baseFetchConfig: { redirect: mode === "redirects allowed" ? "follow" : "error" },
+              },
+            })
+          : undefined;
       if (mode === "transformed")
-        client.api.config.use((prev, method, payload, signal) => prev(method, payload, signal));
-      vi.spyOn(client, "start").mockResolvedValue();
-      vi.spyOn(client, "stop").mockResolvedValue();
+        client?.api.config.use((prev, method, payload, signal) => prev(method, payload, signal));
       const bot = slack
         ? new SlackMessagingBot(handler, {
             connectLive,
@@ -308,6 +427,7 @@ for (const platform of ["slack", "telegram"] as const) {
           })
         : new TelegramMessagingBot(handler, { connectLive, client, token: "fixture" });
       onTestFinished(async () => {
+        telegramFetch.mockReset();
         vi.useRealTimers();
         await bot.stop();
         db.close();
@@ -320,17 +440,21 @@ for (const platform of ["slack", "telegram"] as const) {
       await box.retry();
       expect(posts).toBe(1);
       const refused = mode === "refusal";
-      expect(state()).toEqual([1, refused ? 0 : 1]);
+      const confirmed = mode === "smaller id" || mode === "reply chain";
+      expect(state()).toEqual(confirmed ? [0, 0] : [1, refused ? 0 : 1]);
+      const after = confirmed || refused ? [0, 0] : [1, 1];
       await vi.advanceTimersByTimeAsync(30000);
       expect(posts).toBe(refused ? 2 : 1);
-      expect(state()).toEqual(refused ? [0, 0] : [1, 1]);
+      expect(state()).toEqual(after);
       await box.retry();
       journal.close();
       journal = startTurnJournal(path, connectOfficeRecords);
       await journal.connectOutbox(route).retry();
       expect(posts).toBe(refused ? 2 : 1);
-      expect(accepted).toBe(refused || mode === "lost then denied" ? 1 : 0);
-      expect(state()).toEqual(refused ? [0, 0] : [1, 1]);
+      expect(accepted).toBe(
+        confirmed || refused || mode === "lost then denied" || mode === "contradiction" ? 1 : 0,
+      );
+      expect(state()).toEqual(after);
     },
   );
 }

@@ -8,8 +8,8 @@ registerHooks({
 });
 
 export const InputFile = Blob;
-export class GrammyError extends Error {}
 export class Api {
+  config = { use() {} };
   answered = new Set();
   sendMessage = async (chat, text) => {
     console.log("DM reply:", chat, text);

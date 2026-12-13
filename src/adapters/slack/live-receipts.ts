@@ -103,22 +103,29 @@ function slackReply(
       thread_ts: thread ?? undefined,
       ...(renderReply ? renderReply(text) : { text }),
     };
-    const sent: ChatPostMessageResponse =
-      refused && web.postOnce
-        ? await web.postOnce(payload).catch((error: unknown) => {
-            if (error instanceof WebAPIPlatformError && error.data.ok === false) return error.data;
-            throw error;
-          })
-        : await web.chat.postMessage(payload);
+    const postOnce = refused ? web.postOnce : undefined;
+    const sent: ChatPostMessageResponse = postOnce
+      ? await postOnce(payload).catch((error: unknown) => {
+          if (error instanceof WebAPIPlatformError && error.data.ok === false) return error.data;
+          throw error;
+        })
+      : await web.chat.postMessage(payload);
     if (
       refused &&
+      postOnce &&
       sent.ok === false &&
       !sent.ts &&
       !sent.message &&
       (sent.error === "not_in_channel" || sent.error === "channel_not_found")
     )
       return refused();
-    if (!sent.ok || sent.channel !== channel || !sent.ts)
+    if (
+      !sent.ok ||
+      sent.channel !== channel ||
+      !sent.ts ||
+      (sent.message?.thread_ts !== undefined && sent.message.thread_ts !== thread) ||
+      ("thread_ts" in sent && sent.thread_ts !== undefined && sent.thread_ts !== thread)
+    )
       throw new Error("Slack did not confirm the reply in this channel");
     confirm?.({ channel, message: sent.ts });
   };
