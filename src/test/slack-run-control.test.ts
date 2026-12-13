@@ -779,12 +779,15 @@ test.each([
             vi.useRealTimers();
           }
         }
+        const notice =
+          "I couldn't confirm the outcome of your file request. Do not repeat it until you've checked the original conversation and any requested actions.";
         expect(second.reply.mock.calls).toEqual([
           [
             {
               channel: "D123",
               thread_ts: "100.1",
-              text: expect.stringMatching(/do not repeat.*until.*checked/i),
+              text: notice,
+              blocks: [{ type: "markdown", text: notice }],
             },
           ],
         ]);
