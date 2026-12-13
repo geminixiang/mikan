@@ -264,7 +264,7 @@ export class MikanAgentSession {
     return { compacted: true, tokensBefore, tokensAfter: await contextTokens(conversation) };
   }
 
-  private async run(text: string, options?: RunOptions): Promise<void> {
+  private beginRun(options?: RunOptions): void {
     if (this.runActive) throw new Error("Agent is already processing a prompt");
     this.runActive = true;
     this.runAborted = false;
@@ -285,6 +285,10 @@ export class MikanAgentSession {
       toolCallCounts: {},
       startedAt: Date.now(),
     };
+  }
+
+  private async run(text: string, options?: RunOptions): Promise<void> {
+    this.beginRun(options);
     let runFailure: { error: unknown } | undefined;
     let watch: ConversationWatch | undefined;
     let acceptingTools = true;
