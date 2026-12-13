@@ -101,6 +101,42 @@ afterEach(() => {
 });
 
 describe("presenter event routing", () => {
+  test.each(["read", "slack_blockkit"])(
+    "tool execution logs only metadata for %s",
+    async (toolName) => {
+      const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+      const { emit, runQueue } = attachPresenter({
+        platformTools: new Set(["slack_blockkit"]),
+        finalResponseTools: new Set(),
+      });
+      for (const isError of [false, true]) {
+        const toolCallId = isError ? "failed" : "succeeded";
+        await emit({
+          type: "tool_execution_start",
+          toolName,
+          toolCallId,
+          args: { label: "oct_FIXTURE_LABEL", text: "oct_FIXTURE_INPUT" },
+        });
+        await emit({
+          type: "tool_execution_end",
+          toolName,
+          toolCallId,
+          isError,
+          durationMs: 500,
+          result: {
+            content: [{ type: "text", text: isError ? "oct_FIXTURE_ERROR" : "oct_FIXTURE_RESULT" }],
+          },
+        });
+      }
+      await runQueue.wait();
+      const logged = stdout.mock.calls.flat().join("\n");
+      for (const field of ["LABEL", "INPUT", "RESULT", "ERROR"])
+        expect.soft(logged).not.toContain(`oct_FIXTURE_${field}`);
+      for (const status of [`↳ ${toolName}`, `✓ ${toolName} (0.5s)`, `✗ ${toolName} (0.5s)`])
+        expect(logged).toContain(status);
+    },
+  );
+
   test("completed answers log their length without printing answer text or credentials", async () => {
     const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
     const { emit, runQueue } = attachPresenter();

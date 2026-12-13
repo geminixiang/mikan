@@ -24,7 +24,6 @@ import {
   withRetry,
 } from "../adapters/shared.js";
 import { appendOfficeLog } from "../office/log.js";
-import { formatToolArgs } from "../harness/tool-args.js";
 import { createOfficeAddress, officeKey, sameOffice } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { createWorkspace } from "./workspace-fixture.js";
@@ -275,24 +274,6 @@ describe("splitText", () => {
       expect(part).toMatch(/_\(continued \d+\)_$/);
     }
     expect(parts.at(-1)).not.toContain("continued");
-  });
-});
-
-describe("formatToolArgs", () => {
-  test("folds path with offset/limit into path:start-end and drops label", () => {
-    expect(
-      formatToolArgs({ label: "Read config", path: "src/config.ts", offset: 10, limit: 20 }),
-    ).toBe("src/config.ts:10-30");
-  });
-
-  test("path without a range stays bare; other values are stringified", () => {
-    expect(formatToolArgs({ path: "a.ts", cmd: "ls", count: 3, flags: { deep: true } })).toBe(
-      'a.ts\nls\n3\n{"deep":true}',
-    );
-  });
-
-  test("missing args render as empty", () => {
-    expect(formatToolArgs(undefined)).toBe("");
   });
 });
 

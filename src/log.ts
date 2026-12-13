@@ -1,5 +1,4 @@
 import chalk from "chalk";
-import { formatToolArgs } from "./harness/tool-args.js";
 
 function timestamp(): string {
   const now = new Date();
@@ -19,64 +18,18 @@ function formatContext(ctx: LogContext): string {
   return `[${conversation.startsWith("#") ? conversation : `#${conversation}`}:${user}${session}]`;
 }
 
-const LOG_PREVIEW_MAX = 1000;
-
-function truncate(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  return `${text.substring(0, maxLen)}\n(truncated at ${maxLen} chars)`;
+export function logToolStart(ctx: LogContext, toolName: string): void {
+  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ↳ ${toolName}`));
 }
 
-export function logToolStart(
-  ctx: LogContext,
-  toolName: string,
-  label: string,
-  args: Record<string, unknown>,
-): void {
-  const formattedArgs = formatToolArgs(args);
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ↳ ${toolName}: ${label}`));
-  if (formattedArgs) {
-    const indented = formattedArgs
-      .split("\n")
-      .map((line) => `           ${line}`)
-      .join("\n");
-    console.log(chalk.dim(indented));
-  }
-}
-
-export function logToolSuccess(
-  ctx: LogContext,
-  toolName: string,
-  durationMs: number,
-  result: string,
-): void {
+export function logToolSuccess(ctx: LogContext, toolName: string, durationMs: number): void {
   const duration = (durationMs / 1000).toFixed(1);
   console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ✓ ${toolName} (${duration}s)`));
-
-  const truncated = truncate(result, LOG_PREVIEW_MAX);
-  if (truncated) {
-    const indented = truncated
-      .split("\n")
-      .map((line) => `           ${line}`)
-      .join("\n");
-    console.log(chalk.dim(indented));
-  }
 }
 
-export function logToolError(
-  ctx: LogContext,
-  toolName: string,
-  durationMs: number,
-  error: string,
-): void {
+export function logToolError(ctx: LogContext, toolName: string, durationMs: number): void {
   const duration = (durationMs / 1000).toFixed(1);
   console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ✗ ${toolName} (${duration}s)`));
-
-  const truncated = truncate(error, LOG_PREVIEW_MAX);
-  const indented = truncated
-    .split("\n")
-    .map((line) => `           ${line}`)
-    .join("\n");
-  console.log(chalk.dim(indented));
 }
 
 export function logAgentRunStart(

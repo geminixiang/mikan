@@ -75,36 +75,15 @@ describe("log tool + response output", () => {
     cap.spy.mockRestore();
   });
 
-  test("logs tool start with a label and indented args", () => {
-    log.logToolStart(ctx, "bash", "run tests", { command: "npm test" });
-    const out = cap.output();
-    expect(out).toContain("↳ bash: run tests");
-    expect(out).toContain("npm test");
-  });
-
-  test("logs tool start without an args block when there are no args", () => {
-    log.logToolStart(ctx, "noop", "nothing", {});
-    expect(cap.lines.length).toBe(1);
-    expect(cap.output()).toContain("↳ noop: nothing");
-  });
-
-  test("logs tool success with a formatted duration", () => {
-    log.logToolSuccess(ctx, "bash", 1500, "ok");
-    const out = cap.output();
-    expect(out).toContain("✓ bash (1.5s)");
-    expect(out).toContain("ok");
-  });
-
-  test("logs tool errors with the error body", () => {
-    log.logToolError(ctx, "bash", 500, "boom");
-    const out = cap.output();
-    expect(out).toContain("✗ bash (0.5s)");
-    expect(out).toContain("boom");
-  });
-
-  test("truncates long previews and notes the cut", () => {
-    log.logToolSuccess(ctx, "read", 100, "x".repeat(2000));
-    expect(cap.output()).toContain("(truncated at 1000 chars)");
+  test("logs only the tool lifecycle and duration", () => {
+    log.logToolStart(ctx, "read");
+    log.logToolSuccess(ctx, "read", 1500);
+    log.logToolError(ctx, "read", 500);
+    expect(cap.lines).toEqual([
+      expect.stringMatching(/↳ read$/),
+      expect.stringMatching(/✓ read \(1\.5s\)$/),
+      expect.stringMatching(/✗ read \(0\.5s\)$/),
+    ]);
   });
 
   test("logs the thinking part length without its content", () => {
