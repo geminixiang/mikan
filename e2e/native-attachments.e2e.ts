@@ -164,6 +164,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
           "safe DM phases",
           "row 22 DM lifecycle",
           "row 23 DM tool display",
+          "channel tool display",
           "authorized admin reply",
           "row 24 DM stream",
           "row 24 ambiguous stream close",
@@ -196,13 +197,19 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         vi.unstubAllEnvs();
       });
     }
-    const lifecycle = kind.startsWith("row "),
+    const channelTools = kind === "channel tool display";
+    const lifecycle = channelTools || kind.startsWith("row "),
       effects = vi.fn(),
       streams = vi.fn();
     const stdout = vi.spyOn(console, "log");
     onTestFinished(() => stdout.mockRestore());
     const admin = kind === "authorized admin reply";
-    const dm = kind === "DM" || streaming || lifecycle || admin || kind === "retired DM create",
+    const dm =
+        kind === "DM" ||
+        streaming ||
+        (lifecycle && !channelTools) ||
+        admin ||
+        kind === "retired DM create",
       bytes = dm ? png : csv,
       name = dm ? "chart.png" : "sample.csv";
     const root = mkdtempSync(
@@ -250,7 +257,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         return runEngine(file, args);
       },
     });
-    execFileSync(manager.engine, ["image", "inspect", image], { stdio: "ignore" });
+    if (!lifecycle) execFileSync(manager.engine, ["image", "inspect", image], { stdio: "ignore" });
     let connectLive!: ConnectNativeSource, connectPublic!: PublicConnection;
     let turn: Promise<void> | undefined, witness: Promise<void> | undefined;
     const services = runtimeServices(stateDir);
@@ -481,11 +488,26 @@ for (const platform of ["slack", "telegram", "discord"] as const)
     if (lifecycle) {
       await turn;
       const writes = [...posts.mock.calls, ...updates.mock.calls].map(([m]) => m);
-      if (kind.startsWith("row 23")) {
+      if (channelTools || kind.startsWith("row 23") || kind.startsWith("row 32")) {
         const content = JSON.stringify([...writes, ...streams.mock.calls]);
-        expect(content).not.toContain("unvetted-fixture-label");
-        expect(content).toMatch(/reading a file/i);
-        return;
+        const label = "Inspect report [REDACTED] https://example.com/admin?token=[link]";
+        expect(content).toContain(`• ${label}`);
+        if (!channelTools) {
+          for (const expected of [`✓ ${label}`, "• ls", "• Review totals", "Inspecting report"])
+            expect.soft(content).toContain(expected);
+        }
+        for (const hidden of [
+          "oct_FIXTURE",
+          "mikan_link_a1b2",
+          "fixture-private-argument",
+          "fixture-private-result",
+        ]) {
+          expect.soft(content).not.toContain(hidden);
+          expect.soft(stdout.mock.calls.flat().join("\n")).not.toContain(hidden);
+        }
+        expect(stdout.mock.calls.flat().join("\n")).not.toContain("Inspect report");
+        expect(stdout.mock.calls.flat().join("\n")).not.toContain("Review totals");
+        if (platform === "slack") return;
       }
       if (kind.includes("ambiguous stream close")) {
         expect(effects.mock.calls.flat().filter((v) => v === "chat.stopStream")).toHaveLength(1);

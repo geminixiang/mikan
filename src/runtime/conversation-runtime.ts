@@ -1013,7 +1013,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         }
       : undefined;
     const sink = {
-      hostToolLabelsOnly: message.conversationKind === "direct",
       displayThinking: responder.displayThinking
         ? duringTurn(responder.displayThinking)
         : undefined,

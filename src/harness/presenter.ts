@@ -26,6 +26,7 @@ import {
   type ObservabilitySpan,
 } from "../observability/index.js";
 import { appendTriggerAttribution } from "./prompt.js";
+import { disclosePrivateReply } from "./tools/secret-redaction.js";
 import { toRunEvent, toolLabel } from "./run-events.js";
 import { splitSuggestions } from "./suggestions.js";
 import { REACT_TOOL } from "./tools/react.js";
@@ -704,11 +705,7 @@ function presentToolStarted(event: RunEventOf<"tool_started">, context: FrontPro
   if (event.toolName !== REACT_TOOL) acknowledgeWorkOnce(context);
   runState.answerStreamStarted = false;
   runState.toolProgress.set(event.toolCallId, {
-    label: responder.hostToolLabelsOnly
-      ? event.toolName === "read"
-        ? "Reading a file"
-        : event.toolName
-      : event.label,
+    label: disclosePrivateReply(event.label, false),
     status: "running",
   });
   queue.enqueue(() => replaceResponseWithToolProgress(responder, runState), "tool progress update");

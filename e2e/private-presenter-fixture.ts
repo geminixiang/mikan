@@ -41,12 +41,33 @@ export async function presentPrivateTool(
       type: "tool_execution_start",
       toolCallId: "read-one",
       toolName: "read",
-      args: { label: "unvetted-fixture-label" },
+      args: {
+        label: "Inspect report oct_FIXTURE https://example.com/admin?token=mikan_link_a1b2",
+        path: "fixture-private-argument",
+      },
     });
     await queue.wait();
     await emit({ type: "text_delta", delta: "Inspecting report" });
     await queue.wait();
     await emit({ type: "text_delta", delta: " now" });
+    await queue.wait();
+    await emit({
+      type: "tool_execution_end",
+      toolCallId: "read-one",
+      toolName: "read",
+      isError: false,
+      result: "fixture-private-result",
+    });
+    await queue.wait();
+    await emit({ type: "tool_execution_start", toolCallId: "list-one", toolName: "ls", args: {} });
+    await queue.wait();
+    await emit({
+      type: "tool_execution_start",
+      toolCallId: "review",
+      toolName: "read",
+      args: { label: "Review totals" },
+    });
+    await queue.wait();
     const complete = fauxAssistantMessage("Inspecting report now");
     if (atMessageEnd) {
       atMessageEnd(false);

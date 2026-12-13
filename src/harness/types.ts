@@ -339,7 +339,6 @@ export type TurnResponder = Pick<
   "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
 > & {
   displayThinking?: (text: string) => Promise<void>;
-  hostToolLabelsOnly?: boolean;
   attachmentRefused?: () => void;
   eventSessionLink?: () => string;
   replaceResponse(
