@@ -78,6 +78,7 @@ export function openConnectorFixture(
     independentAuth: boolean;
     output?: unknown;
     scopeOf?(id: string): string | undefined;
+    apps?(scope: string): unknown[];
   } = { independentAuth };
   const tokens = new Map<string, Policy & { id: string }>();
   const dispatches: string[] = [];
@@ -107,6 +108,12 @@ export function openConnectorFixture(
       bearer === (credentials?.admin ?? adminToken)
     )
       return Response.json({ success: true, data: [], meta: {} });
+    if (pathname === "/v1/apps") {
+      const policy = tokens.get(hash(bearer));
+      if (!policy?.scope || !policy.blockedActions?.includes("*") || policy.allowConnect !== false)
+        return new Response(null, { status: 403 });
+      return Response.json({ success: true, data: settings.apps?.(policy.scope) ?? [] });
+    }
     if (pathname.startsWith("/v1/actions/")) {
       const id = pathname.slice("/v1/actions/".length),
         policy = tokens.get(hash(bearer));

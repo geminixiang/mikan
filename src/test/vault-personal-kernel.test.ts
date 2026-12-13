@@ -87,6 +87,7 @@ async function fixture(
     failTokenDelete = false,
     loseMintReply = false;
   const accounts = at?.accounts ?? new Map<string, FixtureAccount>();
+  oc.settings.apps = (scope) => [...accounts.values()].filter((a) => a.scope === scope);
   let lostDelete: "before" | "after" | undefined;
   let appId = ownerA.id;
   const initialFamily = family;
@@ -98,7 +99,7 @@ async function fixture(
     const path = new URL(String(input)).pathname;
     if (init?.method === "DELETE" && !path.startsWith("/api/runtime-tokens/"))
       nonTokenDeletes.push(path);
-    if (holdSelection && path === "/v1/connections" && init?.method === "GET") {
+    if (holdSelection && ["/v1/connections", "/v1/apps"].includes(path) && init?.method === "GET") {
       submitted.resolve();
       await Promise.race([
         release.promise,

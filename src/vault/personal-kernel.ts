@@ -872,14 +872,13 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
     const scope = existing ?? store.scopes.enroll(owner);
     const controller = new AbortController();
     const stop = AbortSignal.any([signal, controller.signal, deployment.fence]);
-    // The issuer-wide inventory may legitimately include a connection awaiting
-    // DM confirmation or retained after unlink. Mint only for confirmed IDs.
+    // A local pending login must not become usable before its owner confirms it.
     const current = () =>
       !stop.aborted &&
       admission.current() &&
       store.current() &&
       store.scopes.existing(owner) === scope;
-    const confirmed = (stored: readonly StoredConnection[]) => {
+    const confirmed = (apps: readonly { id: string; service: string }[]) => {
       if (
         store.consents
           .entries()
@@ -887,24 +886,20 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
       )
         return;
       const ids = new Set<string>();
+      const managed = new Set<string>();
       for (const r of ownerRows()) {
+        if (typeof r.family !== "string") return;
+        managed.add(store.catalog.get(r.family)?.service ?? r.family);
         if (r.phase === null) continue; // a completed forget leaves a generation tombstone
         if (typeof r.scope !== "string" || typeof r.family !== "string" || r.phase !== "confirmed")
           return;
         const record = store.row(r.scope, r.family, "confirmed");
         const c: unknown = record && JSON.parse(record.body);
         if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
-        const service = store.catalog.get(r.family)?.service;
-        if (
-          !stored.some(
-            (s) =>
-              s.id === c[0] && s.alias === c[1] && s.principal === c[3] && s.service === service,
-          )
-        )
-          return;
         ids.add(c[0]);
       }
-      return [...ids];
+      // OC can also supply already-connected custom services in this exact owner scope.
+      return apps.filter((app) => !managed.has(app.service) || ids.has(app.id)).map((app) => app.id);
     };
     if (!current()) return;
     const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);

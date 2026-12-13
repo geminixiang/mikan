@@ -521,18 +521,22 @@ function searchExactAction(actionId: string) {
 type MintAction =
   | GrantAction
   | { githubConnection: string }
+  | { discover: true }
   | { ownerConnections: readonly string[] };
 function mintPolicy(action: MintAction, ownerScope: string, name: string) {
-  if ("ownerConnections" in action) {
-    if (!/^p2:[a-f0-9]{64}$/.test(ownerScope) || !action.ownerConnections.length)
+  if ("ownerConnections" in action || "discover" in action) {
+    if (
+      !/^p2:[a-f0-9]{64}$/.test(ownerScope) ||
+      ("ownerConnections" in action && !action.ownerConnections.length)
+    )
       throw Error("Invalid owner MCP scope");
     return {
       name,
       scope: ownerScope,
       allowConnect: false,
-      allowedConnections: action.ownerConnections,
+      allowedConnections: "discover" in action ? [] : action.ownerConnections,
       allowedActions: [],
-      blockedActions: [],
+      blockedActions: "discover" in action ? ["*"] : [],
       allowedProxies: [],
       allowedTriggers: [],
     };
@@ -626,6 +630,30 @@ async function mintScopedToken(
     return {
       record,
       ownerPost: ownerPost(endpoint, token),
+      async discover() {
+        const stop = AbortSignal.timeout(10000);
+        const apps = await json(
+          await endpoint.runtime("/v1/apps", {
+            method: "GET",
+            headers: { Authorization: `Bearer ${token}` },
+            signal: stop,
+          }),
+          "owner app discovery",
+          MAX_REPLY_BYTES,
+          stop,
+        );
+        if (!isRecord(apps) || apps.success !== true || !Array.isArray(apps.data))
+          throw Error("Invalid owner app discovery");
+        return apps.data.flatMap((app: unknown) =>
+          isRecord(app) &&
+          app.status === "active" &&
+          (app.scope === ownerScope || (app.scope === undefined && app.authType === "no_auth")) &&
+          typeof app.id === "string" &&
+          app.id && typeof app.service === "string"
+            ? [{ id: app.id, service: app.service }]
+            : [],
+        );
+      },
       revoke: () => revoke(id),
       async available(actionId: string) {
         if (!names.has("execute_action") || !names.has("search_actions")) return false;
@@ -752,6 +780,16 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
 
   return {
     githubSmartHttp,
+    async ownerApps(scope: string) {
+      const reader = await mintScopedToken(endpoint, journal, { discover: true }, scope);
+      try {
+        return await reader.discover();
+      } finally {
+        await reader.revoke();
+      }
+    },
+    mintOwner: (ids: readonly string[], scope: string) =>
+      mintScopedToken(endpoint, journal, { ownerConnections: ids }, scope),
     retire: (target: StoredConnection) =>
       serialize(async () => {
         const rows = await inspect();
@@ -813,23 +851,14 @@ export async function bindOwnerMcp(
   scope: string,
   current: () => boolean,
   stop: AbortSignal,
-  confirmed: (stored: readonly StoredConnection[]) => readonly string[] | undefined,
+  eligible: (apps: readonly { id: string; service: string }[]) => readonly string[] | undefined,
 ) {
   const runtime = deployments.get(deployment);
   if (!runtime || !current()) return;
-  const eligible = async (signal?: AbortSignal) => {
-    const inventory = await runtime.beforeDispatch(signal);
-    const stored = inventory.filter((r) => r.scope === scope);
-    const allowed = current() ? confirmed(stored) : undefined;
-    return allowed?.length && allowed.every((id) => stored.some((r) => r.id === id))
-      ? allowed
-      : undefined;
-  };
-  // Drain initial inspection on retirement rather than surfacing an aborted
-  // pre-mint lookup as an unconfirmed revoke to /forget.
-  const ownerConnections = await eligible();
-  if (!ownerConnections || !current()) return;
-  const token = await runtime.mint({ ownerConnections }, scope);
+  const apps = await runtime.ownerApps(scope);
+  const ownerConnections = current() && eligible(apps);
+  if (!ownerConnections || !ownerConnections.length) return;
+  const token = await runtime.mintOwner(ownerConnections, scope);
   if (!current()) {
     await token.revoke();
     return;
@@ -839,9 +868,8 @@ export async function bindOwnerMcp(
     async post(body: string, caller?: AbortSignal) {
       const signal = AbortSignal.any([stop, deployment.fence, ...(caller ? [caller] : [])]);
       signal.throwIfAborted();
-      const allowed = await eligible(signal);
-      if (!ownerConnections.every((id) => allowed?.includes(id)) || !current())
-        throw Error("Owner MCP work retired");
+      const allowed = current() && eligible(apps);
+      if (!allowed || !ownerConnections.every((id) => allowed.includes(id))) throw Error("Owner MCP work retired");
       const response = await token.ownerPost(body, signal);
       if (!current()) throw Error("Owner MCP work retired");
       return response;

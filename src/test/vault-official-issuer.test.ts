@@ -180,8 +180,11 @@ test.skipIf(!binary || !ip)(
             scope,
             () => true,
             new AbortController().signal,
-            (storedRows) =>
-              storedRows.filter((r) => accounts.some((c) => c.id === r.id)).map((r) => r.id),
+            (apps) => {
+              const ids = apps.map((app) => app.id);
+              expect(ids).not.toContain(foreign.id);
+              return ids;
+            },
           );
           const client = await connectOwnerMcp(lease!);
           try {

@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, realpathSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { privateDatabase } from "../vault/private-database.js";
 import { ownerScopes } from "../vault/owner-scopes.js";
 import { once } from "node:events";
@@ -76,33 +76,44 @@ test.each([
     const run = receipt.actual;
     const bearer = `oct_${randomUUID()}`;
     const admin = randomUUID();
-    const issuer = openConnectorFixture(true, { admin, nextBearer: () => bearer });
+    const reader = `oct_${randomUUID()}`;
+    let mints = 0;
+    const issuer = openConnectorFixture(true, {
+      admin,
+      nextBearer: () => (++mints % 2 ? reader : bearer),
+    });
     const actors: string[] = [];
     const key = Buffer.alloc(32, 7);
     const person = { platform: "slack", installation: "acme", user: "one" };
     let scope = "";
+    issuer.settings.apps = (tenant) =>
+      tenant === scope
+        ? [
+            {
+              scope,
+              id: "account-a",
+              service: "company_fixture",
+              status: "active",
+              authType: "custom_credential",
+            },
+          ]
+        : [];
     const server = createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = Buffer.concat(chunks).toString();
       const url = `http://127.0.0.1${req.url}`;
       const headers = { authorization: req.headers.authorization ?? "" };
-      if (req.url === "/v1/connections" && req.headers.authorization === `Bearer ${admin}`) {
-        res.writeHead(200, { "content-type": "application/json" }).end(
-          JSON.stringify({
-            success: true,
-            data: [
-              {
-                scope,
-                id: "account-a",
-                service: "sentry",
-                alias: "acme",
-                providerAccountId: "one@example.com",
-              },
-            ],
-          }),
-        );
-        return;
+      if (req.url === "/v1/connections") return void res.writeHead(403).end();
+      if (req.url === "/api/runtime-tokens" && req.method === "POST") {
+        const policy = JSON.parse(body);
+        if (
+          policy.scope !== scope ||
+          policy.allowConnect !== false ||
+          (policy.blockedActions.length === 0 &&
+            JSON.stringify(policy.allowedConnections) !== '["account-a"]')
+        )
+          return void res.writeHead(403).end();
       }
       const delegated = req.url !== "/mcp" || req.headers.authorization !== `Bearer ${bearer}`;
       const check = await issuer.fetch(url, {
@@ -180,41 +191,10 @@ test.each([
       const instance = store.getSessionId();
       expect(run.attachEngine(instance, conversation.id)).toBe(true);
       const kernel = personalActionKernel(receipt.journal, personalToolInvocations());
-      // Open the same signed grant format written by earlier releases, rather
-      // than exercising a bearer with an empty connection allowlist.
+      // The custom service is already connected at the issuer, not in a local menu.
       const endpoint = `http://127.0.0.1:${address.port}/mcp`;
       const { db } = privateDatabase(realpathSync(dir), "personal-vault.sqlite");
       scope = ownerScopes(db, key, "fixture-issuer").enroll(person);
-      const office = JSON.stringify([person.platform, person.installation, person.user, "dm-one"]);
-      const family = {
-        family: "sentry",
-        service: "sentry",
-        label: "sentry",
-        actions: [{ id: "sentry.list_organization_integrations", output: {} }],
-      };
-      const version = randomUUID();
-      const body = JSON.stringify(["account-a", "acme", scope, "one@example.com"]);
-      const marker =
-        "v2." +
-        createHmac("sha256", key)
-          .update(
-            JSON.stringify([
-              "v2",
-              "fixture-issuer",
-              endpoint,
-              office,
-              family,
-              version,
-              "confirmed",
-              body,
-            ]),
-          )
-          .digest("base64url");
-      db.exec(
-        "CREATE TABLE generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family)); CREATE TABLE families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL)",
-      );
-      db.prepare("INSERT INTO generations VALUES(?,?,?)").run(office, family.family, version);
-      db.prepare("INSERT INTO families VALUES(?,?,?,?)").run(version, "confirmed", body, marker);
       db.close();
       const vault = await mountPersonalVault({
         issuerIdentity: "fixture-issuer",
@@ -290,7 +270,9 @@ test.each([
       for (const leaf of readdirSync(dir, { recursive: true, withFileTypes: true }))
         if (leaf.isFile()) {
           const bytes = readFileSync(join(leaf.parentPath, leaf.name));
-          expect(bytes.includes(bearer) || bytes.includes(admin)).toBe(false);
+          expect(bytes.includes(bearer) || bytes.includes(reader) || bytes.includes(admin)).toBe(
+            false,
+          );
         }
     } finally {
       await receipt.close();
