@@ -30,6 +30,16 @@ export interface ReceiptInput {
   readonly attachments: readonly Readonly<{ name: string; workspaceFile: string }>[];
 }
 type Work = NonNullable<ReturnType<Journal["start"]>>;
+export interface PrivateReplyPresentation {
+  stream?: PrivateStream;
+  signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
+  postDiagnostic?: (
+    text: string,
+    message: string | undefined,
+    active: () => boolean,
+  ) => Promise<void>;
+  editPreview?: (message: string, text: string, suggestions?: readonly string[]) => Promise<void>;
+}
 interface LiveSource<H> {
   recovery?: FileTransport & {
     typingRefreshMs?: number;
@@ -39,23 +49,7 @@ interface LiveSource<H> {
       thread: string | null,
       occurrence: string,
     ): Promise<
-      | {
-          peer: string;
-          reply(text: string): Promise<void>;
-          stream?: PrivateStream;
-          signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
-          postDiagnostic?: (
-            text: string,
-            message: string | undefined,
-            active: () => boolean,
-          ) => Promise<void>;
-          editPreview?: (
-            message: string,
-            text: string,
-            suggestions?: readonly string[],
-          ) => Promise<void>;
-        }
-      | undefined
+      (PrivateReplyPresentation & { peer: string; reply(text: string): Promise<void> }) | undefined
     >;
   };
   install(receive: (actual: H) => Promise<void>): void;

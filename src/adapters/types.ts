@@ -9,7 +9,7 @@ import type {
 import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
 
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
-import type { PublicInput } from "../runtime/types.js";
+import type { PrivateReplyPresentation, PublicInput } from "../runtime/types.js";
 declare const occurrence: unique symbol;
 export interface NativeChatMessage {
   attachments?: {
@@ -101,23 +101,7 @@ export interface NativeRecovery {
     thread: string | null,
     occurrence: string,
   ): Promise<
-    | {
-        peer: string;
-        reply: NativeDelivery["reply"];
-        stream?: PrivateStream;
-        signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
-        postDiagnostic?: (
-          text: string,
-          message: string | undefined,
-          active: () => boolean,
-        ) => Promise<void>;
-        editPreview?: (
-          message: string,
-          text: string,
-          suggestions?: readonly string[],
-        ) => Promise<void>;
-      }
-    | undefined
+    (PrivateReplyPresentation & { peer: string; reply: NativeDelivery["reply"] }) | undefined
   >;
 }
 export interface NativeSource {
