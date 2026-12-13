@@ -68,7 +68,11 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       path = new URL(req.url).pathname;
     if (req.method === "POST" && path.startsWith("/v1/connections/"))
       ownerScope = JSON.parse(await req.clone().text()).scope;
-    if (path === "/v1/apps" || path.startsWith("/v1/providers/")) {
+    if (req.method === "GET" && /^\/v1\/providers\/[^/]+\/setup$/.test(path)) {
+      requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "host provider setup");
+      return oc.fetch(req);
+    }
+    if (path === "/v1/apps") {
       requireWitness(
         !!bearer && req.headers.get("authorization") === `Bearer ${bearer}`,
         "scoped issuer discovery",
