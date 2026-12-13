@@ -562,6 +562,11 @@ test.each([
     const holdQueue = fault.startsWith("file-queued");
     let unavailable = fault.endsWith("-outage");
     const download = vi.fn(async () => new Response("original file contents"));
+    const nativeFetch: typeof fetch = async (url) => {
+      if (String(url).endsWith("/assistant.threads.setStatus")) return Response.json({ ok: true });
+      expect(String(url)).toBe("https://files.slack.com/original");
+      return download();
+    };
     const held = deferred();
     const queued: (() => Promise<void>)[] = [];
     const invocations: string[] = [];
@@ -678,7 +683,7 @@ test.each([
         connectLive,
         socket: transport,
         webApi: web,
-        fetch: download,
+        fetch: nativeFetch,
         botToken: "test",
         appToken: "test",
       });

@@ -1,8 +1,9 @@
-import type { WorkSignal } from "../../runtime/types.js";
+import { privateResponseParts } from "../response-parts.js";
+import type { WorkSignal } from "../types.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
-import { connectNativeReceipts } from "../native-receipts.js";
+import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
 import type { ConfirmChatReply } from "../types.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -154,7 +155,8 @@ export class TelegramMessagingBot implements MessagingBot {
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
         installation: this.botUserId,
-        messagingInfo: () => this.getMessagingInfo(),
+        planFinalParts: (text) => privateResponseParts("telegram", text),
+        messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
         locateFile: async ({ office, peer, kind, thread, occurrence }) => {
           const chat = await this.client.api.getChat?.(office);
           if (

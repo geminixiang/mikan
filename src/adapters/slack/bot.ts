@@ -1,5 +1,6 @@
+import { nativeDisplay } from "../native-receipts.js";
 import { privateSlackStream } from "./private-stream.js";
-import type { WorkSignal } from "../../runtime/types.js";
+import type { WorkSignal } from "../types.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import type { NativeEvent } from "../types.js";
 import {
@@ -1103,7 +1104,7 @@ export class SlackMessagingBot implements MessagingBot {
           socket: { on },
           web: this.receiptWeb(),
           stream: this.bindPrivateStream.bind(this),
-          messagingInfo: () => this.getMessagingInfo(),
+          messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
           renderReply: (text, suggestions) =>
             withSuggestedReplies(renderSlackBlocks(this.resolveMentions(text)), suggestions),
           workSignal: this.privateWorkSignal.bind(this),

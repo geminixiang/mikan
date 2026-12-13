@@ -1,4 +1,4 @@
-import type { PrivateStream } from "../../runtime/types.js";
+import type { PrivateStream } from "../types.js";
 import type { SlackWebApi } from "./types.js";
 
 interface StreamRoute {
@@ -36,21 +36,24 @@ export function privateSlackStream(route: StreamRoute): PrivateStream {
         !result.ts.trim()
       )
         throw Error("Unconfirmed Slack stream");
-      return result.ts;
-    },
-    async append(id, text, active) {
-      for (const chunk of route.chunks(text)) {
-        check(active);
-        const result = await route.apiCall("chat.appendStream", {
-          channel,
-          ts: id,
-          markdown_text: chunk,
-        });
-        if (!result.ok) throw Error("Unconfirmed Slack stream append");
-      }
+      const id = result.ts;
+      return {
+        message: id,
+        append: async (delta: string) => {
+          for (const chunk of route.chunks(delta)) {
+            check(active);
+            const appended = await route.apiCall("chat.appendStream", {
+              channel,
+              ts: id,
+              markdown_text: chunk,
+            });
+            if (!appended.ok) throw Error("Unconfirmed Slack stream append");
+          }
+        },
+      };
     },
     async stop(id) {
-      check(() => true);
+      if (!route.current()) throw Error("Private Slack stream retired");
       const result = await route.apiCall("chat.stopStream", { channel, ts: id });
       if (!result.ok) throw Error("Unconfirmed Slack stream close");
     },

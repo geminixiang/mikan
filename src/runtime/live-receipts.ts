@@ -1,5 +1,4 @@
-import type { WorkSignal } from "./types.js";
-import type { PrivateReply } from "./admin-command-reply.js";
+import type { WorkSignal, PrivateReply } from "./types.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { canonicalActionInput } from "./personal-action-input.js";
 import { pinnedActionInputs } from "./pinned-action-inputs.js";
@@ -530,6 +529,7 @@ function livePreview(
 ) {
   let lastPhase: string | undefined;
   let streamed: string | undefined;
+  let append: ((text: string) => Promise<void>) | undefined;
   return !recovered &&
     native &&
     native.platform === owner.platform &&
@@ -549,20 +549,21 @@ function livePreview(
           const target = work.previewTarget();
           const active = () => consuming() && work.current();
           if (target === null && dest.stream?.reserve()) {
-            const id = await dest.stream.start(text, active);
-            work.confirmPreview(id, true);
+            const stream = await dest.stream.start(text, active);
+            work.confirmPreview(stream.message, true);
+            append = stream.append;
             streamed = text;
             return;
           }
           if (target && streamed !== undefined) {
-            if (!dest.stream) return;
+            if (!append) return;
             const delta = text.startsWith(streamed)
               ? text.slice(streamed.length)
               : streamed === "Thinking…"
                 ? "\n" + text
                 : undefined;
             if (delta) {
-              await dest.stream.append(target, delta, active);
+              await append(delta);
               streamed = text;
             }
             return;
@@ -666,7 +667,10 @@ async function consumeReceipt({
                 !work.current()
               )
                 return;
-              return native.messagingInfo?.();
+              const info = native.messagingInfo?.();
+              if (!info) return;
+              const { name, formattingGuide, users, channels, showsSuggestedReplies } = info;
+              return { name, formattingGuide, users, channels, showsSuggestedReplies };
             }
           : undefined,
       finalSuggestions: work.finalSuggestions,

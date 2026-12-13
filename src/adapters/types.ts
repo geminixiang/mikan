@@ -6,13 +6,7 @@ import type {
   OfficeAddress,
   PlatformName,
 } from "../office/types.js";
-import type {
-  MessagingBot,
-  MessagingEventHandler,
-  MessagingInfo,
-  PrivateStream,
-  WorkSignal,
-} from "../runtime/types.js";
+import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
 
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import type { PublicInput } from "../runtime/types.js";
@@ -66,8 +60,22 @@ export interface NativeDelivery {
   materialize(): Promise<readonly { name: string; workspaceFile: string }[] | undefined>;
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
+export type WorkSignal = "typing" | "idle" | "acknowledge";
+export interface PrivateStream {
+  reserve(): boolean;
+  start(
+    text: string,
+    active: () => boolean,
+  ): Promise<{ message: string; append(text: string): Promise<void> }>;
+  stop(confirmed: string): Promise<void>;
+}
+export type NativeDisplay = Pick<
+  ReturnType<MessagingBot["getMessagingInfo"]>,
+  "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies"
+>;
 export interface NativeRecovery {
-  messagingInfo?: () => MessagingInfo;
+  planFinalParts?: (disclosedText: string) => string[];
+  messagingInfo?: () => NativeDisplay;
   locateFile?(target: {
     office: string;
     thread: string | null;

@@ -1,7 +1,8 @@
+import { privateResponseParts } from "../response-parts.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
-import { connectNativeReceipts } from "../native-receipts.js";
+import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
 import type { ConversationKind } from "../../office/types.js";
 import {
   ApplicationCommandOptionType,
@@ -184,7 +185,8 @@ export class DiscordMessagingBot implements MessagingBot {
         try {
           if (this.#connect)
             this.#capture = await connectNativeReceipts(this.#connect, {
-              messagingInfo: () => this.getMessagingInfo(),
+              planFinalParts: (text) => privateResponseParts("discord", text),
+              messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
               platform: "discord",
               installation: this.botUserId,
               locateFile: this.#fileRoute(this.botUserId),

@@ -17,7 +17,8 @@ export interface FileTransport {
   >;
 }
 import type { SlackBlockKitScope } from "../office/scope.js";
-import type { PrivateReply } from "./admin-command-reply.js";
+import type { AdminCommandReply } from "./admin-command-reply.js";
+export type PrivateReply = string | AdminCommandReply | undefined;
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -112,8 +113,10 @@ export interface PersonalInvocation extends CurrentEngineInvocation {
 
 export interface PrivateStream {
   reserve(): boolean;
-  start(text: string, active: () => boolean): Promise<string>;
-  append(id: string, text: string, active: () => boolean): Promise<void>;
+  start(
+    text: string,
+    active: () => boolean,
+  ): Promise<{ message: string; append(text: string): Promise<void> }>;
   stop(id: string): Promise<void>;
 }
 export type WorkSignal = "typing" | "idle" | "acknowledge";

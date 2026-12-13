@@ -224,11 +224,22 @@ interface StoredReplyOptions {
   db: DatabaseSync;
   live?: Reply;
 }
+function finalButtons(stored: unknown): string[] {
+  const buttons: unknown = JSON.parse(String(stored ?? "[]"));
+  if (
+    !Array.isArray(buttons) ||
+    buttons.length > 2 ||
+    !buttons.every((v) => typeof v === "string" && v.length <= 128)
+  )
+    throw Error("Invalid final presentation");
+  return buttons;
+}
 async function resolveStoredReply({ native, id, row, retryLater, db, live }: StoredReplyOptions) {
   const attempt = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id);
   if (attempt && typeof attempt.message !== "string") return;
   const preview = typeof attempt?.message === "string" ? attempt.message : undefined;
-  if (live && !preview && !id.startsWith("legacy-file:")) return live;
+  const planned = db.prepare("SELECT 1 FROM private_reply_parts WHERE reply=? LIMIT 1").get(id);
+  if (live && !preview && !planned && !id.startsWith("legacy-file:")) return live;
   if (
     !native ||
     native.platform !== row.platform ||
@@ -240,9 +251,9 @@ async function resolveStoredReply({ native, id, row, retryLater, db, live }: Sto
     return;
   if (id.startsWith("public-start:"))
     return sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
-  if (preview) {
+  if (preview || planned) {
     const dest = await native.locate(row.office, row.thread, row.occurrence);
-    if (!dest?.editPreview || dest.peer !== row.peer) {
+    if (!dest || (preview && !dest.editPreview) || dest.peer !== row.peer) {
       retryLater();
       return;
     }
@@ -254,7 +265,7 @@ async function resolveStoredReply({ native, id, row, retryLater, db, live }: Sto
           "SELECT s.work,s.phase FROM private_streams s JOIN private_previews p ON p.work=s.work WHERE p.reply=?",
         )
         .get(id);
-      if (stream && stream.phase !== "closed") {
+      if (preview && stream && stream.phase !== "closed") {
         if (
           !dest.stream ||
           !db
@@ -271,35 +282,50 @@ async function resolveStoredReply({ native, id, row, retryLater, db, live }: Sto
         )
         .all(id);
       if (parts.some((p) => p.version !== 1)) throw Error("Unknown final presentation version");
-      const buttons: unknown = JSON.parse(String(parts[0]?.suggestions ?? "[]"));
-      if (
-        !Array.isArray(buttons) ||
-        buttons.length > 2 ||
-        !buttons.every((v) => typeof v === "string" && v.length <= 128)
-      )
-        throw Error("Invalid final presentation");
-      await edit(preview, parts.length ? String(parts[0]!.text) : text, buttons);
-      for (const part of parts.slice(1)) {
-        if (typeof part.message === "string") continue;
+      const buttons = finalButtons(parts.at(-1)?.suggestions);
+      let firstMessage = preview;
+      if (preview && edit)
+        await edit(
+          preview,
+          parts.length ? String(parts[0]!.text) : text,
+          parts.length <= 1 ? buttons : [],
+        );
+      for (const part of parts.slice(preview ? 1 : 0)) {
+        if (
+          typeof part.message === "string" &&
+          (!buttons.length || part.part !== parts.at(-1)?.part)
+        ) {
+          firstMessage ??= part.message;
+          continue;
+        }
         const next = await native.locate(office, thread, occurrence);
         if (next?.peer !== peer || !next) throw Error("Unavailable continuation destination");
-        if (
-          !db
-            .prepare(
-              "UPDATE private_reply_parts SET intent=1 WHERE reply=? AND part=? AND intent=0",
-            )
-            .run(id, part.part!).changes
-        )
-          throw Error("Unconfirmed continuation; replacement refused");
-        const message = await sendForConfirmation(next.reply, String(part.text), office);
-        if (!message) throw Error("Unconfirmed continuation");
-        db.prepare("UPDATE private_reply_parts SET message=? WHERE reply=? AND part=?").run(
-          message,
-          id,
-          part.part!,
-        );
+        let message = typeof part.message === "string" ? part.message : undefined;
+        if (!message) {
+          if (
+            !db
+              .prepare(
+                "UPDATE private_reply_parts SET intent=1 WHERE reply=? AND part=? AND intent=0",
+              )
+              .run(id, part.part!).changes
+          )
+            throw Error("Unconfirmed continuation; replacement refused");
+          message = await sendForConfirmation(next.reply, String(part.text), office);
+          if (!message) throw Error("Unconfirmed continuation");
+          db.prepare("UPDATE private_reply_parts SET message=? WHERE reply=? AND part=?").run(
+            message,
+            id,
+            part.part!,
+          );
+        }
+        firstMessage ??= message;
+        if (buttons.length && part.part === parts.at(-1)?.part) {
+          const bound = await native.locate(office, thread, occurrence);
+          if (!bound?.editPreview || bound.peer !== peer) throw Error("Unavailable button target");
+          await bound.editPreview(message, String(part.text), buttons);
+        }
       }
-      confirm?.({ channel: String(row.office), message: preview });
+      if (firstMessage) confirm?.({ channel: String(row.office), message: firstMessage });
     };
   }
   const reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);

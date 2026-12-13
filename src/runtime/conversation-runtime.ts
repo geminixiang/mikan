@@ -1,4 +1,5 @@
-import { AdminCommandReply, type PrivateReply } from "./admin-command-reply.js";
+import { AdminCommandReply } from "./admin-command-reply.js";
+import type { PrivateReply } from "./types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { LegacyFileReconciliation } from "./file-outbox.js";
 import { executeTurnOutput } from "./pi-turn-output.js";

@@ -1,4 +1,5 @@
-import type { WorkSignal } from "../../runtime/types.js";
+import { privateResponseParts } from "../response-parts.js";
+import type { WorkSignal, PrivateStream, NativeDisplay } from "../types.js";
 import type { NativeDelivery, NativeRecovery } from "../types.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton } from "../owner-button.js";
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
@@ -19,10 +20,10 @@ interface PersonalSlashRouting {
   claim: SlackMessagingBotOptions["claimPersonalSlash"];
 }
 import type { renderSlackBlocks } from "./blocks.js";
-import type { PrivateStream, MessagingInfo } from "../../runtime/types.js";
+
 interface SlackReceiptTransport {
   stream?: (channel: string, thread: string, peer: string, installation: string) => PrivateStream;
-  messagingInfo?: () => MessagingInfo;
+  messagingInfo?: () => NativeDisplay;
   renderReply?: (text: string, buttons?: readonly string[]) => ReturnType<typeof renderSlackBlocks>;
   workSignal?: (
     channel: string,
@@ -143,6 +144,7 @@ function slackRecovery(
 ) {
   return {
     platform: "slack",
+    planFinalParts: (text: string) => privateResponseParts("slack", text),
     installation,
     async locateFile({
       office: channel,

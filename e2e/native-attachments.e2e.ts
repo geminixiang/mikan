@@ -223,7 +223,19 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       snapshots.officeRecords,
       (handle: Parameters<NativeSource["evidence"]>[0]) => native?.evidence(handle),
       undefined,
-      { disclosePrivateReply },
+      {
+        disclosePrivateReply,
+        planPrivateReply(admittedPlatform, text, installation) {
+          const route = native?.recovery;
+          if (
+            !route?.planFinalParts ||
+            route.installation !== installation ||
+            route.platform !== admittedPlatform
+          )
+            throw Error("No bound fixture planner");
+          return route.planFinalParts(text);
+        },
+      },
     );
     onTestFinished(() => journal.close());
     const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";

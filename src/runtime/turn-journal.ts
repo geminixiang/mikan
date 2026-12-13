@@ -1,5 +1,5 @@
-import { privateResponseParts } from "../adapters/response-parts.js";
-import { AdminCommandReply, type PrivateReply } from "./admin-command-reply.js";
+import { AdminCommandReply } from "./admin-command-reply.js";
+import type { PrivateReply } from "./types.js";
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { registeredFileDestination } from "./conversation-runtime.js";
 import { incompleteAttachmentNotice } from "./turn-start-error.js";
@@ -112,6 +112,7 @@ type ReadAnswer = (
   work: string,
 ) => Promise<AnswerPin | undefined>;
 interface JournalBindings {
+  planPrivateReply?: (platform: string, text: string, installation: string) => string[];
   disclosePrivateReply?: (text: string, preview: boolean) => string;
   connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles;
   publicFileReceipt?: (message: object) => object | undefined;
@@ -121,7 +122,12 @@ export function startTurnJournal<H>(
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
   readAnswer?: ReadAnswer,
-  { connectSchedules, publicFileReceipt, disclosePrivateReply }: JournalBindings = {},
+  {
+    connectSchedules,
+    publicFileReceipt,
+    disclosePrivateReply,
+    planPrivateReply,
+  }: JournalBindings = {},
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -184,6 +190,7 @@ export function startTurnJournal<H>(
       schedules,
       file: outbox.file,
       disclosePrivateReply,
+      planPrivateReply,
     },
     records,
     connectOffice((record) => records.get(record)?.()),
@@ -321,8 +328,21 @@ function stagedBatch(db: DatabaseSync, anchor: Anchor, current: () => boolean) {
         .run(JSON.stringify(attachments), anchor.inputRef, anchor.workId).changes === 1,
   };
 }
+function storeFinalParts(
+  db: DatabaseSync,
+  reply: string,
+  parts: readonly string[],
+  buttons: readonly string[],
+) {
+  const insert = db.prepare(
+    "INSERT INTO private_reply_parts(reply,part,version,text,suggestions) VALUES(?,?,1,?,?)",
+  );
+  parts.forEach((text, index) =>
+    insert.run(reply, index, text, JSON.stringify(index === parts.length - 1 ? buttons : [])),
+  );
+}
 function boundReply(
-  context: JournalContext & Pick<JournalBindings, "disclosePrivateReply">,
+  context: JournalContext & Pick<JournalBindings, "disclosePrivateReply" | "planPrivateReply">,
   anchor: Anchor,
   replyId: string,
   current: () => boolean,
@@ -396,19 +416,17 @@ function boundReply(
                   ? context.disclosePrivateReply(final, false)
                   : final;
             enqueueReply(db, replyId, replyDestination(db, anchor), disclosed);
-            if (typeof confirmed === "string") {
-              const insert = db.prepare(
-                "INSERT INTO private_reply_parts(reply,part,version,text,suggestions) VALUES(?,?,1,?,?)",
-              );
-              privateResponseParts(anchor.platform, disclosed).forEach((part, index) =>
-                insert.run(
-                  replyId,
-                  index,
-                  part,
-                  JSON.stringify(
-                    index === 0 && presentation?.answer === final ? presentation.buttons : [],
-                  ),
-                ),
+            if (context.planPrivateReply || typeof confirmed === "string") {
+              const parts = context.planPrivateReply?.(
+                anchor.platform,
+                disclosed,
+                anchor.installation,
+              ) ?? [disclosed];
+              storeFinalParts(
+                db,
+                replyId,
+                parts,
+                presentation?.answer === final ? presentation.buttons : [],
               );
             }
           }
@@ -421,7 +439,7 @@ function boundReply(
 function bindTurn(
   context: JournalContext &
     Pick<JournalOperations, "file"> &
-    Pick<JournalBindings, "disclosePrivateReply">,
+    Pick<JournalBindings, "disclosePrivateReply" | "planPrivateReply">,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
   readAnswer?: ReadAnswer,

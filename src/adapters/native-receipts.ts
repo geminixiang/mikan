@@ -1,7 +1,27 @@
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 
-import type { ConnectNativeSource, NativeDelivery as Delivery, NativeRecovery } from "./types.js";
+import type {
+  ConnectNativeSource,
+  NativeDelivery as Delivery,
+  NativeDisplay,
+  NativeRecovery,
+} from "./types.js";
 
+export function nativeDisplay({
+  name,
+  formattingGuide,
+  channels,
+  users,
+  showsSuggestedReplies,
+}: NativeDisplay): NativeDisplay {
+  return {
+    name,
+    formattingGuide,
+    showsSuggestedReplies,
+    channels: channels.map(({ id, name: channel }) => ({ id, name: channel })),
+    users: users.map(({ id, userName, displayName }) => ({ id, userName, displayName })),
+  };
+}
 export async function connectNativeReceipts(
   connect: ConnectNativeSource,
   recovery: NativeRecovery,

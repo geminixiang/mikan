@@ -21,4 +21,3 @@ export class AdminCommandReply {
     return this.#link;
   }
 }
-export type PrivateReply = string | AdminCommandReply | undefined;

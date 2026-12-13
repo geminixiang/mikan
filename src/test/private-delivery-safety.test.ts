@@ -6,6 +6,7 @@ import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
+import { privateResponseParts } from "../adapters/response-parts.js";
 import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
 
 import { createIdentity } from "../identity/index.js";
@@ -17,6 +18,7 @@ test.each([
   "bare-token",
   "stale preview",
   "ambiguous continuation",
+  "no preview continuation",
   "ambiguous first post",
   "model link",
 ])("admitted private delivery: %s", async (mode) => {
@@ -43,6 +45,7 @@ test.each([
   async function boot() {
     const journal = startTurnJournal(path, connectOfficeRecords, undefined, undefined, {
       disclosePrivateReply,
+      planPrivateReply: privateResponseParts,
     });
     journals.push(journal);
     let receive!: (args: SlackSocketEventArgs) => unknown;
@@ -131,6 +134,8 @@ test.each([
             await run.progress?.(draft);
           return "Public: oct_SYNTHETIC_ONLY";
         }
+        if (mode === "no preview continuation")
+          return "Report paragraph.\n".repeat(2800) + "Report ends here";
         await run.progress?.("Thinking…");
         if (mode === "stale preview") {
           late = run.progress?.("late progress");
@@ -175,6 +180,12 @@ test.each([
   if (mode === "stale preview") {
     await late;
     expect(edits.at(-1)?.text).toBe("result");
+  }
+  if (mode === "no preview continuation") {
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.text).not.toContain("Report ends here");
+    expect(sent[1]?.text).toContain("Report ends here");
+    expect(sent.every((p) => p.channel === "D" && p.thread_ts === "1")).toBe(true);
   }
   if (mode === "ambiguous continuation") {
     first.journal.close();

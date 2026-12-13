@@ -124,6 +124,7 @@ import { publicReadTools } from "./runtime/public-read.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
+
 import { disclosePrivateReply } from "./harness/tools/secret-redaction.js";
 import { createConversationRuntime, publicFileReceipt } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
@@ -636,6 +637,7 @@ function readNativeEvidence(handle: VerifiedInteraction) {
   return undefined;
 }
 const recoverSchedules = bindScheduleRecovery(workspace, readOfficeSchedules);
+const replyPlanners = new Map<string, (text: string) => string[]>();
 const journal = startTurnJournal(
   join(stateDir, "run-journal.sqlite"),
   officeRecords,
@@ -643,6 +645,11 @@ const journal = startTurnJournal(
   SessionStore.settledAnswer,
   {
     disclosePrivateReply,
+    planPrivateReply(platform, text, installation) {
+      const planner = replyPlanners.get(JSON.stringify([platform, installation]));
+      if (!planner) throw Error("No bound final presentation planner");
+      return planner(text);
+    },
     connectSchedules: personalScheduleFiles({
       recover: recoverSchedules,
       bind: snapshots.schedulePublications(scheduleDirectory),
@@ -867,7 +874,12 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       const source = { ...native, evidence: snapshots.nativeIngress(native.evidence) };
       evidenceLookups.push(source.evidence);
       nativeSources.push(source);
-      if (source.recovery) noticeRoutes.push(source.recovery);
+      if (source.recovery) {
+        noticeRoutes.push(source.recovery);
+        const { platform, installation, planFinalParts } = source.recovery;
+        if (planFinalParts)
+          replyPlanners.set(JSON.stringify([platform, installation]), planFinalParts);
+      }
       return install({
         source: divertEnrollmentCommands(source, enrollment.route),
         journal,
