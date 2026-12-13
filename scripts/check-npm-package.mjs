@@ -52,6 +52,8 @@ try {
     "[Install]",
     "systemctl restart mikan",
     "verified at daemon preflight",
+    "## Configure a provider OAuth app",
+    "https://issuer.example.com/oauth/callback",
   ]) {
     if (!supervisorGuide.includes(instruction))
       throw Error(`Installed issuer guide lacks: ${instruction}`);

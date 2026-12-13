@@ -49,13 +49,6 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
     ]);
   let kernel;
   try {
-    await db.oauthClientConfigStore.set({
-      service: "github",
-      clientId: "fixture",
-      clientSecret: "synthetic",
-      extra: {},
-      secretExtra: {},
-    });
     const definition = {
       service: "github",
       displayName: "Fixture",
@@ -129,7 +122,7 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
           const r = new Request(u, init);
           assert.equal(new URL(r.url).origin, origin);
           const response = await app.fetch(r);
-          if (new URL(r.url).pathname === "/v1/connections/github/connect")
+          if (response.ok && new URL(r.url).pathname === "/v1/connections/github/connect")
             latestRequest = (await response.clone().json()).data.connectionRequestId;
           return response;
         },
@@ -198,6 +191,17 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
       assert.equal(r.status, 200);
     }
     kernel = await mount();
+    assert.match(
+      await command("enroll"),
+      /GitHub sign-in isn't set up.*OAuth app is missing in OpenConnector/,
+    );
+    await db.oauthClientConfigStore.set({
+      service: "github",
+      clientId: "fixture",
+      clientSecret: "synthetic",
+      extra: {},
+      secretExtra: {},
+    });
     owner = "two";
     await callback(await consent(), "two");
     clock += 2100;

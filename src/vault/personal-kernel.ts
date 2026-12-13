@@ -454,6 +454,15 @@ async function issuePage(
       : "This login was replaced or disconnected. Start /login again in your DM.";
   if (!link)
     return `Couldn't start ${family.service} login on this installation. Ask the operator to check its setup.`;
+  if (typeof link !== "string") {
+    const service =
+      family.service === "github"
+        ? "GitHub"
+        : family.service === "sentry"
+          ? "Sentry"
+          : (family.label ?? family.service);
+    return `${service} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/issuer-startup/#configure-a-provider-oauth-app`;
+  }
   return kernel.pages.issue({
     expiresAt,
     isCurrent,

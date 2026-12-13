@@ -151,9 +151,21 @@ function bindStart({
     )
       return;
     try {
-      const d = await envelope(
-        await admin(`/v1/connections/${service}/connect`, "POST", { scope: ownerScope }),
-      );
+      const response = await admin(`/v1/connections/${service}/connect`, "POST", {
+        scope: ownerScope,
+      });
+      if (response.status === 400) {
+        const failure: unknown = await response.json();
+        if (
+          current() &&
+          isRecord(failure) &&
+          failure.success === false &&
+          failure.errorCode === "oauth_client_config_required"
+        )
+          return { missingOAuthClient: true as const };
+        return;
+      }
+      const d = await envelope(response);
       if (
         !d ||
         d.status !== "initiated" ||

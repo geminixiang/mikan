@@ -652,6 +652,31 @@ test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
     expect(f.linked()).toBe(0);
   },
 );
+test.each([
+  ["github", "GitHub"],
+  ["sentry", "Sentry"],
+])(
+  "missing OC OAuth client gives the verified DM setup instructions for %s",
+  async (service, label) => {
+    const f = await setup(service, undefined, {
+      initiationFailure: Response.json(
+        {
+          success: false,
+          errorCode: "oauth_client_config_required",
+          message: "private-provider-secret",
+          data: null,
+          meta: { detail: "private-provider-secret" },
+        },
+        { status: 400 },
+      ),
+    });
+    expect(await f.commandReply()).toBe(
+      `${label} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/issuer-startup/#configure-a-provider-oauth-app`,
+    );
+    expect(f.linked()).toBe(0);
+    expect(f.notices).toEqual([]);
+  },
+);
 test("OAuth initiation rejection returns only a safe reason to the verified command receipt", async () => {
   const f = await setup("github", undefined, {
     initiationFailure: Response.json(
