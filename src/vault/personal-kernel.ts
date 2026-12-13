@@ -892,12 +892,7 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
       store.current() &&
       store.scopes.existing(owner) === scope;
     const confirmed = (apps: readonly { id: string; service: string }[]) => {
-      if (
-        store.consents
-          .entries()
-          .some(({ intent, unlinked }) => !unlinked && intent.ownerScope === scope)
-      )
-        return;
+      if (store.consents.pendingFor(owner)) return;
       const ids = new Set<string>();
       const managed = new Set<string>();
       for (const r of ownerRows()) {

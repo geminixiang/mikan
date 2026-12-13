@@ -554,6 +554,23 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   expect(next.retirements).toEqual([]);
 });
 
+test("opening a confirmed owner's MCP does not read another owner's broken consent", async () => {
+  const f = await fixture();
+  await f.enroll();
+  const db = new DatabaseSync(join(f.stateDir, "personal-vault.sqlite"));
+  try {
+    db.prepare("INSERT INTO consents VALUES(?,?,?,?,?)").run(
+      "other",
+      JSON.stringify(["slack", "acme", "two", "dm-two"]),
+      "github",
+      "broken",
+      "broken",
+    );
+  } finally {
+    db.close();
+  }
+  expect(await f.openMcp()).toBeDefined();
+});
 test("owner MCP is journaled for the original work and forget retires an already open client", async () => {
   const f = await fixture(undefined, undefined, {
     realEffects: true,
