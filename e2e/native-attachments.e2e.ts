@@ -536,7 +536,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         {
           channel: id,
           thread,
-          text: "This conversation's computer needs maintenance by the operator before it can run. The operator has been notified.",
+          text: "This conversation's computer needs maintenance by the operator before it can run. Tell the operator which platform you used and when this happened.",
         },
       ]);
       const doctor = new DatabaseSync(join(stateDir, "journal.sqlite"), { readOnly: true });

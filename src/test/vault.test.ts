@@ -58,7 +58,7 @@ describe("ActorExecutionResolver image mode", () => {
           });
           const ran = await decision.env.exec("pwd", undefined, BACKGROUND_CONTEXT);
           expect(ran.ok ? "ran" : ran.error.message).toBe(
-            "This conversation's computer needs maintenance by the operator before it can run. The operator has been notified.",
+            "This conversation's computer needs maintenance by the operator before it can run. Tell the operator which platform you used and when this happened.",
           );
 
           expect(provision.mock.calls[0]?.[1]?.projection).toBe(projection);
