@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, onTestFinished } from "vitest";
 
-test("packed CLI: fresh wizard to first DM without exported tokens", () => {
+test("packed CLI: two people get DM answers after one setup without exported tokens", () => {
   const root = mkdtempSync(
     join(realpathSync(process.env.MIKAN_TEST_FIXTURE_ROOT ?? process.cwd()), ".mikan-install-"),
   );
@@ -82,6 +82,14 @@ test("packed CLI: fresh wizard to first DM without exported tokens", () => {
   expect(daemon.status, daemon.stderr + daemon.stdout).toBe(0);
   expect(daemon.stdout).toMatch(/Workspace write\/read check passed[\s\S]*Telegram bot started/);
   expect(daemon.stdout, daemon.stderr).toContain("Model received first DM with saved key");
-  expect(daemon.stdout).toMatch(/DM reply: \d+ .*First answer/);
+  const peers = new Set(
+    Array.from(daemon.stdout.matchAll(/DM reply: (\d+) .*First answer/g), (match) => match[1]),
+  );
+  expect(peers.size).toBe(2);
+  const costs = daemon.stdout.split("\n").filter((line) => line.includes("Model costs:"));
+  expect(costs).toHaveLength(1);
+  expect(costs[0]).toContain("the configured model account pays");
+  expect(costs[0]).toContain("Telegram: anyone who can DM the bot or mention it in a group");
+  expect(costs[0]).not.toMatch(/Slack|Discord|GitHub/);
   expect(daemon.stdout + daemon.stderr + setup.stdout).not.toContain("example-saved-key");
 });

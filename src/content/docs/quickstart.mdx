@@ -7,6 +7,19 @@ import Install from "../Install.astro";
 
 For a **new installation**, use one Telegram bot, one model key and one container engine. No PM2 or OpenConnector required. Already running 1.8? Follow the [upgrade guide](/upgrade-2.0.0/) instead.
 
+## Who can use the bot and who pays?
+
+**The account behind the configured model key pays for model calls**, including calls from a second person or a shared chat. A private DM separates files, not billing. Teammates don’t need their own model key or `/login` to ask a question.
+
+Before starting, check who can reach the app. Use a dedicated provider project with a spending limit where available. If access must be team-only, use a restricted workspace and check guest access instead of following the Telegram example below. **Telegram does not check your team roster.** A private group does not restrict DMs to its members.
+
+| Platform | Who can start model work by default                                                                                                                                                                                                                                                     |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Telegram | Anyone who can message the bot privately. In a group, members can mention the bot by username in a message Telegram delivers. Group privacy mode is not a DM restriction.                                                                                                               |
+| Slack    | People in the installed workspace who can DM the app, and participants who mention it in channels it can read. Channel auto-reply is off by default. Turning it on or enabling model-based judging can incur costs without mentions.                                                    |
+| Discord  | People who can DM the bot. In channels it can read, mentions, replies and thread messages can trigger work. A reply need not mention the bot.                                                                                                                                           |
+| GitHub   | No DMs. By default, people with **write** access or higher in configured private repositories can mention, assign or request review from the bot, or follow up on an issue or PR it participates in. Public repositories require opt-in. A nonempty `github.users` list narrows access. |
+
 ## Install the matching CLI
 
 Use Node.js 24.15 or later. Run these commands under the same account that will run the bot. Check that the printed version matches this guide. If the command names a local tarball, this is a development preview: run `npm ci && npm run build && npm pack` in this checkout first. Do not substitute the published 1.8 release.
@@ -43,7 +56,13 @@ If startup stops, run the reported engine's `info` command as the same user. Che
 
 ## Check the first reply
 
-Send the bot a DM: “Write hello to hello.txt, read it back and tell me what it says.” Expect a reply with **hello**. If the bot reports a model error, check the saved key and model access. Invite it to a test group and mention it by username to check a shared reply. Anyone who can DM the bot may start billable work.
+Send the bot a DM: “Write hello to hello.txt, read it back and tell me what it says.” Expect a reply with **hello**. If the bot reports a model error, check the saved key and model access.
+
+## Invite a second person
+
+Share the bot's **username**, not its token. Ask your teammate to open their own Telegram chat with the bot, tap **Start** and send a question. They get their own workspace without another setup or restart. Then add the bot to a test group you both belong to and each mention it there. Group messages and files are shared, so use a harmless example.
+
+On Slack or Discord, share the installed app's name with someone who already has access. Have them open a DM from the app or bot profile, then mention it in a shared channel. On GitHub, an eligible collaborator can mention the agent account in an allowed issue or PR.
 
 ## Where to go next
 

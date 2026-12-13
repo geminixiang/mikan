@@ -9,6 +9,7 @@ registerHooks({
 
 export const InputFile = Blob;
 export class Bot {
+  answered = new Set();
   api = {
     getMe: async () => ({ id: 42, username: "example_bot" }),
     setMyCommands: async () => true,
@@ -19,7 +20,8 @@ export class Bot {
     sendRichMessage: async (chat, text) => this.api.sendMessage(chat, JSON.stringify(text)),
     sendMessage: async (chat, text) => {
       console.log("DM reply:", chat, text);
-      if (String(text).includes("First answer")) process.kill(process.pid, "SIGTERM");
+      if (String(text).includes("First answer")) this.answered.add(String(chat));
+      if (this.answered.size === 2) process.kill(process.pid, "SIGTERM");
       return { message_id: 3, chat: { id: Number(chat), type: "private" } };
     },
   };
@@ -30,15 +32,17 @@ export class Bot {
   }
   async start() {
     const firstDM = Boolean(process.env.MIKAN_TEST_SANDBOX_IMAGE);
-    const id = firstDM ? Date.now() : 7;
-    const message = {
-      date: Math.ceil(Date.now() / 1000),
-      message_id: 1,
-      text: firstDM ? "first question" : "/login",
-      from: { id, is_bot: false, first_name: "Example" },
-      chat: { id, type: "private" },
-    };
-    await this.receive({ message, update: { message, update_id: 2 } });
+    const first = Date.now();
+    for (const id of firstDM ? [first, first + 1] : [7]) {
+      const message = {
+        date: Math.ceil(Date.now() / 1000),
+        message_id: 1,
+        text: firstDM ? "first question" : "/login",
+        from: { id, is_bot: false, first_name: "Example" },
+        chat: { id, type: "private" },
+      };
+      await this.receive({ message, update: { message, update_id: id } });
+    }
     if (!firstDM) process.kill(process.pid, "SIGTERM");
   }
   async stop() {}

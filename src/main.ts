@@ -915,6 +915,16 @@ log.logStartup(workingDir, `oci:${sandbox.image}`);
 logHarnessStartupSummary();
 
 function logHarnessStartupSummary(): void {
+  const access = [
+    hasSlack && "Slack: workspace DMs, mentions and enabled auto-replies",
+    hasTelegram && "Telegram: anyone who can DM the bot or mention it in a group",
+    hasDiscord && "Discord: DMs, mentions, replies and visible threads",
+    githubPolicy &&
+      `GitHub: configured repositories and triggers (${githubPolicy.minPermission}+${githubPolicy.users ? ", listed users only" : ""})`,
+  ].filter(Boolean);
+  log.logInfo(
+    `Model costs: the configured model account pays. Who can trigger work: ${access.join("; ")}.`,
+  );
   const proxy =
     process.env.HTTPS_PROXY ??
     process.env.https_proxy ??
