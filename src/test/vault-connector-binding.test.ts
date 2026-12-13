@@ -2,6 +2,7 @@ import { isRecord } from "../unknown-values.js";
 import { expect, test, vi } from "vitest";
 import {
   bindOpenConnector,
+  bindPublicTopStories,
   prepareOpenConnector,
   retireLegacyOpenConnectorTokens,
   type ConnectorGrant,
@@ -275,11 +276,89 @@ async function setup() {
     adminToken,
     fetch,
     journalFiles: fixtureJournalFiles(),
+    publicJournalFiles: fixtureJournalFiles(),
   };
   const deployment = await prepareOpenConnector(config);
   fetch.mockClear();
   return { oc, config, options: { deployment }, fetch, bearer: () => lastBearer };
 }
+
+test.each(["policy mismatch", "provider changed", "public scope populated"])(
+  "public mint fails closed: %s",
+  async (reason) => {
+    const { oc, fetch, options } = await setup();
+    const discarded: string[] = [];
+    fetch.mockImplementation(async (url, init) => {
+      const req = new Request(url, init),
+        path = new URL(req.url).pathname;
+      if (reason === "provider changed" && path === "/api/providers/hackernews")
+        return Response.json({
+          service: "hackernews",
+          authTypes: ["no_auth", "api_key"],
+          actions: [],
+        });
+      if (reason === "public scope populated" && path === "/v1/connections")
+        return Response.json({
+          success: true,
+          data: [
+            {
+              scope: "pub2:" + "a".repeat(64),
+              id: "unexpected",
+              alias: "default",
+              service: "hackernews",
+              providerAccountId: "other",
+            },
+          ],
+        });
+      if (req.method === "DELETE") discarded.push(path);
+      const res = await oc.fetch(req);
+      if (reason === "policy mismatch" && req.method === "POST" && path === "/api/runtime-tokens") {
+        const created = await res.json();
+        if (!isRecord(created) || !isRecord(created.record)) throw Error("invalid fixture mint");
+        return Response.json({ ...created, record: { ...created.record, allowedActions: [] } });
+      }
+      return res;
+    });
+    await expect(bindPublicTopStories(options.deployment, () => true)).rejects.toThrow();
+    expect(discarded.length).toBe(reason === "policy mismatch" ? 1 : 0);
+    expect(oc.dispatches).toEqual([]);
+  },
+);
+test("public and personal grants share inventory but never selection or revocation", async () => {
+  const { options, oc } = await setup();
+  const personal = async () =>
+    (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  const read = () => bindPublicTopStories(options.deployment, () => true);
+  const a = await personal();
+  const first = await read();
+  await first.revoke();
+  await expect(a.execute("example.read", {})).resolves.toMatchObject({ ok: true });
+  const second = await read();
+  await a.revoke();
+  await expect(second.read()).resolves.toEqual([123, 456]);
+  const b = await personal();
+  oc.mint({ name: "untracked" });
+  await expect(second.read()).rejects.toThrow();
+  await expect(b.execute("example.read", {})).rejects.toThrow();
+  await second.revoke();
+  await b.revoke();
+});
+test("personal selection of the public-only HN read never falls back to public", async () => {
+  const { options, fetch } = await setup();
+  const publicHandle = await bindPublicTopStories(options.deployment, () => true);
+  fetch.mockClear();
+  expect(
+    await bindOpenConnector({
+      ...options,
+      currentGrant: () => ({
+        ...alice,
+        actions: [{ ...alice.actions[0]!, id: "hackernews.get_top_stories" }],
+      }),
+    }),
+  ).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+  await publicHandle.revoke();
+});
 
 test("the execution mint carries only its signed scope, one action and connection, and cannot connect", async () => {
   const { options, fetch, oc } = await setup();

@@ -55,6 +55,7 @@ import { githubPresentation } from "./github-presentation.js";
 interface PublicReset {
   instruction?(facts: NonNullable<ReturnType<PublicLookup<unknown>>>): Instruction | undefined;
   bindGithubIssue?: ConversationRuntimeOptions["bindGithubIssue"];
+  publicRead?: ConversationRuntimeOptions["publicRead"];
   jobs?: ConversationRuntimeOptions["publicJobs"];
   connect: ConnectResetOffice;
   run: (scope: Scope, key: string) => Promise<string>;
@@ -105,6 +106,7 @@ interface PublicAdmission {
   projection: NonNullable<Message["projection"]>;
   githubIssue?: object;
   blockKit?: Message["blockKit"];
+  publicRead?: Message["publicRead"];
   job?: Message["publicJob"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
@@ -229,6 +231,14 @@ function slackDelivery(facts: DispatchAdmission["facts"]) {
     ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
     : undefined;
 }
+function admitsPublicRead(facts: DispatchAdmission["facts"]) {
+  return (
+    facts.kind === "shared" &&
+    facts.nativeHumanInput === true &&
+    !!facts.actor &&
+    (facts.type === "message" || facts.type === "mention")
+  );
+}
 async function dispatchAdmitted(admission: DispatchAdmission) {
   const { actual, facts, sessionKey, reset, turn, dispatch, requestId, stagedAttachments } =
     admission;
@@ -306,6 +316,9 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
         githubIssue: message.githubIssue,
         blockKit: message.blockKit,
         job: jobs,
+        publicRead: admitsPublicRead(facts)
+          ? reset.publicRead?.(requestId, () => live, scope.sessionStorage(), sessionKey)
+          : undefined,
         viewer: admittedViewer(facts, address, sessionKey),
       });
       try {

@@ -120,6 +120,7 @@ import {
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
+import { publicReadTools } from "./runtime/public-read.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
@@ -671,10 +672,14 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
+const publicRead = publicReadTools(personalToolInvocations(), (current) =>
+  personalVault?.bindPublicWork(current),
+);
 const personalSelections = personalActionKernel(
   journal,
   personalToolInvocations(),
   provisioner.projectedJobs.bind(provisioner),
+  publicRead,
 );
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
@@ -717,6 +722,11 @@ async function startPersonalVault(): Promise<void> {
     );
     personalVaultFiles = bindOwnedFiles(root, [
       {
+        ref: "public-mint-intents.json",
+        modes: ["read", "writeAtomic"],
+        maxBytes: 4194304,
+      },
+      {
         ref: "open-connector-mint-intents.json",
         modes: ["read", "writeAtomic"],
         maxBytes: 4194304,
@@ -730,6 +740,7 @@ async function startPersonalVault(): Promise<void> {
       adminToken,
       stateDir: root,
       journalFiles: personalVaultFiles.files,
+      publicJournalFiles: personalVaultFiles.files,
       signingKey: signingKey(root),
       pageOrigin,
       clock: () => Date.now(),
@@ -813,6 +824,15 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
     },
     attachBytes: journal.attachBytes,
     retireEngine: journal.retireEngine,
+    publicRead: (workId, current, storage, key) =>
+      publicRead({
+        workId,
+        current,
+        matches: async (instance, conversation) => {
+          const r = await SessionStore.engineRegistration(storage, key);
+          return r?.instance === instance && r.conversation === conversation;
+        },
+      }),
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),

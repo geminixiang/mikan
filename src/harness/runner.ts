@@ -454,10 +454,12 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
               triggerAttribution: prepared.triggerAttribution,
               publishRunEvent: undefined,
             });
-            const registrations =
-              message.publicJob && !message.taskFence
-                ? [...params.registrations, message.publicJob]
-                : params.registrations;
+            const registrations = message.taskFence
+              ? params.registrations
+              : [
+                  ...params.registrations,
+                  ...[message.publicJob, message.publicRead].filter((t) => t !== undefined),
+                ];
             const history = withSecretRedaction(
               createHistoryTool({ office, sessionKey: params.sessionKey, chat: message.chat }),
             );

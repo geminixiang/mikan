@@ -1,8 +1,10 @@
 import type { OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
 import { isRecord } from "../../unknown-values.js";
 
-const JOURNAL_FILE = "open-connector-mint-intents.json";
-const INTENT_NAME = /^mikan-dm:[0-9a-f-]{36}$/;
+type MintClass = "dm" | "public";
+function journalFile(kind: MintClass) {
+  return kind === "dm" ? "open-connector-mint-intents.json" : "public-mint-intents.json";
+}
 
 export function isTokenId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value);
@@ -12,8 +14,9 @@ function readIntents(
   files: OwnedFileRead,
   endpoint: string,
   issuerIdentity: string,
+  kind: MintClass,
 ): Map<string, string | null> {
-  const bytes = files.read(JOURNAL_FILE);
+  const bytes = files.read(journalFile(kind));
   if (bytes === undefined) return new Map();
   const parsed: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
   if (
@@ -27,7 +30,10 @@ function readIntents(
   }
   const intents = new Map<string, string | null>();
   for (const [name, id] of Object.entries(parsed.intents)) {
-    if (!INTENT_NAME.test(name) || (id !== null && !isTokenId(id))) {
+    if (
+      !new RegExp(`^mikan-${kind}:[0-9a-f-]{36}$`).test(name) ||
+      (id !== null && !isTokenId(id))
+    ) {
       throw new Error("Invalid OpenConnector mint intent");
     }
     intents.set(name, id);
@@ -39,10 +45,11 @@ export function mintJournal(
   files: OwnedFileRead & OwnedFileWrite,
   endpoint: string,
   issuerIdentity: string,
+  kind: MintClass = "dm",
 ) {
   let intents: Map<string, string | null>;
   try {
-    intents = readIntents(files, endpoint, issuerIdentity);
+    intents = readIntents(files, endpoint, issuerIdentity, kind);
   } catch {
     throw new Error("OpenConnector mint journal could not be read for this deployment");
   }
@@ -53,7 +60,7 @@ export function mintJournal(
     else next.set(name, id);
     try {
       files.writeAtomic(
-        JOURNAL_FILE,
+        journalFile(kind),
         Buffer.from(
           JSON.stringify({
             version: 2,

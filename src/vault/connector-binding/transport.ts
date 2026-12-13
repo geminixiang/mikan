@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
 import { catalogAllows, validReadInput } from "../catalog-admission.js";
 import { matchesReadMetadata, pinnedAction, pilotLimits } from "../read-metadata.js";
+import { publicStorySchemas } from "../public-story-schemas.js";
+import { publicReadPolicy, topStories, verifyPublicReadPolicy } from "../public-read-policy.js";
+import { publicStoryRequest, storyIds } from "../public-work.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
 type OutputField = "boolean" | "number" | readonly string[];
@@ -38,6 +41,7 @@ interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
     principal: string;
   }) => boolean | Promise<boolean>;
   journalFiles: Parameters<typeof mintJournal>[0];
+  publicJournalFiles?: Parameters<typeof mintJournal>[0];
 }
 
 interface BindOpenConnectorOptions {
@@ -502,27 +506,33 @@ function searchExactAction(actionId: string) {
     },
   });
 }
+type MintAction = GrantAction | { githubConnection: string } | { publicIssuer: string };
+function mintPolicy(action: MintAction, ownerScope: string, name: string) {
+  return "publicIssuer" in action
+    ? { name, ...publicReadPolicy(action.publicIssuer) }
+    : {
+        name,
+        scope: ownerScope,
+        allowConnect: false,
+        allowedConnections: [
+          "githubConnection" in action ? action.githubConnection : action.connectionId,
+        ],
+        allowedActions: "id" in action ? [action.id] : [],
+        blockedActions: "id" in action ? [] : ["*"],
+        allowedProxies: "id" in action ? [] : ["github", "github-git"],
+        allowedTriggers: [],
+      };
+}
 async function mintScopedToken(
   endpoint: Endpoint,
   journal: Journal,
-  action: GrantAction | { githubConnection: string },
+  action: MintAction,
   ownerScope: string,
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const name = `mikan-dm:${randomUUID()}`;
-  const policy = {
-    name,
-    scope: ownerScope,
-    allowConnect: false,
-    allowedConnections: [
-      "githubConnection" in action ? action.githubConnection : action.connectionId,
-    ],
-    allowedActions: "id" in action ? [action.id] : [],
-    blockedActions: "id" in action ? [] : ["*"],
-    allowedProxies: "id" in action ? [] : ["github", "github-git"],
-    allowedTriggers: [],
-  };
+  const name = `mikan-${"publicIssuer" in action ? "public" : "dm"}:${randomUUID()}`;
+  const policy = mintPolicy(action, ownerScope, name);
   journal.record(name, null);
   let knownId: string | undefined;
   const revoke = async (id: string) => {
@@ -545,7 +555,8 @@ async function mintScopedToken(
     if (
       !id ||
       !record ||
-      record.scope !== ownerScope ||
+      record.scope !== policy.scope ||
+      ("publicIssuer" in action && !verifyPublicReadPolicy(action.publicIssuer, record)) ||
       (record.allowConnect !== undefined && record.allowConnect !== false) ||
       !sameStrings(record.blockedActions, policy.blockedActions) ||
       !/^oct_[A-Za-z0-9_-]+$/.test(token) ||
@@ -672,11 +683,39 @@ function deploymentQueue(fence: AbortController) {
     return result;
   };
 }
-async function startDeployment(options: PrepareOpenConnectorOptions) {
-  const endpoint = connectorEndpoint(options);
+async function checkPublicProvider(endpoint: Endpoint) {
+  const provider = await json(
+    await endpoint.admin("GET", "/api/providers/hackernews"),
+    "public provider",
+  );
+  if (
+    !isRecord(provider) ||
+    provider.service !== "hackernews" ||
+    !sameStrings(provider.authTypes, ["no_auth"]) ||
+    !Array.isArray(provider.actions) ||
+    !provider.actions.some(
+      (a: unknown) =>
+        isRecord(a) &&
+        a.id === topStories &&
+        a.service === "hackernews" &&
+        a.operationType === "read" &&
+        isDeepStrictEqual(a.inputSchema, publicStorySchemas.inputSchema) &&
+        isDeepStrictEqual(a.outputSchema, publicStorySchemas.outputSchema) &&
+        sameStrings(a.requiredScopes, []) &&
+        sameStrings(a.providerPermissions, []) &&
+        (a.authTypes === undefined || sameStrings(a.authTypes, ["no_auth"])),
+    )
+  )
+    throw Error("Public provider changed");
+}
+async function prepareJournals(options: PrepareOpenConnectorOptions, endpoint: Endpoint) {
   if (!options.issuerIdentity?.trim()) throw Error("Missing attested issuer identity");
   const journal = mintJournal(options.journalFiles, endpoint.url, options.issuerIdentity);
+  const publicJournal =
+    options.publicJournalFiles &&
+    mintJournal(options.publicJournalFiles, endpoint.url, options.issuerIdentity, "public");
   await reconcileMints(endpoint, journal);
+  if (publicJournal) await reconcileMints(endpoint, publicJournal);
   if ((await tokenInventory(endpoint)).length) {
     throw new Error(
       "OpenConnector startup requires zero stored runtime tokens to verify independent authentication",
@@ -690,6 +729,11 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       "OpenConnector token inventory changed during the startup authentication check",
     );
   }
+  return { journal, publicJournal };
+}
+async function startDeployment(options: PrepareOpenConnectorOptions) {
+  const endpoint = connectorEndpoint(options);
+  const { journal, publicJournal } = await prepareJournals(options, endpoint);
   const githubSmartHttp = await detectGithubGit(endpoint);
   const fence = new AbortController();
   const active = new Map<string, Record<string, unknown>>();
@@ -710,6 +754,8 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
 
   return {
     githubSmartHttp,
+    publicIssuer: options.issuerIdentity,
+    checkPublicProvider: () => checkPublicProvider(endpoint),
     retire: (target: StoredConnection) =>
       serialize(async () => {
         const rows = await inspect();
@@ -744,16 +790,14 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       const inspection = serialize(() => inspect(signal), signal);
       return signal ? waitForInspection(inspection, signal) : inspection;
     },
-    async mint(
-      action: GrantAction | { githubConnection: string },
-      ownerScope: string,
-      signal?: AbortSignal,
-    ) {
+    async mint(action: MintAction, ownerScope: string, signal?: AbortSignal) {
       if (fence.signal.aborted)
         throw new Error("OpenConnector mint recovery is required before binding more work");
       return serialize(async () => {
         await inspect(signal);
-        const token = await mintScopedToken(endpoint, journal, action, ownerScope, signal);
+        const target = "publicIssuer" in action ? publicJournal : journal;
+        if (!target) throw Error("Public grant journal unavailable");
+        const token = await mintScopedToken(endpoint, target, action, ownerScope, signal);
         const id = String(token.record.id);
         active.set(id, { ...token.record, lastUsedAt: undefined });
         return {
@@ -913,6 +957,42 @@ export async function forwardComputerGithub(options: ComputerGithubForward) {
     untrack?.();
   }
 }
+export async function bindPublicTopStories(
+  deployment: ConnectorDeployment,
+  current: () => boolean,
+) {
+  const runtime = deployments.get(deployment);
+  if (!runtime || !current() || deployment.fence.aborted) throw Error("Public work unavailable");
+  await runtime.checkPublicProvider();
+  if (!current()) throw Error("Public work unavailable");
+  const token = await runtime.mint(
+    { publicIssuer: runtime.publicIssuer },
+    publicReadPolicy(runtime.publicIssuer).scope,
+  );
+  let closed = false;
+  return Object.freeze({
+    revoke: () => {
+      closed = true;
+      return token.revoke();
+    },
+    async read() {
+      if (arguments.length || closed || !current()) throw Error("Public work unavailable");
+      await runtime.checkPublicProvider();
+      await runtime.beforeDispatch();
+      if (closed || !current() || deployment.fence.aborted) throw Error("Public work unavailable");
+      const reply = await json(
+        await token.call(
+          publicStoryRequest,
+          AbortSignal.any([deployment.fence, AbortSignal.timeout(10000)]),
+        ),
+        "public read",
+      );
+      validatedPayload(reply);
+      if (closed || !current() || deployment.fence.aborted) throw Error("Public work unavailable");
+      return storyIds(reply);
+    },
+  });
+}
 export async function prepareOpenConnector(
   options: PrepareOpenConnectorOptions,
 ): Promise<ConnectorDeployment> {
@@ -942,6 +1022,7 @@ function verifiedActions(grant: ConnectorGrant): Map<string, GrantAction> | unde
     const { id, connectionId, connectionName, output } = action;
     if (
       actions.has(id) ||
+      id.startsWith("hackernews.") ||
       !catalogAllows(id) ||
       !EXACT_ACTION_ID.test(id) ||
       !connectionIds.has(connectionId) ||

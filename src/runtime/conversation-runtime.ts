@@ -241,6 +241,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 return undefined;
               },
               bindGithubIssue: options.bindGithubIssue,
+              publicRead: options.publicRead,
               jobs: options.publicJobs,
               run: (scope, key) => this.#resetAdmitted(scope, key),
             }
@@ -726,6 +727,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               githubIssue: admission?.githubIssue,
               blockKit: admission?.blockKit,
               publicJob: admission?.job,
+              publicRead: admission?.publicRead,
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
                 data: { messageId: context.message.id, userId: context.message.userId },

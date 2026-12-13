@@ -296,10 +296,12 @@ export function openConnectionIntents(options: Options, fence?: AbortSignal) {
     connection: (id: string, service: string, ownerScope: string, signal?: AbortSignal) =>
       current() ? server.connection(id, service, ownerScope, signal) : undefined,
     bind(input: Intent) {
-      const { nonce, service, expiresAt } = input;
+      const { nonce, service, expiresAt, ownerScope } = input;
+      if (!/^p2:[0-9a-f]{64}$/.test(ownerScope))
+        throw Error("Enrollment requires a personal scope");
       const binding = JSON.stringify([
         server.origin,
-        input.ownerScope,
+        ownerScope,
         input.platform,
         input.installation,
         input.user,
@@ -309,7 +311,7 @@ export function openConnectionIntents(options: Options, fence?: AbortSignal) {
         expiresAt,
       ]);
       const request = {
-        ownerScope: input.ownerScope,
+        ownerScope,
         db,
         current,
         clock: options.clock,

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { ReceiptRun, NoticeRoute, NoticeRegistration, Deliver } from "./types.js";
-import type { OpenJobs, PersonalInvocation } from "./live-receipts.js";
+import type { PersonalInvocation } from "./types.js";
+import type { OpenJobs } from "./live-receipts.js";
 interface Admission extends NoticeRoute {
   requestId: string;
   current(): boolean;

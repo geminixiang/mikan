@@ -13,6 +13,9 @@ import { connectPublicListener } from "../adapters/public-occurrence.js";
 import { publicAdmission, bindPublicRun } from "../runtime/public-occurrence.js";
 import type { PublicInput } from "../runtime/types.js";
 import type { PublicOccurrence } from "../adapters/types.js";
+import { publicReadTools } from "../runtime/public-read.js";
+import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
+import { personalActionKernel } from "../runtime/live-receipts.js";
 import { publicOfficeJobs } from "../runtime/public-job.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
@@ -28,6 +31,7 @@ function fixture(
   jobs?: NonNullable<Parameters<typeof bindPublicRun>[3]>["jobs"],
   execute?: (turn: RunSessionOptions) => Promise<void | boolean>,
   failure?: ReturnType<typeof startTurnJournal>["publicFailure"],
+  publicRead?: NonNullable<Parameters<typeof bindPublicRun>[3]>["publicRead"],
 ) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
@@ -54,7 +58,9 @@ function fixture(
           return execute?.(turn);
         },
         claim,
-        snapshots ? { connect: snapshots.officeRecords, jobs, run: async () => "" } : undefined,
+        snapshots
+          ? { connect: snapshots.officeRecords, jobs, publicRead, run: async () => "" }
+          : undefined,
         { githubCapabilities: new Set(["triage"] as const), failure },
       )),
     () => installation,
@@ -87,6 +93,58 @@ function fixture(
   };
   return { receipt, dispatched, handles, reopen, postNotice };
 }
+test("verified DM and native shared work offer the same public read without selecting a personal connection", async () => {
+  const root = mkdtempSync(join(tmpdir(), "public-read-"));
+  cleanupAfterTest(() => rmSync(root, { recursive: true, force: true }));
+  const dm = await privateReceiptFixture(root);
+  const run = dm.actual;
+  run.attachEngine("engine", 1);
+  let workId = run.workId;
+  const occurrence = {};
+  const engine = {
+    wrap: <T>(t: T) => t,
+    currentTask: () => 1,
+    currentOccurrence: () => occurrence,
+    onInvocationEnd: () => {},
+    proof: async () => ({ occurrence, workId, instance: "engine", conversation: 1 }),
+  };
+  const read = vi.fn(async () => [123, 456]);
+  const tools = publicReadTools(engine, () => ({ publicActions: () => ({ topStoryIds: read }) }));
+  const kernel = personalActionKernel(dm.journal, engine, undefined, tools);
+  const personal = vi.fn(async () => ({ labels: [], boundActions: [] }));
+  kernel.installPrivateSelection(personal);
+  const name = "public_hackernews_top_story_ids";
+  const dmTool = kernel.tools(run).find((t) => t.name === name)!;
+  expect((await runTestTool(dmTool, {})).content).toEqual([{ type: "text", text: "[123,456]" }]);
+  await dm.close("public IDs");
+  await expect(runTestTool(dmTool, {})).rejects.toThrow();
+  const workspace = createWorkspace({ root: join(root, "channel"), stateDir: root });
+  mkdirSync(workspace.root, { recursive: true });
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  let selected = 0;
+  const channel = fixture(
+    () => true,
+    snapshots,
+    "acme",
+    "slack",
+    undefined,
+    async ({ context }) => {
+      const t = publicAdmission(context.message)?.publicRead;
+      if (!t) return;
+      workId = context.message.requestId!;
+      expect(t.name).toEqual(name);
+      expect((await runTestTool(t, {})).content).toEqual([{ type: "text", text: "[123,456]" }]);
+      selected++;
+    },
+    undefined,
+    (id, current) => tools({ workId: id, current, matches: () => true }),
+  );
+  await channel.receipt("C-public", "1", { nativeHumanInput: true })();
+  await channel.receipt("C-app", "2")();
+  expect(selected).toBe(1);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(personal).not.toHaveBeenCalled();
+});
 test("Sandbox sees only the verified copy for this work; invalidation fences launch and closing work removes it", async ({
   onTestFinished,
 }) => {

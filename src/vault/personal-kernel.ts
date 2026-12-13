@@ -1,7 +1,12 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { createOpenConnectorSelection } from "./connector-binding.js";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
-import { bindOpenConnector, prepareOpenConnector } from "./connector-binding/transport.js";
+import { bindPublicWork } from "./public-work.js";
+import {
+  bindPublicTopStories,
+  bindOpenConnector,
+  prepareOpenConnector,
+} from "./connector-binding/transport.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -73,6 +78,7 @@ interface Options extends ParametersOfJournal {
   pageOrigin: string;
   issueLinkToken: () => string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
+  publicJournalFiles?: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
   installPrivateSelection(
     receive: (binding: {
@@ -856,6 +862,12 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
     },
   });
 }
+function publicWorkForDeployment(deployment: Kernel["deployment"], closed: AbortSignal) {
+  return (current: () => boolean) => {
+    const live = () => current() && !closed.aborted && !deployment.fence.aborted;
+    return bindPublicWork(live, () => bindPublicTopStories(deployment, live));
+  };
+}
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const controller = new AbortController();
@@ -934,6 +946,7 @@ export async function mountPersonalVault(options: Options) {
   mountReceipts(kernel);
   mountInvocations(kernel);
   return Object.freeze({
+    bindPublicWork: publicWorkForDeployment(deployment, controller.signal),
     githubOwnerFor: computers.ownerFor,
     fence: deployment.fence,
     handlePage: pages.handle,

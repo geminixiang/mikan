@@ -68,6 +68,21 @@ export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
 import type { BoundSessionStorage } from "../office/types.js";
 import type { OfficeView } from "../office/scope.js";
 import type { WorkspaceProjection } from "../office/types.js";
+export interface CurrentEngineInvocation {
+  onInvocationEnd(close: () => Promise<void>): void;
+  currentOccurrence(): object | undefined;
+  proof(
+    signal?: AbortSignal,
+  ): Promise<
+    { occurrence: object; workId: string; instance: string; conversation: number } | undefined
+  >;
+}
+
+export interface PersonalInvocation extends CurrentEngineInvocation {
+  currentTask(): number | undefined;
+  wrap(tool: ToolRegistration): ToolRegistration;
+}
+
 export interface ReceiptRun {
   attachBytes: Work["attachBytes"];
   readonly chat: Readonly<{
@@ -262,6 +277,12 @@ export interface ConversationRuntimeOptions extends Omit<
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
+  publicRead?(
+    workId: string,
+    current: () => boolean,
+    storage: BoundSessionStorage,
+    key: string,
+  ): ToolRegistration;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: Journal["attachBytes"];
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
@@ -338,6 +359,7 @@ export interface PublicInput {
 export interface ConversationMessage {
   chat?: Pick<ReceiptRun["chat"], "read">;
   githubIssue?: object;
+  publicRead?: ToolRegistration;
   publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;
