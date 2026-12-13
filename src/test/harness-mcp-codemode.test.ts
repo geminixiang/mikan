@@ -195,7 +195,6 @@ test.each([
       const session = wrap(store);
       const instance = store.getSessionId();
       expect(run.attachEngine(instance, conversation.id)).toBe(true);
-      // The custom service is already connected at the issuer, not in a local menu.
       const endpoint = `http://127.0.0.1:${address.port}/mcp`;
       const { db } = privateDatabase(realpathSync(dir), "personal-vault.sqlite");
       scope = ownerScopes(db, key, "fixture-issuer").enroll(person);

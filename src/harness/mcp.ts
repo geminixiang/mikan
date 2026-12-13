@@ -236,8 +236,6 @@ async function connectServer(
   }
 }
 
-// Only a bound POST crosses the host seam. Pi cannot supply a destination,
-// request headers, authentication recovery, or a second transport.
 export async function connectOwnerMcp(lease: {
   post(body: string, signal?: AbortSignal): Promise<Response>;
   revoke(): Promise<void>;

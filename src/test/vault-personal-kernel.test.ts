@@ -522,7 +522,6 @@ test.each(["inspection", "late mint"] as const)(
     const pending = f.openMcp();
     await hold.entered;
     const forget = f.nativeForget();
-    // Wait until the command has fenced the live client before releasing the issuer response.
     try {
       await f.commandAdmitted;
       await new Promise<void>((resolve) => setImmediate(resolve));

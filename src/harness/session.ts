@@ -123,8 +123,6 @@ function liveState(view: ConversationView): LiveState {
   return (view.docs["pi.live"] ?? {}) as LiveState;
 }
 
-// Progress labels and the order of JSON keys are not upstream effects. Keep
-// native task IDs; a new task cannot repeat an unacknowledged identical call.
 function ownerCallIdentity(name: string, args: unknown) {
   return JSON.stringify([name, withoutLabel(args)], (_key, value: unknown) =>
     isRecord(value)
@@ -339,7 +337,6 @@ export class MikanAgentSession {
               "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
             );
           const result = await tool.execute(...args);
-          // Leave the durable claim unresolved; deliver the native MCP result unchanged.
           if (!ownerDispatchConfirmed(tool.name, result)) return result;
           if (!claim.acknowledge(api.taskId, digest))
             throw new Error("Work retired during tool dispatch");

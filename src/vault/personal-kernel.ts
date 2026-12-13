@@ -611,7 +611,6 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
     const scope = existing ?? store.scopes.enroll(owner);
     const controller = new AbortController();
     const stop = AbortSignal.any([signal, controller.signal]);
-    // A local pending login must not become usable before its owner confirms it.
     const current = () =>
       !stop.aborted &&
       admission.current() &&
@@ -624,7 +623,7 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
       for (const r of ownerRows()) {
         if (typeof r.family !== "string") return;
         managed.add(r.family);
-        if (r.phase === null) continue; // a completed forget leaves a generation tombstone
+        if (r.phase === null) continue;
         if (typeof r.scope !== "string" || typeof r.family !== "string" || r.phase !== "confirmed")
           return;
         const record = store.row(r.scope, r.family, "confirmed");
@@ -632,7 +631,6 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
         if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
         ids.add(c[0]);
       }
-      // OC can also supply already-connected custom services in this exact owner scope.
       return apps
         .filter((app) => !managed.has(app.service) || ids.has(app.id))
         .map((app) => app.id);

@@ -62,7 +62,6 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
   const { office, workspace, address, token } = first!;
   const oldGuest = join(office.dir, ".legacy-env");
   writeFileSync(oldGuest, token);
-  // Operator quarantines guest-readable copies outside all live mount roots.
   renameSync(oldGuest, join(root, "offline-backup"));
   const requests: Request[] = [];
   const deployment = await prepareOpenConnector({
@@ -94,7 +93,6 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
   } finally {
     plan.close();
   }
-  // The operator, not the new daemon, retires the verified installation's exact ID.
   const revoke = await issuer.fetch(new URL(`/api/runtime-tokens/${first!.tokenId}`, endpoint), {
     method: "DELETE",
     headers: { authorization: `Bearer ${adminToken}` },

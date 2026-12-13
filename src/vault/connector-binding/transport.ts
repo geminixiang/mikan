@@ -32,7 +32,6 @@ const requireDenied = (response: Response) => {
 };
 
 function safeOwnerReply(admin: string, bytes: Buffer, bearer: string) {
-  // Inspect the JSON/SSE wire before Pi can parse, spill, or persist it.
   const text = bytes
     .toString()
     .replace(/\\u([0-9a-f]{4})/gi, (_match, digits: string) =>
