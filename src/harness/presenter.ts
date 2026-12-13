@@ -742,7 +742,7 @@ function presentAssistantDelta(
 }
 
 function presentThinking(thinking: string, context: FrontProjectionContext): void {
-  log.logThinking(context.logCtx, thinking);
+  log.logThinking(context.logCtx, thinking.length);
   context.queue.enqueue(
     () =>
       context.responder.displayThinking

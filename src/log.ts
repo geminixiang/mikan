@@ -97,14 +97,8 @@ export function logResponseStart(ctx: LogContext): void {
   console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} → Streaming response...`));
 }
 
-export function logThinking(ctx: LogContext, thinking: string): void {
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} 💭 Thinking`));
-  const truncated = truncate(thinking, LOG_PREVIEW_MAX);
-  const indented = truncated
-    .split("\n")
-    .map((line) => `           ${line}`)
-    .join("\n");
-  console.log(chalk.dim(indented));
+export function logThinking(ctx: LogContext, length: number): void {
+  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} 💭 Thinking (${length} chars)`));
 }
 
 export function logResponse(ctx: LogContext, text: string): void {

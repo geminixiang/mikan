@@ -199,6 +199,8 @@ for (const platform of ["slack", "telegram", "discord"] as const)
     const lifecycle = kind.startsWith("row "),
       effects = vi.fn(),
       streams = vi.fn();
+    const stdout = vi.spyOn(console, "log");
+    onTestFinished(() => stdout.mockRestore());
     const admin = kind === "authorized admin reply";
     const dm = kind === "DM" || streaming || lifecycle || admin || kind === "retired DM create",
       bytes = dm ? png : csv,
@@ -296,6 +298,9 @@ for (const platform of ["slack", "telegram", "discord"] as const)
                         expect(JSON.stringify(posts.mock.calls)).not.toContain(
                           "oct_SYNTHETIC_ONLY",
                         );
+                        const output = stdout.mock.calls.flat().join("\n");
+                        expect(output).toContain("💭 Thinking");
+                        expect(output).not.toContain("oct_SYNTHETIC_ONLY");
                       }
                     }
                   : undefined,

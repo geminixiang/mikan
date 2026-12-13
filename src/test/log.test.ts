@@ -107,12 +107,12 @@ describe("log tool + response output", () => {
     expect(cap.output()).toContain("(truncated at 1000 chars)");
   });
 
-  test("logs thinking and response bodies", () => {
-    log.logThinking(ctx, "pondering");
+  test("logs the thinking part length without its content", () => {
+    log.logThinking(ctx, 18);
     log.logResponse(ctx, "the answer");
     const out = cap.output();
-    expect(out).toContain("💭 Thinking");
-    expect(out).toContain("pondering");
+    expect(out).not.toContain("oct_SYNTHETIC_ONLY");
+    expect(out).toContain("💭 Thinking (18 chars)");
     expect(out).toContain("💬 Response");
     expect(out).toContain("the answer");
   });
