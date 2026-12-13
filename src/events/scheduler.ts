@@ -8,7 +8,7 @@ import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress } from "../office/types.js";
 import { takeEventRegistration, eventRunId, parseStoredEvent } from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
-import { errorMessage } from "../unknown-values.js";
+import { errorMessage, isRecord } from "../unknown-values.js";
 
 const NODE_MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -20,6 +20,17 @@ interface Scheduled {
   event: MikanEvent;
   timer?: NodeJS.Timeout;
   cron?: Cron;
+}
+
+function retireRejectedStoredSchedule(file: Scheduled["file"], reason: string): false {
+  log.logWarning(`Rejecting stored schedule: ${reason}`);
+  try {
+    file.retire();
+  } catch (error) {
+    if (!isRecord(error) || error.code !== "EACCES") throw error;
+    log.logWarning("Could not retire rejected stored schedule: permission denied (EACCES)");
+  }
+  return false;
 }
 
 export class EventScheduler implements EventScheduleSink {
@@ -42,23 +53,25 @@ export class EventScheduler implements EventScheduleSink {
       address,
       record: { filename, file },
     } of this.recover()) {
+      let stored: ReturnType<typeof parseStoredEvent>;
       try {
-        const { payload, registrationId, personalSchedule } = parseStoredEvent(
-          file.content,
-          filename,
-        );
-        if (personalSchedule) continue;
+        stored = parseStoredEvent(file.content, filename);
+      } catch {
+        retireRejectedStoredSchedule(file, "invalid record");
+        continue;
+      }
+      const { payload, registrationId, personalSchedule } = stored;
+      if (personalSchedule) continue;
+      if (
         this.#scheduleRecord(
           address,
           { filename, payload, size: 0, mtimeMs: 0 },
           registrationId ?? file.identity,
           file,
-        );
+          (reason) => retireRejectedStoredSchedule(file, reason),
+        )
+      )
         loaded++;
-      } catch (error) {
-        log.logWarning(`Rejecting stored schedule ${filename}`, errorMessage(error));
-        file.retire();
-      }
     }
     log.logInfo(`Event scheduler started, tracking ${loaded} records`);
   }
@@ -101,16 +114,18 @@ export class EventScheduler implements EventScheduleSink {
     record: EventRecord,
     registrationId: string,
     file: Scheduled["file"],
-  ): void {
+    rejectStored?: (reason: string) => false,
+  ): boolean {
     const key = this.key(address, record.filename);
     this.cancelKey(key);
     let event: MikanEvent;
     try {
       event = this.resolve(record, address);
     } catch (error) {
+      if (rejectStored) return rejectStored("invalid office address");
       log.logWarning(`Rejecting event ${record.filename}`, errorMessage(error));
       file.retire();
-      return;
+      return false;
     }
     const entry: Scheduled = {
       address: Object.freeze({ ...address }),
@@ -122,7 +137,7 @@ export class EventScheduler implements EventScheduleSink {
     switch (event.type) {
       case "immediate":
         this.execute(entry);
-        return;
+        return true;
       case "one-shot": {
         const delay = new Date(event.at).getTime() - Date.now();
         if (delay <= 0) {
@@ -130,11 +145,11 @@ export class EventScheduler implements EventScheduleSink {
             `One-shot event is ${Math.round(-delay / 1000)}s late, firing now: ${record.filename}`,
           );
           this.execute(entry);
-          return;
+          return true;
         }
         this.scheduled.set(key, entry);
         this.armOneShot(key, entry, new Date(event.at).getTime());
-        return;
+        return true;
       }
       case "periodic":
         try {
@@ -143,14 +158,16 @@ export class EventScheduler implements EventScheduleSink {
             if (tick) this.execute(entry, false, tick.toISOString());
           });
         } catch (error) {
+          if (rejectStored) return rejectStored("invalid cron schedule");
           log.logWarning(`Invalid cron schedule for ${record.filename}`, String(error));
           file.retire();
-          return;
+          return false;
         }
         this.scheduled.set(key, entry);
-        return;
+        return true;
       default:
         event satisfies never;
+        return false;
     }
   }
 
