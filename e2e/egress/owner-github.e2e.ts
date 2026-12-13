@@ -2,12 +2,11 @@ import { execFile, execFileSync, fork } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, mkdirSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
 import { githubComputerBindings } from "../../src/vault/github-computer-bindings.js";
-import { githubTunnel } from "../../src/sandbox/github-tunnel.js";
+import { githubComputerListener } from "../../src/sandbox/github-attachment.js";
 import { openGithubComputer } from "../../src/sandbox/github-computer.js";
 import {
   prepareOpenConnector,
@@ -163,12 +162,13 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
             }
           : undefined,
       read: () => ({ scope: "alice-office", version: "one", connection: binding }),
-      verifyConnection: async () => true,
       track: (_scope, lease) => {
         revoke = lease.revoke;
         return () => {};
       },
     });
+    expect(bindings.ownerFor({ channel: "shared" })).toBeUndefined();
+    expect(bindings.ownerFor({ person: "bob", office: "dm" })).toBeUndefined();
     const computer = openGithubComputer({
       instance: "fixture",
       generation: controller.signal,
@@ -283,34 +283,83 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       generation: generation.signal,
       owner: { signal: generation.signal, current: () => true, grant: async () => grant },
     });
-    const relay = createServer(
-      githubTunnel(computer, { cert: readFileSync(ca), key: readFileSync(key) }),
-    );
-    relay.listen(0, "127.0.0.1");
-    await once(relay, "listening");
-    onTestFinished(() => {
+    const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";
+    const id = (
+      await run("docker", [
+        "run",
+        "--pull=never",
+        "--rm",
+        "-d",
+        "--network",
+        "none",
+        image,
+        "sleep",
+        "infinity",
+      ])
+    ).stdout.trim();
+    onTestFinished(async () => {
       generation.abort();
-      relay.close();
+      await run("docker", ["rm", "-f", id]);
     });
-    const proxy = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
-    const options = {
-      cwd: root,
-      env: {
-        ...env,
-        HTTPS_PROXY: proxy,
-        https_proxy: proxy,
-        GIT_SSL_CAINFO: ca,
-        SSL_CERT_FILE: ca,
-      },
-    };
+    await run("docker", ["cp", ca, id + ":/tmp/fixture-ca"]);
+    await githubComputerListener("docker", { cert: readFileSync(ca), key: readFileSync(key) })(
+      id,
+      computer,
+    );
+    const guest = (cmd: string, args: string[], cwd = "/tmp") =>
+      run("docker", [
+        "exec",
+        "-w",
+        cwd,
+        "-e",
+        "MIKAN_GITHUB_COMPUTER=1",
+        "-e",
+        "GIT_CONFIG_COUNT=0",
+        "-e",
+        "GH_TOKEN=mikan-inert",
+        "-e",
+        "GH_NO_UPDATE_NOTIFIER=1",
+        "-e",
+        "HTTPS_PROXY=http://127.0.0.1:17443",
+        "-e",
+        "GIT_SSL_CAINFO=/tmp/fixture-ca",
+        "-e",
+        "SSL_CERT_FILE=/tmp/fixture-ca",
+        id,
+        cmd,
+        ...args,
+      ]);
+    const options = { env, cwd: root };
     const bare = join(root, "acme", user + ".git"),
-      writer = join(root, user);
+      writer = "/tmp/writer";
     await run("git", ["init", "--bare", "-b", "main", bare], options);
     await run("git", ["--git-dir", bare, "config", "http.receivepack", "true"], options);
-    await run("git", ["init", "-b", "main", writer], options);
-    await run(
-      "git",
-      [
+    await guest("git", ["init", "-b", "main", writer]);
+    await guest("git", [
+      "-C",
+      writer,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "fixture",
+    ]);
+    await guest("git", [
+      "-C",
+      writer,
+      "push",
+      `https://github.com/acme/${user}.git`,
+      "HEAD:refs/heads/main",
+    ]);
+    expect((await run("git", ["--git-dir", bare, "rev-parse", "main"], options)).stdout).toBe(
+      (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
+    );
+    if (user === "alice") {
+      losePush = true;
+      await guest("git", [
         "-C",
         writer,
         "-c",
@@ -320,79 +369,66 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
         "commit",
         "--allow-empty",
         "-m",
-        "fixture",
-      ],
-      options,
-    );
-    await run(
-      "git",
-      ["-C", writer, "push", `https://github.com/acme/${user}.git`, "HEAD:refs/heads/main"],
-      options,
-    );
-    expect((await run("git", ["--git-dir", bare, "rev-parse", "main"], options)).stdout).toBe(
-      (await run("git", ["-C", writer, "rev-parse", "HEAD"], options)).stdout,
-    );
-    if (user === "alice") {
-      losePush = true;
-      await run(
-        "git",
-        [
+        "lost acknowledgement",
+      ]);
+      await expect(
+        guest("git", [
           "-C",
           writer,
-          "-c",
-          "user.name=Fixture",
-          "-c",
-          "user.email=fixture@example.com",
-          "commit",
-          "--allow-empty",
-          "-m",
-          "lost acknowledgement",
-        ],
-        options,
-      );
-      await expect(
-        run(
-          "git",
-          ["-C", writer, "push", `https://github.com/acme/${user}.git`, "HEAD:refs/heads/main"],
-          options,
-        ),
+          "push",
+          `https://github.com/acme/${user}.git`,
+          "HEAD:refs/heads/main",
+        ]),
       ).rejects.toMatchObject({ stderr: expect.stringMatching(/check GitHub before retrying/i) });
       expect((await run("git", ["--git-dir", bare, "rev-parse", "main"], options)).stdout).toBe(
-        (await run("git", ["-C", writer, "rev-parse", "HEAD"], options)).stdout,
+        (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
       );
     }
-    const pr = await run(
+    const foreign = user === "alice" ? "bob" : "alice";
+    const effectsBefore = (await audit()).effects;
+    await expect(
+      guest("git", ["-C", writer, "push", `https://github.com/acme/${foreign}.git`, "HEAD:main"]),
+    ).rejects.toThrow();
+    expect((await audit()).effects).toEqual(effectsBefore);
+    const clone = "/tmp/clone";
+    await guest("git", ["clone", `https://github.com/acme/${user}.git`, clone]);
+    expect((await guest("git", ["-C", clone, "rev-parse", "HEAD"])).stdout).toBe(
+      (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
+    );
+    const pr = await guest(
       "gh",
       [
-        "api",
-        "--method",
-        "POST",
-        `repos/acme/${user}/pulls`,
-        "-f",
-        "title=fixture",
-        "-f",
-        "head=main",
-        "-f",
-        "base=base",
+        "pr",
+        "create",
+        "--repo",
+        `acme/${user}`,
+        "--head",
+        "main",
+        "--base",
+        "base",
+        "--title",
+        "fixture",
+        "--body",
+        "fixture",
       ],
-      options,
+      clone,
     );
-    expect(JSON.parse(pr.stdout).user.login).toBe(user);
-    const graph = await run("gh", ["api", "graphql", "-f", "query={viewer{login}}"], options);
+    expect(pr.stdout.trim()).toBe(`https://github.com/acme/${user}/pull/7`);
+    const graph = await guest("gh", ["api", "graphql", "-f", "query={viewer{login}}"]);
     expect(JSON.parse(graph.stdout).data.viewer.login).toBe(user);
     for (const [path, hint] of [
       ["redirect-fixture", "Redirect refused"],
       ["limit-fixture", "smaller"],
     ])
-      await expect(run("gh", ["api", path!], options)).rejects.toMatchObject({
+      await expect(guest("gh", ["api", path!])).rejects.toMatchObject({
         stderr: expect.stringContaining(hint!),
       });
     if (user === "alice")
-      await expect(run("gh", ["api", "expired-fixture"], options)).rejects.toMatchObject({
+      await expect(guest("gh", ["api", "expired-fixture"])).rejects.toMatchObject({
         stderr: expect.stringContaining("Reconnect GitHub in your DM."),
       });
     else life.abort();
-    await expect(run("gh", ["api", "user"], options)).rejects.toMatchObject({
+    await expect(guest("gh", ["api", "user"])).rejects.toMatchObject({
       stderr: expect.stringContaining("Reconnect GitHub in your DM."),
     });
   }
@@ -403,7 +439,7 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     ["push", "alice", "/acme/alice.git/git-receive-pack"],
     ...["alice", "bob"].flatMap((u) => [
       ["push", u, `/acme/${u}.git/git-receive-pack`],
-      ["pr", u, `/repos/acme/${u}/pulls`],
+      ["pr", u, "/graphql"],
     ]),
   ]);
 }, 30000);

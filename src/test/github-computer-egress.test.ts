@@ -160,7 +160,7 @@ test("git push without git capability gives installation guidance, never an API 
     path: "/acme/repo.git/git-receive-pack",
   });
   expect(out.status).toBe(422);
-  expect(out.body.toString()).toBe("Git push is not supported on this installation.");
+  expect(out.body.toString()).toBe("Git push isn't enabled here.");
   expect(send).not.toHaveBeenCalled();
 });
 test("an upstream 413 advises a smaller request and checking write outcome", async () => {

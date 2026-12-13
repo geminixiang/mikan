@@ -113,6 +113,10 @@ RUN printf '%s\n' '[externally-managed]' \
     ' Or create a project venv: uv venv .venv && uv pip install --python .venv pandas' \
     > "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/EXTERNALLY-MANAGED"
 
+COPY deploy/docker/git-remote-mikan-disabled /usr/local/bin/git-remote-mikan-disabled
+ENV GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0=url.mikan-disabled::.pushInsteadOf \
+    GIT_CONFIG_VALUE_0=https://github.com/
 COPY deploy/docker/mikan-desktop /usr/local/bin/mikan-desktop
 COPY deploy/docker/mikan-sway.conf /etc/mikan/sway.conf
 

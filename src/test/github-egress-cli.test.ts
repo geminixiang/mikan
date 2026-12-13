@@ -9,6 +9,41 @@ import { test, expect } from "vitest";
 import { githubTunnel } from "../sandbox/github-tunnel.js";
 import { openGithubComputer } from "../sandbox/github-computer.js";
 const run = promisify(execFile);
+test("a sandbox without OC explains a disabled GitHub push without contacting a remote", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "mikan-disabled-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const env = {
+    PATH: `${new URL("../../deploy/docker/", import.meta.url).pathname}:${process.env.PATH}`,
+    HOME: root,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "mikan-disabled",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "url.mikan-disabled::.pushInsteadOf",
+    GIT_CONFIG_VALUE_0: "https://github.com/",
+  };
+  await run("git", ["init", root], { env });
+  await run(
+    "git",
+    [
+      "-C",
+      root,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "fixture",
+    ],
+    { env },
+  );
+  await expect(
+    run("git", ["-C", root, "push", "https://github.com/acme/fixture.git", "HEAD:main"], { env }),
+  ).rejects.toMatchObject({ stderr: expect.stringContaining("Git push isn't enabled here.") });
+});
 test("real git and gh show actionable errors on stderr without host credentials", async ({
   onTestFinished,
 }) => {
