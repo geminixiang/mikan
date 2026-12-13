@@ -852,7 +852,11 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
         office: workspace.office(address),
         models: mikanModels,
         eventTool: createEventTool(
-          new OfficeEventStore(workspace.office(address).eventFiles(), eventScheduler),
+          new OfficeEventStore(
+            workspace.office(address).eventFiles(),
+            eventScheduler,
+            journal.pendingSchedule,
+          ),
         ),
         execution: sandboxLaunch.session(address, provisioner),
         platformToolPackFactories,
@@ -1082,7 +1086,12 @@ const webServer = LINK_PORT
               }).token;
             },
             schedules: {
-              list: (office) => new OfficeEventStore(office.eventFiles()).listSummaries(),
+              list: (office) =>
+                new OfficeEventStore(
+                  office.eventFiles(),
+                  undefined,
+                  journal.pendingSchedule,
+                ).listSummaries(),
               delete: (office, name) =>
                 new OfficeEventStore(office.eventFiles(), eventScheduler).delete(name),
             },

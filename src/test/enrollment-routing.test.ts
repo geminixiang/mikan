@@ -50,19 +50,6 @@ describe("every /login answer goes through the reviewed receipt router", () => {
     },
   );
 
-  test("once mounted, a bare /login gets the usage line from the router and the vault sees nothing", async () => {
-    const source = verifiedSource();
-    const vault = vi.fn(async () => "https://mikan.example.com/enroll/one");
-    source.routing.installReceipt(vault);
-
-    await source.send("usage");
-
-    expect(vault).not.toHaveBeenCalled();
-    expect(source.reply).toHaveBeenCalledTimes(1);
-    expect(source.reply.mock.calls[0]?.[0]).toContain("/pi-login forget <service>");
-    expect(source.reply.mock.calls[0]?.[0]).not.toMatch(/https?:/);
-  });
-
   test("once mounted, an enrollment reaches the vault and its link goes back through the router", async () => {
     const source = verifiedSource();
     source.routing.installReceipt(async () => "https://mikan.example.com/enroll/one");

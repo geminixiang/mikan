@@ -5,6 +5,8 @@ description: DM で OpenConnector の個人アカウントを管理します。
 
 個人アカウントは任意です。チャット、ワークスペースのファイル、リマインダーに OpenConnector は不要です。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
+サービス名を省くと、認可を開始せずにローカルで設定済みの OAuth サービスを確認できます。[GitHub の設定と接続手順（英語）](/sandbox/vault/#configure-a-provider-oauth-app)
+
 DM で Slack は `/pi-login`、Discord と Telegram は `/login` を使い、サービス名を付けて接続します。Slack の `/pi-login forget <service>`、Discord と Telegram の `/login forget <service>` は Mikan のアクセスだけを解除します。チームの OpenConnector に残る接続を削除したい場合は管理者に依頼してください。個人アカウントを利用できない場合は `/login` に表示されます。リンクは本人専用で、有効期限が短く、1 回だけ使えます。他人のリンクは開かないでください。プロバイダーがアカウント情報を返した場合は DM で確認できます。
 
 個人アカウントはその DM 内で対応する OpenConnector アクションに使われます。チャネルでは使われません。連携トークンは sandbox の環境変数やファイルには渡さず、CLI のログインにも使われません。従来の vault や任意の環境変数は個人アカウントには引き継がれません。

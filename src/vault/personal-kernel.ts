@@ -367,6 +367,16 @@ async function issuePage(
     },
   });
 }
+async function usage(kernel: Kernel, platform: string) {
+  const services = await kernel.deployment.localOAuthServices().catch(() => undefined);
+  const status = !services
+    ? "Could not check local OAuth services. Ask the operator to check OpenConnector."
+    : services.length
+      ? "Configured local OAuth services: " + services.join(", ")
+      : "No local OAuth services are configured.";
+  const login = platform === "slack" ? "/pi-login" : "/login";
+  return `${status}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
+}
 function mountReceipts(kernel: Kernel) {
   const {
     options,
@@ -382,10 +392,11 @@ function mountReceipts(kernel: Kernel) {
       !receipt.occurrence ||
       receipt.kind !== "direct" ||
       receipt.origin !== "own_message" ||
-      !["enroll", "forget", "confirm"].includes(receipt.command)
+      !["enroll", "forget", "confirm", "usage"].includes(receipt.command)
     )
       return;
     if (kernel.signal.aborted) return issuerInterrupted;
+    if (receipt.command === "usage") return usage(kernel, receipt.person.platform);
     const service = receipt.family;
     if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) return "Invalid personal service name.";
     const family = { family: service, service };

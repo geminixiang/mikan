@@ -72,11 +72,38 @@ interface DeliveryFixture {
     | "list RPC error";
   remote?: { scope?: string; completed: boolean; deletes: number };
   beforeSend?(): void;
+  configs?: Response;
   initiationFailure?: Response;
   otherDM?: boolean;
   locatingOther?(): Promise<void>;
   inspect?(port: object): void;
 }
+test("usage exposes only complete local OAuth service IDs, never config or error details", async () => {
+  const local = {
+    configured: true,
+    missingFields: [],
+    oauthSource: { mode: "local" },
+    clientId: "private-config",
+  };
+  const configs = Response.json([
+    { ...local, service: "github" },
+    { ...local, service: "invalid\nprivate-config" },
+    { ...local, service: "cloud", oauthSource: { mode: "saas" } },
+    { ...local, service: "pending", missingFields: ["clientSecret"] },
+    { ...local, service: "disabled", configured: false },
+  ]);
+  const f = await setup("", undefined, { configs });
+  const reply = await f.commandReply("usage");
+  expect(reply?.split("\n")[0]).toBe("Configured local OAuth services: github");
+  expect(reply).not.toContain("private-config");
+  const down = await setup("", undefined, {
+    configs: new Response("private-config", { status: 503 }),
+  });
+  const error = await down.commandReply("usage");
+  expect(error).toContain("Could not check local OAuth services");
+  expect(error).not.toContain("private-config");
+});
+
 async function setup(service: string, identity?: string, delivery: DeliveryFixture = {}) {
   const oc = openConnectorFixture();
   oc.accounts.push({
@@ -178,6 +205,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
             ]
           : [],
       });
+    if (path === "/api/oauth/configs" && delivery.configs) return delivery.configs;
     if (remote && path === "/api/connections/" + service && init?.method === "DELETE") {
       expect(JSON.parse(String(init.body)).connectionName).toBe("verified-alias");
       remote.deletes++;

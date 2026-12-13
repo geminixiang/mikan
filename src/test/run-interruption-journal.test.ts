@@ -12,6 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { OfficeEventStore } from "../events/index.js";
+import { createEventTool } from "../harness/tools/event.js";
+import { callableTool } from "./tool-api.js";
 import { createIdentity } from "../identity/index.js";
 import { identityFixture } from "./identity-fixture.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
@@ -58,6 +61,66 @@ beforeEach(() => {
 afterEach(() => {
   for (const journal of journals.splice(0)) journal.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a DM can list and cancel its pending reminders after restart, not another DM's", async () => {
+  const journal = boot();
+  const parent = journal.start(receipt)!;
+  parent.registerOnce({ text: "finished", at: new Date(0).toISOString() });
+  parent.registerOnce({ text: "check inventory", at: "2099-01-01T12:00:00Z" });
+  parent.registerPeriodic({ text: "daily", cron: "0 9 * * *", timezone: "Asia/Taipei" });
+  parent.settle();
+  expect(journal.acceptDueFires()[0]?.start()?.settle()).toBe(true);
+  journal.close();
+  const restored = boot();
+  const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
+  function dm(conversationId: string, userId: string) {
+    const office = workspace.office({ platform: "slack", conversationId });
+    office.ensure();
+    const { tool, setEventContext } = createEventTool(
+      new OfficeEventStore(office.eventFiles(), undefined, restored.pendingSchedule),
+    );
+    setEventContext({ platform: "slack", conversationId, conversationKind: "direct", userId });
+    return callableTool(tool);
+  }
+  const own = dm("dm-a", "peer-a"),
+    other = dm("dm-b", "peer-b");
+  async function list(tool: typeof own) {
+    const [out] = (await tool.execute("list", { action: "list" })).content;
+    if (out?.type !== "text") throw Error("No list");
+    return JSON.parse(out.text).events;
+  }
+  const listed = await list(own);
+  expect(listed).toHaveLength(2);
+  expect(listed).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        payload: expect.objectContaining({ text: "check inventory" }),
+        nextRun: "2099-01-01T12:00:00.000Z",
+      }),
+      expect.objectContaining({
+        payload: expect.objectContaining({ text: "daily", timezone: "Asia/Taipei" }),
+        nextRun: expect.any(String),
+      }),
+    ]),
+  );
+  expect(await list(other)).toEqual([]);
+  for (const { filename } of listed) {
+    await expect(other.execute("cancel", { action: "delete", filename })).rejects.toThrow(
+      /not found/,
+    );
+    await own.execute("cancel", { action: "delete", filename });
+  }
+  expect(await list(own)).toEqual([]);
+  restored.close();
+  const again = boot();
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2100-01-01T00:00:00Z"));
+    expect(again.acceptDueFires()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("replacing a registered schedule file after queue admission cannot start personal work", () => {

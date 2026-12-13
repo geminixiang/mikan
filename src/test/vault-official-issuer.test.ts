@@ -82,11 +82,6 @@ test.skipIf(!binary)(
   async () => {
     const oc = await officialIssuer(binary!);
     try {
-      const configured = await oc.request("/api/oauth/configs/github", "PUT", {
-        clientId: "fixture",
-        clientSecret: randomBytes(32).toString("hex"),
-      });
-      expect(configured.ok).toBe(true);
       const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-login-"));
       onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
       const receipt = await privateReceiptFixture(stateDir);
@@ -112,6 +107,21 @@ test.skipIf(!binary)(
         connectNotices: enrollmentNoticeDelivery([]),
       });
       try {
+        calls.length = 0;
+        const empty = await receipt.loginSlash("one", "");
+        expect(empty).toContain("No local OAuth services are configured");
+        expect(empty).toContain("/pi-login forget <service>");
+        const configured = await oc.request("/api/oauth/configs/github", "PUT", {
+          clientId: "fixture",
+          clientSecret: randomBytes(32).toString("hex"),
+          redirectUri: oc.origin + "/oauth/callback",
+          requestedScopes: ["read:user"],
+        });
+        expect(configured.ok).toBe(true);
+        const usage = await receipt.loginSlash("one", "");
+        expect(usage?.split("\n")[0]).toBe("Configured local OAuth services: github");
+        expect(usage).not.toMatch(/https?:|fixture/);
+        expect(calls).toEqual(Array(2).fill("GET /api/oauth/configs operator"));
         calls.length = 0;
         const link = await receipt.loginSlash("one", "github");
         expect(link?.startsWith("https://mikan.example.com/enroll/")).toBe(true);

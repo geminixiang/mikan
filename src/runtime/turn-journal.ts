@@ -960,6 +960,18 @@ function dueFires({
   schedules,
 }: FireContext & { schedules?: ScheduleFiles }) {
   return {
+    pendingSchedule(id: string) {
+      const due = db
+        .prepare(
+          `SELECT s.due FROM schedule_bindings s JOIN receipts r ON r.work=s.work
+         JOIN sessions i ON i.route=r.route AND i.instance=r.instance
+         WHERE s.id=? AND s.due!='never' AND NOT EXISTS(
+           SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due AND f.phase!='queued'
+         )`,
+        )
+        .get(id)?.due;
+      return typeof due === "string" ? due : undefined;
+    },
     acceptDueFires(source?: Installation) {
       if (isClosed()) return [];
       return transaction(() => {

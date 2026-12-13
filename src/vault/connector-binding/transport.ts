@@ -16,6 +16,7 @@ interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
 
 const deploymentBrand = Symbol("OpenConnector deployment");
 export type ConnectorDeployment = Readonly<{
+  localOAuthServices(): Promise<string[]>;
   enrollment(service: string): Promise<unknown[]>;
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
@@ -518,6 +519,27 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   const githubSmartHttp = await detectGithubGit(endpoint);
   return {
     githubSmartHttp,
+    async localOAuthServices() {
+      const signal = AbortSignal.timeout(10000);
+      const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
+      const configs = await json(reply, "OAuth services", MAX_REPLY_BYTES, signal);
+      if (!Array.isArray(configs)) throw Error("Invalid OAuth services");
+      return configs
+        .flatMap((config: unknown) =>
+          isRecord(config) &&
+          config.configured === true &&
+          isRecord(config.oauthSource) &&
+          config.oauthSource.mode === "local" &&
+          Array.isArray(config.missingFields) &&
+          !config.missingFields.length &&
+          typeof config.service === "string" &&
+          !config.service.includes(options.adminToken) &&
+          /^[a-zA-Z0-9_-]{1,256}$/.test(config.service)
+            ? [config.service]
+            : [],
+        )
+        .toSorted();
+    },
     async enrollment(service: string) {
       if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) throw Error("Invalid provider name");
       const signal = AbortSignal.timeout(10000);
@@ -724,6 +746,7 @@ export async function prepareOpenConnector(
   const runtime = await startDeployment(options);
   const deployment: ConnectorDeployment = Object.freeze({
     [deploymentBrand]: true as const,
+    localOAuthServices: runtime.localOAuthServices,
     enrollment: runtime.enrollment,
     githubSmartHttp: runtime.githubSmartHttp,
   });
