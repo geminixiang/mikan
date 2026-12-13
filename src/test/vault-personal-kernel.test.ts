@@ -17,7 +17,11 @@ import {
   fauxText,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { admittedOwnerWork, personalActionKernel, privateReceiptSelections } from "../runtime/live-receipts.js";
+import {
+  admittedOwnerWork,
+  personalActionKernel,
+  privateReceiptSelections,
+} from "../runtime/live-receipts.js";
 import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
@@ -535,6 +539,19 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   expect(f.nonTokenDeletes).toEqual([]);
   await call(a, "shared");
   expect(f.oc.dispatches).toEqual(["alice", "bob", "alice"]);
+  await f.close();
+  const next = await fixture(undefined, undefined, undefined, {
+    stateDir: f.stateDir,
+    signingKey: Buffer.alloc(32, 7),
+    accounts: f.accounts,
+  });
+  next.overlapAliases();
+  const reopened = await next.openMcp();
+  expect(reopened).toBeDefined();
+  await call(reopened!, "shared");
+  expect(next.oc.dispatches).toEqual(["alice"]);
+  expect(await next.openMcp(await next.anotherOwner())).toBeUndefined();
+  expect(next.retirements).toEqual([]);
 });
 
 test("owner MCP is journaled for the original work and forget retires an already open client", async () => {

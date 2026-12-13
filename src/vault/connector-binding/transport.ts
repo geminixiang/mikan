@@ -76,7 +76,7 @@ export type ConnectorDeployment = Readonly<{
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
   fence: AbortSignal;
-  retire(connection: StoredConnection): Promise<void>;
+  retire(connection: StoredConnection): Promise<boolean>;
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
@@ -828,8 +828,6 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         )
           throw Error("Connection retirement unconfirmed");
         return true;
-      }).then((retired) => {
-        if (!retired) throw Error("Ambiguous connection retirement");
       }),
     fence: fence.signal,
     checkAuthentication: (signal?: AbortSignal) =>

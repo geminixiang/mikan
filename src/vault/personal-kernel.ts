@@ -472,8 +472,10 @@ async function retireFamily(
   if (!record || !service) throw Error("Unverified connection retirement");
   const c: unknown = JSON.parse(record.body);
   if (!Value.Check(connectionSchema, c)) throw Error("Invalid connection retirement");
-  await deployment.retire({ id: c[0], alias: c[1], scope: c[2], principal: c[3], service });
+  if (!(await deployment.retire({ id: c[0], alias: c[1], scope: c[2], principal: c[3], service })))
+    return false;
   store.db.prepare("DELETE FROM families WHERE version=? AND phase='retiring'").run(record.version);
+  return true;
 }
 function mountReceipts(kernel: Kernel) {
   const {
@@ -600,7 +602,8 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
       );
       db.exec("COMMIT");
       await invalidate(leases, scope, family.family);
-      await retireFamily(kernel.store, kernel.deployment, scope, family.family);
+      if (!(await retireFamily(kernel.store, kernel.deployment, scope, family.family)))
+        throw Error("Ambiguous connection retirement");
       db.exec("BEGIN IMMEDIATE");
       const g = db
         .prepare("SELECT version FROM generations WHERE scope=? AND family=?")
