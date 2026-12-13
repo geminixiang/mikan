@@ -62,7 +62,7 @@ Version 2.0 mounts the packaged OCI helper from the host read-only, verifies its
 
 ## 4. Start and re-link
 
-Install the approved 2.0 build and start with the reviewed service configuration. If using personal accounts, configure `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, and a public `LINK_URL` on the host. If personal accounts are unavailable, `/login` says so.
+Install the approved 2.0 build and start with the reviewed service configuration. If using personal accounts, configure `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, and a public `LINK_URL` on the host. Follow the [trusted observer and supervisor setup](/issuer-startup/) before enabling personal accounts. It includes the pm2 ecosystem, systemd unit, and the `mikan doctor` check for this boot. If personal accounts are unavailable, `/login` says so.
 
 Old personal logins and ad-hoc environment keys are not imported into the personal vault. Everyone who needs linked access must run `/login` again **in their DM**. Login links are short-lived, single-use, and personal. Never open someone else's link. After connecting, check the DM confirmation for the provider account if the provider reported it.
 

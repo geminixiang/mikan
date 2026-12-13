@@ -42,6 +42,22 @@ try {
     encoding: "utf8",
   }).trim();
   const packageDir = join(globalRoot, "@geminixiang", "mikan");
+  const supervisorGuide = readFileSync(join(packageDir, "docs/testing/issuer-startup.md"), "utf8");
+  for (const instruction of [
+    "/etc/mikan/observe-issuer",
+    "pm2 start /etc/mikan/ecosystem.config.cjs",
+    "[Unit]",
+    "[Service]",
+    "ExecStart=/bin/bash",
+    "[Install]",
+    "systemctl restart mikan",
+    "verified at daemon preflight",
+  ]) {
+    if (!supervisorGuide.includes(instruction))
+      throw Error(`Installed issuer guide lacks: ${instruction}`);
+  }
+  if (!readFileSync(join(packageDir, runbook), "utf8").includes("(issuer-startup.md)"))
+    throw Error("Installed recovery guide must link to the packaged supervisor setup");
   if (process.platform !== "win32") {
     const home = join(tempDir, "trial-home"),
       vault = join(home, ".mikan", "personal-vault");
@@ -78,13 +94,7 @@ try {
       [wrapper, observer, process.execPath, join(packageDir, "dist/main.js"), "doctor"],
       { env, encoding: "utf8" },
     );
-    if (
-      !result.includes("not verified") ||
-      !readFileSync(join(packageDir, "docs/testing/issuer-startup.md"), "utf8").includes(
-        "ExecStart=",
-      )
-    )
-      throw Error("Fresh installation misreports readiness or lacks supervisor instructions");
+    if (!result.includes("not verified")) throw Error("Fresh installation misreports readiness");
   }
   const packageJson = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
   for (const dependency of ["agentic-sandbox-client", "@kubernetes/client-node"]) {
