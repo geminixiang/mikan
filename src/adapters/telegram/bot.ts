@@ -53,6 +53,15 @@ function confirmedMessageId(chatId: number, sent: Pick<Message, "chat" | "messag
   return sent.message_id;
 }
 
+function isPrivateReplyReceipt(sent: Message, chatId: number, topic: number | undefined) {
+  return (
+    sent?.chat?.id === chatId &&
+    Number.isSafeInteger(sent.message_id) &&
+    sent.message_id > 0 &&
+    (topic === undefined || sent.message_thread_id === topic)
+  );
+}
+
 function fromNativeHuman(msg: Message) {
   return (
     msg.from?.is_bot === false &&
@@ -167,12 +176,7 @@ export class TelegramMessagingBot implements MessagingBot {
             ...(topic !== undefined ? { message_thread_id: topic } : {}),
             reply_parameters: { message_id: Number(occurrence) },
           });
-          if (
-            sent?.chat &&
-            String(sent.chat.id) === String(chat.id) &&
-            Number.isSafeInteger(sent.message_id) &&
-            (topic === undefined || sent.message_thread_id === topic)
-          )
+          if (isPrivateReplyReceipt(sent, chat.id, topic))
             confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       };
@@ -436,11 +440,7 @@ export class TelegramMessagingBot implements MessagingBot {
         reply: async (text, confirm) => {
           signal.throwIfAborted();
           const sent = await this.client.api.sendMessage(chatId, text, target);
-          if (
-            sent?.chat &&
-            String(sent.chat.id) === String(chatId) &&
-            Number.isSafeInteger(sent.message_id)
-          )
+          if (isPrivateReplyReceipt(sent, Number(chatId), topic))
             confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       },
@@ -689,11 +689,7 @@ export class TelegramMessagingBot implements MessagingBot {
           const sent = await this.client.api.sendMessage(channel, text, {
             reply_parameters: { message_id: msg.message_id },
           });
-          if (
-            sent?.chat &&
-            String(sent.chat.id) === String(channel) &&
-            Number.isSafeInteger(sent.message_id)
-          )
+          if (isPrivateReplyReceipt(sent, Number(channel), undefined))
             confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
         },
       },

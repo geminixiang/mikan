@@ -333,6 +333,63 @@ describe("TelegramMessagingBot verified intake", () => {
     }
   });
 
+  test.each([
+    ["wrong chat", 7, 456, 7, 35, false],
+    ["wrong topic", 7, 123, 8, 35, false],
+    ["missing topic", 7, 123, undefined, 35, false],
+    ["missing ID", 7, 123, 7, undefined, false],
+    ["zero ID", 7, 123, 7, 0, false],
+    ["negative ID", 7, 123, 7, -1, false],
+    ["unsafe ID", 7, 123, 7, 2 ** 53, false],
+    ["matching topic", 7, 123, 7, 35, true],
+    ["no topic", undefined, 123, undefined, 35, true],
+    ["no requested topic", undefined, 123, 8, 35, true],
+  ] as const)("private reply receipt: %s", async (_, topic, chat, returnedTopic, id, valid) => {
+    const send = vi.fn().mockResolvedValue({
+      chat: privateChat(chat),
+      message_thread_id: returnedTopic,
+      message_id: id,
+    });
+    const live = vi.fn(),
+      recovered = vi.fn();
+    const { bot, client } = await startBot(
+      makeHandler(),
+      createWorkspace({ root: workingDir, stateDir: workingDir }),
+      {
+        sendMessage: send,
+        getChat: vi.fn().mockResolvedValue(privateChat(123)),
+      },
+      {
+        observed: () => {},
+        connect: async (source) => {
+          const dest = await source.recovery!.locate("123", topic ? `topic-${topic}` : null, "100");
+          await dest!.reply("notice", recovered);
+          source.install(async (actual) => source.delivery(actual)!.reply("notice", live));
+        },
+      },
+    );
+    try {
+      await client.deliverMessage(
+        makeMessage(topic ? { is_topic_message: true, message_thread_id: topic } : {}),
+      );
+      expect(send).toHaveBeenCalledTimes(2);
+      for (const [destination, text, options] of send.mock.calls) {
+        expect([String(destination), text, options]).toEqual([
+          "123",
+          "notice",
+          {
+            ...(topic ? { message_thread_id: topic } : {}),
+            reply_parameters: { message_id: 100 },
+          },
+        ]);
+      }
+      for (const confirm of [live, recovered])
+        expect(confirm.mock.calls).toEqual(valid ? [[{ channel: "123", message: "35" }]] : []);
+    } finally {
+      await bot.stop();
+    }
+  });
+
   async function admitted(message: Message) {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
