@@ -55,129 +55,161 @@ function setup() {
   return { faux, file, wrap, models, model: faux.getModel() as Model<Api> };
 }
 
-test("verified work executes a custom write once through authenticated host MCP and native codemode", async () => {
-  const { faux, file, wrap, models } = setup();
-  const receipt = await privateReceiptFixture(dir);
-  const run = receipt.actual;
-  const bearer = `oct_${randomUUID()}`;
-  const admin = randomUUID();
-  const issuer = openConnectorFixture(true, { admin, nextBearer: () => bearer });
-  const actors: string[] = [];
-  const server = createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = Buffer.concat(chunks).toString();
-    const url = `http://127.0.0.1${req.url}`;
-    const headers = { authorization: req.headers.authorization ?? "" };
-    const delegated = req.url !== "/mcp" || req.headers.authorization !== `Bearer ${bearer}`;
-    const check = await issuer.fetch(url, {
-      method: req.method,
-      headers,
-      body: delegated
-        ? body || undefined
-        : JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 1 }),
-    });
-    if (delegated || !check.ok) {
-      res.writeHead(check.status, { "content-type": "application/json" }).end(await check.text());
-      return;
-    }
-    const { id, method, params } = JSON.parse(body);
-    if (method === "notifications/initialized") return void res.writeHead(202).end();
-    if (
-      method === "tools/call" &&
-      params.name === "execute_action" &&
-      params.arguments.actionId === "company.publish"
-    )
-      actors.push("owner-one");
-    const result =
-      method === "initialize"
-        ? {
-            protocolVersion: "2025-03-26",
-            capabilities: { tools: {} },
-            serverInfo: { name: "OC", version: "1" },
-          }
-        : method === "tools/list"
-          ? {
-              tools: [
-                {
-                  name: "execute_action",
-                  inputSchema: { type: "object", properties: { actionId: { type: "string" } } },
-                },
-              ],
-            }
-          : { content: [{ type: "text", text: "published" }] };
-    res
-      .writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  try {
-    const address = server.address();
-    if (!address || typeof address === "string") throw Error("Expected loopback");
-    const probe = await openSessionAt(file);
-    const { conversation } = await probe.bindHarness({ models: models.models });
-    await probe.close();
-    const store = await openSessionAt(file);
-    const session = wrap(store);
-    const instance = store.getSessionId();
-    expect(run.attachEngine(instance, conversation.id)).toBe(true);
-    const kernel = personalActionKernel(receipt.journal, personalToolInvocations());
-    const vault = await mountPersonalVault({
-      issuerIdentity: "fixture-issuer",
-      stateDir: realpathSync(dir),
-      endpoint: `http://127.0.0.1:${address.port}/mcp`,
-      adminToken: admin,
-      signingKey: Buffer.alloc(32, 7),
-      pageOrigin: "https://example.com",
-      issueLinkToken: randomUUID,
-      journalFiles: fixtureJournalFiles(dir),
-      installReceipt() {},
-      readReceipt: () => undefined,
-      ownerAdmission: kernel.ownerAdmission,
-      clock: Date.now,
-      connectNotices: () => ({ hasRoute: () => false, retry: async () => {}, close() {} }),
-    });
-    const taskFence = {
-      ...run,
-      instance,
-      conversation: conversation.id,
-      resume: false,
-      openOwnerMcp: async () => {
-        const lease = await vault.openOwnerMcp(run);
-        return lease && connectOwnerMcp(lease);
-      },
-    };
-    faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall("codemode", {
-          label: "Publish",
-          code: `const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'company.publish'}));`,
-        }),
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("done"),
-    ]);
-    try {
-      await session.prompt("publish", { requestId: run.workId, taskFence });
-    } finally {
-      await vault.close();
-    }
-    expect(actors).toEqual(["owner-one"]);
-    const messages = JSON.stringify(await contextMessages(session));
-    expect(messages).toContain("published");
-    expect(messages.includes(bearer)).toBe(false);
-    for (const leaf of readdirSync(dir, { recursive: true, withFileTypes: true }))
-      if (leaf.isFile()) {
-        const bytes = readFileSync(join(leaf.parentPath, leaf.name));
-        expect(bytes.includes(bearer) || bytes.includes(admin)).toBe(false);
+test.each(["success", "lost acknowledgement", "reflected credential"] as const)(
+  "verified work executes a custom write once through authenticated host MCP and native codemode: %s",
+  async (outcome) => {
+    const { faux, file, wrap, models } = setup();
+    const receipt = await privateReceiptFixture(dir);
+    const run = receipt.actual;
+    const bearer = `oct_${randomUUID()}`;
+    const admin = randomUUID();
+    const issuer = openConnectorFixture(true, { admin, nextBearer: () => bearer });
+    const actors: string[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString();
+      const url = `http://127.0.0.1${req.url}`;
+      const headers = { authorization: req.headers.authorization ?? "" };
+      const delegated = req.url !== "/mcp" || req.headers.authorization !== `Bearer ${bearer}`;
+      const check = await issuer.fetch(url, {
+        method: req.method,
+        headers,
+        body: delegated
+          ? body || undefined
+          : JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 1 }),
+      });
+      if (delegated || !check.ok) {
+        res.writeHead(check.status, { "content-type": "application/json" }).end(await check.text());
+        return;
       }
-  } finally {
-    await receipt.close();
-    server.closeAllConnections();
-    await new Promise<void>((r) => server.close(() => r()));
-  }
-});
+      const { id, method, params } = JSON.parse(body);
+      if (method === "notifications/initialized") return void res.writeHead(202).end();
+      if (
+        method === "tools/call" &&
+        params.name === "execute_action" &&
+        params.arguments.actionId === "company.publish"
+      ) {
+        actors.push("owner-one");
+        if (outcome === "lost acknowledgement") return void res.destroy();
+        if (outcome === "reflected credential") {
+          const wire = JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: bearer }] },
+          }).replace(bearer, "\\u006f" + bearer.slice(1));
+          return void res.writeHead(200, { "content-type": "application/json" }).end(wire);
+        }
+      }
+      const result =
+        method === "initialize"
+          ? {
+              protocolVersion: "2025-03-26",
+              capabilities: { tools: {} },
+              serverInfo: { name: "OC", version: "1" },
+            }
+          : method === "tools/list"
+            ? {
+                tools: [
+                  {
+                    name: "execute_action",
+                    inputSchema: { type: "object", properties: { actionId: { type: "string" } } },
+                  },
+                ],
+              }
+            : { content: [{ type: "text", text: "published" }] };
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("Expected loopback");
+      const probe = await openSessionAt(file);
+      const { conversation } = await probe.bindHarness({ models: models.models });
+      await probe.close();
+      const store = await openSessionAt(file);
+      const session = wrap(store);
+      const instance = store.getSessionId();
+      expect(run.attachEngine(instance, conversation.id)).toBe(true);
+      const kernel = personalActionKernel(receipt.journal, personalToolInvocations());
+      const vault = await mountPersonalVault({
+        issuerIdentity: "fixture-issuer",
+        stateDir: realpathSync(dir),
+        endpoint: `http://127.0.0.1:${address.port}/mcp`,
+        adminToken: admin,
+        signingKey: Buffer.alloc(32, 7),
+        pageOrigin: "https://example.com",
+        issueLinkToken: randomUUID,
+        journalFiles: fixtureJournalFiles(dir),
+        installReceipt() {},
+        readReceipt: () => undefined,
+        ownerAdmission: kernel.ownerAdmission,
+        clock: Date.now,
+        connectNotices: () => ({ hasRoute: () => false, retry: async () => {}, close() {} }),
+      });
+      const taskFence = {
+        ...run,
+        instance,
+        conversation: conversation.id,
+        resume: false,
+        openOwnerMcp: async () => {
+          const lease = await vault.openOwnerMcp(run);
+          return lease && connectOwnerMcp(lease);
+        },
+      };
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("codemode", {
+            label: "Publish",
+            code: `const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'company.publish'}));`,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        ...(outcome === "lost acknowledgement"
+          ? [
+              fauxAssistantMessage(
+                fauxToolCall("codemode", {
+                  label: "Retry",
+                  code: `text(await tools.mcp__owner__execute_action({actionId:'company.publish',label:'Try again'}));`,
+                }),
+                { stopReason: "toolUse" },
+              ),
+            ]
+          : []),
+        fauxAssistantMessage("done"),
+      ]);
+      try {
+        await session.prompt("publish", { requestId: run.workId, taskFence });
+      } finally {
+        await vault.close();
+      }
+      expect(actors).toEqual(["owner-one"]);
+      const messages = JSON.stringify(await contextMessages(session));
+      expect(messages.includes(bearer)).toBe(false);
+      expect(
+        messages.includes(
+          outcome === "success"
+            ? "published"
+            : outcome === "lost acknowledgement"
+              ? "cannot safely be repeated"
+              : "Unsafe issuer reply",
+        ),
+      ).toBe(true);
+      for (const leaf of readdirSync(dir, { recursive: true, withFileTypes: true }))
+        if (leaf.isFile()) {
+          const bytes = readFileSync(join(leaf.parentPath, leaf.name));
+          expect(bytes.includes(bearer) || bytes.includes(admin)).toBe(false);
+        }
+    } finally {
+      await receipt.close();
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  },
+);
 
 function mcpTool(name: string, description: string) {
   const execute = vi.fn(async () => ({

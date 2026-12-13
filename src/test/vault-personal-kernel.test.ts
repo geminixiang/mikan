@@ -489,6 +489,30 @@ test("owner MCP is journaled for the original work and forget retires an already
   ).rejects.toThrow();
 });
 
+test.each(["inspection", "late mint"] as const)(
+  "forget waits for owner MCP %s and drains every bearer before removing one connection",
+  async (phase) => {
+    const f = await fixture(undefined, undefined, {
+      realEffects: true,
+      hooks: personalToolInvocations(),
+      claims: [],
+    });
+    await f.enroll();
+    const live = await f.openMcp();
+    expect(live).toBeDefined();
+    const hold = phase === "inspection" ? f.holdSelection() : f.holdMint(false);
+    const pending = f.openMcp();
+    await hold.entered;
+    const forget = f.forget();
+    hold.release();
+    const [retired, late] = await Promise.all([forget, pending]);
+    expect(retired).toContain("disconnected");
+    expect(late).toBeUndefined();
+    expect(await f.tokenIds()).toEqual([]);
+    expect(f.retirements).toHaveLength(1);
+  },
+);
+
 test("review public: Vault shutdown drains a public mint accepted before close", async () => {
   const f = await fixture();
   const h = f.holdMint(false);

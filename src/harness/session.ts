@@ -53,6 +53,7 @@ import type {
 
 import * as log from "../log.js";
 import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
+import { withoutLabel } from "./tools/host-fn-tool.js";
 import { mcpServerNamespace } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
@@ -119,6 +120,18 @@ function followFrom(view: ConversationView): FollowedView {
 
 function liveState(view: ConversationView): LiveState {
   return (view.docs["pi.live"] ?? {}) as LiveState;
+}
+
+// Progress labels and the order of JSON keys are not upstream effects. Keep
+// native task IDs; a new task cannot repeat an unacknowledged identical call.
+function ownerCallIdentity(name: string, args: unknown) {
+  return JSON.stringify([name, withoutLabel(args)], (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : value,
+  );
 }
 
 export class MikanAgentSession {
@@ -275,7 +288,11 @@ export class MikanAgentSession {
       if (this.runAborted) return;
       const tools = options?.tools ?? this.options.tools;
       const fence = options?.taskFence;
-      const bind = (tool: ToolRegistration, claim: typeof fence): ToolRegistration => ({
+      const bind = (
+        tool: ToolRegistration,
+        claim: typeof fence,
+        ownerMcp = false,
+      ): ToolRegistration => ({
         ...tool,
         execute: async (...args: Parameters<typeof tool.execute>) => {
           const current = () => acceptingTools && !this.runAborted;
@@ -290,7 +307,11 @@ export class MikanAgentSession {
           )
             throw new Error("Tool invocation is not owned by current work");
           const digest = createHash("sha256")
-            .update(JSON.stringify([tool.name, args[0]]))
+            .update(
+              ownerMcp
+                ? ownerCallIdentity(tool.name, args[0])
+                : JSON.stringify([tool.name, args[0]]),
+            )
             .digest("hex");
           if (claim.claim(api.taskId, digest) !== "claimed")
             throw new Error(
@@ -306,7 +327,7 @@ export class MikanAgentSession {
       for (const tool of fence?.personalTools ?? []) bound.push(bind(tool, undefined));
       const owner = await this.ownerServer(options, bound);
       retireOwner = owner?.close;
-      if (owner) bound.push(...owner.tools.map((tool) => bind(tool, fence)));
+      if (owner) bound.push(...owner.tools.map((tool) => bind(tool, fence, true)));
       await this.installRunTools(attached, bound);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);

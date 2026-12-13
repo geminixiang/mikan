@@ -162,6 +162,15 @@ function connectorEndpoint(options: ConnectorEndpoint) {
   return {
     url: url.href,
     admin,
+    safeOwnerReply(bytes: Buffer, bearer: string) {
+      // Inspect the JSON/SSE wire before Pi can parse, spill, or persist it.
+      const text = bytes
+        .toString()
+        .replace(/\\u([0-9a-f]{4})/gi, (_match, digits: string) =>
+          String.fromCharCode(parseInt(digits, 16)),
+        );
+      return !text.includes(bearer) && !text.includes(adminToken);
+    },
     metadata(actionId: string, token: string, signal: AbortSignal) {
       return request(
         new URL(`/v1/actions/${encodeURIComponent(actionId)}`, origin),
@@ -547,7 +556,7 @@ function ownerPost(endpoint: Endpoint, token: string) {
       throw Error("Owner MCP request failed");
     }
     const bytes = await boundedBytes(response, MAX_REPLY_BYTES, signal);
-    if (bytes.includes(token)) throw Error("Unsafe issuer reply");
+    if (!endpoint.safeOwnerReply(bytes, token)) throw Error("Unsafe issuer reply");
     const sse = response.headers.get("content-type")?.startsWith("text/event-stream");
     return new Response(bytes.byteLength ? new Uint8Array(bytes) : null, {
       status: response.status,
@@ -862,11 +871,13 @@ export async function bindOwnerMcp(
 ) {
   const runtime = deployments.get(deployment);
   if (!runtime || !current()) return;
-  const eligible = async (signal: AbortSignal) => {
+  const eligible = async (signal?: AbortSignal) => {
     const inventory = await runtime.beforeDispatch(signal);
     return current() && confirmed(inventory.filter((r) => r.scope === scope).map((r) => r.id));
   };
-  if (!(await eligible(stop))) return;
+  // Drain initial inspection on retirement rather than surfacing an aborted
+  // pre-mint lookup as an unconfirmed revoke to /forget.
+  if (!(await eligible()) || !current()) return;
   const token = await runtime.mint({ ownerMcp: true }, scope);
   if (!current()) {
     await token.revoke();
