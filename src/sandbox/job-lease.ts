@@ -73,13 +73,12 @@ export function jobLease({
         finished,
         async signal(action: "stop", caller?: object) {
           if (action !== "stop" || settled || closed || arguments.length > 2)
-            throw new Error("Job signal refuses a stale or foreign launch");
+            throw new Error("Unknown job handle");
           const allowed =
             arguments.length === 1
               ? await authorized()
               : caller && (await verifyStop?.(caller))?.();
-          if (!allowed || settled || closed)
-            throw new Error("Job signal refuses a stale or foreign launch");
+          if (!allowed || settled || closed) throw new Error("Unknown job handle");
           await engine(["kill", instance]);
         },
       });

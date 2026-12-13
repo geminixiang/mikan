@@ -153,6 +153,7 @@ function registeredWorkTools(
       },
     });
   }
+  const jobKey = (ref: string) => `${work.anchor.sessionInstanceId}:${ref}`;
   const tools = [
     tool("schedule_periodic", ["text", "cron", "timezone"], async ({ text, cron, timezone }) => {
       if (!work.registerPeriodic({ text: text!, cron: cron!, timezone: timezone! }))
@@ -188,12 +189,13 @@ function registeredWorkTools(
           }).lease.startJob(command!),
         );
         const ref = randomBytes(18).toString("base64url");
-        handles.set(ref, handle);
-        void handle.finished.then(() => handles.delete(ref));
+        const key = jobKey(ref);
+        handles.set(key, handle);
+        void handle.finished.then(() => handles.delete(key));
         return ref;
       }),
       tool("stop_job", ["handle"], async ({ handle }) => {
-        const job = handles.get(handle!);
+        const job = handles.get(jobKey(handle!));
         if (!job) throw new Error("Unknown job handle");
         await job.signal("stop", run);
         return "Stop requested";

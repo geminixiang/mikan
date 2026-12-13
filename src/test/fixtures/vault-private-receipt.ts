@@ -16,21 +16,30 @@ import { connectOfficeRecords } from "../../office/scope.js";
 import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
+interface ReceiptFixtureOptions {
+  firstSequence?: number;
+  peer?: (channel: string) => string | Promise<string>;
+  installation?: string;
+  office?: string;
+  journal?: ReturnType<typeof startTurnJournal>;
+}
+
 export async function privateReceiptFixture(
   dir: string,
   text = "probe",
   {
     firstSequence = 0,
+    installation = "acme",
+    office,
+    journal: sharedJournal,
     peer = (channel: string) => (channel.toLowerCase() === "dm-two" ? "two" : "one"),
-  } = {},
+  }: ReceiptFixtureOptions = {},
 ) {
-  const journal = startTurnJournal(
-    join(dir, "receipt.sqlite"),
-    connectOfficeRecords,
-    undefined,
-    undefined,
-    { connectSchedules: registeredScheduleFiles(dir, "acme", ["dm-one"]) },
-  );
+  const journal =
+    sharedJournal ??
+    startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords, undefined, undefined, {
+      connectSchedules: registeredScheduleFiles(dir, installation, [office ?? "dm-one"]),
+    });
   const postedButtons: string[] = [];
   const messages: { channel: string; text: string | undefined }[] = [];
   let slash!: (args: SlackSocketEventArgs) => unknown;
@@ -53,13 +62,13 @@ export async function privateReceiptFixture(
     current: () => true,
     slash: { claim: () => true, ordinary: async () => {} },
     web: {
-      auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+      auth: { test: async () => ({ ok: true, team_id: installation, user_id: "bot" }) },
       users: {
         info: async ({ user }: { user: string }) => ({
           ok: true,
           user: {
             id: user === "two" ? "two" : "one",
-            team_id: "acme",
+            team_id: installation,
             is_bot: false,
             is_app_user: false,
           },
@@ -71,7 +80,7 @@ export async function privateReceiptFixture(
           channel: {
             id: channel,
             is_im: true,
-            user: peer(channel),
+            user: await peer(channel),
           },
         }),
       },
@@ -121,11 +130,11 @@ export async function privateReceiptFixture(
   async function another(user: "one" | "two" = "one") {
     await deliver({
       ack: async () => {},
-      body: { team_id: "acme" },
+      body: { team_id: installation },
       event: {
         type: "message",
         channel_type: "im",
-        channel: `dm-${user}`,
+        channel: office ?? `dm-${user}`,
         user,
         ts: `100.${++sequence}`,
         text,
@@ -142,7 +151,7 @@ export async function privateReceiptFixture(
   }
   onTestFinished(async () => {
     await close();
-    journal.close();
+    if (!sharedJournal) journal.close();
   });
   async function restart() {
     journal.close();
@@ -258,7 +267,7 @@ export async function privateReceiptFixture(
         text: args,
         user_id: user,
         channel_id: `DM-${user}`,
-        team_id: "acme",
+        team_id: installation,
         trigger_id: `trigger-${sequence}`,
       },
     });

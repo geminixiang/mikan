@@ -8,13 +8,17 @@ import { jobLease } from "../sandbox/job-lease.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { runTestTool } from "./tool-api.js";
 
-test.each(["exited", "session replaced", "restart unknown"])(
+test.each(["exited", "session replaced", "restart unknown", "kill failed"])(
   "the original handle only controls a running job from a current turn in the same DM: %s",
   async (end) => {
     const dir = mkdtempSync(join(tmpdir(), "mikan-job-control-"));
-    let reassigned = false;
+    let reassigned = false,
+      beforePeerReply: (() => Promise<void>) | undefined;
     const f = await privateReceiptFixture(dir, "probe", {
-      peer: (channel) => (reassigned || channel === "dm-two" ? "two" : "one"),
+      peer: async (channel) => {
+        await beforePeerReply?.();
+        return reassigned || channel === "dm-two" ? "two" : "one";
+      },
     });
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     let exit!: (output: { stdout: string }) => void;
@@ -23,9 +27,11 @@ test.each(["exited", "session replaced", "restart unknown"])(
       exited = new Promise<{ stdout: string }>((resolve) => {
         exit = resolve;
       });
-    const engine = vi.fn(async ([op]: readonly string[]) =>
-      op === "wait" ? exited : { stdout: "" },
-    );
+    const killError = new Error("Fixture engine could not signal the job");
+    const engine = vi.fn(async ([op]: readonly string[]) => {
+      if (op === "kill" && end === "kill failed") throw killError;
+      return op === "wait" ? exited : { stdout: "" };
+    });
     let run = f.actual,
       step = 0,
       instance = "first-engine";
@@ -80,6 +86,35 @@ test.each(["exited", "session replaced", "restart unknown"])(
       if (failure) throw failure;
     }
     const stop = () => invoke("stop_job", { handle });
+    const denials: string[][] = [];
+    async function compareForeignScopes(firstSequence: number) {
+      async function compare() {
+        const pair: string[] = [];
+        for (const ref of [handle, "x".repeat(24)]) {
+          try {
+            pair.push(await invoke("stop_job", { handle: ref }));
+          } catch (error) {
+            pair.push(String(error));
+          }
+        }
+        denials.push(pair);
+      }
+      await turn("two", compare);
+      for (const route of [{ installation: "acme-other" }, { office: "dm-one-alt" }]) {
+        const side = await privateReceiptFixture(dir, "side", {
+          ...route,
+          journal: f.journal,
+          firstSequence,
+        });
+        await side.close(async (_text, current) => {
+          run = current;
+          current.attachEngine(instance, 1);
+          await compare();
+          return "done";
+        });
+      }
+    }
+    if (end === "exited") await compareForeignScopes(60);
     await turn("one", async () => {
       conversation = 2;
       try {
@@ -98,13 +133,34 @@ test.each(["exited", "session replaced", "restart unknown"])(
     await turn("one", async () => {
       reassigned = true;
       try {
-        await expect(stop()).rejects.toThrow();
+        await expect(stop()).rejects.toThrow(/^Unknown job handle$/);
       } finally {
         reassigned = false;
       }
     });
     if (end === "session replaced") {
-      f.journal.retireEngine(instance);
+      await turn("one", async () => {
+        let entered!: () => void, release!: () => void;
+        const waiting = new Promise<void>((r) => {
+          entered = r;
+        });
+        const gate = new Promise<void>((r) => {
+          release = r;
+        });
+        beforePeerReply = () => {
+          entered();
+          return gate;
+        };
+        const stopping = stop();
+        try {
+          await waiting;
+          f.journal.retireEngine(instance);
+        } finally {
+          beforePeerReply = undefined;
+          release();
+        }
+        await expect(stopping).rejects.toThrow(/^Unknown job handle$/);
+      });
       instance = "replacement";
     }
     if (end === "restart unknown") {
@@ -128,10 +184,11 @@ test.each(["exited", "session replaced", "restart unknown"])(
     } else
       await turn("one", async () => {
         if (end === "exited") expect(await stop()).toBe("Stop requested");
+        else if (end === "kill failed") await expect(stop()).rejects.toBe(killError);
         else await expect(stop()).rejects.toThrow();
       });
     const kills = () => engine.mock.calls.filter(([[op]]) => op === "kill");
-    const expected = end === "exited" ? [[["kill", id]]] : [];
+    const expected = end === "exited" || end === "kill failed" ? [[["kill", id]]] : [];
     expect(kills()).toEqual(expected);
     expect(engine).not.toHaveBeenCalledWith(["rm", "-f", id]);
     const db = new DatabaseSync(join(dir, "receipt.sqlite"), { readOnly: true });
@@ -142,6 +199,10 @@ test.each(["exited", "session replaced", "restart unknown"])(
     await vi.waitFor(() => expect(engine).toHaveBeenCalledWith(["rm", "-f", id]));
     if (end === "exited") {
       expect(JSON.parse(String(recorded()))).toEqual({ status: "exited", exitCode: 137 });
+      await compareForeignScopes(80);
+      expect(denials).toEqual(
+        Array.from({ length: 6 }, () => ["Error: Unknown job handle", "Error: Unknown job handle"]),
+      );
       await turn("one", async () => {
         await expect(stop()).rejects.toThrow("Unknown job handle");
       });
