@@ -33,25 +33,9 @@ The published `mikan-sandbox` image is a tool runtime, not a standalone mikan se
 
 <Steps>
 
-1. Install mikan and PM2:
+1. Complete the [quickstart](/quickstart/) as the PM2 user, then stop the foreground bot. Do not repeat onboarding or run two copies on the same app.
 
-   ```bash
-   npm i -g @geminixiang/mikan pm2
-   ```
-
-2. Run the setup as the user PM2 runs under. It asks for the chat platform's tokens, the LLM
-   provider, and the sandbox image, then writes `~/.mikan/settings.json`, the secrets file
-   `~/.mikan/mikan.env` (mode `0600`), and the PM2 file `~/.mikan/ecosystem.config.cjs`:
-
-   ```bash
-   mikan onboard
-   ```
-
-   Every secret lives in `~/.mikan/mikan.env`, which the ecosystem file loads at start; never put
-   secrets in the ecosystem file or PM2's own environment. To add a platform or variable later, edit
-   that file; `mikan env` lists every variable and what is currently set. An existing
-   `~/.mikan/ecosystem.config.cjs` is kept as it is.
-
+2. Install PM2 with `npm install -g pm2`. The generated `~/.mikan/ecosystem.config.cjs` loads `~/.mikan/mikan.env` at startup. Keep secrets out of the ecosystem file.
 3. Start and persist the process:
 
    ```bash

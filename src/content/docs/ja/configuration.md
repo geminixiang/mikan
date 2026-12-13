@@ -9,7 +9,7 @@ description: 起動、グローバルおよび会話設定、プラットフォ�
 
 ```bash
 mikan onboard
-mikan --sandbox=oci
+mikan --env-file ~/.mikan/mikan.env --sandbox=oci
 ```
 
 State と workspace のルートは daemon ユーザーが所有し、group や other に書き込みを許可しないでください。

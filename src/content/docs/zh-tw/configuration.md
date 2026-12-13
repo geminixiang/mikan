@@ -9,7 +9,7 @@ mikan 在正常啟動前需要全域設定檔。請先建立並檢查一次，�
 
 ```bash
 mikan onboard
-mikan --sandbox=oci
+mikan --env-file ~/.mikan/mikan.env --sandbox=oci
 ```
 
 state 目錄和 workspace 根目錄必須由 daemon 使用者擁有，且不得讓群組或其他使用者寫入。

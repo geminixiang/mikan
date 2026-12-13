@@ -33,24 +33,9 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 
 <Steps>
 
-1. mikan と PM2 をインストールします：
+1. PM2 のユーザーで[クイックスタート](/ja/quickstart/)を完了し、フォアグラウンドのプロセスを停止します。再設定は不要です。
 
-   ```bash
-   npm i -g @geminixiang/mikan pm2
-   ```
-
-2. PM2 が実行するユーザーで setup を実行します。chat platform の tokens、LLM provider、sandbox
-   image を尋ね、`~/.mikan/settings.json`、secrets file `~/.mikan/mikan.env`（mode `0600`）、
-   PM2 の設定 file `~/.mikan/ecosystem.config.cjs` を書き込みます：
-
-   ```bash
-   mikan onboard
-   ```
-
-   secrets はすべて `~/.mikan/mikan.env` に置かれ、ecosystem file が起動時に読み込みます。secrets を
-   ecosystem file や PM2 自身の環境に置かないでください。後から platform や変数を追加するときは
-   この file を編集します。`mikan env` はすべての変数と現在の設定状況を表示します。既存の
-   `~/.mikan/ecosystem.config.cjs` はそのまま残ります。
+2. `npm install -g pm2` を実行します。生成された `~/.mikan/ecosystem.config.cjs` が `~/.mikan/mikan.env` を読み込みます。
 
 3. process を起動し、永続化します：
 

@@ -9,7 +9,7 @@ mikan 正常启动前需要一个全局设置文件。创建并检查一次，�
 
 ```bash
 mikan onboard
-mikan --sandbox=oci
+mikan --env-file ~/.mikan/mikan.env --sandbox=oci
 ```
 
 状态目录和工作区根目录必须归 daemon 用户所有，且不允许组用户或其他用户写入。

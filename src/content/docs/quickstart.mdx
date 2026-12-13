@@ -1,69 +1,53 @@
 ---
 title: Quickstart
-description: Go from zero to your first bot reply in about 15 minutes with Telegram and the Docker sandbox.
+description: Install the matching CLI, save a Telegram token and model key, and verify a first DM reply.
 ---
 
-import { Aside, Steps } from "@astrojs/starlight/components";
+import Install from "../Install.astro";
 
-This guide gets a working bot replying to you in about 15 minutes. It uses Telegram because it needs only one token. You need Node.js 24.15 or later and Docker (Podman and nerdctl also work; see [OCI sandbox](/sandbox/oci/#container-engine)). At the end, links point to the other platforms and to running mikan under PM2.
+For a **new installation**, use one Telegram bot, one model key and one container engine. No PM2 or OpenConnector required. Already running 1.8? Follow the [upgrade guide](/upgrade-2.0.0/) instead.
 
-## Prerequisites
+## Install the matching CLI
 
-- Node.js `>=24.15.0`
-- An Anthropic API key (or a key for another supported provider)
-- A Telegram account
+Use Node.js 24.15 or later. Run these commands under the same account that will run the bot. Check that the printed version matches this guide. If the command names a local tarball, this is a development preview: run `npm ci && npm run build && npm pack` in this checkout first. Do not substitute the published 1.8 release.
 
-<Steps>
+<Install />
 
-1. Install mikan:
+## Get the credentials before running setup
 
-   ```bash
-   npm i -g @geminixiang/mikan
-   ```
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather). Choose a name and username. Keep the returned bot token private.
+2. Have an Anthropic or OpenAI API key with access to the chosen model ready. For a compatible custom provider, also get its base URL and model ID.
+3. Start Docker and check `docker info`, or use Podman or nerdctl. On Linux, prefer rootless Podman under your own account. Membership in the Docker group alone does not let a rootful container write your files. On macOS, use a home directory shared with the engine VM.
 
-2. Run the interactive setup:
+## Set up once
 
-   ```bash
-   mikan onboard
-   ```
+Run `mikan onboard` in a terminal. Piping input only creates a settings template.
 
-   Picking Slack, mikan can create the Slack app for you from a Slack configuration token; see [Slack Bot minimal setup guide](/slack-bot-minimal-guide/). Three questions — chat adapter (with its tokens), LLM provider (with its API key), and sandbox image — produce `~/.mikan/settings.json`, `~/.mikan/mikan.env` (0600), and `~/.mikan/ecosystem.config.cjs`. Pick the recommended image. A custom OpenAI-compatible endpoint (vLLM, a proxy) also writes `~/.mikan/models.json`. Non-interactive stdin writes the settings template only. See [Configuration](/configuration/) for every field.
+1. Choose **Telegram** and paste the BotFather token.
+2. Choose the **provider** and enter the API key. Check the selected model in the summary.
+3. Choose the **recommended sandbox image** and confirm. The image tag follows the CLI version. For a local test build without a published image, select **Another image** and enter your local tag.
 
-   Keys can equally come from plain environment variables (`<PROVIDER>_API_KEY`, e.g. `ANTHROPIC_API_KEY`); the env file is just a persistent home for them that the pm2 template loads.
+The wizard saves settings in `~/.mikan/settings.json` and the platform and built-in provider keys in `~/.mikan/mikan.env` (mode 0600). Custom providers use `~/.mikan/models.json`. Keep these files private.
 
-   Onboarding does not write any office policy: visibility follows the platform conversation type. Telegram private chats are private offices, and the Docker sandbox keeps each office's files to itself.
+## Start and restart
 
-3. Create a Telegram bot. Message [@BotFather](https://t.me/BotFather), send `/newbot`, follow the prompts, and copy the token it returns:
+Use the command the wizard prints. With the recommended image it is:
 
-   ```bash
-   export TELEGRAM_BOT_TOKEN="123456:ABC-..."
-   ```
+```bash
+mikan --env-file ~/.mikan/mikan.env --sandbox=oci
+```
 
-4. Start mikan in the foreground; it pulls the sandbox image on start:
+Run the same command after a restart. No shell exports are needed. Existing environment variables take precedence, so unset stale tokens first. The initial image download can take several minutes. Wait for **Workspace write/read check passed** and the Telegram startup message.
 
-   ```bash
-   mikan --sandbox=oci
-   ```
+If startup stops, run the reported engine's `info` command as the same user. Check the image tag and workspace file sharing. For a Linux UID mismatch use a rootless engine, not wider workspace permissions. See [container ownership](/sandbox/oci/#who-has-to-run-mikan).
 
-   The image is about 900 MB, so the first start takes a few minutes. The working directory defaults to `~/.mikan/workspace` and is created automatically; pass a path after the flags to use a different one.
+## Check the first reply
 
-   Inside that workspace, each conversation gets its own **office**: a directory holding that conversation's memory, attachments, session logs, skills, and working area. Office directories are named by office key (`v1-telegram-…`) rather than by the raw chat id, so `mikan office list` is the way to see which office belongs to which conversation.
-
-   If startup fails, run `mikan env`: it prints every variable mikan reads, grouped by platform and feature, with the current status of each. A missing platform token makes mikan exit with a message naming the variables to set; `mikan --help` lists all flags.
-
-5. Open a private chat with your bot on Telegram and send it a message. Private messages trigger the agent directly, so it should reply within a few seconds.
-
-</Steps>
-
-<Aside type="tip" title="Keep it running">
-  To keep mikan up after you close the terminal, follow [Deployment](/deployment/): `pm2 start
-  ~/.mikan/ecosystem.config.cjs` runs the same command under PM2.
-</Aside>
+Send the bot a DM: “Write hello to hello.txt, read it back and tell me what it says.” Expect a reply with **hello**. If the bot reports a model error, check the saved key and model access. Invite it to a test group and mention it by username to check a shared reply. Anyone who can DM the bot may start billable work.
 
 ## Where to go next
 
 - **Slack, Discord, or GitHub instead of Telegram** — each platform needs its own credentials; see the [Slack minimal setup guide](/slack-bot-minimal-guide/), [Discord adapter](/platform-adapters/discord/), and [GitHub adapter](/platform-adapters/github/).
-- **Isolation for real use** — pull the prebuilt sandbox image and start with `--sandbox=oci:...`; see [OCI sandbox](/sandbox/oci/).
 - **Optional personal accounts** — you can skip OpenConnector for a working bot. For account access in DMs, see [Personal accounts](/sandbox/vault/).
 - **Run it as a service** — PM2 setup, upgrades, and health checks are covered in [Deployment](/deployment/).
 - **All settings and commands** — [Configuration](/configuration/) and [Chat commands](/commands/).

@@ -5,12 +5,7 @@ description: Configure startup, global and conversation settings, platform crede
 
 ## First-time setup
 
-mikan requires a global settings file before normal startup. Create it once, review it, then start mikan with a workspace:
-
-```bash
-mikan onboard
-mikan --sandbox=oci
-```
+Follow the [quickstart](/quickstart/) to install the matching release and create global settings. Start with the command the wizard prints.
 
 The daemon user must own the state directory and workspace root. Neither may be writable by group or other. Keep state outside the workspace projection; the onboarded default is `~/.mikan/workspace`. See [upgrade path checks](/upgrade-2.0.0/#0-finish-state-migrations-on-18x).
 
@@ -132,6 +127,7 @@ See [Platform adapters](/platform-adapters/) for platform-specific setup and per
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `mikan onboard`                                | Create the required global settings file                                                           |
 | `mikan [--sandbox=<spec>] [working-directory]` | Start configured platform bots; the working directory defaults to `~/.mikan/workspace`             |
+| `--env-file <path>`                            | Load saved variables for the daemon without overriding existing environment values.                |
 | `--sandbox=oci \| oci:<image>`                 | Select the sandbox image; the default `oci` is the image published for the installed mikan version |
 | `mikan env`                                    | Show the full environment-variable inventory and what is currently set                             |
 | `mikan --version`                              | Print the installed version                                                                        |
