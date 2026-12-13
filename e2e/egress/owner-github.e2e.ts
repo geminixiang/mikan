@@ -150,7 +150,6 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     let revoke!: () => Promise<void>;
     const entered = deferred<string>(),
       release = deferred<void>();
-    const controller = new AbortController();
     const bindings = githubComputerBindings({
       deployment,
       admission: (p) =>
@@ -173,7 +172,6 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     expect(bindings.ownerFor({ person: "bob", office: "dm" })).toBeUndefined();
     const computer = openGithubComputer({
       instance: "fixture",
-      generation: controller.signal,
       observe: async () => "fixture",
       owner: bindings.ownerFor(projection)!,
     });
@@ -246,12 +244,11 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       release.resolve();
       hold = undefined;
       await pending;
-      controller.abort();
+      computer.close();
       bindings.close();
     }
   }
   for (const { user, connection } of owners.slice(0, 2)) {
-    const generation = new AbortController();
     const projection = {};
     let connected = true;
     let lease: { revoke(): Promise<void> } | undefined;
@@ -307,11 +304,10 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       instance: id,
       observe: async () =>
         (await run("docker", ["inspect", "--format", "{{.Id}}", id])).stdout.trim(),
-      generation: generation.signal,
       owner: bindings.ownerFor(projection)!,
     });
     onTestFinished(async () => {
-      generation.abort();
+      computer.close();
       await bindings.close();
       await run("docker", ["rm", "-f", id]);
     });

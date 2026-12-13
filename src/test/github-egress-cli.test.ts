@@ -81,7 +81,6 @@ test("real git and gh show actionable errors on stderr without host credentials"
   const c = openGithubComputer({
     instance: "fixture",
     observe: async () => "fixture",
-    generation: life.signal,
     owner: { signal: life.signal, current: () => true, grant: async () => grant },
   });
   const server = createServer(

@@ -452,7 +452,7 @@ test.each(["peer-a", "reassigned", "offline"])(
       ...receipt,
       encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
     })!;
-    expect(work.claimMutation(1, 0, "dispatch")).toBe("claimed");
+    expect(work.claimMutation(1, "dispatch")).toBe("claimed");
     initial.close();
     const journal = boot(),
       reply = vi.fn(async (_text: string) => {}),
@@ -852,11 +852,11 @@ test("start is durable before effects; each epoch claims once and fences earlier
   const third = boot();
   const [again] = third.recover();
   expect(again!.anchor.workId).toBe(original.anchor.workId);
-  expect(claim!.claimMutation(0, 0, "late")).toBe("refused");
+  expect(claim!.claimMutation(0, "late")).toBe("refused");
   expect(original.settle()).toBe(false);
   expect(claim!.settle()).toBe(false);
   expect(again!.settle()).toBe(true);
-  expect(again!.claimMutation(0, 0, "late")).toBe("refused");
+  expect(again!.claimMutation(0, "late")).toBe("refused");
   third.close();
   const last = boot();
   expect(last.recover()).toEqual([]);
@@ -871,7 +871,7 @@ test("reset invalidates the old generation; a fork retains its own current gener
   expect(previous.resetSession()).toBe(true);
   const current = first.start({ ...receipt, occurrenceId: "event-c" })!;
   expect(current.anchor.sessionInstanceId).not.toBe(previous.anchor.sessionInstanceId);
-  expect(previous.claimMutation(0, 0, "stale")).toBe("refused");
+  expect(previous.claimMutation(0, "stale")).toBe("refused");
   first.close();
   expect(
     boot()
@@ -899,11 +899,11 @@ test("crash after external commit but before acknowledgement never resends", () 
   const original = first.start(receipt)!;
   const provider = vi.fn();
   const digest = "digest-a";
-  expect(original.claimMutation(0, 0, digest)).toBe("claimed");
+  expect(original.claimMutation(0, digest)).toBe("claimed");
   provider();
   first.close();
   const [continuation] = boot().recover();
-  expect(continuation!.claimMutation(0, 0, digest)).toBe("unknown");
-  expect(original.acknowledge(0, 0, digest)).toBe(false);
+  expect(continuation!.claimMutation(0, digest)).toBe("unknown");
+  expect(original.acknowledge(0, digest)).toBe(false);
   expect(provider).toHaveBeenCalledTimes(1);
 });

@@ -478,8 +478,8 @@ async function consumeReceipt({
         retirement.abort();
         return work.settle(...args);
       },
-      claim: (task: number, digest: string) => work.claimMutation(task, 0, digest),
-      acknowledge: (task: number, digest: string) => work.acknowledge(task, 0, digest),
+      claim: work.claimMutation,
+      acknowledge: work.acknowledge,
       attachEngine: work.attachEngine,
       engineMatches: work.engineMatches,
     });

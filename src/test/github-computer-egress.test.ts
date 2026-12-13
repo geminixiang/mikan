@@ -28,7 +28,6 @@ function rig() {
   };
   const live = openGithubComputer({
     instance: "instance-a",
-    generation: generation.signal,
     observe: async () => engine,
     owner,
   });
@@ -129,7 +128,6 @@ test("stock OC disables API too without looking up a grant", async () => {
   const live = openGithubComputer({
     instance: "a",
     observe: async () => "a",
-    generation: new AbortController().signal,
     owner: { ...owner, gitSupported: false },
   });
   const reply = await live.dispatch(request);

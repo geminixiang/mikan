@@ -635,27 +635,19 @@ function mutationClaims({
           .get(work)
       );
     },
-    claimMutation(step: number, ordinal: number, digest: string) {
-      if (
-        isClosed() ||
-        !Number.isSafeInteger(step) ||
-        step < 0 ||
-        !Number.isSafeInteger(ordinal) ||
-        ordinal < 0 ||
-        !digest
-      )
-        return "refused";
+    claimMutation(step: number, digest: string) {
+      if (isClosed() || !Number.isSafeInteger(step) || step < 0 || !digest) return "refused";
       return transaction(() => {
         if (!current()) return "refused";
         const row = db
-          .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=?")
-          .get(work, step, ordinal);
+          .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=0")
+          .get(work, step);
         if (row) {
           if (row.digest !== digest) return "refused";
           if (row.outcome === "acknowledged") return "acknowledged";
           db.prepare(
-            "UPDATE effects SET outcome='unknown' WHERE work=? AND step=? AND ordinal=? AND outcome='claimed'",
-          ).run(work, step, ordinal);
+            "UPDATE effects SET outcome='unknown' WHERE work=? AND step=? AND ordinal=0 AND outcome='claimed'",
+          ).run(work, step);
           return "unknown";
         }
         if (
@@ -669,14 +661,14 @@ function mutationClaims({
         db.prepare("INSERT INTO effects VALUES(?,?,?,?,?,'claimed')").run(
           work,
           step,
-          ordinal,
+          0,
           digest,
           randomUUID(),
         );
         return "claimed";
       });
     },
-    acknowledge(step: number, ordinal: number, digest: string) {
+    acknowledge(step: number, digest: string) {
       return (
         !isClosed() &&
         transaction(
@@ -684,9 +676,9 @@ function mutationClaims({
             current() &&
             db
               .prepare(
-                "UPDATE effects SET outcome='acknowledged' WHERE work=? AND step=? AND ordinal=? AND digest=? AND outcome='claimed'",
+                "UPDATE effects SET outcome='acknowledged' WHERE work=? AND step=? AND ordinal=0 AND digest=? AND outcome='claimed'",
               )
-              .run(work, step, ordinal, digest).changes === 1,
+              .run(work, step, digest).changes === 1,
         )
       );
     },

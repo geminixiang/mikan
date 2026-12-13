@@ -34,7 +34,6 @@ export interface GithubComputerOwner {
 }
 interface GithubComputerOptions {
   instance: string;
-  generation: AbortSignal;
   observe(): Promise<string | undefined>;
   owner: GithubComputerOwner;
 }
@@ -84,9 +83,9 @@ function route(request: GithubEgressRequest) {
     );
   return git && ((git[1] && method === "GET") || (git[2] && method === "POST")) ? "git" : undefined;
 }
-function computerLifetime({ instance, generation, observe, owner }: GithubComputerOptions) {
+function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
   const retired = new AbortController();
-  const signal = AbortSignal.any([retired.signal, generation, owner.signal]);
+  const signal = AbortSignal.any([retired.signal, owner.signal]);
   const upstreamFence = new AbortController();
   const upstreamSignal = AbortSignal.any([signal, upstreamFence.signal]);
   let denial: typeof unavailable | undefined;
