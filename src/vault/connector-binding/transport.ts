@@ -526,15 +526,16 @@ type MintAction =
   | GrantAction
   | { githubConnection: string }
   | { publicIssuer: string }
-  | { ownerMcp: true };
+  | { ownerConnections: readonly string[] };
 function mintPolicy(action: MintAction, ownerScope: string, name: string) {
-  if ("ownerMcp" in action) {
-    if (!/^p2:[a-f0-9]{64}$/.test(ownerScope)) throw Error("Invalid owner MCP scope");
+  if ("ownerConnections" in action) {
+    if (!/^p2:[a-f0-9]{64}$/.test(ownerScope) || !action.ownerConnections.length)
+      throw Error("Invalid owner MCP scope");
     return {
       name,
       scope: ownerScope,
       allowConnect: false,
-      allowedConnections: [],
+      allowedConnections: action.ownerConnections,
       allowedActions: [],
       blockedActions: [],
       allowedProxies: [],
@@ -881,12 +882,14 @@ export async function bindOwnerMcp(
   if (!runtime || !current()) return;
   const eligible = async (signal?: AbortSignal) => {
     const inventory = await runtime.beforeDispatch(signal);
-    return current() && confirmed(inventory.filter((r) => r.scope === scope).map((r) => r.id));
+    const ids = inventory.filter((r) => r.scope === scope).map((r) => r.id);
+    return ids.length && current() && confirmed(ids) ? ids : undefined;
   };
   // Drain initial inspection on retirement rather than surfacing an aborted
   // pre-mint lookup as an unconfirmed revoke to /forget.
-  if (!(await eligible()) || !current()) return;
-  const token = await runtime.mint({ ownerMcp: true }, scope);
+  const ownerConnections = await eligible();
+  if (!ownerConnections || !current()) return;
+  const token = await runtime.mint({ ownerConnections }, scope);
   if (!current()) {
     await token.revoke();
     return;

@@ -497,6 +497,7 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
     hooks: personalToolInvocations(),
     claims: [],
   });
+  expect(await f.openMcp()).toBeUndefined();
   f.overlapAliases();
   await f.enroll();
   f.asOwner("two");
