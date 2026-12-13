@@ -1,7 +1,5 @@
 # src/vault
 
-Block: **Vault**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `personal-kernel.ts`: main mounts `mountPersonalVault` only when OpenConnector and an enrollment URL are configured. Without them, chat and local work still run.

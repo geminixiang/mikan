@@ -1,7 +1,5 @@
 # src/sessions
 
-Block: **Run and Pi driver (mixed directory; see the map for each file)**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - Run: `session-key.ts` (session-key grammar: `deriveSessionKey`, `makeThreadSessionKey`, `threadSuffixOf`), `chat-history-sync.ts` (`ChatHistorySync` replays the conversation log into a session), `history-line.ts` (history line formatting).

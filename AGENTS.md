@@ -1,6 +1,6 @@
 # mikan
 
-Working rules: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture: [docs/architecture.md](docs/architecture.md), generated from `architecture.toml`. Decisions: `docs/adr/`.
+Working rules: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture overview: [docs/architecture.md](docs/architecture.md). Decisions: `docs/adr/`.
 
 ## Safety rules
 

@@ -1,7 +1,5 @@
 # src/harness/tools
 
-Block: **Pi driver**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `index.ts`: `createMikanTools` assembles the run's tools; one file per tool.

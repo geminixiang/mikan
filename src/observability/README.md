@@ -1,7 +1,5 @@
 # src/observability
 
-Block: **Infrastructure**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `index.ts` is the vendor-neutral API: `captureError`, `reportUserFacingError`, `withRunSpan`, `startOperationSpan`, the `record*` metrics, and `shutdownObservability`. Call these, not `otel.ts` or `sentry.ts`.

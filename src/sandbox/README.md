@@ -1,7 +1,5 @@
 # src/sandbox
 
-Block: **Sandbox**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Helper bootstrap
 
 Managed containers mount the host pi-env package binaries read-only. Older managed containers are replaced at provisioning; pre-existing containers without the mount fail closed. On every connection, Sandbox pins the engine instance ID, verifies the mount and hashes the executable copied by the engine (not by a guest checksum tool). A pi-env upgrade must update the two Linux SHA-256 pins.
