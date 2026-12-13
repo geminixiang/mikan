@@ -120,8 +120,6 @@ export function pinWorkspaceMounts(
         if (loadOfficeVisibilityOverride(office) !== visibilityOverride)
           throw new Error("Stale workspace projection");
         checkPinnedSources(held);
-        // A queued DM may lose public visibility before launch. Never switch
-        // mounts underneath an already selected container or execution environment.
         if (!current && (kind !== "direct" || selected === plan))
           throw new Error("Stale public projection");
         return (selected ??= current

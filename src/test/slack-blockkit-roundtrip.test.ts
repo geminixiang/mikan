@@ -146,7 +146,6 @@ test("a queued Slack button updates the original DM once after an intervening vi
     apiCall: ok,
   };
   const snapshots = publicOfficeSnapshots(workspace, (...args) => {
-    // Storage opens after this work's public snapshots have been captured and pinned.
     if (dmHasLaunched) buttonCaptured.resolve();
     return installSessionStorage(...args);
   });
@@ -370,7 +369,7 @@ test("a queued Slack button updates the original DM once after an intervening vi
       .map((m) => m.text);
   await vi.waitFor(() => expect(answers()).not.toHaveLength(0));
   await idle();
-  await tap("U1"); // Native redelivery must not run the button a second time.
+  await tap("U1");
   await idle();
   expect(answers()).toEqual(["Approved."]);
   expect(posted.filter((m) => m.text === "Ordinary answer").map((m) => m.channel)).toEqual([
