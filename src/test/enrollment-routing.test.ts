@@ -59,7 +59,7 @@ describe("every /login answer goes through the reviewed receipt router", () => {
 
     expect(vault).not.toHaveBeenCalled();
     expect(source.reply).toHaveBeenCalledTimes(1);
-    expect(source.reply.mock.calls[0]?.[0]).toContain("/login <service>");
+    expect(source.reply.mock.calls[0]?.[0]).toContain("/pi-login forget <service>");
     expect(source.reply.mock.calls[0]?.[0]).not.toMatch(/https?:/);
   });
 

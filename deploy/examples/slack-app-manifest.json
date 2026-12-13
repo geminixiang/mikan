@@ -18,7 +18,7 @@
       {
         "command": "/pi-login",
         "description": "Manage optional personal accounts in your DM",
-        "usage_hint": "Service to connect, or forget <service> to disconnect",
+        "usage_hint": "Service to connect, or forget <service> to remove only Mikan’s access",
         "should_escape": false
       },
       {

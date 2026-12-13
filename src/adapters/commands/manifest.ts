@@ -6,7 +6,7 @@ export const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     description: "Manage optional personal accounts in your DM",
     arg: {
       name: "service",
-      description: "Service to connect, or forget <service> to disconnect",
+      description: "Service to connect, or forget <service> to remove only Mikan’s access",
       required: false,
     },
     slackCommand: "/pi-login",

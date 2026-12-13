@@ -49,7 +49,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 ## credential コマンド
 
-DM で `/login` を実行してサービスを確認します。`/login <service>` で接続し、`/login forget <service>` で解除します。個人アカウントを利用できない場合は `/login` に表示されます。[個人アカウント](/ja/sandbox/vault/) を参照してください。
+DM で Slack は `/pi-login`、Discord と Telegram は `/login` を使います。サービス名を付けると接続できます。Slack の `/pi-login forget <service>`、Discord と Telegram の `/login forget <service>` は、Mikan からの利用だけを停止します。チームの OpenConnector には接続が残ります。削除が必要なら管理者に依頼してください。個人アカウントを利用できない場合は `/login` に表示されます。[個人アカウント](/ja/sandbox/vault/) を参照してください。
 
 ## Web portals
 
