@@ -38,7 +38,10 @@ const receipt = Object.freeze({
 });
 const journals: ReturnType<typeof startTurnJournal>[] = [];
 const path = () => join(root, "host.sqlite");
-function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
+function boot(
+  readAnswer?: Parameters<typeof startTurnJournal>[3],
+  planPrivateReply?: (platform: string, text: string) => string[],
+) {
   const dir = join(root, "workspace");
   mkdirSync(dir, { recursive: true });
   const journal = startTurnJournal(
@@ -50,7 +53,7 @@ function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
     ),
     undefined,
     readAnswer,
-    { connectSchedules: registeredScheduleFiles(root) },
+    { connectSchedules: registeredScheduleFiles(root), planPrivateReply },
   );
   journals.push(journal);
   return journal;
@@ -303,6 +306,182 @@ test.each(["job", "schedule"] as const)(
   },
 );
 
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test.each(["lookup", "ack", "file", "work"])(
+  "a held %s does not block startup, ticks or another DM",
+  async (held) => {
+    const first = boot();
+    const sibling = {
+      ...receipt,
+      privateOfficeId: "dm-b",
+      privatePeerId: "peer-b",
+      ownerUserId: "peer-b",
+      occurrenceId: "b",
+    };
+    const issuer = identityFixture();
+    const start = (target: typeof sibling, occurrenceId = target.occurrenceId) => {
+      const actual = issuer.interaction({
+        office: { platform: "slack", conversationId: target.privateOfficeId },
+        installation: target.installation,
+        user: target.ownerUserId,
+        peer: target.privatePeerId,
+        occurrence: occurrenceId,
+      });
+      return first.start({
+        ...target,
+        occurrenceId,
+        encodedCause: issuer.identity
+          .persistenceFor(issuer.identity.attestDM(actual))
+          .encodeCause(),
+      })!;
+    };
+    const a = start(sibling);
+    if (held === "file")
+      await expect(a.attachBytes(Buffer.from("fixture"), "a.txt", undefined, 1)).rejects.toThrow(
+        /pending/,
+      );
+    if (held !== "work") a.settle("a1");
+    if (held !== "file") {
+      const second = start(sibling, "a2");
+      if (held !== "work") second.settle("a2");
+    }
+    const b = start(receipt);
+    b.registerOnce({ text: "reminder", at: new Date(0).toISOString() });
+    if (held === "file")
+      await expect(b.attachBytes(Buffer.from("fixture"), "b.txt", undefined, 1)).rejects.toThrow(
+        /pending/,
+      );
+    b.settle("b");
+    first.close();
+    const journal = boot();
+    const release = barrier();
+    const sent: string[] = [];
+    const tasks: Promise<void>[] = [];
+    let tick: (() => void) | undefined,
+      ready = false,
+      entered = false;
+    const wait = async () => {
+      entered = true;
+      await release.promise;
+    };
+    const recovery = {
+      platform: receipt.platform,
+      installation: receipt.installation,
+      async locate(office: string, _thread: string | null, occurrence: string) {
+        if (held === "lookup" && occurrence === sibling.occurrenceId) await wait();
+        return {
+          peer: office === receipt.privateOfficeId ? receipt.privatePeerId : sibling.privatePeerId,
+          async reply(text: string) {
+            if (held === "ack" && text === "a1") await wait();
+            sent.push(text);
+          },
+        };
+      },
+      locateFile: async () => async (_bytes: Uint8Array, name: string) => {
+        if (name === "a.txt") await wait();
+        sent.push(name);
+      },
+    };
+    const consumed: string[] = [];
+    const mounting = mountLiveReceipts({
+      ...createIdentity({ evidence: () => undefined, hostRecords: journal.facts, clock: Date.now }),
+      journal,
+      source: { install() {}, evidence: () => undefined, delivery: () => undefined, recovery },
+      queue: (fn) => tasks.push(fn()),
+      installRegisteredTick: (fn) => {
+        tick = fn;
+      },
+      consume: async (input, run) => {
+        if (run.conversationId === receipt.privateOfficeId) {
+          expect(input.text).toContain("reminder");
+          return "b2";
+        }
+        consumed.push(run.occurrence);
+        if (run.occurrence === sibling.occurrenceId) await wait();
+        return run.occurrence === sibling.occurrenceId ? "a1" : "a2";
+      },
+    }).then(() => {
+      ready = true;
+    });
+    try {
+      await nextTurn();
+      expect(entered).toBe(true);
+      expect(ready).toBe(true);
+      expect(tick).toBeDefined();
+      tick?.();
+      tick?.();
+      const outbox = journal.connectOutbox(recovery);
+      let scanFinished = false;
+      tasks.push(
+        outbox.retry().then(() => {
+          scanFinished = true;
+        }),
+      );
+      await nextTurn();
+      expect(scanFinished).toBe(true);
+      if (held === "work") expect(consumed).toEqual([sibling.occurrenceId]);
+      expect(sent.filter((t) => t.startsWith("b"))).toEqual(
+        held === "file" ? ["b", "b.txt", "b2"] : ["b", "b2"],
+      );
+      expect(sent.filter((t) => t.startsWith("a"))).toEqual(held === "file" ? ["a1"] : []);
+    } finally {
+      release.resolve();
+      await mounting;
+      await Promise.all(tasks);
+      await nextTurn();
+    }
+    expect(sent.filter((t) => t.startsWith("a"))).toEqual(
+      held === "file" ? ["a1", "a.txt"] : ["a1", "a2"],
+    );
+  },
+);
+
+test("a late continuation receipt neither accesses the closed journal nor replaces the unknown part", async () => {
+  const journal = boot(undefined, (_platform, text) => [text, "second"]);
+  journal.start(receipt)!.settle("first");
+  const entered = barrier(),
+    release = barrier();
+  const sent: string[] = [];
+  const route = {
+    platform: receipt.platform,
+    installation: receipt.installation,
+    locate: async () => ({
+      peer: receipt.privatePeerId,
+      async reply(text: string, confirm?: (ref: { channel: string; message: string }) => void) {
+        sent.push(text);
+        entered.resolve();
+        await release.promise;
+        confirm?.({ channel: receipt.privateOfficeId, message: "ack" });
+      },
+    }),
+  };
+  const retry = journal.connectOutbox(route).retry();
+  await entered.promise;
+  journal.close();
+  const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+  try {
+    release.resolve();
+    await retry;
+    expect(prepare).not.toHaveBeenCalled();
+  } finally {
+    prepare.mockRestore();
+  }
+  await boot().connectOutbox(route).retry();
+  expect(sent).toEqual(["first"]);
+  const db = new DatabaseSync(path(), { readOnly: true });
+  try {
+    expect(
+      db.prepare("SELECT intent,message FROM private_reply_parts ORDER BY part").all(),
+    ).toEqual([
+      { intent: 1, message: null },
+      { intent: 0, message: null },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 function barrier() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -372,6 +551,7 @@ test.each([
       queue: (fn) => queue.push(fn),
       consume,
     });
+    await nextTurn();
   }
   const initial = boot();
   await mount(
@@ -466,6 +646,7 @@ test.each(["peer-a", "reassigned", "offline"])(
       },
     };
     let available: string | undefined;
+    const recovered: Promise<void>[] = [];
     await mountLiveReceipts({
       ...createIdentity({ evidence: () => undefined, hostRecords: journal.facts, clock: Date.now }),
       journal,
@@ -475,9 +656,10 @@ test.each(["peer-a", "reassigned", "offline"])(
         delivery: () => undefined,
         recovery,
       },
-      queue: () => {},
+      queue: (fn) => recovered.push(fn()),
       consume,
     });
+    await Promise.all(recovered);
     expect(reply).not.toHaveBeenCalled();
     available = peer === "offline" ? undefined : peer;
     const outbox = journal.connectOutbox(recovery);

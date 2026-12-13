@@ -1,3 +1,4 @@
+import { deliveryOrder } from "./delivery-order.js";
 import { logWarning } from "../log.js";
 import type { WorkSignal, PrivateReply } from "./types.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
@@ -728,21 +729,34 @@ function mountRegisteredWork<H, C>(
   outbox: ConnectedOutbox,
 ) {
   const native = source.recovery;
-  if (!native || !recoveryFor) return outbox.retry();
+  const claimed =
+    native && recoveryFor ? journal.recover(native.platform, native.installation) : [];
+  void outbox.retry().catch(() => logWarning("Failed to read pending deliveries"));
+  if (!native || !recoveryFor) return Promise.resolve();
   const lookupRetries = new Set<Work>();
-  const dispatch = async (work: Work, recovered: boolean) => {
-    if (!work.current()) return;
-    const outcome = await dispatchRegistered({
-      work,
-      recovered,
-      retryLookup: recovered && !!installRegisteredTick,
-      native,
-      restore: () => causeOwner(recoveryFor(work.record).restoreCause()),
-      journal,
-      consume,
-      outbox,
+  const order = deliveryOrder();
+  const dispatch = (work: Work, recovered: boolean) => {
+    const {
+      platform,
+      installation,
+      privateOfficeId: office,
+      privatePeerId: peer,
+      replyThreadId: thread,
+    } = work.anchor;
+    return order.run(work.replyId, { platform, installation, office, peer, thread }, async () => {
+      if (!work.current()) return;
+      const outcome = await dispatchRegistered({
+        work,
+        recovered,
+        retryLookup: recovered && !!installRegisteredTick,
+        native,
+        restore: () => causeOwner(recoveryFor(work.record).restoreCause()),
+        journal,
+        consume,
+        outbox,
+      });
+      if (outcome === "lookup-failed" && work.current()) lookupRetries.add(work);
     });
-    if (outcome === "lookup-failed" && work.current()) lookupRetries.add(work);
   };
   function enqueue(work: Work, recovered: boolean) {
     let started = false;
@@ -752,23 +766,21 @@ function mountRegisteredWork<H, C>(
       await dispatch(work, recovered);
     });
   }
-  const claimed = journal.recover(native.platform, native.installation);
-  return outbox.retry().then(async () => {
-    await Promise.all(claimed.map((work) => dispatch(work, true)));
-    installRegisteredTick?.(() => {
-      for (const work of lookupRetries) {
-        lookupRetries.delete(work);
-        if (work.current()) enqueue(work, true);
-      }
-      for (const job of journal.acceptCompletedJobs(native)) enqueue(job, false);
-      for (const fire of journal.acceptDueFires(native))
-        queue(async function () {
-          if (arguments.length) return;
-          const work = fire.start();
-          if (work) await dispatch(work, false);
-        });
-    });
+  for (const work of claimed) enqueue(work, true);
+  installRegisteredTick?.(() => {
+    for (const work of lookupRetries) {
+      lookupRetries.delete(work);
+      if (work.current()) enqueue(work, true);
+    }
+    for (const job of journal.acceptCompletedJobs(native)) enqueue(job, false);
+    for (const fire of journal.acceptDueFires(native))
+      queue(async function () {
+        if (arguments.length) return;
+        const work = fire.start();
+        if (work) await dispatch(work, false);
+      });
   });
+  return Promise.resolve();
 }
 
 interface RegisteredDispatch extends Pick<

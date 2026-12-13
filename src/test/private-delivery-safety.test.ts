@@ -216,7 +216,7 @@ test.each([
     });
     return {
       journal,
-      ready,
+      ready: ready.then(() => new Promise<void>((resolve) => setImmediate(resolve))),
       commit: () => commit(),
       admit: () =>
         receive({

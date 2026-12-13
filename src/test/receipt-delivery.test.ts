@@ -119,7 +119,7 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
       });
       return {
         journal,
-        ready,
+        ready: ready.then(() => new Promise<void>((resolve) => setImmediate(resolve))),
         commit: () => commit(),
         admit: () =>
           receive({
@@ -144,7 +144,8 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
     else {
       first.journal.close();
       const second = await boot();
-      await second.ready.catch(() => {});
+      await second.ready;
+      await second.commit();
     }
     expect(unsettled()).toBe(0);
     const text =

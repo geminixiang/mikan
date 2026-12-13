@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { FileTarget, FileTransport } from "./types.js";
+import { deliveryOrder } from "./delivery-order.js";
 import { validateAttachment } from "./turn-attachment.js";
 
 export function sharedReplyPeer(platform: string, thread?: string, parentMessageId?: string) {
@@ -25,6 +26,7 @@ interface FileEffect {
   task: number;
 }
 interface Retirement {
+  order: ReturnType<typeof deliveryOrder>;
   admissions(): Iterable<{ work: string; target: FileTarget }>;
   notice(id: string, target: FileTarget): void;
 }
@@ -178,9 +180,11 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
     `CREATE TABLE IF NOT EXISTS file_replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,target TEXT NOT NULL,filename TEXT NOT NULL,title TEXT,content BLOB,digest TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','unknown','acknowledged')));
      CREATE INDEX IF NOT EXISTS pending_file_replies ON file_replies(platform,installation) WHERE status='pending';`,
   );
+  const order = retirement?.order ?? deliveryOrder();
   const guardReplay = openFileRetirement(db, retirement);
   const routes = new Map<string, FileTransport>();
   async function send(id: string) {
+    if (closed()) throw Error("File outbox closed");
     const row = db.prepare("SELECT * FROM file_replies WHERE id=?").get(id);
     if (!row) throw Error("Missing file delivery");
     if (row.status === "acknowledged") return;
@@ -222,18 +226,22 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
     async retry(native: FileTransport, later: () => void) {
       const rows = db
         .prepare(
-          `SELECT id FROM file_replies WHERE platform=? AND installation=? AND digest IS NOT NULL AND status='pending'
+          `SELECT id,target FROM file_replies WHERE platform=? AND installation=? AND digest IS NOT NULL AND status='pending'
            AND NOT EXISTS (SELECT 1 FROM legacy_file_work WHERE work=json_extract(file_replies.id,'$[0]')) ORDER BY rowid`,
         )
         .all(native.platform, native.installation);
-      for (const row of rows) {
-        if (closed()) return;
-        try {
-          await send(String(row.id));
-        } catch {
-          later();
-        }
-      }
+      await Promise.all(
+        rows.map(async (row) => {
+          const id = String(row.id);
+          try {
+            const target: FileTarget = JSON.parse(String(row.target));
+            const key = "file:" + id;
+            if (!order.has(key)) await order.run(key, target, () => send(id));
+          } catch {
+            later();
+          }
+        }),
+      );
     },
     async enqueue(
       { work, task }: FileEffect,
@@ -260,7 +268,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
       const prior = db.prepare("SELECT target,digest FROM file_replies WHERE id=?").get(id);
       if (prior?.target !== dest || prior.digest !== digest)
         throw Error("File effect changed on replay");
-      await send(id);
+      await order.run("file:" + id, target, () => send(id));
     },
   };
 }
