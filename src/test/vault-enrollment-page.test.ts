@@ -370,17 +370,6 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         aborted: () => heldSignal?.aborted,
       };
     },
-    async fence() {
-      active = "owner";
-      oc.mint({ name: "unexpected" });
-      try {
-        action = "forget";
-        expect(await command(receipt)).toMatch(/operator/i);
-      } finally {
-        active = "other";
-        action = "enroll";
-      }
-    },
     linked() {
       const db = new DatabaseSync(join(stateDir, "personal-vault.sqlite"), { readOnly: true });
       try {
@@ -415,73 +404,6 @@ async function completedOAuth(f: Awaited<ReturnType<typeof setup>>) {
   f.advance(2000);
   await f.poll();
 }
-test("fence raised while locating the ready DM prevents the send", async () => {
-  const entered = barrier(),
-    resume = barrier();
-  let holdReady = false;
-  const f = await setup("sentry", "owner@example.com", {
-    otherDM: true,
-    async locatingOther() {
-      if (!holdReady) return;
-      entered.resolve();
-      await resume.promise;
-    },
-  });
-  await completedOAuth(f);
-  await confirmLatest(f);
-  f.switchDM();
-  await completedOAuth(f);
-  holdReady = true;
-  const second = confirmLatest(f, "other");
-  await entered.promise;
-  try {
-    await f.fence();
-  } finally {
-    resume.resolve();
-    await second;
-  }
-  expect(f.notices.filter((n) => n.includes("Connected to"))).toHaveLength(1);
-  expect(f.notices.at(-1)).toMatch(/operator/i);
-});
-test.each(["fresh OAuth", "retained form", "pending callback", "in-flight callback"] as const)(
-  "issuer fence blocks %s without activation or ready notice",
-  async (mode) => {
-    const f = await setup("sentry", "owner@example.com", { otherDM: true });
-    const submit = (url: string) => f.page(url, "");
-    await submit(await f.link());
-    f.advance(2000);
-    await f.poll();
-    await confirmLatest(f);
-    expect(f.linked()).toBe(1);
-    expect(f.notices.length).toBe(2);
-    f.switchDM();
-    const page = mode === "fresh OAuth" ? undefined : await f.link();
-    if (mode.includes("callback")) {
-      await submit(page!);
-      f.advance(2000);
-    }
-    const hold = mode.startsWith("in-flight")
-      ? f.hold("/v1/connections/by-id/verified")
-      : undefined;
-    const underway = hold ? f.poll() : undefined;
-    if (hold) await hold.entered;
-    try {
-      await f.fence();
-      const n = f.calls.length;
-      if (mode === "fresh OAuth") await f.commandReply();
-      if (mode === "retained form") await submit(page!);
-      if (mode === "pending callback") await f.poll();
-      expect(f.calls.slice(n)).toEqual([]);
-      if (hold) expect(hold.aborted()).toBe(true);
-    } finally {
-      hold?.resume();
-      await underway;
-    }
-    expect(f.linked()).toBe(0);
-    expect(f.notices.filter((n) => n.includes("Connected to"))).toHaveLength(1);
-    if (mode.includes("callback")) expect(f.notices.at(-1)).toMatch(/operator/i);
-  },
-);
 test.each(["github", "sentry"])(
   "forwarded %s setup cannot activate without the original owner confirming the verified account",
   async (service) => {

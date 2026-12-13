@@ -61,22 +61,6 @@ test.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test("HTTP inventory refusal does not expose provider details", async () => {
-  const oc = openConnectorFixture();
-  const config = {
-    issuerIdentity: "fixture",
-    endpoint,
-    adminToken,
-    journalFiles: fixtureJournalFiles(),
-    fetch: async (u: Parameters<typeof fetch>[0], i?: RequestInit) =>
-      String(u).includes("/api/runtime-tokens")
-        ? new Response("private provider detail", { status: 503 })
-        : oc.fetch(u, i),
-  };
-  await expect(prepareOpenConnector(config)).rejects.toThrow(
-    /^OpenConnector token inventory failed \(HTTP 503\)$/,
-  );
-});
 test("revoking a scoped lease removes its token", async () => {
   const { options, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
@@ -196,14 +180,13 @@ test("cancelling a late mint invalidates its bearer but not a sibling owner", as
     await sibling.revoke();
   }
 });
-test.each(["unknown token", "unknown connection", "unconfirmed revoke"])(
+test.each(["unknown connection", "unconfirmed revoke"])(
   "an existing sibling cannot dispatch after %s",
   async (change) => {
     const { oc, fetch, options } = await setup();
     const a = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!,
       b = (await bindOpenConnector({ ...options, currentGrant: () => bob }))!;
-    if (change === "unknown token") oc.mint({ name: "unexpected" });
-    else if (change === "unknown connection")
+    if (change === "unknown connection")
       fetch.mockImplementation((url, init) =>
         String(url).endsWith("/v1/connections")
           ? Promise.resolve(Response.json({ success: true, data: [{ id: "foreign" }] }))
@@ -603,7 +586,7 @@ test.each(["deadline", "caller"])(
     });
     let inventorySignal: AbortSignal | null | undefined;
     fetch.mockImplementationOnce(async (url, init) => {
-      expect(String(url)).toMatch(/\/api\/runtime-tokens$/);
+      expect(String(url)).toMatch(/\/v1\/connections$/);
       inventorySignal = init?.signal;
       started();
       await hold;

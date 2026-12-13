@@ -95,7 +95,7 @@ async function fixture(
   const fetch: typeof globalThis.fetch = async (input, init) => {
     issuerRequests++;
     const path = new URL(String(input)).pathname;
-    if (holdSelection && path === "/api/runtime-tokens" && init?.method === "GET") {
+    if (holdSelection && path === "/v1/connections" && init?.method === "GET") {
       submitted.resolve();
       await Promise.race([
         release.promise,

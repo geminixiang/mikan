@@ -487,6 +487,7 @@ async function reconcileMint(
 }
 
 async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<void> {
+  if (!journal.entries().length) return;
   const tokens = await tokenInventory(endpoint);
   let unresolved = false;
   for (const [name, knownId] of journal.entries()) {
@@ -733,19 +734,8 @@ async function prepareJournals(options: PrepareOpenConnectorOptions, endpoint: E
     mintJournal(options.publicJournalFiles, endpoint.url, options.issuerIdentity, "public");
   await reconcileMints(endpoint, journal);
   if (publicJournal) await reconcileMints(endpoint, publicJournal);
-  if ((await tokenInventory(endpoint)).length) {
-    throw new Error(
-      "OpenConnector startup requires zero stored runtime tokens to verify independent authentication",
-    );
-  }
-  await checkConnectionInventory(endpoint, options.ownsStoredConnection);
   await endpoint.checkAuthentication();
   await checkConnectionInventory(endpoint, options.ownsStoredConnection);
-  if ((await tokenInventory(endpoint)).length) {
-    throw new Error(
-      "OpenConnector token inventory changed during the startup authentication check",
-    );
-  }
   return journal;
 }
 async function startDeployment(options: PrepareOpenConnectorOptions) {
@@ -753,19 +743,11 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   const journal = await prepareJournals(options, endpoint);
   const githubSmartHttp = await detectGithubGit(endpoint);
   const fence = new AbortController();
-  const active = new Map<string, Record<string, unknown>>();
   const serialize = deploymentQueue(fence);
   async function inspect(signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (fence.signal.aborted)
       throw Error("OpenConnector mint recovery is required before binding more work");
-    const tokens = await tokenInventory(endpoint, signal);
-    signal?.throwIfAborted();
-    if (
-      tokens.length !== active.size ||
-      tokens.some((t) => !isDeepStrictEqual(t.record, active.get(t.id)))
-    )
-      throw Error("OpenConnector runtime token inventory changed");
     return checkConnectionInventory(endpoint, options.ownsStoredConnection, signal);
   }
 
@@ -814,19 +796,13 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       return serialize(async () => {
         await inspect(signal);
         const token = await mintScopedToken(endpoint, journal, action, ownerScope, signal);
-        const id = String(token.record.id);
-        active.set(id, { ...token.record, lastUsedAt: undefined });
         return {
           ownerPost: token.ownerPost,
           available: token.available,
           metadata: token.metadata,
           call: token.call,
           github: token.github,
-          revoke: () =>
-            serialize(async () => {
-              await token.revoke();
-              active.delete(id);
-            }),
+          revoke: () => serialize(token.revoke),
         };
       }, signal);
     },

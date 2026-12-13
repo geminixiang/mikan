@@ -119,11 +119,11 @@ for (const failure of [
   });
 }
 
-test("refuses open MCP and an unproven deployment with pre-existing runtime records", async () => {
+test("does not mint or delete unrelated tokens during startup", async () => {
   const { config, oc, fetch } = setup(false);
   await expect(prepareOpenConnector(config)).rejects.toThrow(/runtime authentication/i);
   oc.mint({ name: "unrelated" });
-  await expect(prepareOpenConnector(config)).rejects.toThrow(/zero stored runtime tokens/i);
+  await expect(prepareOpenConnector(config)).resolves.toBeDefined();
   expect(
     fetch.mock.calls.some(
       ([url, init]) => String(url).endsWith("/api/runtime-tokens") && init?.method === "POST",

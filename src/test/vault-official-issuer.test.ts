@@ -320,7 +320,7 @@ test.skipIf(!binary || !ip)(
   60000,
 );
 test.skipIf(!binary)(
-  "official issuer: virtual defaults pass; one leftover token closes readiness",
+  "official issuer: virtual defaults pass; unrelated runtime tokens remain live",
   async () => {
     const oc = await officialIssuer(binary!);
     const config = { ...oc, journalFiles: fixtureJournalFiles() };
@@ -345,7 +345,7 @@ test.skipIf(!binary)(
       const created = await oc.request("/api/runtime-tokens", "POST", policy);
       expect(created.status).toBe(200);
       const { record, token } = (await created.json()) as { record: { id: string }; token: string };
-      await expect(prepareOpenConnector(config)).rejects.toThrow("zero stored runtime tokens");
+      await expect(prepareOpenConnector(config)).resolves.toBeDefined();
       expect((await oc.request("/api/runtime-tokens", "GET", undefined, token)).status).toBe(401);
       expect((await oc.request("/api/runtime-tokens/" + record.id, "DELETE")).ok).toBe(true);
       await prepareOpenConnector(config);
