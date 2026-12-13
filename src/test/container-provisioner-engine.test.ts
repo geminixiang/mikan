@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
 import { createOfficeAddress } from "../office/index.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
+import { TEST_CONTEXT } from "./tool-api.js";
 import { containerEngine } from "../sandbox/engine.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
@@ -191,6 +193,62 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
       spawnSync(ENGINE, ["network", "rm", network]);
     }
   });
+  test.each([false, true])(
+    "first helper operation uses the preflight instance (same-name replacement: %s)",
+    async (replace) => {
+      const suffix = randomUUID(),
+        address = createOfficeAddress("slack", "D" + suffix);
+      const workspace = (label: string) => {
+        const ws = createWorkspace({
+          root: join(root, label + suffix),
+          stateDir: join(root, label + "-state" + suffix),
+        });
+        mkdirSync(ws.root, { recursive: true });
+        return ws;
+      };
+      const a = workspace("a"),
+        b = workspace("b"),
+        key = a.office(address).key,
+        name = DockerContainerManager.containerName(key);
+      const trace = join(root, "trace" + suffix),
+        shim = join(root, "engine" + suffix);
+      writeFileSync(trace, "");
+      writeFileSync(
+        shim,
+        `#!/bin/sh\nif [ "$1" = exec ] && [ "$2" = -i ]; then echo "$3" >> '${trace}'; fi\nexec '${ENGINE}' "$@"\n`,
+        { mode: 0o700 },
+      );
+      const left = new DockerContainerManager(IMAGE, { workspaceRoot: a.root, engine: shim }),
+        right = new DockerContainerManager(IMAGE, { workspaceRoot: b.root, engine: ENGINE });
+      const execution = new ActorExecutionResolver(left).session(address, left);
+      try {
+        await withAdmittedProjection(a, address, async (projection) => {
+          await execution.resolveForRun(projection);
+          const original = execFileSync(ENGINE, ["inspect", "-f", "{{.Id}}", name], {
+            encoding: "utf8",
+          }).trim();
+          if (replace) {
+            await left.remove(key);
+            await withAdmittedProjection(b, address, async (other) => {
+              await new ActorExecutionResolver(right).prepare({ address, projection: other });
+            });
+            expect(
+              execFileSync(ENGINE, ["inspect", "-f", "{{.Id}}", name], { encoding: "utf8" }).trim(),
+            ).not.toBe(original);
+          }
+          const result = await execution.env()!.exists(".", TEST_CONTEXT);
+          expect(readFileSync(trace, "utf8").trim().split(/\s+/).filter(Boolean)).toEqual(
+            replace ? [] : [original],
+          );
+          expect(result.ok).toBe(!replace);
+        });
+      } finally {
+        execution.endRun();
+        spawnSync(ENGINE, ["rm", "-f", name]);
+        spawnSync(ENGINE, ["network", "rm", DockerContainerManager.networkName(key)]);
+      }
+    },
+  );
   test("a registered job survives the projection scope and reports its engine exit rather than guest files", async () => {
     const workspace = createWorkspace({
       root: join(root, "jobs-workspace"),

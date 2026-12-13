@@ -16,7 +16,10 @@ interface LaunchActor {
 }
 export class ActorExecutionResolver {
   constructor(
-    private provisioner: Pick<DockerContainerManager, "provision" | "markUsed"> | undefined,
+    private provisioner:
+      | (Pick<DockerContainerManager, "provision" | "markUsed"> &
+          Partial<Pick<DockerContainerManager, "engine">>)
+      | undefined,
     private readonly recordReadiness?: (
       platform: string,
       conversation: string,
@@ -43,8 +46,10 @@ export class ActorExecutionResolver {
     const container = DockerContainerManager.containerName(key);
     const ensureReady = async () => {
       const current = read();
+      let id: string;
       try {
-        await this.provisioner?.provision(key, {
+        if (!this.provisioner) throw Error("No sandbox provisioner");
+        id = await this.provisioner.provision(key, {
           projection: handle,
           mounts: [...(purpose === "desktop" ? current.officeMounts : current.mounts)],
           conversationId: context.address.conversationId,
@@ -64,6 +69,7 @@ export class ActorExecutionResolver {
       }
       read();
       this.recordReadiness?.(plan.address.platform, plan.address.conversationId, purpose, false);
+      return id;
     };
     return { key, container, own, plan, ensureReady, read };
   }
@@ -111,7 +117,7 @@ export class ActorExecutionResolver {
     const { key, container, own, plan, ensureReady, read } = this.launch(context, "run");
     const pathContext = { runtimeWorkspaceRoot: posix.dirname(own.target) };
     const lease = new AbortController();
-    let ready: Promise<void> | undefined;
+    let ready: Promise<string> | undefined;
     const provision = () =>
       (ready ??= ensureReady().catch((error) => {
         ready = undefined;
@@ -121,6 +127,7 @@ export class ActorExecutionResolver {
       read();
       return createContainerExecutionEnv({
         lease: lease.signal,
+        engine: this.provisioner?.engine,
         container,
         cwd: own.target,
         env: undefined,

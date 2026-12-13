@@ -969,7 +969,7 @@ describe("DockerContainerManager", () => {
     await sandbox.stopIdle(-1);
     expect(engine.callsOf("stop")).toEqual([]);
 
-    await expect(sandbox.provision("slack-u123")).resolves.toBe("mikan-sandbox-slack-u123");
+    await expect(sandbox.provision("slack-u123")).resolves.toBe(hash("mikan-sandbox-slack-u123"));
     expect(engine.callsOf("start")).toHaveLength(2);
   });
 
@@ -1080,7 +1080,7 @@ describe("DockerContainerManager", () => {
 
     await expect(
       manager(engine, { limits: { memory: "256m" } }).provision("slack-u123"),
-    ).resolves.toBe("mikan-sandbox-slack-u123");
+    ).resolves.toBe(hash("mikan-sandbox-slack-u123"));
   });
 
   test("kills a container before removing it, so removal never waits for a stop timeout", async () => {

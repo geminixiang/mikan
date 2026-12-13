@@ -12,7 +12,7 @@ const PATH_ONLY = new Set<PropertyKey>(["absolutePath", "joinPath"]);
 
 function readiedEnv(
   env: RemoteExecutionEnv,
-  ensureReady: () => Promise<void>,
+  ensureReady: () => Promise<string>,
   markUsed: () => void,
 ): ExecutionEnv {
   const before = async () => {
@@ -78,7 +78,7 @@ function readiedEnv(
 }
 
 export function createContainerExecutionEnv(options: ContainerExecutionEnvOptions): ExecutionEnv {
-  let ready: Promise<void> | undefined;
+  let ready: Promise<string> | undefined;
   const provision =
     options.ensureReady ??
     (() => ensureContainerRunning(options.container, options.engine ?? containerEngine()));
@@ -88,18 +88,19 @@ export function createContainerExecutionEnv(options: ContainerExecutionEnvOption
       ready = undefined;
       throw error;
     });
-    await ready;
+    const id = await ready;
     options.lease?.throwIfAborted();
+    return id;
   };
-  const transport = instanceTransport(
-    () => options.engine ?? containerEngine(),
-    options.container,
-    options.lease,
-  );
+
   const connection = new Connection({
     transport: async (token, events) => {
-      await ensureReady();
-      return transport(token, events);
+      const id = await ensureReady();
+      return instanceTransport(
+        () => options.engine ?? containerEngine(),
+        id,
+        options.lease,
+      )(token, events);
     },
     onLog: (text) => log.logWarning("Sandbox", text.trim()),
   });
@@ -119,13 +120,18 @@ export function createContainerExecutionEnv(options: ContainerExecutionEnvOption
   });
 }
 
-async function ensureContainerRunning(container: string, engine: string): Promise<void> {
+async function ensureContainerRunning(container: string, engine: string): Promise<string> {
   try {
-    const running = await execSimple(engine, ["inspect", "-f", "{{.State.Running}}", container]);
-    if (running.trim() === "true") {
-      return;
-    }
-    await execSimple(engine, ["start", container]);
+    const info = await execSimple(engine, [
+      "inspect",
+      "-f",
+      "{{.Id}} {{.State.Running}}",
+      container,
+    ]);
+    const [id, running] = info.trim().split(" ");
+    if (!id || !/^[a-f0-9]{64}$/.test(id)) throw Error("Invalid OCI instance");
+    if (running !== "true") await execSimple(engine, ["start", id]);
+    return id;
   } catch (error) {
     const details = errorMessage(error);
     throw new Error(

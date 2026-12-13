@@ -26,6 +26,7 @@ interface Backend {
   makeDir(): string;
   removeDir(dir: string): void;
   env(cwd: string, overrides?: EnvOverrides): ExecutionEnv;
+  instanceId(): string;
   connect?(): Promise<void>;
 }
 
@@ -55,6 +56,7 @@ function hostShimBackend(): Backend | undefined {
   const container = `shim-${randomUUID().slice(0, 8)}`;
   return {
     name: "host shim",
+    instanceId: () => "1".repeat(64),
     makeDir: () => mkdtempSync(join(tmpdir(), "mikan-container-env-")),
     removeDir: (dir) => rmSync(dir, { recursive: true, force: true }),
     env: (cwd, overrides) =>
@@ -62,7 +64,7 @@ function hostShimBackend(): Backend | undefined {
         container,
         cwd,
         engine,
-        ensureReady: async () => {},
+        ensureReady: async () => "1".repeat(64),
         ...overrides,
       }),
   };
@@ -93,6 +95,8 @@ function containerBackend(image: string): Backend | undefined {
   };
   return {
     name: image,
+    instanceId: () =>
+      execFileSync(ENGINE, ["inspect", "-f", "{{.Id}}", container!], { encoding: "utf8" }).trim(),
     makeDir: () => {
       const name = container ?? start();
       return execFileSync(ENGINE, ["exec", name, "mktemp", "-d"]).toString().trim();
@@ -163,7 +167,10 @@ for (const backend of backends) {
         let readied = 0;
         let used = 0;
         const env = backend.env(dir, {
-          ensureReady: async () => void readied++,
+          ensureReady: async () => {
+            readied++;
+            return backend.instanceId();
+          },
           markUsed: () => void used++,
         });
 
@@ -216,7 +223,7 @@ describe("container ExecutionEnv without a backend", () => {
       container: "c",
       cwd: "/",
       engine,
-      ensureReady: async () => {},
+      ensureReady: async () => "a".repeat(64),
     });
     const result = await env.exec("true", undefined, TEST_CONTEXT);
     expect(result.ok ? "ok" : result.error.message).toContain(engine);

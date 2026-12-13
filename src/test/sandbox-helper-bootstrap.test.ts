@@ -30,6 +30,9 @@ function start(name: string, binds: string[]) {
     "infinity",
   ]);
 }
+function instanceId(name: string) {
+  return execFileSync(engine, ["inspect", "-f", "{{.Id}}", name], { encoding: "utf8" }).trim();
+}
 function remove(name: string) {
   execFileSync(engine, ["rm", "-f", name], { stdio: "ignore" });
 }
@@ -55,7 +58,7 @@ test.skipIf(!available)(
       nonce = randomBytes(16).toString("hex");
     start(name, [mount]);
     try {
-      const connect = instanceTransport(() => engine, name);
+      const connect = instanceTransport(() => engine, instanceId(name));
       let confirmed = false;
       const transport = await connect(nonce, {
         ...events,
@@ -84,7 +87,7 @@ test.skipIf(!available)(
       }
       remove(name);
       start(name, [mount]);
-      await expect(connect(nonce, events)).rejects.toThrow("instance replaced");
+      await expect(connect(nonce, events)).rejects.toThrow();
     } finally {
       remove(name);
     }
@@ -115,7 +118,7 @@ test("changed executable bytes from the pinned instance fail the package hash ch
   );
   try {
     await expect(
-      instanceTransport(() => cli, "test")(randomBytes(16).toString("hex"), events),
+      instanceTransport(() => cli, meta.Id)(randomBytes(16).toString("hex"), events),
     ).rejects.toThrow("integrity verification failed");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -138,7 +141,10 @@ test.skipIf(!available)(
       start(name, [mount, `${replacement}:${helperMount.target}/pi-env-linux-${arch}/pi-env`]);
       try {
         await expect(
-          instanceTransport(() => engine, name)(randomBytes(16).toString("hex"), events),
+          instanceTransport(() => engine, instanceId(name))(
+            randomBytes(16).toString("hex"),
+            events,
+          ),
         ).rejects.toThrow("read-only host helper mount");
       } finally {
         remove(name);

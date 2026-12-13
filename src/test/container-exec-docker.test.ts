@@ -69,7 +69,6 @@ function containerEnv(container: string) {
     container,
     cwd: "/tmp",
     engine: ENGINE,
-    ensureReady: async () => {},
   });
 }
 
