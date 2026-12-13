@@ -86,7 +86,11 @@ import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "./office/receipt-files.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
 import { configuredGithubEgress } from "./sandbox/github-installation.js";
-import { personalActionKernel, verifiedComputerAdmission } from "./runtime/live-receipts.js";
+import {
+  admittedOwnerWork,
+  admittedWorkTools,
+  verifiedComputerAdmission,
+} from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
@@ -699,7 +703,7 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
-const personalSelections = personalActionKernel(
+const localWorkTools = admittedWorkTools(
   journal,
   personalToolInvocations(),
   provisioner.projectedJobs.bind(provisioner),
@@ -758,7 +762,7 @@ async function startPersonalVault(): Promise<void> {
       signingKey: signingKey(root),
       pageOrigin,
       clock: () => Date.now(),
-      ownerAdmission: personalSelections.ownerAdmission,
+      ownerAdmission: (work) => admittedOwnerWork(journal, work),
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
@@ -837,7 +841,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       finish: journal.finishPublicJob,
       delivery: createRegistrationSource(connectNotices),
     }),
-    personalTools: personalSelections.workTools,
+    personalTools: localWorkTools,
     openOwnerMcp: async (run) => {
       const lease = await personalVault?.openOwnerMcp(run);
       return lease && connectOwnerMcp(lease);

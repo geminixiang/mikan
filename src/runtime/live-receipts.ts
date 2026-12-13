@@ -410,7 +410,7 @@ function personalActionDeadline(caller?: AbortSignal) {
   const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
   return { signal, inTime: () => !signal.aborted && performance.now() < expires };
 }
-function admittedOwnerWork(journal: Journal, candidate: object) {
+export function admittedOwnerWork(journal: Journal, candidate: object) {
   const receipt = issued.get(candidate);
   if (!receipt || receipt.journal !== journal || !receipt.work.current()) return;
   const { anchor } = receipt.work;
@@ -433,7 +433,11 @@ function admittedOwnerWork(journal: Journal, candidate: object) {
     },
   };
 }
-function admittedWorkTools(journal: Journal, engine: PersonalInvocation, openJobs?: OpenJobs) {
+export function admittedWorkTools(
+  journal: Journal,
+  engine: PersonalInvocation,
+  openJobs?: OpenJobs,
+) {
   return (run: ReceiptRun) => {
     const admission = issued.get(run);
     if (!admission || admission.journal !== journal || !run.current()) return [];
