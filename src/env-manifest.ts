@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
   unlinkSync,
@@ -14,6 +15,20 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "./unknown-values.js";
+
+export function loadMikanEnv(file: string, env: NodeJS.ProcessEnv = process.env): void {
+  for (const line of readFileSync(file, "utf8").split("\n").toReversed()) {
+    const trimmed = line.trim();
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0 || trimmed.startsWith("#")) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1).trim();
+    const quoted =
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"));
+    env[key] ??= quoted ? value.slice(1, -1) : value;
+  }
+}
 
 export function readEnv(name: string): string | undefined {
   const raw = process.env[name]?.trim();

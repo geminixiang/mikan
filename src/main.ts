@@ -62,7 +62,7 @@ import { configureHttpDispatcher } from "./harness/http.js";
 import { useJevModels } from "./harness/jev.js";
 import { defaultModelsJsonPath, MikanModels } from "./harness/models.js";
 import { RunEventHub } from "./harness/run-events.js";
-import { readEnv } from "./env-manifest.js";
+import { loadMikanEnv, readEnv } from "./env-manifest.js";
 import { ensureDirExists } from "./file-guards.js";
 import { doctor } from "./cli/doctor.js";
 import { packageVersion } from "./package-version.js";
@@ -132,7 +132,7 @@ import { errorMessage } from "./unknown-values.js";
 let plan: BootPlan;
 try {
   plan = resolveBoot();
-  if (plan.mode === "run" && plan.envFile) process.loadEnvFile(plan.envFile);
+  if (plan.mode === "run" && plan.envFile) loadMikanEnv(plan.envFile);
 } catch (error) {
   handleStartupError(error);
 }

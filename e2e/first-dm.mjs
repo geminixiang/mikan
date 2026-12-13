@@ -21,7 +21,7 @@ export const select = async ({ message, options }) => {
 };
 export const password = async ({ message }) => {
   if (message.startsWith("TELEGRAM_BOT_TOKEN")) return "42:example";
-  if (message.startsWith("ANTHROPIC_API_KEY")) return "example-saved-key";
+  if (message.startsWith("ANTHROPIC_API_KEY")) return "example-saved-key#literal";
   throw Error("Unexpected password prompt");
 };
 export const text = async () => process.env.MIKAN_TEST_SANDBOX_IMAGE;
@@ -29,7 +29,7 @@ export const text = async () => process.env.MIKAN_TEST_SANDBOX_IMAGE;
 async function model(input, init) {
   const request = new Request(input, init);
   if (
-    request.headers.get("x-api-key") !== "example-saved-key" ||
+    request.headers.get("x-api-key") !== "example-saved-key#literal" ||
     !(await request.text()).includes("first question")
   )
     throw Error("Expected the saved model key and DM prompt");

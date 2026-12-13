@@ -1,8 +1,19 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
+import { verifyWebhookSignature } from "../adapters/github/webhook.js";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { pinOperatorInstallation } from "../env-manifest.js";
+import { loadMikanEnv, pinOperatorInstallation } from "../env-manifest.js";
 import { operatorInstallation } from "../office/operator-view.js";
 import { renderEnvFile, runOnboardWizard as onboard } from "../cli/onboard.js";
 import type { OnboardIo } from "../cli/types.js";
@@ -213,6 +224,48 @@ describe("runOnboardWizard", () => {
     expect(settings.llm.provider).toBe("agent-model");
     expect(settings.llm.model).toBe("chatgpt");
     expect(settings.llm.autoReply).toBeUndefined();
+  });
+
+  test("an existing 1.8 webhook secret verifies the same delivery under PM2 and --env-file", () => {
+    const state = join(dir, ".mikan");
+    mkdirSync(state);
+    const file = join(state, "mikan.env");
+    const secret = "example#synthetic=token";
+    writeFileSync(file, "# saved by 1.8\nGITHUB_WEBHOOK_SECRET=example#synthetic=token\n");
+    const pm2 = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        'process.stdout.write(require("./deploy/pm2/ecosystem.config.cjs").apps[0].env.GITHUB_WEBHOOK_SECRET)',
+      ],
+      { env: { HOME: dir }, encoding: "utf8" },
+    );
+    const body = Buffer.from("{}");
+    const signature = "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+    expect(verifyWebhookSignature(pm2, body, signature)).toBe(true);
+    const env: NodeJS.ProcessEnv = {};
+    loadMikanEnv(file, env);
+    expect(verifyWebhookSignature(env.GITHUB_WEBHOOK_SECRET!, body, signature)).toBe(true);
+  });
+
+  test("literal values, duplicate keys and inherited variables follow the saved-file rules", () => {
+    const file = join(dir, "mikan.env");
+    expect(() => loadMikanEnv(file, {})).toThrow(/ENOENT/);
+    writeFileSync(
+      file,
+      [
+        "  # comment=ignored",
+        "A=first",
+        " A = 'last # value' ",
+        'B="a\\nb"',
+        "C=from file",
+        "D=from file",
+        "E=#prefix",
+      ].join("\r\n"),
+    );
+    const env = { C: "inherited", D: "" };
+    loadMikanEnv(file, env);
+    expect(env).toEqual({ A: "last # value", B: "a\\nb", C: "inherited", D: "", E: "#prefix" });
   });
 
   test("github adapter asks the agent token, webhook secret, and repositories", async () => {
