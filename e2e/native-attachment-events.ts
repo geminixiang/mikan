@@ -152,6 +152,10 @@ export async function telegram(input: Ingress, id: string, dm: boolean, name: st
     setMyCommands: ok,
     getFile: async () => ({ file_path: name }),
     getChat: async () => ({ type: "private", id: Number(id) }),
+    sendRichMessage: async (channel: number, body: { markdown: string }) => {
+      input.onPost?.({ channel: String(channel), text: body.markdown });
+      return { chat: { id: channel }, message_id: 13 };
+    },
     sendMessage: async (channel: number, text: string) => {
       input.onPost?.({ channel: String(channel), text });
       return { chat: { id: channel }, message_id: 12 };

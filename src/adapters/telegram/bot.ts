@@ -1,5 +1,5 @@
 import { privateResponseParts, telegramTypingRefreshMs } from "../response-parts.js";
-import type { WorkSignal } from "../types.js";
+import type { NativeRecovery, WorkSignal } from "../types.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
@@ -148,6 +148,36 @@ export class TelegramMessagingBot implements MessagingBot {
     });
   }
 
+  private privateRoute(signal: AbortSignal): NonNullable<NativeRecovery["locate"]> {
+    return async (channel, thread, occurrence) => {
+      const topic = thread?.startsWith("topic-") ? Number(thread.slice(6)) : undefined;
+      if (topic !== undefined && (!Number.isSafeInteger(topic) || topic <= 0)) return undefined;
+      const chat = await this.client.api.getChat?.(channel);
+      if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
+      return {
+        peer: String(chat.id),
+        postDiagnostic: (text, _message, active) =>
+          this.privateDiagnostic(chat.id, topic, text, () => active() && !signal.aborted),
+        signal: (kind, active) => this.privateWorkSignal(chat.id, topic, occurrence, kind, active),
+        editPreview: (message, text, buttons) =>
+          this.editPrivatePreview(chat.id, topic, message, text, buttons),
+        reply: async (text, confirm) => {
+          signal.throwIfAborted();
+          const sent = await this.client.api.sendMessage(chat.id, text, {
+            ...(topic !== undefined ? { message_thread_id: topic } : {}),
+            reply_parameters: { message_id: Number(occurrence) },
+          });
+          if (
+            sent?.chat &&
+            String(sent.chat.id) === String(chat.id) &&
+            Number.isSafeInteger(sent.message_id) &&
+            (topic === undefined || sent.message_thread_id === topic)
+          )
+            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
+        },
+      };
+    };
+  }
   async start(): Promise<void> {
     this.stopped = false;
     this.lifetime.abort();
@@ -207,33 +237,7 @@ export class TelegramMessagingBot implements MessagingBot {
           });
           confirmedMessageId(Number(channel), sent);
         },
-        locate: async (channel, thread, occurrence) => {
-          const topic = thread?.startsWith("topic-") ? Number(thread.slice(6)) : undefined;
-          if (topic !== undefined && (!Number.isSafeInteger(topic) || topic <= 0)) return undefined;
-          const chat = await this.client.api.getChat?.(channel);
-          if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
-          return {
-            peer: String(chat.id),
-            signal: (kind, active) =>
-              this.privateWorkSignal(chat.id, topic, occurrence, kind, active),
-            editPreview: (message, text, buttons) =>
-              this.editPrivatePreview(chat.id, topic, message, text, buttons),
-            reply: async (text, confirm) => {
-              signal.throwIfAborted();
-              const sent = await this.client.api.sendMessage(chat.id, text, {
-                ...(topic !== undefined ? { message_thread_id: topic } : {}),
-                reply_parameters: { message_id: Number(occurrence) },
-              });
-              if (
-                sent?.chat &&
-                String(sent.chat.id) === String(chat.id) &&
-                Number.isSafeInteger(sent.message_id) &&
-                (topic === undefined || sent.message_thread_id === topic)
-              )
-                confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
-            },
-          };
-        },
+        locate: this.privateRoute(signal),
       });
     this.botUsername = me.username ?? null;
     this.startupTime = Date.now();
@@ -270,6 +274,21 @@ export class TelegramMessagingBot implements MessagingBot {
       await this.client.api.setMessageReaction(chatId, Number(occurrence), [
         { type: "emoji", emoji: "🫡" },
       ]);
+  }
+  private async privateDiagnostic(
+    chat: number,
+    topic: number | undefined,
+    text: string,
+    active: () => boolean,
+  ) {
+    for (const part of privateResponseParts("telegram", text)) {
+      if (!active()) return;
+      await this.client.api.sendRichMessage(
+        chat,
+        richMessage(part),
+        topic === undefined ? {} : { message_thread_id: topic },
+      );
+    }
   }
   private async editPrivatePreview(
     channel: number,

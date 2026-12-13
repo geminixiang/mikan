@@ -7,7 +7,11 @@ import {
 import type { MikanAgentSession } from "../src/harness/session.js";
 import type { HarnessEventListener, TurnResponder } from "../src/harness/types.js";
 
-export async function presentPrivateTool(responder: TurnResponder, conversation: string) {
+export async function presentPrivateTool(
+  responder: TurnResponder,
+  conversation: string,
+  atMessageEnd?: (completed: boolean) => void,
+) {
   let emit: HarnessEventListener | undefined;
   const session = {
     subscribe(next: HarnessEventListener) {
@@ -44,9 +48,16 @@ export async function presentPrivateTool(responder: TurnResponder, conversation:
     await queue.wait();
     await emit({ type: "text_delta", delta: " now" });
     const complete = fauxAssistantMessage("Inspecting report now");
-    complete.content.unshift({ type: "thinking", thinking: "private-reasoning-canary" });
+    if (atMessageEnd) {
+      atMessageEnd(false);
+      complete.content.unshift(
+        { type: "thinking", thinking: "Fixture display one" },
+        { type: "thinking", thinking: "Fixture display two oct_SYNTHETIC_ONLY" },
+      );
+    }
     await emit({ type: "message_end", message: complete });
     await queue.wait();
+    atMessageEnd?.(true);
   } finally {
     queue.dispose();
   }

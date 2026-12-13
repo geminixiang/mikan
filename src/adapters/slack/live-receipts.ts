@@ -1,3 +1,4 @@
+import { slackDiagnosticParts } from "./response-lifecycle.js";
 import { privateResponseParts } from "../response-parts.js";
 import type { WorkSignal, PrivateStream, NativeDisplay } from "../types.js";
 import type { NativeDelivery, NativeRecovery } from "../types.js";
@@ -143,6 +144,20 @@ type SlackRecoveryOptions = Pick<
   SlackReceiptTransport,
   "web" | "current" | "workSignal" | "renderReply" | "stream"
 >;
+function slackDiagnostic(
+  web: SlackReceiptTransport["web"],
+  channel: string,
+  thread: string | null,
+  current: () => boolean,
+  renderReply: SlackReceiptTransport["renderReply"],
+) {
+  return async (text: string, message: string | undefined, active: () => boolean) => {
+    const root = message ?? thread;
+    if (!root) return;
+    const send = slackReply(web, channel, root, () => active() && current(), renderReply);
+    for (const part of slackDiagnosticParts(text)) await send(part);
+  };
+}
 function slackRecovery(
   installation: string,
   { web, current, workSignal, renderReply, stream }: SlackRecoveryOptions,
@@ -220,6 +235,13 @@ function slackRecovery(
                 () => active() && current?.(installation) !== false,
               )
           : undefined,
+        postDiagnostic: slackDiagnostic(
+          web,
+          channel,
+          thread,
+          () => current?.(installation) !== false,
+          renderReply,
+        ),
         editPreview: privateSlackEdit(
           web,
           channel,

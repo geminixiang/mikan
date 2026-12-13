@@ -21,6 +21,9 @@ const { maxLength: MAX_MAIN_LENGTH, formatContinuation: formatSlackContinuation 
   responseParts.slack;
 
 const MAX_THREAD_LENGTH = 20000;
+export function slackDiagnosticParts(text: string) {
+  return splitText(text, MAX_THREAD_LENGTH, formatSlackContinuation);
+}
 const FALLBACK_MAIN_LENGTH = 3000;
 const WORKING_INDICATOR = "\n\n...";
 const TRUNCATION_NOTE_INCREMENTAL =
@@ -140,7 +143,7 @@ class SlackResponseLifecycle {
     const threadAnchor = responseId ?? sessionPlan.rootTs;
     if (!threadAnchor) return [];
     const ids: string[] = [];
-    for (const part of splitText(text, MAX_THREAD_LENGTH, formatSlackContinuation)) {
+    for (const part of slackDiagnosticParts(text)) {
       if (options.style === "muted") {
         ids.push(
           await slack.postInThreadBlocks(event.channel, threadAnchor, part, [

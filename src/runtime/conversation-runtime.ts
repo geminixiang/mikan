@@ -105,7 +105,7 @@ interface RunnerPresentation {
 type ReplyPort = Pick<
   RunSessionOptions["context"]["responder"],
   "respond" | "replaceResponse" | "respondDiagnostic" | "react" | "showsPartialAnswer"
-> & { attachmentRefused?: () => void };
+> & { displayThinking?: (text: string) => Promise<void>; attachmentRefused?: () => void };
 async function collectedReply(
   run: (
     message: ConversationMessage,
@@ -444,6 +444,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               return (options?.final ? finish : emit)({ kind: "answer", text });
             },
             respondDiagnostic: async () => {},
+            displayThinking: actual.displayThinking,
             attachmentRefused: () => {
               refused = true;
             },
@@ -997,6 +998,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       : undefined;
     const sink = {
       hostToolLabelsOnly: message.conversationKind === "direct",
+      displayThinking: responder.displayThinking
+        ? duringTurn(responder.displayThinking)
+        : undefined,
       attachmentRefused: responder.attachmentRefused,
       eventSessionLink: message.id.startsWith("event:") ? link : undefined,
       showsPartialAnswer: responder.showsPartialAnswer,

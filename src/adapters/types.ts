@@ -106,6 +106,11 @@ export interface NativeRecovery {
         reply: NativeDelivery["reply"];
         stream?: PrivateStream;
         signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
+        postDiagnostic?: (
+          text: string,
+          message: string | undefined,
+          active: () => boolean,
+        ) => Promise<void>;
         editPreview?: (
           message: string,
           text: string,

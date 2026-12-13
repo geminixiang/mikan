@@ -174,6 +174,53 @@ export class DiscordMessagingBot implements MessagingBot {
     };
   }
 
+  private privateRoute(signal: AbortSignal): NonNullable<NativeRecovery["locate"]> {
+    return async (channel, _thread, occurrence) => {
+      const dm = await this.client.channels.fetch(channel);
+      if (dm?.id !== channel || dm.type !== ChannelType.DM || !dm.recipientId) return undefined;
+      const actor = await this.client.users.fetch(dm.recipientId);
+      if (actor.id !== dm.recipientId || actor.bot !== false) return undefined;
+      return {
+        peer: actor.id,
+        postDiagnostic: async (text, _message, active) => {
+          const target = await dm.messages.fetch(occurrence);
+          for (const part of privateResponseParts("discord", text)) {
+            if (
+              signal.aborted ||
+              !active() ||
+              target.id !== occurrence ||
+              target.channelId !== channel
+            )
+              return;
+            await target.reply(discordTextPayload(part));
+          }
+        },
+        signal: async (kind, active) => {
+          if (this.stopped || !active()) return;
+          if (kind === "typing") await dm.sendTyping();
+          if (kind === "acknowledge") {
+            const target = await dm.messages.fetch(occurrence);
+            if (
+              !this.stopped &&
+              active() &&
+              target.id === occurrence &&
+              target.channelId === channel
+            )
+              await target.react("🫡");
+          }
+        },
+        editPreview: async (message, text) => {
+          if (this.stopped) throw Error("Discord stopped");
+          const edited = await dm.messages.edit(message, discordTextPayload(text));
+          if (edited.id !== message || edited.channelId !== channel)
+            throw Error("Unconfirmed Discord preview edit");
+        },
+        reply: async (text, confirm) => {
+          await this.postReply(channel, occurrence, text, confirm, signal);
+        },
+      };
+    };
+  }
   async start(): Promise<void> {
     this.lifetime.abort();
     this.lifetime = new AbortController();
@@ -199,39 +246,7 @@ export class DiscordMessagingBot implements MessagingBot {
                 if (thread) await this.postInThread(channel, thread, text);
                 else await this.postReply(channel, occurrence, text);
               },
-              locate: async (channel, _thread, occurrence) => {
-                const dm = await this.client.channels.fetch(channel);
-                if (dm?.id !== channel || dm.type !== ChannelType.DM || !dm.recipientId)
-                  return undefined;
-                const actor = await this.client.users.fetch(dm.recipientId);
-                if (actor.id !== dm.recipientId || actor.bot !== false) return undefined;
-                return {
-                  peer: actor.id,
-                  signal: async (kind, active) => {
-                    if (this.stopped || !active()) return;
-                    if (kind === "typing") await dm.sendTyping();
-                    if (kind === "acknowledge") {
-                      const target = await dm.messages.fetch(occurrence);
-                      if (
-                        !this.stopped &&
-                        active() &&
-                        target.id === occurrence &&
-                        target.channelId === channel
-                      )
-                        await target.react("🫡");
-                    }
-                  },
-                  editPreview: async (message, text) => {
-                    if (this.stopped) throw Error("Discord stopped");
-                    const edited = await dm.messages.edit(message, discordTextPayload(text));
-                    if (edited.id !== message || edited.channelId !== channel)
-                      throw Error("Unconfirmed Discord preview edit");
-                  },
-                  reply: async (text, confirm) => {
-                    await this.postReply(channel, occurrence, text, confirm, signal);
-                  },
-                };
-              },
+              locate: this.privateRoute(signal),
             });
         } catch (error) {
           reject(error);

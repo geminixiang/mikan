@@ -44,6 +44,11 @@ interface LiveSource<H> {
           reply(text: string): Promise<void>;
           stream?: PrivateStream;
           signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
+          postDiagnostic?: (
+            text: string,
+            message: string | undefined,
+            active: () => boolean,
+          ) => Promise<void>;
           editPreview?: (
             message: string,
             text: string,
@@ -123,6 +128,7 @@ export interface PrivateStream {
 export type WorkSignal = "typing" | "idle" | "acknowledge";
 export interface ReceiptRun {
   messagingInfo?: () => Promise<MessagingInfo | undefined>;
+  displayThinking?: (text: string) => Promise<void>;
   finalSuggestions?: (answer: string, suggestions: readonly string[]) => void;
   signal?: (kind: WorkSignal) => Promise<void>;
   progress?: (text: string) => Promise<void>;

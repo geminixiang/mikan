@@ -398,15 +398,16 @@ function boundReply(
           .map((v) => context.disclosePrivateReply!(v, false)),
       };
     },
+    displayText: (text: string) =>
+      current() ? context.disclosePrivateReply?.(text, false) : undefined,
     previewText(text: string) {
       return current() ? context.disclosePrivateReply?.(text, true) : undefined;
     },
-    hasConfirmedPreview() {
-      return (
+    confirmedPreview() {
+      const id =
         current() &&
-        typeof db.prepare("SELECT message FROM private_previews WHERE work=?").get(work)
-          ?.message === "string"
-      );
+        db.prepare("SELECT message FROM private_previews WHERE work=?").get(work)?.message;
+      return typeof id === "string" ? id : undefined;
     },
     previewTarget() {
       if (!current()) return;

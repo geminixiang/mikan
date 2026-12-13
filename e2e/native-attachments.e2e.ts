@@ -272,7 +272,34 @@ for (const platform of ["slack", "telegram", "discord"] as const)
                   { timeout: 9000 },
                 );
               }
-              await presentPrivateTool(reply, id);
+              await presentPrivateTool(
+                reply,
+                id,
+                kind.startsWith("row 23") || kind.startsWith("row 32") || kind.startsWith("row 35")
+                  ? (completed) => {
+                      const displays = posts.mock.calls
+                        .map(([m]) => m)
+                        .filter((m) => JSON.stringify(m).includes("Fixture display"));
+                      expect(displays).toHaveLength(completed ? 2 : 0);
+                      if (completed) {
+                        for (const [index, m] of displays.entries()) {
+                          expect(m.channel).toBe(id);
+                          const text =
+                            index === 0
+                              ? "_Fixture display one_"
+                              : "_Fixture display two [REDACTED]_";
+                          if (platform === "slack") {
+                            expect(m.thread_ts).toBe("12.1");
+                            expect(JSON.stringify(m.blocks)).toContain(text);
+                          } else expect(m.text).toBe(text);
+                        }
+                        expect(JSON.stringify(posts.mock.calls)).not.toContain(
+                          "oct_SYNTHETIC_ONLY",
+                        );
+                      }
+                    }
+                  : undefined,
+              );
               if (kind.startsWith("row 32"))
                 await vi.waitFor(
                   () =>
@@ -451,7 +478,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       const writes = [...posts.mock.calls, ...updates.mock.calls].map(([m]) => m);
       if (kind.startsWith("row 23")) {
         const content = JSON.stringify([...writes, ...streams.mock.calls]);
-        expect(content).not.toMatch(/private-reasoning-canary|unvetted-fixture-label/);
+        expect(content).not.toContain("unvetted-fixture-label");
         expect(content).toMatch(/reading a file/i);
         return;
       }

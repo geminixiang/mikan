@@ -638,24 +638,31 @@ function livePresentation(
   const preview = livePreview({ native, recovered, owner, work }, consuming);
   const send =
     preview && native
-      ? (kind: WorkSignal) =>
+      ? (kind: WorkSignal | { thinking: string }) =>
           (pending = pending
             .then(async () => {
               if (!active()) return;
               const a = work.anchor;
               const dest = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
-              if (active() && dest?.peer === owner.user) await dest.signal?.(kind, active);
+              if (!active() || dest?.peer !== owner.user) return;
+              if (typeof kind === "string") await dest.signal?.(kind, active);
+              else {
+                const text = work.displayText(kind.thinking);
+                if (text !== undefined)
+                  await dest.postDiagnostic?.(`_${text}_`, work.confirmedPreview(), active);
+              }
             })
             .catch(() => {}))
       : undefined;
   const signals = send ? transientWorkSignals(send, native?.typingRefreshMs) : undefined;
   return {
+    displayThinking: send ? (thinking: string) => send({ thinking }) : undefined,
     signal: signals?.signal,
     progress: preview
       ? (draft: string) =>
           (pending = pending.then(async () => {
             await preview(draft);
-            if (native?.platform === "discord" && work.hasConfirmedPreview()) signals?.stop();
+            if (native?.platform === "discord" && work.confirmedPreview()) signals?.stop();
           }))
       : undefined,
     drain: () => {
@@ -699,19 +706,16 @@ async function consumeReceipt({
     let projection: Projection | undefined;
     const admission = privateComputerAdmission({ native, owner, work });
     let consuming = true;
-    const presentation = livePresentation({ native, recovered, owner, work }, () => consuming);
+    const current = () => consuming && work.current();
+    const { drain, ...liveOutput } = livePresentation(
+      { native, recovered, owner, work },
+      () => consuming,
+    );
     const run: ReceiptRun = Object.freeze({
       messagingInfo:
         admission && native?.messagingInfo
           ? async () => {
-              if (
-                !consuming ||
-                !work.current() ||
-                !(await admission.verify()) ||
-                !consuming ||
-                !work.current()
-              )
-                return;
+              if (!current() || !(await admission.verify()) || !current()) return;
               const info = native.messagingInfo?.();
               if (!info) return;
               const { name, formattingGuide, users, channels, showsSuggestedReplies } = info;
@@ -719,8 +723,7 @@ async function consumeReceipt({
             }
           : undefined,
       finalSuggestions: work.finalSuggestions,
-      signal: presentation.signal,
-      progress: presentation.progress,
+      ...liveOutput,
       fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
       chat: scope.chat,
@@ -777,7 +780,7 @@ async function consumeReceipt({
       return await consume(input, run);
     } finally {
       consuming = false;
-      await presentation.drain();
+      await drain();
       if (projection) computerAdmissions.delete(projection);
       issued.delete(run);
       await Promise.all([...cleanup].map((fn) => fn()));
