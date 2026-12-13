@@ -84,7 +84,7 @@ export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
 import type { BoundSessionStorage } from "../office/types.js";
 import type { OfficeView } from "../office/scope.js";
 import type { WorkspaceProjection } from "../office/types.js";
-export interface CurrentEngineInvocation {
+export interface PersonalInvocation {
   onInvocationEnd(close: () => Promise<void>): void;
   currentOccurrence(): object | undefined;
   proof(
@@ -92,9 +92,6 @@ export interface CurrentEngineInvocation {
   ): Promise<
     { occurrence: object; workId: string; instance: string; conversation: number } | undefined
   >;
-}
-
-export interface PersonalInvocation extends CurrentEngineInvocation {
   currentTask(): number | undefined;
   wrap(tool: ToolRegistration): ToolRegistration;
 }
