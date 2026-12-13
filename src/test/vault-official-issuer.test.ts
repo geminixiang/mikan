@@ -137,9 +137,8 @@ test.skipIf(!binary || !ip)(
           principal: r.providerAccountId,
           service,
         });
-        const retired = await connect("retired", scopeA);
         const unlinked = await connect("unlinked", scopeA);
-        const signed = [a, a2, b, retired, unlinked].map(stored);
+        const signed = [a, a2, b, unlinked].map(stored);
         let runtimeToken = "";
         const config = {
           ...oc,
@@ -164,10 +163,6 @@ test.skipIf(!binary || !ip)(
             ),
         };
         const deployment = await prepareOpenConnector(config);
-        await deployment.retire(stored(retired));
-        await prepareOpenConnector(config);
-        expect((await oc.request("/v1/connections/by-id/" + retired.id)).status).toBe(404);
-        expect((await oc.request("/v1/connections/by-id/" + b.id)).ok).toBe(true);
         for (const [scope, accounts, foreign] of [
           [scopeA, [a, a2], b],
           [scopeB, [b], a],
@@ -180,7 +175,7 @@ test.skipIf(!binary || !ip)(
             (apps) => {
               const ids = apps.map((app) => app.id);
               expect(ids).not.toContain(foreign.id);
-              return ids;
+              return ids.filter((id) => accounts.some((a) => id === a.id));
             },
           );
           const client = await connectOwnerMcp(lease!);

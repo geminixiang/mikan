@@ -76,7 +76,6 @@ export type ConnectorDeployment = Readonly<{
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
   fence: AbortSignal;
-  retire(connection: StoredConnection): Promise<boolean>;
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
@@ -805,31 +804,6 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       mintScopedToken(endpoint, journal, { githubConnection: id }, scope),
     mintOwner: (ids: readonly string[], scope: string) =>
       mintScopedToken(endpoint, journal, { ownerConnections: ids }, scope),
-    retire: (target: StoredConnection) =>
-      serialize(async () => {
-        const rows = await inspect();
-        const match = rows.find((r) => r.id === target.id);
-        if (!match) return true;
-        if (
-          !isDeepStrictEqual(match, target) ||
-          rows.filter((r) => r.service === target.service && r.alias === target.alias).length !== 1
-        )
-          return false;
-        await json(
-          await endpoint.admin("DELETE", "/api/connections/" + encodeURIComponent(target.service), {
-            connectionName: target.alias,
-            revoke: true,
-          }),
-          "connection retirement",
-        );
-        if (
-          (await checkConnectionInventory(endpoint, options.ownsStoredConnection)).some(
-            (r) => r.id === target.id,
-          )
-        )
-          throw Error("Connection retirement unconfirmed");
-        return true;
-      }),
     fence: fence.signal,
     checkAuthentication: (signal?: AbortSignal) =>
       serialize(async () => {
@@ -1030,7 +1004,6 @@ export async function prepareOpenConnector(
   const runtime = await startDeployment(options);
   const deployment: ConnectorDeployment = Object.freeze({
     [deploymentBrand]: true as const,
-    retire: runtime.retire,
     enrollment: runtime.enrollment,
     githubSmartHttp: runtime.githubSmartHttp,
     fence: runtime.fence,

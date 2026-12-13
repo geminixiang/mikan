@@ -1375,36 +1375,22 @@ test.each([
   expect(f.oc.dispatches).toEqual([]);
 });
 test.each(["forget", "enroll"] as const)(
-  "issuer connection retirement applies to replacement enrollment, not local unlink (%s)",
+  "%s is local to the owner even on restart",
   async (command) => {
-    const f = await fixture();
-    await f.enroll();
-    await f[command]();
-    expect(f.retirements).toEqual(command === "forget" ? [] : ["alice"]);
-  },
-);
-test.each([
-  ["enroll", "before"],
-  ["enroll", "after"],
-] as const)(
-  "restart after %s reconciles a lost delete %s removal without deleting the other owner",
-  async (command, when) => {
     const f = await fixture();
     await f.enroll();
     f.asOwner("two");
     await f.enroll();
-    expect(f.accounts.size).toBe(2);
     f.asOwner("one");
-    f.loseDelete(when);
-    expect(await f[command]()).toMatch(/do not retry a write.*operator/i);
+    await f[command]();
     await f.close();
     const reopened = await fixture(undefined, undefined, undefined, {
       stateDir: f.stateDir,
       signingKey: Buffer.alloc(32, 7),
       accounts: f.accounts,
     });
-    expect([...f.accounts.keys()]).toEqual(["account-b"]);
-    expect(reopened.retirements).toEqual(when === "before" ? ["alice"] : []);
+    expect([...f.accounts.keys()].sort()).toEqual(["account-a", "account-b"]);
+    expect([...f.nonTokenDeletes, ...reopened.nonTokenDeletes]).toEqual([]);
   },
 );
 test("an unconfirmed execution token revoke leaves another owner's login available", async () => {

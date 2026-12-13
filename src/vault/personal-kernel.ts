@@ -458,22 +458,6 @@ async function issuePage(
     },
   });
 }
-async function retireFamily(
-  store: Kernel["store"],
-  deployment: Kernel["deployment"],
-  scope: string,
-  family: string,
-) {
-  const record = store.row(scope, family, "retiring"),
-    service = family;
-  if (!record || !service) throw Error("Unverified connection retirement");
-  const c: unknown = JSON.parse(record.body);
-  if (!Value.Check(connectionSchema, c)) throw Error("Invalid connection retirement");
-  if (!(await deployment.retire({ id: c[0], alias: c[1], scope: c[2], principal: c[3], service })))
-    return false;
-  store.db.prepare("DELETE FROM families WHERE version=? AND phase='retiring'").run(record.version);
-  return true;
-}
 function mountReceipts(kernel: Kernel) {
   const {
     options,
@@ -562,8 +546,6 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     expiresAt,
   });
   const enroll = receipt.command === "enroll";
-  if (row(scope, family.family, "retiring"))
-    return "Disconnect is pending. Do not retry a write; ask the installation operator to verify retirement.";
   const pending = row(scope, family.family, "pending");
   const candidate = row(scope, family.family, "confirmation");
   const linked =
@@ -591,25 +573,6 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
       return;
     }
     if (!enroll) retainUnlinked(kernel.store, scope, family, linked?.body);
-    else if (linked) {
-      db.prepare("UPDATE families SET phase='retiring',body=?,marker=? WHERE version=?").run(
-        linked.body,
-        marker(scope, family.family, linked.version, "retiring", linked.body),
-        linked.version,
-      );
-      db.exec("COMMIT");
-      await invalidate(leases, scope, family.family);
-      if (!(await retireFamily(kernel.store, kernel.deployment, scope, family.family)))
-        throw Error("Ambiguous connection retirement");
-      db.exec("BEGIN IMMEDIATE");
-      const g = db
-        .prepare("SELECT version FROM generations WHERE scope=? AND family=?")
-        .get(scope, family.family);
-      if (g?.version !== linked.version) {
-        db.exec("ROLLBACK");
-        return;
-      }
-    }
     db.prepare(
       "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
     ).run(scope, family.family);
@@ -980,15 +943,6 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
     },
   });
 }
-async function resumeRetirements(store: Kernel["store"], deployment: Kernel["deployment"]) {
-  for (const r of store.db
-    .prepare(
-      "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='retiring'",
-    )
-    .all()) {
-    await retireFamily(store, deployment, String(r.scope), String(r.family));
-  }
-}
 function interruptEnrollment(kernel: Kernel) {
   kernel.pages.clear();
   kernel.outbox.close();
@@ -1031,15 +985,6 @@ export async function mountPersonalVault(options: Options) {
       );
     throw error;
   });
-  try {
-    await resumeRetirements(store, deployment);
-  } catch (error) {
-    controller.abort();
-    intents.close();
-    store.close();
-    throw error;
-  }
-
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
