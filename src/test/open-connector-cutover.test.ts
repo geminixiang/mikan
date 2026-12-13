@@ -14,10 +14,11 @@ import { createOfficeAddress } from "../office/index.js";
 import { pinWorkspaceMounts } from "../office/mount-plan.js";
 import { resolveConversationSettings, conversationSettingsPath } from "../settings/index.js";
 import { loadMcpTools } from "../harness/mcp.js";
-import { prepareOpenConnector } from "../vault/connector-binding/transport.js";
+import { bindOwnerMcp, prepareOpenConnector } from "../vault/connector-binding/transport.js";
 import {
   endpoint,
   adminToken,
+  ownerA,
   ownerB,
   rawAction,
   openConnectorFixture,
@@ -42,9 +43,12 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
     const address = createOfficeAddress("slack", "dm-example");
     const office = workspace.office(address);
     office.ensure();
-    const { token } = issuer.mint({ name });
+    const { record, token } = issuer.mint({ name });
     const servers = { renamed: { url: endpoint, headers: { Authorization: `Bearer ${token}` } } };
-    writeFileSync(conversationSettingsPath(office), JSON.stringify({ mcpServers: servers }));
+    writeFileSync(
+      conversationSettingsPath(office),
+      JSON.stringify({ mcpServers: { "open-connector": servers.renamed } }),
+    );
     writeFileSync(
       join(stateDir, "settings.json"),
       JSON.stringify({
@@ -52,7 +56,7 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
         mcpServers: servers,
       }),
     );
-    return { office, workspace, address, token };
+    return { office, workspace, address, token, tokenId: record.id };
   });
   const [first, sibling] = installations;
   const { office, workspace, address, token } = first!;
@@ -61,7 +65,7 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
   // Operator quarantines guest-readable copies outside all live mount roots.
   renameSync(oldGuest, join(root, "offline-backup"));
   const requests: Request[] = [];
-  await prepareOpenConnector({
+  const deployment = await prepareOpenConnector({
     endpoint,
     adminToken,
     issuerIdentity: "fixture",
@@ -90,13 +94,58 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
   } finally {
     plan.close();
   }
+  // The operator, not the new daemon, retires the verified installation's exact ID.
+  const revoke = await issuer.fetch(new URL(`/api/runtime-tokens/${first!.tokenId}`, endpoint), {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  expect(revoke.ok).toBe(true);
+  const probe = { actionId: "example.read", connectionName: ownerA.alias };
+  expect(await rawAction(issuer.fetch, token, probe)).toBe(401);
+  issuer.settings.apps = (scope) => [
+    { scope, status: "active", service: "example", id: ownerA.id },
+  ];
+  const lease = await bindOwnerMcp(
+    deployment,
+    "p2:" + "a".repeat(64),
+    () => true,
+    new AbortController().signal,
+    (apps) => apps.map((app) => app.id),
+  );
+  if (!lease) throw Error("Missing scoped host client");
+  try {
+    await lease.post(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "execute_action", arguments: probe },
+      }),
+    );
+    expect(issuer.dispatches).toEqual(["alice"]);
+  } finally {
+    await lease.revoke();
+  }
+  expect(
+    requests.some((req) =>
+      installations.some(
+        (install) =>
+          req.headers.get("authorization") === `Bearer ${install.token}` ||
+          (req.method === "DELETE" && new URL(req.url).pathname.endsWith("/" + install.tokenId)),
+      ),
+    ),
+  ).toBe(false);
   const siblingSettings = JSON.parse(
     readFileSync(conversationSettingsPath(sibling!.office), "utf8"),
   );
   await expect(
-    rawAction(issuer.fetch, siblingSettings.mcpServers.renamed.headers.Authorization.slice(7), {
-      actionId: "example.read",
-      connectionName: ownerB.alias,
-    }),
+    rawAction(
+      issuer.fetch,
+      siblingSettings.mcpServers["open-connector"].headers.Authorization.slice(7),
+      {
+        actionId: "example.read",
+        connectionName: ownerB.alias,
+      },
+    ),
   ).resolves.toMatchObject({ data: { principal: "bob" } });
 });
