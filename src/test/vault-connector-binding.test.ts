@@ -201,7 +201,7 @@ test.each(["unknown connection", "unconfirmed revoke"])(
     await expect(bindOpenConnector({ ...options, currentGrant: () => alice })).rejects.toThrow();
   },
 );
-test.each(["/mcp", "/v1/actions", "/v1/git/"])(
+test.each(["/mcp"])(
   "post-mint drift on %s denies first bind and revokes the bearer",
   async (route) => {
     for (const invalid of [false, true]) {

@@ -109,7 +109,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       new Headers(init?.headers).get("authorization")?.startsWith("Bearer oct_runtime-")
     ) {
       const rpc = JSON.parse(String(init?.body));
-      if (rpc.method === "tools/list")
+      if (rpc.method === "tools/list" && (await oc.fetch(input, init)).ok)
         return Response.json({
           jsonrpc: "2.0",
           id: rpc.id,

@@ -104,7 +104,12 @@ test.each([
       const body = Buffer.concat(chunks).toString();
       const url = `http://127.0.0.1${req.url}`;
       const headers = { authorization: req.headers.authorization ?? "" };
-      if (req.url === "/v1/connections") return void res.writeHead(403).end();
+      if (
+        req.url === "/v1/connections" ||
+        (req.url === "/api/runtime-tokens" && req.method === "GET")
+      )
+        return void res.writeHead(403).end();
+      if (req.url?.startsWith("/v1/git/")) return void res.writeHead(404).end();
       if (req.url === "/api/runtime-tokens" && req.method === "POST") {
         const policy = JSON.parse(body);
         if (

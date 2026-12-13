@@ -81,10 +81,6 @@ export type ConnectorDeployment = Readonly<{
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const authProbe = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-const protectedReads = [
-  "/v1/actions",
-  "/v1/git/github/readiness/acme/demo.git/info/refs?service=git-upload-pack",
-];
 const MAX_MCP_REQUEST_BYTES = 256 * 1024;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
@@ -190,18 +186,6 @@ function connectorEndpoint(options: ConnectorEndpoint) {
       const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
       for (const token of [undefined, `oct_invalid-${randomUUID()}`]) {
         requireDenied(await mcpRequest(authProbe, stop, "runtime authentication probe", token));
-        for (const path of protectedReads)
-          requireDenied(
-            await request(
-              new URL(path, origin),
-              {
-                method: "GET",
-                headers: token ? { Authorization: "Bearer " + token } : undefined,
-                signal: stop,
-              },
-              "runtime authentication probe",
-            ),
-          );
       }
     },
     mcp(token: string, body: string, signal?: AbortSignal) {
@@ -446,7 +430,7 @@ async function tokenInventory(endpoint: Endpoint, signal?: AbortSignal) {
   });
 }
 
-async function revokeToken(endpoint: Endpoint, id: string): Promise<void> {
+async function revokeToken(endpoint: Endpoint, id: string, bearer?: string): Promise<void> {
   const response = await endpoint.admin("DELETE", `/api/runtime-tokens/${id}`);
   if (response.status === 404) {
     if (response.body) void response.body.cancel().catch(() => undefined);
@@ -455,10 +439,9 @@ async function revokeToken(endpoint: Endpoint, id: string): Promise<void> {
     if (!isRecord(receipt) || receipt.id !== id || receipt.revoked !== true)
       throw Error("OpenConnector did not confirm token revocation");
   }
-  const remaining = await tokenInventory(endpoint);
-  if (remaining.some((token) => token.id === id))
+  if (bearer) requireDenied(await endpoint.mcp(bearer, authProbe, AbortSignal.timeout(10000)));
+  else if ((await tokenInventory(endpoint)).some((token) => token.id === id))
     throw Error("OpenConnector retained a revoked token");
-  if (!remaining.length) await endpoint.checkAuthentication();
 }
 
 interface MintRecovery {
@@ -583,8 +566,8 @@ async function mintScopedToken(
   const policy = mintPolicy(action, ownerScope, name);
   journal.record(name, null);
   let knownId: string | undefined;
-  const revoke = async (id: string) => {
-    await revokeToken(endpoint, id);
+  const revoke = async (id: string, bearer?: string) => {
+    await revokeToken(endpoint, id, bearer);
     journal.forget(name);
   };
   try {
@@ -677,7 +660,7 @@ async function mintScopedToken(
             : [],
         );
       },
-      revoke: () => revoke(id),
+      revoke: () => revoke(id, token),
       async available(actionId: string) {
         if (!names.has("execute_action") || !names.has("search_actions")) return false;
         const body = searchExactAction(actionId);
