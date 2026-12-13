@@ -16,7 +16,7 @@ interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
 
 const deploymentBrand = Symbol("OpenConnector deployment");
 export type ConnectorDeployment = Readonly<{
-  enrollment(scope: string, service: string): Promise<unknown[]>;
+  enrollment(service: string): Promise<unknown[]>;
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
 }>;
@@ -388,28 +388,6 @@ function ownerPost(endpoint: Endpoint, token: string) {
 }
 function ownerInventory(endpoint: Endpoint, token: string, ownerScope: string) {
   return {
-    async enrollment(service: string) {
-      const signal = AbortSignal.timeout(10000);
-      const reply = await endpoint.runtime(`/v1/providers/${encodeURIComponent(service)}/setup`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${token}` },
-        signal,
-      });
-      if (reply.status === 404) {
-        await reply.body?.cancel();
-        return [];
-      }
-      const envelope = await json(reply, "provider setup", MAX_REPLY_BYTES, signal);
-      const data = schemaField(envelope, "data");
-      if (
-        schemaField(envelope, "success") !== true ||
-        !isRecord(data) ||
-        data.service !== service ||
-        !Array.isArray(data.auth)
-      )
-        throw Error("Invalid provider setup");
-      return data.auth.map((a: unknown) => schemaField(a, "type"));
-    },
     async discover() {
       const stop = AbortSignal.timeout(10000);
       const apps = await json(
@@ -541,13 +519,29 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   const githubSmartHttp = await detectGithubGit(endpoint);
   return {
     githubSmartHttp,
-    async enrollment(scope: string, service: string) {
-      const reader = await mintScopedToken(endpoint, journal, { discover: true }, scope);
-      try {
-        return await reader.enrollment(service);
-      } finally {
-        await reader.revoke();
+    async enrollment(service: string) {
+      if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) throw Error("Invalid provider name");
+      const signal = AbortSignal.timeout(10000);
+      const reply = await endpoint.admin(
+        "GET",
+        `/v1/providers/${service}/setup`,
+        undefined,
+        signal,
+      );
+      if (reply.status === 404) {
+        await reply.body?.cancel();
+        return [];
       }
+      const envelope = await json(reply, "provider setup", MAX_REPLY_BYTES, signal);
+      const data = schemaField(envelope, "data");
+      if (
+        schemaField(envelope, "success") !== true ||
+        !isRecord(data) ||
+        data.service !== service ||
+        !Array.isArray(data.auth)
+      )
+        throw Error("Invalid provider setup");
+      return data.auth.map((a: unknown) => schemaField(a, "type"));
     },
     async ownerApps(scope: string) {
       const reader = await mintScopedToken(endpoint, journal, { discover: true }, scope);

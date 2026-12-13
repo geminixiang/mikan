@@ -1,5 +1,12 @@
-import { expect, test } from "vitest";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect, onTestFinished, test } from "vitest";
 import { randomBytes } from "node:crypto";
+import { mountPersonalVault } from "../vault/personal-kernel.js";
+import { issueTestLink } from "./fixtures/host-links.js";
+import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
+import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
 import { connectOwnerMcp } from "../harness/mcp.js";
 import { runTestTool } from "./tool-api.js";
 import { bindOwnerMcp, prepareOpenConnector } from "../vault/connector-binding/transport.js";
@@ -47,9 +54,7 @@ test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
       if (mode === "runtime_token") await expect(prepareOpenConnector(config)).rejects.toThrow();
       else {
         const deployment = await prepareOpenConnector(config);
-        const probe = deployment.enrollment("p2:" + "a".repeat(64), "github");
-        if (mode === "oauth") await expect(probe).rejects.toThrow();
-        else await expect(probe).resolves.toContain("oauth2");
+        await expect(deployment.enrollment("github")).resolves.toContain("oauth2");
         expect([...paths]).toEqual(["/mcp"]);
       }
       const create = await oc.request("/api/runtime-tokens", "POST", {
@@ -67,6 +72,60 @@ test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
       expect(check.status).toBe(mode === "oauth" ? 401 : 200);
       await check.body?.cancel();
       expect((await oc.request("/api/runtime-tokens/" + record.id, "DELETE")).ok).toBe(true);
+    } finally {
+      await oc.close();
+    }
+  },
+);
+test.skipIf(!binary)(
+  "official mixed issuer registers first DM login and serves the issued page",
+  async () => {
+    const oc = await officialIssuer(binary!);
+    try {
+      const configured = await oc.request("/api/oauth/configs/github", "PUT", {
+        clientId: "fixture",
+        clientSecret: randomBytes(32).toString("hex"),
+      });
+      expect(configured.ok).toBe(true);
+      const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-login-"));
+      onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
+      const receipt = await privateReceiptFixture(stateDir);
+      const calls: string[] = [];
+      const vault = await mountPersonalVault({
+        ...oc,
+        ...receipt.enrollment,
+        fetch: async (input, init) => {
+          const req = new Request(input, init);
+          expect(new URL(req.url).origin === oc.origin && req.redirect === "error").toBe(true);
+          const path = new URL(req.url).pathname;
+          const operator = req.headers.get("authorization") === `Bearer ${oc.adminToken}`;
+          if (path === "/mcp" || path === "/v1/apps") expect(operator).toBe(false);
+          calls.push(`${req.method} ${path} ${operator ? "operator" : "other"}`);
+          return fetch(req);
+        },
+        stateDir,
+        journalFiles: fixtureJournalFiles(stateDir),
+        pageOrigin: "https://mikan.example.com",
+        clock: Date.now,
+        signingKey: randomBytes(32),
+        issueLinkToken: issueTestLink,
+        connectNotices: enrollmentNoticeDelivery([]),
+      });
+      try {
+        calls.length = 0;
+        const link = await receipt.loginSlash("one", "github");
+        expect(link?.startsWith("https://mikan.example.com/enroll/")).toBe(true);
+        expect(receipt.messages.at(-1)?.channel).toBe("DM-one");
+        const page = await vault.handlePage(new Request(link!));
+        expect(page.status).toBe(200);
+        expect(await page.text()).toContain("Connect my account");
+        expect(calls).toEqual([
+          "GET /v1/providers/github/setup operator",
+          "POST /v1/connections/github/connect operator",
+        ]);
+      } finally {
+        await vault.close();
+      }
     } finally {
       await oc.close();
     }
@@ -112,11 +171,13 @@ test.skipIf(!binary || !ip)(
         const config = {
           ...oc,
           fetch: async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/apps" || path === "/mcp")
+              expect(
+                new Headers(init?.headers).get("authorization") === `Bearer ${oc.adminToken}`,
+              ).toBe(false);
             const reply = await fetch(input, init);
-            if (
-              new URL(String(input)).pathname === "/api/runtime-tokens" &&
-              init?.method === "POST"
-            )
+            if (path === "/api/runtime-tokens" && init?.method === "POST")
               runtimeToken = ((await reply.clone().json()) as { token: string }).token;
             return reply;
           },
@@ -162,6 +223,14 @@ test.skipIf(!binary || !ip)(
             expect(
               (await oc.request("/api/runtime-tokens", "GET", undefined, runtimeToken)).status,
             ).toBe(401);
+            const setup = await oc.request(
+              "/v1/providers/github/setup",
+              "GET",
+              undefined,
+              runtimeToken,
+            );
+            expect(setup.status).toBe(401);
+            await setup.body?.cancel();
             const enrollment = await oc.request(
               `/v1/connections/${service}/connect/custom-credential`,
               "POST",

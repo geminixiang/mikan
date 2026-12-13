@@ -392,10 +392,7 @@ function mountReceipts(kernel: Kernel) {
     if (receipt.command === "confirm") return confirmAccount(kernel, scope, family, receipt);
     try {
       if (receipt.command === "enroll") {
-        const auth = await kernel.deployment.enrollment(
-          kernel.store.scopes.enroll(receipt.person),
-          service,
-        );
+        const auth = await kernel.deployment.enrollment(service);
         if (!auth.includes("oauth2"))
           return auth.includes("api_key") || auth.includes("custom_credential")
             ? `${auth.includes("api_key") ? "API-key" : "Custom credential"} enrollment is disabled in this DM. Do not send your key. Accounts already connected in your owner scope are available through OpenConnector.`

@@ -108,10 +108,8 @@ export function openConnectorFixture(
       bearer === (credentials?.admin ?? adminToken)
     )
       return Response.json({ success: true, data: [], meta: {} });
-    if (pathname.startsWith("/v1/providers/") && pathname.endsWith("/setup")) {
-      const policy = tokens.get(hash(bearer));
-      if (!policy?.scope || !policy.blockedActions?.includes("*") || policy.allowConnect !== false)
-        return new Response(null, { status: 403 });
+    if (request.method === "GET" && /^\/v1\/providers\/[^/]+\/setup$/.test(pathname)) {
+      if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
       const service = pathname.split("/")[3];
       if (!service || service === "not-a-service") return new Response(null, { status: 404 });
       return Response.json({
