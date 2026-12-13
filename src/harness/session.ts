@@ -148,10 +148,6 @@ function ownerDispatchConfirmed(
     envelope.structuredContent.ok === true
   );
 }
-function dispatchDigest(tool: string, params: unknown, ownerMcp: boolean) {
-  const identity = ownerMcp ? ownerCallIdentity(tool, params) : JSON.stringify([tool, params]);
-  return createHash("sha256").update(identity).digest("hex");
-}
 
 export class MikanAgentSession {
   readonly sessionStore: SessionStore;
@@ -325,14 +321,22 @@ export class MikanAgentSession {
             !current()
           )
             throw new Error("Tool invocation is not owned by current work");
-          const digest = dispatchDigest(tool.name, args[0], ownerMcp);
+          if (!ownerMcp) {
+            const result = await tool.execute(...args);
+            if (!claim.current() || !current())
+              throw new Error("Work retired during tool dispatch");
+            return result;
+          }
+          const digest = createHash("sha256")
+            .update(ownerCallIdentity(tool.name, args[0]))
+            .digest("hex");
           if (claim.claim(api.taskId, digest) !== "claimed")
             throw new Error(
               "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
             );
           const result = await tool.execute(...args);
           // Leave the durable claim unresolved; deliver the native MCP result unchanged.
-          if (ownerMcp && !ownerDispatchConfirmed(tool.name, result)) return result;
+          if (!ownerDispatchConfirmed(tool.name, result)) return result;
           if (!claim.acknowledge(api.taskId, digest))
             throw new Error("Work retired during tool dispatch");
           return result;

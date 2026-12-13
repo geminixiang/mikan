@@ -257,10 +257,14 @@ test.each([
       } finally {
         await vault.close();
       }
-      if (outcome === "lost acknowledgement") {
-        await original.restart();
+      if (outcome === "issuer unknown" || outcome === "lost acknowledgement") {
+        if (outcome === "issuer unknown") await original.close("done");
+        else await original.restart();
         expect(original.messages).toEqual([
-          { channel: "dm-one", text: expect.stringMatching(/couldn't confirm.*do not repeat/i) },
+          {
+            channel: "dm-one",
+            text: expect.stringMatching(/couldn't confirm.*do not repeat.*checked the provider/i),
+          },
         ]);
       }
       expect(actors).toEqual(["owner-one"]);

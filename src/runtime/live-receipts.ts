@@ -509,6 +509,8 @@ interface ExecutionDelivery {
   reply?: (text: string) => Promise<void>;
   unconfirmed?: string;
 }
+const unconfirmedActionNotice =
+  "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
 async function finishExecution({ work, execute, outbox, reply, unconfirmed }: ExecutionDelivery) {
   let result: PrivateReply;
   try {
@@ -516,12 +518,16 @@ async function finishExecution({ work, execute, outbox, reply, unconfirmed }: Ex
   } catch (error) {
     if (
       !(error instanceof InterruptedReceiptExecution) &&
-      work.settle(unconfirmed ?? startFailureNotice(error))
+      work.settle(
+        unconfirmed ??
+          (work.hasUnconfirmedDispatch() ? unconfirmedActionNotice : startFailureNotice(error)),
+      )
     )
       await outbox.send(work.replyId, reply);
     throw error;
   }
-  if (result !== undefined) await work.captureAnswer();
+  if (work.hasUnconfirmedDispatch()) result = unconfirmed ?? unconfirmedActionNotice;
+  else if (result !== undefined) await work.captureAnswer();
   else result = unconfirmed;
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);
 }
@@ -771,9 +777,7 @@ async function dispatchRegistered({
     return;
   }
   if (recovered && work.hasUnconfirmedDispatch() && !work.hasAttachments()) {
-    const failure =
-      "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
-    if (work.settle(failure)) await outbox.send(work.replyId);
+    if (work.settle(unconfirmedActionNotice)) await outbox.send(work.replyId);
     return;
   }
   const unconfirmed =
