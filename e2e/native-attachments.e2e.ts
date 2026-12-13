@@ -175,6 +175,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
           "channel",
           "live DM progress",
           platform === "telegram" ? "row 32 DM lifecycle" : "row 35 DM lifecycle",
+          "retired DM create",
         ],
   )(`${platform} %s can read its prompt attachment`, async (kind) => {
     const blocked = kind.startsWith("blocked"),
@@ -199,7 +200,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       effects = vi.fn(),
       streams = vi.fn();
     const admin = kind === "authorized admin reply";
-    const dm = kind === "DM" || streaming || lifecycle || admin,
+    const dm = kind === "DM" || streaming || lifecycle || admin || kind === "retired DM create",
       bytes = dm ? png : csv,
       name = dm ? "chart.png" : "sample.csv";
     const root = mkdtempSync(
@@ -264,7 +265,22 @@ for (const platform of ["slack", "telegram", "discord"] as const)
           syncChatHistory: async () => {},
           run: async (message, reply, info) => {
             if (lifecycle) {
+              if (kind.startsWith("row 35")) {
+                expect(posts).not.toHaveBeenCalled();
+                await vi.waitFor(
+                  () => expect(effects.mock.calls.filter(([v]) => v === "typing")).toHaveLength(2),
+                  { timeout: 9000 },
+                );
+              }
               await presentPrivateTool(reply, id);
+              if (kind.startsWith("row 32"))
+                await vi.waitFor(
+                  () =>
+                    expect(
+                      effects.mock.calls.filter(([effect]) => effect === "typing"),
+                    ).toHaveLength(2),
+                  { timeout: 5000 },
+                );
               const final = kind.startsWith("row 25")
                 ? `Report for <@alice> in <#${info.channels.find((c) => c.name === "reports")?.id}>`
                 : kind.startsWith("row 27")
@@ -343,6 +359,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       return new Response(new Uint8Array(bytes));
     });
     onTestFinished(() => fetch.mockRestore());
+    let retireAfterLookup: (() => Promise<void>) | undefined;
     const bot = await adapters[platform](
       {
         handler: runtime,
@@ -354,6 +371,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         command: admin ? "/admin" : undefined,
         rejectButtons: kind.startsWith("row 27"),
         onEffect: effects,
+        beforeReplyLookup: async () => retireAfterLookup?.(),
         onStream: streams,
         loseStreamClose: kind.includes("ambiguous stream close"),
         onPost: posts,
@@ -368,6 +386,15 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       dm,
       name,
     );
+    if (kind === "retired DM create") {
+      const dest = await native?.recovery?.locate(id, null, "11");
+      expect(dest).toBeDefined();
+      if (platform === "discord") retireAfterLookup = () => bot.stop();
+      else await bot.stop();
+      await dest!.reply("fixture reply").catch(() => {});
+      expect(posts).not.toHaveBeenCalled();
+      return;
+    }
     onTestFinished(() => bot.stop());
     if (platform === "slack")
       await publicOccurrenceFixture(() => true, snapshots, "TACME").receipt("C-public", "1")();
@@ -450,7 +477,10 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         expect
           .soft(
             posts.mock.calls.some(
-              ([m]) => m.thread_ts === thread && m.text?.includes("Report ends here"),
+              ([m]) =>
+                m.channel === id &&
+                m.thread_ts === thread &&
+                JSON.stringify(m.blocks)?.includes("Report ends here"),
             ),
           )
           .toBe(true);

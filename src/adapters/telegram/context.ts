@@ -6,7 +6,7 @@ import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { suggestedReplyKeyboard, TELEGRAM_TAP_TS_PREFIX } from "./suggested-replies.js";
 import type { TelegramEvent, TelegramResponseBot } from "./types.js";
 
-import { responseParts } from "../response-parts.js";
+import { responseParts, telegramTypingRefreshMs } from "../response-parts.js";
 
 import type { ConfirmChatReply } from "../types.js";
 export function createTelegramResponder(
@@ -37,7 +37,7 @@ export function createTelegramResponder(
     showsPartialAnswer: true,
     typing: {
       send: () => bot.sendTyping(chatId),
-      intervalMs: 4000,
+      intervalMs: telegramTypingRefreshMs,
     },
     responseErrorContext: (responseId) => ({
       platform: "telegram",

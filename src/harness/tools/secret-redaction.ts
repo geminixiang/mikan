@@ -39,7 +39,7 @@ export function redactSecrets(
 export function disclosePrivateReply(text: string, preview: boolean) {
   const secrets = collectSecretEntries();
   const scrubbed = redactSecrets(text, secrets)
-    .replace(/\boct_[A-Za-z0-9_-]*/gi, "[REDACTED]")
+    .replace(/oct_[A-Za-z0-9_-]*/gi, "[REDACTED]")
     .replace(/mikan_link_[a-f0-9]+/gi, "[link]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]");
   let visible = scrubbed;

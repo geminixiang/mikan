@@ -3,7 +3,7 @@ import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { persistentTopLevelSessionKey } from "../shared.js";
-import { responseParts } from "../response-parts.js";
+import { responseParts, discordTypingRefreshMs } from "../response-parts.js";
 import { formatDiscordMarkdown } from "./format.js";
 import type { DiscordEvent, DiscordResponseBot, DiscordReceiptOffice } from "./types.js";
 
@@ -38,7 +38,7 @@ export function createDiscordResponder(
     showsPartialAnswer: true,
     typing: {
       send: () => bot.sendTyping(channelId),
-      intervalMs: 8000,
+      intervalMs: discordTypingRefreshMs,
       stopOnSend: true,
     },
     prepareSource: (text) => formatDiscordMarkdown(text),

@@ -563,8 +563,19 @@ function livePreview(
                 ? "\n" + text
                 : undefined;
             if (delta) {
-              await append(delta);
+              const send = append;
+              append = undefined;
+              await send(delta);
+              append = send;
               streamed = text;
+            } else if (delta === undefined && dest.stream && work.claimPreviewClose()) {
+              append = undefined;
+              await dest.stream.stop(target);
+              work.confirmPreviewClose();
+              if (!active()) return;
+              streamed = undefined;
+              const bound = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
+              if (active() && bound?.peer === owner.user) await bound.editPreview?.(target, text);
             }
             return;
           }
@@ -584,6 +595,35 @@ function livePreview(
       }
     : undefined;
 }
+function transientWorkSignals(
+  send: (kind: WorkSignal) => Promise<void>,
+  refresh: number | undefined,
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let typing = false;
+  const stop = () => {
+    typing = false;
+    clearTimeout(timer);
+  };
+  const tick = async () => {
+    await send("typing");
+    if (typing && refresh) timer = setTimeout(() => void tick(), refresh).unref();
+  };
+  return {
+    stop,
+    async signal(kind: WorkSignal) {
+      if (kind === "typing") {
+        if (!typing) {
+          typing = true;
+          await tick();
+        }
+        return;
+      }
+      if (kind === "idle") stop();
+      await send(kind);
+    },
+  };
+}
 function livePresentation(
   {
     native,
@@ -596,27 +636,32 @@ function livePresentation(
   let pending = Promise.resolve();
   const active = () => consuming() && work.current();
   const preview = livePreview({ native, recovered, owner, work }, consuming);
+  const send =
+    preview && native
+      ? (kind: WorkSignal) =>
+          (pending = pending
+            .then(async () => {
+              if (!active()) return;
+              const a = work.anchor;
+              const dest = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
+              if (active() && dest?.peer === owner.user) await dest.signal?.(kind, active);
+            })
+            .catch(() => {}))
+      : undefined;
+  const signals = send ? transientWorkSignals(send, native?.typingRefreshMs) : undefined;
   return {
-    signal:
-      preview && native
-        ? (kind: WorkSignal) =>
-            (pending = pending
-              .then(async () => {
-                if (!active()) return;
-                const a = work.anchor;
-                const dest = await native.locate(
-                  a.privateOfficeId,
-                  a.replyThreadId,
-                  a.occurrenceId,
-                );
-                if (active() && dest?.peer === owner.user) await dest.signal?.(kind, active);
-              })
-              .catch(() => {}))
-        : undefined,
+    signal: signals?.signal,
     progress: preview
-      ? (draft: string) => (pending = pending.then(() => preview(draft)))
+      ? (draft: string) =>
+          (pending = pending.then(async () => {
+            await preview(draft);
+            if (native?.platform === "discord" && work.hasConfirmedPreview()) signals?.stop();
+          }))
       : undefined,
-    drain: () => pending,
+    drain: () => {
+      signals?.stop();
+      return pending;
+    },
   };
 }
 function privateComputerAdmission({

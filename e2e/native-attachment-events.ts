@@ -17,6 +17,7 @@ interface Ingress {
   loseStreamClose?: boolean;
   onStream?: (method: string, args: unknown) => void;
   rejectButtons?: boolean;
+  beforeReplyLookup?: () => Promise<void>;
   onEffect?: (kind: string) => void;
   onUpdate?: (message: { channel: string; ts: string; text?: string }) => void;
   onPost?: (message: { channel: string; text?: string; thread_ts?: string }) => void;
@@ -219,17 +220,20 @@ export async function discord(input: Ingress, id: string, dm: boolean, name: str
               isTextBased: () => true,
               sendTyping: async () => input.onEffect?.("typing"),
               messages: {
-                fetch: async (msg: string) => ({
-                  id: msg,
-                  channelId: id,
-                  react: async () => input.onEffect?.("reaction"),
-                  reply: async (p: DiscordTextPayload) => {
-                    if (msg !== "11") throw Error("wrong parent");
-                    if (!p.components[0]) throw Error("Missing Discord reply text display");
-                    input.onPost?.({ channel, text: p.components[0].content });
-                    return { channelId: id, id: "12" };
-                  },
-                }),
+                fetch: async (msg: string) => {
+                  await input.beforeReplyLookup?.();
+                  return {
+                    id: msg,
+                    channelId: id,
+                    react: async () => input.onEffect?.("reaction"),
+                    reply: async (p: DiscordTextPayload) => {
+                      if (msg !== "11") throw Error("wrong parent");
+                      if (!p.components[0]) throw Error("Missing Discord reply text display");
+                      input.onPost?.({ channel, text: p.components[0].content });
+                      return { channelId: id, id: "12" };
+                    },
+                  };
+                },
                 edit: async (msg: string, p: DiscordTextPayload) => {
                   if (!p.components[0]) throw Error("Missing Discord edit text display");
                   input.onUpdate?.({ channel, ts: msg, text: p.components[0].content });

@@ -32,6 +32,7 @@ export interface ReceiptInput {
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 interface LiveSource<H> {
   recovery?: FileTransport & {
+    typingRefreshMs?: number;
     messagingInfo?: () => MessagingInfo;
     locate(
       office: string,

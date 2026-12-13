@@ -426,7 +426,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         let deliveryGuidance: string | undefined;
         const info = await actual.messagingInfo?.();
         await actual.signal?.("typing");
-        await actual.progress?.("Thinking…");
+        if (actual.platform !== "discord") await actual.progress?.("Thinking…");
         await this.executeRunner(
           state,
           message,

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, expect, onTestFinished } from "vitest";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -13,6 +14,11 @@ import { createIdentity } from "../identity/index.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 
 test.each([
+  "lost append",
+  "embedded bearer",
+  "atomic stream confirmation",
+  "review stream revised status",
+  "review canonical without preview",
   "retired transport",
   "cancel",
   "bare-token",
@@ -22,6 +28,9 @@ test.each([
   "ambiguous first post",
   "model link",
 ])("admitted private delivery: %s", async (mode) => {
+  const chunks: string[] = [];
+  const rendered: string[] = [],
+    stopped: string[] = [];
   const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
     path = join(root, "journal.db");
   const journals: ReturnType<typeof startTurnJournal>[] = [];
@@ -51,6 +60,29 @@ test.each([
     let receive!: (args: SlackSocketEventArgs) => unknown;
     let commit!: () => Promise<void>;
     const source = await listenSlackReceipts({
+      renderReply: (text) => {
+        rendered.push(text);
+        return { text, blocks: [] };
+      },
+      stream: [
+        "review stream revised status",
+        "lost append",
+        "atomic stream confirmation",
+      ].includes(mode)
+        ? () => ({
+            reserve: () => true,
+            start: async () => ({
+              message: "confirmed",
+              append: async (delta: string) => {
+                chunks.push(delta);
+                if (mode === "lost append") throw Error("accepted; acknowledgment lost");
+              },
+            }),
+            stop: async (id) => {
+              stopped.push(id);
+            },
+          })
+        : undefined,
       current: () => installed,
       socket: {
         on: (_event, fn) => {
@@ -123,6 +155,41 @@ test.each([
           kind: "direct",
         });
         expect(run.workspaceProjection()).toBe(run.workspaceProjection());
+        if (mode === "review canonical without preview")
+          return "Hello @fixture-user, see #example-channel";
+        if (mode === "review stream revised status") {
+          await run.progress?.("Thinking…");
+          await run.progress?.("⏳ Reading a file");
+          await run.progress?.("✓ Reading a file\n\nVisible interim answer");
+          expect(edits.at(-1)).toMatchObject({
+            channel: "D",
+            ts: "confirmed",
+            text: "✓ Reading a file\n\nVisible interim answer",
+          });
+          return "done";
+        }
+        if (mode === "lost append") {
+          for (const draft of ["X", "XY", "XYZ"]) await run.progress?.(draft);
+          return "ABC";
+        }
+        if (mode === "embedded bearer") {
+          for (const draft of ["cache_oc", "cache_oct_SYNTHETIC_ONLY", "abcOct_SYNTHETIC_ONLY"])
+            await run.progress?.(draft);
+          return "cache_oct_SYNTHETIC_ONLY";
+        }
+        if (mode === "atomic stream confirmation") {
+          const db = new DatabaseSync(path);
+          try {
+            db.exec(
+              "CREATE TRIGGER reject_stream BEFORE INSERT ON private_streams BEGIN SELECT RAISE(ABORT,'fault'); END",
+            );
+            await run.progress?.("X");
+            expect(db.prepare("SELECT message FROM private_previews").get()?.message).toBeNull();
+          } finally {
+            db.close();
+          }
+          return "ABC";
+        }
         if (mode === "retired transport") retireDuringLookup = true;
         if (mode === "model link") {
           const text = "https://example.com/admin?token=mikan_link_" + "1".repeat(64);
@@ -177,12 +244,33 @@ test.each([
     release();
   }
   await commit;
+  if (mode === "lost append") {
+    expect(chunks).toEqual(["Y"]);
+    expect(sent).toEqual([]);
+    expect(stopped).toEqual(["confirmed"]);
+    expect(edits).toEqual([{ channel: "D", ts: "confirmed", text: "ABC" }]);
+  }
+  if (mode === "embedded bearer") {
+    expect(sent.length + edits.length).toBeGreaterThanOrEqual(3);
+    for (const p of [...sent, ...edits]) expect(p.text).not.toMatch(/(?:cache_|abc)oc|SYNTHETIC/i);
+    expect(edits.at(-1)?.text).toBe("cache_[REDACTED]");
+  }
+  if (mode === "review stream revised status") {
+    expect(sent).toEqual([]);
+    expect(stopped).toEqual(["confirmed"]);
+    expect(edits.at(-1)).toMatchObject({ ts: "confirmed", text: "done" });
+  }
+  if (mode === "review canonical without preview") {
+    expect(rendered).toContain("Hello @fixture-user, see #example-channel");
+    expect(sent).toHaveLength(1);
+  }
   if (mode === "stale preview") {
     await late;
     expect(edits.at(-1)?.text).toBe("result");
   }
   if (mode === "no preview continuation") {
     expect(sent).toHaveLength(2);
+    expect(rendered).toEqual(sent.map((p) => p.text));
     expect(sent[0]?.text).not.toContain("Report ends here");
     expect(sent[1]?.text).toContain("Report ends here");
     expect(sent.every((p) => p.channel === "D" && p.thread_ts === "1")).toBe(true);

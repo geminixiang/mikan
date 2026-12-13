@@ -74,6 +74,7 @@ export type NativeDisplay = Pick<
   "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies"
 >;
 export interface NativeRecovery {
+  typingRefreshMs?: number;
   planFinalParts?: (disclosedText: string) => string[];
   messagingInfo?: () => NativeDisplay;
   locateFile?(target: {

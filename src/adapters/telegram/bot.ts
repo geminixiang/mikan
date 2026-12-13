@@ -1,4 +1,4 @@
-import { privateResponseParts } from "../response-parts.js";
+import { privateResponseParts, telegramTypingRefreshMs } from "../response-parts.js";
 import type { WorkSignal } from "../types.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
@@ -110,6 +110,7 @@ export class TelegramMessagingBot implements MessagingBot {
   private botUserId: string | null = null;
   private botUsername: string | null = null;
   private stopped = false;
+  private lifetime = new AbortController();
   private readonly queues = new MessagingQueueMap("Telegram");
   private intake = new MessagingIntakeTracker("Telegram");
   private startupTime: number = 0;
@@ -149,12 +150,16 @@ export class TelegramMessagingBot implements MessagingBot {
 
   async start(): Promise<void> {
     this.stopped = false;
+    this.lifetime.abort();
+    this.lifetime = new AbortController();
+    const { signal } = this.lifetime;
     const me = await this.client.api.getMe();
     this.botUserId = String(me.id);
     if (this.#connect)
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
         installation: this.botUserId,
+        typingRefreshMs: telegramTypingRefreshMs,
         planFinalParts: (text) => privateResponseParts("telegram", text),
         messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
         locateFile: async ({ office, peer, kind, thread, occurrence }) => {
@@ -214,6 +219,7 @@ export class TelegramMessagingBot implements MessagingBot {
             editPreview: (message, text, buttons) =>
               this.editPrivatePreview(chat.id, topic, message, text, buttons),
             reply: async (text, confirm) => {
+              signal.throwIfAborted();
               const sent = await this.client.api.sendMessage(chat.id, text, {
                 ...(topic !== undefined ? { message_thread_id: topic } : {}),
                 reply_parameters: { message_id: Number(occurrence) },
@@ -309,6 +315,7 @@ export class TelegramMessagingBot implements MessagingBot {
   }
   async stop(): Promise<void> {
     this.stopped = true;
+    this.lifetime.abort();
     try {
       await this.client.stop();
     } finally {
@@ -364,6 +371,7 @@ export class TelegramMessagingBot implements MessagingBot {
     },
   ): Promise<boolean> {
     if (!this.#capture || mc.chatType !== "private") return false;
+    const { signal } = this.lifetime;
     const { msg, chatId, msgId, userId, threadTs } = mc;
     if (!this.botUserId || !fromNativeHuman(msg)) return true;
     if (isOrdinaryControl(this.cleanText(mc.text))) return false;
@@ -389,6 +397,7 @@ export class TelegramMessagingBot implements MessagingBot {
         hasAttachments: receipt.hasAttachments,
         materialize: receipt.materialize,
         replyWithButton: async (text, button) => {
+          signal.throwIfAborted();
           const posted = await this.client.api.sendMessage(chatId, text, {
             ...target,
             reply_markup: {
@@ -406,6 +415,7 @@ export class TelegramMessagingBot implements MessagingBot {
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
         reply: async (text, confirm) => {
+          signal.throwIfAborted();
           const sent = await this.client.api.sendMessage(chatId, text, target);
           if (
             sent?.chat &&
@@ -636,6 +646,7 @@ export class TelegramMessagingBot implements MessagingBot {
       msg.message_id <= 0
     )
       return;
+    const { signal } = this.lifetime;
     const channel = String(msg.chat.id),
       message = String(msg.message_id);
     await this.#capture(
@@ -655,6 +666,7 @@ export class TelegramMessagingBot implements MessagingBot {
         materialize: async () => [],
         ephemeral,
         reply: async (text, confirm) => {
+          signal.throwIfAborted();
           const sent = await this.client.api.sendMessage(channel, text, {
             reply_parameters: { message_id: msg.message_id },
           });

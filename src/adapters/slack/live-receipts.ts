@@ -92,10 +92,15 @@ function slackReply(
   channel: string,
   thread: string | null,
   active?: () => boolean | undefined,
+  renderReply?: SlackReceiptTransport["renderReply"],
 ): NativeDelivery["reply"] {
   return async (text, confirm) => {
     if (active?.() === false) throw Error("Slack installation retired");
-    const sent = await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text });
+    const sent = await web.chat.postMessage({
+      channel,
+      thread_ts: thread ?? undefined,
+      ...(renderReply ? renderReply(text) : { text }),
+    });
     if (!sent.ok || sent.channel !== channel || !sent.ts)
       throw new Error("Slack did not confirm the reply in this channel");
     confirm?.({ channel, message: sent.ts });
@@ -221,7 +226,7 @@ function slackRecovery(
           () => current?.(installation) !== false,
           renderReply,
         ),
-        reply: slackReply(web, channel, thread, () => current?.(installation)),
+        reply: slackReply(web, channel, thread, () => current?.(installation), renderReply),
       };
     },
   };

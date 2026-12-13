@@ -1,4 +1,4 @@
-import { privateResponseParts } from "../response-parts.js";
+import { privateResponseParts, discordTypingRefreshMs } from "../response-parts.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
@@ -94,6 +94,7 @@ export class DiscordMessagingBot implements MessagingBot {
   }) => DiscordReceiptOffice | undefined;
   private botUserId: string | null = null;
   private stopped = false;
+  private lifetime = new AbortController();
   private readonly queues = new MessagingQueueMap("Discord");
   private intake = new MessagingIntakeTracker("Discord");
   private startupTime: number = 0;
@@ -174,6 +175,9 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   async start(): Promise<void> {
+    this.lifetime.abort();
+    this.lifetime = new AbortController();
+    const { signal } = this.lifetime;
     this.stopped = false;
     await new Promise<void>((resolve, reject) => {
       this.client.once(Events.ClientReady, async (readyClient) => {
@@ -185,6 +189,7 @@ export class DiscordMessagingBot implements MessagingBot {
         try {
           if (this.#connect)
             this.#capture = await connectNativeReceipts(this.#connect, {
+              typingRefreshMs: discordTypingRefreshMs,
               planFinalParts: (text) => privateResponseParts("discord", text),
               messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
               platform: "discord",
@@ -223,7 +228,7 @@ export class DiscordMessagingBot implements MessagingBot {
                       throw Error("Unconfirmed Discord preview edit");
                   },
                   reply: async (text, confirm) => {
-                    await this.postReply(channel, occurrence, text, confirm);
+                    await this.postReply(channel, occurrence, text, confirm, signal);
                   },
                 };
               },
@@ -272,6 +277,7 @@ export class DiscordMessagingBot implements MessagingBot {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.lifetime.abort();
     try {
       this.client.destroy();
     } finally {
@@ -331,10 +337,12 @@ export class DiscordMessagingBot implements MessagingBot {
     replyToId: string,
     text: string,
     confirm?: (ref: { channel: string; message: string }) => void,
+    signal = this.lifetime.signal,
   ): Promise<string> {
     return discordRetry(async () => {
       const ch = await this.fetchTextChannel(channelId);
       const replyTarget = await ch.messages.fetch(replyToId);
+      signal.throwIfAborted();
       const sent = await replyTarget.reply(discordTextPayload(text));
       if (sent.channelId === channelId && sent.id)
         confirm?.({ channel: sent.channelId, message: sent.id });
@@ -669,6 +677,7 @@ export class DiscordMessagingBot implements MessagingBot {
       !tap.message.id
     )
       return;
+    const { signal } = this.lifetime;
     const channel = tap.channelId,
       message = tap.message.id;
     await this.#capture(
@@ -687,10 +696,11 @@ export class DiscordMessagingBot implements MessagingBot {
         thread: null,
         materialize: async () => [],
         ephemeral: async (text) => {
+          signal.throwIfAborted();
           await tap.followUp({ content: text, ephemeral: true });
         },
         reply: async (text, confirm) => {
-          await this.postReply(channel, message, text, confirm);
+          await this.postReply(channel, message, text, confirm, signal);
         },
       },
     );
@@ -743,6 +753,7 @@ export class DiscordMessagingBot implements MessagingBot {
     );
   }
   async #submitDirect(msg: DiscordIncomingMessage, threadTs: string | undefined) {
+    const { signal } = this.lifetime;
     if (!this.#capture) return false;
     const installation = this.botUserId,
       userId = msg.author.id,
@@ -794,6 +805,7 @@ export class DiscordMessagingBot implements MessagingBot {
             channel.recipientId !== peer
           )
             throw new Error("Discord DM no longer matches");
+          signal.throwIfAborted();
           const posted = await channel.send({
             ...discordTextPayload(text),
             reply: { messageReference: msgId },
@@ -816,7 +828,7 @@ export class DiscordMessagingBot implements MessagingBot {
           return { channel: posted.channelId, message: posted.id };
         },
         reply: async (text, confirm) => {
-          await this.postReply(conversationId, msgId, text, confirm);
+          await this.postReply(conversationId, msgId, text, confirm, signal);
         },
       },
     );

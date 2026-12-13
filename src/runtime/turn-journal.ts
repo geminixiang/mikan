@@ -341,6 +341,42 @@ function storeFinalParts(
     insert.run(reply, index, text, JSON.stringify(index === parts.length - 1 ? buttons : [])),
   );
 }
+function streamProgress(
+  db: DatabaseSync,
+  work: string,
+  current: () => boolean,
+  transaction: JournalContext["transaction"],
+) {
+  return {
+    confirmPreview(message: string, stream = false) {
+      if (!current()) return;
+      transaction(() => {
+        if (
+          !db
+            .prepare("UPDATE private_previews SET message=? WHERE work=? AND message IS NULL")
+            .run(message, work).changes
+        )
+          return;
+        if (stream)
+          db.prepare("INSERT INTO private_streams(work,phase) VALUES(?,'open')").run(work);
+      });
+    },
+    claimPreviewClose() {
+      return (
+        current() &&
+        db
+          .prepare("UPDATE private_streams SET phase='closing' WHERE work=? AND phase='open'")
+          .run(work).changes === 1
+      );
+    },
+    confirmPreviewClose() {
+      if (current())
+        db.prepare(
+          "UPDATE private_streams SET phase='closed' WHERE work=? AND phase='closing'",
+        ).run(work);
+    },
+  };
+}
 function boundReply(
   context: JournalContext & Pick<JournalBindings, "disclosePrivateReply" | "planPrivateReply">,
   anchor: Anchor,
@@ -365,6 +401,13 @@ function boundReply(
     previewText(text: string) {
       return current() ? context.disclosePrivateReply?.(text, true) : undefined;
     },
+    hasConfirmedPreview() {
+      return (
+        current() &&
+        typeof db.prepare("SELECT message FROM private_previews WHERE work=?").get(work)
+          ?.message === "string"
+      );
+    },
     previewTarget() {
       if (!current()) return;
       const row = db.prepare("SELECT message FROM private_previews WHERE work=?").get(work);
@@ -374,16 +417,7 @@ function boundReply(
         ? null
         : undefined;
     },
-    confirmPreview(message: string, stream = false) {
-      if (current()) {
-        db.prepare("UPDATE private_previews SET message=? WHERE work=? AND message IS NULL").run(
-          message,
-          work,
-        );
-        if (stream)
-          db.prepare("INSERT INTO private_streams(work,phase) VALUES(?,'open')").run(work);
-      }
-    },
+    ...streamProgress(db, work, current, transaction),
     replyId,
     settle(text?: PrivateReply) {
       return (
