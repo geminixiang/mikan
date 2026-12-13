@@ -28,5 +28,7 @@ s.once("data", () => {
     get();
   });
   t.on("close", () => process.exit(0));
-  t.on("error", () => {});
+  t.on("error", (error) => {
+    if (first) process.stderr.write(`initial TLS: ${error.code ?? error.name}\n`);
+  });
 });
