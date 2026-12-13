@@ -53,7 +53,7 @@ import type {
 
 import * as log from "../log.js";
 import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
-import { mcpServerNamespace } from "./mcp.js";
+import { connectOwnerMcp, mcpServerNamespace } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
@@ -260,6 +260,7 @@ export class MikanAgentSession {
     let runFailure: { error: unknown } | undefined;
     let watch: ConversationWatch | undefined;
     let acceptingTools = true;
+    let retireOwner: (() => Promise<void>) | undefined;
     let status: SessionRunStatus = "completed";
     try {
       if (!(await this.checkCallBudget())) return;
@@ -303,6 +304,26 @@ export class MikanAgentSession {
       });
       const bound = tools.map((tool) => bind(tool, fence));
       for (const tool of fence?.personalTools ?? []) bound.push(bind(tool, undefined));
+      if (fence?.current() && fence.openOwnerMcp) {
+        const owner = await fence.openOwnerMcp();
+        if (owner) {
+          retireOwner = owner.revoke;
+          if (
+            bound.some((t) => t.name.startsWith("mcp__owner__")) ||
+            this.sessionStore.mcpServers().some((s) => s.name === "owner")
+          )
+            throw Error("Conflicting owner MCP registration");
+          const server = await connectOwnerMcp(owner.post);
+          retireOwner = async () => {
+            try {
+              await server.client.close();
+            } finally {
+              await owner.revoke();
+            }
+          };
+          bound.push(...server.tools.map((tool) => bind(tool, fence)));
+        }
+      }
       await this.installRunTools(attached, bound);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
@@ -322,7 +343,11 @@ export class MikanAgentSession {
     } finally {
       acceptingTools = false;
       if (status !== "failed" && this.runAborted) status = "aborted";
-      await this.cleanupRun(runFailure, watch, status);
+      try {
+        await retireOwner?.();
+      } finally {
+        await this.cleanupRun(runFailure, watch, status);
+      }
     }
   }
 

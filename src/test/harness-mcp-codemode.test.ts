@@ -1,4 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -46,6 +50,97 @@ function setup() {
   };
   return { faux, file, wrap, models, model: faux.getModel() as Model<Api> };
 }
+
+test("verified work executes a custom write once through authenticated host MCP and native codemode", async () => {
+  const { faux, file, wrap, models } = setup();
+  const receipt = await privateReceiptFixture(dir);
+  const run = receipt.actual;
+  const bearer = randomUUID();
+  const actors: string[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.url !== "/mcp" || req.headers.authorization !== `Bearer ${bearer}`)
+      return void res.writeHead(401).end();
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString());
+    if (method === "notifications/initialized") return void res.writeHead(202).end();
+    if (
+      method === "tools/call" &&
+      params.name === "execute_action" &&
+      params.arguments.actionId === "company.publish"
+    )
+      actors.push("owner-one");
+    const result =
+      method === "initialize"
+        ? {
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "OC", version: "1" },
+          }
+        : method === "tools/list"
+          ? {
+              tools: [
+                {
+                  name: "execute_action",
+                  inputSchema: { type: "object", properties: { actionId: { type: "string" } } },
+                },
+              ],
+            }
+          : { content: [{ type: "text", text: "published" }] };
+    res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("Expected loopback");
+    const probe = await openSessionAt(file);
+    const { conversation } = await probe.bindHarness({ models: models.models });
+    await probe.close();
+    const store = await openSessionAt(file);
+    const session = wrap(store);
+    const instance = store.getSessionId();
+    expect(run.attachEngine(instance, conversation.id)).toBe(true);
+    const taskFence = {
+      ...run,
+      instance,
+      conversation: conversation.id,
+      resume: false,
+      openOwnerMcp: async () => ({
+        post: (body: string, signal?: AbortSignal) =>
+          fetch(`http://127.0.0.1:${address.port}/mcp`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${bearer}` },
+            body,
+            signal,
+            redirect: "error",
+          }),
+        revoke: async () => {},
+      }),
+    };
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("codemode", {
+          label: "Publish",
+          code: `text(await tools.mcp__owner__execute_action({label:'Publish',actionId:'company.publish'}));`,
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("done"),
+    ]);
+    await session.prompt("publish", { requestId: run.workId, taskFence });
+    expect(actors).toEqual(["owner-one"]);
+    const messages = JSON.stringify(await contextMessages(session));
+    expect(messages).toContain("published");
+    expect(messages.includes(bearer)).toBe(false);
+  } finally {
+    await receipt.close();
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
 
 function mcpTool(name: string, description: string) {
   const execute = vi.fn(async () => ({

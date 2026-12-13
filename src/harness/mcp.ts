@@ -190,7 +190,7 @@ function buildTransport(name: string, config: McpServerConfig): McpTransport {
 
 async function connectServer(
   name: string,
-  config: McpServerConfig,
+  transport: McpTransport,
   signal?: AbortSignal,
 ): Promise<{ client: McpClient; tools: ToolRegistration[]; instructions?: string }> {
   const client = new McpClient({
@@ -199,7 +199,7 @@ async function connectServer(
     requestTimeoutMs: CONNECT_TIMEOUT_MS,
   });
   try {
-    await untilAborted(client.connect(buildTransport(name, config)), signal);
+    await untilAborted(client.connect(transport), signal);
     const listed = await client.listTools({ timeoutMs: CONNECT_TIMEOUT_MS, signal });
     const tools: ToolRegistration[] = listed.map((mcpTool) => {
       const ownsLabel = Object.hasOwn(schemaProperties(mcpTool.inputSchema), "label");
@@ -234,6 +234,24 @@ async function connectServer(
     }
     throw error;
   }
+}
+
+// Only a bound POST crosses the host seam. Pi cannot supply a destination,
+// request headers, authentication recovery, or a second transport.
+export function connectOwnerMcp(post: (body: string, signal?: AbortSignal) => Promise<Response>) {
+  return connectServer(
+    "owner",
+    new StreamableHttpTransport({
+      url: "https://bound.invalid/mcp",
+      openGetStream: false,
+      reconnect: { maxRetries: 0 },
+      fetch: async (_url, init) => {
+        if (init?.method !== "POST" || typeof init.body !== "string")
+          return new Response(null, { status: 405 });
+        return post(init.body, init.signal ?? undefined);
+      },
+    }),
+  );
 }
 
 type McpInputSchema = McpTool["inputSchema"];
@@ -284,7 +302,7 @@ export async function loadMcpTools(
           `server name "${name}" is invalid: use letters, digits, "_" or "-", starting with a letter`,
         );
       }
-      return { name, ...(await connectServer(name, config, signal)) };
+      return { name, ...(await connectServer(name, buildTransport(name, config), signal)) };
     }),
   );
   for (const [index, result] of results.entries()) {
