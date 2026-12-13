@@ -800,6 +800,8 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         await reader.revoke();
       }
     },
+    mintGithub: (id: string, scope: string) =>
+      mintScopedToken(endpoint, journal, { githubConnection: id }, scope),
     mintOwner: (ids: readonly string[], scope: string) =>
       mintScopedToken(endpoint, journal, { ownerConnections: ids }, scope),
     retire: (target: StoredConnection) =>
@@ -891,7 +893,7 @@ interface ComputerGithubForward {
   deployment: ConnectorDeployment;
   connection: StoredConnection;
   current(): boolean;
-  verify?(): Promise<boolean>;
+  verify(): Promise<boolean>;
   route: "git" | "api";
   request: {
     method: string;
@@ -988,14 +990,7 @@ export async function forwardComputerGithub(options: ComputerGithubForward) {
   const live = () => !deployment.fence.aborted && !request.signal.aborted && current();
   if (!runtime || !deployment.githubSmartHttp || connection.service !== "github" || !live())
     throw Error("No current GitHub computer");
-  const check = async () => {
-    const rows = await runtime.beforeDispatch();
-    if (!live() || !rows.some((row) => isDeepStrictEqual(row, connection)))
-      throw Error("GitHub computer grant changed");
-  };
-  await check();
-  if (!live()) throw Error("GitHub computer retired");
-  const mint = runtime.mint({ githubConnection: connection.id }, connection.scope);
+  const mint = runtime.mintGithub(connection.id, connection.scope);
   const lifetime = AbortSignal.any([
     request.signal,
     deployment.fence,
@@ -1011,9 +1006,8 @@ export async function forwardComputerGithub(options: ComputerGithubForward) {
   try {
     const token = await mint;
     lifetime.throwIfAborted();
-    await check();
     if (
-      (options.verify && !(await options.verify())) ||
+      !(await options.verify()) ||
       (request.beforeSend && !(await request.beforeSend())) ||
       !live()
     )

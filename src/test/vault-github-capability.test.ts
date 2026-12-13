@@ -28,7 +28,8 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
   const oc = openConnectorFixture();
   const scope = "p2:" + "a".repeat(64);
   const target = { service: "github", scope, id: "account-a", alias: "personal", principal: "123" };
-  let current = true;
+  let current = true,
+    verified = true;
   let mints = 0,
     calls = 0;
   const config = {
@@ -41,11 +42,7 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
       const req = new Request(input, init),
         path = new URL(req.url).pathname;
       if (path === "/openapi.json") return Response.json({ paths: spec });
-      if (path === "/v1/connections")
-        return Response.json({
-          success: true,
-          data: [{ ...target, providerAccountId: target.principal }],
-        });
+      if (path === "/v1/connections") return new Response(null, { status: 403 });
       if (path === "/api/runtime-tokens" && req.method === "POST") {
         mints++;
         expect(await req.clone().json()).toMatchObject({
@@ -74,6 +71,7 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
       deployment,
       connection: target,
       current: () => current,
+      verify: async () => verified,
       route: "api",
       request: {
         method: "GET",
@@ -84,9 +82,11 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
     });
   const reply = await dispatch();
   expect(reply.body.toString()).toBe('{"login":"alice"}');
+  verified = false;
+  await expect(dispatch()).rejects.toThrow();
   current = false;
   await expect(dispatch()).rejects.toThrow();
-  expect(mints).toBe(1);
+  expect(mints).toBe(2);
   expect(calls).toBe(1);
   await prepareOpenConnector(config);
 });
