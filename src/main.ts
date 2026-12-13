@@ -682,6 +682,10 @@ let personalVaultPoll: NodeJS.Timeout | undefined;
 const recordIssuerReadiness = issuerReadinessRecorder((record) =>
   atomicWritePrivateFile(join(stateDir, "issuer-readiness.json"), record),
 );
+function reportIssuerStatus(status: "configured" | "verified" | "stopped") {
+  const { persisted, message } = recordIssuerReadiness(status);
+  if (!persisted) log.logWarning(message);
+}
 const PERSONAL_VAULT_POLL_MS = 5_000;
 
 function signingKey(root: string): Uint8Array {
@@ -700,11 +704,11 @@ async function startPersonalVault(): Promise<void> {
   const adminToken = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
   const pageOrigin = portalBaseUrl();
   if (!endpoint || !adminToken || !pageOrigin) {
-    log.logWarning(recordIssuerReadiness("configuration"));
+    log.logWarning(recordIssuerReadiness("configuration").message);
     return;
   }
   try {
-    recordIssuerReadiness("configured");
+    reportIssuerStatus("configured");
     const root = join(realpathSync(stateDir), "personal-vault");
     const issuerIdentity = verifyIssuerPin(
       root,
@@ -736,10 +740,10 @@ async function startPersonalVault(): Promise<void> {
       readEffectGeneration: personalSelections.readEffectGeneration,
       claimEffect: personalSelections.claimEffect,
     });
-    recordIssuerReadiness("verified");
+    reportIssuerStatus("verified");
     personalVault.fence.addEventListener(
       "abort",
-      () => log.logWarning(recordIssuerReadiness("fenced")),
+      () => log.logWarning(recordIssuerReadiness("fenced").message),
       { once: true },
     );
     personalVaultPoll = setInterval(() => {
@@ -754,15 +758,17 @@ async function startPersonalVault(): Promise<void> {
     enrollment.unavailable();
     personalVaultFiles?.close();
     personalVaultFiles = undefined;
-    log.logWarning(recordIssuerReadiness(issuerRefusal(error)));
+    log.logWarning(recordIssuerReadiness(issuerRefusal(error)).message);
   }
 }
 
 async function closePersonalVault(): Promise<void> {
   if (personalVaultPoll) clearInterval(personalVaultPoll);
   enrollment.unavailable();
-  if (personalVault) recordIssuerReadiness("stopped");
-  await personalVault?.close();
+  if (personalVault) {
+    await personalVault.close();
+    reportIssuerStatus("stopped");
+  }
   personalVault = undefined;
   personalVaultFiles?.close();
   personalVaultFiles = undefined;

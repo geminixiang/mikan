@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -14,9 +14,41 @@ function root() {
     ),
   };
 }
+test("doctor leaves a checkpointed WAL journal directory unchanged", () => {
+  const { dir } = root();
+  const file = join(dir, "run-journal.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec(
+    "PRAGMA journal_mode=WAL; CREATE TABLE blocked_computers(platform,conversation,purpose); INSERT INTO blocked_computers VALUES('slack','fixture','desktop')",
+  );
+  db.close();
+  chmodSync(file, 0o600);
+  const before = readdirSync(dir);
+  expect(before).toEqual(["run-journal.sqlite"]);
+  expect(doctor(dir)).toContain("fixture");
+  expect(readdirSync(dir)).toEqual(before);
+});
+test("doctor includes a committed live WAL row without modifying the source directory", () => {
+  const { dir } = root();
+  const file = join(dir, "run-journal.sqlite");
+  const db = new DatabaseSync(file);
+  try {
+    chmodSync(file, 0o600);
+    db.exec(
+      "PRAGMA journal_mode=WAL;CREATE TABLE blocked_computers(platform,conversation,purpose);PRAGMA wal_checkpoint(TRUNCATE);INSERT INTO blocked_computers VALUES('slack','wal-only','desktop')",
+    );
+    const before = readdirSync(dir);
+    expect(before).toContain("run-journal.sqlite-wal");
+    expect(doctor(dir)).toContain("wal-only");
+    expect(readdirSync(dir)).toEqual(before);
+  } finally {
+    db.close();
+  }
+});
 test.each([
   ["Missing launcher observation pipe", "launcher observation"],
   ["Issuer store changed", "private pin"],
+  ["OpenConnector token inventory failed", "could not read"],
   [
     "OpenConnector startup requires zero stored runtime tokens to verify independent authentication",
     "inventory",
@@ -25,7 +57,7 @@ test.each([
   ["OpenConnector has unknown stored connections", "unattributed"],
 ])("operator gets one actionable line for %s", (error, reason) => {
   const { dir, record } = root();
-  const message = record(issuerRefusal(Error(error)));
+  const { message } = record(issuerRefusal(Error(error)));
   expect(message.toLowerCase()).toContain(reason);
   expect(message).toMatch(/Personal features stay off.*docs\/testing\/[^ ]+\.md/);
   expect(message).not.toContain("\n");

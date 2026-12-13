@@ -97,7 +97,12 @@ export function verifyIssuerPin(root: string, endpoint: string, observed: string
         stat.nlink !== 1
       )
         throw Error("Expected private issuer pin");
-      const pin = issuer(endpoint, boundedText(fd));
+      let pin;
+      try {
+        pin = issuer(endpoint, boundedText(fd));
+      } catch {
+        throw Error("Invalid saved issuer pin");
+      }
       if (fresh.storeId !== pin.storeId) throw Error("Issuer store changed");
       return JSON.stringify(["oc-issuer-v1", pin.origin, pin.storeId]);
     } finally {

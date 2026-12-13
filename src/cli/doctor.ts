@@ -1,4 +1,5 @@
-import { readFileSync, lstatSync } from "node:fs";
+import { readFileSync, lstatSync, mkdtempSync, copyFileSync, constants, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "../unknown-values.js";
@@ -8,6 +9,8 @@ const reasons = {
   configuration: "Issuer settings or the enrollment URL are missing",
   observation: "Missing or invalid fresh launcher observation",
   pin: "The observed issuer does not match a valid private pin",
+  inventoryUnavailable:
+    "Could not read the issuer inventory; check issuer availability and admin access",
   dirty: "Issuer inventory or mint recovery is not clean",
   auth: "The issuer did not enforce required runtime authentication",
   unknown: "The issuer contains an unattributed stored connection",
@@ -23,7 +26,9 @@ export function issuerRefusal(error: unknown): Outcome {
     return "pin";
   if (/unknown stored connections/.test(m)) return "unknown";
   if (/authentication is not enforced/.test(m)) return "auth";
-  if (/inventory|mint intent|stored runtime tokens|mint identity/.test(m)) return "dirty";
+  if (/inventory failed|invalid .*inventory|Incomplete .*inventory|unavailable inventory/i.test(m))
+    return "inventoryUnavailable";
+  if (/inventory changed|mint intent|stored runtime tokens|mint identity/.test(m)) return "dirty";
   return "other";
 }
 function describe(outcome: Outcome) {
@@ -34,8 +39,17 @@ function describe(outcome: Outcome) {
 }
 export function issuerReadinessRecorder(write: (record: string) => void) {
   return (outcome: Outcome) => {
-    write(JSON.stringify({ outcome, at: new Date().toISOString() }));
-    return describe(outcome);
+    try {
+      write(JSON.stringify({ outcome, at: new Date().toISOString() }));
+    } catch {
+      return {
+        persisted: false,
+        message:
+          describe(outcome) +
+          " Could not persist doctor status; check private state-directory permissions and free space.",
+      };
+    }
+    return { persisted: true, message: describe(outcome) };
   };
 }
 export function doctor(root: string) {
@@ -56,13 +70,27 @@ export function doctor(root: string) {
   } catch {}
   return issuer + "\n" + blockedOffices(root);
 }
+function journalVersion(path: string) {
+  const s = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!s) return undefined;
+  if (!s.isFile() || s.uid !== BigInt(process.getuid!()) || s.mode & 0o077n)
+    throw Error("Unsafe journal");
+  return [s.dev, s.ino, s.size, s.ctimeNs].join(":");
+}
 function blockedOffices(root: string) {
   const file = join(root, "run-journal.sqlite");
+  let scratch: string | undefined;
   try {
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
-      return "Blocked offices: journal not private; not inspected.";
-    const db = new DatabaseSync(file, { readOnly: true });
+    const parts = ["", "-wal", "-journal"];
+    const before = parts.map((s) => journalVersion(file + s));
+    if (!before[0] || before[2]) throw Error("No stable journal");
+    scratch = mkdtempSync(join(tmpdir(), "mikan-doctor-"));
+    const snapshot = join(scratch, "journal");
+    for (const [i, suffix] of parts.entries())
+      if (before[i]) copyFileSync(file + suffix, snapshot + suffix, constants.COPYFILE_FICLONE);
+    if (parts.some((suffix, i) => before[i] !== journalVersion(file + suffix)))
+      throw Error("Journal changed during snapshot");
+    const db = new DatabaseSync(snapshot);
     try {
       const rows = db
         .prepare(
@@ -79,6 +107,8 @@ function blockedOffices(root: string) {
       db.close();
     }
   } catch {
-    return "Blocked offices: no readable block journal; status unknown.";
+    return "Blocked offices: no stable readable block journal; status unknown.";
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
 }

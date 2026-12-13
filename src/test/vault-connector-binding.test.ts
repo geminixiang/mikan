@@ -16,6 +16,7 @@ import {
   rawAction,
 } from "./fixtures/open-connector/dispatch.js";
 
+import { issuerRefusal, issuerReadinessRecorder } from "../cli/doctor.js";
 const alice: ConnectorGrant = {
   ownerScope: "p2:" + "a".repeat(64),
   version: "alice-1",
@@ -61,6 +62,44 @@ test.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("HTTP inventory refusal never claims the issuer is dirty", async () => {
+  const oc = openConnectorFixture();
+  const config = {
+    issuerIdentity: "fixture",
+    endpoint,
+    adminToken,
+    journalFiles: fixtureJournalFiles(),
+    fetch: async (u: Parameters<typeof fetch>[0], i?: RequestInit) =>
+      String(u).includes("/api/runtime-tokens")
+        ? new Response("private provider detail", { status: 503 })
+        : oc.fetch(u, i),
+  };
+  try {
+    await prepareOpenConnector(config);
+    throw Error("unexpected successful preparation");
+  } catch (error) {
+    expect(issuerRefusal(error)).toBe("inventoryUnavailable");
+  }
+});
+test("a throwing stopped diagnostic cannot strand an outstanding scoped lease", async () => {
+  const { options, oc } = await setup();
+  const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
+  const inventory = async () =>
+    (
+      await oc.fetch(endpoint.replace("/mcp", "/api/runtime-tokens"), {
+        headers: { authorization: "Bearer " + adminToken },
+      })
+    ).json();
+  expect(await inventory()).toHaveLength(1);
+  const record = issuerReadinessRecorder(() => {
+    throw Error("private filesystem detail");
+  });
+  const { message: result } = record("stopped");
+  await handle.revoke();
+  expect(await inventory()).toEqual([]);
+  expect(result).toMatch(/could not persist/i);
+  expect(result).not.toContain("private filesystem detail");
+});
 test("do not publish a selection or leave a mint when pinned metadata is unavailable", async () => {
   const { options, fetch, oc } = await setup();
   const id = "sentry.list_organization_integrations";
