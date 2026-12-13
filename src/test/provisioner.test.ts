@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -303,6 +303,28 @@ afterEach(() => {
 });
 
 describe("DockerContainerManager", () => {
+  test.each(["denied", "missing bind"])(
+    "startup fails before work when workspace access is %s",
+    async (mode) => {
+      const root = mkdtempSync(join(tmpdir(), "workspace-check-"));
+      const run = vi.fn<DockerExecFile>(async () => {
+        if (mode === "denied") throw Error("permission denied");
+        return { stdout: "ok" };
+      });
+      try {
+        const sandbox = new DockerContainerManager(IMAGE, { engine: "docker", execFileImpl: run });
+        await expect(sandbox.checkWorkspace(root)).rejects.toThrow(
+          /docker.*workspace.*UID.*rootless/i,
+        );
+        expect(run.mock.calls[0]?.[1]).toEqual(
+          expect.arrayContaining(["--rm", "--network", "none", "--cap-drop", "ALL", IMAGE]),
+        );
+        expect(readdirSync(root)).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
   test("runs every command through the configured engine", async () => {
     const engine = new FakeEngine();
     const podman = new DockerContainerManager(IMAGE, {

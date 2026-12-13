@@ -129,6 +129,14 @@ import { createConversationRuntime, publicFileReceipt } from "./runtime/conversa
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";
 
+let plan: BootPlan;
+try {
+  plan = resolveBoot();
+  if (plan.mode === "run" && plan.envFile) process.loadEnvFile(plan.envFile);
+} catch (error) {
+  handleStartupError(error);
+}
+
 const SLACK_APP_TOKEN = readEnv("SLACK_APP_TOKEN");
 const SLACK_BOT_TOKEN = readEnv("SLACK_BOT_TOKEN");
 const TELEGRAM_BOT_TOKEN = readEnv("TELEGRAM_BOT_TOKEN");
@@ -307,13 +315,6 @@ function handleStartupError(error: unknown): never {
   }
   console.error(String(error));
   process.exit(1);
-}
-
-let plan: BootPlan;
-try {
-  plan = resolveBoot();
-} catch (error) {
-  handleStartupError(error);
 }
 
 if (plan.mode === "doctor") {
@@ -540,7 +541,12 @@ const provisioner = new DockerContainerManager(sandbox.image, {
   networkPool: readEnv("SANDBOX_NETWORK_POOL"),
   githubEgress: githubEgress(),
 });
-void provisioner.prepareImage();
+try {
+  await provisioner.prepareImage();
+  await provisioner.checkWorkspace(workspace.root);
+} catch (error) {
+  handleStartupError(error);
+}
 
 ensureDirExists(workspace.skillsDir);
 try {

@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 
@@ -19,7 +18,9 @@ async function linkPort() {
 test.each(["empty", "links only", "unused Git settings", "incomplete setup", "unreachable"])(
   "Telegram /login without OC: %s",
   async (mode) => {
-    const home = mkdtempSync(join(realpathSync(tmpdir()), "mikan-basic-"));
+    const home = mkdtempSync(
+      join(realpathSync(process.env.MIKAN_TEST_FIXTURE_ROOT ?? process.cwd()), ".mikan-basic-"),
+    );
     onTestFinished(() => rmSync(home, { recursive: true, force: true }));
     const env = {
       HOME: home,

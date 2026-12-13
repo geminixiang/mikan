@@ -122,6 +122,7 @@
       "openssl"
     ],
     "entry": [
+      "e2e/first-dm.mjs",
       "e2e/telegram-login.mjs",
       "src/main.ts!",
       "src/observability/instrument.ts!"

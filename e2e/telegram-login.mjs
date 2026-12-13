@@ -12,8 +12,14 @@ export class Bot {
   api = {
     getMe: async () => ({ id: 42, username: "example_bot" }),
     setMyCommands: async () => true,
+    getChat: async (id) => ({ id: Number(id), type: "private" }),
+    sendChatAction: async () => true,
+    setMessageReaction: async () => true,
+    editMessageText: async (chat, id, text) => this.api.sendMessage(chat, text),
+    sendRichMessage: async (chat, text) => this.api.sendMessage(chat, JSON.stringify(text)),
     sendMessage: async (chat, text) => {
       console.log("DM reply:", chat, text);
+      if (String(text).includes("First answer")) process.kill(process.pid, "SIGTERM");
       return { message_id: 3, chat: { id: Number(chat), type: "private" } };
     },
   };
@@ -23,15 +29,17 @@ export class Bot {
     if (filter === "message") this.receive = handler;
   }
   async start() {
+    const firstDM = Boolean(process.env.MIKAN_TEST_SANDBOX_IMAGE);
+    const id = firstDM ? Date.now() : 7;
     const message = {
       date: Math.ceil(Date.now() / 1000),
       message_id: 1,
-      text: "/login",
-      from: { id: 7, is_bot: false, first_name: "Example" },
-      chat: { id: 7, type: "private" },
+      text: firstDM ? "first question" : "/login",
+      from: { id, is_bot: false, first_name: "Example" },
+      chat: { id, type: "private" },
     };
     await this.receive({ message, update: { message, update_id: 2 } });
-    process.kill(process.pid, "SIGTERM");
+    if (!firstDM) process.kill(process.pid, "SIGTERM");
   }
   async stop() {}
 }
