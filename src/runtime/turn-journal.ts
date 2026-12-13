@@ -7,6 +7,7 @@ import { noticeId } from "./registered-notice.js";
 import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { sharedReplyPeer } from "./file-outbox.js";
+import { privateDeliveryRoute } from "./delivery-order.js";
 import {
   interruptedJob,
   interruptedSchedule,
@@ -251,11 +252,7 @@ interface JournalContext {
 
 function replyDestination(db: DatabaseSync, anchor: Anchor) {
   return {
-    platform: anchor.platform,
-    installation: anchor.installation,
-    office: anchor.privateOfficeId,
-    peer: anchor.privatePeerId,
-    thread: anchor.replyThreadId,
+    ...privateDeliveryRoute(anchor),
     occurrence: originOccurrence(db, anchor.workId) ?? anchor.occurrenceId,
   };
 }

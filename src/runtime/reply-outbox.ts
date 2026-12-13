@@ -1,3 +1,4 @@
+import { logWarning } from "../log.js";
 import type { PrivateStream } from "./types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -452,21 +453,27 @@ export function openReplyOutbox(
       }
       async function retry() {
         if (closed || !native) return;
-        const rows = db
-          .prepare(
-            "SELECT id FROM replies WHERE platform=? AND installation=? AND NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id) ORDER BY rowid",
-          )
-          .all(native.platform, native.installation);
-        await Promise.all([
-          ...rows.filter((row) => !order.has(String(row.id))).map((row) => send(String(row.id))),
-          files.retry(native, retryLater),
-        ]);
+        try {
+          const rows = db
+            .prepare(
+              "SELECT id FROM replies WHERE platform=? AND installation=? AND NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id) ORDER BY rowid",
+            )
+            .all(native.platform, native.installation);
+          await Promise.all([
+            ...rows.filter((row) => !order.has(String(row.id))).map((row) => send(String(row.id))),
+            files.retry(native, retryLater),
+          ]);
+        } catch {
+          if (closed) return;
+          logWarning("Failed to read pending deliveries");
+          retryLater();
+        }
       }
       if (native) {
         files.connect(native);
         retries.add(retryLater);
       }
-      return { send, retry };
+      return { send, retry, present: order.sequence };
     },
   };
 }

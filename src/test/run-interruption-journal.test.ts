@@ -53,7 +53,11 @@ function boot(
     ),
     undefined,
     readAnswer,
-    { connectSchedules: registeredScheduleFiles(root), planPrivateReply },
+    {
+      connectSchedules: registeredScheduleFiles(root),
+      planPrivateReply,
+      disclosePrivateReply: planPrivateReply ? (text) => text : undefined,
+    },
   );
   journals.push(journal);
   return journal;
@@ -481,6 +485,169 @@ test("a late continuation receipt neither accesses the closed journal nor replac
     db.close();
   }
 });
+
+test.each(["human", "schedule", "shutdown"])(
+  "a new %s preview waits for an earlier delivery in the same DM",
+  async (kind) => {
+    const first = boot();
+    const issuer = identityFixture();
+    const facts = {
+      office: { platform: "slack", conversationId: receipt.privateOfficeId },
+      installation: receipt.installation,
+      user: receipt.ownerUserId,
+      peer: receipt.privatePeerId,
+      occurrence: receipt.occurrenceId,
+      origin: "own_message",
+      kind: "direct",
+    } as const;
+    const parent = issuer.interaction(facts);
+    const work = first.start({
+      ...receipt,
+      encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(parent)).encodeCause(),
+    })!;
+    if (kind === "schedule") work.registerOnce({ text: "reminder", at: new Date(0).toISOString() });
+    work.settle("old");
+    first.close();
+    const journal = boot(undefined, (_platform, text) => [text]);
+    const release = barrier(),
+      entered = barrier(),
+      sent: string[] = [],
+      tasks: Promise<void>[] = [];
+    const evidence = () => ({ ...facts, occurrence: "fresh" });
+    const fresh = issuer.interaction(evidence());
+    let receive!: (actual: typeof fresh) => Promise<void>, tick!: () => void;
+    const reply = async (
+      text: string,
+      confirm?: (ref: { channel: string; message: string }) => void,
+    ) => {
+      if (text === "old") {
+        entered.resolve();
+        await release.promise;
+      }
+      sent.push(text);
+      confirm?.({ channel: receipt.privateOfficeId, message: text });
+    };
+    const recovery = {
+      platform: receipt.platform,
+      installation: receipt.installation,
+      locate: async () => ({
+        peer: receipt.privatePeerId,
+        reply,
+        editPreview: async (message: string, text: string) => {
+          sent.push(message + ":" + text);
+        },
+      }),
+    };
+    await mountLiveReceipts({
+      ...createIdentity({ evidence, hostRecords: journal.facts, clock: Date.now }),
+      journal,
+      source: {
+        evidence,
+        install(fn) {
+          receive = fn;
+        },
+        delivery: () => ({
+          text: "fresh",
+          thread: receipt.replyThreadId,
+          materialize: async () => [],
+          reply,
+        }),
+        recovery,
+      },
+      queue: (fn) => tasks.push(fn()),
+      installRegisteredTick: (fn) => {
+        tick = fn;
+      },
+      consume: async (_input, run) => {
+        await run.progress?.("preview");
+        return "final";
+      },
+    });
+    await entered.promise;
+    try {
+      if (kind === "schedule") tick();
+      else await receive(fresh);
+      await nextTurn();
+      expect([...sent]).toEqual([]);
+      if (kind === "shutdown") journal.close();
+    } finally {
+      release.resolve();
+      await Promise.all(tasks);
+    }
+    expect(sent).toEqual(kind === "shutdown" ? ["old"] : ["old", "preview", "preview:final"]);
+  },
+);
+
+test.each(["recover", "close"])(
+  "consecutive busy outbox scans use one retry timer until %s",
+  async (outcome) => {
+    const first = boot();
+    first.start(receipt)!.settle("pending");
+    first.close();
+    const journal = boot();
+    const sent: string[] = [];
+    const recovery = {
+      platform: receipt.platform,
+      installation: receipt.installation,
+      locate: async () => ({
+        peer: receipt.privatePeerId,
+        reply: async (
+          text: string,
+          confirm?: (ref: { channel: string; message: string }) => void,
+        ) => {
+          sent.push(text);
+          confirm?.({ channel: receipt.privateOfficeId, message: "ack" });
+        },
+      }),
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let scans = 0;
+    const real = DatabaseSync.prototype.prepare;
+    const prepare = vi
+      .spyOn(DatabaseSync.prototype, "prepare")
+      .mockImplementation(function (this: DatabaseSync, sql) {
+        if (sql.startsWith("SELECT id FROM replies WHERE platform=") && ++scans <= 2)
+          throw Object.assign(Error("synthetic busy"), { code: "SQLITE_BUSY" });
+        return real.call(this, sql);
+      });
+    try {
+      await mountLiveReceipts({
+        ...createIdentity({
+          evidence: () => undefined,
+          hostRecords: journal.facts,
+          clock: Date.now,
+        }),
+        journal,
+        source: { install() {}, evidence: () => undefined, delivery: () => undefined, recovery },
+        queue: (fn) => void fn(),
+        consume: async () => {
+          throw Error("unexpected work");
+        },
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect([scans, sent.length, vi.getTimerCount()]).toEqual([2, 0, 1]);
+      if (outcome === "close") journal.close();
+      prepare.mockClear();
+      await vi.advanceTimersByTimeAsync(65000);
+      expect(vi.getTimerCount()).toBe(0);
+      if (outcome === "close") expect(prepare).not.toHaveBeenCalled();
+      expect(scans).toBe(outcome === "close" ? 2 : 3);
+      expect(sent).toEqual(outcome === "close" ? [] : ["pending"]);
+    } finally {
+      prepare.mockRestore();
+      vi.useRealTimers();
+    }
+    const db = new DatabaseSync(path(), { readOnly: true });
+    try {
+      expect(db.prepare("SELECT count(*) AS n FROM replies").get()?.n).toBe(
+        outcome === "close" ? 1 : 0,
+      );
+    } finally {
+      db.close();
+    }
+  },
+);
 
 function barrier() {
   let resolve!: () => void;

@@ -1,4 +1,4 @@
-import { deliveryOrder } from "./delivery-order.js";
+import { deliveryOrder, privateDeliveryRoute } from "./delivery-order.js";
 import { logWarning } from "../log.js";
 import type { WorkSignal, PrivateReply } from "./types.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
@@ -215,6 +215,7 @@ export function admittedWorkTools(
   };
 }
 interface AdmittedReceipt {
+  outbox: ConnectedOutbox;
   native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
   journal: Journal;
   work: Work;
@@ -338,14 +339,19 @@ function livePresentation(
     recovered,
     owner,
     work,
-  }: Pick<AdmittedReceipt, "native" | "recovered" | "owner" | "work">,
+    outbox,
+  }: Pick<AdmittedReceipt, "native" | "recovered" | "owner" | "work" | "outbox">,
   consuming: () => boolean,
 ) {
   let pending = Promise.resolve(),
     edits = Promise.resolve(),
     revision = 0;
   const active = () => consuming() && work.current();
-  const preview = livePreview({ native, recovered, owner, work }, consuming);
+  const route = privateDeliveryRoute(work.anchor);
+  const draftPreview = livePreview({ native, recovered, owner, work }, consuming);
+  const preview = draftPreview
+    ? (draft: string) => outbox.present(route, () => draftPreview(draft))
+    : undefined;
   let diagnosticUnconfirmed = false;
   function report(kind: WorkSignal | { thinking: string }, reason: string) {
     if (typeof kind === "string") return;
@@ -369,7 +375,11 @@ function livePresentation(
                 if (!dest.postDiagnostic) return report(kind, "diagnostic posting unavailable");
                 const message = work.confirmedPreview();
                 try {
-                  await dest.postDiagnostic(`_${text}_`, message, active);
+                  const post = dest.postDiagnostic;
+                  await outbox.present(route, async () => {
+                    if (!active()) return report(kind, "turn retired");
+                    await post(`_${text}_`, message, active);
+                  });
                 } catch {
                   report(kind, "platform did not confirm the post");
                 }
@@ -426,25 +436,14 @@ function privateComputerAdmission({
       })
     : undefined;
 }
-async function consumeReceipt({
-  native,
-  journal,
-  work,
-  owner,
-  recovered,
-  sendButton,
-  input,
-  consume,
-}: AdmittedReceipt) {
+async function consumeReceipt(receipt: AdmittedReceipt) {
+  const { native, journal, work, owner, recovered, sendButton, input, consume } = receipt;
   return work.withOffice(async (scope) => {
     let projection: Projection | undefined;
     const admission = privateComputerAdmission({ native, owner, work });
     let consuming = true;
     const current = () => consuming && work.current();
-    const { drain, ...liveOutput } = livePresentation(
-      { native, recovered, owner, work },
-      () => consuming,
-    );
+    const { drain, ...liveOutput } = livePresentation(receipt, () => consuming);
     const retirement = new AbortController();
     const run: ReceiptRun = Object.freeze({
       messagingInfo:
@@ -563,7 +562,6 @@ async function finishExecution({ work, execute, outbox, reply, unconfirmed }: Ex
 
 interface EnqueueReceipt extends AdmittedReceipt {
   queue(commit: () => Promise<void>): void;
-  outbox: ConnectedOutbox;
   reply(text: string): Promise<void>;
 }
 function enqueueReceipt(admission: EnqueueReceipt) {
@@ -731,19 +729,12 @@ function mountRegisteredWork<H, C>(
   const native = source.recovery;
   const claimed =
     native && recoveryFor ? journal.recover(native.platform, native.installation) : [];
-  void outbox.retry().catch(() => logWarning("Failed to read pending deliveries"));
+  void outbox.retry();
   if (!native || !recoveryFor) return Promise.resolve();
   const lookupRetries = new Set<Work>();
   const order = deliveryOrder();
   const dispatch = (work: Work, recovered: boolean) => {
-    const {
-      platform,
-      installation,
-      privateOfficeId: office,
-      privatePeerId: peer,
-      replyThreadId: thread,
-    } = work.anchor;
-    return order.run(work.replyId, { platform, installation, office, peer, thread }, async () => {
+    return order.run(work.replyId, privateDeliveryRoute(work.anchor), async () => {
       if (!work.current()) return;
       const outcome = await dispatchRegistered({
         work,
@@ -844,6 +835,7 @@ async function dispatchRegistered({
     execute: () =>
       consumeReceipt({
         native,
+        outbox,
         journal,
         work,
         owner,
