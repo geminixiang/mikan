@@ -107,6 +107,7 @@ export interface PrivateStream {
 export type WorkSignal = "typing" | "idle" | "acknowledge";
 export interface ReceiptRun {
   messagingInfo?: () => Promise<MessagingInfo | undefined>;
+  diagnosticNotice?: () => string;
   displayThinking?: (text: string) => Promise<void>;
   finalSuggestions?: (answer: string, suggestions: readonly string[]) => void;
   signal?: (kind: WorkSignal) => Promise<void>;

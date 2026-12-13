@@ -153,7 +153,7 @@ function slackDiagnostic(
 ) {
   return async (text: string, message: string | undefined, active: () => boolean) => {
     const root = message ?? thread;
-    if (!root) return;
+    if (!root) throw Error("No confirmed Slack diagnostic destination");
     const send = slackReply(web, channel, root, () => active() && current(), renderReply);
     for (const part of slackDiagnosticParts(text)) await send(part);
   };

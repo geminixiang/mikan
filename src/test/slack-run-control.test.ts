@@ -12,9 +12,12 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { beforeEach, afterEach, test, expect, vi } from "vitest";
+import { beforeEach, afterEach, onTestFinished, test, expect, vi } from "vitest";
 import { Type, type TSchema } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -456,6 +459,175 @@ async function dm(text: string, thread_ts?: string) {
     channel_type: "im",
   });
 }
+test.each(["accepted", "unconfirmed"] as const)(
+  "top-level Slack DM native status and message-end SSE thinking: %s",
+  async (delivery) => {
+    const channel = "D123",
+      ts = eventTs(),
+      answerTs = "100.123456";
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => output.mockRestore());
+    const parts = ["First display. ", "Second display. ", "Third display oct_SYNTHETIC_ONLY."];
+    const chunks = Array.from(
+      { length: 10 },
+      (_, i) => `Paragraph ${i + 1}: ${"public answer ".repeat(27)}\n`,
+    );
+    const writes: { text?: string; thread_ts?: string; blocks?: unknown }[] = [];
+    const statuses: { thread_ts: string; status: string }[] = [];
+    const firstAnswer = deferred(),
+      lastEdit = deferred(),
+      releaseEdit = deferred();
+    const provider = createServer(async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = (delta: object, finish_reason: string | null = null) =>
+        res.write(
+          `data: ${JSON.stringify({ id: "fixture", model: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+        );
+      chunk({ role: "assistant", content: "" });
+      for (const reasoning_content of parts) chunk({ reasoning_content });
+      chunk({ content: chunks[0] });
+      await firstAnswer.promise;
+      for (const content of chunks.slice(1)) chunk({ content });
+      chunk({}, "stop");
+      res.end("data: [DONE]\n\n");
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    onTestFinished(() => {
+      provider.closeAllConnections();
+      provider.close();
+    });
+    const addr = provider.address();
+    if (!addr || typeof addr === "string") throw Error("Missing fixture port");
+    const modelPath = join(workspace.stateDir, "models.json");
+    writeFileSync(
+      modelPath,
+      JSON.stringify({
+        providers: {
+          fixture: {
+            api: "openai-completions",
+            apiKey: "fixture",
+            baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+            models: [{ id: "fixture", reasoning: true, contextWindow: 128000, maxTokens: 8192 }],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(workspace.stateDir, "settings.json"),
+      JSON.stringify({ llm: { provider: "fixture", model: "fixture", thinkingLevel: "medium" } }),
+    );
+    const registry = MikanModels.create({ modelsJsonPath: modelPath });
+    const journal = startTurnJournal(
+      join(dir, "row2.sqlite"),
+      storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
+      undefined,
+      undefined,
+      { disclosePrivateReply, planPrivateReply: (_platform, text) => [text] },
+    );
+    let connectLive!: ConnectNativeSource, turn: Promise<unknown> | undefined;
+    const actual = createConversationRuntime<VerifiedInteraction, Cause>(
+      { ...services, models: registry, runnerFactory: localRunnerFactory(workspace, registry) },
+      (install) => {
+        connectLive = (source) => {
+          const issuer = createIdentity({
+            evidence: source.evidence,
+            hostRecords: () => undefined,
+            clock: Date.now,
+          });
+          install({
+            source,
+            journal,
+            attestDM: issuer.attestDM,
+            bindAdmission: issuer.bindAdmission,
+            causeOwner: issuer.causeOwner,
+            persistenceFor: issuer.persistenceFor,
+            queue: (work) => {
+              turn = work();
+            },
+          });
+        };
+      },
+    );
+    const transport = new FakeSlackSocket(),
+      web = fakeSlackWebApi();
+    web.chat.postMessage = async (msg) => {
+      writes.push(msg);
+      if (msg.thread_ts && delivery === "unconfirmed")
+        throw Error("First display. oct_SYNTHETIC_ONLY");
+      if ("text" in msg && msg.text?.includes("Paragraph 1:")) firstAnswer.resolve();
+      return { ok: true, channel, ts: msg.thread_ts ? "101.200001" : answerTs };
+    };
+    const edits: string[] = [];
+    web.chat.update = async (msg) => {
+      const text = "text" in msg ? (msg.text ?? "") : "";
+      edits.push(text);
+      if (text.includes("Paragraph 1:")) firstAnswer.resolve();
+      if (text.includes("Paragraph 10:")) {
+        lastEdit.resolve();
+        await releaseEdit.promise;
+      }
+      return { ok: true, channel, ts: msg.ts };
+    };
+    const listener = new SlackMessagingBot(actual, {
+      connectLive,
+      connectPublic: publicTo(actual),
+      installIntake: slackTestIntake(workspace, actual),
+      receiptJournal: slackReceiptJournal(workspace.stateDir),
+      webApi: web,
+      socket: transport,
+      botToken: "fixture",
+      appToken: "fixture",
+      fetch: async (url, init) => {
+        if (!String(url).endsWith("/assistant.threads.setStatus"))
+          throw Error("Unexpected Slack endpoint");
+        const body = new URLSearchParams(String(init?.body));
+        statuses.push({ status: body.get("status") ?? "", thread_ts: body.get("thread_ts") ?? "" });
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      await startAfterEpoch(listener);
+      await transport.deliver("message", {
+        channel,
+        channel_type: "im",
+        user: "U1",
+        ts,
+        text: "Show the fixture answer",
+      });
+      expect(turn).toBeDefined();
+      await lastEdit.promise;
+      await vi.waitFor(() => expect(writes.some((w) => w.thread_ts === answerTs)).toBe(true));
+      releaseEdit.resolve();
+      await turn;
+      expect.soft(statuses).toContainEqual({ status: "Thinking", thread_ts: ts });
+      expect.soft(writes.some((w) => w.text?.includes("Thinking…"))).toBe(false);
+      expect
+        .soft(writes.filter((w) => w.thread_ts === answerTs).map((w) => JSON.stringify(w.blocks)))
+        .toEqual([
+          expect.stringContaining("_First display. Second display. Third display [REDACTED]._"),
+        ]);
+      expect(edits.at(-1)).toContain("Paragraph 10:");
+      expect(edits.at(-1)?.includes("couldn't confirm delivery of the thinking text")).toBe(
+        delivery === "unconfirmed",
+      );
+      const logged = output.mock.calls.flat().join("\n");
+      expect(
+        logged.includes("Private diagnostic not confirmed: platform did not confirm the post"),
+      ).toBe(delivery === "unconfirmed");
+      expect(logged).not.toContain("First display.");
+      expect(logged).not.toContain("oct_SYNTHETIC_ONLY");
+      expect(JSON.stringify(writes)).not.toContain("oct_SYNTHETIC_ONLY");
+    } finally {
+      firstAnswer.resolve();
+      releaseEdit.resolve();
+      await turn;
+      await listener.stop();
+      await actual.shutdown();
+      journal.close();
+    }
+  },
+);
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
   const journal = startTurnJournal(
     join(dir, "journal.sqlite"),

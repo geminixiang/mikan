@@ -1019,16 +1019,19 @@ export class SlackMessagingBot implements MessagingBot {
     active: () => boolean,
   ) {
     if (!active()) return;
+    const prefix = `slack:${channel}:`;
+    const ts = occurrence.startsWith(prefix) ? occurrence.slice(prefix.length) : occurrence;
+    const root = thread ?? (/^\d+\.\d+$/.test(ts) ? ts : undefined);
     if (kind === "acknowledge") {
       await this.webClient.reactions.add({
         channel,
-        timestamp: occurrence,
+        timestamp: ts,
         name: "saluting_face",
       });
-    } else if (thread) {
+    } else if (root) {
       await this.statusClient.assistant.threads.setStatus({
         channel_id: channel,
-        thread_ts: thread,
+        thread_ts: root,
         status: kind === "typing" ? "Thinking" : "",
       });
     }

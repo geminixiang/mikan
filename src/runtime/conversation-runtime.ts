@@ -429,7 +429,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         let deliveryGuidance: string | undefined;
         const info = await actual.messagingInfo?.();
         await actual.signal?.("typing");
-        if (actual.platform !== "discord") await actual.progress?.("Thinking…");
+        if (actual.platform === "telegram" || (actual.platform === "slack" && actual.thread))
+          await actual.progress?.("Thinking…");
         await this.executeRunner(
           state,
           message,
@@ -443,7 +444,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             respond: (text) => emit({ kind: "partial", text }),
             replaceResponse: (text, options) => {
               if (options?.final && options.suggestions)
-                actual.finalSuggestions?.(text, options.suggestions);
+                actual.finalSuggestions?.(
+                  text + (actual.diagnosticNotice?.() ?? ""),
+                  options.suggestions,
+                );
               return (options?.final ? finish : emit)({ kind: "answer", text });
             },
             respondDiagnostic: async () => {},
@@ -473,6 +477,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           },
         );
         await actual.signal?.("idle");
+        const diagnosticNotice = actual.diagnosticNotice?.();
+        if (diagnosticNotice) await finish({ kind: "partial", text: diagnosticNotice });
         if (deliveryGuidance || refused)
           await finish({
             kind: "answer",

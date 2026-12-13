@@ -1,3 +1,4 @@
+import { logWarning } from "../log.js";
 import type { WorkSignal, PrivateReply } from "./types.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { randomBytes } from "node:crypto";
@@ -339,41 +340,70 @@ function livePresentation(
   }: Pick<AdmittedReceipt, "native" | "recovered" | "owner" | "work">,
   consuming: () => boolean,
 ) {
-  let pending = Promise.resolve();
+  let pending = Promise.resolve(),
+    edits = Promise.resolve(),
+    revision = 0;
   const active = () => consuming() && work.current();
   const preview = livePreview({ native, recovered, owner, work }, consuming);
+  let diagnosticUnconfirmed = false;
+  function report(kind: WorkSignal | { thinking: string }, reason: string) {
+    if (typeof kind === "string") return;
+    diagnosticUnconfirmed = true;
+    logWarning(`Private diagnostic not confirmed: ${reason}`);
+  }
   const send =
     preview && native
       ? (kind: WorkSignal | { thinking: string }) =>
           (pending = pending
             .then(async () => {
-              if (!active()) return;
+              if (!active()) return report(kind, "turn retired");
               const a = work.anchor;
               const dest = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
-              if (!active() || dest?.peer !== owner.user) return;
+              if (!active()) return report(kind, "turn retired");
+              if (dest?.peer !== owner.user) return report(kind, "destination not verified");
               if (typeof kind === "string") await dest.signal?.(kind, active);
               else {
                 const text = work.displayText(kind.thinking);
-                if (text !== undefined)
-                  await dest.postDiagnostic?.(`_${text}_`, work.confirmedPreview(), active);
+                if (text === undefined) return report(kind, "display text unavailable");
+                if (!dest.postDiagnostic) return report(kind, "diagnostic posting unavailable");
+                const message = work.confirmedPreview();
+                if (native.platform === "slack" && !message && !a.replyThreadId)
+                  return report(kind, "no confirmed answer thread");
+                try {
+                  await dest.postDiagnostic(`_${text}_`, message, active);
+                } catch {
+                  report(kind, "platform did not confirm the post");
+                }
               }
             })
-            .catch(() => {}))
+            .catch(() => report(kind, "destination lookup or presentation failed")))
       : undefined;
   const signals = send ? transientWorkSignals(send, native?.typingRefreshMs) : undefined;
   return {
+    diagnosticNotice: () =>
+      diagnosticUnconfirmed ? "\n\nI couldn't confirm delivery of the thinking text." : "",
     displayThinking: send ? (thinking: string) => send({ thinking }) : undefined,
     signal: signals?.signal,
     progress: preview
-      ? (draft: string) =>
-          (pending = pending.then(async () => {
+      ? async (draft: string) => {
+          if (
+            native?.platform === "slack" &&
+            work.anchor.replyThreadId === null &&
+            work.confirmedPreview()
+          ) {
+            const latest = ++revision;
+            edits = edits.then(() => (latest === revision ? preview(draft) : undefined));
+            return;
+          }
+          await (pending = pending.then(async () => {
             await preview(draft);
             if (native?.platform === "discord" && work.confirmedPreview()) signals?.stop();
-          }))
+          }));
+        }
       : undefined,
     drain: () => {
       signals?.stop();
-      return pending;
+      return Promise.all([pending, edits]);
     },
   };
 }
