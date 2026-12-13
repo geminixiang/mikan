@@ -265,7 +265,7 @@ test("a queued Slack button updates the original DM once after an intervening vi
     fauxAssistantMessage(
       fauxToolCall("slack_blockkit", {
         label: "Ask",
-        text: "Deploy **v2**?",
+        text: "Deploy **v2**? oct_SYNTHETIC_ONLY",
         buttons: [
           { text: "Approve", value: "yes", style: "primary" },
           { text: "Reject", value: "no" },
@@ -290,7 +290,7 @@ test("a queued Slack button updates the original DM once after an intervening vi
       return fauxAssistantMessage(
         fauxToolCall("slack_blockkit", {
           label: "Close",
-          text: "Approved.",
+          text: "Approved. oct_SYNTHETIC_ONLY",
           buttons: [],
           update_ts: POSTED_TS,
         }),
@@ -312,8 +312,9 @@ test("a queued Slack button updates the original DM once after an intervening vi
   });
   await vi.waitFor(() => expect(posted.some((m) => m.blocks)).toBe(true), { timeout: 10_000 });
   await idle();
+  expect(posted[0]?.text).toBe("Deploy v2? [REDACTED]");
   expect(posted[0]?.blocks).toEqual([
-    { type: "markdown", text: "Deploy **v2**?" },
+    { type: "markdown", text: "Deploy **v2**? [REDACTED]" },
     {
       type: "actions",
       elements: [
@@ -365,13 +366,13 @@ test("a queued Slack button updates the original DM once after an intervening vi
   await buttonCaptured.promise;
   const answers = () =>
     [...posted, ...updated]
-      .filter((m) => m.text === "Approved." || m.text?.includes("retry"))
+      .filter((m) => m.text === "Approved. [REDACTED]" || m.text?.includes("retry"))
       .map((m) => m.text);
   await vi.waitFor(() => expect(answers()).not.toHaveLength(0));
   await idle();
   await tap("U1");
   await idle();
-  expect(answers()).toEqual(["Approved."]);
+  expect(answers()).toEqual(["Approved. [REDACTED]"]);
   expect(posted.filter((m) => m.text === "Ordinary answer").map((m) => m.channel)).toEqual([
     "D123",
   ]);
@@ -400,7 +401,8 @@ test("a queued Slack button updates the original DM once after an intervening vi
     expect.objectContaining({
       ts: POSTED_TS,
       channel: "D123",
-      blocks: [{ type: "markdown", text: "Approved." }],
+      text: "Approved. [REDACTED]",
+      blocks: [{ type: "markdown", text: "Approved. [REDACTED]" }],
     }),
   ]);
 });

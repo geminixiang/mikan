@@ -2,6 +2,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import type { SlackBlockKitOps } from "../types.js";
 import { renderSlackBlocks } from "../blocks.js";
+import { disclosePrivateReply } from "../../../harness/tools/secret-redaction.js";
 import { LABEL_PARAMETER } from "../../../harness/tools/host-fn-tool.js";
 
 export const SLACK_BLOCKKIT_TOOL = "slack_blockkit";
@@ -67,20 +68,31 @@ const blockkitSchema = Type.Object({
 
 type BlockKitArgs = Static<typeof blockkitSchema>;
 
-const plainText = (text: string) => ({ type: "plain_text", text });
+const plainText = (text: string) => ({
+  type: "plain_text",
+  text: disclosePrivateReply(text, false),
+});
+
+function actionValue(value: string): string {
+  if (disclosePrivateReply(value, false) !== value)
+    throw new Error(
+      "Sensitive action value: use a non-secret identifier for the button or menu option.",
+    );
+  return value;
+}
 
 function interactiveElements(args: BlockKitArgs): object[] {
   const buttons = (args.buttons ?? []).map((button, index) => ({
     type: "button",
     action_id: `button_${index + 1}`,
     text: plainText(button.text),
-    value: button.value,
+    value: actionValue(button.value),
     style: button.style,
   }));
   if (!args.menu) return buttons;
   const options = args.menu.options.map((option) => ({
     text: plainText(option.text),
-    value: option.value,
+    value: actionValue(option.value),
   }));
   return [
     ...buttons,
@@ -97,7 +109,7 @@ function buildMessage(
   args: BlockKitArgs,
   ops: SlackBlockKitOps,
 ): { text: string; blocks: object[] } {
-  const rendered = renderSlackBlocks(ops.resolveMentions(args.text));
+  const rendered = renderSlackBlocks(disclosePrivateReply(ops.resolveMentions(args.text), false));
   const elements = interactiveElements(args);
   if (elements.length === 0) return rendered;
   if (rendered.blocks.length >= MAX_MESSAGE_BLOCKS) {
