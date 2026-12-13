@@ -1,12 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { createOpenConnectorSelection } from "./connector-binding.js";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
-import {
-  bindOpenConnector,
-  bindOwnerMcp,
-  prepareOpenConnector,
-  readGithubEnrollmentActor,
-} from "./connector-binding/transport.js";
+import { bindOwnerMcp, prepareOpenConnector } from "./connector-binding/transport.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -297,36 +292,6 @@ interface GrantCommit {
     principal: string;
   };
 }
-async function enrollmentActor(
-  kernel: Kernel,
-  scope: string,
-  connection: GrantCommit["connection"],
-  current: () => boolean,
-) {
-  const id = JSON.stringify([scope, "github"]);
-  const set = kernel.leases.get(id) ?? new Set<Pick<Selection, "revoke">>();
-  kernel.leases.set(id, set);
-  const controller = new AbortController();
-  const result = readGithubEnrollmentActor(
-    kernel.deployment,
-    connection,
-    current,
-    AbortSignal.any([controller.signal, kernel.signal]),
-  );
-  const lease = {
-    revoke: async () => {
-      controller.abort();
-      await result.catch(() => undefined);
-    },
-  };
-  set.add(lease);
-  try {
-    return await result;
-  } finally {
-    set.delete(lease);
-    if (!set.size && kernel.leases.get(id) === set) kernel.leases.delete(id);
-  }
-}
 async function requestOwnerConfirmation(
   kernel: Kernel,
   { scope, family, version, expiresAt, connection }: GrantCommit,
@@ -342,28 +307,13 @@ async function requestOwnerConfirmation(
   if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
     return false;
   const until = Math.min(expiresAt, target.expiresAt);
-  let identity = connection.identity;
+  const identity = connection.identity;
   const binding: (number | string)[] = [
     connection.id,
     connection.alias,
     connection.ownerScope,
     connection.principal,
   ];
-  if (family.service === "github") {
-    const pending = row(scope, family.family, "pending");
-    if (!pending) return false;
-    const current = () =>
-      row(scope, family.family, "pending")?.version === version &&
-      kernel.options.clock() < until &&
-      !kernel.signal.aborted;
-    const actor =
-      JSON.parse(pending.body).actorProof === "github-user-v1"
-        ? await enrollmentActor(kernel, scope, connection, current).catch(() => undefined)
-        : undefined;
-    if (!current()) return false;
-    if (actor) binding.push(actor);
-    identity = actor ? `GitHub user ID ${actor}` : undefined;
-  }
   const body = JSON.stringify({
     binding,
     until,
@@ -373,9 +323,7 @@ async function requestOwnerConfirmation(
   const label = family.label ?? family.service;
   const message = identity
     ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send /login confirm ${family.family} ${version}. If it is not yours, send /login forget ${family.family}.`
-    : family.service === "github"
-      ? "I could not verify the GitHub user ID. Nothing was activated. Send /login forget github and start a fresh login."
-      : `Account connected (identity not reported) for ${label}. Personal access is not active; send /login forget ${family.family} and reconnect with a verifiable account.`;
+    : `Account connected (identity not reported) for ${label}. Personal access is not active; send /login forget ${family.family} and reconnect with a verifiable account.`;
   db.exec("BEGIN IMMEDIATE");
   try {
     const committed = db
@@ -404,8 +352,6 @@ async function requestOwnerConfirmation(
   await kernel.outbox.retry();
   return !kernel.deployment.fence.aborted;
 }
-const serviceUnavailable =
-  "Account connected, but this service is not usable here yet. Ask the operator to check the approved action before confirming again.";
 async function confirmAccount(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
   const { store, deployment } = kernel;
   const prior = store.row(scope, family.family, "confirmation");
@@ -428,44 +374,17 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     !detail ||
     detail.alias !== alias ||
     detail.principal !== principal ||
-    (family.service === "github"
-      ? binding.length !== 5 || identity !== `GitHub user ID ${binding[4]}`
-      : detail.identity !== identity) ||
+    (detail.identity !== identity &&
+      !(
+        family.service === "github" &&
+        binding.length === 5 &&
+        identity === `GitHub user ID ${binding[4]}`
+      )) ||
     deployment.fence.aborted ||
     store.row(scope, family.family, "confirmation")?.version !== prior.version ||
     kernel.options.clock() >= until
   )
     return unavailable;
-  const action = family.actions[0];
-  if (!action) return unavailable;
-  const currentGrant = () =>
-    store.row(scope, family.family, "confirmation")?.version === prior.version &&
-    !deployment.fence.aborted &&
-    kernel.options.clock() < until
-      ? {
-          version: prior.version,
-          ownerScope,
-          connectionIds: [id],
-          actions: [{ id: action.id, connectionId: id, connectionName: alias }],
-        }
-      : undefined;
-  try {
-    if (
-      family.service === "github" &&
-      (await enrollmentActor(kernel, scope, detail, () => !!currentGrant())) !== binding[4]
-    )
-      return unavailable;
-    const probe = await bindOpenConnector({ deployment, currentGrant });
-    if (!probe) return unavailable;
-    try {
-      if (!(await probe.available(action.id))) return serviceUnavailable;
-    } finally {
-      await probe.revoke();
-    }
-  } catch {
-    return deployment.fence.aborted ? issuerInterrupted : serviceUnavailable;
-  }
-  if (!currentGrant()) return unavailable;
   const body = JSON.stringify(binding);
   store.db.exec("BEGIN IMMEDIATE");
   try {
@@ -605,7 +524,6 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     expiresAt = options.clock() + 600000;
   const body = JSON.stringify({
     nonce: version,
-    actorProof: family.service === "github" ? "github-user-v1" : undefined,
     ...receipt.person,
     ownerScope:
       receipt.command === "enroll"

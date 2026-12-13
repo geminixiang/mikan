@@ -219,7 +219,7 @@ for (const scenario of ["forgotten", "pending", "past-retention"]) {
     confirmation = sent.at(-1)?.text.match(/confirm github ([0-9a-f-]{36})/)?.[1];
     assert(confirmation);
     await command("confirm");
-    assert.match(sent.at(-1).text, /Connected to github as GitHub user ID 202/);
+    assert.match(sent.at(-1).text, /Connected to github as user-202/);
     const sibling = (await db.connectionStore.list())[0].id;
     owner = "one";
     const state = await consent();

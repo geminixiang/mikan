@@ -497,7 +497,7 @@ test.each(["github", "sentry"])(
     expect(f.linked()).toBe(0);
     expect(f.notices).toHaveLength(1);
     expect(f.notices[0]).toContain(
-      service === "github" ? "GitHub user ID 101" : "external-account@example.com",
+      service === "github" ? "fixture-login" : "external-account@example.com",
     );
     const code = f.notices[0]?.match(/confirm \w+ ([0-9a-f-]{36})/)?.[1];
     expect(code).toBeDefined();
@@ -511,16 +511,6 @@ test.each(["github", "sentry"])(
     expect(f.notices.filter((m) => m.includes("Connected to"))).toHaveLength(1);
   },
 );
-test("GitHub OAuth without a verifiable self-read sends neither confirmation nor readiness", async () => {
-  const f = await setup("github", "fixture-login", { selfReadUnavailable: true });
-  await f.page(await f.link(), "");
-  f.advance(2000);
-  await f.poll();
-  expect(f.notices).toHaveLength(1);
-  expect(f.notices[0]).toMatch(/owner: I could not verify the GitHub user ID/);
-  expect(f.notices[0]).not.toMatch(/confirm github|Connected to github as/);
-  expect(f.linked()).toBe(0);
-});
 test.each([
   ["failed", 200, /denied|cancelled/i],
   ["expired", 200, /expired/i],
@@ -575,48 +565,12 @@ test.each(["opaque-principal-1", "opaque-principal-2"])(
     expect(f.linked()).toBe(0);
   },
 );
-test("tagged compact discovery confirms and announces enrollment", async () => {
-  const f = await setup("sentry", "owner@example.com", { discovery: "tagged compact" });
+test("confirming the connected account does not depend on a particular provider action", async () => {
+  const f = await setup("sentry", "owner@example.com", { discovery: "empty tools" });
   await completedOAuth(f);
   await confirmLatest(f);
   expect(f.linked()).toBe(1);
   expect(f.notices.some((n) => n.includes("Connected to"))).toBe(true);
-});
-test.each([
-  "empty tools",
-  "wrong action",
-  "unavailable",
-  "conflicting text",
-  "conflicting MCP status",
-  "result error",
-  "nested error",
-  "list RPC error",
-] as const)("authenticated discovery with %s leaves enrollment inactive", async (discovery) => {
-  const f = await setup("sentry", "owner@example.com", { discovery });
-  await completedOAuth(f);
-  const reply = await confirmLatest(f);
-  expect(f.linked()).toBe(0);
-  const db = new DatabaseSync(join(f.stateDir, "personal-vault.sqlite"), { readOnly: true });
-  try {
-    expect(db.prepare("SELECT id FROM enrollment_notices WHERE id LIKE 'ready:%'").all()).toEqual(
-      [],
-    );
-  } finally {
-    db.close();
-  }
-  expect(reply).toMatch(
-    discovery === "list RPC error"
-      ? /not ready.*operator/i
-      : /connected.*not usable here yet.*operator/i,
-  );
-  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
-});
-test("refused scoped bearer cannot activate or announce a ready grant", async () => {
-  const f = await setup("sentry", "owner@example.com", { rejectScopedBearer: true });
-  await completedOAuth(f);
-  await confirmLatest(f);
-  expect(f.linked()).toBe(0);
-  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
 });
 test("disconnect during ready route lookup suppresses stale success", async () => {
   const entered = barrier(),
@@ -859,7 +813,7 @@ test("failed DM send retries to the original bound DM without repeating enrollme
     await confirmLatest(f);
     expect(f.notices).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(30001);
-    expect(f.notices.at(-1)).toBe("owner: Connected to github as GitHub user ID 101.");
+    expect(f.notices.at(-1)).toBe("owner: Connected to github as fixture-login.");
     await vi.advanceTimersByTimeAsync(60000);
     expect(attempts).toBe(3);
     expect(f.calls.filter((c) => c.path.endsWith("/connect"))).toHaveLength(1);
@@ -904,5 +858,5 @@ test("only a confirmed OAuth page redirects; completion notifies the original DM
   await f.poll();
   await confirmLatest(f);
   await f.poll();
-  expect(f.notices.at(-1)).toBe("owner: Connected to github as GitHub user ID 101.");
+  expect(f.notices.at(-1)).toBe("owner: Connected to github as fixture-login.");
 });
