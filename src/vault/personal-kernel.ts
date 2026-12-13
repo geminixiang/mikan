@@ -138,10 +138,7 @@ interface FamilyLookup {
   scopes: ReturnType<typeof ownerScopes>;
   row(scope: string, family: string, phase: string): { version: string; body: string } | undefined;
 }
-function ownsFamilyConnection(
-  { db, scopes, row }: FamilyLookup,
-  actual: StoredConnection,
-) {
+function ownsFamilyConnection({ db, scopes, row }: FamilyLookup, actual: StoredConnection) {
   return db
     .prepare(
       "SELECT scope,family,phase FROM generations JOIN families USING(version) WHERE phase IN ('confirmed','retiring','confirmation')",
@@ -653,7 +650,11 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
     const { nonce, family, expiresAt, service, ownerScope } = intent;
     const pending = () =>
       store.row(scope, family, "pending")?.version === nonce && kernel.options.clock() < expiresAt;
-    if (!reopening && pending()) continue;
+    if (!pending()) {
+      store.consents.forget(nonce);
+      continue;
+    }
+    if (!reopening) continue;
     const app = await intents.bind(intent).completion();
     if (!store.current() || deployment.fence.aborted) return;
     if (redeemed && pending()) kernel.notices.set(nonce, { destination, expiresAt });
@@ -673,17 +674,6 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
         connection: detail,
       });
     } else {
-      const connection = {
-        scope: ownerScope,
-        id: app.id,
-        alias: detail.alias,
-        principal: detail.principal,
-        service,
-      };
-      const consent = store.consents.entries().find((c) => c.intent.nonce === nonce);
-      if (!consent) continue;
-      if (consent.unlinked) store.rememberUnlinked(connection);
-      else await deployment.retire(connection);
       store.consents.forget(nonce);
     }
   }
@@ -907,7 +897,9 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
         ids.add(c[0]);
       }
       // OC can also supply already-connected custom services in this exact owner scope.
-      return apps.filter((app) => !managed.has(app.service) || ids.has(app.id)).map((app) => app.id);
+      return apps
+        .filter((app) => !managed.has(app.service) || ids.has(app.id))
+        .map((app) => app.id);
     };
     if (!current()) return;
     const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);

@@ -73,10 +73,7 @@ test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
           expect(handle).toBeDefined();
           await handle!.revoke();
         }
-        expect([...paths]).toContain("/v1/actions");
-        expect(
-          [...paths].some((p) => p.startsWith("/v1/git/github/") && p.endsWith("/info/refs")),
-        ).toBe(true);
+        expect([...paths]).toEqual(["/mcp"]);
       }
       const create = await oc.request("/api/runtime-tokens", "POST", {
         name: "fixture-mode-control",

@@ -55,6 +55,7 @@ function barrier() {
   return { promise, resolve };
 }
 interface DeliveryFixture {
+  startTime?: number;
   dir?: string;
   displayName?: string;
   rejectScopedBearer?: boolean;
@@ -85,7 +86,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   });
   const stateDir = delivery.dir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-page-"));
   onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
-  let now = 1000;
+  let now = delivery.startTime ?? 1000;
   let active = "owner";
   let lost = false;
   let pollStatus = "connected",
@@ -227,7 +228,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
           authorizationUrl: "https://provider.example.com/oauth",
           status: "initiated",
           connectionRequestId: active === "other" ? "req-two" : "req-one",
-          expiresAt: new Date(600000).toISOString(),
+          expiresAt: new Date(now + 599000).toISOString(),
         })
       );
     if (path.startsWith("/v1/connection-requests/") && statusCode !== 200)
@@ -548,6 +549,23 @@ test.each([true, false])(
     if (!forgotten) expect(next.notices.join(" ")).toMatch(/confirm sentry/i);
   },
 );
+test("an expired offline callback leaves OC intact and another DM can still enroll", async () => {
+  const remote = { completed: false, deletes: 0 };
+  const f = await setup("sentry", undefined, { remote });
+  await f.page(await f.link(), "");
+  await f.close();
+  remote.completed = true;
+  const next = await setup("sentry", undefined, {
+    dir: f.stateDir,
+    remote,
+    startTime: 700000,
+    otherDM: true,
+  });
+  expect(remote.deletes).toBe(0);
+  expect(next.linked()).toBe(0);
+  next.switchDM();
+  expect(await next.link()).toMatch(/^https:/);
+});
 test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
   "%s does not accept keys when issuer creation has no recoverable receipt",
   async (service) => {

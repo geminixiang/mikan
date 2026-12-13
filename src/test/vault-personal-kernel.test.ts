@@ -264,7 +264,7 @@ async function fixture(
   const kernel = engine?.realEffects
     ? personalActionKernel(receipt.journal, engine.hooks)
     : undefined;
-  let ownerAdmission = kernel?.ownerAdmission;
+  let ownerAdmission = (candidate: object) => admittedOwnerWork(receipt.journal, candidate);
   const k = await mountPersonalVault({
     ownerAdmission: (candidate) => ownerAdmission?.(candidate),
     issuerIdentity: "fixture-issuer",

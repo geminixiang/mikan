@@ -655,7 +655,8 @@ async function mintScopedToken(
           app.status === "active" &&
           (app.scope === ownerScope || (app.scope === undefined && app.authType === "no_auth")) &&
           typeof app.id === "string" &&
-          app.id && typeof app.service === "string"
+          app.id &&
+          typeof app.service === "string"
             ? [{ id: app.id, service: app.service }]
             : [],
         );
@@ -881,7 +882,8 @@ export async function bindOwnerMcp(
       const signal = AbortSignal.any([stop, deployment.fence, ...(caller ? [caller] : [])]);
       signal.throwIfAborted();
       const allowed = current() && eligible(apps);
-      if (!allowed || !ownerConnections.every((id) => allowed.includes(id))) throw Error("Owner MCP work retired");
+      if (!allowed || !ownerConnections.every((id) => allowed.includes(id)))
+        throw Error("Owner MCP work retired");
       const response = await token.ownerPost(body, signal);
       if (!current()) throw Error("Owner MCP work retired");
       return response;
