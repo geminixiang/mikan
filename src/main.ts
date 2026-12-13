@@ -718,7 +718,7 @@ function signingKey(root: string): Uint8Array {
   if (opened.quarantined) {
     log.logWarning(
       "The personal vault signing key was missing; earlier personal grants were quarantined and are no longer used",
-      `quarantined at ${opened.quarantined}; each person must run /login again`,
+      "each person must run /login again",
     );
   }
   return opened.key;
@@ -775,13 +775,11 @@ async function startPersonalVault(): Promise<void> {
         );
     }, PERSONAL_VAULT_POLL_MS);
     personalVaultPoll.unref();
-  } catch {
-    enrollment.unavailable();
+  } catch (error) {
+    const warning = enrollment.unavailable(error);
     personalVaultFiles?.close();
     personalVaultFiles = undefined;
-    log.logWarning(
-      "Personal accounts are unavailable. Check the OpenConnector /mcp endpoint, admin access, LINK_URL and private vault permissions.",
-    );
+    log.logWarning(warning);
   }
 }
 

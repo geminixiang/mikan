@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
+import { MintJournalFailure } from "../startup-diagnostic.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
 interface ConnectorEndpoint {
@@ -508,8 +509,12 @@ async function prepareJournals(options: PrepareOpenConnectorOptions, endpoint: E
   const publicJournal =
     options.publicJournalFiles &&
     mintJournal(options.publicJournalFiles, endpoint.url, options.issuerIdentity, "public");
-  await reconcileMints(endpoint, journal);
-  if (publicJournal) await reconcileMints(endpoint, publicJournal);
+  try {
+    await reconcileMints(endpoint, journal);
+    if (publicJournal) await reconcileMints(endpoint, publicJournal);
+  } catch {
+    throw new MintJournalFailure("reconcile", "OpenConnector has an unresolved mint intent");
+  }
   await endpoint.checkAuthentication();
   return journal;
 }

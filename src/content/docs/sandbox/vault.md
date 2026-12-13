@@ -11,6 +11,22 @@ description: Optionally connect personal accounts to your own DM through OpenCon
 2. Set `LINK_URL` to the mikan origin teammates can open, for example `https://bot.example.com`. Forward requests to the [link server](/deployment/). This is a different URL from the OpenConnector endpoint.
 3. Restart mikan with the updated environment. If account setup fails, chat still works. Check the startup warning and the three settings before trying again.
 
+## Re-link from a clean home after a startup refusal
+
+A mint journal records runtime tokens that may still be live. If the warning names a deployment mismatch, check that the configured MCP endpoint and issuer are the intended ones. Do not edit the journal to make it match. If a journal cannot be read or reconciled, do not rename, delete or replace it to get past startup. Ordinary chat does not require the vault.
+
+1. Before cutover, stop the old daemon **and its supervisor's automatic restart**. Confirm it is stopped. Leave its HOME, state, workspace, signing key and journals intact. This procedure starts a separate installation; it does not transfer history, files, schedules or grants.
+2. With the **original issuing OpenConnector's operator**, account for outstanding personal and public runtime tokens using its administrative inventory (`GET /api/runtime-tokens`) and trusted issuance records. For each token proven to belong to the retiring installation, revoke that individual token by ID and verify it is absent from a fresh inventory. A name or prefix alone does not prove ownership. An unknown mint outcome and an empty inventory do not rule out a delayed issue. If provenance, revocation or a pending issuance cannot be verified, **stop here**. Do not bulk revoke, delete provider connections, or start a fresh daemon to skip this check.
+3. Sign in as a separate OS user with a fresh HOME, an accessible container engine and the version-matched `mikan` CLI on PATH. Use a clean login shell with no inherited platform, model, OpenConnector, state or workspace overrides. In that shell run:
+
+   ```sh
+   cd "$HOME" && test ! -e .mikan && test ! -L .mikan && mikan onboard
+   ```
+
+   Use only credentials authorized for the new installation; use a dedicated chat app and separate OpenConnector deployment for a trial. Accept fresh state and workspace locations under the new HOME. Do not copy the old environment, databases or keys, or point links, mounts or CLI flags at the original directories. In the new private daemon environment set `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN` and `LINK_URL` as described above. Configure the new link route and the intended OAuth provider before enrolling.
+
+4. From that same login and HOME, run the wizard's printed start command (recommended image: `mikan --env-file "$HOME/.mikan/mikan.env" --sandbox=oci`). Keep the old daemon stopped. Send an ordinary DM and check for a reply, then have each person link **their own** service from their own DM using the commands below. Verify the displayed identity before confirming, then try a read-only account lookup. If setup fails, stop the new daemon before considering a return to the preserved installation; do not merge the two homes or run both daemons.
+
 ## Configure a provider OAuth app
 
 This GitHub example uses OpenConnector v1.11.0 in mixed mode with local OAuth clients. Start with a fresh installation: the command replaces the installation’s GitHub client settings. OpenConnector’s public origin is `https://oc.example.com`; mikan’s link server is `https://bot.example.com`.
