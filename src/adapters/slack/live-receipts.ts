@@ -31,7 +31,7 @@ interface SlackReceiptTransport {
     users: Pick<WebClient["users"], "info">;
     conversations: Pick<SlackWebApi["conversations"], "info">;
     chat: Pick<SlackWebApi["chat"], "postMessage"> &
-      Partial<Pick<SlackWebApi["chat"], "postEphemeral">>;
+      Partial<Pick<SlackWebApi["chat"], "postEphemeral" | "update">>;
   };
 }
 
@@ -151,6 +151,14 @@ function slackRecovery(
       if (!peer) return undefined;
       return {
         peer,
+        editPreview: web.chat.update
+          ? async (message: string, text: string) => {
+              if (current?.(installation) === false) throw Error("Slack installation retired");
+              const updated = await web.chat.update!({ channel, ts: message, text });
+              if (!updated.ok || updated.channel !== channel || updated.ts !== message)
+                throw Error("Unconfirmed Slack progress edit");
+            }
+          : undefined,
         reply: slackReply(web, channel, thread),
       };
     },

@@ -427,43 +427,55 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     message: ConversationMessage,
     actual: ReceiptRun,
   ) {
-    return executeTurnOutput(actual.current, async (emit) => {
-      let refused = false;
-      let deliveryGuidance: string | undefined;
-      await this.executeRunner(
-        state,
-        message,
-        {
-          respond: (text) => emit({ kind: "partial", text }),
-          replaceResponse: (text) => emit({ kind: "answer", text }),
-          respondDiagnostic: async () => {},
-          attachmentRefused: () => {
-            refused = true;
+    return executeTurnOutput(
+      actual.current,
+      async (emit, finish) => {
+        let refused = false;
+        let deliveryGuidance: string | undefined;
+        await actual.progress?.("Thinking…");
+        await this.executeRunner(
+          state,
+          message,
+          {
+            showsPartialAnswer: !!actual.progress,
+            respond: (text) => emit({ kind: "partial", text }),
+            replaceResponse: (text, options) =>
+              (options?.final ? finish : emit)({ kind: "answer", text }),
+            respondDiagnostic: async () => {},
+            attachmentRefused: () => {
+              refused = true;
+            },
           },
-        },
-        { name: message.address.platform, formattingGuide: "Plain text", channels: [], users: [] },
-        {
-          attachBytes: async (...args) => {
-            try {
-              await actual.attachBytes(...args);
-            } catch (error) {
-              if (error instanceof LegacyFileReconciliation) deliveryGuidance = error.message;
-              else
-                deliveryGuidance ??=
-                  "File delivery is unconfirmed. Check the original conversation before deciding whether to resend.";
-              throw error;
-            }
+          {
+            name: message.address.platform,
+            formattingGuide: "Plain text",
+            channels: [],
+            users: [],
           },
-        },
-      );
-      if (deliveryGuidance || refused)
-        await emit({
-          kind: "answer",
-          text:
-            deliveryGuidance ??
-            "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
-        });
-    });
+          {
+            attachBytes: async (...args) => {
+              try {
+                await actual.attachBytes(...args);
+              } catch (error) {
+                if (error instanceof LegacyFileReconciliation) deliveryGuidance = error.message;
+                else
+                  deliveryGuidance ??=
+                    "File delivery is unconfirmed. Check the original conversation before deciding whether to resend.";
+                throw error;
+              }
+            },
+          },
+        );
+        if (deliveryGuidance || refused)
+          await finish({
+            kind: "answer",
+            text:
+              deliveryGuidance ??
+              "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+          });
+      },
+      actual.progress,
+    );
   }
 
   private async rethrowExecutionError(
@@ -981,6 +993,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         }
       : undefined;
     const sink = {
+      hostToolLabelsOnly: message.conversationKind === "direct",
       attachmentRefused: responder.attachmentRefused,
       eventSessionLink: message.id.startsWith("event:") ? link : undefined,
       showsPartialAnswer: responder.showsPartialAnswer,

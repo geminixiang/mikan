@@ -7,11 +7,12 @@ import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
+import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
 import { MikanModels } from "../harness/models.js";
 import { createIdentity } from "../identity/index.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 
-test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
+test.each(["live", "recovered", "terminal failure", "missing model", "confirmed preview"] as const)(
   "%s delivery retries without leaving execution current",
   async (mode) => {
     const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
@@ -33,8 +34,11 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
     const consume = vi.fn();
     const sent: { channel: string; thread_ts?: string; text?: string }[] = [];
     const seen: boolean[] = [];
+    const edits: { channel: string; ts: string; text?: string }[] = [];
     async function boot() {
-      const journal = startTurnJournal(path, connectOfficeRecords);
+      const journal = startTurnJournal(path, connectOfficeRecords, undefined, undefined, {
+        disclosePrivateReply,
+      });
       journals.push(journal);
       let receive!: (args: SlackSocketEventArgs) => unknown;
       let commit!: () => Promise<void>;
@@ -60,6 +64,15 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
             }),
           },
           chat: {
+            update: async (msg) => {
+              edits.push({
+                channel: msg.channel,
+                ts: msg.ts,
+                text: "text" in msg ? msg.text : undefined,
+              });
+              if (edits.length === 1) return { ok: false, error: "transient" };
+              return { ok: true, channel: msg.channel, ts: msg.ts };
+            },
             postMessage: async (msg) => {
               sent.push({
                 channel: msg.channel,
@@ -67,7 +80,8 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
                 text: "text" in msg ? msg.text : undefined,
               });
               seen.push(isCurrent());
-              if (sent.length === 1) return { ok: false, error: "private-transport-canary" };
+              if (mode !== "confirmed preview" && sent.length === 1)
+                return { ok: false, error: "private-transport-canary" };
               return { ok: true, channel: msg.channel, ts: "confirmed" };
             },
           },
@@ -99,6 +113,7 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
               "private-provider-canary",
               "private-model-canary",
             );
+          if (mode === "confirmed preview") await run.progress?.("Thinking…");
           return "result";
         },
       });
@@ -138,6 +153,24 @@ test.each(["live", "recovered", "terminal failure", "missing model"] as const)(
         : mode === "missing model"
           ? "This conversation's model isn't available. Pick another with /pi-model or ask the operator."
           : "result";
+    if (mode === "confirmed preview") {
+      expect(seen).toEqual([true]);
+      expect(sent).toEqual([{ channel: "D", thread_ts: "1", text: "Thinking…" }]);
+      const final = { channel: "D", ts: "confirmed", text: "result" };
+      expect(edits).toEqual([final]);
+      first.journal.close();
+      const retry = await boot();
+      await retry.ready;
+      expect(edits).toEqual([final, final]);
+      retry.journal.close();
+      const replay = await boot();
+      await replay.ready;
+      await replay.admit();
+      expect(sent).toHaveLength(1);
+      expect(edits).toHaveLength(2);
+      expect(consume).toHaveBeenCalledOnce();
+      return;
+    }
     expect(seen).toEqual([false]);
     journals.at(-1)!.close();
     const retry = await boot();

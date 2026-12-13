@@ -34,7 +34,14 @@ interface LiveSource<H> {
       office: string,
       thread: string | null,
       occurrence: string,
-    ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
+    ): Promise<
+      | {
+          peer: string;
+          reply(text: string): Promise<void>;
+          editPreview?: (message: string, text: string) => Promise<void>;
+        }
+      | undefined
+    >;
   };
   install(receive: (actual: H) => Promise<void>): void;
   evidence(actual: H):
@@ -96,6 +103,7 @@ export interface PersonalInvocation extends CurrentEngineInvocation {
 }
 
 export interface ReceiptRun {
+  progress?: (text: string) => Promise<void>;
   attachBytes: Work["attachBytes"];
   readonly chat: Readonly<{
     append(entry: Readonly<{ text: string }>): Promise<void>;

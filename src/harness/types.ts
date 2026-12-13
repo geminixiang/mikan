@@ -362,6 +362,7 @@ export type TurnResponder = Pick<
   ConversationResponder,
   "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
 > & {
+  hostToolLabelsOnly?: boolean;
   attachmentRefused?: () => void;
   eventSessionLink?: () => string;
   replaceResponse(

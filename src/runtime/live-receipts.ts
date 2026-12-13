@@ -517,6 +517,48 @@ interface AdmittedReceipt {
   input: ReceiptInput;
   consume: LiveReceiptOptions<unknown, unknown>["consume"];
 }
+function livePreview(
+  {
+    native,
+    recovered,
+    owner,
+    work,
+  }: Pick<AdmittedReceipt, "native" | "recovered" | "owner" | "work">,
+  consuming: () => boolean,
+) {
+  let lastPhase: string | undefined;
+  return !recovered &&
+    native &&
+    native.platform === owner.platform &&
+    native.installation === owner.installation &&
+    ["slack", "telegram", "discord"].includes(native.platform)
+    ? async (draft: string) => {
+        if (typeof draft !== "string" || !consuming() || !work.current()) return;
+        const text = work.previewText(draft);
+        if (!text || text === lastPhase) return;
+        lastPhase = text;
+        const a = work.anchor;
+        try {
+          const dest = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
+          if (!consuming() || !work.current() || !dest?.editPreview || dest.peer !== owner.user)
+            return;
+          const target = work.previewTarget();
+          if (target === null) {
+            const send: (
+              text: string,
+              confirm?: (ref: { channel: string; message: string }) => void,
+            ) => Promise<void> = dest.reply;
+            await send(text, (ref) => {
+              if (ref.channel === a.privateOfficeId && ref.message.trim())
+                work.confirmPreview(ref.message);
+            });
+          } else if (target) await dest.editPreview(target, text);
+        } catch {
+          /* Progress is best effort; settlement still owns the answer. */
+        }
+      }
+    : undefined;
+}
 async function consumeReceipt({
   ownMessage,
   native,
@@ -547,6 +589,7 @@ async function consumeReceipt({
         : undefined;
     let consuming = true;
     const run: ReceiptRun = Object.freeze({
+      progress: livePreview({ native, recovered, owner, work }, () => consuming),
       fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
       chat: scope.chat,

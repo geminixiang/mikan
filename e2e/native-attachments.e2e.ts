@@ -18,6 +18,7 @@ import { helperMount } from "../src/sandbox/helper.js";
 import { DockerContainerManager } from "../src/sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../src/sandbox/workspace-launch.js";
 import { DatabaseSync } from "node:sqlite";
+import { disclosePrivateReply } from "../src/harness/tools/secret-redaction.js";
 import { SessionStore, installSessionStorage } from "../src/sessions/session-store.js";
 import { publicOccurrenceFixture } from "../src/test/fixtures/public-occurrence.js";
 const runEngine = promisify(execFile);
@@ -153,13 +154,28 @@ async function readPromptFile({
 for (const platform of ["slack", "telegram", "discord"] as const)
   test.each(
     platform === "slack"
-      ? ["DM", "channel", "blocked channel", "blocked thread"]
-      : ["DM", "channel"],
+      ? ["DM", "channel", "blocked channel", "blocked thread", "live DM progress", "safe DM phases"]
+      : ["DM", "channel", "live DM progress"],
   )(`${platform} %s can read its prompt attachment`, async (kind) => {
     const blocked = kind.startsWith("blocked"),
       thread = kind === "blocked thread" ? "123.0001" : undefined,
       posts = vi.fn();
-    const dm = kind === "DM",
+    const phases = kind === "safe DM phases",
+      streaming = phases || kind === "live DM progress",
+      updates = vi.fn();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    onTestFinished(release);
+    const canary = "fixture-partial-credential-8927";
+    if (streaming) {
+      vi.stubEnv("OPENAI_API_KEY", canary);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+    }
+    const dm = kind === "DM" || streaming,
       bytes = dm ? png : csv,
       name = dm ? "chart.png" : "sample.csv";
     const root = mkdtempSync(
@@ -182,6 +198,8 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       join(stateDir, "journal.sqlite"),
       snapshots.officeRecords,
       (handle: Parameters<NativeSource["evidence"]>[0]) => native?.evidence(handle),
+      undefined,
+      { disclosePrivateReply },
     );
     onTestFinished(() => journal.close());
     const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";
@@ -206,7 +224,17 @@ for (const platform of ["slack", "telegram", "discord"] as const)
           },
           dispose: async () => {},
           syncChatHistory: async () => {},
-          run: async (message) => {
+          run: async (message, reply) => {
+            if (streaming) {
+              await reply.respondDiagnostic("Bearer private-thinking-canary");
+              if (phases) await reply.replaceResponse("Working on the request…");
+              await reply.respond("Inspecting the report. " + canary.slice(0, 15));
+              await reply.respond(canary.slice(15) + "\n");
+              await reply.replaceResponse("✓ Checked report\nReading the summary. " + canary);
+              await gate;
+              await reply.replaceResponse("Report ready. " + canary, { final: true });
+              return { stopReason: "stop" };
+            }
             witness = readPromptFile({
               message,
               own,
@@ -270,6 +298,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         connectPublic,
         thread,
         onPost: posts,
+        onUpdate: updates,
         receiptReads: journal.slackReceiptReads({
           active: runtime.isRunning.bind(runtime),
           historyExists: SessionStore.historyExists,
@@ -285,6 +314,39 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       await publicOccurrenceFixture(() => true, snapshots, "TACME").receipt("C-public", "1")();
     await bot.deliver();
     await vi.waitFor(() => expect(turn).toBeDefined());
+    if (streaming) {
+      try {
+        await vi.waitFor(() =>
+          expect(
+            updates.mock.calls.some(([m]) =>
+              m.text?.includes(phases ? "Working on the request…" : "✓ Checked report"),
+            ),
+          ).toBe(true),
+        );
+        if (!phases) {
+          expect(updates.mock.calls.map(([m]) => m.text)).toContain(
+            "✓ Checked report\nReading the summary. [SECRET:OPENAI_API_KEY]",
+          );
+          expect(JSON.stringify([...posts.mock.calls, ...updates.mock.calls])).not.toContain(
+            canary.slice(0, 15),
+          );
+        }
+        expect(posts.mock.calls.some(([m]) => m.channel === id)).toBe(true);
+        expect(JSON.stringify([...posts.mock.calls, ...updates.mock.calls])).not.toContain(
+          "private-thinking-canary",
+        );
+      } finally {
+        release();
+      }
+      await turn;
+      expect(posts).toHaveBeenCalledOnce();
+      expect(updates.mock.lastCall?.[0]).toMatchObject({
+        channel: id,
+        ts: platform === "slack" ? "12.1" : "12",
+        text: "Report ready. [SECRET:OPENAI_API_KEY]",
+      });
+      return;
+    }
     if (blocked) await turn?.catch(() => {});
     else await turn;
     if (blocked) {

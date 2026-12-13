@@ -77,6 +77,7 @@ function openPrivate(path: string) {
 }
 
 const schema = `
+CREATE TABLE IF NOT EXISTS private_previews(work TEXT PRIMARY KEY, message TEXT, reply TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS blocked_computers(platform TEXT NOT NULL,conversation TEXT NOT NULL,purpose TEXT NOT NULL,PRIMARY KEY(platform,conversation,purpose));
   CREATE TABLE IF NOT EXISTS registered_origins(child TEXT PRIMARY KEY,root TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
@@ -109,6 +110,7 @@ type ReadAnswer = (
   work: string,
 ) => Promise<AnswerPin | undefined>;
 interface JournalBindings {
+  disclosePrivateReply?: (text: string, preview: boolean) => string;
   connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles;
   publicFileReceipt?: (message: object) => object | undefined;
 }
@@ -117,7 +119,7 @@ export function startTurnJournal<H>(
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
   readAnswer?: ReadAnswer,
-  { connectSchedules, publicFileReceipt }: JournalBindings = {},
+  { connectSchedules, publicFileReceipt, disclosePrivateReply }: JournalBindings = {},
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -172,7 +174,15 @@ export function startTurnJournal<H>(
     throw error;
   }
   const bind = bindTurn(
-    { db, epoch, isClosed: () => closed, transaction, schedules, file: outbox.file },
+    {
+      db,
+      epoch,
+      isClosed: () => closed,
+      transaction,
+      schedules,
+      file: outbox.file,
+      disclosePrivateReply,
+    },
     records,
     connectOffice((record) => records.get(record)?.()),
     readAnswer,
@@ -309,8 +319,70 @@ function stagedBatch(db: DatabaseSync, anchor: Anchor, current: () => boolean) {
         .run(JSON.stringify(attachments), anchor.inputRef, anchor.workId).changes === 1,
   };
 }
+function boundReply(
+  context: JournalContext & Pick<JournalBindings, "disclosePrivateReply">,
+  anchor: Anchor,
+  replyId: string,
+  current: () => boolean,
+  fence: number,
+) {
+  const { db, epoch, isClosed, transaction } = context;
+  const work = anchor.workId;
+  return {
+    previewText(text: string) {
+      return current() ? context.disclosePrivateReply?.(text, true) : undefined;
+    },
+    previewTarget() {
+      if (!current()) return;
+      const row = db.prepare("SELECT message FROM private_previews WHERE work=?").get(work);
+      if (row) return typeof row.message === "string" ? row.message : undefined;
+      return db.prepare("INSERT OR IGNORE INTO private_previews(work) VALUES(?)").run(work)
+        .changes === 1
+        ? null
+        : undefined;
+    },
+    confirmPreview(message: string) {
+      if (current())
+        db.prepare("UPDATE private_previews SET message=? WHERE work=? AND message IS NULL").run(
+          message,
+          work,
+        );
+    },
+    replyId,
+    settle(text?: string) {
+      return (
+        !isClosed() &&
+        transaction(() => {
+          if (
+            !current() ||
+            db
+              .prepare(
+                "UPDATE turns SET settled=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
+              )
+              .run(Date.now(), work, epoch, fence).changes !== 1
+          )
+            return false;
+          db.prepare(
+            "UPDATE schedule_fires SET phase='settled' WHERE child=? AND phase='started'",
+          ).run(work);
+          db.prepare("UPDATE private_previews SET reply=? WHERE work=?").run(replyId, work);
+          if (text !== undefined)
+            enqueueReply(
+              db,
+              replyId,
+              replyDestination(db, anchor),
+              context.disclosePrivateReply ? context.disclosePrivateReply(text, false) : text,
+            );
+          return true;
+        })
+      );
+    },
+  };
+}
 function bindTurn(
-  context: JournalContext & Pick<JournalOperations, "file">,
+  context: JournalContext &
+    Pick<JournalOperations, "file"> &
+    Pick<JournalBindings, "disclosePrivateReply">,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
   readAnswer?: ReadAnswer,
@@ -380,28 +452,7 @@ function bindTurn(
           )
         );
       },
-      replyId,
-      settle(text?: string) {
-        return (
-          !isClosed() &&
-          transaction(() => {
-            if (
-              !current() ||
-              db
-                .prepare(
-                  "UPDATE turns SET settled=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
-                )
-                .run(Date.now(), work, epoch, fence).changes !== 1
-            )
-              return false;
-            db.prepare(
-              "UPDATE schedule_fires SET phase='settled' WHERE child=? AND phase='started'",
-            ).run(work);
-            if (text !== undefined) enqueueReply(db, replyId, replyDestination(db, anchor), text);
-            return true;
-          })
-        );
-      },
+      ...boundReply(context, anchor, replyId, current, fence),
       ...registrations({ db, work, current, isClosed, transaction }, schedules, record),
       ...operationReceipts({ db, work, current, isClosed, transaction }),
       ...mutationClaims({ db, transaction, isClosed, current, work }),

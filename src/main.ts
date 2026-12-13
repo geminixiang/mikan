@@ -124,6 +124,7 @@ import { publicReadTools } from "./runtime/public-read.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
+import { disclosePrivateReply } from "./harness/tools/secret-redaction.js";
 import { createConversationRuntime, publicFileReceipt } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";
@@ -641,6 +642,7 @@ const journal = startTurnJournal(
   readNativeEvidence,
   SessionStore.settledAnswer,
   {
+    disclosePrivateReply,
     connectSchedules: personalScheduleFiles({
       recover: recoverSchedules,
       bind: snapshots.schedulePublications(scheduleDirectory),

@@ -204,6 +204,7 @@ export class TelegramMessagingBot implements MessagingBot {
           if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
           return {
             peer: String(chat.id),
+            editPreview: (message, text) => this.editPrivatePreview(chat.id, topic, message, text),
             reply: async (text, confirm) => {
               const sent = await this.client.api.sendMessage(chat.id, text, {
                 ...(topic !== undefined ? { message_thread_id: topic } : {}),
@@ -212,7 +213,8 @@ export class TelegramMessagingBot implements MessagingBot {
               if (
                 sent?.chat &&
                 String(sent.chat.id) === String(chat.id) &&
-                Number.isSafeInteger(sent.message_id)
+                Number.isSafeInteger(sent.message_id) &&
+                (topic === undefined || sent.message_thread_id === topic)
               )
                 confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
             },
@@ -236,6 +238,34 @@ export class TelegramMessagingBot implements MessagingBot {
     log.logInfo(`Telegram bot started as @${this.botUsername ?? this.botUserId}`);
   }
 
+  private async editPrivatePreview(
+    channel: number,
+    topic: number | undefined,
+    message: string,
+    text: string,
+  ) {
+    if (this.stopped) throw Error("Telegram stopped");
+    try {
+      const edited = await this.client.api.editMessageText(channel, Number(message), text);
+      if (
+        typeof edited !== "object" ||
+        edited.chat.id !== channel ||
+        String(edited.message_id) !== message ||
+        (topic !== undefined && edited.message_thread_id !== topic)
+      )
+        throw Error("Unconfirmed Telegram preview edit");
+    } catch (err) {
+      if (
+        !(
+          err instanceof Error &&
+          "error_code" in err &&
+          err.error_code === 400 &&
+          err.message.includes("message is not modified")
+        )
+      )
+        throw err;
+    }
+  }
   async stop(): Promise<void> {
     this.stopped = true;
     try {

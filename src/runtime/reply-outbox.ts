@@ -20,7 +20,10 @@ interface DestinationLookup extends FileTransport {
     office: string,
     thread: string | null,
     occurrence: string,
-  ): Promise<{ peer: string; reply: Reply } | undefined>;
+  ): Promise<
+    | { peer: string; reply: Reply; editPreview?: (message: string, text: string) => Promise<void> }
+    | undefined
+  >;
 }
 interface OutboundReply {
   platform: string;
@@ -141,6 +144,7 @@ function acknowledgeReply(db: DatabaseSync, id: string, message?: string) {
       id,
     );
   else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
+  db.prepare("DELETE FROM private_previews WHERE reply=?").run(id);
   db.prepare("DELETE FROM replies WHERE id=?").run(id);
 }
 type Transaction = <T>(write: () => T) => T;
@@ -198,12 +202,18 @@ function publicStaging(
 interface StoredReplyRoute {
   [column: string]: unknown;
 }
-async function resolveStoredReply(
-  native: DestinationLookup | undefined,
-  id: string,
-  row: StoredReplyRoute,
-  retryLater: () => void,
-) {
+interface StoredReplyOptions {
+  native: DestinationLookup | undefined;
+  id: string;
+  row: StoredReplyRoute;
+  retryLater: () => void;
+  db: DatabaseSync;
+  live?: Reply;
+}
+async function resolveStoredReply({ native, id, row, retryLater, db, live }: StoredReplyOptions) {
+  const ref = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id)?.message;
+  const preview = typeof ref === "string" ? ref : undefined;
+  if (live && !preview && !id.startsWith("legacy-file:")) return live;
   if (
     !native ||
     native.platform !== row.platform ||
@@ -215,6 +225,18 @@ async function resolveStoredReply(
     return;
   if (id.startsWith("public-start:"))
     return sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
+  if (preview) {
+    const dest = await native.locate(row.office, row.thread, row.occurrence);
+    if (!dest?.editPreview || dest.peer !== row.peer) {
+      retryLater();
+      return;
+    }
+    const edit = dest.editPreview;
+    return async (text: string, confirm?: Confirm) => {
+      await edit(preview, text);
+      confirm?.({ channel: String(row.office), message: preview });
+    };
+  }
   const reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
   if (!reply) retryLater();
   return reply;
@@ -237,6 +259,7 @@ export function openReplyOutbox(
   admissions: () => Iterable<{ work: string; target: FileTarget }>,
 ) {
   db.exec(`CREATE TABLE IF NOT EXISTS replies${replyColumns};
+    CREATE TABLE IF NOT EXISTS private_previews(work TEXT PRIMARY KEY, message TEXT, reply TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS legacy_notice_attempts(id TEXT PRIMARY KEY)`);
   let closed = false;
   const files = fileOutbox(db, () => closed, {
@@ -289,8 +312,7 @@ export function openReplyOutbox(
         sending.add(id);
         try {
           const reconciliation = id.startsWith("legacy-file:");
-          if (!reply || reconciliation)
-            reply = await resolveStoredReply(native, id, row, retryLater);
+          reply = await resolveStoredReply({ native, id, row, retryLater, db, live: reply });
           if (closed || !reply) return;
           if (
             reconciliation &&

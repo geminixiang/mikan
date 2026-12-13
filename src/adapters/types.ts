@@ -84,7 +84,14 @@ export interface NativeRecovery {
     office: string,
     thread: string | null,
     occurrence: string,
-  ): Promise<{ peer: string; reply: NativeDelivery["reply"] } | undefined>;
+  ): Promise<
+    | {
+        peer: string;
+        reply: NativeDelivery["reply"];
+        editPreview?: (message: string, text: string) => Promise<void>;
+      }
+    | undefined
+  >;
 }
 export interface NativeSource {
   recovery?: NativeRecovery;

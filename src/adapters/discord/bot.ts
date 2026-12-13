@@ -199,6 +199,12 @@ export class DiscordMessagingBot implements MessagingBot {
                 if (actor.id !== dm.recipientId || actor.bot !== false) return undefined;
                 return {
                   peer: actor.id,
+                  editPreview: async (message, text) => {
+                    if (this.stopped) throw Error("Discord stopped");
+                    const edited = await dm.messages.edit(message, discordTextPayload(text));
+                    if (edited.id !== message || edited.channelId !== channel)
+                      throw Error("Unconfirmed Discord preview edit");
+                  },
                   reply: async (text, confirm) => {
                     await this.postReply(channel, occurrence, text, confirm);
                   },

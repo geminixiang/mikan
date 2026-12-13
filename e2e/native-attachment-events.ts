@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { ChannelType, Collection, Events } from "discord.js";
 import { vi } from "vitest";
 import type { ConnectNativeSource, PublicConnection } from "../src/adapters/types.js";
+import type { DiscordClient, DiscordTextPayload } from "../src/adapters/discord/types.js";
 import { DiscordMessagingBot } from "../src/adapters/discord/bot.js";
 import { SlackMessagingBot } from "../src/adapters/slack/bot.js";
 import type { SlackSocketEventArgs } from "../src/adapters/slack/types.js";
@@ -13,6 +14,7 @@ import { slackReceiptJournal } from "../src/test/workspace-fixture.js";
 
 interface Ingress {
   receiptReads: Parameters<ReturnType<typeof publicOfficeSnapshots>["installSlackIntake"]>[1];
+  onUpdate?: (message: { channel: string; ts: string; text?: string }) => void;
   onPost?: (message: { channel: string; text?: string; thread_ts?: string }) => void;
   thread?: string;
   handler: MessagingEventHandler;
@@ -44,7 +46,10 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
           return { ok: true, channel: message.channel, ts: "12.1" };
         },
         postEphemeral: ok,
-        update: ok,
+        update: async (message) => {
+          input.onUpdate?.(message);
+          return { ok: true, channel: message.channel, ts: message.ts };
+        },
         delete: ok,
       },
       conversations: {
@@ -113,6 +118,15 @@ export async function telegram(input: Ingress, id: string, dm: boolean, name: st
     getMe: async () => ({ id: 99, username: "fixture_bot" }),
     setMyCommands: ok,
     getFile: async () => ({ file_path: name }),
+    getChat: async () => ({ type: "private", id: Number(id) }),
+    sendMessage: async (channel: number, text: string) => {
+      input.onPost?.({ channel: String(channel), text });
+      return { chat: { id: channel }, message_id: 12 };
+    },
+    editMessageText: async (channel: number, msg: number, text: string) => {
+      input.onUpdate?.({ channel: String(channel), ts: String(msg), text });
+      return { chat: { id: channel }, message_id: msg };
+    },
     sendChatAction: ok,
     setMessageReaction: ok,
   };
@@ -155,10 +169,36 @@ export async function telegram(input: Ingress, id: string, dm: boolean, name: st
 export async function discord(input: Ingress, id: string, dm: boolean, name: string) {
   const events = new EventEmitter();
   const client = Object.assign(events, {
-    channels: { fetch: async () => null },
+    channels: {
+      fetch: async (channel: string) =>
+        dm && channel === id
+          ? {
+              id,
+              type: ChannelType.DM,
+              recipientId: "peer",
+              isTextBased: () => true,
+              messages: {
+                fetch: async (msg: string) => ({
+                  reply: async (p: DiscordTextPayload) => {
+                    if (msg !== "11") throw Error("wrong parent");
+                    if (!p.components[0]) throw Error("Missing Discord reply text display");
+                    input.onPost?.({ channel, text: p.components[0].content });
+                    return { channelId: id, id: "12" };
+                  },
+                }),
+                edit: async (msg: string, p: DiscordTextPayload) => {
+                  if (!p.components[0]) throw Error("Missing Discord edit text display");
+                  input.onUpdate?.({ channel, ts: msg, text: p.components[0].content });
+                  return { channelId: id, id: msg };
+                },
+              },
+            }
+          : null,
+    },
     users: {
-      fetch: async (): Promise<never> => {
-        throw Error("unexpected user fetch");
+      fetch: async (user: string) => {
+        if (user !== "peer") throw Error("unexpected user fetch");
+        return { id: user, bot: false };
       },
     },
     guilds: { cache: new Collection<string, import("discord.js").Guild>() },
@@ -175,7 +215,7 @@ export async function discord(input: Ingress, id: string, dm: boolean, name: str
     ...input,
     installIntake: input.snapshots.installDiscordIntake,
     installOffice: input.snapshots.installDiscordOffice,
-    client,
+    client: client as unknown as DiscordClient,
     token: "fixture",
   });
   await bot.start();
