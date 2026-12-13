@@ -198,6 +198,88 @@ describe("slack_blockkit tool", () => {
     ).rejects.toThrow("only available in Slack conversations");
   });
 
+  describe.each(["post", "update"])("%s failure disclosure", (operation) => {
+    test.each([
+      [
+        "transport Error",
+        Object.assign(new Error("connection closed: oct_SYNTHETIC_ONLY"), {
+          payload: "oct_SYNTHETIC_ONLY",
+        }),
+        "connection closed: [REDACTED]",
+      ],
+      [
+        "Slack API data",
+        {
+          data: {
+            error: "invalid_blocks oct_SYNTHETIC_ONLY",
+            response_metadata: { messages: ["button too long", "Bearer synthetic.token"] },
+          },
+        },
+        "Slack rejected the request: invalid_blocks [REDACTED]\nbutton too long\nBearer [REDACTED]",
+      ],
+      ["thrown string", "request timed out: oct_SYNTHETIC_ONLY", "request timed out: [REDACTED]"],
+    ] as const)(
+      "%s returns a clean error with actionable details",
+      async (_kind, original, expected) => {
+        const fail = async (): Promise<never> => {
+          throw original;
+        };
+        const store = boundStore();
+        store.confirmed("1.1");
+        const pack = createSlackToolPack(
+          platformOps({ postBlocks: fail, updateBlocks: fail }),
+          () => ({ platformName: "slack", blockKit: store }),
+        );
+        pack.bindRun();
+        const failure: unknown = await callableTool(onlyTool(pack))
+          .execute(
+            ...executeArgs({
+              text: "Choose",
+              buttons: BUTTONS,
+              update_ts: operation === "update" ? "1.1" : undefined,
+            }),
+          )
+          .then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+        expect.assert(failure instanceof Error);
+        expect.soft(failure).not.toBe(original);
+        expect(failure).toHaveProperty("message", expected);
+        expect(Object.keys(failure)).toEqual([]);
+        expect(failure).not.toHaveProperty("cause");
+        expect(failure.stack).not.toMatch(/oct_SYNTHETIC_ONLY|synthetic\.token/);
+      },
+    );
+  });
+
+  test("preparing a message cannot expose a transport error before dispatch", async () => {
+    const { tool, ops } = boundTool({
+      resolveMentions: () => {
+        throw new Error("lookup failed: oct_SYNTHETIC_ONLY");
+      },
+    });
+    await expect(
+      tool.execute(...executeArgs({ text: "<@fixture>", buttons: BUTTONS })),
+    ).rejects.toThrow(/^lookup failed: \[REDACTED\]$/);
+    expect(ops.postBlocks).not.toHaveBeenCalled();
+  });
+  test("success receipts disclose only safe message references", async () => {
+    const ts = "oct_SYNTHETIC_ONLY";
+    const store = boundStore();
+    const pack = createSlackToolPack(platformOps({ postBlocks: async () => ({ ts }) }), () => ({
+      platformName: "slack",
+      blockKit: store,
+    }));
+    pack.bindRun();
+    for (const update_ts of [undefined, ts]) {
+      const result = await callableTool(onlyTool(pack)).execute(
+        ...executeArgs({ text: "Choose", buttons: BUTTONS, update_ts }),
+      );
+      expect(JSON.stringify(result.content)).not.toContain(ts);
+    }
+  });
+
   test("surfaces Slack's validation detail", async () => {
     const slackError = Object.assign(new Error("An API error occurred: invalid_blocks"), {
       data: {

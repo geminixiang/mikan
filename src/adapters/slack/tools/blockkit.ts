@@ -2,6 +2,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import type { SlackBlockKitOps } from "../types.js";
 import { renderSlackBlocks } from "../blocks.js";
+import { errorMessage } from "../../../unknown-values.js";
 import { disclosePrivateReply } from "../../../harness/tools/secret-redaction.js";
 import { LABEL_PARAMETER } from "../../../harness/tools/host-fn-tool.js";
 
@@ -133,11 +134,14 @@ function formatSlackApiError(err: unknown): Error {
   const data = (
     err as { data?: { error?: string; response_metadata?: { messages?: string[] } } } | undefined
   )?.data;
-  if (!data?.error) return err instanceof Error ? err : new Error(String(err));
-  const details = data.response_metadata?.messages?.length
-    ? `\n${data.response_metadata.messages.join("\n")}`
-    : "";
-  return new Error(`Slack rejected the request: ${data.error}${details}`);
+  const details = data?.response_metadata?.messages;
+  const message = data?.error
+    ? [
+        `Slack rejected the request: ${data.error}`,
+        ...(Array.isArray(details) ? details : []),
+      ].join("\n")
+    : errorMessage(err);
+  return new Error(disclosePrivateReply(message, false));
 }
 
 export function createSlackBlockKitTool(): {
@@ -165,14 +169,16 @@ export function createSlackBlockKitTool(): {
           "slack_blockkit is for messages people answer by clicking: give `buttons` or `menu`. For anything else, reply normally; your Markdown is rendered natively.",
         );
       }
-      const message = buildMessage(args, ops);
-
       try {
+        const message = buildMessage(args, ops);
         if (args.update_ts) {
           await ops.updateBlocks({ ts: args.update_ts, ...message });
           return {
             output: [
-              { type: "text" as const, text: `Updated the message (ts: ${args.update_ts}).` },
+              {
+                type: "text" as const,
+                text: `Updated the message (ts: ${disclosePrivateReply(args.update_ts, false)}).`,
+              },
             ],
             details: undefined,
           };
@@ -182,7 +188,7 @@ export function createSlackBlockKitTool(): {
           output: [
             {
               type: "text" as const,
-              text: `Posted the message (ts: ${ts}). A click arrives as a "[Slack action] <id>: <value>" message; pass ts back as update_ts to replace this message.`,
+              text: `Posted the message (ts: ${disclosePrivateReply(ts, false)}). A click arrives as a "[Slack action] <id>: <value>" message; pass ts back as update_ts to replace this message.`,
             },
           ],
           details: undefined,
