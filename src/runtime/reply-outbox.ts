@@ -260,17 +260,12 @@ function finalButtons(stored: unknown): string[] {
     throw Error("Invalid final presentation");
   return buttons;
 }
-async function resolveStoredReply(options: StoredReplyOptions) {
-  const { native, id, row, retryLater, db, live, closed } = options;
-  const attempt = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id);
-  if (attempt && typeof attempt.message !== "string") return;
-  const preview = typeof attempt?.message === "string" ? attempt.message : undefined;
-  const planned = db
-    .prepare(
-      "SELECT max(intent = 1 AND message IS NULL) AS unconfirmed FROM private_reply_parts WHERE reply=? GROUP BY reply",
-    )
-    .get(id);
-  if (planned?.unconfirmed === 1) return;
+interface ReplyPresentation extends StoredReplyOptions {
+  preview: string | undefined;
+  planned: boolean;
+}
+async function resolveStoredReply(options: ReplyPresentation) {
+  const { native, id, row, retryLater, db, live, closed, preview, planned } = options;
   if (live && !preview && !planned && !id.startsWith("legacy-file:")) return live;
   if (
     !native ||
@@ -366,23 +361,60 @@ async function sendForConfirmation(reply: Reply, text: string, office: unknown) 
   });
   return confirmed;
 }
+const unattempted = "NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id)";
+const unknownDelivery = "Private delivery unconfirmed; automatic resend suppressed.";
+function reportUnconfirmedDeliveries(db: DatabaseSync) {
+  try {
+    const pending = db
+      .prepare(
+        "SELECT 1 FROM legacy_notice_attempts a JOIN replies r ON r.id=a.id WHERE r.platform IN ('slack','telegram') AND a.id NOT GLOB 'legacy-file:*' LIMIT 1",
+      )
+      .get();
+    if (pending) logWarning(unknownDelivery);
+  } catch {
+    logWarning("Could not check for unconfirmed private deliveries.");
+  }
+}
 async function deliverStoredReply(options: StoredReplyOptions, transaction: Transaction) {
   const { closed, row, db, id } = options;
   if (closed() || typeof row.text !== "string") return;
+  const attempt = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id);
+  if (attempt && typeof attempt.message !== "string") return;
+  const preview = typeof attempt?.message === "string" ? attempt.message : undefined;
+  const planned = db
+    .prepare(
+      "SELECT max(intent = 1 AND message IS NULL) AS unconfirmed FROM private_reply_parts WHERE reply=? GROUP BY reply",
+    )
+    .get(id);
+  if (planned?.unconfirmed === 1) return;
   const reconciliation = id.startsWith("legacy-file:");
-  const reply = await resolveStoredReply(options);
+  const privateText =
+    !attempt &&
+    !planned &&
+    !reconciliation &&
+    !id.startsWith("public-start:") &&
+    (row.platform === "slack" || row.platform === "telegram");
+  const reply = await resolveStoredReply({ ...options, preview, planned: !!planned });
   if (closed() || !reply) return;
+  const text = replyText(db, id, row.text);
+  const claim = privateText || reconciliation;
   if (
-    reconciliation &&
+    claim &&
     !db.prepare("INSERT OR IGNORE INTO legacy_notice_attempts VALUES(?)").run(id).changes
   )
     return;
-  const ack = await sendForConfirmation(reply, replyText(db, id, row.text), row.office);
-  if (!closed())
-    transaction(() => {
-      acknowledgeReply(db, id, ack);
-      if (reconciliation) db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
-    });
+  try {
+    const ack = await sendForConfirmation(reply, text, row.office);
+    if (privateText && (!ack || closed())) return logWarning(unknownDelivery);
+    if (!closed())
+      transaction(() => {
+        acknowledgeReply(db, id, ack);
+        if (claim) db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
+      });
+  } catch (error) {
+    if (!privateText) throw error;
+    logWarning(unknownDelivery);
+  }
 }
 export function openReplyOutbox(
   db: DatabaseSync,
@@ -394,6 +426,7 @@ export function openReplyOutbox(
     CREATE TABLE IF NOT EXISTS private_reply_parts(reply TEXT NOT NULL,part INTEGER NOT NULL,version INTEGER NOT NULL,text TEXT NOT NULL,suggestions TEXT NOT NULL,intent INTEGER NOT NULL DEFAULT 0,message TEXT,PRIMARY KEY(reply,part));
     CREATE TABLE IF NOT EXISTS private_previews(work TEXT PRIMARY KEY, message TEXT, reply TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS legacy_notice_attempts(id TEXT PRIMARY KEY)`);
+  reportUnconfirmedDeliveries(db);
   let closed = false;
   const order = deliveryOrder();
   const files = fileOutbox(db, () => closed, {
@@ -441,7 +474,7 @@ export function openReplyOutbox(
       }
       async function send(id: string, live?: Reply) {
         if (closed) return;
-        const row = db.prepare("SELECT * FROM replies WHERE id=?").get(id);
+        const row = db.prepare(`SELECT * FROM replies WHERE id=? AND ${unattempted}`).get(id);
         if (!row) return;
         const options = { native, id, row, retryLater, db, live, closed: () => closed };
         await order
@@ -456,7 +489,7 @@ export function openReplyOutbox(
         try {
           const rows = db
             .prepare(
-              "SELECT id FROM replies WHERE platform=? AND installation=? AND NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id) ORDER BY rowid",
+              `SELECT id FROM replies WHERE platform=? AND installation=? AND ${unattempted} ORDER BY rowid`,
             )
             .all(native.platform, native.installation);
           await Promise.all([

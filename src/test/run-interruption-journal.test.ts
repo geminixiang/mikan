@@ -11,6 +11,7 @@ import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import * as log from "../log.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { OfficeEventStore } from "../events/index.js";
 import { createEventTool } from "../harness/tools/event.js";
@@ -854,6 +855,156 @@ test.each(["peer-a", "reassigned", "offline"])(
     );
   },
 );
+
+test.each(["slack", "telegram"])(
+  "%s keeps an uncertain recovery notice across timer, live reentry and restart",
+  async (platform) => {
+    const first = boot();
+    const parent = first.start({ ...receipt, platform })!;
+    parent.registerJob("private command");
+    parent.settle();
+    first.close();
+    const journal = boot();
+    const db = new DatabaseSync(path(), { readOnly: true });
+    const warn = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    const reply = vi.fn(async () => {
+      throw Error("private failure");
+    });
+    const locate = vi.fn(async () => ({ peer: receipt.privatePeerId, reply }));
+    const route = { platform, installation: receipt.installation, locate };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const id = String(db.prepare("SELECT id FROM replies").get()!.id);
+      const outbox = journal.connectOutbox(route);
+      await outbox.retry();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "Private delivery unconfirmed; automatic resend suppressed.",
+      );
+      await vi.advanceTimersByTimeAsync(60000);
+      await journal.connectOutbox(undefined).send(id, reply);
+      journal.close();
+      warn.mockClear();
+      const reopened = boot().connectOutbox(route);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "Private delivery unconfirmed; automatic resend suppressed.",
+      );
+      await reopened.retry();
+      await reopened.send(id, reply);
+      await reopened.send(id);
+      expect(reply).toHaveBeenCalledOnce();
+      expect(locate).toHaveBeenCalledOnce();
+      expect(
+        db.prepare("SELECT id FROM replies JOIN legacy_notice_attempts USING(id)").all(),
+      ).toEqual([{ id }]);
+      expect(db.prepare("SELECT count(*) AS n FROM turns").get()?.n).toBe(1);
+    } finally {
+      db.close();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([
+  "missing",
+  "wrong channel",
+  "blank",
+  "duplicate",
+  "conflicting",
+  "throw after confirm",
+  "late",
+  "rollback",
+])(
+  "%s ACK keeps the original reply and unbound fork without another submission",
+  async (reason) => {
+    const journal = boot(async () => ({ instance: "parent", conversation: 1, entryId: "s:7" }));
+    const parent = journal.start(receipt)!;
+    parent.attachEngine("parent", 1);
+    await parent.captureAnswer();
+    parent.settle("answer");
+    const db = new DatabaseSync(path());
+    try {
+      if (reason === "rollback")
+        db.exec(
+          "CREATE TRIGGER interrupt BEFORE DELETE ON legacy_notice_attempts BEGIN SELECT RAISE(ABORT,'interrupted acknowledgement'); END",
+        );
+      const id = parent.replyId;
+      let attempts = 0;
+      await journal.connectOutbox(undefined).send(id, async (_text, confirm) => {
+        attempts++;
+        if (reason === "missing") return;
+        if (reason === "late") journal.close();
+        const ref = {
+          channel: reason === "wrong channel" ? "other" : receipt.privateOfficeId,
+          message: reason === "blank" ? " " : "ack",
+        };
+        confirm?.(ref);
+        if (reason === "duplicate") confirm?.(ref);
+        if (reason === "conflicting") confirm?.({ ...ref, message: "other" });
+        if (reason === "throw after confirm") throw Error("lost");
+      });
+      journal.close();
+      await boot()
+        .connectOutbox(undefined)
+        .send(id, async () => {
+          attempts++;
+        });
+      expect(attempts).toBe(1);
+      expect(
+        db
+          .prepare(
+            "SELECT r.id,f.message FROM replies r JOIN legacy_notice_attempts a ON a.id=r.id JOIN reply_forks f ON f.outbox=r.id",
+          )
+          .all(),
+      ).toEqual([{ id, message: null }]);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test("a failed lookup retries the original DM before any attempt and commits one valid receipt", async () => {
+  const journal = boot(async () => ({ instance: "parent", conversation: 1, entryId: "s:7" }));
+  const parent = journal.start(receipt)!;
+  parent.attachEngine("parent", 1);
+  await parent.captureAnswer();
+  parent.settle("answer");
+  const db = new DatabaseSync(path(), { readOnly: true });
+  let lookups = 0;
+  const posted: string[] = [];
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const outbox = journal.connectOutbox({
+      platform: receipt.platform,
+      installation: receipt.installation,
+      async locate() {
+        if (++lookups === 1) throw Error("unavailable");
+        return {
+          peer: receipt.privatePeerId,
+          async reply(text, confirm) {
+            posted.push(text);
+            expect(db.prepare("SELECT id FROM legacy_notice_attempts").get()?.id).toBe(
+              parent.replyId,
+            );
+            confirm?.({ channel: receipt.privateOfficeId, message: "ack" });
+          },
+        };
+      },
+    });
+    await outbox.retry();
+    expect(db.prepare("SELECT id FROM legacy_notice_attempts").all()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60000);
+    await outbox.retry();
+    expect(posted).toEqual(["answer"]);
+    expect(db.prepare("SELECT message FROM reply_forks").get()?.message).toBe("ack");
+    expect(
+      db.prepare("SELECT id FROM replies UNION ALL SELECT id FROM legacy_notice_attempts").all(),
+    ).toEqual([]);
+  } finally {
+    db.close();
+    vi.useRealTimers();
+  }
+});
 
 test.each(["no confirmation", "wrong channel", "failed send", "unmatched engine"] as const)(
   "%s cannot publish a transcript fork",

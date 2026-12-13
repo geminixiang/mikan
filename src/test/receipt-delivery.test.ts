@@ -13,7 +13,7 @@ import { createIdentity } from "../identity/index.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 
 test.each(["live", "recovered", "terminal failure", "missing model", "confirmed preview"] as const)(
-  "%s delivery retries without leaving execution current",
+  "%s retries a confirmed edit but never replaces an uncertain post",
   async (mode) => {
     const root = mkdtempSync(join(tmpdir(), "reply-outbox-")),
       path = join(root, "journal.db");
@@ -176,13 +176,13 @@ test.each(["live", "recovered", "terminal failure", "missing model", "confirmed 
     journals.at(-1)!.close();
     const retry = await boot();
     await retry.ready;
-    expect(sent).toEqual(Array.from({ length: 2 }, () => ({ channel: "D", thread_ts: "1", text })));
-    expect(seen).toEqual([false, false]);
+    expect(sent).toEqual([{ channel: "D", thread_ts: "1", text }]);
+    expect(seen).toEqual([false]);
     expect(consume.mock.calls).toEqual([[mode === "recovered"]]);
     retry.journal.close();
     const last = await boot();
     await last.ready;
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(1);
     expect(consume).toHaveBeenCalledTimes(1);
   },
 );
