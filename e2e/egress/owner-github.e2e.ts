@@ -162,6 +162,8 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
             }
           : undefined,
       read: () => ({ scope: "alice-office", version: "one", connection: binding }),
+      verifyConnection: async (connection) =>
+        connection.id === binding.id && connection.scope === binding.scope,
       track: (_scope, lease) => {
         revoke = lease.revoke;
         return () => {};
@@ -249,40 +251,44 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     }
   }
   for (const { user, connection } of owners.slice(0, 2)) {
-    const life = new AbortController(),
-      generation = new AbortController();
-    const current = () => !life.signal.aborted;
-    type Forward = Parameters<typeof forwardComputerGithub>[0];
-    const forward = (route: Forward["route"]) => (request: Forward["request"]) =>
-      forwardComputerGithub({
-        deployment,
-        connection,
-        current,
-        request,
-        route,
-        verify: async () => {
-          const reply = await fetch(
-            origin + "/v1/connections/by-id/" + encodeURIComponent(connection.id),
-            { headers: { authorization: "Bearer fixture-admin" }, redirect: "error" },
-          );
-          if (!reply.ok) return false;
-          const { data } = (await reply.json()) as { data?: Record<string, unknown> };
-          return (
-            data?.scope === connection.scope &&
-            data.id === connection.id &&
-            data.service === "github" &&
-            data.alias === connection.alias &&
-            data.providerAccountId === connection.principal
-          );
-        },
-      });
-    const grant = { current, signal: life.signal, git: forward("git"), api: forward("api") };
-    const computer = openGithubComputer({
-      instance: user,
-      observe: async () => user,
-      generation: generation.signal,
-      owner: { signal: generation.signal, current: () => true, grant: async () => grant },
+    const generation = new AbortController();
+    const projection = {};
+    let connected = true;
+    let lease: { revoke(): Promise<void> } | undefined;
+    const bindings = githubComputerBindings({
+      deployment,
+      admission: (p) =>
+        p === projection
+          ? {
+              person: { platform: "fixture", user, installation: "fixture" },
+              office: user,
+              verify: async () => true,
+            }
+          : undefined,
+      read: () => (connected ? { scope: user, version: "one", connection } : undefined),
+      track: (_scope, entry) => {
+        lease = entry;
+        return () => {
+          lease = undefined;
+        };
+      },
+      verifyConnection: async (selected) => {
+        const reply = await fetch(
+          origin + "/v1/connections/by-id/" + encodeURIComponent(selected.id),
+          { headers: { authorization: "Bearer fixture-admin" }, redirect: "error" },
+        );
+        if (!reply.ok) return false;
+        const { data } = (await reply.json()) as { data?: Record<string, unknown> };
+        return (
+          data?.scope === selected.scope &&
+          data.id === selected.id &&
+          data.service === "github" &&
+          data.alias === selected.alias &&
+          data.providerAccountId === selected.principal
+        );
+      },
     });
+    expect(bindings.ownerFor({ channel: "shared" })).toBeUndefined();
     const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";
     const id = (
       await run("docker", [
@@ -297,15 +303,19 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
         "infinity",
       ])
     ).stdout.trim();
+    const computer = openGithubComputer({
+      instance: id,
+      observe: async () =>
+        (await run("docker", ["inspect", "--format", "{{.Id}}", id])).stdout.trim(),
+      generation: generation.signal,
+      owner: bindings.ownerFor(projection)!,
+    });
     onTestFinished(async () => {
       generation.abort();
+      await bindings.close();
       await run("docker", ["rm", "-f", id]);
     });
     await run("docker", ["cp", ca, id + ":/tmp/fixture-ca"]);
-    await githubComputerListener("docker", { cert: readFileSync(ca), key: readFileSync(key) })(
-      id,
-      computer,
-    );
     const guest = (cmd: string, args: string[], cwd = "/tmp") =>
       run("docker", [
         "exec",
@@ -314,7 +324,11 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
         "-e",
         "MIKAN_GITHUB_COMPUTER=1",
         "-e",
-        "GIT_CONFIG_COUNT=0",
+        "GIT_CONFIG_COUNT=1",
+        "-e",
+        "GIT_CONFIG_KEY_0=http.https://github.com.proxy",
+        "-e",
+        "GIT_CONFIG_VALUE_0=http://127.0.0.1:17443",
         "-e",
         "GH_TOKEN=mikan-inert",
         "-e",
@@ -329,6 +343,13 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
         cmd,
         ...args,
       ]);
+    const unboundCalls = (await audit()).calls;
+    await expect(guest("gh", ["api", "user"])).rejects.toThrow();
+    expect((await audit()).calls).toBe(unboundCalls);
+    await githubComputerListener("docker", { cert: readFileSync(ca), key: readFileSync(key) })(
+      id,
+      computer,
+    );
     const options = { env, cwd: root };
     const bare = join(root, "acme", user + ".git"),
       writer = "/tmp/writer";
@@ -427,7 +448,11 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       await expect(guest("gh", ["api", "expired-fixture"])).rejects.toMatchObject({
         stderr: expect.stringContaining("Reconnect GitHub in your DM."),
       });
-    else life.abort();
+    else {
+      connected = false;
+      expect(lease).toBeDefined();
+      await lease!.revoke();
+    }
     await expect(guest("gh", ["api", "user"])).rejects.toMatchObject({
       stderr: expect.stringContaining("Reconnect GitHub in your DM."),
     });
