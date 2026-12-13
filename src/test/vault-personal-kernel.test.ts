@@ -554,6 +554,21 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   expect(next.retirements).toEqual([]);
 });
 
+test("forget of an issuer-managed service does not claim it was absent or delete remotely", async () => {
+  const f = await fixture();
+  await f.enroll();
+  const other = {
+    ...f.accounts.get("account-a")!,
+    id: "external",
+    service: "company_fixture",
+    alias: "external",
+  };
+  f.accounts.set(other.id, other);
+  f.useFamily(other.service);
+  expect(await f.forget()).toMatch(/could not be confirmed/i);
+  expect(f.retirements).toEqual([]);
+  expect(f.accounts.get(other.id)).toEqual(other);
+});
 test("opening a confirmed owner's MCP does not read another owner's broken consent", async () => {
   const f = await fixture();
   await f.enroll();

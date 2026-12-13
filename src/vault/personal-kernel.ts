@@ -537,7 +537,7 @@ function retainUnlinked(store: Kernel["store"], scope: string, family: Family, b
 function unlinkReply(receipt: Receipt, linked: boolean, pending: boolean) {
   if (!linked && !pending) {
     const login = receipt.person.platform === "slack" ? "/pi-login" : "/login";
-    return `No personal connection is enrolled for ${receipt.family} in this DM. Use ${login} ${receipt.family} to connect.`;
+    return `No DM enrollment record for this connection. Its issuer status could not be confirmed; nothing was deleted. Use ${login} ${receipt.family} to connect.`;
   }
   const retained = linked
     ? "The account connection still exists"
