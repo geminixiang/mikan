@@ -35,7 +35,7 @@ function grantLifetime(options: BindingOptions, scope: string, version: string) 
 }
 function computer(options: BindingOptions, admission: ComputerAdmission) {
   const life = new AbortController();
-  const signal = AbortSignal.any([life.signal, options.deployment.fence]);
+  const signal = life.signal;
   let generation: ReturnType<typeof grantLifetime> | undefined;
   const current = () => !signal.aborted;
   return {
@@ -107,7 +107,7 @@ export function githubComputerBindings(options: BindingOptions) {
   return {
     ownerFor(projection: object) {
       const admission = options.admission?.(projection);
-      if (!admission || options.deployment.fence.aborted) return;
+      if (!admission) return;
       const { person, office } = admission;
       const key = JSON.stringify([person.platform, office]);
       let bound = offices.get(key);

@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { createOpenConnectorSelection } from "../../../vault/connector-binding.js";
-import { prepareOpenConnector } from "../../../vault/connector-binding/transport.js";
+import { bindOwnerMcp, prepareOpenConnector } from "../../../vault/connector-binding/transport.js";
 import {
   endpoint,
   fixtureJournalFiles,
@@ -19,7 +18,7 @@ export async function connectorFailures(root: string, seeds: Seed[]) {
     let token = "",
       failedDelete = 0,
       refused = 0,
-      offline = true;
+      offline = mode === "lost-mint";
     const oc = openConnectorFixture(true, {
       admin,
       nextBearer: () => {
@@ -54,37 +53,34 @@ export async function connectorFailures(root: string, seeds: Seed[]) {
       journalFiles: fixtureJournalFiles(state),
       fetch: peer,
     };
-    const deployment = await prepareOpenConnector(config),
-      work = {},
-      effect = {};
-    const binding = createOpenConnectorSelection({
-      work,
-      deployment,
-      currentGrant: () => ({
-        ownerScope: "p2:" + "a".repeat(64),
-        version: "1",
-        connectionIds: [ownerA.id],
-        actions: [{ id: "example.read", connectionId: ownerA.id, connectionName: ownerA.alias }],
-      }),
-      claimEffect: (actual) => (actual === effect ? { input: {} } : undefined),
-    });
+    const deployment = await prepareOpenConnector(config);
+    oc.settings.apps = (scope) => [{ scope, id: ownerA.id, service: "example", status: "active" }];
+    const open = () =>
+      bindOwnerMcp(
+        deployment,
+        "p2:" + "a".repeat(64),
+        () => true,
+        new AbortController().signal,
+        (apps) => apps.map((app) => app.id),
+      );
     if (mode === "lost-mint") {
-      const failed = await binding.port.select(work).then(
+      const failed = await open().then(
         () => false,
         () => true,
       );
       requireWitness(failed && token, "lost mint after creation");
     } else {
-      const {
-        boundActions: [action],
-      } = await binding.port.select(work);
-      requireWitness(action, "admitted OC failure");
+      const binding = await open();
+      requireWitness(binding, "admitted OC failure");
       refused = 1;
-      const result = await action.invoke(effect);
-      requireWitness(
-        result.outcome === "unknown" && Number(refused) === 2 && !oc.dispatches.length,
-        mode,
-      );
+      offline = true;
+      const failed = await binding
+        .post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }))
+        .then(
+          () => false,
+          () => true,
+        );
+      requireWitness(failed && Number(refused) === 2 && !oc.dispatches.length, mode);
       requireWitness(
         await binding.revoke().then(
           () => false,

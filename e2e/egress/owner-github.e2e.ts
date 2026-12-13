@@ -138,15 +138,6 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     adminToken: "fixture-admin",
     issuerIdentity: "local-patched",
     journalFiles: fixtureJournalFiles(),
-    ownsStoredConnection: (r) =>
-      owners.some(
-        (o) =>
-          o.connection.id === r.id &&
-          o.connection.scope === r.scope &&
-          o.connection.principal === r.principal &&
-          o.connection.alias === r.alias &&
-          r.service === "github",
-      ),
   });
   expect(deployment.githubSmartHttp).toBe(true);
   const audit = async () => {

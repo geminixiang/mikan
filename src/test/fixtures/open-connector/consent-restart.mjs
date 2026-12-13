@@ -181,9 +181,6 @@ for (const scenario of ["forgotten", "pending", "past-retention", "forgotten-pas
             }),
           },
         ]),
-        installPrivateSelection() {},
-        readEffectGeneration() {},
-        claimEffect() {},
       });
     async function command(name) {
       operation = name;

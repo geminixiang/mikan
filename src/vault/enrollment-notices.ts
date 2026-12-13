@@ -1,38 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { NoticeDestination } from "./types.js";
-function interruptNotices(
-  db: DatabaseSync,
-  pending: Iterable<{ destination: NoticeDestination }>,
-  text: string,
-) {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.prepare("UPDATE enrollment_notices SET text=?").run(text);
-    for (const { destination: d } of pending) {
-      const id = JSON.stringify(["interrupt", d.platform, d.installation, d.office, d.occurrence]);
-      db.prepare(
-        "INSERT OR IGNORE INTO enrollment_notices(id,platform,installation,office,peer,thread,occurrence,text) SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM enrollment_notices WHERE platform=? AND installation=? AND office=? AND occurrence=?)",
-      ).run(
-        id,
-        d.platform,
-        d.installation,
-        d.office,
-        d.peer,
-        d.thread,
-        d.occurrence,
-        text,
-        d.platform,
-        d.installation,
-        d.office,
-        d.occurrence,
-      );
-    }
-    db.exec("COMMIT");
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
-  }
-}
 export function enrollmentNotices(
   db: DatabaseSync,
   current: () => boolean,
@@ -94,10 +61,6 @@ export function enrollmentNotices(
   });
   return {
     delivery,
-    interrupt(pending: Iterable<{ destination: NoticeDestination }>, text: string) {
-      interruptNotices(db, pending, text);
-      position = 0;
-    },
     enqueue(id: string, d: NoticeDestination, text: string) {
       db.prepare(
         "INSERT INTO enrollment_notices(id,platform,installation,office,peer,thread,occurrence,text) VALUES(?,?,?,?,?,?,?,?)",

@@ -37,7 +37,6 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
     adminToken,
     issuerIdentity: "test-issuer",
     journalFiles: fixtureJournalFiles(),
-    ownsStoredConnection: () => true,
     fetch: async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
       const req = new Request(input, init),
         path = new URL(req.url).pathname;

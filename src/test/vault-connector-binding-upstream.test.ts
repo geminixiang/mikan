@@ -10,12 +10,3 @@ test.skipIf(!tagged)(
     execFileSync(process.execPath, [fileURLToPath(probe), tagged!], { encoding: "utf8" });
   },
 );
-const checkout = process.env.MIKAN_TEST_OPENCONNECTOR_CHECKOUT;
-const probe = new URL("./fixtures/open-connector/verify-upstream.mjs", import.meta.url);
-
-test.skipIf(!checkout)(
-  "the legacy issuer with unscoped stored accounts stays offline without mutation",
-  () => {
-    execFileSync(process.execPath, [fileURLToPath(probe), checkout!], { encoding: "utf8" });
-  },
-);

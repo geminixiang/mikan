@@ -305,9 +305,6 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         confirmation,
       };
     },
-    installPrivateSelection() {},
-    readEffectGeneration: () => undefined,
-    claimEffect: () => undefined,
   };
   const kernel = await mountPersonalVault({ ...opts, issueLinkToken: issueTestLink });
   let closed = false;

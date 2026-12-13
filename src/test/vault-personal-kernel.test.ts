@@ -1,5 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { runTestTool } from "./tool-api.js";
+import { admittedOwnerWork } from "../runtime/live-receipts.js";
 import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,38 +6,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, onTestFinished, vi } from "vitest";
 
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
-import {
-  createModels,
-  fauxProvider,
-  fauxToolCall,
-  fauxAssistantMessage,
-  fauxText,
-} from "@earendil-works/pi-ai";
-import { Type } from "typebox";
-import {
-  admittedOwnerWork,
-  personalActionKernel,
-  privateReceiptSelections,
-} from "../runtime/live-receipts.js";
 import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
-import { SessionStore, personalToolInvocations } from "../sessions/session-store.js";
 
 import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
-import { createWorkspace } from "./workspace-fixture.js";
-interface TaskSelection {
-  labels: readonly string[];
-  boundActions: readonly {
-    invoke(effect: object): Promise<{ outcome: string }>;
-  }[];
-}
-interface EngineFixture {
-  realEffects?: boolean;
-  hooks: Parameters<typeof personalActionKernel>[1];
-  claims: object[];
-}
 interface FixtureAccount {
   id: string;
   alias: string;
@@ -51,7 +22,6 @@ interface FixtureAccount {
 async function fixture(
   detailAt?: number,
   issuerExpiry = 700_000,
-  engine?: EngineFixture,
   at?: { stateDir: string; signingKey: Uint8Array; accounts?: Map<string, FixtureAccount> },
   family = "sentry",
   question?: string,
@@ -205,16 +175,6 @@ async function fixture(
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};
   const work = receipt.actual;
-  const invocation = {};
-  const effect = {};
-  const pins = new WeakMap<object, string>();
-  const claimed: object[] = [];
-  function pin(receiptEffect: object, action: object) {
-    const generation = Reflect.get(action, "grantGeneration");
-    if (typeof generation === "string" && !pins.has(receiptEffect))
-      pins.set(receiptEffect, generation);
-  }
-  if (!engine) work.attachEngine("fixture-instance", 1);
   let office = "dm-one";
   let kind = "direct";
   let origin = "own_message";
@@ -240,30 +200,7 @@ async function fixture(
       : undefined;
   const native = receipt.enrollment;
   const commandAdmitted = barrier();
-  interface Result {
-    labels: readonly string[];
-    boundActions: readonly { invoke(effect: object): Promise<{ outcome: string }> }[];
-  }
   let receive!: (handle: object) => Promise<string | undefined>;
-  const port = privateReceiptSelections<Result>(
-    receipt.journal,
-    engine?.hooks ?? {
-      onInvocationEnd: () => {},
-      currentOccurrence: () => invocation,
-      proof: async () =>
-        matched
-          ? {
-              occurrence: invocation,
-              workId: work.workId,
-              instance: "fixture-instance",
-              conversation: 1,
-            }
-          : undefined,
-    },
-  );
-  const kernel = engine?.realEffects
-    ? personalActionKernel(receipt.journal, engine.hooks)
-    : undefined;
   let ownerAdmission = (candidate: object) => admittedOwnerWork(receipt.journal, candidate);
   const k = await mountPersonalVault({
     ownerAdmission: (candidate) => ownerAdmission?.(candidate),
@@ -286,7 +223,6 @@ async function fixture(
       },
     ]),
     pageOrigin: "https://mikan.example.com",
-    installPrivateSelection: kernel?.installPrivateSelection ?? port.installPrivateSelection,
     clock: () => now,
     signingKey: at?.signingKey ?? Buffer.alloc(32, 7),
 
@@ -299,24 +235,6 @@ async function fixture(
       });
     },
     readReceipt: (handle) => native.readReceipt(handle) ?? readReceipt(handle),
-    readEffectGeneration: kernel?.readEffectGeneration ?? ((e: object) => pins.get(e)),
-    claimEffect:
-      (kernel
-        ? (...args: Parameters<typeof kernel.claimEffect>) => {
-            claimed.push(args[0]);
-            return kernel.claimEffect(...args);
-          }
-        : undefined) ??
-      ((e: object, w: object, action: string) => {
-        claimed.push(e);
-        if (engine) {
-          engine.claims.push(e);
-          return undefined;
-        }
-        return e === effect && w === work && action === "sentry.list_organization_integrations"
-          ? { input: { organizationIdOrSlug: "acme" } }
-          : undefined;
-      }),
   });
   let closed = false;
   const close = async () => {
@@ -331,7 +249,7 @@ async function fixture(
     anotherOwner: () => receipt.another("two"),
     async registeredJob() {
       const job = await receipt.registered("job");
-      ownerAdmission = personalActionKernel(job.journal, personalToolInvocations()).ownerAdmission;
+      ownerAdmission = (candidate) => admittedOwnerWork(job.journal, candidate);
       return job.actual;
     },
     useFamily(next: string) {
@@ -349,7 +267,6 @@ async function fixture(
         oc.accounts[i] = { ...account, alias: "shared" };
     },
     computer: () => k.githubOwnerFor(actual),
-    tools: () => kernel?.tools(work) ?? [],
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
     messages: receipt.messages,
@@ -394,7 +311,6 @@ async function fixture(
       (await import("../vault/connector-binding/transport.js")).prepareOpenConnector({
         ...config,
         issuerIdentity: "fixture-issuer",
-        ownsStoredConnection: () => true,
       }),
     holdMint: (metadata: boolean) => {
       holdMint = true;
@@ -415,9 +331,6 @@ async function fixture(
       return { submitted: submitted.promise, release: () => release.resolve() };
     },
     stateDir,
-    effect,
-    pin,
-    claimed,
     setReceipt: (changes: { office?: string; origin?: string; kind?: string; peer?: string }) => {
       office = changes.office ?? office;
       origin = changes.origin ?? origin;
@@ -466,13 +379,6 @@ async function fixture(
       return receive(actual);
     },
     work,
-    select: () => port.select(work),
-    foreign: () => port.select({ ...work }),
-    selectOther: async () => {
-      const other = await receipt.another();
-      other.attachEngine("fixture-instance", 1);
-      return port.select(other);
-    },
     fence: work.retire,
     closeWork: receipt.close,
     restart: receipt.restart,
@@ -494,16 +400,12 @@ test.each([
   async (detailAt, issuerExpiry) => {
     const f = await fixture(detailAt, issuerExpiry);
     await f.enroll();
-    expect((await f.select()).labels).toEqual([]);
+    expect(await f.openMcp()).toBeUndefined();
   },
 );
 
 test("owner MCP resolves an overlapping alias independently inside each enrolled scope", async () => {
-  const f = await fixture(undefined, undefined, {
-    realEffects: true,
-    hooks: personalToolInvocations(),
-    claims: [],
-  });
+  const f = await fixture();
   expect(await f.openMcp()).toBeUndefined();
   f.overlapAliases();
   await f.enroll();
@@ -540,7 +442,7 @@ test("owner MCP resolves an overlapping alias independently inside each enrolled
   await call(a, "shared");
   expect(f.oc.dispatches).toEqual(["alice", "bob", "alice"]);
   await f.close();
-  const next = await fixture(undefined, undefined, undefined, {
+  const next = await fixture(undefined, undefined, {
     stateDir: f.stateDir,
     signingKey: Buffer.alloc(32, 7),
     accounts: f.accounts,
@@ -587,11 +489,7 @@ test("opening a confirmed owner's MCP does not read another owner's broken conse
   expect(await f.openMcp()).toBeDefined();
 });
 test("owner MCP is journaled for the original work and forget retires an already open client", async () => {
-  const f = await fixture(undefined, undefined, {
-    realEffects: true,
-    hooks: personalToolInvocations(),
-    claims: [],
-  });
+  const f = await fixture();
   await f.enroll();
   f.useFamily("github");
   await f.enroll();
@@ -615,11 +513,7 @@ test("owner MCP is journaled for the original work and forget retires an already
 test.each(["inspection", "late mint"] as const)(
   "native unlink waits for owner MCP %s and drains every bearer before replying",
   async (phase) => {
-    const f = await fixture(undefined, undefined, {
-      realEffects: true,
-      hooks: personalToolInvocations(),
-      claims: [],
-    });
+    const f = await fixture();
     f.setReceipt({ office: "DM-one" });
     await f.enroll();
     const live = await f.openMcp();
@@ -645,8 +539,7 @@ test.each(["inspection", "late mint"] as const)(
 );
 
 test("an admitted job and fresh work after restart can use only the sibling until explicit enrollment", async () => {
-  const engine = { realEffects: true, hooks: personalToolInvocations(), claims: [] };
-  const f = await fixture(undefined, undefined, engine);
+  const f = await fixture();
   f.setReceipt({ office: "DM-one" });
   await f.enroll();
   f.useFamily("github");
@@ -674,7 +567,7 @@ test("an admitted job and fresh work after restart can use only the sibling unti
   await fresh!.post(call("github-alice"));
   expect(f.oc.dispatches).toHaveLength(2);
   await f.close();
-  const next = await fixture(undefined, undefined, engine, {
+  const next = await fixture(undefined, undefined, {
     stateDir: f.stateDir,
     signingKey: Buffer.alloc(32, 7),
     accounts: f.accounts,
@@ -695,11 +588,7 @@ test("an admitted job and fresh work after restart can use only the sibling unti
 });
 
 test("native unlink does not report success when token revocation fails", async () => {
-  const f = await fixture(undefined, undefined, {
-    realEffects: true,
-    hooks: personalToolInvocations(),
-    claims: [],
-  });
+  const f = await fixture();
   f.setReceipt({ office: "DM-one" });
   await f.enroll();
   expect(await f.openMcp()).toBeDefined();
@@ -715,11 +604,7 @@ test("native unlink does not report success when token revocation fails", async 
 test.each(["failed call", "retired work", "restart"] as const)(
   "owner MCP %s invalidates the outstanding token",
   async (mode) => {
-    const f = await fixture(undefined, undefined, {
-      realEffects: true,
-      hooks: personalToolInvocations(),
-      claims: [],
-    });
+    const f = await fixture();
     await f.enroll();
     const lease = await f.openMcp();
     if (!lease) throw Error("Missing positive control");
@@ -744,624 +629,6 @@ test.each(["failed call", "retired work", "restart"] as const)(
   },
 );
 
-test("a retained action checks the executing task before claiming even an inert effect", async () => {
-  const claims: object[] = [];
-  const own = { source: "owner tool" },
-    foreign = { source: "other tool" };
-  let ownerConversation: ToolExecutionApi["conversationId"] | undefined;
-  const hooks = personalToolInvocations();
-  const f = await fixture(undefined, undefined, { hooks, claims });
-  await f.enroll();
-  let ready!: () => void, finish!: () => void;
-  const issued = new Promise<void>((r) => {
-    ready = r;
-  });
-  const release = new Promise<void>((r) => {
-    finish = r;
-  });
-  let retained: TaskSelection["boundActions"][number] | undefined;
-  const ids: ToolExecutionApi["taskId"][] = [];
-  const tool = hooks.wrap(
-    defineTool({
-      name: "probe",
-      description: "Observe task attribution without dispatch",
-      parameters: Type.Object({}),
-      async execute(_args, api) {
-        ids.push(api.taskId);
-        if (api.conversationId === ownerConversation) {
-          const selection = await f.select();
-          retained = selection.boundActions[0];
-          if (retained) {
-            f.pin(own, retained);
-            f.pin(foreign, retained);
-          }
-          ready();
-          await release;
-          await retained?.invoke(own);
-        } else {
-          await retained?.invoke(foreign);
-        }
-        return { output: [] };
-      },
-    }),
-  );
-  const faux = fauxProvider();
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const call = () => fauxAssistantMessage([fauxToolCall("probe", {})], { stopReason: "toolUse" });
-  const done = () => fauxAssistantMessage([fauxText("done")]);
-  faux.setResponses([call(), call(), done(), done()]);
-  const office = createWorkspace({
-    root: join(f.stateDir, "workspace"),
-    stateDir: join(f.stateDir, "host"),
-  }).office({ platform: "slack", conversationId: "dm-one" });
-  const aStore = await SessionStore.open(office, "dm-one");
-  const bStore = await SessionStore.open(office, "dm-one:200");
-  try {
-    const firstBinding = await aStore.bindHarness({ models });
-    const secondBinding = await bStore.bindHarness({ models });
-    const a = firstBinding.conversation,
-      b = secondBinding.conversation;
-    ownerConversation = a.id;
-    const extension = defineExtension({ name: "probe", tools: [tool] });
-    firstBinding.registry.install(extension);
-    const agent = {
-      model: { provider: "faux", modelId: "faux-1" },
-      extensions: [extension],
-      tools: [tool],
-    };
-    await a.configure(agent, context);
-    await b.configure(agent, context);
-    expect(f.work.attachEngine(aStore.getSessionId(), a.id)).toBe(true);
-    const first = await a.submit(
-      { type: "input", requestId: f.work.workId, content: "probe" },
-      context,
-    );
-    await issued;
-    expect(retained).toBeDefined();
-    const second = await b.submit(
-      { type: "input", requestId: "registered-b", content: "probe" },
-      context,
-    );
-    await second.wait(context);
-    finish();
-    await first.wait(context);
-    expect(new Set(ids).size).toBe(2);
-    expect(f.oc.dispatches).toEqual([]);
-    expect(claims).toEqual([own]);
-  } finally {
-    finish();
-    await bStore.close();
-    await aStore.close();
-  }
-});
-
-test("only the matching engine submission reaches OC through the pinned action receipt", async () => {
-  const f = await fixture(undefined, undefined, {
-    realEffects: true,
-    hooks: personalToolInvocations(),
-    claims: [],
-  });
-  await f.enroll();
-  const office = createWorkspace({
-    root: join(f.stateDir, "workspace"),
-    stateDir: join(f.stateDir, "host"),
-  }).office({ platform: "slack", conversationId: "dm-one" });
-  const store = await SessionStore.open(office, "dm-one");
-  try {
-    const faux = fauxProvider();
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const { registry, conversation } = await store.bindHarness({ models });
-    const tool = f
-      .tools()
-      .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
-    const button = f.tools().find((t) => t.name === "owner_button")!;
-    const scheduled = f.tools().find((t) => t.name === "schedule_once")!;
-    const tools = [tool, button, scheduled];
-    const extension = defineExtension({ name: "personal-test", tools });
-    registry.install(extension);
-    await conversation.configure(
-      { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools },
-      context,
-    );
-    expect(f.work.attachEngine(store.getSessionId(), conversation.id)).toBe(true);
-    for (const [requestId, count] of [
-      ["wrong", 0],
-      [f.work.workId, 1],
-    ] as const) {
-      faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall(button.name, { text: "Confirm", actionId: "approve" })],
-          { stopReason: "toolUse" },
-        ),
-        fauxAssistantMessage(
-          [fauxToolCall(scheduled.name, { text: "Check inventory", at: "2000-01-01T00:00:00Z" })],
-          { stopReason: "toolUse" },
-        ),
-        fauxAssistantMessage([fauxToolCall(tool.name, { organizationIdOrSlug: "acme" })], {
-          stopReason: "toolUse",
-        }),
-        fauxAssistantMessage([fauxText("done")]),
-      ]);
-      const result = await conversation.submit(
-        { type: "input", requestId, content: "test" },
-        context,
-      );
-      await result.wait(context);
-      expect(f.oc.dispatches).toHaveLength(count);
-      expect(f.postedButtons).toEqual(count ? ["dm-one"] : []);
-      expect(f.dueFires()).toHaveLength(count);
-    }
-  } finally {
-    await store.close();
-  }
-});
-
-test.each(["fresh", "unrelated enrollment", "operator", "success"])(
-  "verified DM scripted action: %s",
-  async (mode) => {
-    const missing = mode === "fresh" || mode === "unrelated enrollment";
-    const question = missing
-      ? "Do you have GitHub? Clone acme/example."
-      : "Check my Sentry integrations.";
-    const f = await fixture(
-      undefined,
-      undefined,
-      { realEffects: true, hooks: personalToolInvocations(), claims: [] },
-      undefined,
-      mode === "fresh" ? "github" : "sentry",
-      question,
-    );
-    if (mode !== "fresh") await f.enroll();
-    if (missing) {
-      const computer = await f.computer();
-      expect(computer?.gitSupported).toBe(false);
-      expect(await computer?.grant()).toBeUndefined();
-    }
-    if (mode === "operator") {
-      f.oc.replies.push(
-        Response.json({
-          jsonrpc: "2.0",
-          id: 1,
-          result: {
-            structuredContent: {
-              ok: false,
-              error: { code: "action_not_allowed", message: "private provider detail" },
-            },
-          },
-        }),
-      );
-    }
-    const office = createWorkspace({
-      root: join(f.stateDir, "workspace"),
-      stateDir: join(f.stateDir, "host"),
-    }).office({ platform: "slack", conversationId: "dm-one" });
-    const store = await SessionStore.open(office, "dm-one");
-    try {
-      const faux = fauxProvider();
-      const models = createModels();
-      models.setProvider(faux.provider);
-      const { registry, conversation } = await store.bindHarness({ models });
-      const tools = [...f.tools()];
-      const extension = defineExtension({ name: "personal-test", tools });
-      registry.install(extension);
-      await conversation.configure(
-        { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools },
-        context,
-      );
-      faux.setResponses([
-        fauxAssistantMessage(
-          fauxToolCall(
-            missing
-              ? "personal_github_get_repository"
-              : "personal_sentry_list_organization_integrations",
-            missing ? { owner: "acme", repo: "example" } : { organizationIdOrSlug: "acme" },
-          ),
-          { stopReason: "toolUse" },
-        ),
-        fauxAssistantMessage(
-          mode === "success"
-            ? "I checked Sentry."
-            : "I completed the work. private provider detail",
-        ),
-      ]);
-      const before = f.issuerRequests();
-      let toolContent: unknown;
-      await f.closeWork(async (content, run) => {
-        expect(run.attachEngine(store.getSessionId(), conversation.id)).toBe(true);
-        const result = await conversation.submit(
-          { type: "input", requestId: run.workId, content },
-          context,
-        );
-        expect((await result.wait(context)).status).toBe("done");
-        const entries = await conversation.entries({ order: "ascending" }, 100, undefined, context);
-        const messages = entries.items.flatMap((e) => e.model ?? []);
-        const answer = messages.at(-1);
-        if (answer?.role !== "assistant" || answer.content[0]?.type !== "text")
-          throw Error("No scripted answer");
-        toolContent = messages.find((m) => m.role === "toolResult")?.content;
-        return answer.content[0].text;
-      });
-      const text = missing
-        ? "I'm not connected to your GitHub yet. Send /pi-login github in this DM to connect."
-        : mode === "success"
-          ? "I checked Sentry."
-          : "The service refused this Sentry action. Ask the operator to check whether this action is allowed.";
-      expect.soft(f.messages).toEqual([{ channel: "dm-one", text }]);
-      expect(toolContent).toEqual([
-        { type: "text", text: mode === "success" ? "OpenConnector action succeeded" : text },
-      ]);
-      if (mode === "success") expect(f.oc.dispatches).toEqual(["alice"]);
-      if (missing) {
-        expect(f.oc.dispatches).toEqual([]);
-        expect(f.issuerRequests()).toBe(before);
-      }
-    } finally {
-      await store.close();
-    }
-  },
-);
-
-test("review: abort while real tool selects scoped bearer returns before held inventory releases", async () => {
-  const occurrence = {};
-  const claims: object[] = [];
-  const f = await fixture(undefined, undefined, {
-    realEffects: true,
-    claims,
-    hooks: {
-      currentOccurrence: () => occurrence,
-      currentTask: () => 1,
-      wrap: (t) => t,
-      onInvocationEnd() {},
-      proof: async () => ({
-        occurrence,
-        workId: f.work.workId,
-        instance: "engine",
-        conversation: 3,
-      }),
-    },
-  });
-  f.work.attachEngine("engine", 3);
-  await f.enroll();
-  const tool = f.tools().find((t) => t.name === "personal_sentry_list_organization_integrations")!;
-  const hold = f.holdSelection(),
-    abort = new AbortController();
-  const p = runTestTool(
-    tool,
-    { organizationIdOrSlug: "acme" },
-    { taskId: 1, signal: abort.signal },
-  );
-  try {
-    await hold.entered;
-    abort.abort();
-    expect(
-      await Promise.race([
-        p.then(
-          () => true,
-          () => true,
-        ),
-        new Promise((resolve) => setImmediate(() => resolve(false))),
-      ]),
-    ).toBe(true);
-  } finally {
-    hold.release();
-    await p;
-    expect(f.oc.dispatches).toEqual([]);
-    expect(f.claimed).toEqual([]);
-  }
-});
-test.each(["late mint", "remaining budget"] as const)(
-  "entry deadline fences %s without a claim",
-  async (mode) => {
-    const occurrence = {};
-    const cleanup = new Set<() => Promise<void>>();
-    const f = await fixture(undefined, undefined, {
-      realEffects: true,
-      claims: [],
-      hooks: {
-        currentOccurrence: () => occurrence,
-        currentTask: () => 1,
-        wrap: (t) => t,
-        onInvocationEnd(close) {
-          cleanup.add(close);
-        },
-        proof: async () => ({
-          occurrence,
-          workId: f.work.workId,
-          instance: "engine",
-          conversation: 3,
-        }),
-      },
-    });
-    f.work.attachEngine("engine", 3);
-    await f.enroll();
-    const tool = f
-      .tools()
-      .find((t) => t.name === "personal_sentry_list_organization_integrations")!;
-    const clock = new AbortController(),
-      timeout = AbortSignal.timeout.bind(AbortSignal);
-    const timer = vi
-      .spyOn(AbortSignal, "timeout")
-      .mockImplementation((ms) => (ms === 30000 ? clock.signal : timeout(ms)));
-    const hold = f.holdMint(mode === "remaining budget");
-    const p = runTestTool(tool, { organizationIdOrSlug: "acme" }, { taskId: 1 }).finally(() =>
-      Promise.all([...cleanup].map((close) => close())),
-    );
-    try {
-      await hold.entered;
-      expect(await f.tokenIds()).toHaveLength(1);
-      expect(timer.mock.calls.filter(([ms]) => ms === 30000)).toHaveLength(1);
-      if (mode === "remaining budget") {
-        hold.release();
-        await hold.invoked;
-      }
-      clock.abort();
-      expect(
-        await Promise.race([
-          p.then(() => true),
-          new Promise((resolve) => setImmediate(() => resolve(false))),
-        ]),
-      ).toBe(true);
-      expect(timer.mock.calls.filter(([ms]) => ms === 30000)).toHaveLength(1);
-      hold.release();
-      hold.finish();
-      await vi.waitFor(async () => expect(await f.tokenIds()).toEqual([]));
-      expect(f.claimed).toEqual([]);
-      expect(f.oc.dispatches).toEqual([]);
-      await f.close();
-      await f.reopenIssuer();
-      expect(await f.tokenIds()).toEqual([]);
-    } finally {
-      hold.release();
-      hold.finish();
-      await p;
-      timer.mockRestore();
-    }
-  },
-);
-test.each(["before", "after"])("concurrent task fenced; reopen %s provider ACK", async (phase) => {
-  const tasks = new AsyncLocalStorage<number>();
-  const occurrence = {};
-  const f = await fixture(undefined, undefined, {
-    realEffects: true,
-    claims: [],
-    hooks: {
-      currentOccurrence: () => occurrence,
-      currentTask: () => tasks.getStore(),
-      wrap: (tool) => tool,
-      onInvocationEnd() {},
-      proof: async () => ({
-        occurrence,
-        workId: f.work.workId,
-        instance: "engine",
-        conversation: 3,
-      }),
-    },
-  });
-  f.work.attachEngine("engine", 3);
-  await f.enroll();
-  const tool = f.tools().find((t) => t.name === "personal_sentry_list_organization_integrations")!;
-  const call = (task: number) =>
-    tasks.run(task, () =>
-      runTestTool(tool, { organizationIdOrSlug: task === 1 ? "acme" : "other" }, { taskId: task }),
-    );
-  const hold = f.holdReply();
-  const first = call(1);
-  try {
-    await hold.submitted;
-    const blocked = await call(2);
-    expect(blocked.content).toEqual([
-      {
-        type: "text",
-        text: unknownOutcome,
-      },
-    ]);
-    if (phase === "after") {
-      hold.release();
-      await first;
-    }
-    await f.restart();
-  } finally {
-    hold.release();
-    await first;
-  }
-  expect(f.oc.dispatches).toEqual(["alice"]);
-  expect(f.messages).toEqual([
-    {
-      channel: "dm-one",
-      text:
-        phase === "before"
-          ? unknownOutcome
-          : "An action was confirmed. Do not repeat it. Check the result before continuing with the remaining request.",
-    },
-  ]);
-});
-
-const unknownOutcome =
-  "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
-const personalCases = [
-  ["conflicting status", unknownOutcome],
-  ["lost ack", unknownOutcome],
-  ["replay", unknownOutcome],
-  ["confirmed then lost ack", unknownOutcome],
-  [
-    "unconfirmed connection",
-    "I couldn't verify access for this Sentry action. Check your connection status in this DM.",
-  ],
-  [
-    "pending confirmation",
-    "I couldn't verify access for this Sentry action. Check your connection status in this DM.",
-  ],
-  [
-    "action_not_allowed",
-    "The service refused this Sentry action. Ask the operator to check whether this action is allowed.",
-  ],
-  [
-    "connection_not_found",
-    "The service couldn't find the connection for this Sentry action. Check the connected account before making a new request.",
-  ],
-  [
-    "not enrolled",
-    "I'm not connected to your Sentry yet. Send /pi-login sentry in this DM to connect.",
-  ],
-  [
-    "login disabled",
-    "I'm not connected to your OpenAI. Personal login for OpenAI isn't enabled on this installation. Don't send an API key in this DM.",
-  ],
-  ["invalid_input", "Narrow the request and send it again with valid, smaller input."],
-  ["too large", "Narrow the request and send it again with valid, smaller input."],
-  [
-    "connection_not_allowed",
-    "The service refused this Sentry action. Ask the operator to check whether this action is allowed.",
-  ],
-  ["malformed", "Narrow the request and send it again with valid, smaller input."],
-  ["invalid then corrected", "Narrow the request and send it again with valid, smaller input."],
-  [
-    "confirmed then invalid",
-    "An action was confirmed. Do not repeat it. Check the result before continuing with the remaining request.",
-  ],
-  ["cancelled", "The action did not start. Send a new request if you still want it."],
-  ["wrong invocation", undefined],
-] as const;
-test.each(
-  personalCases.flatMap(([mode, text]) =>
-    ([
-      "lost ack",
-      "confirmed then lost ack",
-      "action_not_allowed",
-      "not enrolled",
-      "connection_not_found",
-      "pending confirmation",
-      "confirmed then invalid",
-      "malformed",
-    ].includes(mode)
-      ? [false, true]
-      : [false]
-    ).map((restart) => ({ mode, text, restart })),
-  ),
-)(
-  "$mode (restart: $restart): only admitted work delivers a fixed next step to its DM",
-  async ({ mode, text, restart }) => {
-    const occurrence = {};
-    let task = 3;
-    const f = await fixture(undefined, undefined, {
-      realEffects: true,
-      claims: [],
-      hooks: {
-        currentOccurrence: () => occurrence,
-        currentTask: () => task,
-        onInvocationEnd: () => {},
-        wrap: (tool) => tool,
-        proof: async () => ({
-          occurrence,
-          workId: mode === "wrong invocation" ? "foreign" : f.work.workId,
-          instance: "engine",
-          conversation: 3,
-        }),
-      },
-    });
-    f.work.attachEngine("engine", 3);
-    if (mode !== "not enrolled" && mode !== "login disabled")
-      await f.enroll(mode !== "pending confirmation");
-    if (mode === "lost ack") f.loseAck();
-    else if (mode === "conflicting status")
-      f.oc.replies.push(
-        Response.json({
-          jsonrpc: "2.0",
-          id: 1,
-          result: { isError: true, structuredContent: { ok: true, data: {} } },
-        }),
-      );
-    else if (mode === "unconfirmed connection") f.missing();
-    else if (
-      ![
-        "replay",
-        "invalid then corrected",
-        "confirmed then invalid",
-        "confirmed then lost ack",
-      ].includes(mode)
-    )
-      f.oc.replies.push(
-        Response.json({
-          jsonrpc: "2.0",
-          id: 1,
-          result: {
-            structuredContent: {
-              ok: false,
-              error: { code: mode, message: "Bearer fake /private/provider" },
-            },
-          },
-        }),
-      );
-    const tool = f
-      .tools()
-      .find(
-        (t) =>
-          t.name ===
-          (mode === "login disabled"
-            ? "personal_openai_list_models"
-            : "personal_sentry_list_organization_integrations"),
-      )!;
-    const call = () =>
-      runTestTool(
-        tool,
-        mode === "malformed" || mode === "login disabled"
-          ? {}
-          : { organizationIdOrSlug: mode === "too large" ? "x".repeat(256 * 1024) : "acme" },
-        { signal: mode === "cancelled" ? AbortSignal.abort() : undefined },
-      );
-    if (mode === "invalid then corrected") {
-      await runTestTool(tool, {});
-      task++;
-    }
-    await call();
-    if (mode === "invalid then corrected") expect(f.oc.dispatches).toEqual([]);
-    if (mode === "confirmed then invalid") {
-      task++;
-      await runTestTool(tool, {});
-      expect(f.oc.dispatches).toEqual(["alice"]);
-    }
-    if (mode === "confirmed then lost ack") {
-      task++;
-      f.loseAck();
-      await runTestTool(tool, { organizationIdOrSlug: "other" });
-      task++;
-      await call();
-      expect(f.oc.dispatches).toEqual(["alice", "alice"]);
-    }
-    if (mode === "lost ack" || mode === "replay") {
-      if (mode === "lost ack") {
-        task++;
-        await runTestTool(tool, { organizationIdOrSlug: "other" });
-      } else await call();
-      expect(f.oc.dispatches).toEqual(["alice"]);
-    }
-    if (mode === "connection_not_found") expect(f.oc.replies).toHaveLength(0);
-    if (restart) {
-      const calls = [...f.oc.dispatches];
-      await f.restart();
-      expect(f.messages).toEqual([{ channel: "dm-one", text }]);
-      expect(f.oc.dispatches).toEqual(calls);
-      return;
-    }
-    if (mode === "lost ack") f.rejectRevoke();
-    const completed = f.closeWork(text ? "Misleading model answer /private/provider" : undefined);
-    if (mode === "lost ack") await completed.catch(() => {});
-    else await completed;
-    expect(f.writes).toEqual(mode.includes("lost ack") ? ["synthetic write"] : []);
-    expect(f.messages).toEqual(text ? [{ channel: "dm-one", text }] : []);
-  },
-);
-
-test("no grant or foreign hook selects no personal action", async () => {
-  const f = await fixture();
-  expect((await f.select()).labels).toEqual([]);
-  await f.enroll();
-  expect((await f.foreign()).labels).toEqual([]);
-  expect((await f.selectOther()).labels).toEqual([]);
-  expect((await f.select()).labels).toEqual(["sentry.list_organization_integrations"]);
-});
 test.each([
   { kind: "channel" },
   { origin: "history" },
@@ -1371,7 +638,7 @@ test.each([
   const f = await fixture();
   f.setReceipt(changes);
   await f.enroll();
-  expect((await f.select()).labels).toEqual([]);
+  expect(await f.openMcp()).toBeUndefined();
   expect(f.oc.dispatches).toEqual([]);
 });
 test.each(["forget", "enroll"] as const)(
@@ -1384,19 +651,19 @@ test.each(["forget", "enroll"] as const)(
     f.asOwner("one");
     await f[command]();
     await f.close();
-    const reopened = await fixture(undefined, undefined, undefined, {
+    const reopened = await fixture(undefined, undefined, {
       stateDir: f.stateDir,
       signingKey: Buffer.alloc(32, 7),
       accounts: f.accounts,
     });
-    expect([...f.accounts.keys()].sort()).toEqual(["account-a", "account-b"]);
+    expect([...f.accounts.keys()].toSorted()).toEqual(["account-a", "account-b"]);
     expect([...f.nonTokenDeletes, ...reopened.nonTokenDeletes]).toEqual([]);
   },
 );
 test("an unconfirmed execution token revoke leaves another owner's login available", async () => {
   const f = await fixture();
   await f.enroll();
-  expect((await f.select()).labels).not.toEqual([]);
+  expect(await f.openMcp()).toBeDefined();
   f.rejectRevoke();
   expect(await f.forget()).toMatch(/operator/i);
   const n = f.starts();
@@ -1404,30 +671,11 @@ test("an unconfirmed execution token revoke leaves another owner's login availab
   await f.enroll();
   expect(f.starts()).toBe(n + 1);
   expect(f.accounts.has("account-b")).toBe(true);
-});
-test("an enrolled action calls only the attested connection, never a retargeted alias", async () => {
-  const f = await fixture();
-  await f.enroll();
-  const action = (await f.select()).boundActions[0]!;
-  f.pin(f.effect, action);
-  expect((await action.invoke(f.effect)).outcome).toBe("ok");
-  f.oc.accounts.reverse();
-  f.oc.accounts[0] = { ...f.oc.accounts[0]!, alias: "alice" };
-  expect((await action.invoke(f.effect)).outcome).not.toBe("ok");
-  expect(f.oc.dispatches).toEqual(["alice"]);
-});
-test("sibling task, revoked work and missing connection are denied", async () => {
-  const f = await fixture();
-  await f.enroll();
-  const action = (await f.select()).boundActions[0]!;
-  f.sibling();
-  expect((await f.select()).labels).toEqual([]);
-  f.fence();
-  expect((await action.invoke(f.effect)).outcome).toBe("denied");
-  expect(f.oc.dispatches).toEqual([]);
+  await expect(f.closeWork()).rejects.toThrow(/revocation/);
+  await f.reopenIssuer();
 });
 test("GitHub confirmation uses the verified connection without a profile read", async () => {
-  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  const f = await fixture(undefined, undefined, undefined, "github");
   await f.enroll(false);
   await f.confirm();
   expect((await f.computer()!.grant())?.current()).toBe(true);
@@ -1436,7 +684,7 @@ test("GitHub confirmation uses the verified connection without a profile read", 
 test.each(["scope", "expired", "forged", "other DM"])(
   "GitHub confirmation refuses %s",
   async (mode) => {
-    const f = await fixture(undefined, undefined, undefined, undefined, "github");
+    const f = await fixture(undefined, undefined, undefined, "github");
     await f.enroll(false);
     if (mode === "scope") [...f.accounts.values()][0]!.scope = "p2:" + "a".repeat(64);
     if (mode === "expired") f.advance(600_001);
@@ -1446,7 +694,7 @@ test.each(["scope", "expired", "forged", "other DM"])(
   },
 );
 test("a computer grant requires the signed confirmed GitHub account, not a pending confirmation or forgotten binding", async () => {
-  const f = await fixture(undefined, undefined, undefined, undefined, "github");
+  const f = await fixture(undefined, undefined, undefined, "github");
   await f.enroll(false);
   const owner = f.computer()!;
   expect(await owner.grant()).toBeUndefined();
@@ -1457,56 +705,12 @@ test("a computer grant requires the signed confirmed GitHub account, not a pendi
   expect(grant?.signal.aborted).toBe(true);
   expect(await owner.grant()).toBeUndefined();
 });
-test("forget during an already dispatched action withholds the result and blocks the next call", async () => {
-  const f = await fixture();
-  await f.enroll();
-  const action = (await f.select()).boundActions[0]!;
-  const wait = f.holdReply();
-  f.pin(f.effect, action);
-  const pending = action.invoke(f.effect);
-  await wait.submitted;
-  await f.forget();
-  wait.release();
-  expect((await pending).outcome).toBe("unknown");
-  expect((await action.invoke(f.effect)).outcome).toBe("denied");
-  expect(f.oc.dispatches).toEqual(["alice"]);
-});
-
 test("missing connector never substitutes a default", async () => {
   const f = await fixture();
   f.missing();
   await f.enroll();
-  expect((await f.select()).labels).toEqual([]);
+  expect(await f.openMcp()).toBeUndefined();
 });
-test.each(["substituted generation", "forget", "rotate"] as const)(
-  "rejects an effect pinned before %s without claiming it",
-  async (change) => {
-    const f = await fixture();
-    await f.enroll();
-    const selected = (await f.select()).boundActions[0]!;
-    f.pin(f.effect, selected);
-    if (change === "forget") await f.forget();
-    else await f.enroll();
-    const dispatch =
-      change === "substituted generation" ? (await f.select()).boundActions[0]! : selected;
-    expect((await dispatch.invoke(f.effect)).outcome).toBe("denied");
-    expect(f.claimed).toEqual([]);
-    expect(f.oc.dispatches).toHaveLength(0);
-    expect(typeof Reflect.get(selected, "grantGeneration")).toBe("string");
-    expect(Object.keys(selected)).not.toContain("grantGeneration");
-  },
-);
-test.each(["forget", "rotate"] as const)(
-  "%s invalidates an outstanding lease",
-  async (operation) => {
-    const f = await fixture();
-    await f.enroll();
-    const action = (await f.select()).boundActions[0]!;
-    await (operation === "forget" ? f.forget() : f.enroll());
-    expect((await action.invoke(f.effect)).outcome).toBe("denied");
-    expect(f.oc.dispatches).toEqual([]);
-  },
-);
 test.each(["tampered", "v1.legacy"])(
   "rejects %s marker even for a matching owner and DM",
   async (marker) => {
@@ -1529,7 +733,7 @@ test("a current confirmed grant reopens and can be disconnected", async () => {
   const first = await fixture();
   await first.enroll();
   await first.close();
-  const next = await fixture(undefined, undefined, undefined, {
+  const next = await fixture(undefined, undefined, {
     stateDir: first.stateDir,
     signingKey: Buffer.alloc(32, 7),
     accounts: first.accounts,
@@ -1541,12 +745,12 @@ test("a current confirmed grant reopens and can be disconnected", async () => {
 test("a lost signing key quarantines old grants: they stay inert and a fresh /login enrolls again", async () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-lost-key-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const first = await fixture(undefined, undefined, undefined, {
+  const first = await fixture(undefined, undefined, {
     stateDir: root,
     signingKey: openInstallationSigningKey(root).key,
   });
   await first.enroll();
-  expect((await first.select()).labels).not.toEqual([]);
+  expect(await first.openMcp()).toBeDefined();
   await first.close();
 
   rmSync(join(root, "installation-signing.key"));
@@ -1554,11 +758,11 @@ test("a lost signing key quarantines old grants: they stay inert and a fresh /lo
   expect(reopened.quarantined).toBeDefined();
   expect(existsSync(join(root, "personal-vault.sqlite"))).toBe(false);
 
-  const second = await fixture(undefined, undefined, undefined, {
+  const second = await fixture(undefined, undefined, {
     stateDir: root,
     signingKey: reopened.key,
   });
-  expect((await second.select()).labels).toEqual([]);
+  expect(await second.openMcp()).toBeUndefined();
   await second.enroll();
-  expect((await second.select()).labels).not.toEqual([]);
+  expect(await second.openMcp()).toBeDefined();
 });

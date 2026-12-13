@@ -2,11 +2,7 @@ import { expect, test } from "vitest";
 import { randomBytes } from "node:crypto";
 import { connectOwnerMcp } from "../harness/mcp.js";
 import { runTestTool } from "./tool-api.js";
-import {
-  bindOwnerMcp,
-  bindOpenConnector,
-  prepareOpenConnector,
-} from "../vault/connector-binding/transport.js";
+import { bindOwnerMcp, prepareOpenConnector } from "../vault/connector-binding/transport.js";
 import { fixtureJournalFiles } from "./fixtures/open-connector/dispatch.js";
 import { officialIssuer } from "./fixtures/open-connector/official.js";
 import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
@@ -51,28 +47,9 @@ test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
       if (mode === "runtime_token") await expect(prepareOpenConnector(config)).rejects.toThrow();
       else {
         const deployment = await prepareOpenConnector(config);
-        const bind = () =>
-          bindOpenConnector({
-            deployment,
-            currentGrant: () => ({
-              ownerScope: "p2:" + "a".repeat(64),
-              version: "mode-control",
-              connectionIds: ["fixture"],
-              actions: [
-                {
-                  id: "sentry.list_organization_integrations",
-                  connectionId: "fixture",
-                  connectionName: "fixture",
-                },
-              ],
-            }),
-          });
-        if (mode === "oauth") await expect(bind()).rejects.toThrow();
-        else {
-          const handle = await bind();
-          expect(handle).toBeDefined();
-          await handle!.revoke();
-        }
+        const probe = deployment.enrollment("p2:" + "a".repeat(64), "github");
+        if (mode === "oauth") await expect(probe).rejects.toThrow();
+        else await expect(probe).resolves.toContain("oauth2");
         expect([...paths]).toEqual(["/mcp"]);
       }
       const create = await oc.request("/api/runtime-tokens", "POST", {
@@ -130,15 +107,7 @@ test.skipIf(!binary || !ip)(
         const a = await connect("A", scopeA),
           a2 = await connect("A2", scopeA),
           b = await connect("B", scopeB);
-        const stored = (r: typeof a) => ({
-          id: r.id,
-          alias: r.alias,
-          scope: r.scope!,
-          principal: r.providerAccountId,
-          service,
-        });
         const unlinked = await connect("unlinked", scopeA);
-        const signed = [a, a2, b, unlinked].map(stored);
         let runtimeToken = "";
         const config = {
           ...oc,
@@ -152,15 +121,6 @@ test.skipIf(!binary || !ip)(
             return reply;
           },
           journalFiles: fixtureJournalFiles(),
-          ownsStoredConnection: (r: ReturnType<typeof stored>) =>
-            signed.some(
-              (s) =>
-                s.id === r.id &&
-                s.alias === r.alias &&
-                s.scope === r.scope &&
-                s.service === r.service &&
-                s.principal === r.principal,
-            ),
         };
         const deployment = await prepareOpenConnector(config);
         for (const [scope, accounts, foreign] of [
@@ -175,7 +135,7 @@ test.skipIf(!binary || !ip)(
             (apps) => {
               const ids = apps.map((app) => app.id);
               expect(ids).not.toContain(foreign.id);
-              return ids.filter((id) => accounts.some((a) => id === a.id));
+              return ids.filter((id) => accounts.some((account) => id === account.id));
             },
           );
           const client = await connectOwnerMcp(lease!);
@@ -243,18 +203,7 @@ test.skipIf(!binary || !ip)(
             ).status,
           ).toBe(401);
         }
-        const grant = {
-          ownerScope: scopeA,
-          version: "a",
-          connectionIds: [a.id],
-          actions: [{ id: read, connectionId: a.id, connectionName: a.alias }],
-        };
-        const bound = await bindOpenConnector({ deployment, currentGrant: () => grant });
-        expect(bound).toBeDefined();
         const legacy = await connect("legacy");
-        await expect(bound!.execute(read, {})).rejects.toThrow();
-        expect(witness.calls).toEqual([]);
-        await bound!.revoke();
         await expect(
           prepareOpenConnector({ ...oc, journalFiles: fixtureJournalFiles() }),
         ).resolves.toBeDefined();

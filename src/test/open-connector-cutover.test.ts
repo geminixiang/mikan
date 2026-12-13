@@ -47,7 +47,10 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
     writeFileSync(conversationSettingsPath(office), JSON.stringify({ mcpServers: servers }));
     writeFileSync(
       join(stateDir, "settings.json"),
-      JSON.stringify({ llm: { provider: "example", model: "example", thinkingLevel: "off" }, mcpServers: servers }),
+      JSON.stringify({
+        llm: { provider: "example", model: "example", thinkingLevel: "off" },
+        mcpServers: servers,
+      }),
     );
     return { office, workspace, address, token };
   });
@@ -81,7 +84,7 @@ test("manual 1.8 cutover keeps broad credentials out of host MCP and guest mount
   } finally {
     await host.dispose();
   }
-  const plan = pinWorkspaceMounts(workspace, { address, kind: "dm" });
+  const plan = pinWorkspaceMounts(workspace, { address, kind: "direct" });
   try {
     expect(plan.materialize().mounts.some((mount) => contains(mount.source, token))).toBe(false);
   } finally {
