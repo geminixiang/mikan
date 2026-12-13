@@ -263,7 +263,28 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     const current = () => !life.signal.aborted;
     type Forward = Parameters<typeof forwardComputerGithub>[0];
     const forward = (route: Forward["route"]) => (request: Forward["request"]) =>
-      forwardComputerGithub({ deployment, connection, current, request, route });
+      forwardComputerGithub({
+        deployment,
+        connection,
+        current,
+        request,
+        route,
+        verify: async () => {
+          const reply = await fetch(
+            origin + "/v1/connections/by-id/" + encodeURIComponent(connection.id),
+            { headers: { authorization: "Bearer fixture-admin" }, redirect: "error" },
+          );
+          if (!reply.ok) return false;
+          const { data } = (await reply.json()) as { data?: Record<string, unknown> };
+          return (
+            data?.scope === connection.scope &&
+            data.id === connection.id &&
+            data.service === "github" &&
+            data.alias === connection.alias &&
+            data.providerAccountId === connection.principal
+          );
+        },
+      });
     const grant = { current, signal: life.signal, git: forward("git"), api: forward("api") };
     const computer = openGithubComputer({
       instance: user,
