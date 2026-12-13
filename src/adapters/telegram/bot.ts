@@ -1,3 +1,4 @@
+import type { WorkSignal } from "../../runtime/types.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
@@ -28,6 +29,7 @@ import {
   tappedKeyboard,
   tappedSuggestedReplyOf,
   TELEGRAM_TAP_TS_PREFIX,
+  suggestedReplyKeyboard,
 } from "./suggested-replies.js";
 import { createOfficeAddress } from "../../office/index.js";
 import { errorMessage } from "../../unknown-values.js";
@@ -152,6 +154,7 @@ export class TelegramMessagingBot implements MessagingBot {
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
         installation: this.botUserId,
+        messagingInfo: () => this.getMessagingInfo(),
         locateFile: async ({ office, peer, kind, thread, occurrence }) => {
           const chat = await this.client.api.getChat?.(office);
           if (
@@ -204,7 +207,10 @@ export class TelegramMessagingBot implements MessagingBot {
           if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
           return {
             peer: String(chat.id),
-            editPreview: (message, text) => this.editPrivatePreview(chat.id, topic, message, text),
+            signal: (kind, active) =>
+              this.privateWorkSignal(chat.id, topic, occurrence, kind, active),
+            editPreview: (message, text, buttons) =>
+              this.editPrivatePreview(chat.id, topic, message, text, buttons),
             reply: async (text, confirm) => {
               const sent = await this.client.api.sendMessage(chat.id, text, {
                 ...(topic !== undefined ? { message_thread_id: topic } : {}),
@@ -238,15 +244,48 @@ export class TelegramMessagingBot implements MessagingBot {
     log.logInfo(`Telegram bot started as @${this.botUsername ?? this.botUserId}`);
   }
 
+  private async privateWorkSignal(
+    chatId: number,
+    topic: number | undefined,
+    occurrence: string,
+    kind: WorkSignal,
+    active: () => boolean,
+  ) {
+    if (this.stopped || !active()) return;
+    if (kind === "typing")
+      await this.client.api.sendChatAction(
+        chatId,
+        "typing",
+        topic === undefined ? {} : { message_thread_id: topic },
+      );
+    if (kind === "acknowledge")
+      await this.client.api.setMessageReaction(chatId, Number(occurrence), [
+        { type: "emoji", emoji: "🫡" },
+      ]);
+  }
   private async editPrivatePreview(
     channel: number,
     topic: number | undefined,
     message: string,
     text: string,
+    buttons?: readonly string[],
   ) {
     if (this.stopped) throw Error("Telegram stopped");
     try {
-      const edited = await this.client.api.editMessageText(channel, Number(message), text);
+      const keyboard = buttons?.length
+        ? suggestedReplyKeyboard(
+            buttons,
+            topic === undefined
+              ? String(channel)
+              : makeThreadSessionKey(String(channel), `topic-${topic}`),
+          )
+        : undefined;
+      const edited = await this.client.api.editMessageText(
+        channel,
+        Number(message),
+        text,
+        ...withKeyboard(undefined, keyboard),
+      );
       if (
         typeof edited !== "object" ||
         edited.chat.id !== channel ||

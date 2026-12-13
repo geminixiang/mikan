@@ -3,13 +3,9 @@ import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { persistentTopLevelSessionKey } from "../shared.js";
-import { DISCORD_V2_TEXT_LIMIT } from "./components.js";
+import { responseParts } from "../response-parts.js";
 import { formatDiscordMarkdown } from "./format.js";
 import type { DiscordEvent, DiscordResponseBot, DiscordReceiptOffice } from "./types.js";
-
-const MAX_LENGTH = DISCORD_V2_TEXT_LIMIT - 100;
-
-const formatDiscordContinuation = (partNum: number): string => `*(continued ${partNum})*`;
 
 function isDiscordMessageReference(id: string | undefined): id is string {
   return typeof id === "string" && id !== "" && !isEventRunId(id) && !isJobRunId(id);
@@ -36,8 +32,7 @@ export function createDiscordResponder(
 
   const { responder } = createProgressiveRenderer({
     label: "Discord",
-    maxLength: MAX_LENGTH,
-    formatContinuation: formatDiscordContinuation,
+    ...responseParts.discord,
     errorPrefix: "*Error:* ",
     workingIndicator: " ...",
     showsPartialAnswer: true,

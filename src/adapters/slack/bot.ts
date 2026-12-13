@@ -1,3 +1,5 @@
+import { privateSlackStream } from "./private-stream.js";
+import type { WorkSignal } from "../../runtime/types.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import type { NativeEvent } from "../types.js";
 import {
@@ -982,6 +984,54 @@ export class SlackMessagingBot implements MessagingBot {
     if (commit) await commit();
   }
 
+  private bindPrivateStream(channel: string, thread: string, peer: string, installation: string) {
+    return privateSlackStream({
+      channel,
+      thread,
+      peer,
+      installation,
+      current: () => !this.stopped && this.teamId === installation,
+      apiCall: this.webClient.apiCall.bind(this.webClient),
+      reserve: () => this.tryReserveStreamStart(),
+      chunks: chunkStreamText,
+    });
+  }
+  private receiptWeb(): Parameters<typeof listenSlackReceipts>[0]["web"] {
+    return {
+      files: this.uploadApi,
+      auth: this.webClient.auth,
+      users: {
+        info: (args) =>
+          this.webClient.users.info
+            ? this.webClient.users.info(args)
+            : this.statusClient.users.info(args),
+      },
+      conversations: this.webClient.conversations,
+      chat: this.webClient.chat,
+    };
+  }
+  private async privateWorkSignal(
+    channel: string,
+    thread: string | null,
+    occurrence: string,
+    kind: WorkSignal,
+    active: () => boolean,
+  ) {
+    if (!active()) return;
+    if (kind === "acknowledge") {
+      await this.webClient.reactions.add({
+        channel,
+        timestamp: occurrence,
+        name: "saluting_face",
+      });
+    } else if (thread) {
+      await this.statusClient.assistant.threads.setStatus({
+        channel_id: channel,
+        thread_ts: thread,
+        status: kind === "typing" ? "Thinking" : "",
+      });
+    }
+  }
   private async setupEventHandlers(): Promise<void> {
     if (this.#installVisibility) {
       this.#visibility = await slackPublicVisibility(this.webClient, {
@@ -1051,18 +1101,12 @@ export class SlackMessagingBot implements MessagingBot {
       await this.#connectLive(
         await listenSlackReceipts({
           socket: { on },
-          web: {
-            files: this.uploadApi,
-            auth: this.webClient.auth,
-            users: {
-              info: (args) =>
-                this.webClient.users.info
-                  ? this.webClient.users.info(args)
-                  : this.statusClient.users.info(args),
-            },
-            conversations: this.webClient.conversations,
-            chat: this.webClient.chat,
-          },
+          web: this.receiptWeb(),
+          stream: this.bindPrivateStream.bind(this),
+          messagingInfo: () => this.getMessagingInfo(),
+          renderReply: (text, suggestions) =>
+            withSuggestedReplies(renderSlackBlocks(this.resolveMentions(text)), suggestions),
+          workSignal: this.privateWorkSignal.bind(this),
           slash: {
             ordinary: (args) => this.#handleSlashCommand(args),
             claim: this.#claimPersonalSlash,

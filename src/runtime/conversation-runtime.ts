@@ -1,3 +1,4 @@
+import { AdminCommandReply, type PrivateReply } from "./admin-command-reply.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { LegacyFileReconciliation } from "./file-outbox.js";
 import { executeTurnOutput } from "./pi-turn-output.js";
@@ -179,9 +180,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   constructor(
     private readonly options: ConversationRuntimeOptions,
-    mount?: (
-      consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<string | undefined>,
-    ) => void,
+    mount?: (consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<PrivateReply>) => void,
     publicIntake?: MountPublicRun,
   ) {
     publicIntake?.((lookup, claim, bindOffice, failure) =>
@@ -313,35 +312,27 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
-  private liveCommandReply(
-    text: string,
-    actual: ReceiptRun,
-    address: OfficeAddress,
-  ): string | undefined {
+  private liveCommandReply(text: string, actual: ReceiptRun): PrivateReply {
     if (actual.recovered || !actual.current()) return undefined;
     if (matchCommand(text, slashForms("admin"), { stripMention: true })) {
       if (!this.options.portalBaseUrl) return "Admin portal is not configured.";
-      const { token } = this.options.adminTokenStore.create({
-        platform: address.platform,
-        platformUserId: actual.userId,
-        conversationId: address.conversationId,
-      });
-      return this.options.portalBaseUrl + "/admin?token=" + token;
+      return new AdminCommandReply(
+        actual,
+        this.options.portalBaseUrl,
+        this.options.adminTokenStore,
+      );
     }
     return undefined;
   }
 
-  private async consumeLiveReceipt(
-    input: ReceiptInput,
-    actual: ReceiptRun,
-  ): Promise<string | undefined> {
+  private async consumeLiveReceipt(input: ReceiptInput, actual: ReceiptRun): Promise<PrivateReply> {
     const { thread, workId, userId } = actual;
     if (!actual.current() || this.isShuttingDown) return undefined;
     const { address } = actual.officeView();
     const { conversationId } = address;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
     if (!actual.fileInputOnly) {
-      const commandReply = this.liveCommandReply(input.text, actual, address);
+      const commandReply = this.liveCommandReply(input.text, actual);
       if (commandReply !== undefined) return commandReply;
       if (input.text.trim() === "/new" && !actual.recovered)
         return this.#resetAdmitted(actual, sessionKey);
@@ -432,21 +423,31 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       async (emit, finish) => {
         let refused = false;
         let deliveryGuidance: string | undefined;
+        const info = await actual.messagingInfo?.();
+        await actual.signal?.("typing");
         await actual.progress?.("Thinking…");
         await this.executeRunner(
           state,
           message,
           {
+            react: actual.signal
+              ? async (emoji) => {
+                  if (emoji === "saluting_face") await actual.signal?.("acknowledge");
+                }
+              : undefined,
             showsPartialAnswer: !!actual.progress,
             respond: (text) => emit({ kind: "partial", text }),
-            replaceResponse: (text, options) =>
-              (options?.final ? finish : emit)({ kind: "answer", text }),
+            replaceResponse: (text, options) => {
+              if (options?.final && options.suggestions)
+                actual.finalSuggestions?.(text, options.suggestions);
+              return (options?.final ? finish : emit)({ kind: "answer", text });
+            },
             respondDiagnostic: async () => {},
             attachmentRefused: () => {
               refused = true;
             },
           },
-          {
+          info ?? {
             name: message.address.platform,
             formattingGuide: "Plain text",
             channels: [],
@@ -466,6 +467,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             },
           },
         );
+        await actual.signal?.("idle");
         if (deliveryGuidance || refused)
           await finish({
             kind: "answer",

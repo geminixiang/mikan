@@ -707,7 +707,11 @@ function presentToolStarted(event: RunEventOf<"tool_started">, context: FrontPro
   if (event.toolName !== REACT_TOOL) acknowledgeWorkOnce(context);
   runState.answerStreamStarted = false;
   runState.toolProgress.set(event.toolCallId, {
-    label: responder.hostToolLabelsOnly ? event.toolName : event.label,
+    label: responder.hostToolLabelsOnly
+      ? event.toolName === "read"
+        ? "Reading a file"
+        : event.toolName
+      : event.label,
     status: "running",
   });
   queue.enqueue(() => replaceResponseWithToolProgress(responder, runState), "tool progress update");

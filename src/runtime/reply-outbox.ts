@@ -1,3 +1,4 @@
+import type { PrivateStream } from "./types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -21,7 +22,16 @@ interface DestinationLookup extends FileTransport {
     thread: string | null,
     occurrence: string,
   ): Promise<
-    | { peer: string; reply: Reply; editPreview?: (message: string, text: string) => Promise<void> }
+    | {
+        peer: string;
+        reply: Reply;
+        stream?: Pick<PrivateStream, "stop">;
+        editPreview?: (
+          message: string,
+          text: string,
+          suggestions?: readonly string[],
+        ) => Promise<void>;
+      }
     | undefined
   >;
 }
@@ -144,6 +154,10 @@ function acknowledgeReply(db: DatabaseSync, id: string, message?: string) {
       id,
     );
   else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
+  db.prepare(
+    "DELETE FROM private_streams WHERE work IN (SELECT work FROM private_previews WHERE reply=?)",
+  ).run(id);
+  db.prepare("DELETE FROM private_reply_parts WHERE reply=?").run(id);
   db.prepare("DELETE FROM private_previews WHERE reply=?").run(id);
   db.prepare("DELETE FROM replies WHERE id=?").run(id);
 }
@@ -211,8 +225,9 @@ interface StoredReplyOptions {
   live?: Reply;
 }
 async function resolveStoredReply({ native, id, row, retryLater, db, live }: StoredReplyOptions) {
-  const ref = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id)?.message;
-  const preview = typeof ref === "string" ? ref : undefined;
+  const attempt = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id);
+  if (attempt && typeof attempt.message !== "string") return;
+  const preview = typeof attempt?.message === "string" ? attempt.message : undefined;
   if (live && !preview && !id.startsWith("legacy-file:")) return live;
   if (
     !native ||
@@ -231,9 +246,59 @@ async function resolveStoredReply({ native, id, row, retryLater, db, live }: Sto
       retryLater();
       return;
     }
+    const { office, thread, occurrence, peer } = row;
     const edit = dest.editPreview;
     return async (text: string, confirm?: Confirm) => {
-      await edit(preview, text);
+      const stream = db
+        .prepare(
+          "SELECT s.work,s.phase FROM private_streams s JOIN private_previews p ON p.work=s.work WHERE p.reply=?",
+        )
+        .get(id);
+      if (stream && stream.phase !== "closed") {
+        if (
+          !dest.stream ||
+          !db
+            .prepare("UPDATE private_streams SET phase='closing' WHERE work=? AND phase='open'")
+            .run(stream.work!).changes
+        )
+          throw Error("Unconfirmed stream close");
+        await dest.stream.stop(preview);
+        db.prepare("UPDATE private_streams SET phase='closed' WHERE work=?").run(stream.work!);
+      }
+      const parts = db
+        .prepare(
+          "SELECT part,text,intent,message,version,suggestions FROM private_reply_parts WHERE reply=? ORDER BY part",
+        )
+        .all(id);
+      if (parts.some((p) => p.version !== 1)) throw Error("Unknown final presentation version");
+      const buttons: unknown = JSON.parse(String(parts[0]?.suggestions ?? "[]"));
+      if (
+        !Array.isArray(buttons) ||
+        buttons.length > 2 ||
+        !buttons.every((v) => typeof v === "string" && v.length <= 128)
+      )
+        throw Error("Invalid final presentation");
+      await edit(preview, parts.length ? String(parts[0]!.text) : text, buttons);
+      for (const part of parts.slice(1)) {
+        if (typeof part.message === "string") continue;
+        const next = await native.locate(office, thread, occurrence);
+        if (next?.peer !== peer || !next) throw Error("Unavailable continuation destination");
+        if (
+          !db
+            .prepare(
+              "UPDATE private_reply_parts SET intent=1 WHERE reply=? AND part=? AND intent=0",
+            )
+            .run(id, part.part!).changes
+        )
+          throw Error("Unconfirmed continuation; replacement refused");
+        const message = await sendForConfirmation(next.reply, String(part.text), office);
+        if (!message) throw Error("Unconfirmed continuation");
+        db.prepare("UPDATE private_reply_parts SET message=? WHERE reply=? AND part=?").run(
+          message,
+          id,
+          part.part!,
+        );
+      }
       confirm?.({ channel: String(row.office), message: preview });
     };
   }
@@ -259,6 +324,8 @@ export function openReplyOutbox(
   admissions: () => Iterable<{ work: string; target: FileTarget }>,
 ) {
   db.exec(`CREATE TABLE IF NOT EXISTS replies${replyColumns};
+    CREATE TABLE IF NOT EXISTS private_streams(work TEXT PRIMARY KEY,phase TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS private_reply_parts(reply TEXT NOT NULL,part INTEGER NOT NULL,version INTEGER NOT NULL,text TEXT NOT NULL,suggestions TEXT NOT NULL,intent INTEGER NOT NULL DEFAULT 0,message TEXT,PRIMARY KEY(reply,part));
     CREATE TABLE IF NOT EXISTS private_previews(work TEXT PRIMARY KEY, message TEXT, reply TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS legacy_notice_attempts(id TEXT PRIMARY KEY)`);
   let closed = false;

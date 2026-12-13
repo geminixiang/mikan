@@ -6,7 +6,13 @@ import type {
   OfficeAddress,
   PlatformName,
 } from "../office/types.js";
-import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
+import type {
+  MessagingBot,
+  MessagingEventHandler,
+  MessagingInfo,
+  PrivateStream,
+  WorkSignal,
+} from "../runtime/types.js";
 
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
 import type { PublicInput } from "../runtime/types.js";
@@ -61,6 +67,7 @@ export interface NativeDelivery {
   reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
 }
 export interface NativeRecovery {
+  messagingInfo?: () => MessagingInfo;
   locateFile?(target: {
     office: string;
     thread: string | null;
@@ -88,7 +95,13 @@ export interface NativeRecovery {
     | {
         peer: string;
         reply: NativeDelivery["reply"];
-        editPreview?: (message: string, text: string) => Promise<void>;
+        stream?: PrivateStream;
+        signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
+        editPreview?: (
+          message: string,
+          text: string,
+          suggestions?: readonly string[],
+        ) => Promise<void>;
       }
     | undefined
   >;

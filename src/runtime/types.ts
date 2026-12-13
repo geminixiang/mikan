@@ -17,6 +17,7 @@ export interface FileTransport {
   >;
 }
 import type { SlackBlockKitScope } from "../office/scope.js";
+import type { PrivateReply } from "./admin-command-reply.js";
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -30,6 +31,7 @@ export interface ReceiptInput {
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 interface LiveSource<H> {
   recovery?: FileTransport & {
+    messagingInfo?: () => MessagingInfo;
     locate(
       office: string,
       thread: string | null,
@@ -38,7 +40,13 @@ interface LiveSource<H> {
       | {
           peer: string;
           reply(text: string): Promise<void>;
-          editPreview?: (message: string, text: string) => Promise<void>;
+          stream?: PrivateStream;
+          signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
+          editPreview?: (
+            message: string,
+            text: string,
+            suggestions?: readonly string[],
+          ) => Promise<void>;
         }
       | undefined
     >;
@@ -102,7 +110,17 @@ export interface PersonalInvocation extends CurrentEngineInvocation {
   wrap(tool: ToolRegistration): ToolRegistration;
 }
 
+export interface PrivateStream {
+  reserve(): boolean;
+  start(text: string, active: () => boolean): Promise<string>;
+  append(id: string, text: string, active: () => boolean): Promise<void>;
+  stop(id: string): Promise<void>;
+}
+export type WorkSignal = "typing" | "idle" | "acknowledge";
 export interface ReceiptRun {
+  messagingInfo?: () => Promise<MessagingInfo | undefined>;
+  finalSuggestions?: (answer: string, suggestions: readonly string[]) => void;
+  signal?: (kind: WorkSignal) => Promise<void>;
   progress?: (text: string) => Promise<void>;
   attachBytes: Work["attachBytes"];
   readonly chat: Readonly<{
@@ -153,7 +171,7 @@ export interface LiveReceiptOptions<H, C> {
   recoveryFor?(record: BoundHostRecord): { restoreCause(): C };
   installRegisteredTick?(tick: () => void): void;
   queue(commit: () => Promise<void>): void;
-  consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
+  consume(input: ReceiptInput, run: ReceiptRun): Promise<PrivateReply>;
 }
 import type { CompactOutcome, PiTurnExecution, RunEvent } from "../harness/types.js";
 

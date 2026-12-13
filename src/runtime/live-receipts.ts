@@ -1,3 +1,5 @@
+import type { WorkSignal } from "./types.js";
+import type { PrivateReply } from "./admin-command-reply.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { canonicalActionInput } from "./personal-action-input.js";
 import { pinnedActionInputs } from "./pinned-action-inputs.js";
@@ -527,6 +529,7 @@ function livePreview(
   consuming: () => boolean,
 ) {
   let lastPhase: string | undefined;
+  let streamed: string | undefined;
   return !recovered &&
     native &&
     native.platform === owner.platform &&
@@ -534,15 +537,36 @@ function livePreview(
     ["slack", "telegram", "discord"].includes(native.platform)
     ? async (draft: string) => {
         if (typeof draft !== "string" || !consuming() || !work.current()) return;
-        const text = work.previewText(draft);
-        if (!text || text === lastPhase) return;
-        lastPhase = text;
+
         const a = work.anchor;
         try {
           const dest = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
           if (!consuming() || !work.current() || !dest?.editPreview || dest.peer !== owner.user)
             return;
+          const text = work.previewText(draft);
+          if (!text || text === lastPhase) return;
+          lastPhase = text;
           const target = work.previewTarget();
+          const active = () => consuming() && work.current();
+          if (target === null && dest.stream?.reserve()) {
+            const id = await dest.stream.start(text, active);
+            work.confirmPreview(id, true);
+            streamed = text;
+            return;
+          }
+          if (target && streamed !== undefined) {
+            if (!dest.stream) return;
+            const delta = text.startsWith(streamed)
+              ? text.slice(streamed.length)
+              : streamed === "Thinking…"
+                ? "\n" + text
+                : undefined;
+            if (delta) {
+              await dest.stream.append(target, delta, active);
+              streamed = text;
+            }
+            return;
+          }
           if (target === null) {
             const send: (
               text: string,
@@ -559,6 +583,61 @@ function livePreview(
       }
     : undefined;
 }
+function livePresentation(
+  {
+    native,
+    recovered,
+    owner,
+    work,
+  }: Pick<AdmittedReceipt, "native" | "recovered" | "owner" | "work">,
+  consuming: () => boolean,
+) {
+  let pending = Promise.resolve();
+  const active = () => consuming() && work.current();
+  const preview = livePreview({ native, recovered, owner, work }, consuming);
+  return {
+    signal:
+      preview && native
+        ? (kind: WorkSignal) =>
+            (pending = pending
+              .then(async () => {
+                if (!active()) return;
+                const a = work.anchor;
+                const dest = await native.locate(
+                  a.privateOfficeId,
+                  a.replyThreadId,
+                  a.occurrenceId,
+                );
+                if (active() && dest?.peer === owner.user) await dest.signal?.(kind, active);
+              })
+              .catch(() => {}))
+        : undefined,
+    progress: preview
+      ? (draft: string) => (pending = pending.then(() => preview(draft)))
+      : undefined,
+    drain: () => pending,
+  };
+}
+function privateComputerAdmission({
+  native,
+  owner,
+  work,
+}: Pick<AdmittedReceipt, "native" | "owner" | "work">) {
+  return native && native.platform === owner.platform && native.installation === owner.installation
+    ? Object.freeze({
+        person: owner,
+        office: work.anchor.privateOfficeId,
+        verify: async () =>
+          (
+            await native.locate(
+              work.anchor.privateOfficeId,
+              work.anchor.replyThreadId,
+              work.anchor.occurrenceId,
+            )
+          )?.peer === owner.user,
+      })
+    : undefined;
+}
 async function consumeReceipt({
   ownMessage,
   native,
@@ -572,24 +651,27 @@ async function consumeReceipt({
 }: AdmittedReceipt) {
   return work.withOffice(async (scope) => {
     let projection: Projection | undefined;
-    const admission =
-      native && native.platform === owner.platform && native.installation === owner.installation
-        ? Object.freeze({
-            person: owner,
-            office: work.anchor.privateOfficeId,
-            verify: async () =>
-              (
-                await native.locate(
-                  work.anchor.privateOfficeId,
-                  work.anchor.replyThreadId,
-                  work.anchor.occurrenceId,
-                )
-              )?.peer === owner.user,
-          })
-        : undefined;
+    const admission = privateComputerAdmission({ native, owner, work });
     let consuming = true;
+    const presentation = livePresentation({ native, recovered, owner, work }, () => consuming);
     const run: ReceiptRun = Object.freeze({
-      progress: livePreview({ native, recovered, owner, work }, () => consuming),
+      messagingInfo:
+        admission && native?.messagingInfo
+          ? async () => {
+              if (
+                !consuming ||
+                !work.current() ||
+                !(await admission.verify()) ||
+                !consuming ||
+                !work.current()
+              )
+                return;
+              return native.messagingInfo?.();
+            }
+          : undefined,
+      finalSuggestions: work.finalSuggestions,
+      signal: presentation.signal,
+      progress: presentation.progress,
       fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
       chat: scope.chat,
@@ -646,6 +728,7 @@ async function consumeReceipt({
       return await consume(input, run);
     } finally {
       consuming = false;
+      await presentation.drain();
       if (projection) computerAdmissions.delete(projection);
       issued.delete(run);
       await Promise.all([...cleanup].map((fn) => fn()));
@@ -659,13 +742,13 @@ export class InterruptedReceiptExecution extends Error {}
 type ConnectedOutbox = ReturnType<Journal["connectOutbox"]>;
 interface ExecutionDelivery {
   work: Work;
-  execute(): Promise<string | undefined>;
+  execute(): Promise<PrivateReply>;
   outbox: ConnectedOutbox;
   reply?: (text: string) => Promise<void>;
   unconfirmed?: string;
 }
 async function finishExecution({ work, execute, outbox, reply, unconfirmed }: ExecutionDelivery) {
-  let result: string | undefined;
+  let result: PrivateReply;
   try {
     result = await execute();
   } catch (error) {

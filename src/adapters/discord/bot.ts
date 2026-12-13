@@ -184,6 +184,7 @@ export class DiscordMessagingBot implements MessagingBot {
         try {
           if (this.#connect)
             this.#capture = await connectNativeReceipts(this.#connect, {
+              messagingInfo: () => this.getMessagingInfo(),
               platform: "discord",
               installation: this.botUserId,
               locateFile: this.#fileRoute(this.botUserId),
@@ -199,6 +200,20 @@ export class DiscordMessagingBot implements MessagingBot {
                 if (actor.id !== dm.recipientId || actor.bot !== false) return undefined;
                 return {
                   peer: actor.id,
+                  signal: async (kind, active) => {
+                    if (this.stopped || !active()) return;
+                    if (kind === "typing") await dm.sendTyping();
+                    if (kind === "acknowledge") {
+                      const target = await dm.messages.fetch(occurrence);
+                      if (
+                        !this.stopped &&
+                        active() &&
+                        target.id === occurrence &&
+                        target.channelId === channel
+                      )
+                        await target.react("🫡");
+                    }
+                  },
                   editPreview: async (message, text) => {
                     if (this.stopped) throw Error("Discord stopped");
                     const edited = await dm.messages.edit(message, discordTextPayload(text));

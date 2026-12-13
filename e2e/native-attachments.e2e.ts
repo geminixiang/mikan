@@ -7,6 +7,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import type { ConnectNativeSource, NativeSource, PublicConnection } from "../src/adapters/types.js";
 import { createIdentity } from "../src/identity/index.js";
 import { MikanModels } from "../src/harness/models.js";
+import { presentPrivateTool } from "./private-presenter-fixture.js";
 import { buildPromptPayload } from "../src/harness/prompt.js";
 import { publicOfficeSnapshots } from "../src/office/public-snapshots.js";
 import { materializeWorkspace } from "../src/office/projection.js";
@@ -154,11 +155,30 @@ async function readPromptFile({
 for (const platform of ["slack", "telegram", "discord"] as const)
   test.each(
     platform === "slack"
-      ? ["DM", "channel", "blocked channel", "blocked thread", "live DM progress", "safe DM phases"]
-      : ["DM", "channel", "live DM progress"],
+      ? [
+          "DM",
+          "channel",
+          "blocked channel",
+          "blocked thread",
+          "live DM progress",
+          "safe DM phases",
+          "row 22 DM lifecycle",
+          "row 23 DM tool display",
+          "authorized admin reply",
+          "row 24 DM stream",
+          "row 24 ambiguous stream close",
+          "row 25 DM rendering",
+          "row 27 DM continuation",
+        ]
+      : [
+          "DM",
+          "channel",
+          "live DM progress",
+          platform === "telegram" ? "row 32 DM lifecycle" : "row 35 DM lifecycle",
+        ],
   )(`${platform} %s can read its prompt attachment`, async (kind) => {
     const blocked = kind.startsWith("blocked"),
-      thread = kind === "blocked thread" ? "123.0001" : undefined,
+      thread = kind === "blocked thread" || kind.startsWith("row ") ? "123.0001" : undefined,
       posts = vi.fn();
     const phases = kind === "safe DM phases",
       streaming = phases || kind === "live DM progress",
@@ -175,7 +195,11 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         vi.unstubAllEnvs();
       });
     }
-    const dm = kind === "DM" || streaming,
+    const lifecycle = kind.startsWith("row "),
+      effects = vi.fn(),
+      streams = vi.fn();
+    const admin = kind === "authorized admin reply";
+    const dm = kind === "DM" || streaming || lifecycle || admin,
       bytes = dm ? png : csv,
       name = dm ? "chart.png" : "sample.csv";
     const root = mkdtempSync(
@@ -214,9 +238,11 @@ for (const platform of ["slack", "telegram", "discord"] as const)
     execFileSync(manager.engine, ["image", "inspect", image], { stdio: "ignore" });
     let connectLive!: ConnectNativeSource, connectPublic!: PublicConnection;
     let turn: Promise<void> | undefined, witness: Promise<void> | undefined;
+    const services = runtimeServices(stateDir);
     const runtime = createConversationRuntime(
       {
-        ...runtimeServices(stateDir),
+        ...services,
+        portalBaseUrl: "https://example.com",
         models: MikanModels.create({ modelsJsonPath: join(root, "models.json") }),
         runnerFactory: async () => ({
           compact: async () => {
@@ -224,7 +250,20 @@ for (const platform of ["slack", "telegram", "discord"] as const)
           },
           dispose: async () => {},
           syncChatHistory: async () => {},
-          run: async (message, reply) => {
+          run: async (message, reply, info) => {
+            if (lifecycle) {
+              await presentPrivateTool(reply, id);
+              const final = kind.startsWith("row 25")
+                ? `Report for <@alice> in <#${info.channels.find((c) => c.name === "reports")?.id}>`
+                : kind.startsWith("row 27")
+                  ? "Report paragraph.\n".repeat(2800) + "Report ends here"
+                  : "Report ready";
+              await reply.replaceResponse(final, {
+                final: true,
+                suggestions: ["Show details"],
+              });
+              return { stopReason: "stop" };
+            }
             if (streaming) {
               await reply.respondDiagnostic("Bearer private-thinking-canary");
               if (phases) await reply.replaceResponse("Working on the request…");
@@ -284,7 +323,10 @@ for (const platform of ["slack", "telegram", "discord"] as const)
     );
     onTestFinished(() => runtime.shutdown());
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-      if (String(url).endsWith("/assistant.threads.setStatus")) return Response.json({ ok: true });
+      if (String(url).endsWith("/assistant.threads.setStatus")) {
+        effects("typing");
+        return Response.json({ ok: true });
+      }
       expect(String(url).endsWith("/" + name)).toBe(true);
       return new Response(new Uint8Array(bytes));
     });
@@ -297,6 +339,11 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         connectLive,
         connectPublic,
         thread,
+        command: admin ? "/admin" : undefined,
+        rejectButtons: kind.startsWith("row 27"),
+        onEffect: effects,
+        onStream: streams,
+        loseStreamClose: kind.includes("ambiguous stream close"),
         onPost: posts,
         onUpdate: updates,
         receiptReads: journal.slackReceiptReads({
@@ -314,6 +361,19 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       await publicOccurrenceFixture(() => true, snapshots, "TACME").receipt("C-public", "1")();
     await bot.deliver();
     await vi.waitFor(() => expect(turn).toBeDefined());
+    if (admin) {
+      await turn;
+      expect(posts).toHaveBeenCalledOnce();
+      const [{ channel, text }] = posts.mock.calls[0]!;
+      expect(channel).toBe(id);
+      const token = new URL(text).searchParams.get("token");
+      expect(services.adminTokenStore.peek(token ?? "")).toMatchObject({
+        platform: "slack",
+        platformUserId: "U-fixture",
+        conversationId: id,
+      });
+      return;
+    }
     if (streaming) {
       try {
         await vi.waitFor(() =>
@@ -345,6 +405,50 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         ts: platform === "slack" ? "12.1" : "12",
         text: "Report ready. [SECRET:OPENAI_API_KEY]",
       });
+      return;
+    }
+    if (lifecycle) {
+      await turn;
+      const writes = [...posts.mock.calls, ...updates.mock.calls].map(([m]) => m);
+      if (kind.startsWith("row 23")) {
+        const content = JSON.stringify([...writes, ...streams.mock.calls]);
+        expect(content).not.toMatch(/private-reasoning-canary|unvetted-fixture-label/);
+        expect(content).toMatch(/reading a file/i);
+        return;
+      }
+      if (kind.includes("ambiguous stream close")) {
+        expect(effects.mock.calls.flat().filter((v) => v === "chat.stopStream")).toHaveLength(1);
+        expect(posts).not.toHaveBeenCalled();
+        expect(updates).not.toHaveBeenCalled();
+        return;
+      }
+      if (kind.startsWith("row 24")) {
+        for (const method of ["chat.startStream", "chat.appendStream", "chat.stopStream"])
+          expect.soft(effects.mock.calls.flat()).toContain(method);
+        return;
+      }
+      if (kind.startsWith("row 25")) {
+        const payload = JSON.stringify(writes);
+        for (const rendered of ["<@UPEER>", "<#CPUBLIC", "suggested_reply_1", "Show details"])
+          expect.soft(payload).toContain(rendered);
+        return;
+      }
+      if (kind.startsWith("row 27")) {
+        expect.soft(effects.mock.calls.flat()).toContain("button rejection");
+        expect
+          .soft(
+            posts.mock.calls.some(
+              ([m]) => m.thread_ts === thread && m.text?.includes("Report ends here"),
+            ),
+          )
+          .toBe(true);
+        return;
+      }
+      expect.soft(effects.mock.calls.flat()).toContain("typing");
+      expect.soft(effects.mock.calls.flat()).toContain("reaction");
+      if (platform === "telegram")
+        expect(effects.mock.calls.flat()).toContain("suggestion keyboard");
+      if (platform !== "slack") expect(updates.mock.calls.length).toBeGreaterThan(0);
       return;
     }
     if (blocked) await turn?.catch(() => {});

@@ -1,3 +1,5 @@
+import { privateResponseParts } from "../adapters/response-parts.js";
+import { AdminCommandReply, type PrivateReply } from "./admin-command-reply.js";
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { registeredFileDestination } from "./conversation-runtime.js";
 import { incompleteAttachmentNotice } from "./turn-start-error.js";
@@ -328,7 +330,18 @@ function boundReply(
 ) {
   const { db, epoch, isClosed, transaction } = context;
   const work = anchor.workId;
+  let presentation: { answer: string; buttons: string[] } | undefined;
   return {
+    finalSuggestions(answer: string, values: readonly string[]) {
+      if (!current() || !context.disclosePrivateReply) return;
+      presentation = {
+        answer,
+        buttons: values
+          .slice(0, 2)
+          .filter((v) => typeof v === "string" && v.trim() && v.length <= 128 && !/[\r\n]/.test(v))
+          .map((v) => context.disclosePrivateReply!(v, false)),
+      };
+    },
     previewText(text: string) {
       return current() ? context.disclosePrivateReply?.(text, true) : undefined;
     },
@@ -341,15 +354,18 @@ function boundReply(
         ? null
         : undefined;
     },
-    confirmPreview(message: string) {
-      if (current())
+    confirmPreview(message: string, stream = false) {
+      if (current()) {
         db.prepare("UPDATE private_previews SET message=? WHERE work=? AND message IS NULL").run(
           message,
           work,
         );
+        if (stream)
+          db.prepare("INSERT INTO private_streams(work,phase) VALUES(?,'open')").run(work);
+      }
     },
     replyId,
-    settle(text?: string) {
+    settle(text?: PrivateReply) {
       return (
         !isClosed() &&
         transaction(() => {
@@ -366,13 +382,36 @@ function boundReply(
             "UPDATE schedule_fires SET phase='settled' WHERE child=? AND phase='started'",
           ).run(work);
           db.prepare("UPDATE private_previews SET reply=? WHERE work=?").run(replyId, work);
-          if (text !== undefined)
-            enqueueReply(
-              db,
-              replyId,
-              replyDestination(db, anchor),
-              context.disclosePrivateReply ? context.disclosePrivateReply(text, false) : text,
-            );
+          const confirmed = db
+            .prepare("SELECT message FROM private_previews WHERE reply=?")
+            .get(replyId)?.message;
+          const final =
+            text ??
+            (typeof confirmed === "string" ? "This run ended without a final answer." : undefined);
+          if (final !== undefined) {
+            const disclosed =
+              final instanceof AdminCommandReply
+                ? final.forSettlement(work)
+                : context.disclosePrivateReply
+                  ? context.disclosePrivateReply(final, false)
+                  : final;
+            enqueueReply(db, replyId, replyDestination(db, anchor), disclosed);
+            if (typeof confirmed === "string") {
+              const insert = db.prepare(
+                "INSERT INTO private_reply_parts(reply,part,version,text,suggestions) VALUES(?,?,1,?,?)",
+              );
+              privateResponseParts(anchor.platform, disclosed).forEach((part, index) =>
+                insert.run(
+                  replyId,
+                  index,
+                  part,
+                  JSON.stringify(
+                    index === 0 && presentation?.answer === final ? presentation.buttons : [],
+                  ),
+                ),
+              );
+            }
+          }
           return true;
         })
       );
