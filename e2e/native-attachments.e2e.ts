@@ -175,7 +175,9 @@ for (const platform of ["slack", "telegram", "discord"] as const)
           "DM",
           "channel",
           "live DM progress",
-          platform === "telegram" ? "row 32 DM lifecycle" : "row 35 DM lifecycle",
+          ...(platform === "telegram"
+            ? ["channel tool display", "row 32 DM lifecycle"]
+            : ["row 35 DM lifecycle"]),
           "retired DM create",
         ],
   )(`${platform} %s can read its prompt attachment`, async (kind) => {
@@ -311,6 +313,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
                       }
                     }
                   : undefined,
+                channelTools,
               );
               if (kind.startsWith("row 32"))
                 await vi.waitFor(
@@ -491,6 +494,15 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       if (channelTools || kind.startsWith("row 23") || kind.startsWith("row 32")) {
         const content = JSON.stringify([...writes, ...streams.mock.calls]);
         const label = "Inspect report [REDACTED] https://example.com/admin?token=[link]";
+        if (channelTools) {
+          const diagnostic = writes.find((m) => m.text?.includes("Stopped: run budget exceeded"));
+          expect(diagnostic?.channel).toBe(id);
+          expect.soft(diagnostic?.text).toContain(`${label} (read): 6s, failed`);
+          expect
+            .soft(diagnostic?.text)
+            .toContain("Still running when stopped: Review totals [REDACTED] [link] (read)");
+          expect.soft(diagnostic?.text).toContain("Still running when stopped: ls (ls)");
+        }
         expect(content).toContain(`• ${label}`);
         if (!channelTools) {
           for (const expected of [`✓ ${label}`, "• ls", "• Review totals", "Inspecting report"])
@@ -499,6 +511,8 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         for (const hidden of [
           "oct_FIXTURE",
           "mikan_link_a1b2",
+          "mikan_link_b2c3",
+          "oct_RUNNING",
           "fixture-private-argument",
           "fixture-private-result",
         ]) {
@@ -507,7 +521,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         }
         expect(stdout.mock.calls.flat().join("\n")).not.toContain("Inspect report");
         expect(stdout.mock.calls.flat().join("\n")).not.toContain("Review totals");
-        if (platform === "slack") return;
+        if (platform === "slack" || channelTools) return;
       }
       if (kind.includes("ambiguous stream close")) {
         expect(effects.mock.calls.flat().filter((v) => v === "chat.stopStream")).toHaveLength(1);

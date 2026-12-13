@@ -1,3 +1,4 @@
+import { disclosePrivateReply } from "./tools/secret-redaction.js";
 import type { BudgetStopReport, ToolTiming } from "./types.js";
 
 const SLOWEST_STEPS_SHOWN = 3;
@@ -44,5 +45,5 @@ export function formatBudgetStop(report: BudgetStopReport): string {
       `Still running when stopped: ${describeStep(step)}, ${formatDuration(step.durationMs)}`,
     );
   }
-  return lines.join("\n");
+  return disclosePrivateReply(lines.join("\n"), false);
 }

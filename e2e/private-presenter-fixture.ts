@@ -11,6 +11,7 @@ export async function presentPrivateTool(
   responder: TurnResponder,
   conversation: string,
   atMessageEnd?: (completed: boolean) => void,
+  budgetStop = false,
 ) {
   let emit: HarnessEventListener | undefined;
   const session = {
@@ -55,7 +56,8 @@ export async function presentPrivateTool(
       type: "tool_execution_end",
       toolCallId: "read-one",
       toolName: "read",
-      isError: false,
+      isError: budgetStop,
+      durationMs: 6000,
       result: "fixture-private-result",
     });
     await queue.wait();
@@ -65,9 +67,21 @@ export async function presentPrivateTool(
       type: "tool_execution_start",
       toolCallId: "review",
       toolName: "read",
-      args: { label: "Review totals" },
+      args: { label: budgetStop ? "Review totals oct_RUNNING mikan_link_b2c3" : "Review totals" },
     });
     await queue.wait();
+    if (budgetStop) {
+      await emit({
+        type: "budget_exceeded",
+        reason: "call limit",
+        tokens: 100,
+        costUsd: 0,
+        llmCalls: 2,
+        durationMs: 7000,
+      });
+      await queue.wait();
+      return;
+    }
     const complete = fauxAssistantMessage("Inspecting report now");
     if (atMessageEnd) {
       atMessageEnd(false);
