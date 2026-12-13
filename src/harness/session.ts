@@ -135,6 +135,19 @@ function ownerCallIdentity(name: string, args: unknown) {
   );
 }
 
+function ownerDispatchConfirmed(
+  tool: string,
+  result: Awaited<ReturnType<ToolRegistration["execute"]>>,
+) {
+  if ("kind" in result || result.isError) return false;
+  if (tool !== "mcp__owner__execute_action") return true;
+  const envelope = result.structuredOutput;
+  return (
+    isRecord(envelope) &&
+    isRecord(envelope.structuredContent) &&
+    envelope.structuredContent.ok === true
+  );
+}
 function dispatchDigest(tool: string, params: unknown, ownerMcp: boolean) {
   const identity = ownerMcp ? ownerCallIdentity(tool, params) : JSON.stringify([tool, params]);
   return createHash("sha256").update(identity).digest("hex");
@@ -318,6 +331,8 @@ export class MikanAgentSession {
               "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
             );
           const result = await tool.execute(...args);
+          // Leave the durable claim unresolved; deliver the native MCP result unchanged.
+          if (ownerMcp && !ownerDispatchConfirmed(tool.name, result)) return result;
           if (!claim.acknowledge(api.taskId, digest))
             throw new Error("Work retired during tool dispatch");
           return result;

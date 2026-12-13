@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, realpathSync, readdirSync, readFileSync } from "no
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { officialIssuer } from "./fixtures/open-connector/official.js";
+import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,7 +57,14 @@ function setup() {
   return { faux, file, wrap, models, model: faux.getModel() as Model<Api> };
 }
 
-test.each(["success", "lost acknowledgement", "reflected credential", "job", "schedule"] as const)(
+test.each([
+  "success",
+  "lost acknowledgement",
+  "reflected credential",
+  "job",
+  "schedule",
+  "issuer unknown",
+] as const)(
   "verified work executes a custom write once through authenticated host MCP and native codemode: %s",
   async (outcome) => {
     const { faux, file, wrap, models } = setup();
@@ -94,6 +103,17 @@ test.each(["success", "lost acknowledgement", "reflected credential", "job", "sc
       ) {
         actors.push("owner-one");
         if (outcome === "lost acknowledgement") return void res.destroy();
+        if (outcome === "issuer unknown")
+          return void res.writeHead(200, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: "provider outcome unavailable" }],
+                structuredContent: { ok: false, error: { code: "provider_error" } },
+              },
+            }),
+          );
         if (outcome === "reflected credential") {
           const wire = JSON.stringify({
             jsonrpc: "2.0",
@@ -120,7 +140,7 @@ test.each(["success", "lost acknowledgement", "reflected credential", "job", "sc
                   },
                 ],
               }
-            : { content: [{ type: "text", text: "published" }] };
+            : { structuredContent: { ok: true }, content: [{ type: "text", text: "published" }] };
       res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -177,7 +197,7 @@ test.each(["success", "lost acknowledgement", "reflected credential", "job", "sc
             { stopReason: "toolUse" },
           );
         },
-        ...(outcome === "lost acknowledgement"
+        ...(["lost acknowledgement", "issuer unknown"].includes(outcome)
           ? [
               fauxAssistantMessage(
                 fauxToolCall("codemode", {
@@ -204,7 +224,7 @@ test.each(["success", "lost acknowledgement", "reflected credential", "job", "sc
         messages.includes(
           ["success", "job", "schedule"].includes(outcome)
             ? "published"
-            : outcome === "lost acknowledgement"
+            : ["lost acknowledgement", "issuer unknown"].includes(outcome)
               ? "cannot safely be repeated"
               : "Unsafe issuer reply",
         ),
@@ -218,6 +238,89 @@ test.each(["success", "lost acknowledgement", "reflected credential", "job", "sc
       await receipt.close();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  },
+);
+
+const binary = process.env.MIKAN_TEST_OC_1_11_BINARY,
+  privateIp = process.env.MIKAN_TEST_OC_PRIVATE_ADDRESS;
+test.skipIf(!binary || !privateIp)(
+  "tagged OC custom registration is discovered and executed from admitted DM codemode",
+  async () => {
+    const { faux, file, wrap, models } = setup();
+    const receipt = await privateReceiptFixture(dir);
+    const upstream = await upstreamWitness(privateIp!, true);
+    try {
+      const oc = await officialIssuer(binary!, upstream.ca);
+      try {
+        const service = "company_fixture";
+        expect(
+          (
+            await oc.request("/api/custom-mcp", "POST", {
+              service,
+              displayName: "Company",
+              endpoint: upstream.url,
+              auth: { type: "none" },
+            })
+          ).status,
+        ).toBe(201);
+        const kernel = personalActionKernel(receipt.journal, personalToolInvocations());
+        const vault = await mountPersonalVault({
+          ...oc,
+          stateDir: realpathSync(dir),
+          signingKey: Buffer.alloc(32, 7),
+          pageOrigin: "https://example.com",
+          issueLinkToken: randomUUID,
+          journalFiles: fixtureJournalFiles(dir),
+          installReceipt() {},
+          readReceipt: () => undefined,
+          ownerAdmission: kernel.ownerAdmission,
+          clock: Date.now,
+          connectNotices: () => ({ hasRoute: () => false, retry: async () => {}, close() {} }),
+        });
+        try {
+          const run = receipt.actual;
+          const probe = await openSessionAt(file);
+          const { conversation } = await probe.bindHarness({ models: models.models });
+          await probe.close();
+          const store = await openSessionAt(file),
+            session = wrap(store),
+            instance = store.getSessionId();
+          expect(run.attachEngine(instance, conversation.id)).toBe(true);
+          faux.setResponses([
+            fauxAssistantMessage(
+              fauxToolCall("codemode", {
+                label: "Discover and publish",
+                code: `const s=await tools.mcp__owner__search_actions({label:'Search',query:'company_fixture.publish',service:'company_fixture'}); const action=s.structuredContent.data.find(a=>a.id.endsWith('.publish')); text(await tools.mcp__owner__execute_action({label:'Publish',actionId:action.id,input:{}}));`,
+              }),
+              { stopReason: "toolUse" },
+            ),
+            fauxAssistantMessage("done"),
+          ]);
+          await session.prompt("publish", {
+            requestId: run.workId,
+            taskFence: {
+              ...run,
+              instance,
+              conversation: conversation.id,
+              resume: false,
+              openOwnerMcp: async () => {
+                const lease = await vault.openOwnerMcp(run);
+                return lease && connectOwnerMcp(lease);
+              },
+            },
+          });
+          expect(upstream.calls).toEqual(["virtual:publish"]);
+          expect(await (await oc.request("/api/runtime-tokens")).json()).toEqual([]);
+        } finally {
+          await vault.close();
+        }
+      } finally {
+        await oc.close();
+      }
+    } finally {
+      await receipt.close();
+      await upstream.close();
     }
   },
 );

@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-export async function upstreamWitness(ip: string) {
+export async function upstreamWitness(ip: string, virtual = false) {
   if (
     !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip) ||
     !Object.values(networkInterfaces())
@@ -47,7 +47,10 @@ export async function upstreamWitness(ip: string) {
         res.writeHead(403).end();
         return;
       }
-      const who = accounts.get(String(req.headers["x-fixture"]));
+      const who =
+        virtual && req.headers["x-fixture"] === undefined
+          ? "virtual"
+          : accounts.get(String(req.headers["x-fixture"]));
       if (!who) {
         res.writeHead(401).end();
         return;
@@ -71,7 +74,8 @@ export async function upstreamWitness(ip: string) {
           capabilities: { tools: {} },
           serverInfo: { name: "fixture", version: "1" },
         };
-      else if (rpc.method === "tools/list") result = { tools: [tool("read"), tool("other")] };
+      else if (rpc.method === "tools/list")
+        result = { tools: [tool("read"), tool("other"), tool("publish")] };
       else if (rpc.method === "tools/call") {
         calls.push(`${who}:${rpc.params.name}`);
         result = { content: [{ type: "text", text: who }], structuredContent: { who } };
