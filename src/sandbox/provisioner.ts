@@ -107,15 +107,20 @@ export class DockerContainerManager {
 
   projectedJobs(
     projection: Parameters<typeof materializeWorkspace>[0],
-    registration: Pick<Parameters<typeof jobLease>[0], "work" | "currentWork" | "register">,
+    registration: Pick<
+      Parameters<typeof jobLease>[0],
+      "work" | "currentWork" | "register" | "verifyStop"
+    >,
   ) {
+    const engine = this.engine;
+    const run = (args: readonly string[]) => this.execFileImpl(engine, [...args]);
     return jobLease({
       ...registration,
-      engine: (args) => this.run([...args]),
+      engine: run,
       createFromProjection: (command) => {
         const plan = materializeWorkspace(projection);
         const cwd = plan.mounts[0]!.target;
-        return this.run([
+        return run([
           "create",
           "--network",
           "none",

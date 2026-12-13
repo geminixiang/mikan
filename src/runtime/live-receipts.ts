@@ -14,6 +14,7 @@ interface ActiveReceipt {
   work: Work;
   journal: Journal;
   cleanup: Set<() => Promise<void>>;
+  computer: ComputerAdmission | undefined;
   retired: AbortSignal;
 }
 const issued = new WeakMap<object, ActiveReceipt>();
@@ -82,31 +83,40 @@ function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegis
     }),
   ];
 }
+interface RunningJob {
+  finished: Promise<void>;
+  signal(action: "stop", caller: object): Promise<void>;
+}
 export type OpenJobs = (
   projection: ReturnType<ReceiptRun["workspaceProjection"]>,
   registration: {
     work: object;
     currentWork(): Promise<object | undefined>;
     register: Work["registerJob"];
+    verifyStop?(caller: object): Promise<(() => boolean) | undefined>;
   },
-) => { lease: { startJob(command: string): Promise<{ signal(action: "stop"): Promise<void> }> } };
+) => { lease: { startJob(command: string): Promise<RunningJob> } };
+async function verifyWorkInvocation(engine: PersonalInvocation, caller: object) {
+  const receipt = issued.get(caller);
+  const task = engine.currentTask();
+  if (!receipt || task === undefined) return;
+  const proof = await engine.proof();
+  if (!proof || proof.workId !== receipt.work.anchor.workId) return;
+  return () =>
+    issued.get(caller) === receipt &&
+    engine.currentTask() === task &&
+    engine.currentOccurrence() === proof.occurrence &&
+    receipt.work.engineMatches(proof.instance, proof.conversation);
+}
 function registeredWorkTools(
   run: ReceiptRun,
   work: Work,
   engine: PersonalInvocation,
+  handles: Map<string, RunningJob>,
   openJobs?: OpenJobs,
 ): ToolRegistration[] {
-  const handles = new Map<string, { signal(action: "stop"): Promise<void> }>();
   async function currentWork() {
-    const p = await engine.proof();
-    return p &&
-      issued.get(run)?.work === work &&
-      work.current() &&
-      p.occurrence === engine.currentOccurrence() &&
-      p.workId === run.workId &&
-      run.engineMatches(p.instance, p.conversation)
-      ? run
-      : undefined;
+    return (await verifyWorkInvocation(engine, run))?.() ? run : undefined;
   }
   function tool(
     name: string,
@@ -163,16 +173,29 @@ function registeredWorkTools(
             work: run,
             currentWork,
             register: work.registerJob,
+            async verifyStop(caller) {
+              const request = issued.get(caller);
+              if (
+                !request ||
+                request.work.anchor.sessionInstanceId !== work.anchor.sessionInstanceId
+              )
+                return;
+              const current = await verifyWorkInvocation(engine, caller);
+              if (!current?.()) return;
+              if (caller !== run && request.work.registeredInput()) return;
+              return (await request.computer?.verify().catch(() => false)) ? current : undefined;
+            },
           }).lease.startJob(command!),
         );
         const ref = randomBytes(18).toString("base64url");
         handles.set(ref, handle);
+        void handle.finished.then(() => handles.delete(ref));
         return ref;
       }),
       tool("stop_job", ["handle"], async ({ handle }) => {
         const job = handles.get(handle!);
         if (!job) throw new Error("Unknown job handle");
-        await job.signal("stop");
+        await job.signal("stop", run);
         return "Stop requested";
       }),
     );
@@ -206,11 +229,12 @@ export function admittedWorkTools(
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
 ) {
+  const handles = new Map<string, RunningJob>();
   return (run: ReceiptRun) => {
     const admission = issued.get(run);
     if (!admission || admission.journal !== journal || !run.current()) return [];
     return ownerButtonTool(run, engine).concat(
-      registeredWorkTools(run, admission.work, engine, openJobs),
+      registeredWorkTools(run, admission.work, engine, handles, openJobs),
     );
   };
 }
@@ -513,7 +537,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
     });
     const cleanup = new Set<() => Promise<void>>();
     if (!work.anchor.fileInputOnly)
-      issued.set(run, { journal, work, cleanup, retired: retirement.signal });
+      issued.set(run, { journal, work, cleanup, computer: admission, retired: retirement.signal });
     try {
       return await consume(input, run);
     } finally {

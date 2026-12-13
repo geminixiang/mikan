@@ -211,6 +211,9 @@ test("admitted channel launches once on its credentialless projection and delive
       await expect(runTestTool(tool, { command: "echo hello" })).rejects.toThrow();
       expect(engine).not.toHaveBeenCalled();
       work = context.message.requestId!;
+      expect(tool.name).toBe("start_job");
+      await expect(runTestTool(tool, { handle: "a".repeat(24) })).rejects.toThrow();
+      expect(engine).not.toHaveBeenCalled();
       await runTestTool(tool, { command: "echo hello" });
       await expect(runTestTool(tool, { command: "echo again" })).rejects.toThrow();
       expect(reply).not.toHaveBeenCalled();

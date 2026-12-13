@@ -16,7 +16,14 @@ import { connectOfficeRecords } from "../../office/scope.js";
 import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
-export async function privateReceiptFixture(dir: string, text = "probe") {
+export async function privateReceiptFixture(
+  dir: string,
+  text = "probe",
+  {
+    firstSequence = 0,
+    peer = (channel: string) => (channel.toLowerCase() === "dm-two" ? "two" : "one"),
+  } = {},
+) {
   const journal = startTurnJournal(
     join(dir, "receipt.sqlite"),
     connectOfficeRecords,
@@ -64,7 +71,7 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
           channel: {
             id: channel,
             is_im: true,
-            user: channel.toLowerCase() === "dm-two" ? "two" : "one",
+            user: peer(channel),
           },
         }),
       },
@@ -110,7 +117,7 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
     },
   });
   const executing: Promise<void>[] = [];
-  let sequence = 0;
+  let sequence = firstSequence;
   async function another(user: "one" | "two" = "one") {
     await deliver({
       ack: async () => {},
@@ -179,7 +186,7 @@ export async function privateReceiptFixture(dir: string, text = "probe") {
           const job = registration.register(command);
           if (!job) throw Error("Job not registered");
           job.complete({ status: "exited", exitCode: 0 });
-          return { async signal() {} };
+          return { finished: Promise.resolve(), async signal() {} };
         },
       },
     }));
