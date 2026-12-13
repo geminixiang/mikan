@@ -7,7 +7,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 <CardGrid>
   <Card title="Login and credentials" icon="lock">
-    `/login`: List personal services in your DM.
+    `/login`: Show how to link a personal account in your DM.
   </Card>
   <Card title="Sessions" icon="open-book">
     `session` opens the current session viewer; `/new` resets the current DM session while retaining
@@ -22,7 +22,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 | Command                                            | Purpose and scope                                                                                                                                         |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/login` / `/pi-login`                             | List personal services in your DM.                                                                                                                        |
+| `/login` / `/pi-login`                             | Show how to link a personal account in your DM.                                                                                                           |
 | `session` / `/session` / `/pi-session`             | Open the current session viewer. DM only.                                                                                                                 |
 | `/desktop` / `/pi-desktop`                         | Open a 24-hour private link to this conversation's desktop: watch or use the sandbox's desktop and open a terminal. Needs `oci:*`.                        |
 | `/new` / `/pi-new`                                 | Reset the current session. DM only.                                                                                                                       |
@@ -48,7 +48,7 @@ Public workspaces are shared as read-only snapshots at the start of work. Privat
 
 ## Credential commands
 
-In your DM, use `/login` to list services, `/login <service>` to link one, or `/login forget <service>` to unlink it. If personal accounts are unavailable, `/login` says so. See [Personal accounts](/sandbox/vault/).
+In your DM, use `/login` for instructions, `/login <service>` to link an account or `/login forget <service>` to disconnect. Slack uses `/pi-login`. If OpenConnector is not configured, the bot says personal accounts are not enabled here. See [Personal accounts](/sandbox/vault/).
 
 ## Web portals
 

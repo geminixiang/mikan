@@ -111,7 +111,7 @@ Configure credential-free [Model Context Protocol](https://modelcontextprotocol.
 
 Do not put credentials anywhere in an operator MCP entry. mikan refuses structured credential fields or recognizable token shapes, including in environment values, command arguments (`argv`), and URL paths. Such entries stay stored but disconnected. Passing this check does not make an entry safe to store. Legacy per-conversation entries are disconnected even when credential-free.
 
-For per-person access, set `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, and `LINK_URL` on the host and have users link their accounts with `/login` in their DMs. Linked tokens are not written to sandbox files or passed in sandbox environment variables. See [Personal accounts](/sandbox/vault/).
+OpenConnector is optional. Leave both OpenConnector variables unset for a basic installation. To enable personal accounts, set `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN` and `LINK_URL` on the host. See [Personal accounts](/sandbox/vault/) for OAuth setup and DM commands.
 
 ## Platform credentials
 

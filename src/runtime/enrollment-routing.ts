@@ -1,7 +1,6 @@
 import { vaultCommandReceipts } from "./vault-command-receipts.js";
 
-const UNAVAILABLE =
-  "Personal accounts are unavailable. Ask the installation operator to verify the issuer before trying /login again.";
+const UNAVAILABLE = "Personal accounts are unavailable. Ask the operator to check OpenConnector.";
 const USAGE =
   "Send `/login <service>` here to connect your own account, or `/login forget <service>` to stop using it.";
 
@@ -20,7 +19,7 @@ export function enrollmentRouting<H extends object, C>(source: CommandSource<H, 
     },
   });
   const unavailable = () => receipts.installReceipt(async () => UNAVAILABLE);
-  unavailable();
+  receipts.installReceipt(async () => "Personal accounts are not enabled here.");
   return Object.freeze({
     route: (actual: H) => (receive ? receive(actual) : Promise.resolve()),
     unavailable,

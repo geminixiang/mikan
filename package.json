@@ -22,8 +22,6 @@
   "files": [
     "dist",
     "docs/testing/unattributed-connection.md",
-    "docs/testing/issuer-startup.md",
-    "scripts/with-issuer-observation.sh",
     "CHANGELOG.md"
   ],
   "type": "module",
@@ -126,8 +124,8 @@
       "openssl"
     ],
     "entry": [
+      "e2e/telegram-login.mjs",
       "src/main.ts!",
-      "src/infrastructure/pin-issuer.ts!",
       "src/observability/instrument.ts!"
     ],
     "ignore": [

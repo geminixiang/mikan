@@ -17,7 +17,6 @@ import {
   rawAction,
 } from "./fixtures/open-connector/dispatch.js";
 
-import { issuerRefusal, issuerReadinessRecorder } from "../cli/doctor.js";
 const publicProof = { current: () => true, verify: async () => true };
 const alice: ConnectorGrant = {
   ownerScope: "p2:" + "a".repeat(64),
@@ -64,7 +63,7 @@ test.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test("HTTP inventory refusal never claims the issuer is dirty", async () => {
+test("HTTP inventory refusal does not expose provider details", async () => {
   const oc = openConnectorFixture();
   const config = {
     issuerIdentity: "fixture",
@@ -76,14 +75,11 @@ test("HTTP inventory refusal never claims the issuer is dirty", async () => {
         ? new Response("private provider detail", { status: 503 })
         : oc.fetch(u, i),
   };
-  try {
-    await prepareOpenConnector(config);
-    throw Error("unexpected successful preparation");
-  } catch (error) {
-    expect(issuerRefusal(error)).toBe("inventoryUnavailable");
-  }
+  await expect(prepareOpenConnector(config)).rejects.toThrow(
+    /^OpenConnector token inventory failed \(HTTP 503\)$/,
+  );
 });
-test("a throwing stopped diagnostic cannot strand an outstanding scoped lease", async () => {
+test("revoking a scoped lease removes its token", async () => {
   const { options, oc } = await setup();
   const handle = (await bindOpenConnector({ ...options, currentGrant: () => alice }))!;
   const inventory = async () =>
@@ -93,14 +89,8 @@ test("a throwing stopped diagnostic cannot strand an outstanding scoped lease", 
       })
     ).json();
   expect(await inventory()).toHaveLength(1);
-  const record = issuerReadinessRecorder(() => {
-    throw Error("private filesystem detail");
-  });
-  const { message: result } = record("stopped");
   await handle.revoke();
   expect(await inventory()).toEqual([]);
-  expect(result).toMatch(/could not persist/i);
-  expect(result).not.toContain("private filesystem detail");
 });
 test("do not publish a selection or leave a mint when pinned metadata is unavailable", async () => {
   const { options, fetch, oc } = await setup();

@@ -13,6 +13,10 @@ change in a minor release.
 
 ## [2.0.0]
 
+### Beta notes
+
+- Fresh installs and upgrades from 1.8 are supported; if you tried a 2.0 beta, re-link your accounts in your DM.
+
 ### Breaking changes
 
 - Remove all pre-2.0 state migrations. Run `mikan migrate` on 1.8.x against the state and workspace you will use in 2.0. Startup refuses incomplete migration records. Follow the [manual upgrade guide](src/content/docs/upgrade-2.0.0.md) before starting 2.0.

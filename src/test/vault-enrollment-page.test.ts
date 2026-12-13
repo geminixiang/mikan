@@ -689,7 +689,7 @@ test.each([
       ),
     });
     expect(await f.commandReply()).toBe(
-      `${label} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/issuer-startup/#configure-a-provider-oauth-app`,
+      `${label} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`,
     );
     expect(f.linked()).toBe(0);
     expect(f.notices).toEqual([]);

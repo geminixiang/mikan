@@ -63,8 +63,8 @@ import { useJevModels } from "./harness/jev.js";
 import { defaultModelsJsonPath, MikanModels } from "./harness/models.js";
 import { RunEventHub } from "./harness/run-events.js";
 import { readEnv } from "./env-manifest.js";
-import { atomicWritePrivateFile, ensureDirExists } from "./file-guards.js";
-import { doctor, issuerReadinessRecorder, issuerRefusal } from "./cli/doctor.js";
+import { ensureDirExists } from "./file-guards.js";
+import { doctor } from "./cli/doctor.js";
 import { packageVersion } from "./package-version.js";
 import { SandboxError } from "./sandbox/utils.js";
 import { validateSandbox } from "./sandbox/registry.js";
@@ -90,7 +90,6 @@ import { personalActionKernel, verifiedComputerAdmission } from "./runtime/live-
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
-import { launcherObservation, verifyIssuerPin } from "./infrastructure/issuer-pin.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
@@ -136,6 +135,8 @@ const TELEGRAM_BOT_TOKEN = readEnv("TELEGRAM_BOT_TOKEN");
 const DISCORD_BOT_TOKEN = readEnv("DISCORD_BOT_TOKEN");
 const GITHUB_AGENT_TOKEN = readEnv("GITHUB_AGENT_TOKEN");
 const GITHUB_WEBHOOK_SECRET = readEnv("GITHUB_WEBHOOK_SECRET");
+const OPENCONNECTOR_ENDPOINT = readEnv("OPENCONNECTOR_ENDPOINT");
+const OPENCONNECTOR_ADMIN_TOKEN = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
 const LINK_BASE_URL = resolveLinkBaseUrl();
 const LINK_PORT_RAW = readEnv("LINK_PORT");
 const LINK_PORT = LINK_PORT_RAW ? parseInt(LINK_PORT_RAW, 10) : LINK_BASE_URL ? 8181 : undefined;
@@ -519,14 +520,25 @@ function githubComputerLeaf(root: string) {
     owned.close();
   }
 }
+function githubEgress() {
+  if (!OPENCONNECTOR_ENDPOINT || !OPENCONNECTOR_ADMIN_TOKEN || !portalBaseUrl()) return;
+  try {
+    return configuredGithubEgress(
+      githubComputerLeaf(join(stateDir, "github-egress")),
+      (projection) => personalVault?.githubOwnerFor(projection),
+    );
+  } catch {
+    log.logWarning(
+      "GitHub sandbox access is unavailable. Check the certificate and key in github-egress.",
+    );
+    return undefined;
+  }
+}
 const provisioner = new DockerContainerManager(sandbox.image, {
   limits: sandboxLimits,
   workspaceRoot: workspace.root,
   networkPool: readEnv("SANDBOX_NETWORK_POOL"),
-  githubEgress: configuredGithubEgress(
-    githubComputerLeaf(join(stateDir, "github-egress")),
-    (projection) => personalVault?.githubOwnerFor(projection),
-  ),
+  githubEgress: githubEgress(),
 });
 void provisioner.prepareImage();
 
@@ -692,13 +704,6 @@ const personalSelections = personalActionKernel(
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
-const recordIssuerReadiness = issuerReadinessRecorder((record) =>
-  atomicWritePrivateFile(join(stateDir, "issuer-readiness.json"), record),
-);
-function reportIssuerStatus(status: "configured" | "verified" | "stopped") {
-  const { persisted, message } = recordIssuerReadiness(status);
-  if (!persisted) log.logWarning(message);
-}
 const PERSONAL_VAULT_POLL_MS = 5_000;
 
 function signingKey(root: string): Uint8Array {
@@ -713,21 +718,19 @@ function signingKey(root: string): Uint8Array {
 }
 
 async function startPersonalVault(): Promise<void> {
-  const endpoint = readEnv("OPENCONNECTOR_ENDPOINT");
-  const adminToken = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
+  if (!OPENCONNECTOR_ENDPOINT && !OPENCONNECTOR_ADMIN_TOKEN) return;
   const pageOrigin = portalBaseUrl();
-  if (!endpoint || !adminToken || !pageOrigin) {
-    log.logWarning(recordIssuerReadiness("configuration").message);
+  if (!OPENCONNECTOR_ENDPOINT || !OPENCONNECTOR_ADMIN_TOKEN || !pageOrigin) {
+    enrollment.unavailable();
+    log.logWarning(
+      "Personal accounts are unavailable. Set OPENCONNECTOR_ENDPOINT, OPENCONNECTOR_ADMIN_TOKEN and LINK_URL, or unset both OpenConnector variables.",
+    );
     return;
   }
   try {
-    reportIssuerStatus("configured");
+    const endpoint = new URL(OPENCONNECTOR_ENDPOINT).href;
     const root = join(realpathSync(stateDir), "personal-vault");
-    const issuerIdentity = verifyIssuerPin(
-      root,
-      endpoint,
-      launcherObservation(readEnv("OPENCONNECTOR_PREFLIGHT_FD")),
-    );
+    mkdirSync(root, { recursive: true, mode: 0o700 });
     personalVaultFiles = bindOwnedFiles(root, [
       {
         ref: "public-mint-intents.json",
@@ -741,11 +744,11 @@ async function startPersonalVault(): Promise<void> {
       },
     ]);
     personalVault = await mountPersonalVault({
-      issuerIdentity,
+      issuerIdentity: endpoint,
       computerAdmission: (projection) => verifiedComputerAdmission(journal, projection),
       issueLinkToken: hostLinks.issue,
       endpoint,
-      adminToken,
+      adminToken: OPENCONNECTOR_ADMIN_TOKEN,
       stateDir: root,
       journalFiles: personalVaultFiles.files,
       publicJournalFiles: personalVaultFiles.files,
@@ -760,12 +763,6 @@ async function startPersonalVault(): Promise<void> {
       readEffectGeneration: personalSelections.readEffectGeneration,
       claimEffect: personalSelections.claimEffect,
     });
-    reportIssuerStatus("verified");
-    personalVault.fence.addEventListener(
-      "abort",
-      () => log.logWarning(recordIssuerReadiness("fenced").message),
-      { once: true },
-    );
     personalVaultPoll = setInterval(() => {
       void personalVault
         ?.poll()
@@ -774,21 +771,20 @@ async function startPersonalVault(): Promise<void> {
         );
     }, PERSONAL_VAULT_POLL_MS);
     personalVaultPoll.unref();
-  } catch (error) {
+  } catch {
     enrollment.unavailable();
     personalVaultFiles?.close();
     personalVaultFiles = undefined;
-    log.logWarning(recordIssuerReadiness(issuerRefusal(error)).message);
+    log.logWarning(
+      "Personal accounts are unavailable. Check the OpenConnector /mcp endpoint, admin access, LINK_URL and private vault permissions.",
+    );
   }
 }
 
 async function closePersonalVault(): Promise<void> {
   if (personalVaultPoll) clearInterval(personalVaultPoll);
   enrollment.unavailable();
-  if (personalVault) {
-    await personalVault.close();
-    reportIssuerStatus("stopped");
-  }
+  if (personalVault) await personalVault.close();
   personalVault = undefined;
   personalVaultFiles?.close();
   personalVaultFiles = undefined;

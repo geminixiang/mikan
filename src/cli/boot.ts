@@ -72,7 +72,7 @@ export function helpText(): string {
     bootCommand().helpInformation() +
     `
 Commands:
-  mikan doctor               Show the last issuer verification and blocked offices.
+  mikan doctor               Show blocked offices from the local run journal.
   mikan office list          List office keys with their platform and conversation id.
   mikan env                  Show environment-variable inventory.
   mikan slack token          Store a Slack configuration token; mikan then keeps the Slack app configured.

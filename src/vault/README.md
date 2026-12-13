@@ -4,7 +4,7 @@ Block: **Vault**. Ownership, contracts, and allowed consumers are in [docs/archi
 
 ## Local use
 
-- `personal-kernel.ts`: `mountPersonalVault`, the personal enrollment, grant store and OpenConnector selection; main mounts it once with a private 0700 root.
+- `personal-kernel.ts`: main mounts `mountPersonalVault` only when OpenConnector and an enrollment URL are configured. Without them, chat and local work still run.
 - C5: at selection, copy `boundAction.grantGeneration` directly to the host-only effect receipt, before dispatch. It is an opaque string, deliberately omitted by object spread and JSON serialization of the action. `readEffectGeneration(effect)` must synchronously read the **previously persisted** value for that exact Run-issued effect. Never populate it from the `claimEffect` version argument, from current selection, or from tool input. Vault checks it before allowing a claim; main leaves both Run operations disabled until C5 is wired.
 - `signing-key.ts`: `openInstallationSigningKey`, the installation's 32-byte signing key, created once in that root.
 - `personal-catalog.ts`, `enrollment-pages.ts`, `enrollment-notices.ts`, `connection-intents.ts`, `connector-binding*`: the kernel's catalog, single-use pages, DM notices, enrollment intents and broker.

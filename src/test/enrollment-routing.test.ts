@@ -1,8 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { enrollmentRouting } from "../runtime/enrollment-routing.js";
 
-const UNAVAILABLE =
-  "Personal accounts are unavailable. Ask the installation operator to verify the issuer before trying /login again.";
+const UNAVAILABLE = "Personal accounts are unavailable. Ask the operator to check OpenConnector.";
 
 function verifiedSource(overrides: { kind?: string; origin?: string } = {}) {
   const reply = vi.fn(async (_text: string) => {});
@@ -41,13 +40,13 @@ function verifiedSource(overrides: { kind?: string; origin?: string } = {}) {
 
 describe("every /login answer goes through the reviewed receipt router", () => {
   test.each(["enroll", "forget", "usage"] as const)(
-    "while the vault is unavailable, %s gets exactly the unavailable reply",
+    "without OpenConnector, %s explains that accounts are disabled",
     async (command) => {
       const source = verifiedSource();
 
       await source.send(command);
 
-      expect(source.reply.mock.calls).toEqual([[UNAVAILABLE]]);
+      expect(source.reply.mock.calls).toEqual([["Personal accounts are not enabled here."]]);
     },
   );
 

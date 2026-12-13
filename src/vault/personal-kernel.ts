@@ -138,7 +138,7 @@ function officeKey(scope: Scope | undefined) {
   ]);
 }
 const issuerInterrupted =
-  "Login is not ready. Ask the installation operator to verify the issuer before trying /login again. Do not retry a write.";
+  "Login is not ready. Ask the operator to check OpenConnector before trying /login again. Do not retry a write.";
 const empty = Object.freeze({ labels: Object.freeze([]), boundActions: Object.freeze([]) });
 type ConnectorRetire = Awaited<ReturnType<typeof prepareOpenConnector>>["retire"];
 interface FamilyLookup {
@@ -529,7 +529,7 @@ async function issuePage(
         : family.service === "sentry"
           ? "Sentry"
           : (family.label ?? family.service);
-    return `${service} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/issuer-startup/#configure-a-provider-oauth-app`;
+    return `${service} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`;
   }
   return kernel.pages.issue({
     expiresAt,

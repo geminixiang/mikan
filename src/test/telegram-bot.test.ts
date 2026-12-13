@@ -803,7 +803,7 @@ describe("TelegramMessagingBot startup", () => {
     await startBot(makeHandler(), workspace, { setMyCommands });
 
     expect(setMyCommands).toHaveBeenCalledWith([
-      { command: "login", description: "Store credentials in your private vault" },
+      { command: "login", description: "Manage optional personal accounts in your DM" },
       { command: "session", description: "Open the current session in the web viewer" },
       {
         command: "desktop",

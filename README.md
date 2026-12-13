@@ -53,6 +53,8 @@ pm2 start ~/.mikan/ecosystem.config.cjs && pm2 save
 
 That's it: `@mention` the bot in a channel or send it a DM. mikan pulls the sandbox image when it starts, and pulls the matching image again after each upgrade; the recommended image is about 900 MB, so the first start takes a few minutes. Run `pm2 startup` once if mikan should start on boot.
 
+OpenConnector is optional. Chat, workspace files and reminders work without it. To link accounts in DMs, see [Personal accounts](src/content/docs/sandbox/vault.md).
+
 Everything lives in `~/.mikan`: `settings.json` for behavior (model, sandbox limits, reply modes), `mikan.env` for secrets and platform tokens, and `ecosystem.config.cjs` for process supervision. To add another platform later, put its tokens in `mikan.env` and run `pm2 reload ~/.mikan/ecosystem.config.cjs` so pm2 rereads the file; `mikan env` lists every variable mikan reads.
 
 For 2.0, run `mikan migrate` on 1.8.x before upgrading. Follow the [2.0 upgrade guide](src/content/docs/upgrade-2.0.0.md) before installing or starting 2.0.
