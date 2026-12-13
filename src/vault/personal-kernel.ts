@@ -150,12 +150,12 @@ function grantStore(options: Options) {
     notices: enrollmentNotices(
       db,
       () => !closed && current(),
-      (version) => {
+      (version, phase) => {
         const g = db.prepare("SELECT scope,family FROM generations WHERE version=?").get(version);
         return (
           typeof g?.scope === "string" &&
           typeof g.family === "string" &&
-          row(g.scope, g.family, "confirmed")?.version === version
+          row(g.scope, g.family, phase)?.version === version
         );
       },
     ),
@@ -505,15 +505,45 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     occurrence: receipt.occurrence,
   });
 }
+function finishConsent(
+  kernel: Kernel,
+  version: string,
+  destination: NoticeDestination,
+  text: string,
+) {
+  const { store } = kernel;
+  store.db.exec("BEGIN IMMEDIATE");
+  try {
+    store.notices.enqueue(`ended:${version}`, destination, text);
+    store.consents.forget(version);
+    store.db.exec("COMMIT");
+  } catch (error) {
+    store.db.exec("ROLLBACK");
+    throw error;
+  }
+  kernel.notices.delete(version);
+}
+function expiredLogin(destination: NoticeDestination, family: string) {
+  const login = destination.platform === "slack" ? "/pi-login" : "/login";
+  return `Login expired. Start ${login} ${family} in this DM for a fresh link.`;
+}
 async function recoverConsents(kernel: Kernel, reopening: boolean) {
   const { store, intents } = kernel;
+  let expired = false;
   for (const { scope, intent, destination, redeemed } of store.consents.entries()) {
     if (!store.current()) return;
     const { nonce, family, expiresAt, service, ownerScope } = intent;
-    const pending = () =>
-      store.row(scope, family, "pending")?.version === nonce && kernel.options.clock() < expiresAt;
-    if (!pending()) {
+    const currentGeneration = () => store.row(scope, family, "pending")?.version === nonce;
+    const pending = () => currentGeneration() && kernel.options.clock() < expiresAt;
+    if (!currentGeneration()) {
       store.consents.forget(nonce);
+      continue;
+    }
+    if (kernel.options.clock() >= expiresAt) {
+      if (redeemed) {
+        finishConsent(kernel, nonce, destination, expiredLogin(destination, family));
+        expired = true;
+      } else store.consents.forget(nonce);
       continue;
     }
     if (!reopening) continue;
@@ -539,6 +569,7 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
       store.consents.forget(nonce);
     }
   }
+  if (expired && !reopening) await kernel.outbox.retry();
 }
 function pollEnrollments(kernel: Kernel) {
   const {
@@ -572,17 +603,17 @@ function pollEnrollments(kernel: Kernel) {
           return;
         const text = {
           denied: "Login was denied or cancelled. Start /login again if you want to connect.",
-          expired: "Login expired. Start /login again for a fresh link.",
+          expired: expiredLogin(target.destination, family),
           unavailable:
             "The login provider is temporarily unavailable. I will retry the status check; do not submit your credentials again.",
           waiting: "Waiting for provider consent. Complete the pending login in your browser.",
           unverified:
             "I could not verify the provider account. Nothing was activated; try /login again or contact the operator.",
         }[status];
-        kernel.store.notices.enqueue(randomUUID(), target.destination, text);
-        target.lastStatus = status;
-        if (status !== "waiting" && status !== "unavailable")
-          kernel.notices.delete(expected.version);
+        if (status === "waiting" || status === "unavailable") {
+          kernel.store.notices.enqueue(randomUUID(), target.destination, text);
+          target.lastStatus = status;
+        } else finishConsent(kernel, expected.version, target.destination, text);
         await kernel.outbox.retry();
       };
       const app = await intents.bind(intent).poll();
