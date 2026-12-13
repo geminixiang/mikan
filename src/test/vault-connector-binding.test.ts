@@ -436,17 +436,19 @@ test("offline cutover revokes historical broad Mikan tokens without touching oth
     name: "mikan:github:GH_acme_widgets_42",
     allowedConnections: [],
   }).token;
-  const other = oc.mint({ name: "unrelated:agent" }).token;
+  // Another 1.8 installation on this issuer uses the same legacy naming convention.
+  const other = oc.mint({ name: "mikan:github:GH_example_other_7" }).token;
   const request = { actionId: "example.read", connectionName: ownerB.alias };
   await expect(rawAction(oc.fetch, old, request)).resolves.toMatchObject({
     data: { principal: "bob" },
   });
-  await expect(retireLegacyOpenConnectorTokens(config)).resolves.toBe(2);
+  const revoked = await retireLegacyOpenConnectorTokens(config);
   await expect(rawAction(oc.fetch, old, request)).resolves.toBe(401);
   await expect(rawAction(oc.fetch, oldGithub, request)).resolves.toBe(401);
   await expect(rawAction(oc.fetch, other, request)).resolves.toMatchObject({
     data: { principal: "bob" },
   });
+  expect(revoked).toBe(2);
 });
 
 test("contradictory MCP status never acknowledges success", async () => {
