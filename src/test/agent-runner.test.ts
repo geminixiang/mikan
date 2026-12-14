@@ -23,7 +23,9 @@ import type {
 } from "../runtime/types.js";
 import type { McpServerConfig, RunEvent } from "../harness/types.js";
 import { RunEventHub } from "../harness/run-events.js";
-import { createSlackToolPack } from "../adapters/slack/tool-pack.js";
+import { createGithubToolPack } from "../adapters/github/tool-pack.js";
+import type { GithubCapability } from "../adapters/github/types.js";
+import { createSlackToolPack, slackToolPackFactory } from "../adapters/slack/tool-pack.js";
 import {
   loadScopeMcpServers,
   updateGlobalSettings,
@@ -193,6 +195,51 @@ const platform: MessagingInfo = {
 };
 
 describe("PiAgentWrapper.run", () => {
+  const basicGithub = ["github_checks", "github_read", "github_review_reply"];
+  test.each([
+    [
+      "slack",
+      true,
+      ["push", "triage"],
+      [...basicGithub, "github_pr", "github_issue", "slack_blockkit"],
+    ],
+    ["telegram", true, ["push"], [...basicGithub, "github_pr"]],
+    ["discord", true, ["triage"], [...basicGithub, "github_issue"]],
+    ["github", true, [], basicGithub],
+    ["slack", false, [], basicGithub],
+  ] as const)(
+    "provider declares the office's tools: %s, Slack=%s, capabilities=%j",
+    async (name, enabled, caps, expected) => {
+      const address = createOfficeAddress(name, "C1");
+      const ops = { postBlocks: vi.fn(), updateBlocks: vi.fn(), resolveMentions: (s: string) => s };
+      const slack = enabled ? slackToolPackFactory(address.platform, ops) : undefined;
+      const { runner, faux } = await createTestRunner({
+        address,
+        platformToolPackFactories: [
+          ...(slack ? [slack] : []),
+          () => createGithubToolPack(new Set<GithubCapability>(caps), () => undefined),
+        ],
+      });
+      let names: string[] | undefined;
+      faux.setResponses([
+        (ctx: Context) => {
+          names = ctx.messages.flatMap((m) =>
+            m.role === "system" ? (m.toolsAdded ?? []).map((t) => t.name) : [],
+          );
+          return fauxAssistantMessage("ok");
+        },
+      ]);
+      try {
+        await runner.run(makeMessage({ address }), makeResponder(), { ...platform, name });
+        expect(
+          names?.filter((n) => n === "slack_blockkit" || n.startsWith("github_")).toSorted(),
+        ).toEqual(expected.toSorted());
+      } finally {
+        await runner.dispose();
+      }
+    },
+  );
+
   test("only the accepted prepared turn and tools may submit once to Pi", async () => {
     const { binding, faux } = await createTestRunner();
     const native = vi.fn(() => fauxAssistantMessage("accepted"));

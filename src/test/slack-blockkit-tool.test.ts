@@ -343,11 +343,19 @@ describe("slack tool pack", () => {
     await expect(
       callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
     ).rejects.toThrow("only available in Slack conversations");
-    invocation = { platformName: "discord", blockKit: store };
+    for (const platformName of ["discord", "telegram"]) {
+      invocation = { platformName, blockKit: store };
+      pack.bindRun();
+      await expect(
+        callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
+      ).rejects.toThrow("only available in Slack conversations");
+    }
+    expect(ops.postBlocks).toHaveBeenCalledTimes(1);
+
+    invocation = { platformName: "slack", blockKit: store };
     pack.bindRun();
-    await expect(
-      callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS })),
-    ).rejects.toThrow("only available in Slack conversations");
+    await callableTool(tool).execute(...executeArgs({ text: "t", buttons: BUTTONS }));
+    expect(ops.postBlocks).toHaveBeenCalledTimes(2);
   });
 
   test.each(["post", "update"])(

@@ -29,7 +29,7 @@ import {
   slackBotApi,
   syncSlackApp,
 } from "./adapters/slack/app-config.js";
-import { createSlackToolPack } from "./adapters/slack/tool-pack.js";
+import { slackToolPackFactory } from "./adapters/slack/tool-pack.js";
 import type { ConnectNativeSource, NativeRecovery, NativeSource } from "./adapters/types.js";
 import type { PlatformSlackOps } from "./adapters/slack/types.js";
 import { bindSlackReceiptJournal, slackReceiptPolicy } from "./adapters/slack/receipts.js";
@@ -122,6 +122,7 @@ import {
   officesNotOwnedBy,
   assertPlatformName,
 } from "./office/index.js";
+import type { PlatformName } from "./office/types.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
@@ -620,7 +621,7 @@ function requireSlackBot(op: string): SlackMessagingBotClass {
 }
 
 const githubIssues = githubIssueToolScopes();
-function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
+function buildPlatformToolPackFactories(platform: PlatformName): PlatformToolPackFactory[] {
   const factories: PlatformToolPackFactory[] = [];
   if (hasSlack) {
     const platformSlackOps: PlatformSlackOps = {
@@ -635,7 +636,8 @@ function buildPlatformToolPackFactories(): PlatformToolPackFactory[] {
       },
       resolveMentions: (text) => requireSlackBot(SLACK_BLOCKKIT_TOOL).resolveMentions(text),
     };
-    factories.push((invocation) => createSlackToolPack(platformSlackOps, invocation));
+    const slack = slackToolPackFactory(platform, platformSlackOps);
+    if (slack) factories.push(slack);
   }
   if (!githubPolicy) return factories;
   const githubCapabilities = githubPolicy.capabilities;
@@ -796,7 +798,6 @@ async function closePersonalVault(): Promise<void> {
   personalVaultFiles = undefined;
 }
 
-const platformToolPackFactories = buildPlatformToolPackFactories();
 let eventScheduler: EventScheduler | undefined;
 let slackStartupReady: (() => Promise<void>) | undefined;
 let slackStartupInspect: Parameters<BindNoticeTarget>[0] | undefined;
@@ -861,7 +862,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
           ),
         ),
         execution: sandboxLaunch.session(address, provisioner),
-        platformToolPackFactories,
+        platformToolPackFactories: buildPlatformToolPackFactories(address.platform),
       }),
     sessionViewTokenStore,
     openDesktop,

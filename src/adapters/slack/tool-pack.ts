@@ -1,6 +1,15 @@
-import type { PlatformToolPack } from "../../harness/tools/types.js";
+import type { PlatformName } from "../../office/types.js";
+import type { PlatformToolPack, PlatformToolPackFactory } from "../../harness/tools/types.js";
 import { createSlackBlockKitTool, SLACK_BLOCKKIT_TOOL } from "./tools/blockkit.js";
 import type { PlatformSlackOps, SlackToolInvocation } from "./types.js";
+
+export function slackToolPackFactory(
+  platform: PlatformName,
+  ops: PlatformSlackOps,
+): PlatformToolPackFactory | undefined {
+  if (platform !== "slack") return undefined;
+  return (invocation) => createSlackToolPack(ops, invocation);
+}
 
 export function createSlackToolPack(
   ops: PlatformSlackOps,
