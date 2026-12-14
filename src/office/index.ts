@@ -17,6 +17,7 @@ import type {
   OfficeKey,
   OfficeRecord,
   OfficeRegistryState,
+  ScheduleScan,
   PlatformName,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
@@ -716,7 +717,7 @@ interface StoredSchedule {
 }
 export function bindScheduleRecovery<T extends StoredSchedule>(
   workspace: Workspace,
-  read: (directory: string, rootIdentity: string) => readonly T[],
+  read: (directory: string, rootIdentity: string) => ScheduleScan<T>,
 ) {
   const root = workspace.stateDir;
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -747,11 +748,16 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
             : undefined;
       if (!pinned) throw new Error("Pinned installation unavailable");
       const offices = readRegistryState(join(pinned, REGISTRY_FILENAME)).offices;
-      return offices.flatMap((address) =>
-        read(join(officeStateDir(root, address), "events"), `${actual.dev}:${actual.ino}`).map(
-          (record) => ({ address, record }),
-        ),
-      );
+      let accessDenied = false;
+      const records = offices.flatMap((address) => {
+        const scan = read(
+          join(officeStateDir(root, address), "events"),
+          `${actual.dev}:${actual.ino}`,
+        );
+        accessDenied ||= scan.accessDenied;
+        return scan.records.map((record) => ({ address, record }));
+      });
+      return { records, accessDenied };
     } finally {
       closeSync(fd);
     }

@@ -60,6 +60,11 @@ export interface AdminOfficeScope {
   };
 }
 
+export interface ScheduleScan<T> {
+  readonly records: readonly T[];
+  readonly accessDenied: boolean;
+}
+
 export interface OfficeAddress {
   readonly platform: PlatformName;
   readonly conversationId: string;

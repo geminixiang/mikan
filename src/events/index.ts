@@ -1,4 +1,4 @@
-import type { OfficeAddress } from "../office/types.js";
+import type { OfficeAddress, ScheduleScan } from "../office/types.js";
 
 import type {
   EventPayload,
@@ -229,10 +229,10 @@ interface PrivateScheduleFilesOptions {
       content: string,
     ): { current(): boolean; content: string; identity: string };
   };
-  recover(): readonly {
+  recover(): ScheduleScan<{
     address: OfficeAddress;
     record: { filename: string; file: RegisteredEventFile };
-  }[];
+  }>;
 }
 const scheduleKey = (platform: string, office: string, id: string, identity: string) =>
   JSON.stringify([platform, office, id, identity]);
@@ -269,7 +269,7 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
         for (const {
           address,
           record: { filename, file },
-        } of recover()) {
+        } of recover().records) {
           let record;
           try {
             record = parseStoredEvent(file.content, filename);

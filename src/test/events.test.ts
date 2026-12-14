@@ -93,6 +93,62 @@ describe("event payload parsing", () => {
 });
 
 describe("EventScheduler", () => {
+  test("warns once when reminder files are inaccessible and scans them again on restart", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2025-01-01T00:00:00Z"));
+    const left = office("slack", "C1");
+    const right = office("slack", "C2");
+    async function create(owner: Office, filename: string) {
+      await new OfficeEventStore(owner.eventFiles()).create(filename, {
+        type: "periodic",
+        platform: owner.address.platform,
+        conversationId: owner.address.conversationId,
+        schedule: "0 8 * * *",
+        timezone: "UTC",
+        text: filename,
+      });
+      return join(owner.stateDir, "events", filename);
+    }
+    const paths = [await create(left, "private-a.json"), await create(right, "private-b.json")];
+    await create(right, "healthy.json");
+    const original = paths.map((path) => readFileSync(path));
+    let denied = true;
+    const simulateRootDenial: typeof readOfficeSchedules = (directory, identity) => {
+      const scan = readOfficeSchedules(directory, identity);
+      if (!denied) return scan;
+      return {
+        records: scan.records.filter((r) => r.filename === "healthy.json"),
+        accessDenied: true,
+      };
+    };
+    const recover = bindScheduleRecovery(
+      workspace(),
+      process.getuid?.() === 0 ? simulateRootDenial : readOfficeSchedules,
+    );
+    const { bot, enqueueEvent } = makeMessagingBot("slack");
+    const scheduler = new EventScheduler(recover, observeNotices({ slack: bot }));
+    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    try {
+      for (const path of paths) chmodSync(path, 0o000);
+      scheduler.start();
+      expect(warning.mock.calls).toEqual([["Some reminders could not be read."]]);
+      expect(scheduler.periodicEvents(right.address).map((e) => e.text)).toEqual(["healthy.json"]);
+      expect(scheduler.scheduledCount()).toBe(1);
+      scheduler.stop();
+      denied = false;
+      for (const path of paths) chmodSync(path, 0o600);
+      scheduler.start();
+      expect(scheduler.scheduledCount()).toBe(3);
+      expect(warning).toHaveBeenCalledOnce();
+      expect(paths.map((path) => readFileSync(path))).toEqual(original);
+      expect(enqueueEvent).not.toHaveBeenCalled();
+    } finally {
+      scheduler.stop();
+      warning.mockRestore();
+      for (const path of paths) chmodSync(path, 0o600);
+    }
+  });
+
   test.each([
     ["malformed JSON", '{"fixture-private-content": invalid}'],
     [
@@ -124,7 +180,8 @@ describe("EventScheduler", () => {
       const recover = bindScheduleRecovery(workspace(), readOfficeSchedules);
       const canDenyUnlink = process.getuid?.() !== 0 && process.platform !== "win32";
       const recoverWithDeniedUnlink = () => {
-        const recovered = [...recover()];
+        const scan = recover();
+        const recovered = [...scan.records];
         const index = recovered.findIndex((entry) => entry.address.conversationId === "C1");
         const entry = recovered[index];
         if (!entry) throw new Error("Missing corrupt fixture");
@@ -135,7 +192,7 @@ describe("EventScheduler", () => {
           ...entry,
           record: { ...entry.record, file: { ...entry.record.file, retire } },
         };
-        return recovered;
+        return { records: recovered, accessDenied: scan.accessDenied };
       };
       const { bot, enqueueEvent } = makeMessagingBot("slack");
       const scheduler = new EventScheduler(
@@ -185,11 +242,16 @@ describe("EventScheduler", () => {
       };
       const retire = vi.fn(fail);
       const scheduler = new EventScheduler(
-        () =>
-          recover().map(({ address, record }) => ({
-            address,
-            record: { ...record, file: { ...record.file, retire } },
-          })),
+        () => {
+          const { records, accessDenied } = recover();
+          return {
+            accessDenied,
+            records: records.map(({ address, record }) => ({
+              address,
+              record: { ...record, file: { ...record.file, retire } },
+            })),
+          };
+        },
         () => () => async () => (phase === "admission" ? fail() : "accepted"),
       );
       const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
@@ -219,23 +281,26 @@ describe("EventScheduler", () => {
     });
     const { bot, enqueueEvent } = makeMessagingBot("slack");
     const scheduler = new EventScheduler(
-      () => [
-        {
-          address: createOfficeAddress("slack", "C1"),
-          record: {
-            filename: "invalid.json",
-            file: {
-              content: "{",
-              size: 1,
-              mtimeMs: 0,
-              registeredTime: "2020-01-01T00:00:00Z",
-              identity: "fixture",
-              current: () => true,
-              retire,
+      () => ({
+        accessDenied: false,
+        records: [
+          {
+            address: createOfficeAddress("slack", "C1"),
+            record: {
+              filename: "invalid.json",
+              file: {
+                content: "{",
+                size: 1,
+                mtimeMs: 0,
+                registeredTime: "2020-01-01T00:00:00Z",
+                identity: "fixture",
+                current: () => true,
+                retire,
+              },
             },
           },
-        },
-      ],
+        ],
+      }),
       observeNotices({ slack: bot }),
     );
     expect(() => scheduler.start()).toThrow(diskError);

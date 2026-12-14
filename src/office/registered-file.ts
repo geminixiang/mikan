@@ -73,19 +73,22 @@ function enterEventDirectory(
 export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
   const enter = pinEventDirectory(eventsDir, rootIdentity);
   try {
-    return enter((dir) =>
-      readdirSync(dir, { withFileTypes: true })
-        .filter((e) => e.isFile() && e.name.endsWith(".json"))
-        .flatMap((e) => {
-          try {
-            return [{ filename: e.name, file: bindFile(enter, e.name) }];
-          } catch {
-            return [];
-          }
-        }),
-    );
+    return enter((dir) => {
+      const records = [];
+      let accessDenied = false;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        try {
+          records.push({ filename: entry.name, file: bindFile(enter, entry.name) });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | null)?.code === "EACCES") accessDenied = true;
+        }
+      }
+      return { records, accessDenied };
+    });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { records: [], accessDenied: false };
     throw error;
   }
 }

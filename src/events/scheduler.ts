@@ -5,7 +5,7 @@ import { createRegistrationSource } from "../runtime/registered-notice.js";
 import * as log from "../log.js";
 import { officeKey } from "../office/index.js";
 import { reportUserFacingError } from "../observability/index.js";
-import type { OfficeAddress } from "../office/types.js";
+import type { OfficeAddress, ScheduleScan } from "../office/types.js";
 import { takeEventRegistration, eventRunId, parseStoredEvent } from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { isRecord } from "../unknown-values.js";
@@ -38,21 +38,23 @@ export class EventScheduler implements EventScheduleSink {
 
   readonly #register: ReturnType<typeof createRegistrationSource>;
   constructor(
-    private readonly recover: () => readonly {
+    private readonly recover: () => ScheduleScan<{
       address: OfficeAddress;
       record: { filename: string; file: RegisteredEventFile };
-    }[],
+    }>,
     connect: ConnectNotices,
   ) {
     this.#register = createRegistrationSource(connect);
   }
 
   start(): void {
+    const { records, accessDenied } = this.recover();
+    if (accessDenied) log.logWarning("Some reminders could not be read.");
     let loaded = 0;
     for (const {
       address,
       record: { filename, file },
-    } of this.recover()) {
+    } of records) {
       let stored: ReturnType<typeof parseStoredEvent>;
       try {
         stored = parseStoredEvent(file.content, filename);
