@@ -2,8 +2,21 @@ import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import {
+  contentText,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
 import type { Context, MutableModels } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { connectNativeReceipts } from "../adapters/native-receipts.js";
+import type { ConnectNativeSource } from "../adapters/types.js";
+import { createIdentity } from "../identity/index.js";
+import type { Cause, VerifiedInteraction } from "../identity/types.js";
+import { storedOfficeRecords } from "../office/scope.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import type {
   ConversationContext,
@@ -213,3 +226,145 @@ describe("queued message provider context", () => {
     expect(queuedTurnUserTexts.filter((text) => text.includes(BUSY_TEXT))).toHaveLength(1);
   });
 });
+
+test.each(["slack", "telegram"] as const)(
+  "%s ordinary DM can look up its earlier tool result without running it again",
+  async (platform) => {
+    const { models, faux } = createFauxModels();
+    const stateDir = join(workingDir, "state");
+    const workspace = createWorkspace({ root: workingDir, stateDir });
+    const journal = startTurnJournal(
+      join(stateDir, "private-receipts.sqlite"),
+      storedOfficeRecords(stateDir, installSessionStorage, workspace),
+    );
+    const result = "Fixture tally: 17 accepted, 3 need review.";
+    const execute = vi.fn(async () => ({
+      output: [{ type: "text" as const, text: result }],
+      details: undefined,
+    }));
+    const commits: (() => Promise<void>)[] = [];
+    let connect!: ConnectNativeSource;
+    const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+      {
+        models,
+        ...runtimeServices(stateDir),
+        runnerFactory: localRunnerFactory(workspace, models, [
+          () => ({
+            tools: [
+              {
+                name: "report",
+                description: "Read the fixture tally",
+                parameters: Type.Object({ label: Type.String() }),
+                execute,
+              },
+            ],
+            bindRun() {},
+          }),
+        ]),
+      },
+      (install) => {
+        connect = (source) =>
+          install({
+            source,
+            journal,
+            queue: (commit) => commits.push(commit),
+            ...createIdentity({
+              evidence: source.evidence,
+              hostRecords: journal.facts,
+              clock: Date.now,
+            }),
+          });
+      },
+    );
+    try {
+      const submit = await connectNativeReceipts(connect, {
+        platform,
+        installation: "fixture",
+        locate: async () => undefined,
+      });
+      const replies = new Map<string, string>();
+      let serial = 0;
+      const say = async (employee: number, text: string) => {
+        const channel = platform === "slack" ? `D${employee}` : String(employee);
+        const user = platform === "slack" ? `U${employee}` : channel;
+        const occurrence = String(++serial);
+        const address = createOfficeAddress(platform, channel);
+        workspace.office(address).ensure();
+        await submit(
+          {
+            office: address,
+            installation: "fixture",
+            user,
+            peer: user,
+            kind: "direct",
+            origin: "own_message",
+            occurrence,
+          },
+          {
+            text,
+            thread: null,
+            materialize: async () => [],
+            async reply(answer, confirm) {
+              replies.set(occurrence, answer);
+              confirm?.({ channel, message: `reply-${occurrence}` });
+            },
+          },
+        );
+        expect(commits).toHaveLength(1);
+        await commits.shift()!();
+        return replies.get(occurrence);
+      };
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("report", { label: "Read report" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage(""),
+      ]);
+      await say(1, "查一下驗收結果");
+      const followUp = async (employee: number, toolCallId: string) => {
+        let lookup: string | undefined;
+        let contextHasResult = false;
+        faux.setResponses([
+          ({ messages }) => {
+            contextHasResult = JSON.stringify(messages).includes(result);
+            return fauxAssistantMessage(
+              fauxToolCall(
+                "history",
+                { label: "Read earlier session", action: "read", session: "current" },
+                { id: toolCallId },
+              ),
+              { stopReason: "toolUse" },
+            );
+          },
+          ({ messages }) => {
+            const tool = messages.find(
+              (message) => message.role === "toolResult" && message.toolCallId === toolCallId,
+            );
+            if (tool?.role !== "toolResult" || tool.isError)
+              throw new Error("Missing successful history lookup");
+            lookup = contentText(tool.content, "\n");
+            const earlier = lookup.includes(result) ? result : undefined;
+            return fauxAssistantMessage(
+              earlier ? `Earlier result: ${earlier}` : "No earlier report in this DM.",
+            );
+          },
+        ]);
+        const reply = await say(employee, "剛才結果呢");
+        expect(lookup).toBeDefined();
+        return { lookup, reply, contextHasResult };
+      };
+      const own = await followUp(1, "same-dm-history");
+      const other = await followUp(2, "other-dm-history");
+      expect(own.lookup, "same DM history must contain the original tool result").toContain(result);
+      expect(own.reply).toContain(`Earlier result: ${result}`);
+      expect(own.contextHasResult).toBe(true);
+      expect(other.contextHasResult).toBe(false);
+      expect(other.lookup).not.toContain(result);
+      expect(other.reply).toContain("No earlier report in this DM.");
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.shutdown();
+      journal.close();
+    }
+  },
+);
