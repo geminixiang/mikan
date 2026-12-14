@@ -264,6 +264,7 @@ export function admittedWorkTools(
   };
 }
 interface AdmittedReceipt {
+  nativeOccurrence: string;
   outbox: ConnectedOutbox;
   native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
   journal: Journal;
@@ -279,10 +280,11 @@ interface AdmittedReceipt {
 function livePreview(
   {
     native,
+    nativeOccurrence,
     recovered,
     owner,
     work,
-  }: Pick<AdmittedReceipt, "native" | "recovered" | "owner" | "work">,
+  }: Pick<AdmittedReceipt, "native" | "nativeOccurrence" | "recovered" | "owner" | "work">,
   consuming: () => boolean,
 ) {
   let lastPhase: string | undefined;
@@ -298,7 +300,7 @@ function livePreview(
 
         const a = work.anchor;
         try {
-          const dest = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
+          const dest = await native.locate(a.privateOfficeId, a.replyThreadId, nativeOccurrence);
           if (!consuming() || !work.current() || !dest?.editPreview || dest.peer !== owner.user)
             return;
           const text = work.previewText(draft);
@@ -337,7 +339,11 @@ function livePreview(
               work.confirmPreviewClose();
               if (!active()) return;
               streamed = undefined;
-              const bound = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
+              const bound = await native.locate(
+                a.privateOfficeId,
+                a.replyThreadId,
+                nativeOccurrence,
+              );
               if (active() && bound?.peer === owner.user) await bound.editPreview?.(target, text);
             }
             return;
@@ -390,11 +396,15 @@ function transientWorkSignals(
 function livePresentation(
   {
     native,
+    nativeOccurrence,
     recovered,
     owner,
     work,
     outbox,
-  }: Pick<AdmittedReceipt, "native" | "recovered" | "owner" | "work" | "outbox">,
+  }: Pick<
+    AdmittedReceipt,
+    "native" | "nativeOccurrence" | "recovered" | "owner" | "work" | "outbox"
+  >,
   consuming: () => boolean,
 ) {
   let pending = Promise.resolve(),
@@ -402,7 +412,7 @@ function livePresentation(
     revision = 0;
   const active = () => consuming() && work.current();
   const route = privateDeliveryRoute(work.anchor);
-  const draftPreview = livePreview({ native, recovered, owner, work }, consuming);
+  const draftPreview = livePreview({ native, nativeOccurrence, recovered, owner, work }, consuming);
   const preview = draftPreview
     ? (draft: string) => outbox.present(route, () => draftPreview(draft))
     : undefined;
@@ -419,7 +429,11 @@ function livePresentation(
             .then(async () => {
               if (!active()) return report(kind, "turn retired");
               const a = work.anchor;
-              const dest = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
+              const dest = await native.locate(
+                a.privateOfficeId,
+                a.replyThreadId,
+                nativeOccurrence,
+              );
               if (!active()) return report(kind, "turn retired");
               if (dest?.peer !== owner.user) return report(kind, "destination not verified");
               if (typeof kind === "string") await dest.signal?.(kind, active);
@@ -737,6 +751,8 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
         ...admission,
         work,
         owner,
+        nativeOccurrence:
+          owner.platform === "telegram" ? receipt.click.message : work.anchor.occurrenceId,
         input: { text: receipt.click.actionId, attachments: [] },
         reply: delivery.reply,
       });
@@ -775,6 +791,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       enqueueReceipt({
         ...admission,
         ...batch,
+        nativeOccurrence: receipt.occurrence,
         owner,
         sendButton: delivery.replyWithButton,
         reply,
@@ -886,13 +903,10 @@ async function dispatchRegistered({
     recovered && work.hasAttachments()
       ? "I couldn't confirm the outcome of your file request. Do not repeat it until you've checked the original conversation and any requested actions."
       : undefined;
+  const occurrence = registered?.occurrence ?? anchor.occurrenceId;
   let bound;
   try {
-    bound = await native.locate(
-      anchor.privateOfficeId,
-      anchor.replyThreadId,
-      registered?.occurrence ?? anchor.occurrenceId,
-    );
+    bound = await native.locate(anchor.privateOfficeId, anchor.replyThreadId, occurrence);
   } catch (error) {
     if (retryLookup) return "lookup-failed";
     throw error;
@@ -906,6 +920,7 @@ async function dispatchRegistered({
     execute: () =>
       consumeReceipt({
         native,
+        nativeOccurrence: native.platform === "telegram" ? occurrence : anchor.occurrenceId,
         outbox,
         journal,
         work,

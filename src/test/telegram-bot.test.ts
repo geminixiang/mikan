@@ -1,3 +1,7 @@
+import type { ConnectNativeSource, NativeSource } from "../adapters/types.js";
+import type { VerifiedInteraction } from "../identity/types.js";
+import { createIdentity } from "../identity/index.js";
+import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import {
   checkOwnerTapFailure,
   checkPrivateRecovery,
@@ -265,6 +269,122 @@ describe("TelegramMessagingBot verified intake", () => {
     rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test.each(["job", "nested", "button"] as const)(
+    "Telegram private native parent for %s work",
+    async (kind) => {
+      const chat = privateChat(42);
+      const input = makeMessage({ chat, message_id: 11, text: "register" });
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+      let evidence: NativeSource["evidence"] | undefined;
+      const journal = startTurnJournal(
+        join(workingDir, "parent.sqlite"),
+        snapshots.officeRecords,
+        (handle: VerifiedInteraction) => evidence?.(handle),
+        undefined,
+        { disclosePrivateReply: (text) => text },
+      );
+      const workById = new Map<string, NonNullable<ReturnType<typeof journal.start>>>();
+      const commits: (() => Promise<void>)[] = [];
+      const occurrences: string[] = [];
+      let tick: (() => void) | undefined;
+      const connect: ConnectNativeSource = async (listener) => {
+        const source = { ...listener, evidence: snapshots.nativeIngress(listener.evidence) };
+        evidence = source.evidence;
+        await mountLiveReceipts({
+          source,
+          journal: {
+            ...journal,
+            start(...args) {
+              const work = journal.start(...args);
+              if (work) workById.set(work.anchor.workId, work);
+              return work;
+            },
+            acceptCompletedJobs(...args) {
+              const children = journal.acceptCompletedJobs(...args);
+              for (const child of children) workById.set(child.anchor.workId, child);
+              return children;
+            },
+          },
+          ...createIdentity({ evidence, hostRecords: journal.facts, clock: Date.now }),
+          queue: (commit) => {
+            commits.push(commit);
+          },
+          installRegisteredTick: (fn) => {
+            tick = fn;
+          },
+          async consume(_input, run) {
+            occurrences.push(run.occurrence);
+            if (kind === "button" && occurrences.length === 1) {
+              await run.issueButton!("Confirm", "approve");
+            } else if (
+              kind !== "button" &&
+              (occurrences.length === 1 || (kind === "nested" && occurrences.length === 2))
+            ) {
+              const registered = workById.get(run.workId)?.registerJob("report");
+              expect(registered?.complete({ status: "exited", exitCode: 17 })).toBe(true);
+            } else {
+              await run.progress!("Thinking…");
+              await run.signal!("acknowledge");
+            }
+            return undefined;
+          },
+        });
+      };
+      const sent = vi.fn().mockResolvedValue(makeMessage({ chat, message_id: 501 }));
+      const reaction = vi.fn().mockResolvedValue(true);
+      const { client, bot } = await startBot(
+        makeHandler(),
+        workspace,
+        {
+          sendMessage: sent,
+          getChat: vi.fn().mockResolvedValue(chat),
+          setMessageReaction: reaction,
+          answerCallbackQuery: vi.fn().mockResolvedValue(true),
+        },
+        { connect, observed: () => {} },
+      );
+      try {
+        await client.deliverMessage(input);
+        await commits.shift()!();
+        if (kind === "button") {
+          const tap = tapOn(chat, sent.mock.calls[0]![2].reply_markup, 0, input.from!);
+          await client.deliverCallbackQuery(tap);
+          expect(commits).toHaveLength(0);
+          await client.deliverCallbackQuery({
+            ...tap,
+            id: "valid",
+            message: { ...tap.message!, message_id: 501 },
+          });
+        } else {
+          tick!();
+          if (kind === "nested") {
+            await commits.shift()!();
+            tick!();
+          }
+        }
+        expect(commits).toHaveLength(1);
+        await commits.shift()!();
+        expect(occurrences[0]).toBe("11");
+        expect(occurrences.at(-1)).toMatch(kind === "button" ? /^callback:valid$/ : /^job:/);
+        expect(new Set(occurrences).size).toBe(kind === "nested" ? 3 : 2);
+        const parent = kind === "button" ? 501 : 11;
+        expect
+          .soft(
+            sent.mock.calls
+              .filter(([, text]) => text === "Thinking…")
+              .map(([id, , opts]) => [String(id), opts.reply_parameters.message_id]),
+          )
+          .toEqual([["42", parent]]);
+        expect
+          .soft(reaction.mock.calls.map(([id, message]) => [String(id), message]))
+          .toEqual([["42", parent]]);
+      } finally {
+        await bot.stop();
+        journal.close();
+      }
+    },
+  );
   test.each([123, 456])(
     "reply confirmed in chat %i only appends in the admitted chat",
     async (returnedChat) => {
