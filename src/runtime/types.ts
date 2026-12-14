@@ -42,6 +42,7 @@ export interface PrivateReplyPresentation {
 }
 interface LiveSource<H> {
   recovery?: FileTransport & {
+    retired?(): boolean;
     typingRefreshMs?: number;
     messagingInfo?: () => MessagingInfo;
     locate(

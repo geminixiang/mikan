@@ -1,3 +1,4 @@
+import { checkPlannedReply } from "./fixtures/planned-private-reply.js";
 import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { bindPublicRun } from "../runtime/public-occurrence.js";
@@ -174,8 +175,8 @@ async function boot(
   handler = makeHandler(),
   connectLive?: ConnectNativeSource,
   afterCapture?: (channel: string, routing: unknown) => void,
+  web = fakeWebApi(),
 ) {
-  const web = fakeWebApi();
   const socket = new FakeSlackSocket();
   const registry = publicOfficeSnapshots(workspace, installSessionStorage);
   const bot = new SlackMessagingBot(handler, {
@@ -853,6 +854,25 @@ describe("verified Slack intake", () => {
     socket.deliver("message", {
       event: { type: "message", user: "U1", text, ts, channel: "D1", channel_type: "im" },
     });
+
+  test.each([false, true])(
+    "a stopped Slack reply is recovered once (lost receipt: %s)",
+    async (lost) => {
+      const text = "inventory summary";
+      await checkPlannedReply(dir, ["D1", null, text], lost, async (connect, record) => {
+        const web = fakeWebApi();
+        web.chat.postMessage = async (message) => {
+          if (!("text" in message) || typeof message.text !== "string")
+            throw new Error("Expected a plain-text recovery reply");
+          const { channel, thread_ts } = message;
+          record(channel, thread_ts === undefined ? null : Number(thread_ts), message.text);
+          return { ok: true, channel, ts: "200.000001" };
+        };
+        const { socket, bot } = await boot(makeHandler(), connect, undefined, web);
+        return { admit: () => dm(socket, text, ago(0)).done, stop: () => bot.stop() };
+      });
+    },
+  );
 
   test("the IM peer's own live DM message is an admitted personal cause", async () => {
     dmPeer = "U1";

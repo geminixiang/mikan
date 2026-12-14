@@ -242,6 +242,7 @@ export class TelegramMessagingBot implements MessagingBot {
     if (this.#connect)
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
+        retired: () => signal.aborted,
         installation: this.botUserId,
         typingRefreshMs: telegramTypingRefreshMs,
         planFinalParts: (text) => privateResponseParts("telegram", text),

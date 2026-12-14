@@ -187,6 +187,7 @@ function slackRecovery(
 ) {
   return {
     platform: "slack",
+    retired: () => current?.(installation) === false,
     planFinalParts: (text: string) => privateResponseParts("slack", text),
     installation,
     async locateFile({

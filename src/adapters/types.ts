@@ -78,6 +78,7 @@ export type NativeDisplay = Pick<
   "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies"
 >;
 export interface NativeRecovery {
+  retired?(): boolean;
   typingRefreshMs?: number;
   planFinalParts?: (disclosedText: string) => string[];
   messagingInfo?: () => NativeDisplay;

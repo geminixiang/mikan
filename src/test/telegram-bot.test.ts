@@ -1,3 +1,4 @@
+import { checkPlannedReply } from "./fixtures/planned-private-reply.js";
 import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
@@ -630,6 +631,36 @@ describe("TelegramMessagingBot verified intake", () => {
     } finally {
       await bot.stop();
     }
+  });
+
+  test.each([
+    { lost: false, draft: undefined },
+    { lost: true, draft: undefined },
+    { lost: false, draft: "Working" },
+  ])("a stopped Telegram reply is recovered once: %o", async ({ lost, draft }) => {
+    const message = makeMessage({ text: "inventory summary" });
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+    await checkPlannedReply(
+      workingDir,
+      ["123", message.message_id, "inventory summary"],
+      lost,
+      async (connect, record) => {
+        const { bot, client } = await startBot(
+          makeHandler(),
+          workspace,
+          {
+            getChat: vi.fn().mockResolvedValue(privateChat(123)),
+            sendMessage: async (chat, text, options) => {
+              record(String(chat), options?.reply_parameters?.message_id ?? null, text);
+              return { message_id: 501, date: message.date, chat: privateChat(123), text };
+            },
+          },
+          { connect, observed: () => {} },
+        );
+        return { admit: () => client.deliverMessage(message, 101), stop: () => bot.stop() };
+      },
+      draft,
+    );
   });
 
   test("the sender's own private chat is an admitted personal cause", async () => {

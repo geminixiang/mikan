@@ -394,6 +394,94 @@ function mcpTool(name: string, description: string) {
   return { tool, execute };
 }
 
+test("api exposes the owner namespace and schema only while its lease is available", async () => {
+  const { faux, file, wrap, models } = setup();
+  const probe = await openSessionAt(file);
+  const { conversation } = await probe.bindHarness({ models: models.models });
+  await probe.close();
+  const store = await openSessionAt(file);
+  const local = mcpTool("local_probe", "Local marker Violet.");
+  const session = wrap(store, [local.tool]);
+  const calls: string[] = [];
+  const open = () =>
+    connectOwnerMcp({
+      async revoke() {},
+      async post(body) {
+        const { id, method } = JSON.parse(body);
+        calls.push(method);
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (method === "initialize")
+          return Response.json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              protocolVersion: "2025-03-26",
+              capabilities: { tools: {} },
+              serverInfo: { name: "fixture", version: "1" },
+              instructions: "Atlas guide.\nUse the amber cursor.",
+            },
+          });
+        if (method !== "tools/list") throw Error("Discovery must not dispatch a tool");
+        const tool = {
+          name: "inspect_item",
+          inputSchema: {
+            type: "object",
+            properties: { itemKey: { type: "string" } },
+            required: ["itemKey"],
+          },
+          outputSchema: {
+            type: "object",
+            properties: { itemCount: { type: "integer" } },
+            required: ["itemCount"],
+          },
+        };
+        return Response.json({ jsonrpc: "2.0", id, result: { tools: [tool] } });
+      },
+    });
+  for (const allowed of [true, false, true]) {
+    const previousCalls = calls.length;
+    const workId = randomUUID();
+    const taskFence = {
+      workId,
+      instance: store.getSessionId(),
+      conversation: conversation.id,
+      resume: false,
+      current: () => true,
+      openOwnerMcp: async () => (allowed ? open() : undefined),
+      claim: () => "refused",
+      acknowledge: () => false,
+    };
+    faux.setResponses([
+      (ctx) => {
+        expect(getCurrentTools(ctx.messages).map((t) => t.name)).toEqual(["codemode"]);
+        return fauxAssistantMessage(
+          fauxToolCall("codemode", {
+            label: "Inspect the catalog",
+            code: 'text(await api("local_probe")); text(await api("mcp__owner"));',
+          }),
+          { stopReason: "toolUse" },
+        );
+      },
+      fauxAssistantMessage("done"),
+    ]);
+    await session.prompt("Inspect the catalog", { requestId: workId, taskFence });
+    const result = (await contextMessages(session)).findLast(
+      (m) => m.role === "toolResult" && m.toolName === "codemode",
+    );
+    expect(result).toMatchObject({ isError: false });
+    const answer = JSON.stringify(result?.role === "toolResult" ? result.content : []);
+    expect(answer).toContain("Violet");
+    for (const value of ["amber cursor", "inspect_item", "itemKey: string", "itemCount: number"])
+      expect(answer.includes(value)).toBe(allowed);
+    if (!allowed) expect(calls).toHaveLength(previousCalls);
+    else
+      expect(calls.slice(previousCalls).filter((method) => method === "tools/list")).toHaveLength(
+        1,
+      );
+  }
+  expect(calls).not.toContain("tools/call");
+});
+
 test("MCP tools are reachable only from codemode scripts", async () => {
   const { faux, file, wrap } = setup();
   const github = mcpTool("mcp__github__list_issues", "List GitHub issues");

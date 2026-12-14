@@ -295,7 +295,7 @@ function livePreview(
           const text = work.previewText(draft);
           if (!text || text === lastPhase) return;
           lastPhase = text;
-          const target = work.previewTarget();
+          const target = native.retired?.() ? work.confirmedPreview() : work.previewTarget();
           const active = () => consuming() && work.current();
           if (target === null && dest.stream?.reserve()) {
             const stream = await dest.stream.start(text, active);
@@ -317,7 +317,12 @@ function livePreview(
               await send(delta);
               append = send;
               streamed = text;
-            } else if (delta === undefined && dest.stream && work.claimPreviewClose()) {
+            } else if (
+              delta === undefined &&
+              dest.stream &&
+              !native.retired?.() &&
+              work.claimPreviewClose()
+            ) {
               append = undefined;
               await dest.stream.stop(target);
               work.confirmPreviewClose();

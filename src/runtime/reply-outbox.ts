@@ -10,6 +10,7 @@ import { deliveryOrder } from "./delivery-order.js";
 import { fileOutbox } from "./file-outbox.js";
 import type { FileTarget, FileTransport } from "./types.js";
 interface DestinationLookup extends FileTransport {
+  retired?(): boolean;
   deliverSharedFailure?(
     office: string,
     thread: string | null,
@@ -234,7 +235,7 @@ interface StoredReplyOptions {
   closed(): boolean;
 }
 async function closePreviewStream(
-  { db, id, closed }: StoredReplyOptions,
+  { db, id, closed, native }: StoredReplyOptions,
   stream: Pick<PrivateStream, "stop"> | undefined,
   preview: string,
 ) {
@@ -246,6 +247,7 @@ async function closePreviewStream(
   if (!row || row.phase === "closed") return;
   if (
     !stream ||
+    native?.retired?.() ||
     !db
       .prepare("UPDATE private_streams SET phase='closing' WHERE work=? AND phase='open'")
       .run(row.work!).changes
@@ -323,6 +325,7 @@ async function resolveStoredReply(options: ReplyPresentation) {
         if (next?.peer !== peer || !next) throw Error("Unavailable continuation destination");
         let message = typeof part.message === "string" ? part.message : undefined;
         if (!message) {
+          if (native.retired?.()) throw Error("Private reply transport retired");
           if (
             !db
               .prepare(

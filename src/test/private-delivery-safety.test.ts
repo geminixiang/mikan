@@ -20,6 +20,10 @@ test.each([
   "review stream revised status",
   "review canonical without preview",
   "retired transport",
+  "retired stream start",
+  "retired progress close",
+  "retired settlement close",
+  "lost settlement close",
   "cancel",
   "bare-token",
   "stale preview",
@@ -52,7 +56,7 @@ test.each([
   let pauseNextEdit = mode === "stale preview";
   let late: Promise<void> | undefined;
   const edits: { channel: string; ts: string; text?: string }[] = [];
-  async function boot() {
+  async function boot(retryOnly = false) {
     const journal = startTurnJournal(path, connectOfficeRecords, undefined, undefined, {
       disclosePrivateReply,
       planPrivateReply: privateResponseParts,
@@ -68,19 +72,28 @@ test.each([
       stream: [
         "review stream revised status",
         "lost append",
+        "retired stream start",
+        "retired progress close",
+        "retired settlement close",
+        "lost settlement close",
         "atomic stream confirmation",
       ].includes(mode)
         ? () => ({
             reserve: () => true,
-            start: async () => ({
-              message: "confirmed",
-              append: async (delta: string) => {
-                chunks.push(delta);
-                if (mode === "lost append") throw Error("accepted; acknowledgment lost");
-              },
-            }),
+            start: async () => {
+              if (!installed) throw Error("sender stopped before submission");
+              return {
+                message: "confirmed",
+                append: async (delta: string) => {
+                  chunks.push(delta);
+                  if (mode === "lost append") throw Error("accepted; acknowledgment lost");
+                },
+              };
+            },
             stop: async (id) => {
+              if (!installed) throw Error("sender stopped before submission");
               stopped.push(id);
+              if (mode === "lost settlement close") throw Error("response lost after submission");
             },
           })
         : undefined,
@@ -144,78 +157,95 @@ test.each([
       hostRecords: journal.facts,
       clock: Date.now,
     });
-    const ready = mountLiveReceipts({
-      source,
-      journal,
-      ...identity,
-      queue: (fn) => {
-        commit = fn;
-      },
-      consume: async (_input, run) => {
-        expect(run.officeView()).toEqual({
-          address: { platform: "slack", conversationId: "D" },
-          kind: "direct",
+    const ready = retryOnly
+      ? journal.connectOutbox(source.recovery).retry()
+      : mountLiveReceipts({
+          source,
+          journal,
+          ...identity,
+          queue: (fn) => {
+            commit = fn;
+          },
+          consume: async (_input, run) => {
+            expect(run.officeView()).toEqual({
+              address: { platform: "slack", conversationId: "D" },
+              kind: "direct",
+            });
+            expect(run.workspaceProjection()).toBe(run.workspaceProjection());
+            if (mode === "review canonical without preview")
+              return "Hello @fixture-user, see #example-channel";
+            if (mode === "review stream revised status") {
+              await run.progress?.("Thinking…");
+              await run.progress?.("⏳ Reading a file");
+              await run.progress?.("✓ Reading a file\n\nVisible interim answer");
+              expect(edits.at(-1)).toMatchObject({
+                channel: "D",
+                ts: "confirmed",
+                text: "✓ Reading a file\n\nVisible interim answer",
+              });
+              return "done";
+            }
+            if (mode === "lost append") {
+              for (const draft of ["X", "XY", "XYZ"]) await run.progress?.(draft);
+              return "ABC";
+            }
+            if (mode === "embedded bearer") {
+              for (const draft of ["cache_oc", "cache_oct_SYNTHETIC_ONLY", "abcOct_SYNTHETIC_ONLY"])
+                await run.progress?.(draft);
+              return "cache_oct_SYNTHETIC_ONLY";
+            }
+            if (mode === "atomic stream confirmation") {
+              const db = new DatabaseSync(path);
+              try {
+                db.exec(
+                  "CREATE TRIGGER reject_stream BEFORE INSERT ON private_streams BEGIN SELECT RAISE(ABORT,'fault'); END",
+                );
+                await run.progress?.("X");
+                expect(
+                  db.prepare("SELECT message FROM private_previews").get()?.message,
+                ).toBeNull();
+              } finally {
+                db.close();
+              }
+              return "ABC";
+            }
+            if (["retired transport", "retired stream start"].includes(mode))
+              retireDuringLookup = true;
+            if (
+              [
+                "retired progress close",
+                "retired settlement close",
+                "lost settlement close",
+              ].includes(mode)
+            ) {
+              await run.progress?.("first draft");
+              if (mode !== "lost settlement close") retireDuringLookup = true;
+              if (mode === "retired progress close") await run.progress?.("revised draft");
+              return "result";
+            }
+            if (mode === "model link") {
+              const text = "https://example.com/admin?token=mikan_link_" + "1".repeat(64);
+              await run.progress?.(text);
+              return text;
+            }
+            if (mode === "bare-token") {
+              for (const draft of ["Public: oc", "Public: oct_SYNTHETIC_ONLY"])
+                await run.progress?.(draft);
+              return "Public: oct_SYNTHETIC_ONLY";
+            }
+            if (mode === "no preview continuation")
+              return "Report paragraph.\n".repeat(2800) + "Report ends here";
+            await run.progress?.("Thinking…");
+            if (mode === "stale preview") {
+              late = run.progress?.("late progress");
+              await paused;
+            }
+            if (mode === "ambiguous continuation")
+              return "Report paragraph.\n".repeat(2800) + "Report ends here";
+            if (mode === "cancel") run.retire();
+            return "result";
+          },
         });
-        expect(run.workspaceProjection()).toBe(run.workspaceProjection());
-        if (mode === "review canonical without preview")
-          return "Hello @fixture-user, see #example-channel";
-        if (mode === "review stream revised status") {
-          await run.progress?.("Thinking…");
-          await run.progress?.("⏳ Reading a file");
-          await run.progress?.("✓ Reading a file\n\nVisible interim answer");
-          expect(edits.at(-1)).toMatchObject({
-            channel: "D",
-            ts: "confirmed",
-            text: "✓ Reading a file\n\nVisible interim answer",
-          });
-          return "done";
-        }
-        if (mode === "lost append") {
-          for (const draft of ["X", "XY", "XYZ"]) await run.progress?.(draft);
-          return "ABC";
-        }
-        if (mode === "embedded bearer") {
-          for (const draft of ["cache_oc", "cache_oct_SYNTHETIC_ONLY", "abcOct_SYNTHETIC_ONLY"])
-            await run.progress?.(draft);
-          return "cache_oct_SYNTHETIC_ONLY";
-        }
-        if (mode === "atomic stream confirmation") {
-          const db = new DatabaseSync(path);
-          try {
-            db.exec(
-              "CREATE TRIGGER reject_stream BEFORE INSERT ON private_streams BEGIN SELECT RAISE(ABORT,'fault'); END",
-            );
-            await run.progress?.("X");
-            expect(db.prepare("SELECT message FROM private_previews").get()?.message).toBeNull();
-          } finally {
-            db.close();
-          }
-          return "ABC";
-        }
-        if (mode === "retired transport") retireDuringLookup = true;
-        if (mode === "model link") {
-          const text = "https://example.com/admin?token=mikan_link_" + "1".repeat(64);
-          await run.progress?.(text);
-          return text;
-        }
-        if (mode === "bare-token") {
-          for (const draft of ["Public: oc", "Public: oct_SYNTHETIC_ONLY"])
-            await run.progress?.(draft);
-          return "Public: oct_SYNTHETIC_ONLY";
-        }
-        if (mode === "no preview continuation")
-          return "Report paragraph.\n".repeat(2800) + "Report ends here";
-        await run.progress?.("Thinking…");
-        if (mode === "stale preview") {
-          late = run.progress?.("late progress");
-          await paused;
-        }
-        if (mode === "ambiguous continuation")
-          return "Report paragraph.\n".repeat(2800) + "Report ends here";
-        if (mode === "cancel") run.retire();
-        return "result";
-      },
-    });
     return {
       journal,
       ready: ready.then(() => new Promise<void>((resolve) => setImmediate(resolve))),
@@ -301,9 +331,40 @@ test.each([
     for (const write of [...sent, ...edits])
       expect(write.text).toBe("https://example.com/admin?token=[link]");
   }
-  if (mode === "retired transport") {
+  if (mode.startsWith("retired ") || mode === "lost settlement close") {
+    const stream = [
+      "retired progress close",
+      "retired settlement close",
+      "lost settlement close",
+    ].includes(mode);
+    const lost = mode === "lost settlement close";
     expect(sent).toEqual([]);
     expect(edits).toEqual([]);
+    expect(stopped).toEqual(lost ? ["confirmed"] : []);
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(db.prepare("SELECT message FROM private_previews").all()).toEqual(
+        stream ? [{ message: "confirmed" }] : [],
+      );
+      expect(db.prepare("SELECT phase FROM private_streams").all()).toEqual(
+        stream ? [{ phase: lost ? "closing" : "open" }] : [],
+      );
+    } finally {
+      db.close();
+    }
+    first.journal.close();
+    installed = true;
+    retireDuringLookup = false;
+    for (let generation = 0; generation < 2; generation++) {
+      const next = await boot(true);
+      await next.ready;
+      expect(sent).toEqual(stream ? [] : [{ channel: "D", thread_ts: "1", text: "result" }]);
+      expect(stopped).toEqual(stream ? ["confirmed"] : []);
+      expect(edits).toEqual(
+        stream && !lost ? [{ channel: "D", ts: "confirmed", text: "result" }] : [],
+      );
+      next.journal.close();
+    }
   }
   if (mode === "bare-token") {
     expect(edits.length).toBeGreaterThan(0);

@@ -12,6 +12,7 @@ export function receiptProbe(
   dir: string,
   issueButton = false,
   bindings?: Parameters<typeof startTurnJournal>[4],
+  draft?: string,
 ) {
   let native: NativeSource | undefined;
   const workspace = createWorkspace({
@@ -50,6 +51,7 @@ export function receiptProbe(
       recoveryFor: identity.recoveryFor,
       consume: async (input, run) => {
         runs.push(input.text);
+        if (draft) await run.progress?.(draft);
         if (issueButton && runs.length === 1) {
           await run.issueButton?.("Confirm", "approve");
           return undefined;
