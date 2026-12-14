@@ -5,7 +5,7 @@ export type ScheduleTiming =
   | { text: string; cron: string; timezone: string };
 export interface ScheduleFiles {
   register(record: object, timing: ScheduleTiming): string;
-  recover(): Map<string, ScheduleTiming & { current(): boolean }>;
+  recover(phase?: "tick"): Map<string, ScheduleTiming & { current(): boolean }>;
 }
 export function scheduleLabel(text: string) {
   return [...text.trim().replace(/\s+/gu, " ")].slice(0, 60).join("");

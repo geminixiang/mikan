@@ -217,6 +217,10 @@ import { randomUUID } from "node:crypto";
 type PrivateTiming =
   | { text: string; at: string }
   | { text: string; cron: string; timezone: string };
+type PrivateScheduleScan = ScheduleScan<{
+  address: OfficeAddress;
+  record: { filename: string; file: RegisteredEventFile };
+}>;
 interface PrivateScheduleFilesOptions {
   bind: (
     lookup: (
@@ -229,10 +233,10 @@ interface PrivateScheduleFilesOptions {
       content: string,
     ): { current(): boolean; content: string; identity: string };
   };
-  recover(): ScheduleScan<{
-    address: OfficeAddress;
-    record: { filename: string; file: RegisteredEventFile };
-  }>;
+  recover: {
+    (): PrivateScheduleScan;
+    forRegisteredTick(): PrivateScheduleScan;
+  };
 }
 const scheduleKey = (platform: string, office: string, id: string, identity: string) =>
   JSON.stringify([platform, office, id, identity]);
@@ -264,12 +268,12 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
           throw new Error("Schedule registration changed");
         return scheduleKey(platform, office, registrationId, file.identity);
       },
-      recover() {
+      recover(phase?: "tick") {
         const definitions = new Map<string, PrivateTiming & { current(): boolean }>();
         for (const {
           address,
           record: { filename, file },
-        } of recover().records) {
+        } of (phase === "tick" ? recover.forRegisteredTick() : recover()).records) {
           let record;
           try {
             record = parseStoredEvent(file.content, filename);

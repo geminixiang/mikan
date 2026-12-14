@@ -115,6 +115,7 @@ describe("EventScheduler", () => {
     let denied = true;
     const simulateRootDenial: typeof readOfficeSchedules = (directory, identity) => {
       const scan = readOfficeSchedules(directory, identity);
+      if ("leafReadDenied" in scan) return scan;
       if (!denied) return scan;
       return {
         records: scan.records.filter((r) => r.filename === "healthy.json"),

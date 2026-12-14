@@ -10,7 +10,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { officeStateSubRoot } from "./index.js";
-import type { Office } from "./types.js";
+import type { Office, OfficeScheduleScan } from "./types.js";
 import { basename, dirname, join } from "node:path";
 
 function checkedDirectory(fd: number, expectIdentity?: string) {
@@ -32,12 +32,16 @@ function checkedDirectory(fd: number, expectIdentity?: string) {
   if (!pinned) throw new Error("Pinned schedule directories unavailable");
   return { pinned, identity };
 }
+function openDirectory(path: string) {
+  return openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+}
 function underDirectory<T>(
   path: string,
   expectIdentity: string | undefined,
   consume: (pinned: string, identity: string) => T,
+  open = openDirectory,
 ): T {
-  const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+  const fd = open(path);
   try {
     const { pinned, identity } = checkedDirectory(fd, expectIdentity);
     return consume(pinned, identity);
@@ -57,26 +61,51 @@ function enterEventDirectory(
   levels: readonly string[],
 ) {
   const identities: (string | undefined)[] = [];
-  return function enter<T>(consume: (dir: string) => T, create = false): T {
+  return function enter<T>(
+    consume: (dir: string) => T,
+    create = false,
+    openLeaf = openDirectory,
+  ): T {
     function descend(parent: string, index: number): T {
       if (index === levels.length) return consume(parent);
       const child = join(parent, levels[index]!);
       if (create) mkdirSync(child, { recursive: true, mode: 0o700 });
-      return underDirectory(child, identities[index], (pinned, id) => {
-        identities[index] = id;
-        return descend(pinned, index + 1);
-      });
+      return underDirectory(
+        child,
+        identities[index],
+        (pinned, id) => {
+          identities[index] = id;
+          return descend(pinned, index + 1);
+        },
+        index === levels.length - 1 ? openLeaf : openDirectory,
+      );
     }
     return enterRoot((root) => descend(root, 0));
   };
 }
-export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
+class ScheduleLeafReadDenied {
+  constructor(readonly error: unknown) {}
+}
+function readScheduleLeaf<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "EACCES")
+      throw new ScheduleLeafReadDenied(error);
+    throw error;
+  }
+}
+export function readOfficeSchedules(
+  eventsDir: string,
+  rootIdentity: string,
+): OfficeScheduleScan<{ filename: string; file: ReturnType<typeof bindFile> }> {
   const enter = pinEventDirectory(eventsDir, rootIdentity);
   try {
-    return enter((dir) => {
+    const scanDirectory = (dir: string) => {
       const records = [];
       let accessDenied = false;
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const entries = readScheduleLeaf(() => readdirSync(dir, { withFileTypes: true }));
+      for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
         try {
           records.push({ filename: entry.name, file: bindFile(enter, entry.name) });
@@ -85,8 +114,10 @@ export function readOfficeSchedules(eventsDir: string, rootIdentity: string) {
         }
       }
       return { records, accessDenied };
-    });
+    };
+    return enter(scanDirectory, false, (path) => readScheduleLeaf(() => openDirectory(path)));
   } catch (error) {
+    if (error instanceof ScheduleLeafReadDenied) return { leafReadDenied: error.error };
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
       return { records: [], accessDenied: false };
     throw error;

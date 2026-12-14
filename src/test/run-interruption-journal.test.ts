@@ -1,6 +1,8 @@
 import {
   mkdirSync,
   mkdtempSync,
+  chmodSync,
+  statSync,
   renameSync,
   rmSync,
   readdirSync,
@@ -13,6 +15,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as log from "../log.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { EventScheduler } from "../events/scheduler.js";
+import { bindScheduleRecovery } from "../office/index.js";
+import { readOfficeSchedules } from "../office/registered-file.js";
 import { OfficeEventStore } from "../events/index.js";
 import { createEventTool } from "../harness/tools/event.js";
 import { callableTool } from "./tool-api.js";
@@ -42,6 +47,7 @@ const path = () => join(root, "host.sqlite");
 function boot(
   readAnswer?: Parameters<typeof startTurnJournal>[3],
   planPrivateReply?: (platform: string, text: string) => string[],
+  connectSchedules?: ReturnType<typeof registeredScheduleFiles>,
 ) {
   const dir = join(root, "workspace");
   mkdirSync(dir, { recursive: true });
@@ -55,7 +61,7 @@ function boot(
     undefined,
     readAnswer,
     {
-      connectSchedules: registeredScheduleFiles(root),
+      connectSchedules: connectSchedules ?? registeredScheduleFiles(root),
       planPrivateReply,
       disclosePrivateReply: planPrivateReply ? (text) => text : undefined,
     },
@@ -129,6 +135,134 @@ test("a DM can list and cancel its pending reminders after restart, not another 
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a ready private tick finishes the readable DM without consuming the unreadable DM's reminder", async () => {
+  const ids = ["dm-a", "dm-b"];
+  const simulate = process.getuid?.() === 0;
+  let deniedDirectory: string | undefined;
+  const denial = Object.assign(new Error("Fixture events directory denied"), { code: "EACCES" });
+  const read: typeof readOfficeSchedules = (directory, identity) =>
+    directory === deniedDirectory
+      ? { leafReadDenied: denial }
+      : readOfficeSchedules(directory, identity);
+  const journal = boot(
+    undefined,
+    undefined,
+    registeredScheduleFiles(root, receipt.installation, ids, read),
+  );
+  const issuer = identityFixture();
+  const peers = new Map(ids.map((id) => [id, `peer-${id}`]));
+  const queued: Array<() => Promise<void>> = [];
+  const consumed: string[][] = [],
+    replies: string[][] = [];
+  let tick!: () => void;
+  await mountLiveReceipts({
+    ...createIdentity({ evidence: () => undefined, hostRecords: journal.facts, clock: Date.now }),
+    journal,
+    source: {
+      install() {},
+      evidence: () => undefined,
+      delivery: () => undefined,
+      recovery: {
+        platform: "slack",
+        installation: receipt.installation,
+        async locate(id) {
+          const peer = peers.get(id);
+          if (!peer) throw Error("Unexpected reminder destination");
+          return {
+            peer,
+            async reply(text) {
+              replies.push([id, text]);
+            },
+          };
+        },
+      },
+    },
+    installRegisteredTick(fn) {
+      tick = fn;
+    },
+    queue(fn) {
+      queued.push(fn);
+    },
+    async consume(input, run) {
+      consumed.push([run.conversationId, input.text]);
+      return `finished ${run.conversationId}`;
+    },
+  });
+  for (const [id, peer] of peers) {
+    const actual = issuer.interaction({
+      office: { platform: "slack", conversationId: id },
+      installation: receipt.installation,
+      user: peer,
+      peer,
+      occurrence: id,
+    });
+    const parent = journal.start({
+      ...receipt,
+      occurrenceId: id,
+      privateOfficeId: id,
+      privatePeerId: peer,
+      ownerUserId: peer,
+      encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
+    })!;
+    expect(
+      parent.registerOnce({ text: `check ${id}`, at: new Date(0).toISOString() }),
+    ).toBeDefined();
+    expect(parent.settle()).toBe(true);
+  }
+  const ws = createWorkspace({ root: join(root, "workspace"), stateDir: root });
+  const a = ws.office({ platform: "slack", conversationId: "dm-a" });
+  const dir = join(a.stateDir, "events"),
+    mode = statSync(dir).mode & 0o7777;
+  const files = a.eventFiles(),
+    [name] = files.list();
+  const proof = files.read(name!);
+  const bFiles = ws.office({ platform: "slack", conversationId: "dm-b" }).eventFiles();
+  const [bName] = bFiles.list();
+  const strict = new EventScheduler(bindScheduleRecovery(ws, read), () => () => {
+    throw Error("Unexpected public notice");
+  });
+  strict.start();
+  strict.stop();
+  async function finishOne() {
+    tick();
+    expect(queued).toHaveLength(1);
+    await queued.shift()!();
+  }
+  try {
+    if (simulate) {
+      deniedDirectory = dir;
+      expect(files.read(name!).current()).toBe(true);
+    } else {
+      chmodSync(dir, 0);
+      expect(() => files.read(name!)).toThrow(expect.objectContaining({ code: "EACCES" }));
+      expect(proof.current()).toBe(false);
+    }
+    expect(bFiles.read(bName!).current()).toBe(true);
+    expect(() => strict.start()).toThrow(expect.objectContaining({ code: "EACCES" }));
+    await finishOne();
+    expect(consumed).toEqual([["dm-b", "check dm-b"]]);
+    expect(replies).toEqual([["dm-b", "finished dm-b"]]);
+    tick();
+    expect(queued).toHaveLength(0);
+  } finally {
+    deniedDirectory = undefined;
+    if (!simulate) chmodSync(dir, mode);
+    strict.stop();
+  }
+  expect(proof.current()).toBe(true);
+  await finishOne();
+  expect(consumed).toEqual([
+    ["dm-b", "check dm-b"],
+    ["dm-a", "check dm-a"],
+  ]);
+  expect(replies).toEqual([
+    ["dm-b", "finished dm-b"],
+    ["dm-a", "finished dm-a"],
+  ]);
+  tick();
+  expect(queued).toHaveLength(0);
 });
 
 test("replacing a registered schedule file after queue admission cannot start personal work", () => {

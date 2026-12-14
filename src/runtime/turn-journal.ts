@@ -976,7 +976,7 @@ function dueFires({
             source?.platform ?? null,
             source?.installation ?? null,
           );
-        const defs = rows.length ? schedules?.recover() : undefined;
+        const defs = rows.length ? schedules?.recover("tick") : undefined;
         return rows.flatMap((row) => {
           const key = String(row.id),
             rule = defs?.get(key);
@@ -1002,7 +1002,7 @@ function dueFires({
                   !registered ||
                   typeof registered.original !== "string" ||
                   !rule.current() ||
-                  !schedules?.recover().get(key)?.current()
+                  !schedules?.recover("tick").get(key)?.current()
                 )
                   return undefined;
                 const a: unknown = JSON.parse(registered.original);

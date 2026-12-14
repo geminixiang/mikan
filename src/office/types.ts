@@ -65,6 +65,8 @@ export interface ScheduleScan<T> {
   readonly accessDenied: boolean;
 }
 
+export type OfficeScheduleScan<T> = ScheduleScan<T> | { readonly leafReadDenied: unknown };
+
 export interface OfficeAddress {
   readonly platform: PlatformName;
   readonly conversationId: string;

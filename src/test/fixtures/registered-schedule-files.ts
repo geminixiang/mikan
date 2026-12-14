@@ -10,6 +10,7 @@ export function registeredScheduleFiles(
   stateDir: string,
   installation = "install-a",
   offices = ["dm-a"],
+  read = readOfficeSchedules,
 ) {
   const root = join(stateDir, "workspace");
   mkdirSync(root, { recursive: true });
@@ -24,7 +25,7 @@ export function registeredScheduleFiles(
       installation,
     }))({});
   return personalScheduleFiles({
-    recover: bindScheduleRecovery(workspace, readOfficeSchedules),
+    recover: bindScheduleRecovery(workspace, read),
     bind: snapshots.schedulePublications(scheduleDirectory),
   });
 }

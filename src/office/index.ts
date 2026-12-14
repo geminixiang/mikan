@@ -17,7 +17,7 @@ import type {
   OfficeKey,
   OfficeRecord,
   OfficeRegistryState,
-  ScheduleScan,
+  OfficeScheduleScan,
   PlatformName,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
@@ -717,7 +717,7 @@ interface StoredSchedule {
 }
 export function bindScheduleRecovery<T extends StoredSchedule>(
   workspace: Workspace,
-  read: (directory: string, rootIdentity: string) => ScheduleScan<T>,
+  read: (directory: string, rootIdentity: string) => OfficeScheduleScan<T>,
 ) {
   const root = workspace.stateDir;
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -728,8 +728,7 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
     (initial.mode & 0o022n) !== 0n
   )
     throw new Error("Unsafe schedule installation");
-  return function recover() {
-    if (arguments.length) throw new Error("Schedule recovery takes no selector");
+  function recover(skipLeafReadDenied: boolean) {
     const fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
       const actual = fstatSync(fd, { bigint: true });
@@ -754,6 +753,11 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
           join(officeStateDir(root, address), "events"),
           `${actual.dev}:${actual.ino}`,
         );
+        if ("leafReadDenied" in scan) {
+          if (!skipLeafReadDenied) throw scan.leafReadDenied;
+          accessDenied = true;
+          return [];
+        }
         accessDenied ||= scan.accessDenied;
         return scan.records.map((record) => ({ address, record }));
       });
@@ -761,7 +765,14 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
     } finally {
       closeSync(fd);
     }
-  };
+  }
+  return Object.assign(
+    function () {
+      if (arguments.length) throw new Error("Schedule recovery takes no selector");
+      return recover(false);
+    },
+    { forRegisteredTick: () => recover(true) },
+  );
 }
 export function listRegisteredOffices(stateDir: string): readonly OfficeRecord[] {
   return new OfficeRegistry(stateDir).getOffices();
