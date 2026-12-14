@@ -404,6 +404,7 @@ describe("system prompt memory guidance", () => {
       scratch: NO_SCRATCH,
     });
 
+    expect(prompt).not.toMatch(/start_job[^\n]*originating DM/i);
     expect(prompt).toContain("Write important shared knowledge to");
     expect(prompt).not.toContain("mounted read-only");
   });

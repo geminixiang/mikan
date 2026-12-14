@@ -67,6 +67,12 @@ test.each(["exited", "session replaced", "restart unknown", "kill failed"])(
       return part.text;
     }
     action = async () => {
+      const pack = tools(run);
+      const start = pack.find((t) => t.name === "start_job")?.description;
+      expect(start).toMatch(/handle.*not.*output/i);
+      expect(start).toMatch(/existing.*per.run report/i);
+      expect(start).toMatch(/workspace.relative path/i);
+      expect(pack.find((t) => t.name === "stop_job")?.description).toMatch(/not.*exit/i);
       handle = await invoke("start_job", { command: "test suite" });
     };
     let failure: unknown;

@@ -119,6 +119,15 @@ async function verifyWorkInvocation(engine: PersonalInvocation, caller: object) 
     engine.currentOccurrence() === proof.occurrence &&
     receipt.work.engineMatches(proof.instance, proof.conversation);
 }
+const privateJobDescriptions: Partial<Record<string, string>> = {
+  start_job: [
+    "Start a detached command in this DM. The handle is for control, not for reading output.",
+    "For later inspection, prefer an existing per-run report. Otherwise have the command write a minimal report to a unique workspace-relative path.",
+    "Keep the full relative path for follow-up and summarize results without exposing sensitive output.",
+  ].join(" "),
+  stop_job: "Request a stop for this DM job. Acceptance does not confirm exit.",
+};
+
 function registeredWorkTools(
   run: ReceiptRun,
   work: Work,
@@ -136,7 +145,7 @@ function registeredWorkTools(
   ): ToolRegistration {
     return engine.wrap({
       name,
-      description: name.replaceAll("_", " "),
+      description: privateJobDescriptions[name] ?? name.replaceAll("_", " "),
       parameters: {
         type: "object",
         properties: Object.fromEntries(fields.map((f) => [f, { type: "string", minLength: 1 }])),
