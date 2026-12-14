@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  constants,
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +63,9 @@ try {
 
   const sizeKiB = Math.ceil(statSync(tarball).size / 1024);
   if (sizeKiB > 2048) throw new Error(`npm package is unexpectedly large: ${sizeKiB} KiB`);
+  if (process.argv[2]) {
+    copyFileSync(tarball, join(process.argv[2], packResult.filename), constants.COPYFILE_EXCL);
+  }
   console.log(`Verified global install of ${packResult.filename}: ${sizeKiB} KiB, CLI ${version}.`);
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

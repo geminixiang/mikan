@@ -91,7 +91,7 @@ This prerelease ships a demo-level personal action catalog, not the full OpenCon
 
 ### Beta notes
 
-- Fresh installs and upgrades from 1.8 are supported; if you tried a 2.0 beta, re-link your accounts in your DM.
+- This beta is for testing fresh installs and upgrades from 1.8. If you tried a 2.0 beta, re-link your accounts in your DM.
 
 ### Breaking changes
 
