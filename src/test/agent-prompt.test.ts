@@ -185,6 +185,28 @@ describe("sandbox environment description", () => {
     rmSync(stateDir, { recursive: true, force: true });
   });
 
+  test("distinguishes event follow-ups from personal DM schedules", () => {
+    const workspace = createWorkspace({ root: workspaceDir, stateDir });
+    const office = workspace.office(createOfficeAddress("slack", "D123"));
+    const prompt = buildSystemPrompt({
+      workspacePath: workspaceDir,
+      office,
+      memory: "",
+      platform: PLATFORM,
+      skills: [],
+      projection: promptProjection(office),
+      scratch: NO_SCRATCH,
+    });
+    const events = prompt.split("## Events\n")[1]?.split("\n## ")[0] ?? "";
+    expect(events).toContain("`event` tool to schedule follow-ups");
+    expect(events).toContain(
+      "current DM, channel, or group without selecting the original thread or topic",
+    );
+    expect(events).toMatch(/self-contained/i);
+    expect(events).not.toMatch(/do not inherit normal conversation history/i);
+    expect(events).toContain("`schedule_once` or `schedule_periodic` when available");
+  });
+
   test("adds the suggested replies section only for a platform that shows them", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));

@@ -73,6 +73,19 @@ function fakeStore(overrides: Partial<EventStore>): EventStore {
 }
 
 describe("createEventTool", () => {
+  test("describes office-scoped events without promising branch history", () => {
+    const { tool } = createEventTool(fakeStore({}));
+    const task = tool.parameters.properties.text;
+    expect(tool.description).toMatch(/other offices' events cannot be listed/i);
+    expect(tool.description).toContain(
+      "current DM, channel, or group without selecting the original thread or topic",
+    );
+    expect(task).toHaveProperty("description", expect.stringMatching(/self-contained/i));
+    expect(JSON.stringify([tool.description, task])).not.toMatch(
+      /do not inherit normal conversation history/i,
+    );
+  });
+
   test("writes a top-level Slack event into the office's host-only events dir", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000000);
     const { tool, own } = officeTool();

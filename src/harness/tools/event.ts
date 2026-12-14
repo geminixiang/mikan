@@ -37,7 +37,7 @@ const eventSchema = Type.Object({
   text: Type.Optional(
     Type.String({
       description:
-        "A self-contained task for the future run. Include the necessary context, tone, and constraints in the text itself because events do not inherit normal conversation history.",
+        "A self-contained task for the future run. Include the necessary context, tone, and constraints in the text itself.",
     }),
   ),
   at: Type.Optional(
@@ -91,7 +91,7 @@ export function createEventTool(eventStore: EventStore): {
   const tool: ToolRegistration<typeof eventSchema> = {
     name: "event",
     description:
-      "CRUD tool for scheduled events owned by the current office. Other offices' events cannot be listed, read, changed, or deleted. Event text must be self-contained because events do not inherit normal conversation history.",
+      "CRUD tool for scheduled events owned by the current office. Other offices' events cannot be listed, read, changed, or deleted. On Slack and Telegram, events target the current DM, channel, or group without selecting the original thread or topic. Event text must be self-contained.",
     parameters: eventSchema,
     execute: async (params: EventToolParams, _api, { abortSignal: signal }) => {
       if (signal?.aborted) {

@@ -229,11 +229,11 @@ function buildOperatingPrompt(input: BuildSystemPromptOptions, paths: RuntimePro
 
 Shared memory is read by every conversation in this workspace, so it holds only what every conversation needs: workspace-wide conventions, security rules, and decisions that apply regardless of who is asking or which project. Keep out of it: one person's preferences or identity (their language, their GitHub handle, how to address them), instructions for a specific tool or project (a query recipe, an API endpoint, a workflow's status rules), and one-off announcements. Those belong in \`${conversationPath}/MEMORY.md\`, or in the relevant skill's SKILL.md when they describe how to use that skill.`;
   return `## Events
-Use the \`event\` tool to schedule follow-ups in this conversation. For personal account work in a DM use \`schedule_once\` or \`schedule_periodic\` when available. All reminders live on the host, not in the workspace.
+Use the \`event\` tool to schedule follow-ups in this conversation. On Slack and Telegram, it targets the current DM, channel, or group without selecting the original thread or topic. For personal account work in a DM use \`schedule_once\` or \`schedule_periodic\` when available. All reminders live on the host, not in the workspace.
 
 To show reminders, use \`event\` with action \`list\`, including for personal schedules. Show what will happen, where, the next run with timezone and any recurrence. To cancel, list first and use action \`delete\` with the exact filename. Ask which reminder if ambiguous. Confirm only after deletion succeeds; it does not stop work already running.
 
-Write event \`text\` as a self-contained future task with needed context, tone, and constraints because events do not inherit normal conversation history.
+Write event \`text\` as a self-contained future task with needed context, tone, and constraints. Do not rely on the history of the conversation that created it.
 
 For one-shot reminders, include a timezone offset in \`at\`. For periodic events, use a cron schedule plus IANA timezone; assume ${Intl.DateTimeFormat().resolvedOptions().timeZone} when users omit timezone.
 
