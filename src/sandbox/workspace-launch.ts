@@ -3,7 +3,7 @@ import { logWarning } from "../log.js";
 import type { SandboxResourceController } from "./types.js";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import { materializeWorkspace } from "../office/projection.js";
+import { hasSingleConversation, materializeWorkspace } from "../office/projection.js";
 import { createContainerExecutionEnv } from "./container.js";
 import { DockerContainerManager } from "./provisioner.js";
 
@@ -35,7 +35,7 @@ export class ActorExecutionResolver {
     const own = plan.mounts[0]!;
     const officeKey = posix.basename(own.target);
     const key =
-      purpose === "desktop" || plan.readableConversationIds.length === 1
+      purpose === "desktop" || hasSingleConversation(plan)
         ? officeKey
         : `${officeKey}-snapshot-${createHash("sha256").update(JSON.stringify(plan.mounts)).digest("hex").slice(0, 24)}`;
     if (
@@ -144,6 +144,7 @@ export class ActorExecutionResolver {
       readableConversationIds: [...plan.readableConversationIds],
       promptSources: {
         globalKnowledgeReadOnly: true,
+        personalGitRestrictedBySnapshots: plan.kind === "direct" && !hasSingleConversation(plan),
       },
     };
     return {

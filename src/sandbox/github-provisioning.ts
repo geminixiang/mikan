@@ -1,5 +1,5 @@
 import { basename } from "node:path/posix";
-import { materializeWorkspace } from "../office/projection.js";
+import { hasSingleConversation, materializeWorkspace } from "../office/projection.js";
 import { openGithubComputer } from "./github-computer.js";
 import type { ProvisionOptions, GithubEgressInstallation } from "./types.js";
 type GithubComputerOwner = NonNullable<ReturnType<GithubEgressInstallation["ownerFor"]>>;
@@ -19,7 +19,7 @@ export class GithubComputerProvisioning {
   owner(key: string, options: ProvisionOptions) {
     if (!options.projection) return;
     const plan = materializeWorkspace(options.projection);
-    if (plan.kind !== "direct" || plan.readableConversationIds.length !== 1) return;
+    if (plan.kind !== "direct" || !hasSingleConversation(plan)) return;
     const owner = this.installation.ownerFor(options.projection);
     if (!owner) return;
     const mounts = options.mounts ?? [];
