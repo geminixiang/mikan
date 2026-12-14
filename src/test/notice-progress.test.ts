@@ -38,7 +38,7 @@ for (const end of ["empty", "answer", "handled"]) {
     const faux = fauxProvider();
     (models.models as MutableModels).setProvider(faux.provider);
     const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
-    const registry = noticeTransportRegistry(journal, connectOfficeRecords);
+    const registry = noticeTransportRegistry(journal, connectOfficeRecords, () => false);
     const queue: (() => Promise<void>)[] = [];
     const replies: string[] = [];
     registry.install("slack", (inspect) => (handle) => {

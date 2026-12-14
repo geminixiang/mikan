@@ -1,3 +1,5 @@
+import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { bindScheduleRecovery } from "../office/index.js";
 import { readOfficeSchedules } from "../office/registered-file.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -52,7 +54,11 @@ async function checkUnboundSchedule(team: string) {
       },
     });
   journal.connectOutbox((await listen()).recovery);
-  const ports = noticeTransportRegistry(journal, connectOfficeRecords);
+  const ports = noticeTransportRegistry(
+    journal,
+    connectOfficeRecords,
+    publicOfficeSnapshots(workspace, installSessionStorage).conflictsWithScheduledInstallation,
+  );
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;

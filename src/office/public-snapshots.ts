@@ -403,6 +403,11 @@ export function publicOfficeSnapshots(
   const verifiers = new Map<string, Visibility>();
   const capture = snapshotCapture({ workspace, registry, check, verifiers });
   return {
+    conflictsWithScheduledInstallation(office: OfficeAddress, installation: string | undefined) {
+      check();
+      const saved = readBinding(registry, officeKey(office));
+      return saved !== undefined && saved.installation !== installation;
+    },
     schedulePublications<F>(
       open: (dir: string, identity: string) => { publish(name: string, write: () => void): F },
     ) {

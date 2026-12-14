@@ -58,7 +58,15 @@ type NoticeOffice = (
     workspaceProjection(): NonNullable<ConversationMessage["projection"]>;
   }) => Promise<T>,
 ) => Promise<T>;
-export function noticeTransportRegistry(journal: NoticeJournal, connectOffice: NoticeOffice) {
+type InstallationConflict = (
+  office: NoticeRoute["address"],
+  installation: string | undefined,
+) => boolean;
+export function noticeTransportRegistry(
+  journal: NoticeJournal,
+  connectOffice: NoticeOffice,
+  installationConflict: InstallationConflict,
+) {
   const readyPlatforms = new Set<PlatformName>();
   const waiting = new Map<string, Set<(outcome: QueueOutcome) => void>>();
   function waitForTransport(
@@ -111,12 +119,14 @@ export function noticeTransportRegistry(journal: NoticeJournal, connectOffice: N
         execute,
         journal,
         waitForTransport,
+        installationConflict,
         connectOffice,
       });
     },
   };
 }
 interface NoticeDeliveryOptions {
+  installationConflict: InstallationConflict;
   lookup: NoticeLookup;
   bind: (actual: RegisteredDestination, route: NoticeRoute) => NoticeTarget | undefined;
   execute: (message: ConversationMessage) => Promise<string | undefined>;
@@ -133,6 +143,7 @@ function bindRegisteredNotice({
   execute,
   journal,
   waitForTransport,
+  installationConflict,
   connectOffice,
 }: NoticeDeliveryOptions) {
   return (actual: RegisteredDestination): Deliver => {
@@ -198,6 +209,22 @@ function bindRegisteredNotice({
       try {
         const pending = waitForTransport(facts!, { kind, text });
         if (pending) return await pending;
+        if (
+          target &&
+          kind === "scheduled" &&
+          (address.platform === "slack" || address.platform === "telegram")
+        ) {
+          try {
+            if (installationConflict(address, target.installation)) {
+              accepted = false;
+              return "closed";
+            }
+          } catch {
+            logWarning("Scheduled event installation check unavailable");
+            accepted = false;
+            return "closed";
+          }
+        }
         outcome = journal.admitNotice(requestId, () => target?.offer(commit) ?? "closed");
         accepted = outcome === "accepted";
         return outcome;

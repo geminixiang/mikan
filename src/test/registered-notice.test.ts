@@ -25,6 +25,7 @@ function host(fail?: "work" | "reply") {
   const transports = noticeTransportRegistry(
     journal,
     storedOfficeRecords(dir, installSessionStorage, workspace),
+    () => false,
   );
   transports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);

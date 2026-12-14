@@ -679,7 +679,11 @@ const journal = startTurnJournal(
     publicFileReceipt: (message) => publicFileReceipt(handler, message),
   },
 );
-const noticeTransports = noticeTransportRegistry(journal, officeRecords);
+const noticeTransports = noticeTransportRegistry(
+  journal,
+  officeRecords,
+  snapshots.conflictsWithScheduledInstallation,
+);
 const identity = createIdentity({
   evidence: readNativeEvidence,
   hostRecords: journal.facts,

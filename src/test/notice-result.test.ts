@@ -17,6 +17,7 @@ for (const kind of ["scheduled", "job-completed"] as const) {
           admitNotice: (_id, offer) => offer(),
         },
         connectOfficeRecords,
+        () => false,
       );
       transport.install("slack", (inspect) => (handle) => {
         if (!inspect(handle)) return;

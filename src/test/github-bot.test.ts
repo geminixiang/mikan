@@ -465,7 +465,9 @@ describe("GithubMessagingBot", () => {
         text: "reminder",
       });
       const journal = startTurnJournal(join(workingDir, "notice.sqlite"), connectOfficeRecords);
-      const ports = noticeTransportRegistry(journal, connectOfficeRecords);
+      const ports = noticeTransportRegistry(journal, connectOfficeRecords, () => {
+        throw new Error("Unexpected GitHub installation check");
+      });
       const dispatch = vi.fn(async () => undefined);
       const scheduler = new EventScheduler(
         bindScheduleRecovery(workspace, readOfficeSchedules),

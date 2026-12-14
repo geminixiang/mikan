@@ -27,7 +27,7 @@ function fixture() {
   function boot(ready = true) {
     close();
     const journal = startTurnJournal(join(root, "journal.sqlite"), connectOfficeRecords),
-      ports = noticeTransportRegistry(journal, connectOfficeRecords);
+      ports = noticeTransportRegistry(journal, connectOfficeRecords, () => false);
     const queue: (() => Promise<void>)[] = [];
     ports.install(
       "slack",
