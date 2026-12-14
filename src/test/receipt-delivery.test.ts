@@ -185,7 +185,7 @@ test.each(privateDeliveryCases)(
     expect(unsettled()).toBe(0);
     const text =
       mode === "terminal failure"
-        ? "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened."
+        ? "I couldn't confirm the outcome. Before trying again, check this chat for replies or files and check whether any requested action took effect."
         : mode === "missing model"
           ? "This conversation's model isn't available. Pick another with /pi-model or ask the operator."
           : "result";

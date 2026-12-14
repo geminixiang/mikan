@@ -1,4 +1,8 @@
-import { checkPrivateRecovery, recoveryCases } from "./fixtures/private-recovery.js";
+import {
+  checkOwnerTapFailure,
+  checkPrivateRecovery,
+  recoveryCases,
+} from "./fixtures/private-recovery.js";
 import { checkPlannedReply, type Boot } from "./fixtures/planned-private-reply.js";
 import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
 import { replayProbe } from "./native-replay-probe.js";
@@ -871,6 +875,64 @@ describe("verified Slack intake", () => {
       return { admit: () => dm(socket, text, (ts ??= ago(0))).done, stop: () => bot.stop() };
     };
   }
+
+  test.each(["acknowledged", "claimed", "unknown"] as const)(
+    "Slack owner tap failure after dispatch (%s)",
+    async (outcome) => {
+      let issuedAt: string | undefined;
+      let action: Record<string, unknown> | undefined;
+      await checkOwnerTapFailure(workspace, "D1", null, outcome, async (connect, record) => {
+        const web = fakeWebApi();
+        web.chat.postMessage = async (p) => {
+          const block = "blocks" in p ? p.blocks?.[0] : undefined;
+          const button =
+            block &&
+            typeof block === "object" &&
+            "elements" in block &&
+            Array.isArray(block.elements)
+              ? block.elements[0]
+              : undefined;
+          if (button?.type === "button") action = { ...button, action_ts: "200.000011" };
+          record(
+            button?.type === "button" ? "button" : "final",
+            p.channel,
+            p.thread_ts === undefined ? null : Number(p.thread_ts),
+            "text" in p ? p.text : undefined,
+          );
+          return {
+            ok: true,
+            channel: p.channel,
+            ts: button?.type === "button" ? "200.000010" : "200.000020",
+          };
+        };
+        web.chat.postEphemeral = async (p) => {
+          expect(p.user).toBe("U1");
+          record("hint", p.channel, null, "text" in p ? p.text : undefined);
+          return { ok: true };
+        };
+        const { socket, bot } = await boot(makeHandler(), connect, undefined, web);
+        return {
+          issue: () => dm(socket, "issue", (issuedAt ??= ago(0))).done,
+          tap(valid) {
+            if (!action) throw new Error("Missing button from Slack post");
+            const id = valid ? "200.000010" : "999.000010";
+            return socket.deliver("block_actions", {
+              body: {
+                type: "block_actions",
+                team: { id: "T1" },
+                channel: { id: "D1" },
+                user: { id: "U1" },
+                container: { channel_id: "D1", message_ts: id },
+                message: { ts: id },
+                actions: [action],
+              },
+            }).done;
+          },
+          stop: () => bot.stop(),
+        };
+      });
+    },
+  );
 
   test.each(recoveryCases)("Slack private work: %s", async (mode) => {
     await checkPrivateRecovery(

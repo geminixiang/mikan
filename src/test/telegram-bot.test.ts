@@ -1,4 +1,8 @@
-import { checkPrivateRecovery, recoveryCases } from "./fixtures/private-recovery.js";
+import {
+  checkOwnerTapFailure,
+  checkPrivateRecovery,
+  recoveryCases,
+} from "./fixtures/private-recovery.js";
 import { checkPlannedReply, type Boot } from "./fixtures/planned-private-reply.js";
 import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -651,6 +655,64 @@ describe("TelegramMessagingBot verified intake", () => {
       return { admit: () => client.deliverMessage(message, 101), stop: () => bot.stop() };
     };
   }
+
+  test.each(["acknowledged", "claimed", "unknown"] as const)(
+    "Telegram owner tap failure after dispatch (%s)",
+    async (outcome) => {
+      const message = makeMessage({ text: "issue" });
+      const chat = privateChat(123);
+      const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+      let click: CallbackQuery | undefined;
+      await checkOwnerTapFailure(workspace, "123", 501, outcome, async (connect, record) => {
+        const { bot, client } = await startBot(
+          makeHandler(),
+          workspace,
+          {
+            getChat: vi.fn().mockResolvedValue(chat),
+            sendMessage: async (id, text, opts) => {
+              const keyboard = opts?.reply_markup;
+              const button =
+                keyboard && "inline_keyboard" in keyboard
+                  ? keyboard.inline_keyboard[0]?.[0]
+                  : undefined;
+              const data = button && "callback_data" in button ? button.callback_data : undefined;
+              const reply = { message_id: data ? 501 : 502, date: message.date, chat, text };
+              if (data)
+                click = {
+                  id: "same-click",
+                  chat_instance: "fixture",
+                  from: message.from!,
+                  message: reply,
+                  data,
+                };
+              record(
+                data ? "button" : "final",
+                String(id),
+                opts?.reply_parameters?.message_id ?? null,
+                text,
+              );
+              return reply;
+            },
+            answerCallbackQuery: async (_id, opts) => {
+              if (opts?.text) record("hint", "123", null, opts.text);
+              return true;
+            },
+          },
+          { connect, observed: () => {} },
+        );
+        return {
+          issue: () => client.deliverMessage(message, 101),
+          tap(valid) {
+            if (!click || !click.message) throw new Error("Missing button from Telegram send");
+            return client.deliverCallbackQuery(
+              valid ? click : { ...click, message: { ...click.message, message_id: 601 } },
+            );
+          },
+          stop: () => bot.stop(),
+        };
+      });
+    },
+  );
 
   test.each(recoveryCases)("Telegram private work: %s", async (mode) => {
     const message = makeMessage({ text: "inspect" });

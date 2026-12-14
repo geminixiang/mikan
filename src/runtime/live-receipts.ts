@@ -590,7 +590,7 @@ interface ExecutionDelivery {
   outbox: ConnectedOutbox;
   reply?: (text: string) => Promise<void>;
   unconfirmed?: string;
-  recoveryFailure?: string;
+  failureFallback?: string;
 }
 const unconfirmedActionNotice =
   "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
@@ -600,7 +600,7 @@ async function finishExecution({
   outbox,
   reply,
   unconfirmed,
-  recoveryFailure,
+  failureFallback,
 }: ExecutionDelivery) {
   let result: PrivateReply;
   try {
@@ -612,7 +612,7 @@ async function finishExecution({
         unconfirmed ??
           (work.hasUnconfirmedDispatch()
             ? unconfirmedActionNotice
-            : startFailureNotice(error, recoveryFailure)),
+            : startFailureNotice(error, failureFallback)),
       )
     )
       await outbox.send(work.replyId, reply);
@@ -634,7 +634,14 @@ function enqueueReceipt(admission: EnqueueReceipt) {
   queue(async function commit() {
     if (arguments.length || consumed || !work.current()) return;
     consumed = true;
-    await finishExecution({ work, execute: () => consumeReceipt(admission), outbox, reply });
+    await finishExecution({
+      work,
+      execute: () => consumeReceipt(admission),
+      outbox,
+      reply,
+      failureFallback:
+        "I couldn't confirm the outcome. Before trying again, check this chat for replies or files and check whether any requested action took effect.",
+    });
   });
 }
 const STALE_BUTTON_HINT = "This button is no longer available. Ask me for a new proposal.";
@@ -909,7 +916,7 @@ async function dispatchRegistered({
       }),
     outbox,
     unconfirmed,
-    recoveryFailure: recovered
+    failureFallback: recovered
       ? "I couldn't confirm the outcome of your earlier request. Check what happened before deciding whether to repeat it."
       : undefined,
     reply: unconfirmed ? undefined : bound.reply,

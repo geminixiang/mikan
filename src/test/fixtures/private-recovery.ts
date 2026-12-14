@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, vi } from "vitest";
 import type { ConnectNativeSource } from "../../adapters/types.js";
@@ -15,8 +16,10 @@ import type { Boot } from "./planned-private-reply.js";
 export const recoveryCases = [
   "recovery read",
   "fresh read",
+  "fresh acknowledged then failure",
   "no engine",
   "confirmed",
+  "confirmed then read error",
   "unknown",
 ] as const;
 
@@ -28,7 +31,11 @@ export async function checkPrivateRecovery(
   boot: Boot,
 ) {
   const office = address.conversationId;
-  if (mode === "recovery read") {
+  const recoveryRead = mode === "recovery read" || mode === "confirmed then read error";
+  const confirmed = mode === "confirmed" || mode === "confirmed then read error";
+  const freshEffect = mode === "fresh acknowledged then failure";
+  const fresh = freshEffect || mode === "fresh read";
+  if (recoveryRead || freshEffect) {
     const prior = await SessionStore.open(workspace.office(address), office);
     await prior.close();
   }
@@ -39,15 +46,14 @@ export async function checkPrivateRecovery(
   const runModel = vi.fn(async () => ({ stopReason: "stop" }));
   const readError = new Error("synthetic private storage detail");
   const cut = new InterruptedReceiptExecution("stop before settlement");
-  const effect = mode === "confirmed" || mode === "unknown";
-  const expected =
-    mode === "recovery read"
-      ? "I couldn't confirm the outcome of your earlier request. Check what happened before deciding whether to repeat it."
-      : mode === "fresh read"
-        ? "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened."
-        : mode === "unknown"
-          ? "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state."
-          : undefined;
+  const effect = confirmed || mode === "unknown";
+  const expected = recoveryRead
+    ? "I couldn't confirm the outcome of your earlier request. Check what happened before deciding whether to repeat it."
+    : fresh
+      ? "I couldn't confirm the outcome. Before trying again, check this chat for replies or files and check whether any requested action took effect."
+      : mode === "unknown"
+        ? "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state."
+        : undefined;
   for (const generation of [1, 2, 3]) {
     const journal = startTurnJournal(path, snapshots.officeRecords);
     const commits: (() => Promise<void>)[] = [];
@@ -60,7 +66,15 @@ export async function checkPrivateRecovery(
           dispose: async () => {},
           syncChatHistory: async () => {},
           compact: async () => ({ compacted: false }),
-          run: runModel,
+          run: async (message) => {
+            if (!freshEffect) return runModel();
+            const fence = message.taskFence;
+            if (!fence || fence.claim(1, "fixture action") !== "claimed")
+              throw new Error("Missing fresh action admission");
+            dispatch();
+            expect(fence.acknowledge(1, "fixture action")).toBe(true);
+            throw readError;
+          },
         }),
       },
       (install) => {
@@ -84,7 +98,7 @@ export async function checkPrivateRecovery(
             consume: async (_input, run) => {
               expect(run.claim(1, "fixture action")).toBe("claimed");
               dispatch();
-              if (mode === "confirmed") expect(run.acknowledge(1, "fixture action")).toBe(true);
+              if (confirmed) expect(run.acknowledge(1, "fixture action")).toBe(true);
               throw cut;
             },
           });
@@ -100,8 +114,7 @@ export async function checkPrivateRecovery(
         expect(attempts.mock.calls).toEqual([]);
       }
       const fail =
-        (mode === "fresh read" && generation === 1) ||
-        (mode === "recovery read" && generation === 2);
+        (mode === "fresh read" && generation === 1) || (recoveryRead && generation === 2);
       if (fail) {
         expect(commits).toHaveLength(1);
         const read = vi.spyOn(SessionStore, "engineRegistration").mockRejectedValue(readError);
@@ -113,9 +126,11 @@ export async function checkPrivateRecovery(
         }
         expect(calls[0]?.[1]).toBe(office);
         if (generation === 2) expect(calls[0]?.[2]).toEqual(expect.any(String));
+      } else if (generation === 1 && freshEffect) {
+        await expect(commits.shift()!()).rejects.toBe(readError);
       } else if (generation === 1 && effect) {
         await expect(commits.shift()!()).rejects.toBe(cut);
-      } else if (generation === 2 && mode !== "fresh read") {
+      } else if (generation === 2 && !fresh) {
         expect(commits).toHaveLength(1);
         await commits.shift()!();
       }
@@ -123,9 +138,9 @@ export async function checkPrivateRecovery(
         await target.admit();
         expect(commits).toHaveLength(0);
       }
-      const sent = expected && (generation > 1 || mode === "fresh read");
+      const sent = expected && (generation > 1 || fresh);
       expect(attempts.mock.calls).toEqual(sent ? [[office, parent, expected]] : []);
-      expect(dispatch).toHaveBeenCalledTimes(Number(effect));
+      expect(dispatch).toHaveBeenCalledTimes(Number(effect || freshEffect));
       expect(runModel).not.toHaveBeenCalled();
     } finally {
       await target.stop();
@@ -133,4 +148,123 @@ export async function checkPrivateRecovery(
       journal.close();
     }
   }
+}
+
+export async function checkOwnerTapFailure(
+  workspace: Workspace,
+  office: string,
+  parent: number | null,
+  outcome: "acknowledged" | "claimed" | "unknown",
+  boot: (
+    connect: ConnectNativeSource,
+    record: (
+      kind: "button" | "final" | "hint",
+      chat: string,
+      parent: number | null,
+      text?: string,
+    ) => void,
+  ) => Promise<{
+    issue(): Promise<unknown>;
+    tap(valid: boolean): Promise<unknown>;
+    stop(): Promise<void>;
+  }>,
+) {
+  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const path = join(workspace.stateDir, "tap-failure.sqlite");
+  const failure = new Error("fixture error after action dispatch");
+  let dispatches = 0;
+  const frames: {
+    generation: number;
+    kind: string;
+    chat: string;
+    parent: number | null;
+    text?: string;
+  }[] = [];
+  for (const generation of [1, 2, 3]) {
+    let evidence: Parameters<ConnectNativeSource>[0]["evidence"] | undefined;
+    const journal = startTurnJournal(path, snapshots.officeRecords, (h: VerifiedInteraction) =>
+      evidence?.(h),
+    );
+    const commits: (() => Promise<void>)[] = [];
+    const target = await boot(
+      async (native) => {
+        const source = { ...native, evidence: snapshots.nativeIngress(native.evidence) };
+        evidence = source.evidence;
+        await mountLiveReceipts({
+          source,
+          journal,
+          ...createIdentity({
+            evidence: source.evidence,
+            hostRecords: journal.facts,
+            clock: Date.now,
+          }),
+          queue: (commit) => commits.push(commit),
+          async consume(input, run) {
+            if (input.text === "issue") {
+              if (!run.issueButton) throw new Error("No admitted button issuer");
+              await run.issueButton("Confirm", "approve");
+              return undefined;
+            }
+            expect(input.text).toBe("approve");
+            expect(run.claim(1, "fixture action")).toBe("claimed");
+            dispatches++;
+            if (outcome === "acknowledged") expect(run.acknowledge(1, "fixture action")).toBe(true);
+            if (outcome === "unknown") expect(run.claim(1, "fixture action")).toBe("unknown");
+            throw failure;
+          },
+        });
+      },
+      (kind, chat, replyTo, text) => frames.push({ generation, kind, chat, parent: replyTo, text }),
+    );
+    try {
+      expect(commits).toHaveLength(0);
+      await target.issue();
+      if (generation === 1) {
+        expect(commits).toHaveLength(1);
+        await commits.shift()!();
+        await target.tap(false);
+        expect(commits).toHaveLength(0);
+        await target.tap(true);
+        expect(commits).toHaveLength(1);
+        await expect(commits.shift()!()).rejects.toBe(failure);
+      }
+      await target.tap(true);
+      expect(commits).toHaveLength(0);
+      expect(dispatches).toBe(1);
+      const db = new DatabaseSync(path, { readOnly: true });
+      try {
+        expect(db.prepare("SELECT outcome FROM effects").all()).toEqual([{ outcome }]);
+        expect(
+          db.prepare("SELECT count(*) AS n FROM turns WHERE settled IS NOT NULL").get(),
+        ).toEqual({ n: 2 });
+        expect(db.prepare("SELECT count(*) AS n FROM replies").get()).toEqual({ n: 0 });
+      } finally {
+        db.close();
+      }
+    } finally {
+      await target.stop();
+      journal.close();
+    }
+  }
+  expect(frames.filter((f) => f.kind === "button")).toHaveLength(1);
+  const hints = frames.filter((f) => f.kind === "hint");
+  expect(hints.map((f) => [f.generation, f.chat, f.text])).toEqual(
+    [1, 2, 3].map((g) => [
+      g,
+      office,
+      "This button is no longer available. Ask me for a new proposal.",
+    ]),
+  );
+  expect(frames.filter((f) => f.kind === "final")).toEqual([
+    {
+      generation: 1,
+      kind: "final",
+      chat: office,
+      parent,
+      text:
+        outcome === "acknowledged"
+          ? "I couldn't confirm the outcome. Before trying again, check this chat for replies or files and check whether any requested action took effect."
+          : "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.",
+    },
+  ]);
 }
