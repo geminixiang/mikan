@@ -50,7 +50,7 @@ describe("command manifest", () => {
   test("telegram menu derives from manifest order and overrides", () => {
     const menu = telegramCommandMenu();
     expect(menu).toEqual([
-      { command: "login", description: "Store credentials in your private vault" },
+      { command: "login", description: "Manage optional personal accounts in your DM" },
       { command: "session", description: "Open the current session in the web viewer" },
       {
         command: "desktop",

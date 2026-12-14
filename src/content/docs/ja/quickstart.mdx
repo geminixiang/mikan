@@ -3,67 +3,42 @@ title: クイックスタート
 description: Telegram と Docker sandbox を使い、約 15 分でボットの最初の返信を受け取るまでをガイドします。
 ---
 
-import { Aside, Steps } from "@astrojs/starlight/components";
+import Install from "../../Install.astro";
 
-このガイドでは、約 15 分でボットがメッセージに返信するところまで進めます。token が 1 つで済む Telegram を使います。Node.js 24.15 以上と Docker が必要です（Podman や nerdctl も使えます。[OCI sandbox](/ja/sandbox/oci/#コンテナエンジン) を参照）。最後に、他のプラットフォームや PM2 での常駐実行へのリンクを示します。
+新規インストールには Node.js 24.15 以上が必要です。1.8 からの移行は[アップグレードガイド](/upgrade-2.0.0/)を確認してください。下のコマンドがローカルのファイルを指定する場合は開発プレビューです。npm の 1.8 ではなく同じソースから作成したパッケージを使い、表示されるバージョンを確認してください。
 
-## 前提条件
+## 誰が利用でき、誰が費用を負担しますか？
 
-- Node.js `>=24.15.0`
-- Anthropic API key（または対応する他 provider の key）
-- Telegram アカウント
+**モデルの利用料は設定したキーのアカウントに請求されます。** DM のワークスペースは個別でも請求は共通です。起動前に利用できる人を確認し、プロバイダーが対応していればプロジェクトの支出上限を設定してください。チーム内だけで使う場合は参加者を制限できるワークスペースを選び、ゲスト権限も確認してください。
 
-<Steps>
+- **Telegram**：ボットに DM を送れる人なら誰でも利用できます。グループではユーザー名でメンションします。非公開グループやグループのプライバシーモードでも DM は制限されません。
+- **Slack**：インストール先のワークスペースでアプリに DM を送れる人と、ボットが読めるチャンネルでメンションする人です。自動返信は初期状態ではオフです。自動返信やモデルによる判定を有効にすると、メンションがなくても費用が発生する場合があります。
+- **Discord**：ボットに DM を送れる人です。ボットが読めるチャンネルでは、メンションのほか、メンションなしの返信やスレッドの投稿でも処理が始まることがあります。
+- **GitHub**：DM はありません。初期設定では指定した非公開リポジトリで書き込み以上の権限を持つ人が、メンション、割り当て、レビュー依頼、ボットが参加中の Issue や PR へのコメントで処理を開始できます。公開リポジトリは明示的な有効化が必要です。`github.users` にユーザーを指定すると対象がさらに絞られます。
 
-1. mikan をインストールします：
+## インストールと起動
 
-   ```bash
-   npm i -g @geminixiang/mikan
-   ```
+<Install />
 
-2. 対話式セットアップを実行します：
+1. Telegram の [@BotFather](https://t.me/BotFather) に `/newbot` を送ってトークンを取得します。モデルの API キーを用意し、mikan を実行するユーザーで `docker info` を確認します。Linux では rootless Podman を推奨します。Docker グループに入るだけでは書き込めない場合があります。
+2. ターミナルで `mikan onboard` を実行します。Telegram とトークン、プロバイダーと API キー、推奨のサンドボックスイメージの順に指定し、保存を確認します。非対話モードでは設定テンプレートのみ作成されます。
+3. 起動時も再起動時もウィザードが表示したコマンドを使います。推奨イメージの場合は以下のとおりです。保存したキーを読み込みますが、同名の環境変数が優先されます。
 
-   ```bash
-   mikan onboard
-   ```
+```bash
+mikan --env-file ~/.mikan/mikan.env --sandbox=oci
+```
 
-   3 つの質問——チャットプラットフォーム（とその token）、LLM provider（とその API key）、sandbox image——から `~/.mikan/settings.json`、`~/.mikan/mikan.env`（0600）、`~/.mikan/ecosystem.config.cjs` が生成されます。推奨の image を選んでください。カスタム OpenAI 互換エンドポイント（vLLM、proxy）を選ぶと `~/.mikan/models.json` も書き出されます。非対話の stdin では設定テンプレートのみ書き出します。全フィールドは[設定](/ja/configuration/)を参照してください。
+`Workspace write/read check passed` と Telegram の起動を確認したら、DM で「hello.txt に hello と書き込み、読み直して内容を教えて」と送ります。起動できない場合は権限を緩めず、エンジン、イメージ、ホストの UID と共有フォルダーを確認してください。
 
-   key は環境変数（`<PROVIDER>_API_KEY`、例：`ANTHROPIC_API_KEY`）で直接渡すこともできます。env ファイルはその永続的な置き場所で、pm2 テンプレートが読み込みます。
+DM で「平日朝 9 時（日本時間）に在庫確認をリマインドして」「この DM のリマインダーと次回の日時を教えて」「在庫確認のリマインダーを取り消して」と順に送り、もう一度一覧を確認します。OpenConnector は不要です。
 
-   Onboarding は office policy を一切書き込みません。visibility は platform の conversation type に従います。Telegram のプライベートチャットは private office で、Docker sandbox は各 office のファイルをその office だけのものに保ちます。
+## もう一人を招待する
 
-3. Telegram ボットを作成します。[@BotFather](https://t.me/BotFather) にメッセージを送り、`/newbot` を送信してプロンプトに従い、返された token をコピーします：
-
-   ```bash
-   export TELEGRAM_BOT_TOKEN="123456:ABC-..."
-   ```
-
-4. mikan をフォアグラウンドで起動します。起動時に sandbox image を pull します：
-
-   ```bash
-   mikan --sandbox=oci
-   ```
-
-   image は約 900 MB なので、初回の起動には数分かかります。working directory は既定で `~/.mikan/workspace` になり、自動的に作成されます。別の場所を使うにはフラグの後にパスを渡します。
-
-   その workspace の中で、各会話は自分の **office** を持ちます。これは、その会話のメモリー、添付ファイル、セッションログ、skills、作業領域を保持するディレクトリです。office ディレクトリは生のチャット id ではなく office key（`v1-telegram-…`）で命名されるため、どの office がどの会話のものかを確認するには `mikan office list` を使います。
-
-   起動に失敗した場合は `mikan env` を実行してください。mikan が読み取るすべての変数を、プラットフォームと機能ごとにグループ化し、それぞれの現在の状態とともに表示します。プラットフォームの token が欠けていると、mikan は設定すべき変数名を示すメッセージを出して終了します。`mikan --help` はすべてのフラグを一覧表示します。
-
-5. Telegram でボットとのプライベートチャットを開き、メッセージを送信します。プライベートメッセージは agent を直接トリガーするため、数秒以内に返信が届くはずです。
-
-</Steps>
-
-<Aside type="tip" title="常駐させる">
-  ターミナルを閉じても mikan を動かし続けるには、[デプロイ](/ja/deployment/)を参照してください。
-  `pm2 start ~/.mikan/ecosystem.config.cjs` は同じコマンドを PM2 の下で実行します。
-</Aside>
+Telegram のボットのユーザー名だけを共有し、トークンは渡さないでください。相手は自分の DM で「開始」を押して質問します。モデルキーの入力、`/login`、管理者の再設定は不要です。次に共通のテストグループにボットを追加し、二人でそれぞれメンションします。グループのメッセージとファイルは共有されます。
 
 ## 次のステップ
 
 - **Telegram の代わりに Slack、Discord、GitHub を使う** — 各プラットフォームには固有の認証情報が必要です。[Slack 最小セットアップガイド](/ja/slack-bot-minimal-guide/)、[Discord アダプター](/ja/platform-adapters/discord/)、[GitHub アダプター](/ja/platform-adapters/github/)を参照してください。
-- **本番利用での分離** — ビルド済み sandbox image を pull し、`--sandbox=oci:...` で起動します。[OCI sandbox](/ja/sandbox/oci/) を参照してください。
-- **agent の tools 用の認証情報** — DM で `/login` を入力すると、API key や OAuth 認証情報を保存する vault portal が開きます。[Vault](/ja/sandbox/vault/) を参照してください。
+- 個人アカウントは任意です。チャット、ワークスペースのファイル、リマインダーに OpenConnector は不要です。 [OpenConnector](/ja/sandbox/vault/)
 - **サービスとして実行する** — PM2 のセットアップ、アップグレード、ヘルスチェックは[デプロイ](/ja/deployment/)を参照してください。
 - **すべての設定とコマンド** — [設定](/ja/configuration/)と[チャットコマンド](/ja/commands/)。

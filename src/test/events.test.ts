@@ -2,6 +2,7 @@ import { bindScheduleRecovery } from "../office/index.js";
 import { readOfficeSchedules } from "../office/registered-file.js";
 import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import {
+  chmodSync,
   existsSync,
   readFileSync,
   renameSync,
@@ -19,6 +20,7 @@ import { EventScheduler, buildEventPrompt } from "../events/scheduler.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
+import * as log from "../log.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 vi.mock("../observability/index.js", () => ({
@@ -91,6 +93,156 @@ describe("event payload parsing", () => {
 });
 
 describe("EventScheduler", () => {
+  test.each([
+    ["malformed JSON", '{"fixture-private-content": invalid}'],
+    [
+      "invalid timezone",
+      JSON.stringify({
+        type: "periodic",
+        conversationId: "C1",
+        text: "fixture-private-content",
+        schedule: "0 8 * * *",
+        timezone: "fixture-private-content",
+      }),
+    ],
+  ])(
+    "starts other conversations when it cannot retire a stored event with %s",
+    async (_case, content) => {
+      const rejected = office("slack", "C1");
+      const ready = office("slack", "C2");
+      const eventsDir = join(rejected.stateDir, "events");
+      const badFile = join(eventsDir, "fixture-private-name.json");
+      mkdirSync(eventsDir, { recursive: true, mode: 0o700 });
+      writeFileSync(badFile, content, { mode: 0o600 });
+      await new OfficeEventStore(ready.eventFiles()).create("ready.json", {
+        type: "one-shot",
+        platform: "slack",
+        conversationId: "C2",
+        at: "2020-01-01T00:00:00Z",
+        text: "Ready in the other conversation",
+      });
+      const recover = bindScheduleRecovery(workspace(), readOfficeSchedules);
+      const canDenyUnlink = process.getuid?.() !== 0 && process.platform !== "win32";
+      const recoverWithDeniedUnlink = () => {
+        const recovered = [...recover()];
+        const index = recovered.findIndex((entry) => entry.address.conversationId === "C1");
+        const entry = recovered[index];
+        if (!entry) throw new Error("Missing corrupt fixture");
+        const retire = () => {
+          throw Object.assign(new Error(badFile), { code: "EACCES" });
+        };
+        recovered[index] = {
+          ...entry,
+          record: { ...entry.record, file: { ...entry.record.file, retire } },
+        };
+        return recovered;
+      };
+      const { bot, enqueueEvent } = makeMessagingBot("slack");
+      const scheduler = new EventScheduler(
+        canDenyUnlink ? recover : recoverWithDeniedUnlink,
+        observeNotices({ slack: bot }),
+      );
+      const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+      const info = vi.spyOn(log, "logInfo").mockImplementation(() => {});
+      try {
+        if (canDenyUnlink) chmodSync(eventsDir, 0o500);
+        expect(() => scheduler.start()).not.toThrow();
+        expect(enqueueEvent).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ address: expect.objectContaining({ conversationId: "C2" }) }),
+        );
+        await vi.waitFor(() =>
+          expect(existsSync(join(ready.stateDir, "events", "ready.json"))).toBe(false),
+        );
+        expect(readFileSync(badFile, "utf8")).toBe(content);
+        expect(info).toHaveBeenCalledWith("Event scheduler started, tracking 1 records");
+        const diagnostics = warning.mock.calls.flat().join(" ");
+        expect(diagnostics).toMatch(/permission denied/i);
+        expect(diagnostics).not.toContain("fixture-private-");
+        expect(diagnostics).not.toContain(dir);
+      } finally {
+        if (canDenyUnlink) chmodSync(eventsDir, 0o700);
+        scheduler.stop();
+        warning.mockRestore();
+        info.mockRestore();
+      }
+    },
+  );
+
+  test.each(["admission", "retire"] as const)(
+    "scheduled %s failure has a safe operational warning",
+    async (phase) => {
+      const dest = office("slack", "C1");
+      await new OfficeEventStore(dest.eventFiles()).create("due.json", {
+        type: "one-shot",
+        platform: "slack",
+        conversationId: "C1",
+        at: "2020-01-01T00:00:00Z",
+        text: "due",
+      });
+      const recover = bindScheduleRecovery(workspace(), readOfficeSchedules);
+      const fail = () => {
+        throw new Error("synthetic private failure");
+      };
+      const retire = vi.fn(fail);
+      const scheduler = new EventScheduler(
+        () =>
+          recover().map(({ address, record }) => ({
+            address,
+            record: { ...record, file: { ...record.file, retire } },
+          })),
+        () => () => async () => (phase === "admission" ? fail() : "accepted"),
+      );
+      const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+      try {
+        scheduler.start();
+        await vi.waitFor(() =>
+          expect(warning.mock.calls).toEqual([
+            [
+              phase === "admission"
+                ? "Scheduled event queue admission unconfirmed"
+                : "Scheduled event queue outcome handling failed",
+            ],
+          ]),
+        );
+        expect(retire).toHaveBeenCalledTimes(phase === "admission" ? 0 : 1);
+      } finally {
+        scheduler.stop();
+        warning.mockRestore();
+      }
+    },
+  );
+
+  test("propagates unrelated disk errors while retiring a rejected stored event", () => {
+    const diskError = Object.assign(new Error("fixture disk I/O error"), { code: "EIO" });
+    const retire = vi.fn(() => {
+      throw diskError;
+    });
+    const { bot, enqueueEvent } = makeMessagingBot("slack");
+    const scheduler = new EventScheduler(
+      () => [
+        {
+          address: createOfficeAddress("slack", "C1"),
+          record: {
+            filename: "invalid.json",
+            file: {
+              content: "{",
+              size: 1,
+              mtimeMs: 0,
+              registeredTime: "2020-01-01T00:00:00Z",
+              identity: "fixture",
+              current: () => true,
+              retire,
+            },
+          },
+        },
+      ],
+      observeNotices({ slack: bot }),
+    );
+    expect(() => scheduler.start()).toThrow(diskError);
+    expect(retire).toHaveBeenCalledOnce();
+    expect(enqueueEvent).not.toHaveBeenCalled();
+  });
+
   test("asks the platform's adapter whether a conversation without a recorded kind is direct", async () => {
     const { bot, enqueueEvent } = makeMessagingBot("discord");
     bot.conversationKindOf = (conversationId) => (conversationId === "DM123" ? "direct" : "shared");
@@ -287,8 +439,10 @@ describe("EventScheduler", () => {
     expect(enqueueEvent).not.toHaveBeenCalled();
   });
 
-  test("deletes a periodic event with an invalid cron schedule", async () => {
-    const { bot } = makeMessagingBot("slack");
+  test("deletes a periodic event with an invalid cron schedule", async ({ onTestFinished }) => {
+    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
+    const { bot, enqueueEvent } = makeMessagingBot("slack");
     const scheduler = new EventScheduler(
       bindScheduleRecovery(workspace(), readOfficeSchedules),
       observeNotices({ slack: bot }),
@@ -305,6 +459,8 @@ describe("EventScheduler", () => {
     });
     await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
     expect(await store.list()).toEqual([]);
+    expect(warning.mock.calls).toEqual([["Rejecting event: invalid cron schedule"]]);
+    expect(enqueueEvent).not.toHaveBeenCalled();
     scheduler.stop();
   });
 

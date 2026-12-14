@@ -4,22 +4,25 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { connectOwnerMcp } from "../../../harness/mcp.js";
+import { MikanAgentSession } from "../../../harness/session.js";
+import { MikanModels } from "../../../harness/models.js";
 import {
-  createModels,
+  type Api,
+  type Model,
+  type MutableModels,
   fauxProvider,
   fauxAssistantMessage,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { defineExtension } from "@earendil-works/pi-durable";
 import { startWebServer } from "../../../adapters/web/server.js";
 import { mountPersonalVault } from "../../../vault/personal-kernel.js";
 import { openInstallationSigningKey } from "../../../vault/signing-key.js";
 import { personalReceiptRouter } from "../../../runtime/personal-receipt-router.js";
 import { createIdentity } from "../../../identity/index.js";
 import { connectNativeReceipts } from "../../../adapters/native-receipts.js";
-import { SessionStore, personalToolInvocations } from "../../../sessions/session-store.js";
-import { personalActionKernel } from "../../../runtime/live-receipts.js";
+import { SessionStore } from "../../../sessions/session-store.js";
+import { admittedOwnerWork } from "../../../runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "../../../runtime/reply-outbox.js";
 import { createWorkspace } from "../../workspace-fixture.js";
 import { privateReceiptFixture } from "../vault-private-receipt.js";
@@ -29,7 +32,7 @@ import {
   endpoint,
   ownerA,
 } from "../open-connector/dispatch.js";
-import { requireWitness, seed, type Seed } from "./oracle.js";
+import { assertClean, requireWitness, seed, type Seed } from "./oracle.js";
 export async function enrollmentFlow(root: string, seeds: Seed[]) {
   const stateDir = mkdtempSync(join(root, "vault-"));
   const key = randomBytes(32);
@@ -65,6 +68,17 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       path = new URL(req.url).pathname;
     if (req.method === "POST" && path.startsWith("/v1/connections/"))
       ownerScope = JSON.parse(await req.clone().text()).scope;
+    if (req.method === "GET" && /^\/v1\/providers\/[^/]+\/setup$/.test(path)) {
+      requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "host provider setup");
+      return oc.fetch(req);
+    }
+    if (path === "/v1/apps") {
+      requireWitness(
+        !!bearer && req.headers.get("authorization") === `Bearer ${bearer}`,
+        "scoped issuer discovery",
+      );
+      return oc.fetch(req);
+    }
     if (path === "/v1/actions" || path.startsWith("/v1/git/")) {
       requireWitness(
         !req.headers.has("authorization") ||
@@ -118,6 +132,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       providerAccountId: "owner@example.com",
       scope: ownerScope,
     });
+    if (path === "/v1/connections" && authorized) return data([detail("sentry")]);
     if (path === `/v1/connections/by-id/${ownerA.id}`) return data(detail("sentry"));
     if (path === "/v1/connections/openai/connect/api-key") {
       const body: unknown = await req.json();
@@ -131,8 +146,11 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
     if (req.method === "DELETE" && response.ok) removed = true;
     return response;
   };
-  const receipt = await privateReceiptFixture(mkdtempSync(join(root, "receipt-"))),
-    actions = personalActionKernel(receipt.journal, personalToolInvocations());
+  oc.settings.apps = (scope) =>
+    authorized && scope === ownerScope
+      ? [{ id: ownerA.id, service: "sentry", scope, status: "active", authType: "oauth2" }]
+      : [];
+  const receipt = await privateReceiptFixture(mkdtempSync(join(root, "receipt-")));
   let kernel!: Awaited<ReturnType<typeof mountPersonalVault>>;
   const server = startWebServer({
     host: "127.0.0.1",
@@ -162,7 +180,7 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
         kernel = await mountPersonalVault({
           issuerIdentity: "fixture-issuer",
           issueLinkToken: issueTestLink,
-          ...actions,
+          ownerAdmission: (candidate) => admittedOwnerWork(receipt.journal, candidate),
           ...router,
           stateDir,
           signingKey: signing.key,
@@ -260,35 +278,50 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       root: join(root, "oc-workspace"),
       stateDir: join(root, "oc-office"),
     }).office({ platform: "slack", conversationId: "dm-one" });
+    const models = MikanModels.create({ modelsJsonPath: join(root, "models.json") });
+    const faux = fauxProvider();
+    (models.models as MutableModels).setProvider(faux.provider);
+    const probe = await SessionStore.open(office, "dm-one");
+    const { conversation } = await probe.bindHarness({ models: models.models });
+    await probe.close();
     const store = await SessionStore.open(office, "dm-one");
     try {
-      const faux = fauxProvider(),
-        models = createModels();
-      models.setProvider(faux.provider);
-      const { registry, conversation } = await store.bindHarness({ models });
-      const tool = actions
-        .tools(work)
-        .find((t) => t.name === "personal_sentry_list_organization_integrations");
-      requireWitness(tool, "bound OC action");
-      const extension = defineExtension({ name: "egress", tools: [tool] });
-      registry.install(extension);
-      await conversation.configure(
-        { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools: [tool] },
-        context,
-      );
-      requireWitness(work.attachEngine(store.getSessionId(), conversation.id), "Pi invocation");
+      const instance = store.getSessionId();
+      requireWitness(work.attachEngine(instance, conversation.id), "Pi invocation");
+      const session = new MikanAgentSession({
+        sessionStore: store,
+        models,
+        model: faux.getModel() as Model<Api>,
+        thinkingLevel: "off",
+        tools: [],
+      });
       faux.setResponses([
-        fauxAssistantMessage(fauxToolCall(tool.name, { organizationIdOrSlug: "acme" }), {
-          stopReason: "toolUse",
-        }),
-        fauxAssistantMessage("done"),
+        fauxAssistantMessage(
+          fauxToolCall("codemode", {
+            label: "Call company tool",
+            code: `text(await tools.mcp__owner__execute_action({label:'Submit',actionId:'example.write',connectionName:'alice',input:{}}));`,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        (ctx) => {
+          assertClean(seeds, [{ sink: "owner-mcp-model", value: ctx }]);
+          return fauxAssistantMessage("done");
+        },
       ]);
-      await (
-        await conversation.submit(
-          { type: "input", requestId: work.workId, content: "run" },
-          context,
-        )
-      ).wait(context);
+      await session.prompt("run", {
+        requestId: work.workId,
+        taskFence: {
+          ...work,
+          instance,
+          conversation: conversation.id,
+          resume: false,
+          openOwnerMcp: async () => {
+            const lease = await kernel.openOwnerMcp(work);
+            return lease && connectOwnerMcp(lease);
+          },
+        },
+      });
+      assertClean(seeds, [{ sink: "owner-mcp-transcript", value: await store.getEntries() }]);
       requireWitness(
         matchedBearer && oc.dispatches.includes(ownerA.principal),
         "OC bearer dispatch",

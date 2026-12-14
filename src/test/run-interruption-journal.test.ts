@@ -11,7 +11,11 @@ import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import * as log from "../log.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { OfficeEventStore } from "../events/index.js";
+import { createEventTool } from "../harness/tools/event.js";
+import { callableTool } from "./tool-api.js";
 import { createIdentity } from "../identity/index.js";
 import { identityFixture } from "./identity-fixture.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
@@ -35,7 +39,10 @@ const receipt = Object.freeze({
 });
 const journals: ReturnType<typeof startTurnJournal>[] = [];
 const path = () => join(root, "host.sqlite");
-function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
+function boot(
+  readAnswer?: Parameters<typeof startTurnJournal>[3],
+  planPrivateReply?: (platform: string, text: string) => string[],
+) {
   const dir = join(root, "workspace");
   mkdirSync(dir, { recursive: true });
   const journal = startTurnJournal(
@@ -47,7 +54,11 @@ function boot(readAnswer?: Parameters<typeof startTurnJournal>[3]) {
     ),
     undefined,
     readAnswer,
-    { connectSchedules: registeredScheduleFiles(root) },
+    {
+      connectSchedules: registeredScheduleFiles(root),
+      planPrivateReply,
+      disclosePrivateReply: planPrivateReply ? (text) => text : undefined,
+    },
   );
   journals.push(journal);
   return journal;
@@ -58,6 +69,66 @@ beforeEach(() => {
 afterEach(() => {
   for (const journal of journals.splice(0)) journal.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a DM can list and cancel its pending reminders after restart, not another DM's", async () => {
+  const journal = boot();
+  const parent = journal.start(receipt)!;
+  parent.registerOnce({ text: "finished", at: new Date(0).toISOString() });
+  parent.registerOnce({ text: "check inventory", at: "2099-01-01T12:00:00Z" });
+  parent.registerPeriodic({ text: "daily", cron: "0 9 * * *", timezone: "Asia/Taipei" });
+  parent.settle();
+  expect(journal.acceptDueFires()[0]?.start()?.settle()).toBe(true);
+  journal.close();
+  const restored = boot();
+  const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
+  function dm(conversationId: string, userId: string) {
+    const office = workspace.office({ platform: "slack", conversationId });
+    office.ensure();
+    const { tool, setEventContext } = createEventTool(
+      new OfficeEventStore(office.eventFiles(), undefined, restored.pendingSchedule),
+    );
+    setEventContext({ platform: "slack", conversationId, conversationKind: "direct", userId });
+    return callableTool(tool);
+  }
+  const own = dm("dm-a", "peer-a"),
+    other = dm("dm-b", "peer-b");
+  async function list(tool: typeof own) {
+    const [out] = (await tool.execute("list", { action: "list" })).content;
+    if (out?.type !== "text") throw Error("No list");
+    return JSON.parse(out.text).events;
+  }
+  const listed = await list(own);
+  expect(listed).toHaveLength(2);
+  expect(listed).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        payload: expect.objectContaining({ text: "check inventory" }),
+        nextRun: "2099-01-01T12:00:00.000Z",
+      }),
+      expect.objectContaining({
+        payload: expect.objectContaining({ text: "daily", timezone: "Asia/Taipei" }),
+        nextRun: expect.any(String),
+      }),
+    ]),
+  );
+  expect(await list(other)).toEqual([]);
+  for (const { filename } of listed) {
+    await expect(other.execute("cancel", { action: "delete", filename })).rejects.toThrow(
+      /not found/,
+    );
+    await own.execute("cancel", { action: "delete", filename });
+  }
+  expect(await list(own)).toEqual([]);
+  restored.close();
+  const again = boot();
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2100-01-01T00:00:00Z"));
+    expect(again.acceptDueFires()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("replacing a registered schedule file after queue admission cannot start personal work", () => {
@@ -240,6 +311,345 @@ test.each(["job", "schedule"] as const)(
   },
 );
 
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test.each(["lookup", "ack", "file", "work"])(
+  "a held %s does not block startup, ticks or another DM",
+  async (held) => {
+    const first = boot();
+    const sibling = {
+      ...receipt,
+      privateOfficeId: "dm-b",
+      privatePeerId: "peer-b",
+      ownerUserId: "peer-b",
+      occurrenceId: "b",
+    };
+    const issuer = identityFixture();
+    const start = (target: typeof sibling, occurrenceId = target.occurrenceId) => {
+      const actual = issuer.interaction({
+        office: { platform: "slack", conversationId: target.privateOfficeId },
+        installation: target.installation,
+        user: target.ownerUserId,
+        peer: target.privatePeerId,
+        occurrence: occurrenceId,
+      });
+      return first.start({
+        ...target,
+        occurrenceId,
+        encodedCause: issuer.identity
+          .persistenceFor(issuer.identity.attestDM(actual))
+          .encodeCause(),
+      })!;
+    };
+    const a = start(sibling);
+    if (held === "file")
+      await expect(a.attachBytes(Buffer.from("fixture"), "a.txt", undefined, 1)).rejects.toThrow(
+        /pending/,
+      );
+    if (held !== "work") a.settle("a1");
+    if (held !== "file") {
+      const second = start(sibling, "a2");
+      if (held !== "work") second.settle("a2");
+    }
+    const b = start(receipt);
+    b.registerOnce({ text: "reminder", at: new Date(0).toISOString() });
+    if (held === "file")
+      await expect(b.attachBytes(Buffer.from("fixture"), "b.txt", undefined, 1)).rejects.toThrow(
+        /pending/,
+      );
+    b.settle("b");
+    first.close();
+    const journal = boot();
+    const release = barrier();
+    const sent: string[] = [];
+    const tasks: Promise<void>[] = [];
+    let tick: (() => void) | undefined,
+      ready = false,
+      entered = false;
+    const wait = async () => {
+      entered = true;
+      await release.promise;
+    };
+    const recovery = {
+      platform: receipt.platform,
+      installation: receipt.installation,
+      async locate(office: string, _thread: string | null, occurrence: string) {
+        if (held === "lookup" && occurrence === sibling.occurrenceId) await wait();
+        return {
+          peer: office === receipt.privateOfficeId ? receipt.privatePeerId : sibling.privatePeerId,
+          async reply(text: string) {
+            if (held === "ack" && text === "a1") await wait();
+            sent.push(text);
+          },
+        };
+      },
+      locateFile: async () => async (_bytes: Uint8Array, name: string) => {
+        if (name === "a.txt") await wait();
+        sent.push(name);
+      },
+    };
+    const consumed: string[] = [];
+    const mounting = mountLiveReceipts({
+      ...createIdentity({ evidence: () => undefined, hostRecords: journal.facts, clock: Date.now }),
+      journal,
+      source: { install() {}, evidence: () => undefined, delivery: () => undefined, recovery },
+      queue: (fn) => tasks.push(fn()),
+      installRegisteredTick: (fn) => {
+        tick = fn;
+      },
+      consume: async (input, run) => {
+        if (run.conversationId === receipt.privateOfficeId) {
+          expect(input.text).toContain("reminder");
+          return "b2";
+        }
+        consumed.push(run.occurrence);
+        if (run.occurrence === sibling.occurrenceId) await wait();
+        return run.occurrence === sibling.occurrenceId ? "a1" : "a2";
+      },
+    }).then(() => {
+      ready = true;
+    });
+    try {
+      await nextTurn();
+      expect(entered).toBe(true);
+      expect(ready).toBe(true);
+      expect(tick).toBeDefined();
+      tick?.();
+      tick?.();
+      const outbox = journal.connectOutbox(recovery);
+      let scanFinished = false;
+      tasks.push(
+        outbox.retry().then(() => {
+          scanFinished = true;
+        }),
+      );
+      await nextTurn();
+      expect(scanFinished).toBe(true);
+      if (held === "work") expect(consumed).toEqual([sibling.occurrenceId]);
+      expect(sent.filter((t) => t.startsWith("b"))).toEqual(
+        held === "file" ? ["b", "b.txt", "b2"] : ["b", "b2"],
+      );
+      expect(sent.filter((t) => t.startsWith("a"))).toEqual(held === "file" ? ["a1"] : []);
+    } finally {
+      release.resolve();
+      await mounting;
+      await Promise.all(tasks);
+      await nextTurn();
+    }
+    expect(sent.filter((t) => t.startsWith("a"))).toEqual(
+      held === "file" ? ["a1", "a.txt"] : ["a1", "a2"],
+    );
+  },
+);
+
+test("a late continuation receipt neither accesses the closed journal nor replaces the unknown part", async () => {
+  const journal = boot(undefined, (_platform, text) => [text, "second"]);
+  journal.start(receipt)!.settle("first");
+  const entered = barrier(),
+    release = barrier();
+  const sent: string[] = [];
+  const route = {
+    platform: receipt.platform,
+    installation: receipt.installation,
+    locate: async () => ({
+      peer: receipt.privatePeerId,
+      async reply(text: string, confirm?: (ref: { channel: string; message: string }) => void) {
+        sent.push(text);
+        entered.resolve();
+        await release.promise;
+        confirm?.({ channel: receipt.privateOfficeId, message: "ack" });
+      },
+    }),
+  };
+  const retry = journal.connectOutbox(route).retry();
+  await entered.promise;
+  journal.close();
+  const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+  try {
+    release.resolve();
+    await retry;
+    expect(prepare).not.toHaveBeenCalled();
+  } finally {
+    prepare.mockRestore();
+  }
+  await boot().connectOutbox(route).retry();
+  expect(sent).toEqual(["first"]);
+  const db = new DatabaseSync(path(), { readOnly: true });
+  try {
+    expect(
+      db.prepare("SELECT intent,message FROM private_reply_parts ORDER BY part").all(),
+    ).toEqual([
+      { intent: 1, message: null },
+      { intent: 0, message: null },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test.each(["human", "schedule", "shutdown"])(
+  "a new %s preview waits for an earlier delivery in the same DM",
+  async (kind) => {
+    const first = boot();
+    const issuer = identityFixture();
+    const facts = {
+      office: { platform: "slack", conversationId: receipt.privateOfficeId },
+      installation: receipt.installation,
+      user: receipt.ownerUserId,
+      peer: receipt.privatePeerId,
+      occurrence: receipt.occurrenceId,
+      origin: "own_message",
+      kind: "direct",
+    } as const;
+    const parent = issuer.interaction(facts);
+    const work = first.start({
+      ...receipt,
+      encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(parent)).encodeCause(),
+    })!;
+    if (kind === "schedule") work.registerOnce({ text: "reminder", at: new Date(0).toISOString() });
+    work.settle("old");
+    first.close();
+    const journal = boot(undefined, (_platform, text) => [text]);
+    const release = barrier(),
+      entered = barrier(),
+      sent: string[] = [],
+      tasks: Promise<void>[] = [];
+    const evidence = () => ({ ...facts, occurrence: "fresh" });
+    const fresh = issuer.interaction(evidence());
+    let receive!: (actual: typeof fresh) => Promise<void>, tick!: () => void;
+    const reply = async (
+      text: string,
+      confirm?: (ref: { channel: string; message: string }) => void,
+    ) => {
+      if (text === "old") {
+        entered.resolve();
+        await release.promise;
+      }
+      sent.push(text);
+      confirm?.({ channel: receipt.privateOfficeId, message: text });
+    };
+    const recovery = {
+      platform: receipt.platform,
+      installation: receipt.installation,
+      locate: async () => ({
+        peer: receipt.privatePeerId,
+        reply,
+        editPreview: async (message: string, text: string) => {
+          sent.push(message + ":" + text);
+        },
+      }),
+    };
+    await mountLiveReceipts({
+      ...createIdentity({ evidence, hostRecords: journal.facts, clock: Date.now }),
+      journal,
+      source: {
+        evidence,
+        install(fn) {
+          receive = fn;
+        },
+        delivery: () => ({
+          text: "fresh",
+          thread: receipt.replyThreadId,
+          materialize: async () => [],
+          reply,
+        }),
+        recovery,
+      },
+      queue: (fn) => tasks.push(fn()),
+      installRegisteredTick: (fn) => {
+        tick = fn;
+      },
+      consume: async (_input, run) => {
+        await run.progress?.("preview");
+        return "final";
+      },
+    });
+    await entered.promise;
+    try {
+      if (kind === "schedule") tick();
+      else await receive(fresh);
+      await nextTurn();
+      expect([...sent]).toEqual([]);
+      if (kind === "shutdown") journal.close();
+    } finally {
+      release.resolve();
+      await Promise.all(tasks);
+    }
+    expect(sent).toEqual(kind === "shutdown" ? ["old"] : ["old", "preview", "preview:final"]);
+  },
+);
+
+test.each(["recover", "close"])(
+  "consecutive busy outbox scans use one retry timer until %s",
+  async (outcome) => {
+    const first = boot();
+    first.start(receipt)!.settle("pending");
+    first.close();
+    const journal = boot();
+    const sent: string[] = [];
+    const recovery = {
+      platform: receipt.platform,
+      installation: receipt.installation,
+      locate: async () => ({
+        peer: receipt.privatePeerId,
+        reply: async (
+          text: string,
+          confirm?: (ref: { channel: string; message: string }) => void,
+        ) => {
+          sent.push(text);
+          confirm?.({ channel: receipt.privateOfficeId, message: "ack" });
+        },
+      }),
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let scans = 0;
+    const real = DatabaseSync.prototype.prepare;
+    const prepare = vi
+      .spyOn(DatabaseSync.prototype, "prepare")
+      .mockImplementation(function (this: DatabaseSync, sql) {
+        if (sql.startsWith("SELECT id FROM replies WHERE platform=") && ++scans <= 2)
+          throw Object.assign(Error("synthetic busy"), { code: "SQLITE_BUSY" });
+        return real.call(this, sql);
+      });
+    try {
+      await mountLiveReceipts({
+        ...createIdentity({
+          evidence: () => undefined,
+          hostRecords: journal.facts,
+          clock: Date.now,
+        }),
+        journal,
+        source: { install() {}, evidence: () => undefined, delivery: () => undefined, recovery },
+        queue: (fn) => void fn(),
+        consume: async () => {
+          throw Error("unexpected work");
+        },
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect([scans, sent.length, vi.getTimerCount()]).toEqual([2, 0, 1]);
+      if (outcome === "close") journal.close();
+      prepare.mockClear();
+      await vi.advanceTimersByTimeAsync(65000);
+      expect(vi.getTimerCount()).toBe(0);
+      if (outcome === "close") expect(prepare).not.toHaveBeenCalled();
+      expect(scans).toBe(outcome === "close" ? 2 : 3);
+      expect(sent).toEqual(outcome === "close" ? [] : ["pending"]);
+    } finally {
+      prepare.mockRestore();
+      vi.useRealTimers();
+    }
+    const db = new DatabaseSync(path(), { readOnly: true });
+    try {
+      expect(db.prepare("SELECT count(*) AS n FROM replies").get()?.n).toBe(
+        outcome === "close" ? 1 : 0,
+      );
+    } finally {
+      db.close();
+    }
+  },
+);
+
 function barrier() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -309,6 +719,7 @@ test.each([
       queue: (fn) => queue.push(fn),
       consume,
     });
+    await nextTurn();
   }
   const initial = boot();
   await mount(
@@ -370,7 +781,7 @@ test.each([
     { text: "read", attachments: [{ name: "new.txt", workspaceFile: "attachments/new.txt" }] },
     expect.objectContaining({ occurrence: "fresh" }),
   );
-  expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function));
+  expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function), expect.any(Function));
 });
 
 test.each(["peer-a", "reassigned", "offline"])(
@@ -389,8 +800,7 @@ test.each(["peer-a", "reassigned", "offline"])(
       ...receipt,
       encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
     })!;
-    expect(work.stagePersonalOperation(1, "example.write", "generation", "{}")?.claim()).toBe(true);
-    work.recordPersonalFailure("invalid");
+    expect(work.claimMutation(1, "dispatch")).toBe("claimed");
     initial.close();
     const journal = boot(),
       reply = vi.fn(async (_text: string) => {}),
@@ -404,6 +814,7 @@ test.each(["peer-a", "reassigned", "offline"])(
       },
     };
     let available: string | undefined;
+    const recovered: Promise<void>[] = [];
     await mountLiveReceipts({
       ...createIdentity({ evidence: () => undefined, hostRecords: journal.facts, clock: Date.now }),
       journal,
@@ -413,9 +824,10 @@ test.each(["peer-a", "reassigned", "offline"])(
         delivery: () => undefined,
         recovery,
       },
-      queue: () => {},
+      queue: (fn) => recovered.push(fn()),
       consume,
     });
+    await Promise.all(recovered);
     expect(reply).not.toHaveBeenCalled();
     available = peer === "offline" ? undefined : peer;
     const outbox = journal.connectOutbox(recovery);
@@ -424,7 +836,9 @@ test.each(["peer-a", "reassigned", "offline"])(
     expect(consume).not.toHaveBeenCalled();
     expect(reply.mock.calls.map(([text]) => text)).toEqual(
       peer === "peer-a"
-        ? ["Check the provider state or ask the operator to reconcile the action before retrying."]
+        ? [
+            "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.",
+          ]
         : [],
     );
     journal.close();
@@ -436,11 +850,183 @@ test.each(["peer-a", "reassigned", "offline"])(
     await returned.retry();
     await returned.retry();
     expect(reply).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("reconcile the action"),
+      expect.stringContaining("Do not repeat it until you've checked the provider state"),
+      expect.any(Function),
       expect.any(Function),
     );
   },
 );
+
+test.each(["slack", "telegram"])(
+  "%s keeps an uncertain recovery notice across timer, live reentry and restart",
+  async (platform) => {
+    const first = boot();
+    const parent = first.start({ ...receipt, platform })!;
+    parent.registerJob("private command");
+    parent.settle();
+    first.close();
+    const journal = boot();
+    const db = new DatabaseSync(path(), { readOnly: true });
+    const warn = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    const reply = vi.fn(async () => {
+      throw Error("private failure");
+    });
+    const locate = vi.fn(async () => ({ peer: receipt.privatePeerId, reply }));
+    const route = { platform, installation: receipt.installation, locate };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const id = String(db.prepare("SELECT id FROM replies").get()!.id);
+      const outbox = journal.connectOutbox(route);
+      await outbox.retry();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "Private delivery unconfirmed; automatic resend suppressed.",
+      );
+      await vi.advanceTimersByTimeAsync(60000);
+      await journal.connectOutbox(undefined).send(id, reply);
+      journal.close();
+      warn.mockClear();
+      const reopened = boot().connectOutbox(route);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "Private delivery unconfirmed; automatic resend suppressed.",
+      );
+      await reopened.retry();
+      await reopened.send(id, reply);
+      await reopened.send(id);
+      expect(reply).toHaveBeenCalledOnce();
+      expect(locate).toHaveBeenCalledOnce();
+      expect(
+        db.prepare("SELECT id FROM replies JOIN legacy_notice_attempts USING(id)").all(),
+      ).toEqual([{ id }]);
+      expect(db.prepare("SELECT count(*) AS n FROM turns").get()?.n).toBe(1);
+    } finally {
+      db.close();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([
+  "missing",
+  "wrong channel",
+  "blank",
+  "duplicate",
+  "conflicting",
+  "throw after confirm",
+  "refusal after confirm",
+  "refusal before confirm",
+  "double refusal",
+  "throw after refusal",
+  "late refusal",
+  "late",
+  "rollback",
+])(
+  "%s ACK keeps the original reply and unbound fork without another submission",
+  async (reason) => {
+    const journal = boot(async () => ({ instance: "parent", conversation: 1, entryId: "s:7" }));
+    const parent = journal.start(receipt)!;
+    parent.attachEngine("parent", 1);
+    await parent.captureAnswer();
+    parent.settle("answer");
+    const db = new DatabaseSync(path());
+    try {
+      if (reason === "rollback")
+        db.exec(
+          "CREATE TRIGGER interrupt BEFORE DELETE ON legacy_notice_attempts BEGIN SELECT RAISE(ABORT,'interrupted acknowledgement'); END",
+        );
+      const id = parent.replyId;
+      let attempts = 0;
+      await journal.connectOutbox(undefined).send(id, async (_text, confirm, refuse) => {
+        attempts++;
+        if (reason === "missing") return;
+        if (reason === "late") journal.close();
+        if (reason === "late refusal") {
+          journal.close();
+          refuse?.();
+          return;
+        }
+        if (reason === "double refusal") {
+          refuse?.();
+          refuse?.();
+          return;
+        }
+        if (reason === "throw after refusal") {
+          refuse?.();
+          throw Error("lost");
+        }
+        if (reason === "refusal before confirm") refuse?.();
+        const ref = {
+          channel: reason === "wrong channel" ? "other" : receipt.privateOfficeId,
+          message: reason === "blank" ? " " : "ack",
+        };
+        confirm?.(ref);
+        if (reason === "refusal after confirm") refuse?.();
+        if (reason === "duplicate") confirm?.(ref);
+        if (reason === "conflicting") confirm?.({ ...ref, message: "other" });
+        if (reason === "throw after confirm") throw Error("lost");
+      });
+      journal.close();
+      await boot()
+        .connectOutbox(undefined)
+        .send(id, async () => {
+          attempts++;
+        });
+      expect(attempts).toBe(1);
+      expect(
+        db
+          .prepare(
+            "SELECT r.id,f.message FROM replies r JOIN legacy_notice_attempts a ON a.id=r.id JOIN reply_forks f ON f.outbox=r.id",
+          )
+          .all(),
+      ).toEqual([{ id, message: null }]);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test("a failed lookup retries the original DM before any attempt and commits one valid receipt", async () => {
+  const journal = boot(async () => ({ instance: "parent", conversation: 1, entryId: "s:7" }));
+  const parent = journal.start(receipt)!;
+  parent.attachEngine("parent", 1);
+  await parent.captureAnswer();
+  parent.settle("answer");
+  const db = new DatabaseSync(path(), { readOnly: true });
+  let lookups = 0;
+  const posted: string[] = [];
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const outbox = journal.connectOutbox({
+      platform: receipt.platform,
+      installation: receipt.installation,
+      async locate() {
+        if (++lookups === 1) throw Error("unavailable");
+        return {
+          peer: receipt.privatePeerId,
+          async reply(text, confirm) {
+            posted.push(text);
+            expect(db.prepare("SELECT id FROM legacy_notice_attempts").get()?.id).toBe(
+              parent.replyId,
+            );
+            confirm?.({ channel: receipt.privateOfficeId, message: "ack" });
+          },
+        };
+      },
+    });
+    await outbox.retry();
+    expect(db.prepare("SELECT id FROM legacy_notice_attempts").all()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60000);
+    await outbox.retry();
+    expect(posted).toEqual(["answer"]);
+    expect(db.prepare("SELECT message FROM reply_forks").get()?.message).toBe("ack");
+    expect(
+      db.prepare("SELECT id FROM replies UNION ALL SELECT id FROM legacy_notice_attempts").all(),
+    ).toEqual([]);
+  } finally {
+    db.close();
+    vi.useRealTimers();
+  }
+});
 
 test.each(["no confirmation", "wrong channel", "failed send", "unmatched engine"] as const)(
   "%s cannot publish a transcript fork",
@@ -555,7 +1141,71 @@ test("a restarted daemon reports an unobserved job as unknown without creating p
       },
     })
     .retry();
-  expect(messages).toEqual(["Job check inventory: Interrupted; outcome unknown"]);
+  expect(messages).toEqual(["Background job: Interrupted; outcome unknown"]);
+});
+
+test("pending recovery notices never quote old commands or labels, even after secrets rotate", async () => {
+  const first = boot();
+  const parent = first.start(receipt)!;
+  parent.registerOnce({ text: "private label", at: new Date(0).toISOString() });
+  parent.registerJob("private command");
+  parent.settle();
+  expect(first.acceptDueFires()).toHaveLength(1);
+  first.close();
+  const offline = boot();
+  await offline
+    .connectOutbox({
+      platform: receipt.platform,
+      installation: receipt.installation,
+      locate: async () => undefined,
+    })
+    .retry();
+  offline.close();
+  const link = "https://example.com/admin?token=mikan_link_" + "a".repeat(64);
+  const db = new DatabaseSync(path());
+  try {
+    expect(db.prepare("SELECT text FROM replies ORDER BY rowid").all()).toEqual([
+      { text: "Background job: Interrupted; outcome unknown" },
+      { text: "Scheduled task (1970-01-01T00:00:00.000Z): Missed after restart; did not start" },
+    ]);
+    db.prepare("UPDATE replies SET text=?").run("rotated-secret " + link);
+    const insert = db.prepare(
+      "INSERT INTO replies SELECT ?,platform,installation,office,peer,thread,occurrence,? FROM replies LIMIT 1",
+    );
+    insert.run(
+      "offline:old:1",
+      "Missed 3 runs of private label while offline; next run at 2026-01-01T00:04:00.000Z",
+    );
+    insert.run("offline:old:2", "unverified private label 999");
+    insert.run("offline:old:3", "Missed 8 runs of label while offline; next run at " + link);
+    insert.run(JSON.stringify(["missing", "2026-01-01T00:01:00.000Z"]), "private label " + link);
+    insert.run("ordinary", link);
+  } finally {
+    db.close();
+  }
+  const sent: string[] = [];
+  const restored = boot();
+  const outbox = restored.connectOutbox({
+    platform: receipt.platform,
+    installation: receipt.installation,
+    locate: async () => ({
+      peer: receipt.privatePeerId,
+      reply: async (text) => {
+        sent.push(text);
+      },
+    }),
+  });
+  await outbox.retry();
+  await outbox.retry();
+  expect(sent).toEqual([
+    "Background job: Interrupted; outcome unknown",
+    "Scheduled task (1970-01-01T00:00:00.000Z): Missed after restart; did not start",
+    "Missed 3 runs while offline; next run at 2026-01-01T00:04:00.000Z",
+    "Scheduled runs were missed while offline.",
+    "Scheduled runs were missed while offline.",
+    "Scheduled task: outcome unknown after restart.",
+    link,
+  ]);
 });
 
 test("a job completion uses its registered parent after foreground exit and cannot substitute another DM", () => {
@@ -624,9 +1274,7 @@ test("offline periodic ticks yield one original-DM notice, no catch-up work, and
         },
       })
       .retry();
-    expect(notices).toEqual([
-      "Missed 3 runs of check stock while offline; next run at 2026-01-01T00:04:00.000Z",
-    ]);
+    expect(notices).toEqual(["Missed 3 runs while offline; next run at 2026-01-01T00:04:00.000Z"]);
     vi.setSystemTime(new Date("2026-01-01T00:04:00Z"));
     const fires = again.acceptDueFires();
     expect(fires).toHaveLength(1);
@@ -686,7 +1334,7 @@ test.each(["queued", "started", "settled"] as const)(
     if (phase === "settled") expect(delivered).toEqual([]);
     else {
       expect(delivered).toHaveLength(1);
-      expect(delivered[0]).toContain(registration!.label);
+      expect(delivered[0]).not.toContain(registration!.label);
       expect(delivered[0]).toContain(due);
       expect(delivered[0]).toContain(
         phase === "queued" ? "Missed after restart; did not start" : "Interrupted; outcome unknown",
@@ -762,41 +1410,6 @@ test.each(
   },
 );
 
-test.each(["change", "delete"])("%s of the exact prepared receipt prevents a claim", (fault) => {
-  const work = boot().start(receipt)!;
-  const effect = work.stagePersonalOperation(17, "example.read", "original", "{}")!;
-  const other = work.stagePersonalOperation(18, "example.read", "original", "{}")!;
-  const db = new DatabaseSync(path());
-  try {
-    db.exec(
-      fault === "delete"
-        ? "DELETE FROM personal_effects WHERE task=17"
-        : "UPDATE personal_effects SET generation='substitute' WHERE task=17",
-    );
-    expect(effect.claim()).toBe(false);
-    expect(other.claim()).toBe(true);
-    expect(effect.readGeneration()).toBeUndefined();
-  } finally {
-    db.close();
-  }
-});
-test("an ambiguous personal operation cannot dispatch again after restart or grant rotation", () => {
-  const first = boot();
-  const work = first.start(receipt)!;
-  const original = work.stagePersonalOperation(17, "example.read", "generation-one", "{}");
-  expect(original?.claim()).toBe(true);
-  expect(original?.claim()).toBe(false);
-  first.close();
-  const [resumed] = boot().recover();
-  expect(
-    resumed!.stagePersonalOperation(17, "example.read", "generation-one", "{}")?.claim(),
-  ).not.toBe(true);
-  expect(
-    resumed!.stagePersonalOperation(17, "example.read", "generation-two", "{}")?.claim(),
-  ).not.toBe(true);
-  expect(original?.acknowledge()).toBe(false);
-});
-
 test("replacing a pinned office root invalidates its projection before launch", async () => {
   const work = boot().start(receipt)!;
   await work.withOffice((scope) => {
@@ -823,11 +1436,11 @@ test("start is durable before effects; each epoch claims once and fences earlier
   const third = boot();
   const [again] = third.recover();
   expect(again!.anchor.workId).toBe(original.anchor.workId);
-  expect(claim!.claimMutation(0, 0, "late")).toBe("refused");
+  expect(claim!.claimMutation(0, "late")).toBe("refused");
   expect(original.settle()).toBe(false);
   expect(claim!.settle()).toBe(false);
   expect(again!.settle()).toBe(true);
-  expect(again!.claimMutation(0, 0, "late")).toBe("refused");
+  expect(again!.claimMutation(0, "late")).toBe("refused");
   third.close();
   const last = boot();
   expect(last.recover()).toEqual([]);
@@ -842,7 +1455,7 @@ test("reset invalidates the old generation; a fork retains its own current gener
   expect(previous.resetSession()).toBe(true);
   const current = first.start({ ...receipt, occurrenceId: "event-c" })!;
   expect(current.anchor.sessionInstanceId).not.toBe(previous.anchor.sessionInstanceId);
-  expect(previous.claimMutation(0, 0, "stale")).toBe("refused");
+  expect(previous.claimMutation(0, "stale")).toBe("refused");
   first.close();
   expect(
     boot()
@@ -870,11 +1483,11 @@ test("crash after external commit but before acknowledgement never resends", () 
   const original = first.start(receipt)!;
   const provider = vi.fn();
   const digest = "digest-a";
-  expect(original.claimMutation(0, 0, digest)).toBe("claimed");
+  expect(original.claimMutation(0, digest)).toBe("claimed");
   provider();
   first.close();
   const [continuation] = boot().recover();
-  expect(continuation!.claimMutation(0, 0, digest)).toBe("unknown");
-  expect(original.acknowledge(0, 0, digest)).toBe(false);
+  expect(continuation!.claimMutation(0, digest)).toBe("unknown");
+  expect(original.acknowledge(0, digest)).toBe(false);
   expect(provider).toHaveBeenCalledTimes(1);
 });

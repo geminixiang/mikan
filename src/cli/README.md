@@ -1,7 +1,5 @@
 # src/cli
 
-Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `boot.ts`: `resolveBoot` turns argv into a `BootPlan` for `src/main.ts`; `helpText` is `mikan --help`.

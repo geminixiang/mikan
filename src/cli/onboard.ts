@@ -358,13 +358,9 @@ async function finishOnboarding({
     atomicWritePrivateFile(ecosystemPath, renderPm2Ecosystem(sandboxSpec));
     io.print(`Wrote ${ecosystemPath}`);
   }
-
-  io.print("Next steps:");
-  io.print(`  pm2 start ${ecosystemPath} && pm2 save`);
-  io.print(
-    `  Foreground instead: set -a; source ${envFilePath}; set +a; mikan --sandbox=${sandboxSpec}`,
-  );
-  io.print("  mikan pulls the sandbox image on start.");
+  io.print("Start mikan now or after a restart:");
+  io.print(`  mikan --env-file ~/.mikan/mikan.env --sandbox=${sandboxSpec}`);
+  io.print("Wait for the workspace check and bot startup, then send the bot a DM.");
   return 0;
 }
 

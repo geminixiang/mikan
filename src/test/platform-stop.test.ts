@@ -1,3 +1,4 @@
+import * as log from "../log.js";
 import { publicTo } from "./public-fixture.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -181,10 +182,27 @@ test.each([slackBot, discordBot, telegramBot, githubBot])(
 );
 
 describe("MessagingIntakeTracker.close", () => {
+  test("logs only the fixed reason and keeps accepting after intake failures", async ({
+    onTestFinished,
+  }) => {
+    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
+    const intake = new MessagingIntakeTracker("Slack");
+    const fail = () => {
+      throw new Error("synthetic-private-detail");
+    };
+    await intake.run(fail);
+    await intake.run(async () => fail());
+    const next = vi.fn();
+    await intake.run(next);
+    await intake.close();
+    expect(next).toHaveBeenCalledOnce();
+    expect(warning.mock.calls).toEqual([["Slack intake failed"], ["Slack intake failed"]]);
+  });
   test("rejects new callbacks and waits for active intake", async () => {
     const gate = createDeferred();
     const calls: string[] = [];
-    const intake = new MessagingIntakeTracker("test");
+    const intake = new MessagingIntakeTracker("Telegram");
     const active = intake.run(async () => {
       calls.push("active");
       await gate.promise;

@@ -32,7 +32,6 @@ npm run typecheck     # tsgo over src/ and e2e/
 npm test              # unit and integration tests (vitest)
 npm run duplication   # duplicated code
 npm run docs:build    # documentation site
-npm run architecture  # regenerate docs/architecture.md from architecture.toml
 ```
 
 Tests live in `src/test/`; add or update one for any behavior change, and write a failing reproduction first. Tool configuration lives in `.config/`; the build config is `src/tsconfig.build.json`. Husky's pre-commit hook runs lint, format check, knip, build, and tests, so a commit fails as CI would; fix the cause instead of passing `--no-verify`.
@@ -41,19 +40,7 @@ E2E tests (`npm run test:e2e`, `npm run test:e2e:slack`) hit real platforms and 
 
 ## Architecture
 
-- [`architecture.toml`](architecture.toml) is the single editable map: every production file's block and each concept's owner, its contract, the blocks that may use it, and the tests that hold it. A contract is the operation each named caller needs: an existing symbol that grants exactly that, or a planned operation, which grants no import until its symbol exists. [docs/architecture.md](docs/architecture.md) is generated from it; run `npm run architecture` after editing the map.
-- `src/test/architecture-index.test.ts` checks the map against the code. Every production file belongs to exactly one block. A cross-block import outside `src/main.ts` must name a contract symbol of a block the importer may use, types included. Only the config reader (`src/env-manifest.ts`) reads the process environment; its readers, and helpers that fall back to an ambient default, are callable only by Infrastructure and `src/main.ts`. `src/test/architecture-scanner.test.ts` runs the scanner on real modules for every import and environment spelling.
-- Today's exceptions are in `src/test/architecture-ledger.ts`, grouped by cause: each cause has a milestone (B1–B4, C1–C3), a lead, a reason, and an exit, with its exact keys under it (ADR 0038). The ledger only shrinks: the test fails on a new key and on one the code no longer needs.
-- A new contract, a new allowed edge between blocks, or a change of ownership needs owner approval before code. Do not promote an implementation helper to a contract because a caller already uses it.
-- Module READMEs describe local use only; ADRs in `docs/adr/` record dated decisions, rationale, and rejected alternatives.
-
-## Changes: dispatch, review, stop
-
-- A brief for any change names the blocks and contracts it changes (or "none"), the module that defines each, its consumers, a negative test, and the upgrade cost.
-- The owner approves contract, scope, and trust changes before code. A scope change in mid-flight goes back to the owner before more code.
-- Review ownership and interfaces first, behavior second, details last.
-- At the second finding with the same architectural cause, stop patching and revise the design.
-- No compatibility layer by default: a breaking change states its upgrade step instead.
+[Architecture overview](docs/architecture.md) describes the main blocks, data flow, and isolation boundaries. Add tests at the affected boundary when behavior changes. ADRs in `docs/adr/` record consequential decisions.
 
 ## Design rules
 

@@ -999,6 +999,40 @@ describe("DiscordMessagingBot message routing", () => {
       ).toBe(false);
     }
   });
+  test.each(["active", "foreign application", "stopped"])(
+    "guild /admin gives only the caller a DM hint: %s",
+    async (state) => {
+      const handler = makeHandler();
+      const probe = receiptProbe(workingDir);
+      const observed = vi.fn();
+      const { bot, client } = await startBot(handler, workspace, {
+        connect: probe.connect,
+        observed,
+      });
+      const interaction = new FakeCommandInteraction({
+        id: "I1",
+        commandName: "admin",
+        channelId: "C1",
+        inGuild: true,
+        channel: guildTextChannel,
+      });
+      if (state === "foreign application") interaction.applicationId = "OTHER";
+      if (state === "stopped") await bot.stop();
+      client.deliverInteraction(interaction);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (state !== "stopped") await bot.stop();
+      expect(interaction.reply.mock.calls).toEqual(
+        state === "active"
+          ? [[{ ephemeral: true, content: "Run /admin in your DM with me." }]]
+          : [],
+      );
+      expect(interaction.followUp).not.toHaveBeenCalled();
+      expect(probe.commits).toHaveLength(0);
+      expect(observed).not.toHaveBeenCalled();
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
   test("/new slash command resets the resolved session and acknowledges", async () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);

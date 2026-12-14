@@ -11,6 +11,8 @@ change in a minor release.
 
 ## [Unreleased]
 
+- In the 2.0 beta, unlink a service in your DM with `/pi-login forget <service>` on Slack or `/login forget <service>` on Discord and Telegram. Mikan revokes its access, not the account connection in your team’s OpenConnector. Ask the operator if you want that connection removed too.
+
 ## [2.0.0-beta.5]
 
 Prerelease for testing only. Do not deploy to production.
@@ -29,7 +31,7 @@ Prerelease for testing only. Do not deploy to production.
 
 - No new personal catalog reads are enabled pending the owner's actor-continuity decision. New API-key enrollment remains refused.
 - Sandbox `git push` still requires a patched OpenConnector with Git smart HTTP.
-- Claw, the company MCP integration in mikan, and confirmed writes are not included.
+- Team identity, company MCP integration, and confirmed writes are not included.
 
 ## [2.0.0-beta.4]
 
@@ -48,7 +50,7 @@ Review-accepted changes since beta.3:
 
 - No new catalog reads are enabled pending the actor-continuity decision. New API-key enrollment remains refused.
 - Sandbox `git push` still requires a patched OpenConnector with Git smart HTTP. Stock OpenConnector does not support it.
-- Public tools and the Claw team identity are not included. Operator diagnostics are pending (#107).
+- Public tools and team identity are not included. Operator diagnostics are pending (#107).
 
 ## [2.0.0-beta.3]
 
@@ -67,7 +69,7 @@ Overnight testing only. Do not deploy this prerelease to production.
 
 - The private receipt, attachment, and recovery work is review-accepted for overnight testing. Slice 2 still has a readiness fix pending; enrollment is not signed off as a whole. New API-key enrollment is temporarily refused.
 - §7 sandbox `git` and `gh` testing requires a patched OpenConnector (OC) with Git smart HTTP and a configured egress setup. Stock OC does not support `git push`. This is not a claim of end-to-end production support.
-- Public tools, the Claw team identity, and the full action catalog are not included. Only the limited demo catalog ships.
+- Public tools, team identity, and the full action catalog are not included. Only the limited demo catalog ships.
 
 ## [2.0.0-beta.2]
 
@@ -85,7 +87,11 @@ The beta still ships a limited personal action catalog. Sandbox `git` and `gh` d
 
 ## [2.0.0-beta.1]
 
-This prerelease ships a demo-level personal action catalog, not the full OpenConnector catalog. The full personal catalog and the Claw/team identity are planned for a later release; they are not available in this beta.
+This prerelease ships a demo-level personal action catalog, not the full OpenConnector catalog. Team identity is not included.
+
+### Beta notes
+
+- Fresh installs and upgrades from 1.8 are supported; if you tried a 2.0 beta, re-link your accounts in your DM.
 
 ### Breaking changes
 
@@ -127,8 +133,7 @@ does not start while a step is pending.
 - `mikan migrate` repairs old office chat logs in place, retaining a private original in each office State dir. Stop the daemon and office sandboxes first; use `--dry-run` for counts.
 - On Linux, mikan logs at startup how many conversation directories another user owns, with the
   first five paths and the `chown` that fixes them. The sandbox cannot write such a directory, so
-  every tool call there fails; in production, 74 of 307 directories left by an older daemon did this
-  after the upgrade to 1.6.0, and the first sign was a failed tool call.
+  every tool call there fails. After the upgrade to 1.6.0, the first sign was a failed tool call.
 
 ### Changed
 
@@ -187,7 +192,7 @@ does not start while a step is pending.
 - A Slack thread parent recorded by backfill was treated as a message inside its own thread, so it
   stayed out of the channel's session: Slack's history gives a parent a `thread_ts` equal to its own
   `ts`, and backfill copied it. Backfill now records a parent as top-level, and reading the log treats
-  such records written earlier the same way (327 records in 49 production offices).
+  such records written earlier the same way.
 - A one-shot event scheduled more than 24.8 days ahead fired as soon as it was created: the
   scheduler passed its delay to `setTimeout`, which Node treats as 1 ms above 2^31 - 1 ms. Such an
   event now waits in steps of at most that length.
@@ -203,9 +208,8 @@ fails every tool call with "The sandbox cannot write /workspace/<office>".
 
 - Upgraded Pi to 1.8.0, all Pi packages pinned to that exact version. Pi migrates each office's
   `sessions.db` to its storage schema version 3 on first open, so a state directory opened by this
-  version cannot be opened by 1.6.0; back up `~/.mikan` first. On a copy of a production state
-  directory (189 offices, 2.2 GB) every file migrated with unchanged row counts, the slowest in
-  215 ms. Each MCP server's tools are now one code-mode namespace of their own.
+  version cannot be opened by 1.6.0; back up `~/.mikan` first. A migration rehearsal on a copy
+  preserved row counts. Each MCP server's tools are now one code-mode namespace of their own.
 
 ## [1.6.0] - 2026-12-04
 

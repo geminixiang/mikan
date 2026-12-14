@@ -10,7 +10,7 @@ import { createRegistrationSource, noticeTransportRegistry } from "../runtime/re
 import type { ConversationMessage, QueueOutcome } from "../runtime/types.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
-function host() {
+function host(fail?: "work" | "reply") {
   const commits: (() => Promise<void>)[] = [];
   const replies: string[] = [];
   const messages: ConversationMessage[] = [];
@@ -37,6 +37,7 @@ function host() {
       },
       reply: async (text) => {
         replies.push(route.address.conversationId + ":" + text);
+        if (fail === "reply") throw new Error("synthetic private reply error");
       },
     };
   });
@@ -48,6 +49,7 @@ function host() {
       });
       expect(decision.projection.readableConversationIds).toEqual([message.address.conversationId]);
       messages.push(message);
+      if (fail === "work") throw new Error("synthetic private work error");
       return message.text;
     });
   void transports.ready("slack", connect);
@@ -104,6 +106,23 @@ test("queued notices cannot redirect input, session, or reply; Run constructs th
   expect(h.messages[0]?.requestId).not.toBe(h.messages[1]?.requestId);
   expect(await a(notice)).toBe("closed");
 });
+test.each([
+  ["work", "Scheduled event work failed"],
+  ["reply", "Scheduled event reply delivery unconfirmed"],
+] as const)(
+  "scheduled %s failure rejects without the original error",
+  async (phase, diagnostic) => {
+    const h = host(phase);
+    expect(await h.occurrence("C1")({ kind: "scheduled", text: "notice" })).toBe("accepted");
+    const commit = h.commits[0]!;
+    const failure = commit();
+    await expect(failure).rejects.toMatchObject({ message: diagnostic });
+    await expect(failure).rejects.not.toHaveProperty("cause");
+    await commit();
+    expect(h.messages).toHaveLength(1);
+    expect(h.replies).toHaveLength(phase === "work" ? 0 : 1);
+  },
+);
 test.each(["full", "closed"] as const)(
   "a %s queue cannot later dispatch its rejected commit",
   async (outcome) => {

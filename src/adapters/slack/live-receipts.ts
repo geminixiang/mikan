@@ -1,7 +1,10 @@
+import { slackDiagnosticParts } from "./response-lifecycle.js";
+import { privateResponseParts } from "../response-parts.js";
+import type { WorkSignal, PrivateStream, NativeDisplay } from "../types.js";
 import type { NativeDelivery, NativeRecovery } from "../types.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton } from "../owner-button.js";
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
-import type { WebClient } from "@slack/web-api";
+import { WebAPIPlatformError, type ChatPostMessageResponse, type WebClient } from "@slack/web-api";
 import type {
   SlackSocketConnection,
   SlackSocketEventArgs,
@@ -17,7 +20,19 @@ interface PersonalSlashRouting {
   ordinary(args: SlackSocketEventArgs): Promise<void>;
   claim: SlackMessagingBotOptions["claimPersonalSlash"];
 }
+import type { renderSlackBlocks } from "./blocks.js";
+
 interface SlackReceiptTransport {
+  stream?: (channel: string, thread: string, peer: string, installation: string) => PrivateStream;
+  messagingInfo?: () => NativeDisplay;
+  renderReply?: (text: string, buttons?: readonly string[]) => ReturnType<typeof renderSlackBlocks>;
+  workSignal?: (
+    channel: string,
+    thread: string | null,
+    occurrence: string,
+    kind: WorkSignal,
+    active: () => boolean,
+  ) => Promise<void>;
   slash?: PersonalSlashRouting;
   ordinaryAction?(args: SlackSocketEventArgs): Promise<void>;
   ordinaryChannel?(args: SlackSocketEventArgs, verifiedPeer?: string): Promise<void>;
@@ -27,11 +42,12 @@ interface SlackReceiptTransport {
   socket: Pick<SlackSocketConnection, "on">;
   web: {
     files?: SlackWebApi["files"];
+    postOnce?: SlackWebApi["chat"]["postMessage"];
     auth: SlackWebApi["auth"];
     users: Pick<WebClient["users"], "info">;
     conversations: Pick<SlackWebApi["conversations"], "info">;
     chat: Pick<SlackWebApi["chat"], "postMessage"> &
-      Partial<Pick<SlackWebApi["chat"], "postEphemeral">>;
+      Partial<Pick<SlackWebApi["chat"], "postEphemeral" | "update">>;
   };
 }
 
@@ -77,21 +93,101 @@ function slackReply(
   web: SlackReceiptTransport["web"],
   channel: string,
   thread: string | null,
+  active?: () => boolean | undefined,
+  renderReply?: SlackReceiptTransport["renderReply"],
 ): NativeDelivery["reply"] {
-  return async (text, confirm) => {
-    const sent = await web.chat.postMessage({ channel, thread_ts: thread ?? undefined, text });
-    if (!sent.ok || sent.channel !== channel || !sent.ts)
+  return async (text, confirm, refused) => {
+    if (active?.() === false) throw Error("Slack installation retired");
+    const payload = {
+      channel,
+      thread_ts: thread ?? undefined,
+      ...(renderReply ? renderReply(text) : { text }),
+    };
+    const postOnce = refused ? web.postOnce : undefined;
+    const sent: ChatPostMessageResponse = postOnce
+      ? await postOnce(payload).catch((error: unknown) => {
+          if (error instanceof WebAPIPlatformError && error.data.ok === false) return error.data;
+          throw error;
+        })
+      : await web.chat.postMessage(payload);
+    if (
+      refused &&
+      postOnce &&
+      sent.ok === false &&
+      !sent.ts &&
+      !sent.message &&
+      (sent.error === "not_in_channel" || sent.error === "channel_not_found")
+    )
+      return refused();
+    if (
+      !sent.ok ||
+      sent.channel !== channel ||
+      !sent.ts ||
+      (sent.message?.thread_ts !== undefined && sent.message.thread_ts !== thread) ||
+      ("thread_ts" in sent && sent.thread_ts !== undefined && sent.thread_ts !== thread)
+    )
       throw new Error("Slack did not confirm the reply in this channel");
     confirm?.({ channel, message: sent.ts });
   };
 }
-function slackRecovery(
+function privateSlackEdit(
   web: SlackReceiptTransport["web"],
+  channel: string,
+  active: () => boolean,
+  renderReply: SlackReceiptTransport["renderReply"],
+) {
+  return web.chat.update
+    ? async (message: string, text: string, buttons?: readonly string[]) => {
+        if (!active()) throw Error("Slack installation retired");
+        const send = (shown?: readonly string[]) => {
+          if (!active()) throw Error("Slack installation retired");
+          return web.chat.update!({
+            channel,
+            ts: message,
+            ...(buttons && renderReply ? renderReply(text, shown) : { text }),
+          });
+        };
+        const updated = await send(buttons).catch((err) => {
+          if (
+            !buttons?.length ||
+            !isRecord(err) ||
+            !isRecord(err.data) ||
+            err.data.ok !== false ||
+            err.data.error !== "invalid_blocks"
+          )
+            throw err;
+          return send();
+        });
+        if (!updated.ok || updated.channel !== channel || updated.ts !== message)
+          throw Error("Unconfirmed Slack progress edit");
+      }
+    : undefined;
+}
+type SlackRecoveryOptions = Pick<
+  SlackReceiptTransport,
+  "web" | "current" | "workSignal" | "renderReply" | "stream"
+>;
+function slackDiagnostic(
+  web: SlackReceiptTransport["web"],
+  channel: string,
+  thread: string | null,
+  current: () => boolean,
+  renderReply: SlackReceiptTransport["renderReply"],
+) {
+  return async (text: string, message: string | undefined, active: () => boolean) => {
+    const root = message ?? thread;
+    if (!root) throw Error("No confirmed Slack diagnostic destination");
+    const send = slackReply(web, channel, root, () => active() && current(), renderReply);
+    for (const part of slackDiagnosticParts(text)) await send(part);
+  };
+}
+function slackRecovery(
   installation: string,
-  current?: SlackReceiptTransport["current"],
+  { web, current, workSignal, renderReply, stream }: SlackRecoveryOptions,
 ) {
   return {
     platform: "slack",
+    planFinalParts: (text: string) => privateResponseParts("slack", text),
     installation,
     async locateFile({
       office: channel,
@@ -146,12 +242,39 @@ function slackRecovery(
       if (!sent.ok || sent.channel !== channel || !sent.ts)
         throw new Error("Slack did not confirm the setup notice");
     },
-    async locate(channel: string, thread: string | null) {
+    async locate(channel: string, thread: string | null, occurrence: string) {
       const peer = await verifiedPeer({ web, installation, channel });
       if (!peer) return undefined;
+      const prefix = `slack:${channel}:`;
+      const incoming = occurrence.startsWith(prefix) ? occurrence.slice(prefix.length) : "";
+      const diagnosticThread = thread ?? (/^\d+\.\d+$/.test(incoming) ? incoming : null);
       return {
         peer,
-        reply: slackReply(web, channel, thread),
+        stream: thread ? stream?.(channel, thread, peer, installation) : undefined,
+        signal: workSignal
+          ? (kind: WorkSignal, active: () => boolean) =>
+              workSignal(
+                channel,
+                thread,
+                occurrence,
+                kind,
+                () => active() && current?.(installation) !== false,
+              )
+          : undefined,
+        postDiagnostic: slackDiagnostic(
+          web,
+          channel,
+          diagnosticThread,
+          () => current?.(installation) !== false,
+          renderReply,
+        ),
+        editPreview: privateSlackEdit(
+          web,
+          channel,
+          () => current?.(installation) !== false,
+          renderReply,
+        ),
+        reply: slackReply(web, channel, thread, () => current?.(installation), renderReply),
       };
     },
   };
@@ -457,7 +580,7 @@ function messageListener(options: MessageListenerOptions) {
           origin === "own_message" ? slackButtonSender(web, channel, thread) : undefined,
         hasAttachments: files === undefined || files.length > 0,
         materialize,
-        reply: slackReply(web, channel, thread),
+        reply: slackReply(web, channel, thread, () => options.current?.(installation)),
       },
     );
     await ack();
@@ -531,7 +654,7 @@ function slashListener({
         text: command,
         thread: null,
         materialize: async () => [],
-        reply: slackReply(web, channel, null),
+        reply: slackReply(web, channel, null, () => current?.(installation)),
       },
     );
   };
@@ -545,6 +668,10 @@ export async function listenSlackReceipts({
   current,
   ordinaryChannel,
   ordinaryAction,
+  workSignal,
+  stream,
+  renderReply,
+  messagingInfo,
 }: SlackReceiptTransport) {
   const auth = await web.auth.test();
   const installation = auth.team_id;
@@ -560,7 +687,10 @@ export async function listenSlackReceipts({
   const deliveries = new WeakMap<VerifiedInteraction, Delivery>();
   let installed = false;
   return Object.freeze({
-    recovery: slackRecovery(web, installation, current),
+    recovery: {
+      ...slackRecovery(installation, { web, current, workSignal, renderReply, stream }),
+      messagingInfo,
+    },
     evidence: (handle: VerifiedInteraction) => facts.get(handle),
     delivery: (handle: VerifiedInteraction) => deliveries.get(handle),
     install(receive: (handle: VerifiedInteraction) => Promise<void>) {

@@ -1,15 +1,12 @@
+import { personalStartupWarning } from "../vault/startup-diagnostic.js";
 import { vaultCommandReceipts } from "./vault-command-receipts.js";
 
-const UNAVAILABLE =
-  "Personal accounts are unavailable. Ask the installation operator to verify the issuer before trying /login again.";
-const USAGE =
-  "Send `/login <service>` here to connect your own account, or `/login forget <service>` to stop using it.";
+const UNAVAILABLE = "Personal accounts are unavailable. Ask the operator to check OpenConnector.";
 
 type CommandSource<H extends object, C> = Omit<
   Parameters<typeof vaultCommandReceipts<H, C>>[0],
   "install"
 >;
-type ReceiptReply = (handle: object) => Promise<string | undefined>;
 
 export function enrollmentRouting<H extends object, C>(source: CommandSource<H, C>) {
   let receive: ((actual: H) => Promise<void>) | undefined;
@@ -19,16 +16,19 @@ export function enrollmentRouting<H extends object, C>(source: CommandSource<H, 
       receive = next;
     },
   });
-  const unavailable = () => receipts.installReceipt(async () => UNAVAILABLE);
-  unavailable();
+  const unavailable = (error?: unknown) => {
+    const reply =
+      error === undefined
+        ? UNAVAILABLE
+        : "Personal accounts are unavailable. Ask your operator to check the startup warning before trying login again. Ordinary chat still works.";
+    receipts.installReceipt(async () => reply);
+    return personalStartupWarning(error);
+  };
+  receipts.installReceipt(async () => "Personal accounts are not enabled here.");
   return Object.freeze({
     route: (actual: H) => (receive ? receive(actual) : Promise.resolve()),
     unavailable,
-    installReceipt(vault: ReceiptReply) {
-      receipts.installReceipt(async (handle) =>
-        receipts.readReceipt(handle)?.command === "usage" ? USAGE : vault(handle),
-      );
-    },
+    installReceipt: receipts.installReceipt,
     readReceipt: receipts.readReceipt,
   });
 }

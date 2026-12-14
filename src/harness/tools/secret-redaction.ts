@@ -36,6 +36,28 @@ export function redactSecrets(
   return result;
 }
 
+export function disclosePrivateReply(text: string, preview: boolean) {
+  const secrets = collectSecretEntries();
+  const scrubbed = redactSecrets(text, secrets)
+    .replace(/oct_[A-Za-z0-9_-]*/gi, "[REDACTED]")
+    .replace(/mikan_link_[a-f0-9]+/gi, "[link]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]");
+  let visible = scrubbed;
+  if (preview) {
+    for (const value of [...secrets.map((s) => s.value), "mikan_link_", "oct_", "Bearer "]) {
+      for (let n = Math.min(value.length - 1, scrubbed.length); n > 0; n--) {
+        if (
+          scrubbed.endsWith(value.slice(0, n)) ||
+          (value === "oct_" && scrubbed.slice(-n).toLowerCase() === value.slice(0, n))
+        ) {
+          visible = visible.slice(0, Math.min(visible.length, scrubbed.length - n));
+          break;
+        }
+      }
+    }
+  }
+  return visible;
+}
 export type { SecretEntry };
 
 function redactingApi(

@@ -5,12 +5,7 @@ description: Configure startup, global and conversation settings, platform crede
 
 ## First-time setup
 
-mikan requires a global settings file before normal startup. Create it once, review it, then start mikan with a workspace:
-
-```bash
-mikan onboard
-mikan --sandbox=oci
-```
+Follow the [quickstart](/quickstart/) to install the matching release and create global settings. Start with the command the wizard prints.
 
 The daemon user must own the state directory and workspace root. Neither may be writable by group or other. Keep state outside the workspace projection; the onboarded default is `~/.mikan/workspace`. See [upgrade path checks](/upgrade-2.0.0/#0-finish-state-migrations-on-18x).
 
@@ -111,7 +106,7 @@ Configure credential-free [Model Context Protocol](https://modelcontextprotocol.
 
 Do not put credentials anywhere in an operator MCP entry. mikan refuses structured credential fields or recognizable token shapes, including in environment values, command arguments (`argv`), and URL paths. Such entries stay stored but disconnected. Passing this check does not make an entry safe to store. Legacy per-conversation entries are disconnected even when credential-free.
 
-For per-person access, set `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, and `LINK_URL` on the host and have users link their accounts with `/login` in their DMs. Linked tokens are not written to sandbox files or passed in sandbox environment variables. See [Personal accounts](/sandbox/vault/).
+OpenConnector is optional. Leave both OpenConnector variables unset for a basic installation. To enable personal accounts, set `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN` and `LINK_URL` on the host. See [Personal accounts](/sandbox/vault/) for OAuth setup and DM commands.
 
 ## Platform credentials
 
@@ -132,6 +127,7 @@ See [Platform adapters](/platform-adapters/) for platform-specific setup and per
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `mikan onboard`                                | Create the required global settings file                                                           |
 | `mikan [--sandbox=<spec>] [working-directory]` | Start configured platform bots; the working directory defaults to `~/.mikan/workspace`             |
+| `--env-file <path>`                            | Load saved variables for the daemon without overriding existing environment values.                |
 | `--sandbox=oci \| oci:<image>`                 | Select the sandbox image; the default `oci` is the image published for the installed mikan version |
 | `mikan env`                                    | Show the full environment-variable inventory and what is currently set                             |
 | `mikan --version`                              | Print the installed version                                                                        |

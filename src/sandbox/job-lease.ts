@@ -1,9 +1,15 @@
+export class UnavailableJobHandle extends Error {
+  constructor() {
+    super("Unknown job handle");
+  }
+}
 type Outcome = Readonly<{ status: "exited"; exitCode: number } | { status: "unknown" }>;
 interface Options {
   engine(args: readonly string[]): Promise<{ stdout: string }>;
   createFromProjection(command: string): Promise<{ stdout: string }>;
   work: object;
   currentWork(): Promise<object | undefined>;
+  verifyStop?(caller: object): Promise<(() => boolean) | undefined>;
   register(command: string): { complete(outcome: Outcome): Promise<void> | boolean } | undefined;
 }
 function exitOutcome(output: string): Outcome {
@@ -12,7 +18,14 @@ function exitOutcome(output: string): Outcome {
     ? { status: "exited", exitCode: Number(text) }
     : { status: "unknown" };
 }
-export function jobLease({ engine, createFromProjection, work, currentWork, register }: Options) {
+export function jobLease({
+  engine,
+  createFromProjection,
+  work,
+  currentWork,
+  register,
+  verifyStop,
+}: Options) {
   const running = new Set<() => Promise<void>>();
   let closed = false;
   const authorized = async () => !closed && (await currentWork()) === work && !closed;
@@ -26,11 +39,16 @@ export function jobLease({ engine, createFromProjection, work, currentWork, regi
       throw new Error("No job launch admission");
     const record = register(command);
     if (!record) throw new Error("Job registration refused");
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     let id: string | undefined,
       settled = false;
     const settle = async (outcome: Outcome) => {
       if (settled) return;
       settled = true;
+      finish();
       running.delete(retire);
       try {
         await record.complete(outcome);
@@ -57,15 +75,20 @@ export function jobLease({ engine, createFromProjection, work, currentWork, regi
         .then((r) => settle(exitOutcome(r.stdout)), retire)
         .catch(() => undefined);
       return Object.freeze({
-        async signal(action: "stop") {
-          if (
-            arguments.length !== 1 ||
-            action !== "stop" ||
-            settled ||
-            !(await authorized()) ||
-            settled
-          )
-            throw new Error("Job signal refuses a stale or foreign launch");
+        finished,
+        async signal(action: "stop", caller?: object) {
+          if (action !== "stop" || settled || closed || arguments.length > 2)
+            throw new UnavailableJobHandle();
+          let allowed;
+          try {
+            allowed =
+              arguments.length === 1
+                ? await authorized()
+                : caller && (await verifyStop?.(caller))?.();
+          } catch {
+            throw new UnavailableJobHandle();
+          }
+          if (!allowed || settled || closed) throw new UnavailableJobHandle();
           await engine(["kill", instance]);
         },
       });

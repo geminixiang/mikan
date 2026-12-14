@@ -1,3 +1,6 @@
+import { nativeDisplay } from "../native-receipts.js";
+import { privateSlackStream } from "./private-stream.js";
+import type { WorkSignal } from "../types.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import type { NativeEvent } from "../types.js";
 import {
@@ -255,7 +258,7 @@ export class SlackMessagingBot implements MessagingBot {
   private socketClient: SlackSocketConnection;
   private webClient: SlackWebApi;
   private readonly statusClient: WebClient;
-  private readonly uploadApi: SlackWebApi["files"];
+  private readonly singleAttemptClient: WebClient | undefined;
   private readonly fetchFn: typeof fetch;
   private readonly statusUpdates = new Map<string, Promise<void>>();
   private handler: MessagingEventHandler;
@@ -337,13 +340,13 @@ export class SlackMessagingBot implements MessagingBot {
       rejectRateLimitedCalls: true,
       fetch: config.fetch,
     });
-    this.uploadApi = config.webApi
-      ? config.webApi.files
+    this.singleAttemptClient = config.webApi
+      ? undefined
       : new WebClient(config.botToken, {
           retryConfig: { retries: 0 },
           rejectRateLimitedCalls: true,
           fetch: config.fetch,
-        }).files;
+        });
   }
 
   setEventScheduler(scheduler: EventScheduler): void {
@@ -982,6 +985,61 @@ export class SlackMessagingBot implements MessagingBot {
     if (commit) await commit();
   }
 
+  private bindPrivateStream(channel: string, thread: string, peer: string, installation: string) {
+    return privateSlackStream({
+      channel,
+      thread,
+      peer,
+      installation,
+      current: () => !this.stopped && this.teamId === installation,
+      apiCall: this.webClient.apiCall.bind(this.webClient),
+      reserve: () => this.tryReserveStreamStart(),
+      chunks: chunkStreamText,
+    });
+  }
+  private receiptWeb(): Parameters<typeof listenSlackReceipts>[0]["web"] {
+    return {
+      files: this.singleAttemptClient?.files ?? this.webClient.files,
+      postOnce: this.singleAttemptClient?.chat.postMessage,
+      auth: this.webClient.auth,
+      users: {
+        info: (args) =>
+          this.webClient.users.info
+            ? this.webClient.users.info(args)
+            : this.statusClient.users.info(args),
+      },
+      conversations: this.webClient.conversations,
+      chat: this.webClient.chat,
+    };
+  }
+  private async privateWorkSignal(
+    channel: string,
+    thread: string | null,
+    occurrence: string,
+    kind: WorkSignal,
+    active: () => boolean,
+  ) {
+    if (!active()) return;
+    const prefix = `slack:${channel}:`;
+    const fromMessage = occurrence.startsWith(prefix);
+    const ts = fromMessage ? occurrence.slice(prefix.length) : occurrence;
+    const messageTs = /^\d+\.\d+$/.test(ts) ? ts : undefined;
+    const root = thread ?? messageTs;
+    if (kind === "acknowledge" || kind === "queued") {
+      if (kind === "queued" && !(fromMessage && messageTs)) return;
+      await this.webClient.reactions.add({
+        channel,
+        timestamp: ts,
+        name: kind === "queued" ? "hourglass_flowing_sand" : "saluting_face",
+      });
+    } else if (root) {
+      await this.statusClient.assistant.threads.setStatus({
+        channel_id: channel,
+        thread_ts: root,
+        status: kind === "typing" ? "Thinking" : "",
+      });
+    }
+  }
   private async setupEventHandlers(): Promise<void> {
     if (this.#installVisibility) {
       this.#visibility = await slackPublicVisibility(this.webClient, {
@@ -1051,18 +1109,12 @@ export class SlackMessagingBot implements MessagingBot {
       await this.#connectLive(
         await listenSlackReceipts({
           socket: { on },
-          web: {
-            files: this.uploadApi,
-            auth: this.webClient.auth,
-            users: {
-              info: (args) =>
-                this.webClient.users.info
-                  ? this.webClient.users.info(args)
-                  : this.statusClient.users.info(args),
-            },
-            conversations: this.webClient.conversations,
-            chat: this.webClient.chat,
-          },
+          web: this.receiptWeb(),
+          stream: this.bindPrivateStream.bind(this),
+          messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
+          renderReply: (text, suggestions) =>
+            withSuggestedReplies(renderSlackBlocks(this.resolveMentions(text)), suggestions),
+          workSignal: this.privateWorkSignal.bind(this),
           slash: {
             ordinary: (args) => this.#handleSlashCommand(args),
             claim: this.#claimPersonalSlash,

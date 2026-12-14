@@ -1,42 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { NoticeDestination } from "./types.js";
-function interruptNotices(
-  db: DatabaseSync,
-  pending: Iterable<{ destination: NoticeDestination }>,
-  text: string,
-) {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.prepare("UPDATE enrollment_notices SET text=?").run(text);
-    for (const { destination: d } of pending) {
-      const id = JSON.stringify(["interrupt", d.platform, d.installation, d.office, d.occurrence]);
-      db.prepare(
-        "INSERT OR IGNORE INTO enrollment_notices(id,platform,installation,office,peer,thread,occurrence,text) SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM enrollment_notices WHERE platform=? AND installation=? AND office=? AND occurrence=?)",
-      ).run(
-        id,
-        d.platform,
-        d.installation,
-        d.office,
-        d.peer,
-        d.thread,
-        d.occurrence,
-        text,
-        d.platform,
-        d.installation,
-        d.office,
-        d.occurrence,
-      );
-    }
-    db.exec("COMMIT");
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
-  }
-}
 export function enrollmentNotices(
   db: DatabaseSync,
   current: () => boolean,
-  confirmed: (version: string) => boolean,
+  generation: (version: string, phase: "pending" | "confirmed") => boolean,
 ) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS enrollment_notices(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
@@ -83,8 +50,9 @@ export function enrollmentNotices(
         text,
         current: () =>
           current() &&
+          (!id.startsWith("ended:") || generation(id.slice(6), "pending")) &&
           (!text.startsWith("Connected to ") ||
-            (id.startsWith("ready:") && confirmed(id.slice(6)))),
+            (id.startsWith("ready:") && generation(id.slice(6), "confirmed"))),
         destination: Object.freeze({ platform, installation, office, peer, thread, occurrence }),
       });
     },
@@ -94,10 +62,6 @@ export function enrollmentNotices(
   });
   return {
     delivery,
-    interrupt(pending: Iterable<{ destination: NoticeDestination }>, text: string) {
-      interruptNotices(db, pending, text);
-      position = 0;
-    },
     enqueue(id: string, d: NoticeDestination, text: string) {
       db.prepare(
         "INSERT INTO enrollment_notices(id,platform,installation,office,peer,thread,occurrence,text) VALUES(?,?,?,?,?,?,?,?)",

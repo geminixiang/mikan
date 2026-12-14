@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { ChannelType, Collection, Events } from "discord.js";
-import { vi } from "vitest";
 import type { ConnectNativeSource, PublicConnection } from "../src/adapters/types.js";
+import type { DiscordClient, DiscordTextPayload } from "../src/adapters/discord/types.js";
 import { DiscordMessagingBot } from "../src/adapters/discord/bot.js";
 import { SlackMessagingBot } from "../src/adapters/slack/bot.js";
 import type { SlackSocketEventArgs } from "../src/adapters/slack/types.js";
@@ -13,6 +13,13 @@ import { slackReceiptJournal } from "../src/test/workspace-fixture.js";
 
 interface Ingress {
   receiptReads: Parameters<ReturnType<typeof publicOfficeSnapshots>["installSlackIntake"]>[1];
+  command?: string;
+  loseStreamClose?: boolean;
+  onStream?: (method: string, args: unknown) => void;
+  rejectButtons?: boolean;
+  beforeReplyLookup?: () => Promise<void>;
+  onEffect?: (kind: string) => void;
+  onUpdate?: (message: { channel: string; ts: string; text?: string }) => void;
   onPost?: (message: { channel: string; text?: string; thread_ts?: string }) => void;
   thread?: string;
   handler: MessagingEventHandler;
@@ -44,14 +51,30 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
           return { ok: true, channel: message.channel, ts: "12.1" };
         },
         postEphemeral: ok,
-        update: ok,
+        update: async (message) => {
+          input.onUpdate?.(message);
+          if (input.rejectButtons && JSON.stringify(message).includes("suggested_reply_")) {
+            input.onEffect?.("button rejection");
+            throw Object.assign(Error("invalid_blocks"), {
+              code: "slack_webapi_platform_error",
+              data: { ok: false, error: "invalid_blocks" },
+            });
+          }
+          return { ok: true, channel: message.channel, ts: message.ts };
+        },
         delete: ok,
       },
       conversations: {
         open: ok,
         history: async () => ({ ok: true, messages: [] }),
         replies: async () => ({ ok: true, messages: [] }),
-        list: async () => ({ ok: true, channels: [] }),
+        list: async ({ types } = {}) => ({
+          ok: true,
+          channels:
+            types === "im"
+              ? []
+              : [{ id: "CPUBLIC", name: "reports", is_channel: true, is_member: true }],
+        }),
         info: async ({ channel }) => ({
           ok: true,
           channel: channel.startsWith("D")
@@ -70,11 +93,24 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
           ok: true,
           user: { id: user, team_id: team, is_bot: false, is_app_user: false },
         }),
-        list: async () => ({ ok: true, members: [] }),
+        list: async () => ({
+          ok: true,
+          members: [{ id: "UPEER", name: "alice", profile: { display_name: "alice" } }],
+        }),
       },
-      reactions: { add: ok },
+      reactions: {
+        add: async () => {
+          input.onEffect?.("reaction");
+          return ok();
+        },
+      },
       files: { uploadV2: ok },
-      apiCall: ok,
+      apiCall: async (method, args) => {
+        input.onStream?.(method, args);
+        input.onEffect?.(method);
+        if (input.loseStreamClose && method === "chat.stopStream") throw Error("lost close ACK");
+        return { ok: true, ts: "12.1", channel: id };
+      },
     },
   });
   await bot.start();
@@ -87,17 +123,19 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
         channel_type: dm ? "im" : "channel",
         user,
         ts: `${Math.ceil(Date.now() / 1000) + 1}.0001`,
-        text: "<@BOT> inspect",
+        text: input.command ?? "<@BOT> inspect",
         thread_ts: input.thread,
-        subtype: "file_share",
-        files: [
-          {
-            id: "file",
-            name,
-            url_private_download: `https://files.slack.com/${name}`,
-            url_private: `https://files.slack.com/${name}`,
-          },
-        ],
+        subtype: input.command ? undefined : "file_share",
+        files: input.command
+          ? undefined
+          : [
+              {
+                id: "file",
+                name,
+                url_private_download: `https://files.slack.com/${name}`,
+                url_private: `https://files.slack.com/${name}`,
+              },
+            ],
       };
       return events.get("message")!({
         ack: async () => {},
@@ -113,8 +151,29 @@ export async function telegram(input: Ingress, id: string, dm: boolean, name: st
     getMe: async () => ({ id: 99, username: "fixture_bot" }),
     setMyCommands: ok,
     getFile: async () => ({ file_path: name }),
-    sendChatAction: ok,
-    setMessageReaction: ok,
+    getChat: async () => ({ type: "private", id: Number(id) }),
+    sendRichMessage: async (channel: number, body: { markdown: string }) => {
+      input.onPost?.({ channel: String(channel), text: body.markdown });
+      return { chat: { id: channel }, message_id: 13 };
+    },
+    sendMessage: async (channel: number, text: string) => {
+      input.onPost?.({ channel: String(channel), text });
+      return { chat: { id: channel }, message_id: 12 };
+    },
+    editMessageText: async (channel: number, msg: number, text: string, options?: unknown) => {
+      if (JSON.stringify(options)?.includes("Show details"))
+        input.onEffect?.("suggestion keyboard");
+      input.onUpdate?.({ channel: String(channel), ts: String(msg), text });
+      return { chat: { id: channel }, message_id: msg };
+    },
+    sendChatAction: async () => {
+      input.onEffect?.("typing");
+      return true;
+    },
+    setMessageReaction: async () => {
+      input.onEffect?.("reaction");
+      return true;
+    },
   };
   const client: TelegramClient = {
     api: api as unknown as TelegramClient["api"],
@@ -155,10 +214,43 @@ export async function telegram(input: Ingress, id: string, dm: boolean, name: st
 export async function discord(input: Ingress, id: string, dm: boolean, name: string) {
   const events = new EventEmitter();
   const client = Object.assign(events, {
-    channels: { fetch: async () => null },
+    channels: {
+      fetch: async (channel: string) =>
+        dm && channel === id
+          ? {
+              id,
+              type: ChannelType.DM,
+              recipientId: "peer",
+              isTextBased: () => true,
+              sendTyping: async () => input.onEffect?.("typing"),
+              messages: {
+                fetch: async (msg: string) => {
+                  await input.beforeReplyLookup?.();
+                  return {
+                    id: msg,
+                    channelId: id,
+                    react: async () => input.onEffect?.("reaction"),
+                    reply: async (p: DiscordTextPayload) => {
+                      if (msg !== "11") throw Error("wrong parent");
+                      if (!p.components[0]) throw Error("Missing Discord reply text display");
+                      input.onPost?.({ channel, text: p.components[0].content });
+                      return { channelId: id, id: "12" };
+                    },
+                  };
+                },
+                edit: async (msg: string, p: DiscordTextPayload) => {
+                  if (!p.components[0]) throw Error("Missing Discord edit text display");
+                  input.onUpdate?.({ channel, ts: msg, text: p.components[0].content });
+                  return { channelId: id, id: msg };
+                },
+              },
+            }
+          : null,
+    },
     users: {
-      fetch: async (): Promise<never> => {
-        throw Error("unexpected user fetch");
+      fetch: async (user: string) => {
+        if (user !== "peer") throw Error("unexpected user fetch");
+        return { id: user, bot: false };
       },
     },
     guilds: { cache: new Collection<string, import("discord.js").Guild>() },
@@ -175,7 +267,7 @@ export async function discord(input: Ingress, id: string, dm: boolean, name: str
     ...input,
     installIntake: input.snapshots.installDiscordIntake,
     installOffice: input.snapshots.installDiscordOffice,
-    client,
+    client: client as unknown as DiscordClient,
     token: "fixture",
   });
   await bot.start();
@@ -197,7 +289,7 @@ export async function discord(input: Ingress, id: string, dm: boolean, name: str
         },
         mentions: { users: { has: () => true } },
         attachments: new Map([["file", { name, url: `https://example.com/${name}` }]]),
-        react: vi.fn(),
+        react: async () => input.onEffect?.("reaction"),
       }),
   };
 }

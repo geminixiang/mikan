@@ -17,6 +17,8 @@ export interface FileTransport {
   >;
 }
 import type { SlackBlockKitScope } from "../office/scope.js";
+import type { AdminCommandReply } from "./admin-command-reply.js";
+export type PrivateReply = string | AdminCommandReply | undefined;
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -28,13 +30,27 @@ export interface ReceiptInput {
   readonly attachments: readonly Readonly<{ name: string; workspaceFile: string }>[];
 }
 type Work = NonNullable<ReturnType<Journal["start"]>>;
+export interface PrivateReplyPresentation {
+  stream?: PrivateStream;
+  signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
+  postDiagnostic?: (
+    text: string,
+    message: string | undefined,
+    active: () => boolean,
+  ) => Promise<void>;
+  editPreview?: (message: string, text: string, suggestions?: readonly string[]) => Promise<void>;
+}
 interface LiveSource<H> {
   recovery?: FileTransport & {
+    typingRefreshMs?: number;
+    messagingInfo?: () => MessagingInfo;
     locate(
       office: string,
       thread: string | null,
       occurrence: string,
-    ): Promise<{ peer: string; reply(text: string): Promise<void> } | undefined>;
+    ): Promise<
+      (PrivateReplyPresentation & { peer: string; reply(text: string): Promise<void> }) | undefined
+    >;
   };
   install(receive: (actual: H) => Promise<void>): void;
   evidence(actual: H):
@@ -68,7 +84,7 @@ export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
 import type { BoundSessionStorage } from "../office/types.js";
 import type { OfficeView } from "../office/scope.js";
 import type { WorkspaceProjection } from "../office/types.js";
-export interface CurrentEngineInvocation {
+export interface PersonalInvocation {
   onInvocationEnd(close: () => Promise<void>): void;
   currentOccurrence(): object | undefined;
   proof(
@@ -76,26 +92,26 @@ export interface CurrentEngineInvocation {
   ): Promise<
     { occurrence: object; workId: string; instance: string; conversation: number } | undefined
   >;
-}
-
-export interface PublicReadProof {
-  current(): boolean;
-  verify(): Promise<boolean>;
-  signal?: AbortSignal;
-}
-export type ConnectPublicReads = (
-  install: (
-    lookup: (work: object) => PublicReadProof | undefined,
-  ) => (
-    work: object,
-  ) => { publicActions(): { topStoryIds(): Promise<readonly number[]> } } | undefined,
-) => void;
-export interface PersonalInvocation extends CurrentEngineInvocation {
   currentTask(): number | undefined;
   wrap(tool: ToolRegistration): ToolRegistration;
 }
 
+export interface PrivateStream {
+  reserve(): boolean;
+  start(
+    text: string,
+    active: () => boolean,
+  ): Promise<{ message: string; append(text: string): Promise<void> }>;
+  stop(id: string): Promise<void>;
+}
+export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
 export interface ReceiptRun {
+  messagingInfo?: () => Promise<MessagingInfo | undefined>;
+  diagnosticNotice?: () => string;
+  displayThinking?: (text: string) => Promise<void>;
+  finalSuggestions?: (answer: string, suggestions: readonly string[]) => void;
+  signal?: (kind: WorkSignal) => Promise<void>;
+  progress?: (text: string) => Promise<void>;
   attachBytes: Work["attachBytes"];
   readonly chat: Readonly<{
     append(entry: Readonly<{ text: string }>): Promise<void>;
@@ -145,7 +161,7 @@ export interface LiveReceiptOptions<H, C> {
   recoveryFor?(record: BoundHostRecord): { restoreCause(): C };
   installRegisteredTick?(tick: () => void): void;
   queue(commit: () => Promise<void>): void;
-  consume(input: ReceiptInput, run: ReceiptRun): Promise<string | undefined>;
+  consume(input: ReceiptInput, run: ReceiptRun): Promise<PrivateReply>;
 }
 import type { CompactOutcome, PiTurnExecution, RunEvent } from "../harness/types.js";
 
@@ -289,14 +305,9 @@ export interface ConversationRuntimeOptions extends Omit<
     install(connect: ConnectNotices): void;
   };
   retireEngine?(instance: string): void;
-  publicRead?(
-    workId: string,
-    current: () => boolean,
-    storage: BoundSessionStorage,
-    key: string,
-  ): ToolRegistration;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: Journal["attachBytes"];
+  openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: { find(provider: string, id: string): Model<Api> | undefined };
   runnerFactory: RunnerFactory;
@@ -371,7 +382,6 @@ export interface PublicInput {
 export interface ConversationMessage {
   chat?: Pick<ReceiptRun["chat"], "read">;
   githubIssue?: object;
-  publicRead?: ToolRegistration;
   publicJob?: ToolRegistration;
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;

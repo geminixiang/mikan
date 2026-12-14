@@ -6,6 +6,7 @@ import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi, onTestFinished as cleanupAfterTest } from "vitest";
@@ -13,9 +14,6 @@ import { connectPublicListener } from "../adapters/public-occurrence.js";
 import { publicAdmission, bindPublicRun } from "../runtime/public-occurrence.js";
 import type { PublicInput } from "../runtime/types.js";
 import type { PublicOccurrence } from "../adapters/types.js";
-import { publicReadTools } from "../runtime/public-read.js";
-import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
-import { personalActionKernel } from "../runtime/live-receipts.js";
 import { publicOfficeJobs } from "../runtime/public-job.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
@@ -31,7 +29,6 @@ function fixture(
   jobs?: NonNullable<Parameters<typeof bindPublicRun>[3]>["jobs"],
   execute?: (turn: RunSessionOptions) => Promise<void | boolean>,
   failure?: ReturnType<typeof startTurnJournal>["publicFailure"],
-  publicRead?: NonNullable<Parameters<typeof bindPublicRun>[3]>["publicRead"],
 ) {
   let reopen!: (actual: PublicOccurrence) => () => Promise<void>;
   const dispatched: RunSessionOptions[] = [];
@@ -58,9 +55,7 @@ function fixture(
           return execute?.(turn);
         },
         claim,
-        snapshots
-          ? { connect: snapshots.officeRecords, jobs, publicRead, run: async () => "" }
-          : undefined,
+        snapshots ? { connect: snapshots.officeRecords, jobs, run: async () => "" } : undefined,
         { githubCapabilities: new Set(["triage"] as const), failure },
       )),
     () => installation,
@@ -93,62 +88,6 @@ function fixture(
   };
   return { receipt, dispatched, handles, reopen, postNotice };
 }
-test("verified DM and native shared work offer the same public read without selecting a personal connection", async () => {
-  const root = mkdtempSync(join(tmpdir(), "public-read-"));
-  cleanupAfterTest(() => rmSync(root, { recursive: true, force: true }));
-  const dm = await privateReceiptFixture(root);
-  const run = dm.actual;
-  run.attachEngine("engine", 1);
-  let workId = run.workId;
-  const occurrence = {};
-  const engine = {
-    wrap: <T>(t: T) => t,
-    currentTask: () => 1,
-    currentOccurrence: () => occurrence,
-    onInvocationEnd: () => {},
-    proof: async () => ({ occurrence, workId, instance: "engine", conversation: 1 }),
-  };
-  const read = vi.fn(async () => [123, 456]);
-  const { tool: tools, connect } = publicReadTools(engine);
-  connect(
-    (lookup) => (work) =>
-      lookup(work) ? { publicActions: () => ({ topStoryIds: read }) } : undefined,
-  );
-  const kernel = personalActionKernel(dm.journal, engine, undefined, tools);
-  const personal = vi.fn(async () => ({ labels: [], boundActions: [] }));
-  kernel.installPrivateSelection(personal);
-  const name = "public_hackernews_top_story_ids";
-  const dmTool = kernel.tools(run).find((t) => t.name === name)!;
-  expect((await runTestTool(dmTool, {})).content).toEqual([{ type: "text", text: "[123,456]" }]);
-  await dm.close("public IDs");
-  await expect(runTestTool(dmTool, {})).rejects.toThrow();
-  const workspace = createWorkspace({ root: join(root, "channel"), stateDir: root });
-  mkdirSync(workspace.root, { recursive: true });
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-  let selected = 0;
-  const channel = fixture(
-    () => true,
-    snapshots,
-    "acme",
-    "slack",
-    undefined,
-    async ({ context }) => {
-      const t = publicAdmission(context.message)?.publicRead;
-      if (!t) return;
-      workId = context.message.requestId!;
-      expect(t.name).toEqual(name);
-      expect((await runTestTool(t, {})).content).toEqual([{ type: "text", text: "[123,456]" }]);
-      selected++;
-    },
-    undefined,
-    (id, current) => tools({ workId: id, current, matches: () => true }),
-  );
-  await channel.receipt("C-public", "1", { nativeHumanInput: true })();
-  await channel.receipt("C-app", "2")();
-  expect(selected).toBe(1);
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(personal).not.toHaveBeenCalled();
-});
 test("Sandbox sees only the verified copy for this work; invalidation fences launch and closing work removes it", async ({
   onTestFinished,
 }) => {
@@ -273,6 +212,9 @@ test("admitted channel launches once on its credentialless projection and delive
       await expect(runTestTool(tool, { command: "echo hello" })).rejects.toThrow();
       expect(engine).not.toHaveBeenCalled();
       work = context.message.requestId!;
+      expect(tool.name).toBe("start_job");
+      await expect(runTestTool(tool, { handle: "a".repeat(24) })).rejects.toThrow();
+      expect(engine).not.toHaveBeenCalled();
       await runTestTool(tool, { command: "echo hello" });
       await expect(runTestTool(tool, { command: "echo again" })).rejects.toThrow();
       expect(reply).not.toHaveBeenCalled();
@@ -315,6 +257,15 @@ test.each(["github", "slack"] as const)(
     expect(info.diagnostics?.showUsageSummary).toBe(false);
   },
 );
+function pendingReplies(path: string) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return db.prepare("SELECT id FROM replies").all();
+  } finally {
+    db.close();
+  }
+}
+
 test.each(["slack", "telegram", "discord"] as const)(
   "%s: an admitted channel setup failure replies once to the bound responder across replay",
   async (platform) => {
@@ -358,6 +309,9 @@ test.each(["slack", "telegram", "discord"] as const)(
       .receipt("C2", "sibling")()
       .catch(() => {});
     journals[0]!.close();
+    expect(pendingReplies(path)).toEqual([
+      { id: `public-start:["${platform}","installation","C2","9"]` },
+    ]);
     const second = boot();
     const deliverSharedFailure = vi.fn(async () => {});
     const locate = vi.fn();
@@ -377,7 +331,8 @@ test.each(["slack", "telegram", "discord"] as const)(
 
 function stagingJournal(platform: "discord" | "telegram" | "slack" = "discord") {
   const dir = mkdtempSync(join(tmpdir(), "public-staging-"));
-  const open = () => startTurnJournal(join(dir, "journal"), connectOfficeRecords);
+  const path = join(dir, "journal");
+  const open = () => startTurnJournal(path, connectOfficeRecords);
   let journal = open();
   cleanupAfterTest(() => {
     journal.close();
@@ -385,6 +340,7 @@ function stagingJournal(platform: "discord" | "telegram" | "slack" = "discord") 
   });
   const deliverSharedFailure = vi.fn(async () => {});
   return {
+    path,
     boot: (execute?: (turn: RunSessionOptions) => Promise<void | boolean>) =>
       fixture(
         journal.claimPublic,
@@ -507,7 +463,7 @@ test.each(["discord", "telegram"] as const)(
 );
 
 test("a staged Slack maintenance reply survives a failed send, replay, and restart only on its original thread", async () => {
-  const { boot, reopen, route, deliverSharedFailure } = stagingJournal("slack");
+  const { path, boot, reopen, route, deliverSharedFailure } = stagingJournal("slack");
   const execute = vi.fn(async () => {
     throw new ComputerProvisioningFailure({ cause: Error("fixture-resource-id") });
   });
@@ -522,6 +478,9 @@ test("a staged Slack maintenance reply survives a failed send, replay, and resta
     .receipt("C-original", "thread", batch)()
     .catch(() => {});
   expect(live.postNotice).toHaveBeenCalledOnce();
+  expect(pendingReplies(path)).toEqual([
+    { id: 'public-start:native-only:["slack","original","C-original","9"]' },
+  ]);
   reopen();
   await route("other").retry();
   expect(deliverSharedFailure).not.toHaveBeenCalled();
@@ -533,7 +492,7 @@ test("a staged Slack maintenance reply survives a failed send, replay, and resta
     "C-original",
     "thread",
     "9",
-    "This conversation's computer needs maintenance by the operator before it can run. The operator has been notified.",
+    "This conversation's computer needs maintenance by the operator before it can run. Tell the operator which platform you used and when this happened.",
   );
 });
 

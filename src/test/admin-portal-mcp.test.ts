@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { findMcpPreset, listMcpPresets, materializeMcpPreset } from "../harness/mcp.js";
 import { createOfficeAddress } from "../office/index.js";
 import { handleAdminRequest, InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import type { AdminServices } from "../adapters/web/admin/types.js";
@@ -124,44 +123,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   rmSync(base, { recursive: true, force: true });
-});
-
-describe("MCP preset catalog", () => {
-  test("contains reviewed, pinned recipes", () => {
-    const presets = listMcpPresets();
-
-    expect(presets.map((preset) => preset.id)).toEqual(["metabase"]);
-    for (const preset of presets) {
-      expect(JSON.stringify(preset.server)).not.toContain("@latest");
-      expect(preset.sourceUrl).toMatch(/^https:\/\/github\.com\//);
-    }
-  });
-
-  test("materializes a remote URL and API key", () => {
-    const preset = findMcpPreset("metabase")!;
-
-    expect(
-      materializeMcpPreset(preset, {
-        url: "https://metabase.example.com/api/metabase-mcp",
-        "x-api-key": "mb_key_123",
-      }),
-    ).toEqual({
-      url: "https://metabase.example.com/api/metabase-mcp",
-      headers: { "x-api-key": "mb_key_123" },
-    });
-  });
-
-  test("rejects missing credentials and invalid remote URLs", () => {
-    expect(() => materializeMcpPreset(findMcpPreset("metabase")!, {})).toThrow(
-      "Metabase MCP server URL is required",
-    );
-    expect(() =>
-      materializeMcpPreset(findMcpPreset("metabase")!, {
-        url: "metabase.example.com/api/metabase-mcp",
-        "x-api-key": "mb_key_123",
-      }),
-    ).toThrow("Metabase MCP server URL must be a valid HTTP URL");
-  });
 });
 
 function startFakeHttpMcpServer(): Promise<{

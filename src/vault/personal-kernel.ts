@@ -1,13 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { createOpenConnectorSelection } from "./connector-binding.js";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
-import type { PublicWorkAdmission } from "./types.js";
-import { bindPublicWork } from "./public-work.js";
-import {
-  bindPublicTopStories,
-  bindOpenConnector,
-  prepareOpenConnector,
-} from "./connector-binding/transport.js";
+import { bindOwnerMcp, prepareOpenConnector } from "./connector-binding/transport.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -27,7 +20,6 @@ const intentSchema = Type.Object(
 );
 const connectionSchema = Type.Tuple([Type.String(), Type.String(), Type.String(), Type.String()]);
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
-import { enrollmentAuth, personalCatalog } from "./personal-catalog.js";
 import { openConnectionIntents } from "./connection-intents.js";
 import { enrollmentNotices } from "./enrollment-notices.js";
 import type { NoticeDestination } from "./types.js";
@@ -35,16 +27,6 @@ import { consentJournal } from "./consent-journal.js";
 import { ownerScopes } from "./owner-scopes.js";
 import { privateDatabase } from "./private-database.js";
 
-type Selection = ReturnType<typeof createOpenConnectorSelection<object, object>>;
-type BrokerSelection = Awaited<ReturnType<Selection["port"]["select"]>>;
-interface Selected {
-  readonly absent?: readonly string[];
-  readonly labels: readonly string[];
-  readonly boundActions: readonly (BrokerSelection["boundActions"][number] & {
-    readonly grantGeneration: string;
-  })[];
-}
-type BrokerOptions = Parameters<typeof createOpenConnectorSelection<object, object>>[0];
 interface Owner {
   platform: string;
   installation: string;
@@ -68,35 +50,22 @@ interface Family {
   label?: string;
   family: string;
   service: string;
-  actions: readonly Readonly<{
-    id: string;
-    output?: Readonly<Record<string, "boolean" | "number" | readonly string[]>>;
-  }>[];
 }
 interface Options extends ParametersOfJournal {
   issuerIdentity: string;
+  ownerAdmission?(work: object):
+    | {
+        person: Owner;
+        current(): boolean;
+        onClose(close: () => Promise<void>): void;
+      }
+    | undefined;
   computerAdmission?(projection: object): ComputerAdmission | undefined;
   pageOrigin: string;
   issueLinkToken: () => string;
   journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
-  connectPublicReads?(
-    install: (
-      lookup: (work: object) => PublicWorkAdmission | undefined,
-    ) => (work: object) => ReturnType<typeof bindPublicWork> | undefined,
-  ): void;
   publicJournalFiles?: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
   signingKey: Uint8Array;
-  installPrivateSelection(
-    receive: (binding: {
-      work: object;
-      owner: Owner;
-      office: string;
-      current(): boolean;
-      signal?: AbortSignal;
-      ownsInvocation(): Promise<boolean>;
-      onClose(cleanup: () => Promise<void>): void;
-    }) => Promise<Selected>,
-  ): void;
   connectNotices(port: ReturnType<typeof enrollmentNotices>["delivery"]): {
     hasRoute(platform: string, installation: string): boolean;
     retry(): Promise<void>;
@@ -104,13 +73,6 @@ interface Options extends ParametersOfJournal {
   };
   installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
   readReceipt(actual: object): Receipt | undefined;
-  readEffectGeneration(effect: object): string | undefined;
-  claimEffect(
-    effect: object,
-    work: object,
-    action: string,
-    version: string,
-  ): ReturnType<BrokerOptions["claimEffect"]>;
 }
 type ParametersOfJournal = Parameters<typeof openConnectionIntents>[0];
 function officeKey(scope: Scope | undefined) {
@@ -131,54 +93,13 @@ function officeKey(scope: Scope | undefined) {
   ]);
 }
 const issuerInterrupted =
-  "Login is not ready. Ask the installation operator to verify the issuer before trying /login again. Do not retry a write.";
-const empty = Object.freeze({ labels: Object.freeze([]), boundActions: Object.freeze([]) });
-type ConnectorRetire = Awaited<ReturnType<typeof prepareOpenConnector>>["retire"];
-interface FamilyLookup {
-  db: ReturnType<typeof privateDatabase>["db"];
-  catalog: Map<string, Family>;
-  scopes: ReturnType<typeof ownerScopes>;
-  row(scope: string, family: string, phase: string): { version: string; body: string } | undefined;
-}
-function ownsFamilyConnection(
-  { db, catalog, scopes, row }: FamilyLookup,
-  actual: Parameters<ConnectorRetire>[0],
-) {
-  return db
-    .prepare(
-      "SELECT scope,family,phase FROM generations JOIN families USING(version) WHERE phase IN ('confirmed','linked','retiring','confirmation')",
-    )
-    .all()
-    .some((g) => {
-      if (
-        typeof g.scope !== "string" ||
-        typeof g.family !== "string" ||
-        catalog.get(g.family)?.service !== actual.service
-      )
-        return false;
-      const linked = row(g.scope, g.family, String(g.phase));
-      if (!linked) return false;
-      const c: unknown =
-        g.phase === "confirmation" ? JSON.parse(linked.body).binding : JSON.parse(linked.body);
-      if (
-        !Value.Check(connectionSchema, c) ||
-        c[0] !== actual.id ||
-        c[1] !== actual.alias ||
-        c[2] !== actual.scope ||
-        c[3] !== actual.principal
-      )
-        return false;
-      const [platform, installation, user] = JSON.parse(g.scope);
-      return scopes.existing({ platform, installation, user }) === actual.scope;
-    });
-}
+  "Login is not ready. Ask the operator to check OpenConnector before trying /login again. Do not retry a write.";
 function grantStore(options: Options) {
   const key = Buffer.from(options.signingKey);
   if (key.length < 32) throw new Error("Missing installation signing key");
   const { db, current } = privateDatabase(options.stateDir, "personal-vault.sqlite");
 
   const scopes = ownerScopes(db, key, options.issuerIdentity);
-  const catalog = new Map<string, Family>(personalCatalog().map((f) => [f.family, f]));
   db.exec(
     `CREATE TABLE IF NOT EXISTS commands(receipt TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family));CREATE TABLE IF NOT EXISTS families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL);`,
   );
@@ -193,7 +114,7 @@ function grantStore(options: Options) {
             options.issuerIdentity,
             options.endpoint,
             scope,
-            catalog.get(family),
+            family,
             version,
             phase,
             body,
@@ -222,22 +143,19 @@ function grantStore(options: Options) {
   }
   return {
     consents: consentJournal(db, marker),
-    ownsStoredConnection: (actual: Parameters<ConnectorRetire>[0]) =>
-      ownsFamilyConnection({ db, catalog, scopes, row }, actual),
     db,
     scopes,
     row,
-    catalog,
     marker,
     notices: enrollmentNotices(
       db,
       () => !closed && current(),
-      (version) => {
+      (version, phase) => {
         const g = db.prepare("SELECT scope,family FROM generations WHERE version=?").get(version);
         return (
           typeof g?.scope === "string" &&
           typeof g.family === "string" &&
-          row(g.scope, g.family, "confirmed")?.version === version
+          row(g.scope, g.family, phase)?.version === version
         );
       },
     ),
@@ -250,6 +168,7 @@ function grantStore(options: Options) {
   };
 }
 interface Kernel {
+  signal: AbortSignal;
   outbox: ReturnType<Options["connectNotices"]>;
   pages: ReturnType<typeof enrollmentPages>;
   notices: Map<string, { destination: NoticeDestination; expiresAt: number; lastStatus?: string }>;
@@ -257,10 +176,15 @@ interface Kernel {
   intents: ReturnType<typeof openConnectionIntents>;
   store: ReturnType<typeof grantStore>;
   deployment: Awaited<ReturnType<typeof prepareOpenConnector>>;
-  leases: Map<string, Set<Pick<Selection, "revoke">>>;
+  leases: Map<string, Set<{ revoke(): Promise<void> }>>;
 }
 async function invalidate(leases: Kernel["leases"], scope: string, family: string) {
-  const id = JSON.stringify([scope, family]);
+  await Promise.all([
+    invalidateKey(leases, JSON.stringify([scope, family])),
+    invalidateKey(leases, JSON.stringify(["owner-mcp", ...JSON.parse(scope).slice(0, 3)])),
+  ]);
+}
+async function invalidateKey(leases: Kernel["leases"], id: string) {
   const set = leases.get(id);
   if (!set) return;
   await Promise.all(
@@ -290,26 +214,24 @@ async function requestOwnerConfirmation(
 ) {
   const { db, row, marker } = kernel.store;
   const target = kernel.notices.get(version);
-  if (
-    kernel.deployment.fence.aborted ||
-    !target ||
-    row(scope, family.family, "pending")?.version !== version
-  )
+  if (kernel.signal.aborted || !target || row(scope, family.family, "pending")?.version !== version)
     return false;
   if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
     return false;
-  const binding = [connection.id, connection.alias, connection.ownerScope, connection.principal];
   const until = Math.min(expiresAt, target.expiresAt);
+  const identity = connection.identity;
+  const binding = [connection.id, connection.alias, connection.ownerScope, connection.principal];
   const body = JSON.stringify({
     binding,
     until,
-    identity: connection.identity,
+    identity,
     destination: target.destination,
   });
   const label = family.label ?? family.service;
-  const message = connection.identity
-    ? `Provider-verified account identifier: ${connection.identity}. Confirm this is your ${label} account. In this DM send /login confirm ${family.family} ${version}. If it is not yours, send /login forget ${family.family}.`
-    : `Account connected (identity not reported) for ${label}. Personal access is not active; send /login forget ${family.family} and reconnect with a verifiable account.`;
+  const login = target.destination.platform === "slack" ? "/pi-login" : "/login";
+  const message = identity
+    ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send ${login} confirm ${family.family} ${version}. If it is not yours, send ${login} forget ${family.family}.`
+    : `Account connected (identity not reported) for ${label}. If you completed this login, send ${login} confirm ${family.family} ${version} in this DM. Otherwise send ${login} forget ${family.family}.`;
   db.exec("BEGIN IMMEDIATE");
   try {
     const committed = db
@@ -336,20 +258,16 @@ async function requestOwnerConfirmation(
   }
   kernel.notices.delete(version);
   await kernel.outbox.retry();
-  return !kernel.deployment.fence.aborted;
+  return !kernel.signal.aborted;
 }
-const serviceUnavailable =
-  "Account connected, but this service is not usable here yet. Ask the operator to check the approved action before confirming again.";
 async function confirmAccount(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
-  const { store, deployment } = kernel;
+  const { store } = kernel;
   const prior = store.row(scope, family.family, "confirmation");
   const unavailable = "No matching account confirmation is pending in this DM. Start /login again.";
-  if (deployment.fence.aborted || !prior || prior.version !== receipt.confirmation)
-    return unavailable;
+  if (kernel.signal.aborted || !prior || prior.version !== receipt.confirmation) return unavailable;
   const { binding, until, destination, identity } = JSON.parse(prior.body);
   if (
     !Value.Check(connectionSchema, binding) ||
-    typeof identity !== "string" ||
     destination.peer !== receipt.peer ||
     destination.thread !== receipt.thread ||
     kernel.options.clock() >= until
@@ -363,36 +281,11 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     detail.alias !== alias ||
     detail.principal !== principal ||
     detail.identity !== identity ||
-    deployment.fence.aborted ||
+    kernel.signal.aborted ||
     store.row(scope, family.family, "confirmation")?.version !== prior.version ||
     kernel.options.clock() >= until
   )
     return unavailable;
-  const action = family.actions[0];
-  if (!action) return unavailable;
-  const currentGrant = () =>
-    store.row(scope, family.family, "confirmation")?.version === prior.version &&
-    !deployment.fence.aborted &&
-    kernel.options.clock() < until
-      ? {
-          version: prior.version,
-          ownerScope,
-          connectionIds: [id],
-          actions: [{ id: action.id, connectionId: id, connectionName: alias }],
-        }
-      : undefined;
-  try {
-    const probe = await bindOpenConnector({ deployment, currentGrant });
-    if (!probe) return unavailable;
-    try {
-      if (!(await probe.available(action.id))) return serviceUnavailable;
-    } finally {
-      await probe.revoke();
-    }
-  } catch {
-    return deployment.fence.aborted ? issuerInterrupted : serviceUnavailable;
-  }
-  if (!currentGrant()) return unavailable;
   const body = JSON.stringify(binding);
   store.db.exec("BEGIN IMMEDIATE");
   try {
@@ -420,7 +313,7 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     store.notices.enqueue(
       `ready:${prior.version}`,
       destination,
-      `Connected to ${family.label ?? family.service} as ${identity}.`,
+      `Connected to ${family.label ?? family.service}${identity ? ` as ${identity}` : ""}.`,
     );
     store.db.exec("COMMIT");
   } catch (error) {
@@ -441,19 +334,26 @@ async function issuePage(
   if (!Value.Check(intentSchema, parsed)) return;
   const { nonce, expiresAt } = parsed;
   const intent = kernel.intents.bind(parsed);
-  if (enrollmentAuth(family.service) !== "oauth2") return;
   const isCurrent = () =>
-    !kernel.deployment.fence.aborted &&
-    kernel.store.row(scope, family.family, "pending")?.version === nonce;
+    !kernel.signal.aborted && kernel.store.row(scope, family.family, "pending")?.version === nonce;
   if (!isCurrent()) return;
   kernel.store.consents.record(scope, { intent: parsed, destination, redeemed: false });
   const link = await intent.start();
   if (!isCurrent())
-    return kernel.deployment.fence.aborted
+    return kernel.signal.aborted
       ? issuerInterrupted
       : "This login was replaced or disconnected. Start /login again in your DM.";
   if (!link)
     return `Couldn't start ${family.service} login on this installation. Ask the operator to check its setup.`;
+  if (typeof link !== "string") {
+    const service =
+      family.service === "github"
+        ? "GitHub"
+        : family.service === "sentry"
+          ? "Sentry"
+          : (family.label ?? family.service);
+    return `${service} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`;
+  }
   return kernel.pages.issue({
     expiresAt,
     isCurrent,
@@ -467,24 +367,20 @@ async function issuePage(
     },
   });
 }
-async function retireFamily(
-  store: Kernel["store"],
-  deployment: Kernel["deployment"],
-  scope: string,
-  family: string,
-) {
-  const record = store.row(scope, family, "retiring"),
-    service = store.catalog.get(family)?.service;
-  if (!record || !service) throw Error("Unverified connection retirement");
-  const c: unknown = JSON.parse(record.body);
-  if (!Value.Check(connectionSchema, c)) throw Error("Invalid connection retirement");
-  await deployment.retire({ id: c[0], alias: c[1], scope: c[2], principal: c[3], service });
-  store.db.prepare("DELETE FROM families WHERE version=? AND phase='retiring'").run(record.version);
+async function usage(kernel: Kernel, platform: string) {
+  const services = await kernel.deployment.localOAuthServices().catch(() => undefined);
+  const status = !services
+    ? "Could not check local OAuth services. Ask the operator to check OpenConnector."
+    : services.length
+      ? "Configured local OAuth services: " + services.join(", ")
+      : "No local OAuth services are configured.";
+  const login = platform === "slack" ? "/pi-login" : "/login";
+  return `${status}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
 }
 function mountReceipts(kernel: Kernel) {
   const {
     options,
-    store: { current, catalog },
+    store: { current },
   } = kernel;
   options.installReceipt(async (actual) => {
     const receipt = options.readReceipt(actual);
@@ -496,22 +392,34 @@ function mountReceipts(kernel: Kernel) {
       !receipt.occurrence ||
       receipt.kind !== "direct" ||
       receipt.origin !== "own_message" ||
-      !["enroll", "forget", "confirm"].includes(receipt.command)
+      !["enroll", "forget", "confirm", "usage"].includes(receipt.command)
     )
       return;
-    if (kernel.deployment.fence.aborted) return issuerInterrupted;
-    const family = catalog.get(receipt.family);
-    if (!family)
-      return `Unsupported personal service. In this DM use /login with one of: ${[...catalog.keys()].join(", ")}.`;
-    if (receipt.command === "enroll" && enrollmentAuth(family.service) === "api_key")
-      return "API-key enrollment is disabled because a lost issuer acknowledgement cannot be recovered. Do not send your key. Ask the operator about supported OAuth services.";
+    if (kernel.signal.aborted) return issuerInterrupted;
+    if (receipt.command === "usage") return usage(kernel, receipt.person.platform);
+    const service = receipt.family;
+    if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) return "Invalid personal service name.";
+    const family = { family: service, service };
     if (receipt.command === "confirm") return confirmAccount(kernel, scope, family, receipt);
     try {
+      if (receipt.command === "enroll") {
+        const auth = await kernel.deployment.enrollment(service);
+        if (!auth.includes("oauth2"))
+          return auth.includes("api_key") || auth.includes("custom_credential")
+            ? `${auth.includes("api_key") ? "API-key" : "Custom credential"} enrollment is disabled in this DM. Do not send your key. Accounts already connected in your owner scope are available through OpenConnector.`
+            : "This issuer does not support OAuth login for that service. Check the service name and its setup.";
+      }
       return await replaceEnrollment(kernel, scope, family, receipt);
     } catch {
       return "Account setup or disconnect could not be confirmed. Do not retry a write. Ask the installation operator to reconcile the connection.";
     }
   });
+}
+function unlinkReply(service: string, pending: boolean) {
+  const retained = pending
+    ? "If you completed sign-in, the account connection still exists"
+    : "The account connection still exists";
+  return `Mikan can no longer use ${service} for you. ${retained} in your team’s OpenConnector. Ask the operator if you want it removed.`;
 }
 async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
   const {
@@ -534,17 +442,22 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     expiresAt,
   });
   const enroll = receipt.command === "enroll";
-  if (row(scope, family.family, "retiring"))
-    return "Disconnect is pending. Do not retry a write; ask the installation operator to verify retirement.";
   const pending = row(scope, family.family, "pending");
   const candidate = row(scope, family.family, "confirmation");
   const linked =
     row(scope, family.family, "confirmed") ??
-    row(scope, family.family, "linked") ??
     (candidate && {
       version: candidate.version,
       body: JSON.stringify(JSON.parse(candidate.body).binding),
     });
+  if (
+    !linked &&
+    !pending &&
+    db
+      .prepare("SELECT 1 FROM generations JOIN families USING(version) WHERE scope=? AND family=?")
+      .get(scope, family.family)
+  )
+    throw Error("Unverified enrollment");
   db.exec("BEGIN IMMEDIATE");
   try {
     if (
@@ -554,24 +467,6 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     ) {
       db.exec("ROLLBACK");
       return;
-    }
-    if (linked) {
-      db.prepare("UPDATE families SET phase='retiring',body=?,marker=? WHERE version=?").run(
-        linked.body,
-        marker(scope, family.family, linked.version, "retiring", linked.body),
-        linked.version,
-      );
-      db.exec("COMMIT");
-      await invalidate(leases, scope, family.family);
-      await retireFamily(kernel.store, kernel.deployment, scope, family.family);
-      db.exec("BEGIN IMMEDIATE");
-      const g = db
-        .prepare("SELECT version FROM generations WHERE scope=? AND family=?")
-        .get(scope, family.family);
-      if (g?.version !== linked.version) {
-        db.exec("ROLLBACK");
-        return;
-      }
     }
     db.prepare(
       "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
@@ -594,10 +489,8 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     throw e;
   }
   await invalidate(leases, scope, family.family);
-  if (!enroll && !linked && !pending)
-    return `No personal connection is enrolled for ${family.family} in this DM. Use /login ${family.family} to connect.`;
-  if (!enroll)
-    return `Personal ${family.family} access is disconnected in this DM. Use /login ${family.family} to reconnect.`;
+  if (kernel.signal.aborted) return issuerInterrupted;
+  if (!enroll) return unlinkReply(family.service, !!pending);
   if (row(scope, family.family, "pending")?.version !== version) return;
   return issuePage(kernel, body, scope, family, {
     platform: receipt.person.platform,
@@ -608,16 +501,50 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     occurrence: receipt.occurrence,
   });
 }
+function finishConsent(
+  kernel: Kernel,
+  version: string,
+  destination: NoticeDestination,
+  text: string,
+) {
+  const { store } = kernel;
+  store.db.exec("BEGIN IMMEDIATE");
+  try {
+    store.notices.enqueue(`ended:${version}`, destination, text);
+    store.consents.forget(version);
+    store.db.exec("COMMIT");
+  } catch (error) {
+    store.db.exec("ROLLBACK");
+    throw error;
+  }
+  kernel.notices.delete(version);
+}
+function expiredLogin(destination: NoticeDestination, family: string) {
+  const login = destination.platform === "slack" ? "/pi-login" : "/login";
+  return `Login expired. Start ${login} ${family} in this DM for a fresh link.`;
+}
 async function recoverConsents(kernel: Kernel, reopening: boolean) {
-  const { store, intents, deployment } = kernel;
+  const { store, intents } = kernel;
+  let expired = false;
   for (const { scope, intent, destination, redeemed } of store.consents.entries()) {
-    if (!store.current() || deployment.fence.aborted) return;
+    if (!store.current()) return;
     const { nonce, family, expiresAt, service, ownerScope } = intent;
-    const pending = () =>
-      store.row(scope, family, "pending")?.version === nonce && kernel.options.clock() < expiresAt;
-    if (!reopening && pending()) continue;
+    const currentGeneration = () => store.row(scope, family, "pending")?.version === nonce;
+    const pending = () => currentGeneration() && kernel.options.clock() < expiresAt;
+    if (!currentGeneration()) {
+      store.consents.forget(nonce);
+      continue;
+    }
+    if (kernel.options.clock() >= expiresAt) {
+      if (redeemed) {
+        finishConsent(kernel, nonce, destination, expiredLogin(destination, family));
+        expired = true;
+      } else store.consents.forget(nonce);
+      continue;
+    }
+    if (!reopening) continue;
     const app = await intents.bind(intent).completion();
-    if (!store.current() || deployment.fence.aborted) return;
+    if (!store.current()) return;
     if (redeemed && pending()) kernel.notices.set(nonce, { destination, expiresAt });
     if (!app) continue;
     if (app.terminal) {
@@ -625,36 +552,28 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
       continue;
     }
     const detail = await intents.connection(app.id, service, ownerScope);
-    if (!detail || !store.current() || deployment.fence.aborted) continue;
+    if (!detail || !store.current() || kernel.signal.aborted) continue;
     if (redeemed && pending() && kernel.options.clock() < app.expiresAt) {
-      const policy = store.catalog.get(family);
-      if (policy)
-        await requestOwnerConfirmation(kernel, {
-          scope,
-          family: policy,
-          version: nonce,
-          expiresAt: Math.min(expiresAt, app.expiresAt),
-          connection: detail,
-        });
-    } else {
-      await deployment.retire({
-        scope: ownerScope,
-        id: app.id,
-        alias: detail.alias,
-        principal: detail.principal,
-        service,
+      await requestOwnerConfirmation(kernel, {
+        scope,
+        family: { family, service },
+        version: nonce,
+        expiresAt: Math.min(expiresAt, app.expiresAt),
+        connection: detail,
       });
+    } else {
       store.consents.forget(nonce);
     }
   }
+  if (expired && !reopening) await kernel.outbox.retry();
 }
 function pollEnrollments(kernel: Kernel) {
   const {
-    store: { db, row, current, catalog },
+    store: { db, row, current },
     intents,
   } = kernel;
   return async function poll() {
-    if (kernel.deployment.fence.aborted || !current()) return;
+    if (kernel.signal.aborted || !current()) return;
     await recoverConsents(kernel, false);
     for (const entry of db
       .prepare(
@@ -673,24 +592,24 @@ function pollEnrollments(kernel: Kernel) {
         const target = kernel.notices.get(expected.version);
         if (
           !target ||
-          kernel.deployment.fence.aborted ||
+          kernel.signal.aborted ||
           row(scope, family, "pending")?.version !== expected.version ||
           target.lastStatus === status
         )
           return;
         const text = {
           denied: "Login was denied or cancelled. Start /login again if you want to connect.",
-          expired: "Login expired. Start /login again for a fresh link.",
+          expired: expiredLogin(target.destination, family),
           unavailable:
             "The login provider is temporarily unavailable. I will retry the status check; do not submit your credentials again.",
           waiting: "Waiting for provider consent. Complete the pending login in your browser.",
           unverified:
             "I could not verify the provider account. Nothing was activated; try /login again or contact the operator.",
         }[status];
-        kernel.store.notices.enqueue(randomUUID(), target.destination, text);
-        target.lastStatus = status;
-        if (status !== "waiting" && status !== "unavailable")
-          kernel.notices.delete(expected.version);
+        if (status === "waiting" || status === "unavailable") {
+          kernel.store.notices.enqueue(randomUUID(), target.destination, text);
+          target.lastStatus = status;
+        } else finishConsent(kernel, expected.version, target.destination, text);
         await kernel.outbox.retry();
       };
       const app = await intents.bind(intent).poll();
@@ -700,14 +619,13 @@ function pollEnrollments(kernel: Kernel) {
         continue;
       }
       const connection = await intents.connection(app.id, intent.service, intent.ownerScope);
-      const policy = catalog.get(family);
-      if (!connection || !policy) {
+      if (!connection) {
         await progress("unverified");
         continue;
       }
       await requestOwnerConfirmation(kernel, {
         scope,
-        family: policy,
+        family: { family, service: intent.service },
         version: expected.version,
         expiresAt: Math.min(intent.expiresAt, app.expiresAt),
         connection,
@@ -715,115 +633,81 @@ function pollEnrollments(kernel: Kernel) {
     }
   };
 }
-function absentActions(store: Kernel["store"], scope: string) {
-  const enrolled = new Set(
-    store.db
-      .prepare("SELECT family FROM generations JOIN families USING(version) WHERE scope=?")
-      .all(scope)
-      .map((row) => row.family),
-  );
-  return [...store.catalog.values()].flatMap((f) =>
-    enrolled.has(f.family) ? [] : f.actions.map((a) => a.id),
-  );
-}
-function mountInvocations({ options, store, intents, deployment, leases }: Kernel) {
-  const { row, catalog, current, scopes } = store;
-  options.installPrivateSelection(async (binding) => {
-    const { work, owner, office } = binding;
-    const scope = officeKey({ person: owner, office, peer: owner.user });
-    const live = () => current() && binding.current() && !deployment.fence.aborted;
-    if (!scope || !live() || !(await binding.ownsInvocation())) return empty;
-    const ownerScope = scopes.existing(owner);
-    const actions = [];
-    for (const family of catalog.values()) {
-      const record = row(scope, family.family, "confirmed");
-      if (!record || !ownerScope) continue;
-      const connection: unknown = JSON.parse(record.body);
-      if (!Value.Check(connectionSchema, connection)) continue;
-      const [connectionId, connectionName, pinnedScope, principal] = connection;
-      if (pinnedScope !== ownerScope) continue;
-      const detail = await intents.connection(
-        connectionId,
-        family.service,
-        ownerScope,
-        binding.signal,
-      );
-      if (!detail || detail.alias !== connectionName || detail.principal !== principal || !live())
-        continue;
-      const grant = {
-        ownerScope,
-        version: record.version,
-        connectionIds: [connectionId],
-        actions: family.actions.map((a) => ({ ...a, connectionId, connectionName })),
-      };
-      const lease = createOpenConnectorSelection({
-        signal: binding.signal,
-        deployment,
-        work,
-        currentGrant: () =>
-          live() && row(scope, family.family, "confirmed")?.version === grant.version
-            ? grant
-            : undefined,
-        claimEffect: (effect, action, version) => {
-          const pinned = options.readEffectGeneration(effect);
-          if (
-            !pinned ||
-            !live() ||
-            pinned !== version ||
-            pinned !== record.version ||
-            pinned !== row(scope, family.family, "confirmed")?.version
-          )
-            return;
-          return options.claimEffect(effect, work, action, version);
-        },
-      });
-      const id = JSON.stringify([scope, family.family]);
-      let set = leases.get(id);
-      if (!set) {
-        set = new Set();
-        leases.set(id, set);
+function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
+  return async (work: object) => {
+    const admission = options.ownerAdmission?.(work);
+    if (!admission?.current() || signal.aborted) return;
+    const owner = admission.person;
+    const ownerRows = () =>
+      store.db
+        .prepare(
+          `SELECT scope,family,phase FROM generations LEFT JOIN families USING(version) WHERE json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=? AND json_extract(scope,'$[2]')=?`,
+        )
+        .all(owner.platform, owner.installation, owner.user);
+    const existing = store.scopes.existing(owner);
+    if (!existing && ownerRows().length) return;
+    const scope = existing ?? store.scopes.enroll(owner);
+    const controller = new AbortController();
+    const stop = AbortSignal.any([signal, controller.signal]);
+    const current = () =>
+      !stop.aborted &&
+      admission.current() &&
+      store.current() &&
+      store.scopes.existing(owner) === scope;
+    const confirmed = (apps: readonly { id: string; service: string }[]) => {
+      if (store.consents.pendingFor(owner)) return;
+      const ids = new Set<string>();
+      const managed = new Set<string>();
+      for (const r of ownerRows()) {
+        if (typeof r.family !== "string") return;
+        managed.add(r.family);
+        if (r.phase === null) continue;
+        if (typeof r.scope !== "string" || typeof r.family !== "string" || r.phase !== "confirmed")
+          return;
+        const record = store.row(r.scope, r.family, "confirmed");
+        const c: unknown = record && JSON.parse(record.body);
+        if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
+        ids.add(c[0]);
       }
-      set.add(lease);
-      binding.onClose(async () => {
-        await lease.revoke();
-        set.delete(lease);
-        if (!set.size && leases.get(id) === set) leases.delete(id);
-      });
-      try {
-        const selected = await lease.port.select(work);
-        for (const action of selected.boundActions)
-          actions.push(
-            Object.freeze(
-              Object.defineProperty(
-                {
-                  grantGeneration: record.version,
-                  label: action.label,
-                  invoke: async (effect: object, signal?: AbortSignal) =>
-                    (await binding.ownsInvocation()) && live()
-                      ? action.invoke(effect, signal)
-                      : {
-                          outcome: "denied" as const,
-                          reason: "stale" as const,
-                          text: "Work no longer authorized",
-                        },
-                },
-                "grantGeneration",
-                { enumerable: false },
-              ),
-            ),
-          );
-      } catch {
-        await lease.revoke();
-        set.delete(lease);
-      }
+      return apps
+        .filter((app) => !managed.has(app.service) || ids.has(app.id))
+        .map((app) => app.id);
+    };
+    if (!current()) return;
+    const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);
+    const set = leases.get(key) ?? new Set();
+    leases.set(key, set);
+    const mint = bindOwnerMcp(deployment, scope, current, stop, confirmed);
+    let closing: Promise<void> | undefined;
+    const revoke = () => {
+      controller.abort();
+      return (closing ??= mint
+        .then((h) => h?.revoke())
+        .finally(() => {
+          set.delete(lease);
+          if (!set.size && leases.get(key) === set) leases.delete(key);
+        }));
+    };
+    const lease = { revoke };
+    set.add(lease);
+    admission.onClose(revoke);
+    const handle = await mint;
+    if (!handle || !current()) {
+      await revoke();
+      return;
     }
-    if (!live()) return empty;
-    return Object.freeze({
-      absent: Object.freeze(absentActions(store, scope)),
-      labels: Object.freeze(actions.map((a) => a.label)),
-      boundActions: Object.freeze(actions),
-    });
-  });
+    return {
+      async post(body: string, caller?: AbortSignal) {
+        try {
+          return await handle.post(body, caller);
+        } catch (error) {
+          await revoke();
+          throw error;
+        }
+      },
+      revoke,
+    };
+  };
 }
 function mountComputerBindings({ options, intents, store, deployment, leases }: Kernel) {
   return githubComputerBindings({
@@ -868,110 +752,31 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
     },
   });
 }
-function mountPublicReads(
-  deployment: Kernel["deployment"],
-  closed: AbortSignal,
-  connect: Options["connectPublicReads"],
-) {
-  const pending = new Set<Promise<readonly number[]>>();
-  connect?.((lookup) => (actual) => {
-    const admitted = lookup(actual);
-    if (!admitted || !admitted.current() || closed.aborted) return;
-    const signal = admitted.signal ? AbortSignal.any([closed, admitted.signal]) : closed;
-    const work = {
-      signal,
-      current: () => !signal.aborted && !deployment.fence.aborted && admitted.current(),
-      verify: admitted.verify,
-    };
-    const bound = bindPublicWork(work.current, () => bindPublicTopStories(deployment, work));
-    return {
-      publicActions: () => ({
-        async topStoryIds() {
-          if (arguments.length || !work.current()) throw Error("Public read unavailable");
-          const operation = Promise.resolve().then(() => bound.publicActions().topStoryIds());
-          pending.add(operation);
-          try {
-            return await operation;
-          } finally {
-            pending.delete(operation);
-          }
-        },
-      }),
-    };
-  });
-  return async () => {
-    await Promise.allSettled(pending);
-    deployment.assertPublicRetired();
-  };
-}
-async function resumeRetirements(store: Kernel["store"], deployment: Kernel["deployment"]) {
-  for (const r of store.db
-    .prepare(
-      "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='retiring'",
-    )
-    .all()) {
-    await retireFamily(store, deployment, String(r.scope), String(r.family));
-  }
-}
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const controller = new AbortController();
   const intents = openConnectionIntents(options, controller.signal);
-  const deployment = await prepareOpenConnector({
-    ...options,
-    async ownsStoredConnection(record) {
-      if (store.ownsStoredConnection(record)) return true;
-      for (const { intent } of store.consents.entries()) {
-        if (
-          intent.ownerScope !== record.scope ||
-          intent.service !== record.service ||
-          store.scopes.existing(intent) !== record.scope
-        )
-          continue;
-        const app = await intents.bind(intent).completion();
-        if (app?.id !== record.id) continue;
-        const detail = await intents.connection(record.id, record.service, record.scope);
-        if (detail?.alias === record.alias && detail.principal === record.principal) return true;
-      }
-      return false;
-    },
-  }).catch((error: unknown) => {
+  const deployment = await prepareOpenConnector(options).catch((error: unknown) => {
     intents.close();
     store.close();
-    if (error instanceof Error && error.message === "OpenConnector has unknown stored connections")
-      throw Error(
-        "OpenConnector has unknown stored connections. Keep intake stopped; follow docs/testing/unattributed-connection.md.",
-      );
     throw error;
   });
-  try {
-    await resumeRetirements(store, deployment);
-  } catch (error) {
-    controller.abort();
-    intents.close();
-    store.close();
-    throw error;
-  }
-
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
   const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
-  const kernel = { options, store, intents, deployment, leases, pages, notices, outbox };
+  const kernel = {
+    options,
+    store,
+    intents,
+    deployment,
+    leases,
+    pages,
+    notices,
+    outbox,
+    signal: controller.signal,
+  };
   const computers = mountComputerBindings(kernel);
-  function interruptEnrollment() {
-    controller.abort();
-    pages.clear();
-    kernel.outbox.close();
-    try {
-      store.notices.interrupt(notices.values(), issuerInterrupted);
-      kernel.outbox = options.connectNotices(store.notices.delivery);
-      void kernel.outbox.retry().catch(() => {});
-    } finally {
-      notices.clear();
-    }
-  }
-  deployment.fence.addEventListener("abort", interruptEnrollment, { once: true });
   try {
     await recoverConsents(kernel, true);
     await outbox.retry();
@@ -983,30 +788,23 @@ export async function mountPersonalVault(options: Options) {
     throw error;
   }
   mountReceipts(kernel);
-  mountInvocations(kernel);
-  const drainPublic = mountPublicReads(deployment, controller.signal, options.connectPublicReads);
   return Object.freeze({
+    openOwnerMcp: mountOwnerMcp(kernel),
     githubOwnerFor: computers.ownerFor,
-    fence: deployment.fence,
     handlePage: pages.handle,
     poll: pollEnrollments(kernel),
     async close() {
       controller.abort();
-      deployment.fence.removeEventListener("abort", interruptEnrollment);
       pages.clear();
       notices.clear();
       kernel.outbox.close();
-      try {
-        await drainPublic();
-      } finally {
-        await computers.close();
-        store.close();
-        await Promise.all(
-          [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
-        );
-        leases.clear();
-        intents.close();
-      }
+      await computers.close();
+      store.close();
+      await Promise.all(
+        [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
+      );
+      leases.clear();
+      intents.close();
     },
   });
 }

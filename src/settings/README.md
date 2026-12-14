@@ -1,7 +1,5 @@
 # src/settings
 
-Block: **Office**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `index.ts` reads settings: `loadGlobalSettings` (global, required `llm.*`), `resolveConversationSettings` (global merged with the conversation's host-only file at `conversationSettingsPath`), and the narrower readers (`loadGithubPolicy`, `loadSkillPatterns`, `loadScopeMcpServers`, `loadOfficeVisibilityOverride`).

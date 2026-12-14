@@ -7,6 +7,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import type { ConnectNativeSource, NativeSource, PublicConnection } from "../src/adapters/types.js";
 import { createIdentity } from "../src/identity/index.js";
 import { MikanModels } from "../src/harness/models.js";
+import { presentPrivateTool } from "./private-presenter-fixture.js";
 import { buildPromptPayload } from "../src/harness/prompt.js";
 import { publicOfficeSnapshots } from "../src/office/public-snapshots.js";
 import { materializeWorkspace } from "../src/office/projection.js";
@@ -18,6 +19,7 @@ import { helperMount } from "../src/sandbox/helper.js";
 import { DockerContainerManager } from "../src/sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../src/sandbox/workspace-launch.js";
 import { DatabaseSync } from "node:sqlite";
+import { disclosePrivateReply } from "../src/harness/tools/secret-redaction.js";
 import { SessionStore, installSessionStorage } from "../src/sessions/session-store.js";
 import { publicOccurrenceFixture } from "../src/test/fixtures/public-occurrence.js";
 const runEngine = promisify(execFile);
@@ -153,13 +155,63 @@ async function readPromptFile({
 for (const platform of ["slack", "telegram", "discord"] as const)
   test.each(
     platform === "slack"
-      ? ["DM", "channel", "blocked channel", "blocked thread"]
-      : ["DM", "channel"],
+      ? [
+          "DM",
+          "channel",
+          "blocked channel",
+          "blocked thread",
+          "live DM progress",
+          "safe DM phases",
+          "row 22 DM lifecycle",
+          "row 23 DM tool display",
+          "channel tool display",
+          "authorized admin reply",
+          "row 24 DM stream",
+          "row 24 ambiguous stream close",
+          "row 25 DM rendering",
+          "row 27 DM continuation",
+        ]
+      : [
+          "DM",
+          "channel",
+          "live DM progress",
+          ...(platform === "telegram"
+            ? ["channel tool display", "row 32 DM lifecycle"]
+            : ["row 35 DM lifecycle"]),
+          "retired DM create",
+        ],
   )(`${platform} %s can read its prompt attachment`, async (kind) => {
     const blocked = kind.startsWith("blocked"),
-      thread = kind === "blocked thread" ? "123.0001" : undefined,
+      thread = kind === "blocked thread" || kind.startsWith("row ") ? "123.0001" : undefined,
       posts = vi.fn();
-    const dm = kind === "DM",
+    const phases = kind === "safe DM phases",
+      streaming = phases || kind === "live DM progress",
+      updates = vi.fn();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    onTestFinished(release);
+    const canary = "fixture-partial-credential-8927";
+    if (streaming) {
+      vi.stubEnv("OPENAI_API_KEY", canary);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+    }
+    const channelTools = kind === "channel tool display";
+    const lifecycle = channelTools || kind.startsWith("row "),
+      effects = vi.fn(),
+      streams = vi.fn();
+    const stdout = vi.spyOn(console, "log");
+    onTestFinished(() => stdout.mockRestore());
+    const admin = kind === "authorized admin reply";
+    const dm =
+        kind === "DM" ||
+        streaming ||
+        (lifecycle && !channelTools) ||
+        admin ||
+        kind === "retired DM create",
       bytes = dm ? png : csv,
       name = dm ? "chart.png" : "sample.csv";
     const root = mkdtempSync(
@@ -182,6 +234,20 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       join(stateDir, "journal.sqlite"),
       snapshots.officeRecords,
       (handle: Parameters<NativeSource["evidence"]>[0]) => native?.evidence(handle),
+      undefined,
+      {
+        disclosePrivateReply,
+        planPrivateReply(admittedPlatform, text, installation) {
+          const route = native?.recovery;
+          if (
+            !route?.planFinalParts ||
+            route.installation !== installation ||
+            route.platform !== admittedPlatform
+          )
+            throw Error("No bound fixture planner");
+          return route.planFinalParts(text);
+        },
+      },
     );
     onTestFinished(() => journal.close());
     const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";
@@ -193,12 +259,14 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         return runEngine(file, args);
       },
     });
-    execFileSync(manager.engine, ["image", "inspect", image], { stdio: "ignore" });
+    if (!lifecycle) execFileSync(manager.engine, ["image", "inspect", image], { stdio: "ignore" });
     let connectLive!: ConnectNativeSource, connectPublic!: PublicConnection;
     let turn: Promise<void> | undefined, witness: Promise<void> | undefined;
+    const services = runtimeServices(stateDir);
     const runtime = createConversationRuntime(
       {
-        ...runtimeServices(stateDir),
+        ...services,
+        portalBaseUrl: "https://example.com",
         models: MikanModels.create({ modelsJsonPath: join(root, "models.json") }),
         runnerFactory: async () => ({
           compact: async () => {
@@ -206,7 +274,76 @@ for (const platform of ["slack", "telegram", "discord"] as const)
           },
           dispose: async () => {},
           syncChatHistory: async () => {},
-          run: async (message) => {
+          run: async (message, reply, info) => {
+            if (lifecycle) {
+              if (kind.startsWith("row 35")) {
+                expect(posts).not.toHaveBeenCalled();
+                await vi.waitFor(
+                  () => expect(effects.mock.calls.filter(([v]) => v === "typing")).toHaveLength(2),
+                  { timeout: 9000 },
+                );
+              }
+              await presentPrivateTool(
+                reply,
+                id,
+                kind.startsWith("row 23") || kind.startsWith("row 32") || kind.startsWith("row 35")
+                  ? (completed) => {
+                      const displays = posts.mock.calls
+                        .map(([m]) => m)
+                        .filter((m) => JSON.stringify(m).includes("Fixture display"));
+                      expect(displays).toHaveLength(completed ? 2 : 0);
+                      if (completed) {
+                        for (const [index, m] of displays.entries()) {
+                          expect(m.channel).toBe(id);
+                          const text =
+                            index === 0
+                              ? "_Fixture display one_"
+                              : "_Fixture display two [REDACTED]_";
+                          if (platform === "slack") {
+                            expect(m.thread_ts).toBe("12.1");
+                            expect(JSON.stringify(m.blocks)).toContain(text);
+                          } else expect(m.text).toBe(text);
+                        }
+                        expect(JSON.stringify(posts.mock.calls)).not.toContain(
+                          "oct_SYNTHETIC_ONLY",
+                        );
+                        const output = stdout.mock.calls.flat().join("\n");
+                        expect(output).toContain("💭 Thinking");
+                        expect(output).not.toContain("oct_SYNTHETIC_ONLY");
+                      }
+                    }
+                  : undefined,
+                channelTools,
+              );
+              if (kind.startsWith("row 32"))
+                await vi.waitFor(
+                  () =>
+                    expect(
+                      effects.mock.calls.filter(([effect]) => effect === "typing"),
+                    ).toHaveLength(2),
+                  { timeout: 5000 },
+                );
+              const final = kind.startsWith("row 25")
+                ? `Report for <@alice> in <#${info.channels.find((c) => c.name === "reports")?.id}>`
+                : kind.startsWith("row 27")
+                  ? "Report paragraph.\n".repeat(2800) + "Report ends here"
+                  : "Report ready";
+              await reply.replaceResponse(final, {
+                final: true,
+                suggestions: ["Show details"],
+              });
+              return { stopReason: "stop" };
+            }
+            if (streaming) {
+              await reply.respondDiagnostic("Bearer private-thinking-canary");
+              if (phases) await reply.replaceResponse("Working on the request…");
+              await reply.respond("Inspecting the report. " + canary.slice(0, 15));
+              await reply.respond(canary.slice(15) + "\n");
+              await reply.replaceResponse("✓ Checked report\nReading the summary. " + canary);
+              await gate;
+              await reply.replaceResponse("Report ready. " + canary, { final: true });
+              return { stopReason: "stop" };
+            }
             witness = readPromptFile({
               message,
               own,
@@ -256,11 +393,15 @@ for (const platform of ["slack", "telegram", "discord"] as const)
     );
     onTestFinished(() => runtime.shutdown());
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-      if (String(url).endsWith("/assistant.threads.setStatus")) return Response.json({ ok: true });
+      if (String(url).endsWith("/assistant.threads.setStatus")) {
+        effects("typing");
+        return Response.json({ ok: true });
+      }
       expect(String(url).endsWith("/" + name)).toBe(true);
       return new Response(new Uint8Array(bytes));
     });
     onTestFinished(() => fetch.mockRestore());
+    let retireAfterLookup: (() => Promise<void>) | undefined;
     const bot = await adapters[platform](
       {
         handler: runtime,
@@ -269,7 +410,14 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         connectLive,
         connectPublic,
         thread,
+        command: admin ? "/admin" : undefined,
+        rejectButtons: kind.startsWith("row 27"),
+        onEffect: effects,
+        beforeReplyLookup: async () => retireAfterLookup?.(),
+        onStream: streams,
+        loseStreamClose: kind.includes("ambiguous stream close"),
         onPost: posts,
+        onUpdate: updates,
         receiptReads: journal.slackReceiptReads({
           active: runtime.isRunning.bind(runtime),
           historyExists: SessionStore.historyExists,
@@ -280,11 +428,139 @@ for (const platform of ["slack", "telegram", "discord"] as const)
       dm,
       name,
     );
+    if (kind === "retired DM create") {
+      const dest = await native?.recovery?.locate(id, null, "11");
+      expect(dest).toBeDefined();
+      if (platform === "discord") retireAfterLookup = () => bot.stop();
+      else await bot.stop();
+      await dest!.reply("fixture reply").catch(() => {});
+      expect(posts).not.toHaveBeenCalled();
+      return;
+    }
     onTestFinished(() => bot.stop());
     if (platform === "slack")
       await publicOccurrenceFixture(() => true, snapshots, "TACME").receipt("C-public", "1")();
     await bot.deliver();
     await vi.waitFor(() => expect(turn).toBeDefined());
+    if (admin) {
+      await turn;
+      expect(posts).toHaveBeenCalledOnce();
+      const [{ channel, text }] = posts.mock.calls[0]!;
+      expect(channel).toBe(id);
+      const token = new URL(text).searchParams.get("token");
+      expect(services.adminTokenStore.peek(token ?? "")).toMatchObject({
+        platform: "slack",
+        platformUserId: "U-fixture",
+        conversationId: id,
+      });
+      return;
+    }
+    if (streaming) {
+      try {
+        await vi.waitFor(() =>
+          expect(
+            updates.mock.calls.some(([m]) =>
+              m.text?.includes(phases ? "Working on the request…" : "✓ Checked report"),
+            ),
+          ).toBe(true),
+        );
+        if (!phases) {
+          expect(updates.mock.calls.map(([m]) => m.text)).toContain(
+            "✓ Checked report\nReading the summary. [SECRET:OPENAI_API_KEY]",
+          );
+          expect(JSON.stringify([...posts.mock.calls, ...updates.mock.calls])).not.toContain(
+            canary.slice(0, 15),
+          );
+        }
+        expect(posts.mock.calls.some(([m]) => m.channel === id)).toBe(true);
+        expect(JSON.stringify([...posts.mock.calls, ...updates.mock.calls])).not.toContain(
+          "private-thinking-canary",
+        );
+      } finally {
+        release();
+      }
+      await turn;
+      expect(posts).toHaveBeenCalledOnce();
+      expect(updates.mock.lastCall?.[0]).toMatchObject({
+        channel: id,
+        ts: platform === "slack" ? "12.1" : "12",
+        text: "Report ready. [SECRET:OPENAI_API_KEY]",
+      });
+      return;
+    }
+    if (lifecycle) {
+      await turn;
+      const writes = [...posts.mock.calls, ...updates.mock.calls].map(([m]) => m);
+      if (channelTools || kind.startsWith("row 23") || kind.startsWith("row 32")) {
+        const content = JSON.stringify([...writes, ...streams.mock.calls]);
+        const label = "Inspect report [REDACTED] https://example.com/admin?token=[link]";
+        if (channelTools) {
+          const diagnostic = writes.find((m) => m.text?.includes("Stopped: run budget exceeded"));
+          expect(diagnostic?.channel).toBe(id);
+          expect.soft(diagnostic?.text).toContain(`${label} (read): 6s, failed`);
+          expect
+            .soft(diagnostic?.text)
+            .toContain("Still running when stopped: Review totals [REDACTED] [link] (read)");
+          expect.soft(diagnostic?.text).toContain("Still running when stopped: ls (ls)");
+        }
+        expect(content).toContain(`• ${label}`);
+        if (!channelTools) {
+          for (const expected of [`✓ ${label}`, "• ls", "• Review totals", "Inspecting report"])
+            expect.soft(content).toContain(expected);
+        }
+        for (const hidden of [
+          "oct_FIXTURE",
+          "mikan_link_a1b2",
+          "mikan_link_b2c3",
+          "oct_RUNNING",
+          "fixture-private-argument",
+          "fixture-private-result",
+        ]) {
+          expect.soft(content).not.toContain(hidden);
+          expect.soft(stdout.mock.calls.flat().join("\n")).not.toContain(hidden);
+        }
+        expect(stdout.mock.calls.flat().join("\n")).not.toContain("Inspect report");
+        expect(stdout.mock.calls.flat().join("\n")).not.toContain("Review totals");
+        if (platform === "slack" || channelTools) return;
+      }
+      if (kind.includes("ambiguous stream close")) {
+        expect(effects.mock.calls.flat().filter((v) => v === "chat.stopStream")).toHaveLength(1);
+        expect(posts).not.toHaveBeenCalled();
+        expect(updates).not.toHaveBeenCalled();
+        return;
+      }
+      if (kind.startsWith("row 24")) {
+        for (const method of ["chat.startStream", "chat.appendStream", "chat.stopStream"])
+          expect.soft(effects.mock.calls.flat()).toContain(method);
+        return;
+      }
+      if (kind.startsWith("row 25")) {
+        const payload = JSON.stringify(writes);
+        for (const rendered of ["<@UPEER>", "<#CPUBLIC", "suggested_reply_1", "Show details"])
+          expect.soft(payload).toContain(rendered);
+        return;
+      }
+      if (kind.startsWith("row 27")) {
+        expect.soft(effects.mock.calls.flat()).toContain("button rejection");
+        expect
+          .soft(
+            posts.mock.calls.some(
+              ([m]) =>
+                m.channel === id &&
+                m.thread_ts === thread &&
+                JSON.stringify(m.blocks)?.includes("Report ends here"),
+            ),
+          )
+          .toBe(true);
+        return;
+      }
+      expect.soft(effects.mock.calls.flat()).toContain("typing");
+      expect.soft(effects.mock.calls.flat()).toContain("reaction");
+      if (platform === "telegram")
+        expect(effects.mock.calls.flat()).toContain("suggestion keyboard");
+      if (platform !== "slack") expect(updates.mock.calls.length).toBeGreaterThan(0);
+      return;
+    }
     if (blocked) await turn?.catch(() => {});
     else await turn;
     if (blocked) {
@@ -296,7 +572,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         {
           channel: id,
           thread,
-          text: "This conversation's computer needs maintenance by the operator before it can run. The operator has been notified.",
+          text: "This conversation's computer needs maintenance by the operator before it can run. Tell the operator which platform you used and when this happened.",
         },
       ]);
       const doctor = new DatabaseSync(join(stateDir, "journal.sqlite"), { readOnly: true });

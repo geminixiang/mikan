@@ -15,7 +15,7 @@ interface WorkerOptions {
   signal: AbortSignal;
   failed(): void;
 }
-function relayWorker(options: WorkerOptions): Promise<void> {
+function relayWorker(options: WorkerOptions, previousClosed = Promise.resolve()): Promise<void> {
   return new Promise((ready, reject) => {
     if (options.signal.aborted) {
       reject(new Error("Retired computer"));
@@ -29,6 +29,7 @@ function relayWorker(options: WorkerOptions): Promise<void> {
     let link: Socket | undefined,
       started = false,
       ended = false;
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     const timer = setTimeout(stop, 8000);
     timer.unref();
     function stop() {
@@ -58,20 +59,24 @@ function relayWorker(options: WorkerOptions): Promise<void> {
           link = createConnection(options.path);
           link.on("error", stop);
           link.on("close", () => child.stdin.end());
-          link.pipe(child.stdin);
-          child.stdout.pipe(link);
+          const client = link;
+          void previousClosed
+            .then(() => relayWorker(options, closed))
+            .then(() => {
+              if (ended) return;
+              client.pipe(child.stdin);
+              child.stdout.pipe(client);
+            })
+            .catch(options.failed);
         } else {
           stop();
           options.failed();
         }
       }
     });
-    child.on("close", (code) => {
-      const renew = code === 0 && link && !ended;
+    child.on("close", () => {
       stop();
-      if (options.signal.aborted) return;
-      if (renew) void relayWorker(options).catch(options.failed);
-      else options.failed();
+      if (!link && !options.signal.aborted) options.failed();
     });
   });
 }

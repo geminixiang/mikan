@@ -26,11 +26,27 @@ function officeMountEntries(office: Office) {
   ]);
 }
 
+function checkPinnedSources(held: readonly { path: string; fd: number }[]) {
+  if (!held.length) throw new Error("Closed projection");
+  for (const { path, fd } of held) {
+    const current = lstatSync(path);
+    const expected = fstatSync(fd);
+    if (
+      current.dev !== expected.dev ||
+      current.ino !== expected.ino ||
+      expected.mode & 0o022 ||
+      expected.uid !== process.getuid?.() ||
+      (!expected.isDirectory() && expected.nlink !== 1)
+    )
+      throw new Error("Stale workspace projection");
+  }
+}
+
 export function pinWorkspaceMounts(
   workspace: Workspace,
   { address, kind }: { address: OfficeAddress; kind: ConversationKind | undefined },
   snapshots?: {
-    check(): void;
+    current(): boolean;
     mounts: readonly { source: string; target: string; readOnly: true; conversationId: string }[];
   },
 ) {
@@ -96,26 +112,23 @@ export function pinWorkspaceMounts(
         ...(snapshots?.mounts ?? []).map((s) => s.conversationId),
       ]),
     });
+    let selected: typeof plan | undefined;
     return {
       close,
       materialize() {
-        snapshots?.check();
+        const current = snapshots?.current() ?? true;
         if (loadOfficeVisibilityOverride(office) !== visibilityOverride)
           throw new Error("Stale workspace projection");
-        if (!held.length) throw new Error("Closed projection");
-        for (const { path, fd } of held) {
-          const current = lstatSync(path);
-          const expected = fstatSync(fd);
-          if (
-            current.dev !== expected.dev ||
-            current.ino !== expected.ino ||
-            expected.mode & 0o022 ||
-            expected.uid !== process.getuid?.() ||
-            (!expected.isDirectory() && expected.nlink !== 1)
-          )
-            throw new Error("Stale workspace projection");
-        }
-        return plan;
+        checkPinnedSources(held);
+        if (!current && (kind !== "direct" || selected === plan))
+          throw new Error("Stale public projection");
+        return (selected ??= current
+          ? plan
+          : Object.freeze({
+              ...plan,
+              mounts,
+              readableConversationIds: Object.freeze([address.conversationId]),
+            }));
       },
     };
   } catch (error) {

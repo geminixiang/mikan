@@ -1,10 +1,4 @@
-import type {
-  McpPreset,
-  McpServerConfig,
-  McpServerSummary,
-  McpLoadError,
-  McpToolsResult,
-} from "./types.js";
+import type { McpServerConfig, McpServerSummary, McpLoadError, McpToolsResult } from "./types.js";
 import {
   McpClient,
   McpHttpError,
@@ -140,137 +134,6 @@ export function splitCredentialedMcpServers(servers: Record<string, McpServerCon
   return { connected, inert };
 }
 
-export type StandardMcpParseResult =
-  | { servers: Record<string, McpServerConfig>; error?: undefined }
-  | { servers?: undefined; error: string };
-
-export function parseStandardMcpServers(text: string): StandardMcpParseResult {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (err) {
-    return { error: `not valid JSON: ${errorMessage(err)}` };
-  }
-  if (!isRecord(parsed)) return { error: "expected a JSON object at the top level" };
-  const map = "mcpServers" in parsed ? parsed.mcpServers : parsed;
-  if (!isRecord(map)) return { error: '"mcpServers" must be an object keyed by server name' };
-  if (Object.keys(map).length === 0) return { error: "no servers found in the pasted JSON" };
-  const servers: Record<string, McpServerConfig> = {};
-  for (const [name, entry] of Object.entries(map)) {
-    if (!isValidMcpServerName(name)) {
-      return {
-        error: `invalid server name "${name}" (letters, digits, '_' or '-', starting with a letter)`,
-      };
-    }
-    if (!isRecord(entry)) return { error: `"${name}" must be an object` };
-    const hasCommand = typeof entry.command === "string" && entry.command.trim() !== "";
-    const hasUrl = typeof entry.url === "string";
-    if (hasUrl && !URL.canParse(entry.url as string)) {
-      return { error: `"${name}": url is not a valid URL` };
-    }
-    if (carriesCredential(entry)) {
-      return { error: `"${name}" carries a shared credential: ${INERT_MCP_SERVER}` };
-    }
-    if (hasCommand === hasUrl) {
-      const detail = hasCommand
-        ? "set only one of command / url"
-        : "set either command (stdio) or url (HTTP)";
-      return { error: `"${name}": ${detail}` };
-    }
-    servers[name] = {
-      command: hasCommand ? (entry.command as string) : undefined,
-      args: Array.isArray(entry.args) ? entry.args.map(String) : undefined,
-      env: isRecord(entry.env) ? stringValues(entry.env) : undefined,
-      url: hasUrl ? (entry.url as string) : undefined,
-      headers: isRecord(entry.headers) ? stringValues(entry.headers) : undefined,
-      disabled: entry.disabled === true ? true : undefined,
-      description: typeof entry.description === "string" ? entry.description : undefined,
-    };
-  }
-  return { servers };
-}
-
-function stringValues(map: Record<string, unknown>): Record<string, string> {
-  return Object.fromEntries(Object.entries(map).map(([k, v]) => [k, String(v)]));
-}
-
-export function redactMcpUrl(url: string): string {
-  return URL.canParse(url) ? new URL(url).origin : "<redacted>";
-}
-
-const MCP_PRESETS: readonly McpPreset[] = [
-  {
-    id: "metabase",
-    name: "Metabase",
-    description: "Query and explore analytics from your Metabase instance.",
-    category: "Analytics",
-    serverName: "metabase",
-    sourceUrl: "https://github.com/metabase/metabase",
-    setupUrl: "https://www.metabase.com/docs/latest/ai/mcp",
-    server: { url: "https://{your-metabase.example.com}/api/metabase-mcp" },
-    credentials: [
-      {
-        key: "url",
-        label: "Metabase MCP server URL",
-        description:
-          "The full endpoint, for example https://metabase.example.com/api/metabase-mcp.",
-        target: "url",
-        required: true,
-        secret: false,
-      },
-      {
-        key: "x-api-key",
-        label: "Metabase API key",
-        description:
-          "An API key whose Metabase permissions match the access you want mikan to have.",
-        target: "header",
-        required: true,
-        secret: true,
-      },
-    ],
-  },
-];
-
-export function listMcpPresets(): readonly McpPreset[] {
-  return MCP_PRESETS;
-}
-
-export function findMcpPreset(id: string): McpPreset | undefined {
-  return MCP_PRESETS.find((preset) => preset.id === id);
-}
-
-export function materializeMcpPreset(
-  preset: McpPreset,
-  values: Record<string, string>,
-): McpServerConfig {
-  const env: Record<string, string> = {};
-  const headers: Record<string, string> = {};
-  let url = preset.server.url;
-  for (const credential of preset.credentials) {
-    const value = values[credential.key]?.trim() ?? "";
-    if (!value) {
-      if (credential.required) throw new Error(`${credential.label} is required`);
-      continue;
-    }
-    const formatted = `${credential.valuePrefix ?? ""}${value}`;
-    if (credential.target === "env") env[credential.key] = formatted;
-    else if (credential.target === "header") headers[credential.key] = formatted;
-    else {
-      if (!URL.canParse(formatted) || !/^https?:/.test(new URL(formatted).protocol)) {
-        throw new Error(`${credential.label} must be a valid HTTP URL`);
-      }
-      url = formatted;
-    }
-  }
-  return {
-    ...preset.server,
-    args: preset.server.args ? [...preset.server.args] : undefined,
-    url,
-    ...(Object.keys(env).length > 0 ? { env } : {}),
-    ...(Object.keys(headers).length > 0 ? { headers } : {}),
-  };
-}
-
 const CONNECT_TIMEOUT_MS = 15_000;
 
 const CALL_TIMEOUT_MS = 120_000;
@@ -327,7 +190,7 @@ function buildTransport(name: string, config: McpServerConfig): McpTransport {
 
 async function connectServer(
   name: string,
-  config: McpServerConfig,
+  transport: McpTransport,
   signal?: AbortSignal,
 ): Promise<{ client: McpClient; tools: ToolRegistration[]; instructions?: string }> {
   const client = new McpClient({
@@ -336,7 +199,7 @@ async function connectServer(
     requestTimeoutMs: CONNECT_TIMEOUT_MS,
   });
   try {
-    await untilAborted(client.connect(buildTransport(name, config)), signal);
+    await untilAborted(client.connect(transport), signal);
     const listed = await client.listTools({ timeoutMs: CONNECT_TIMEOUT_MS, signal });
     const tools: ToolRegistration[] = listed.map((mcpTool) => {
       const ownsLabel = Object.hasOwn(schemaProperties(mcpTool.inputSchema), "label");
@@ -369,6 +232,41 @@ async function connectServer(
     } catch (closeError) {
       log.logWarning("MCP client rollback failed", String(closeError));
     }
+    throw error;
+  }
+}
+
+export async function connectOwnerMcp(lease: {
+  post(body: string, signal?: AbortSignal): Promise<Response>;
+  revoke(): Promise<void>;
+}) {
+  try {
+    const server = await connectServer(
+      "owner",
+      new StreamableHttpTransport({
+        url: "https://bound.invalid/mcp",
+        openGetStream: false,
+        reconnect: { maxRetries: 0 },
+        fetch: async (_url, init) => {
+          if (init?.method !== "POST" || typeof init.body !== "string")
+            return new Response(null, { status: 405 });
+          return lease.post(init.body, init.signal ?? undefined);
+        },
+      }),
+    );
+    return {
+      tools: server.tools,
+      instructions: server.instructions,
+      close: async () => {
+        try {
+          await server.client.close();
+        } finally {
+          await lease.revoke();
+        }
+      },
+    };
+  } catch (error) {
+    await lease.revoke();
     throw error;
   }
 }
@@ -421,7 +319,7 @@ export async function loadMcpTools(
           `server name "${name}" is invalid: use letters, digits, "_" or "-", starting with a letter`,
         );
       }
-      return { name, ...(await connectServer(name, config, signal)) };
+      return { name, ...(await connectServer(name, buildTransport(name, config), signal)) };
     }),
   );
   for (const [index, result] of results.entries()) {

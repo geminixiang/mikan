@@ -1,13 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,10 +18,6 @@ try {
   if (packResult.files.some((file) => file.path.includes("agent-sandbox"))) {
     throw new Error("npm package must not contain Agent Sandbox files");
   }
-  const runbook = "docs/testing/unattributed-connection.md";
-  if (!packResult.files.some((file) => file.path === runbook && file.size > 0)) {
-    throw new Error(`npm package is missing the issuer recovery runbook: ${runbook}`);
-  }
   const tarball = join(tempDir, packResult.filename);
   const prefix = join(tempDir, "global");
   execFileSync(
@@ -42,50 +30,12 @@ try {
     encoding: "utf8",
   }).trim();
   const packageDir = join(globalRoot, "@geminixiang", "mikan");
-  if (process.platform !== "win32") {
-    const home = join(tempDir, "trial-home"),
-      vault = join(home, ".mikan", "personal-vault");
-    mkdirSync(vault, { recursive: true, mode: 0o700 });
-    const endpoint = "https://issuer.example.com/mcp",
-      proof = {
-        v: 1,
-        origin: "https://issuer.example.com",
-        storeId: "19725cbb-9ba7-4c31-b2e3-3608d27febf0",
-      };
-    const observer = join(home, "fixture-observer");
-    writeFileSync(observer, `#!/bin/sh\nprintf '%s' '${JSON.stringify(proof)}'\n`, { mode: 0o700 });
-    const wrapper = join(packageDir, "scripts/with-issuer-observation.sh");
-    const env = { ...process.env, HOME: home };
-    execFileSync(
-      "/bin/bash",
-      [
-        wrapper,
-        observer,
-        process.execPath,
-        join(packageDir, "dist/infrastructure/pin-issuer.js"),
-        vault,
-        endpoint,
-      ],
-      { env },
-    );
-    if (
-      JSON.stringify(JSON.parse(readFileSync(join(vault, "issuer-pin.json"), "utf8"))) !==
-      JSON.stringify(proof)
-    )
-      throw Error("Packaged observation pipe failed");
-    const result = execFileSync(
-      "/bin/bash",
-      [wrapper, observer, process.execPath, join(packageDir, "dist/main.js"), "doctor"],
-      { env, encoding: "utf8" },
-    );
-    if (
-      !result.includes("not verified") ||
-      !readFileSync(join(packageDir, "docs/testing/issuer-startup.md"), "utf8").includes(
-        "ExecStart=",
-      )
-    )
-      throw Error("Fresh installation misreports readiness or lacks supervisor instructions");
-  }
+  const status = execFileSync(process.execPath, [join(packageDir, "dist/main.js"), "doctor"], {
+    env: { HOME: tempDir, PATH: process.env.PATH },
+    encoding: "utf8",
+  });
+  if (!status.includes("Blocked offices:"))
+    throw Error("Packed CLI did not report local office status");
   const packageJson = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
   for (const dependency of ["agentic-sandbox-client", "@kubernetes/client-node"]) {
     if (packageJson.dependencies?.[dependency]) {

@@ -1,0 +1,7 @@
+---
+import { Code } from "astro:components";
+import { name, version } from "../../package.json";
+const target = version.startsWith("1.") ? `./geminixiang-mikan-${version}.tgz` : `${name}@${version}`;
+---
+
+<Code lang="bash" code={`npm install -g ${target}\nmikan --version  # ${version}`} />

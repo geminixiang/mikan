@@ -1,7 +1,5 @@
 # src/adapters/slack
 
-Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `bot.ts`: `SlackMessagingBot`; `input.ts` normalizes every Slack input and `receipts.ts` records each occurrence once.

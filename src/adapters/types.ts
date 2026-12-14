@@ -9,7 +9,7 @@ import type {
 import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
 
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
-import type { PublicInput } from "../runtime/types.js";
+import type { PrivateReplyPresentation, PublicInput } from "../runtime/types.js";
 declare const occurrence: unique symbol;
 export interface NativeChatMessage {
   attachments?: {
@@ -58,9 +58,29 @@ export interface NativeDelivery {
   thread: string | null;
   hasAttachments?: boolean;
   materialize(): Promise<readonly { name: string; workspaceFile: string }[] | undefined>;
-  reply(text: string, confirm?: (ref: { channel: string; message: string }) => void): Promise<void>;
+  reply(
+    text: string,
+    confirm?: (ref: { channel: string; message: string }) => void,
+    refused?: () => void,
+  ): Promise<void>;
 }
+export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
+export interface PrivateStream {
+  reserve(): boolean;
+  start(
+    text: string,
+    active: () => boolean,
+  ): Promise<{ message: string; append(text: string): Promise<void> }>;
+  stop(confirmed: string): Promise<void>;
+}
+export type NativeDisplay = Pick<
+  ReturnType<MessagingBot["getMessagingInfo"]>,
+  "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies"
+>;
 export interface NativeRecovery {
+  typingRefreshMs?: number;
+  planFinalParts?: (disclosedText: string) => string[];
+  messagingInfo?: () => NativeDisplay;
   locateFile?(target: {
     office: string;
     thread: string | null;
@@ -84,7 +104,9 @@ export interface NativeRecovery {
     office: string,
     thread: string | null,
     occurrence: string,
-  ): Promise<{ peer: string; reply: NativeDelivery["reply"] } | undefined>;
+  ): Promise<
+    (PrivateReplyPresentation & { peer: string; reply: NativeDelivery["reply"] }) | undefined
+  >;
 }
 export interface NativeSource {
   recovery?: NativeRecovery;

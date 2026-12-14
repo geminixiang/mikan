@@ -1,7 +1,5 @@
 # src/runtime
 
-Block: **Run**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `conversation-runtime.ts`: `createConversationRuntime`, the object platform bots hand events to (`handleEvent`, `handleStop`, `forceStop`, `handleNewCommand`).

@@ -6,6 +6,7 @@ interface Consent {
   intent: Intent;
   destination: NoticeDestination;
   redeemed: boolean;
+  unlinked?: boolean;
 }
 export function consentJournal(
   db: DatabaseSync,
@@ -14,7 +15,17 @@ export function consentJournal(
   db.exec(
     "CREATE TABLE IF NOT EXISTS consents(version TEXT PRIMARY KEY,scope TEXT NOT NULL,family TEXT NOT NULL,body TEXT NOT NULL,signature TEXT NOT NULL)",
   );
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS consents_owner ON consents(json_extract(scope,'$[0]'), json_extract(scope,'$[1]'), json_extract(scope,'$[2]'))`,
+  );
   return {
+    pendingFor(owner: Pick<Intent, "platform" | "installation" | "user">) {
+      return !!db
+        .prepare(
+          `SELECT 1 FROM consents WHERE json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=? AND json_extract(scope,'$[2]')=? LIMIT 1`,
+        )
+        .get(owner.platform, owner.installation, owner.user);
+    },
     record(scope: string, consent: Consent) {
       const { nonce, family } = consent.intent,
         body = JSON.stringify(consent);
@@ -45,6 +56,7 @@ export function consentJournal(
             intent: consent.intent,
             destination: consent.destination,
             redeemed: consent.redeemed,
+            unlinked: consent.unlinked,
           };
         });
     },

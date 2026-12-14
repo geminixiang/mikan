@@ -1,3 +1,5 @@
+import { AdminCommandReply } from "./admin-command-reply.js";
+import type { PrivateReply } from "./types.js";
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { registeredFileDestination } from "./conversation-runtime.js";
 import { incompleteAttachmentNotice } from "./turn-start-error.js";
@@ -5,7 +7,15 @@ import { noticeId } from "./registered-notice.js";
 import { slackReceiptJournal, slackReceiptSchema } from "./slack-receipt-reads.js";
 import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { sharedReplyPeer } from "./file-outbox.js";
-import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
+import { privateDeliveryRoute } from "./delivery-order.js";
+import {
+  interruptedJob,
+  interruptedSchedule,
+  jobOutcomePrefix,
+  missedRuns,
+  offlinePrefix,
+} from "./recovery-notices.js";
+import { enqueueReply, openReplyOutbox, publicFailureId } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import {
@@ -77,13 +87,12 @@ function openPrivate(path: string) {
 }
 
 const schema = `
+CREATE TABLE IF NOT EXISTS private_previews(work TEXT PRIMARY KEY, message TEXT, reply TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS blocked_computers(platform TEXT NOT NULL,conversation TEXT NOT NULL,purpose TEXT NOT NULL,PRIMARY KEY(platform,conversation,purpose));
   CREATE TABLE IF NOT EXISTS registered_origins(child TEXT PRIMARY KEY,root TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS schedule_bindings(id TEXT PRIMARY KEY,work TEXT NOT NULL,due TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE,label TEXT NOT NULL, UNIQUE(schedule,due));
-  CREATE TABLE IF NOT EXISTS personal_failures(work TEXT PRIMARY KEY, reason TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS personal_effects(work TEXT NOT NULL, task INTEGER NOT NULL, action TEXT NOT NULL, generation TEXT NOT NULL, input TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, state TEXT NOT NULL, PRIMARY KEY(work,task));
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS public_jobs(id TEXT PRIMARY KEY,target TEXT NOT NULL,command TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
@@ -109,6 +118,8 @@ type ReadAnswer = (
   work: string,
 ) => Promise<AnswerPin | undefined>;
 interface JournalBindings {
+  planPrivateReply?: (platform: string, text: string, installation: string) => string[];
+  disclosePrivateReply?: (text: string, preview: boolean) => string;
   connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles;
   publicFileReceipt?: (message: object) => object | undefined;
 }
@@ -117,7 +128,12 @@ export function startTurnJournal<H>(
   connectOffice: ConnectOffice,
   readNativeClick?: ReadNativeClick<H>,
   readAnswer?: ReadAnswer,
-  { connectSchedules, publicFileReceipt }: JournalBindings = {},
+  {
+    connectSchedules,
+    publicFileReceipt,
+    disclosePrivateReply,
+    planPrivateReply,
+  }: JournalBindings = {},
 ) {
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync;
@@ -172,7 +188,16 @@ export function startTurnJournal<H>(
     throw error;
   }
   const bind = bindTurn(
-    { db, epoch, isClosed: () => closed, transaction, schedules, file: outbox.file },
+    {
+      db,
+      epoch,
+      isClosed: () => closed,
+      transaction,
+      schedules,
+      file: outbox.file,
+      disclosePrivateReply,
+      planPrivateReply,
+    },
     records,
     connectOffice((record) => records.get(record)?.()),
     readAnswer,
@@ -227,11 +252,7 @@ interface JournalContext {
 
 function replyDestination(db: DatabaseSync, anchor: Anchor) {
   return {
-    platform: anchor.platform,
-    installation: anchor.installation,
-    office: anchor.privateOfficeId,
-    peer: anchor.privatePeerId,
-    thread: anchor.replyThreadId,
+    ...privateDeliveryRoute(anchor),
     occurrence: originOccurrence(db, anchor.workId) ?? anchor.occurrenceId,
   };
 }
@@ -309,8 +330,153 @@ function stagedBatch(db: DatabaseSync, anchor: Anchor, current: () => boolean) {
         .run(JSON.stringify(attachments), anchor.inputRef, anchor.workId).changes === 1,
   };
 }
+function storeFinalParts(
+  db: DatabaseSync,
+  reply: string,
+  parts: readonly string[],
+  buttons: readonly string[],
+) {
+  const insert = db.prepare(
+    "INSERT INTO private_reply_parts(reply,part,version,text,suggestions) VALUES(?,?,1,?,?)",
+  );
+  parts.forEach((text, index) =>
+    insert.run(reply, index, text, JSON.stringify(index === parts.length - 1 ? buttons : [])),
+  );
+}
+function streamProgress(
+  db: DatabaseSync,
+  work: string,
+  current: () => boolean,
+  transaction: JournalContext["transaction"],
+) {
+  return {
+    confirmPreview(message: string, stream = false) {
+      if (!current()) return;
+      transaction(() => {
+        if (
+          !db
+            .prepare("UPDATE private_previews SET message=? WHERE work=? AND message IS NULL")
+            .run(message, work).changes
+        )
+          return;
+        if (stream)
+          db.prepare("INSERT INTO private_streams(work,phase) VALUES(?,'open')").run(work);
+      });
+    },
+    claimPreviewClose() {
+      return (
+        current() &&
+        db
+          .prepare("UPDATE private_streams SET phase='closing' WHERE work=? AND phase='open'")
+          .run(work).changes === 1
+      );
+    },
+    confirmPreviewClose() {
+      if (current())
+        db.prepare(
+          "UPDATE private_streams SET phase='closed' WHERE work=? AND phase='closing'",
+        ).run(work);
+    },
+  };
+}
+function boundReply(
+  context: JournalContext & Pick<JournalBindings, "disclosePrivateReply" | "planPrivateReply">,
+  anchor: Anchor,
+  replyId: string,
+  current: () => boolean,
+  fence: number,
+) {
+  const { db, epoch, isClosed, transaction } = context;
+  const work = anchor.workId;
+  let presentation: { answer: string; buttons: string[] } | undefined;
+  return {
+    finalSuggestions(answer: string, values: readonly string[]) {
+      if (!current() || !context.disclosePrivateReply) return;
+      presentation = {
+        answer,
+        buttons: values
+          .slice(0, 2)
+          .filter((v) => typeof v === "string" && v.trim() && v.length <= 128 && !/[\r\n]/.test(v))
+          .map((v) => context.disclosePrivateReply!(v, false)),
+      };
+    },
+    displayText: (text: string) =>
+      current() ? context.disclosePrivateReply?.(text, false) : undefined,
+    previewText(text: string) {
+      return current() ? context.disclosePrivateReply?.(text, true) : undefined;
+    },
+    confirmedPreview() {
+      const id =
+        current() &&
+        db.prepare("SELECT message FROM private_previews WHERE work=?").get(work)?.message;
+      return typeof id === "string" ? id : undefined;
+    },
+    previewTarget() {
+      if (!current()) return;
+      const row = db.prepare("SELECT message FROM private_previews WHERE work=?").get(work);
+      if (row) return typeof row.message === "string" ? row.message : undefined;
+      return db.prepare("INSERT OR IGNORE INTO private_previews(work) VALUES(?)").run(work)
+        .changes === 1
+        ? null
+        : undefined;
+    },
+    ...streamProgress(db, work, current, transaction),
+    replyId,
+    settle(text?: PrivateReply) {
+      return (
+        !isClosed() &&
+        transaction(() => {
+          if (
+            !current() ||
+            db
+              .prepare(
+                "UPDATE turns SET settled=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
+              )
+              .run(Date.now(), work, epoch, fence).changes !== 1
+          )
+            return false;
+          db.prepare(
+            "UPDATE schedule_fires SET phase='settled' WHERE child=? AND phase='started'",
+          ).run(work);
+          db.prepare("UPDATE private_previews SET reply=? WHERE work=?").run(replyId, work);
+          const confirmed = db
+            .prepare("SELECT message FROM private_previews WHERE reply=?")
+            .get(replyId)?.message;
+          const final =
+            text ??
+            (typeof confirmed === "string" ? "This run ended without a final answer." : undefined);
+          if (final !== undefined) {
+            const disclosed =
+              final instanceof AdminCommandReply
+                ? final.forSettlement(work)
+                : context.disclosePrivateReply
+                  ? context.disclosePrivateReply(final, false)
+                  : final;
+            enqueueReply(db, replyId, replyDestination(db, anchor), disclosed);
+            if (context.planPrivateReply || typeof confirmed === "string") {
+              const parts = context.planPrivateReply?.(
+                anchor.platform,
+                disclosed,
+                anchor.installation,
+              ) ?? [disclosed];
+              storeFinalParts(
+                db,
+                replyId,
+                parts,
+                presentation?.answer === final ? presentation.buttons : [],
+              );
+            }
+          }
+          return true;
+        })
+      );
+    },
+  };
+}
 function bindTurn(
-  context: JournalContext & Pick<JournalOperations, "file">,
+  context: JournalContext &
+    Pick<JournalOperations, "file"> &
+    Pick<JournalBindings, "disclosePrivateReply" | "planPrivateReply">,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   enter: EnterOffice,
   readAnswer?: ReadAnswer,
@@ -380,30 +546,8 @@ function bindTurn(
           )
         );
       },
-      replyId,
-      settle(text?: string) {
-        return (
-          !isClosed() &&
-          transaction(() => {
-            if (
-              !current() ||
-              db
-                .prepare(
-                  "UPDATE turns SET settled=? WHERE work=? AND holder=? AND fence=? AND settled IS NULL",
-                )
-                .run(Date.now(), work, epoch, fence).changes !== 1
-            )
-              return false;
-            db.prepare(
-              "UPDATE schedule_fires SET phase='settled' WHERE child=? AND phase='started'",
-            ).run(work);
-            if (text !== undefined) enqueueReply(db, replyId, replyDestination(db, anchor), text);
-            return true;
-          })
-        );
-      },
+      ...boundReply(context, anchor, replyId, current, fence),
       ...registrations({ db, work, current, isClosed, transaction }, schedules, record),
-      ...operationReceipts({ db, work, current, isClosed, transaction }),
       ...mutationClaims({ db, transaction, isClosed, current, work }),
     });
   };
@@ -477,87 +621,6 @@ function registrations(
     },
   };
 }
-function operationReceipts({ db, work, current, transaction }: BoundWorkState) {
-  type Reason = "blocked" | "stale" | "absent" | "invalid" | "unknown";
-  function recordPersonalFailure(reason: Reason) {
-    if (current())
-      db.prepare(
-        `INSERT INTO personal_failures VALUES(?,?) ON CONFLICT(work) DO UPDATE SET reason=excluded.reason WHERE excluded.reason='unknown'`,
-      ).run(work, reason);
-  }
-  function personalFailure(): Reason | "confirmed" | "claimed" | undefined {
-    if (!current()) return;
-    const effect = (state: string) =>
-      !!db
-        .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state=? LIMIT 1")
-        .get(work, state);
-    const reason = db
-      .prepare("SELECT reason FROM personal_failures WHERE work=?")
-      .get(work)?.reason;
-    if (reason === "unknown") return "unknown";
-    if (effect("claimed")) return "claimed";
-    if (reason === undefined) return;
-    if (reason !== "blocked" && reason !== "stale" && reason !== "absent" && reason !== "invalid")
-      return "unknown";
-    return effect("acknowledged") ? "confirmed" : reason;
-  }
-  return {
-    recordPersonalFailure,
-    personalFailure,
-    stagePersonalOperation(task: number, action: string, generation: string, input: string) {
-      if (!current() || !Number.isSafeInteger(task) || task < 0 || !generation || !action)
-        return undefined;
-      const receipt = transaction(() => {
-        if (
-          !current() ||
-          db
-            .prepare(
-              "SELECT 1 FROM personal_effects WHERE work=? AND action=? AND input=? AND state='claimed'",
-            )
-            .get(work, action, input)
-        )
-          return undefined;
-        db.prepare("INSERT OR IGNORE INTO personal_effects VALUES(?,?,?,?,?,?,'prepared')").run(
-          work,
-          task,
-          action,
-          generation,
-          input,
-          randomUUID(),
-        );
-        return db
-          .prepare(
-            "SELECT receipt FROM personal_effects WHERE work=? AND task=? AND action=? AND generation=? AND input=? AND state='prepared'",
-          )
-          .get(work, task, action, generation, input)?.receipt;
-      });
-      if (typeof receipt !== "string") return undefined;
-      const binding = [receipt, work, task, action, generation, input];
-      const match = "receipt=? AND work=? AND task=? AND action=? AND generation=? AND input=?";
-      const advance = (before: string, after: string) =>
-        current() &&
-        db
-          .prepare(`UPDATE personal_effects SET state=? WHERE ${match} AND state=?`)
-          .run(after, ...binding, before).changes === 1;
-      return Object.freeze({
-        readGeneration() {
-          if (!current()) return undefined;
-          const stored = db
-            .prepare(`SELECT generation FROM personal_effects WHERE ${match} AND state='prepared'`)
-            .get(...binding)?.generation;
-          return typeof stored === "string" ? stored : undefined;
-        },
-        claim: () => !personalFailure() && advance("prepared", "claimed"),
-        acknowledge: () => advance("claimed", "acknowledged"),
-        refuse: (reason: Reason) =>
-          transaction(() => {
-            advance("claimed", "refused");
-            recordPersonalFailure(reason);
-          }),
-      });
-    },
-  };
-}
 function mutationClaims({
   db,
   transaction,
@@ -566,27 +629,29 @@ function mutationClaims({
   work,
 }: Pick<JournalContext, "db" | "transaction" | "isClosed"> & { current(): boolean; work: string }) {
   return {
-    claimMutation(step: number, ordinal: number, digest: string) {
-      if (
-        isClosed() ||
-        !Number.isSafeInteger(step) ||
-        step < 0 ||
-        !Number.isSafeInteger(ordinal) ||
-        ordinal < 0 ||
-        !digest
-      )
-        return "refused";
+    hasUnconfirmedDispatch() {
+      return (
+        current() &&
+        !!db
+          .prepare(
+            "SELECT 1 FROM effects WHERE work=? AND outcome IN ('claimed','unknown') LIMIT 1",
+          )
+          .get(work)
+      );
+    },
+    claimMutation(step: number, digest: string) {
+      if (isClosed() || !Number.isSafeInteger(step) || step < 0 || !digest) return "refused";
       return transaction(() => {
         if (!current()) return "refused";
         const row = db
-          .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=?")
-          .get(work, step, ordinal);
+          .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=0")
+          .get(work, step);
         if (row) {
           if (row.digest !== digest) return "refused";
           if (row.outcome === "acknowledged") return "acknowledged";
           db.prepare(
-            "UPDATE effects SET outcome='unknown' WHERE work=? AND step=? AND ordinal=? AND outcome='claimed'",
-          ).run(work, step, ordinal);
+            "UPDATE effects SET outcome='unknown' WHERE work=? AND step=? AND ordinal=0 AND outcome='claimed'",
+          ).run(work, step);
           return "unknown";
         }
         if (
@@ -600,14 +665,14 @@ function mutationClaims({
         db.prepare("INSERT INTO effects VALUES(?,?,?,?,?,'claimed')").run(
           work,
           step,
-          ordinal,
+          0,
           digest,
           randomUUID(),
         );
         return "claimed";
       });
     },
-    acknowledge(step: number, ordinal: number, digest: string) {
+    acknowledge(step: number, digest: string) {
       return (
         !isClosed() &&
         transaction(
@@ -615,9 +680,9 @@ function mutationClaims({
             current() &&
             db
               .prepare(
-                "UPDATE effects SET outcome='acknowledged' WHERE work=? AND step=? AND ordinal=? AND digest=? AND outcome='claimed'",
+                "UPDATE effects SET outcome='acknowledged' WHERE work=? AND step=? AND ordinal=0 AND digest=? AND outcome='claimed'",
               )
-              .run(work, step, ordinal, digest).changes === 1,
+              .run(work, step, digest).changes === 1,
         )
       );
     },
@@ -776,19 +841,14 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
 function reportUnobservedJobs(db: DatabaseSync) {
   const rows = db
     .prepare(
-      `SELECT j.id,j.command,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work WHERE j.child IS NULL AND (j.outcome IS NULL OR json_extract(j.outcome,'$.status')='unknown')`,
+      `SELECT j.id,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work WHERE j.child IS NULL AND (j.outcome IS NULL OR json_extract(j.outcome,'$.status')='unknown')`,
     )
     .all();
   for (const row of rows) {
     const a: unknown = JSON.parse(String(row.original));
     if (!Value.Check(anchorSchema, a)) throw new Error("Invalid job registration");
-    const notice = `job-outcome:${row.id}`;
-    enqueueReply(
-      db,
-      notice,
-      replyDestination(db, a),
-      `Job ${row.command}: Interrupted; outcome unknown`,
-    );
+    const notice = jobOutcomePrefix + row.id;
+    enqueueReply(db, notice, replyDestination(db, a), interruptedJob);
     db.prepare("UPDATE personal_jobs SET outcome=?, child=? WHERE id=?").run(
       JSON.stringify({ status: "unknown" }),
       notice,
@@ -811,9 +871,9 @@ function reportOfflineTicks(db: DatabaseSync, now: Date, files?: ScheduleFiles) 
     const missed = advancePeriodic(db, String(row.id), rule, String(row.due), now)!;
     enqueueReply(
       db,
-      `offline:${row.id}:${row.due}`,
+      `${offlinePrefix}${row.id}:${row.due}`,
       replyDestination(db, a),
-      `Missed ${missed.count} runs of ${scheduleLabel(rule.text)} while offline; next run at ${missed.next}`,
+      missedRuns(missed.count, missed.next),
     );
   }
 }
@@ -827,18 +887,18 @@ function reportInterruptedFires({
     reportOfflineTicks(db, new Date(), schedules);
     const unfinished = db
       .prepare(
-        `SELECT f.id,f.child,f.phase,f.due,f.label,r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
+        `SELECT f.id,f.child,f.phase,f.due,r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
       )
       .all();
     for (const row of unfinished) {
       const a: unknown = JSON.parse(String(row.original));
       if (!Value.Check(anchorSchema, a) || typeof row.id !== "string")
         throw new Error("Invalid schedule fire registration");
-      const message =
-        row.phase === "queued" && row.child === null
-          ? "Missed after restart; did not start"
-          : "Interrupted; outcome unknown";
-      enqueueReply(db, row.id, replyDestination(db, a), `${row.label} (${row.due}): ${message}`);
+      const notice = interruptedSchedule(
+        String(row.due),
+        row.phase === "queued" && row.child === null,
+      );
+      enqueueReply(db, row.id, replyDestination(db, a), notice);
       if (typeof row.child === "string")
         db.prepare("UPDATE turns SET settled=? WHERE work=? AND settled IS NULL").run(
           Date.now(),
@@ -891,6 +951,18 @@ function dueFires({
   schedules,
 }: FireContext & { schedules?: ScheduleFiles }) {
   return {
+    pendingSchedule(id: string) {
+      const due = db
+        .prepare(
+          `SELECT s.due FROM schedule_bindings s JOIN receipts r ON r.work=s.work
+         JOIN sessions i ON i.route=r.route AND i.instance=r.instance
+         WHERE s.id=? AND s.due!='never' AND NOT EXISTS(
+           SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due AND f.phase!='queued'
+         )`,
+        )
+        .get(id)?.due;
+      return typeof due === "string" ? due : undefined;
+    },
     acceptDueFires(source?: Installation) {
       if (isClosed()) return [];
       return transaction(() => {
@@ -963,7 +1035,7 @@ function buttonClaims<H>({
   readNativeClick,
 }: FireContext & { readNativeClick?: ReadNativeClick<H> }) {
   return {
-    consumeButton(handle: H) {
+    consumeButton(handle: H, callbackThread: string | null) {
       if (isClosed() || !handle || typeof handle !== "object") return undefined;
       const facts = readNativeClick?.(handle);
       if (
@@ -994,6 +1066,8 @@ function buttonClaims<H>({
         if (
           !Value.Check(anchorSchema, a) ||
           a.platform !== actual.platform ||
+          (a.platform === "telegram" &&
+            (a.replyThreadId?.startsWith("topic-") ? a.replyThreadId : null) !== callbackThread) ||
           a.installation !== actual.installation ||
           a.privateOfficeId !== actual.office ||
           a.ownerUserId !== actual.user ||
@@ -1152,8 +1226,7 @@ function publicFailureOutbox(
     const delivery = JSON.stringify([platform, installation, office, facts.nativeId]);
     if (isClosed() || !db.prepare("SELECT 1 FROM public_occurrences WHERE id=?").get(delivery))
       return;
-    const id =
-      (retry === "native-route-only" ? "public-start:native-only:" : "public-start:") + delivery;
+    const id = publicFailureId(delivery, retry);
     if (notice === undefined) {
       if (peer === "discord-thread" || peer === "discord-parent-message")
         db.prepare(
@@ -1197,11 +1270,10 @@ function publicClaims({
     const insertOccurrence = () =>
       db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1;
     if (!staging) return insertOccurrence();
-    const replyId = "public-start:native-only:" + id;
     return transaction(
       () =>
         insertOccurrence() &&
-        stagePublic(replyId, publicDestination(staging), incompleteAttachmentNotice),
+        stagePublic(id, publicDestination(staging), incompleteAttachmentNotice),
     );
   }
   return claimPublic;

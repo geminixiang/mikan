@@ -1,3 +1,5 @@
+import { AdminCommandReply } from "./admin-command-reply.js";
+import type { PrivateReply } from "./types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { LegacyFileReconciliation } from "./file-outbox.js";
 import { executeTurnOutput } from "./pi-turn-output.js";
@@ -103,7 +105,7 @@ interface RunnerPresentation {
 type ReplyPort = Pick<
   RunSessionOptions["context"]["responder"],
   "respond" | "replaceResponse" | "respondDiagnostic" | "react" | "showsPartialAnswer"
-> & { attachmentRefused?: () => void };
+> & { displayThinking?: (text: string) => Promise<void>; attachmentRefused?: () => void };
 async function collectedReply(
   run: (
     message: ConversationMessage,
@@ -179,9 +181,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   constructor(
     private readonly options: ConversationRuntimeOptions,
-    mount?: (
-      consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<string | undefined>,
-    ) => void,
+    mount?: (consume: (input: ReceiptInput, actual: ReceiptRun) => Promise<PrivateReply>) => void,
     publicIntake?: MountPublicRun,
   ) {
     publicIntake?.((lookup, claim, bindOffice, failure) =>
@@ -241,7 +241,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 return undefined;
               },
               bindGithubIssue: options.bindGithubIssue,
-              publicRead: options.publicRead,
               jobs: options.publicJobs,
               run: (scope, key) => this.#resetAdmitted(scope, key),
             }
@@ -313,35 +312,27 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
-  private liveCommandReply(
-    text: string,
-    actual: ReceiptRun,
-    address: OfficeAddress,
-  ): string | undefined {
+  private liveCommandReply(text: string, actual: ReceiptRun): PrivateReply {
     if (actual.recovered || !actual.current()) return undefined;
     if (matchCommand(text, slashForms("admin"), { stripMention: true })) {
       if (!this.options.portalBaseUrl) return "Admin portal is not configured.";
-      const { token } = this.options.adminTokenStore.create({
-        platform: address.platform,
-        platformUserId: actual.userId,
-        conversationId: address.conversationId,
-      });
-      return this.options.portalBaseUrl + "/admin?token=" + token;
+      return new AdminCommandReply(
+        actual,
+        this.options.portalBaseUrl,
+        this.options.adminTokenStore,
+      );
     }
     return undefined;
   }
 
-  private async consumeLiveReceipt(
-    input: ReceiptInput,
-    actual: ReceiptRun,
-  ): Promise<string | undefined> {
+  private async consumeLiveReceipt(input: ReceiptInput, actual: ReceiptRun): Promise<PrivateReply> {
     const { thread, workId, userId } = actual;
     if (!actual.current() || this.isShuttingDown) return undefined;
     const { address } = actual.officeView();
     const { conversationId } = address;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
     if (!actual.fileInputOnly) {
-      const commandReply = this.liveCommandReply(input.text, actual, address);
+      const commandReply = this.liveCommandReply(input.text, actual);
       if (commandReply !== undefined) return commandReply;
       if (input.text.trim() === "/new" && !actual.recovered)
         return this.#resetAdmitted(actual, sessionKey);
@@ -384,6 +375,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   workId,
                   instance: engine.instance,
                   resume: actual.recovered,
+                  openOwnerMcp:
+                    actual.fileInputOnly || !this.options.openOwnerMcp
+                      ? undefined
+                      : () => this.options.openOwnerMcp!(actual),
                   personalTools: actual.fileInputOnly
                     ? undefined
                     : this.options.personalTools?.(actual),
@@ -413,8 +408,16 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       }
     };
     try {
-      await this.sessions.enqueue(address, sessionKey, () =>
-        actual.recovered ? SessionStore.whileCheckingInterruption(storage, dispatch) : dispatch(),
+      await this.sessions.enqueue(
+        address,
+        sessionKey,
+        () =>
+          actual.recovered ? SessionStore.whileCheckingInterruption(storage, dispatch) : dispatch(),
+        actual.platform === "slack" && !actual.recovered
+          ? () => {
+              void actual.signal?.("queued");
+            }
+          : undefined,
       );
     } catch (error) {
       await this.rethrowExecutionError(sessionKey, actual, error);
@@ -427,43 +430,73 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     message: ConversationMessage,
     actual: ReceiptRun,
   ) {
-    return executeTurnOutput(actual.current, async (emit) => {
-      let refused = false;
-      let deliveryGuidance: string | undefined;
-      await this.executeRunner(
-        state,
-        message,
-        {
-          respond: (text) => emit({ kind: "partial", text }),
-          replaceResponse: (text) => emit({ kind: "answer", text }),
-          respondDiagnostic: async () => {},
-          attachmentRefused: () => {
-            refused = true;
+    return executeTurnOutput(
+      actual.current,
+      async (emit, finish) => {
+        let refused = false;
+        let deliveryGuidance: string | undefined;
+        const info = await actual.messagingInfo?.();
+        await actual.signal?.("typing");
+        if (actual.platform === "telegram" || (actual.platform === "slack" && actual.thread))
+          await actual.progress?.("Thinking…");
+        await this.executeRunner(
+          state,
+          message,
+          {
+            react: actual.signal
+              ? async (emoji) => {
+                  if (emoji === "saluting_face") await actual.signal?.("acknowledge");
+                }
+              : undefined,
+            showsPartialAnswer: !!actual.progress,
+            respond: (text) => emit({ kind: "partial", text }),
+            replaceResponse: (text, options) => {
+              if (options?.final && options.suggestions)
+                actual.finalSuggestions?.(
+                  text + (actual.diagnosticNotice?.() ?? ""),
+                  options.suggestions,
+                );
+              return (options?.final ? finish : emit)({ kind: "answer", text });
+            },
+            respondDiagnostic: async () => {},
+            displayThinking: actual.displayThinking,
+            attachmentRefused: () => {
+              refused = true;
+            },
           },
-        },
-        { name: message.address.platform, formattingGuide: "Plain text", channels: [], users: [] },
-        {
-          attachBytes: async (...args) => {
-            try {
-              await actual.attachBytes(...args);
-            } catch (error) {
-              if (error instanceof LegacyFileReconciliation) deliveryGuidance = error.message;
-              else
-                deliveryGuidance ??=
-                  "File delivery is unconfirmed. Check the original conversation before deciding whether to resend.";
-              throw error;
-            }
+          info ?? {
+            name: message.address.platform,
+            formattingGuide: "Plain text",
+            channels: [],
+            users: [],
           },
-        },
-      );
-      if (deliveryGuidance || refused)
-        await emit({
-          kind: "answer",
-          text:
-            deliveryGuidance ??
-            "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
-        });
-    });
+          {
+            attachBytes: async (...args) => {
+              try {
+                await actual.attachBytes(...args);
+              } catch (error) {
+                if (error instanceof LegacyFileReconciliation) deliveryGuidance = error.message;
+                else
+                  deliveryGuidance ??=
+                    "File delivery is unconfirmed. Check the original conversation before deciding whether to resend.";
+                throw error;
+              }
+            },
+          },
+        );
+        await actual.signal?.("idle");
+        const diagnosticNotice = actual.diagnosticNotice?.();
+        if (diagnosticNotice) await finish({ kind: "partial", text: diagnosticNotice });
+        if (deliveryGuidance || refused)
+          await finish({
+            kind: "answer",
+            text:
+              deliveryGuidance ??
+              "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+          });
+      },
+      actual.progress,
+    );
   }
 
   private async rethrowExecutionError(
@@ -727,7 +760,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               githubIssue: admission?.githubIssue,
               blockKit: admission?.blockKit,
               publicJob: admission?.job,
-              publicRead: admission?.publicRead,
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
                 data: { messageId: context.message.id, userId: context.message.userId },
@@ -981,6 +1013,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         }
       : undefined;
     const sink = {
+      displayThinking: responder.displayThinking
+        ? duringTurn(responder.displayThinking)
+        : undefined,
       attachmentRefused: responder.attachmentRefused,
       eventSessionLink: message.id.startsWith("event:") ? link : undefined,
       showsPartialAnswer: responder.showsPartialAnswer,

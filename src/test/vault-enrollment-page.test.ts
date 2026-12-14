@@ -55,9 +55,11 @@ function barrier() {
   return { promise, resolve };
 }
 interface DeliveryFixture {
+  startTime?: number;
   dir?: string;
   displayName?: string;
   rejectScopedBearer?: boolean;
+  selfReadUnavailable?: boolean;
   discovery?:
     | "empty tools"
     | "wrong action"
@@ -70,11 +72,38 @@ interface DeliveryFixture {
     | "list RPC error";
   remote?: { scope?: string; completed: boolean; deletes: number };
   beforeSend?(): void;
+  configs?: Response;
   initiationFailure?: Response;
   otherDM?: boolean;
   locatingOther?(): Promise<void>;
   inspect?(port: object): void;
 }
+test("usage exposes only complete local OAuth service IDs, never config or error details", async () => {
+  const local = {
+    configured: true,
+    missingFields: [],
+    oauthSource: { mode: "local" },
+    clientId: "private-config",
+  };
+  const configs = Response.json([
+    { ...local, service: "github" },
+    { ...local, service: "invalid\nprivate-config" },
+    { ...local, service: "cloud", oauthSource: { mode: "saas" } },
+    { ...local, service: "pending", missingFields: ["clientSecret"] },
+    { ...local, service: "disabled", configured: false },
+  ]);
+  const f = await setup("", undefined, { configs });
+  const reply = await f.commandReply("usage");
+  expect(reply?.split("\n")[0]).toBe("Configured local OAuth services: github");
+  expect(reply).not.toContain("private-config");
+  const down = await setup("", undefined, {
+    configs: new Response("private-config", { status: 503 }),
+  });
+  const error = await down.commandReply("usage");
+  expect(error).toContain("Could not check local OAuth services");
+  expect(error).not.toContain("private-config");
+});
+
 async function setup(service: string, identity?: string, delivery: DeliveryFixture = {}) {
   const oc = openConnectorFixture();
   oc.accounts.push({
@@ -84,7 +113,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   });
   const stateDir = delivery.dir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-page-"));
   onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
-  let now = 1000;
+  let now = delivery.startTime ?? 1000;
   let active = "owner";
   let lost = false;
   let pollStatus = "connected",
@@ -100,13 +129,15 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     const remote = delivery.remote;
+    if (delivery.selfReadUnavailable && path === "/v1/actions/github.get_current_user")
+      return new Response(null, { status: 404 });
     if (
       delivery.discovery &&
       path === "/mcp" &&
       new Headers(init?.headers).get("authorization")?.startsWith("Bearer oct_runtime-")
     ) {
       const rpc = JSON.parse(String(init?.body));
-      if (rpc.method === "tools/list")
+      if (rpc.method === "tools/list" && (await oc.fetch(input, init)).ok)
         return Response.json({
           jsonrpc: "2.0",
           id: rpc.id,
@@ -159,21 +190,22 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
       new Headers(init?.headers).get("authorization")?.startsWith("Bearer oct_runtime-")
     )
       return new Response(null, { status: 401 });
-    if (remote && path === "/v1/connections")
+    if ((remote || service === "github") && path === "/v1/connections")
       return Response.json({
         success: true,
-        data: remote.completed
+        data: (remote ? remote.completed : ownerScope && pollStatus === "connected")
           ? [
               {
                 id: "verified",
                 alias: "verified-alias",
-                scope: remote.scope,
+                scope: remote?.scope ?? ownerScope,
                 service,
-                providerAccountId: identity,
+                providerAccountId: identity ?? "fixture-principal",
               },
             ]
           : [],
       });
+    if (path === "/api/oauth/configs" && delivery.configs) return delivery.configs;
     if (remote && path === "/api/connections/" + service && init?.method === "DELETE") {
       expect(JSON.parse(String(init.body)).connectionName).toBe("verified-alias");
       remote.deletes++;
@@ -182,6 +214,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
     }
     if (
       path === "/v1/connections" ||
+      path.startsWith("/v1/providers/") ||
       path === "/v1/actions" ||
       path.startsWith("/v1/actions/") ||
       path.startsWith("/v1/git/") ||
@@ -223,7 +256,7 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
           authorizationUrl: "https://provider.example.com/oauth",
           status: "initiated",
           connectionRequestId: active === "other" ? "req-two" : "req-one",
-          expiresAt: new Date(600000).toISOString(),
+          expiresAt: new Date(now + 599000).toISOString(),
         })
       );
     if (path.startsWith("/v1/connection-requests/") && statusCode !== 200)
@@ -300,9 +333,6 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         confirmation,
       };
     },
-    installPrivateSelection() {},
-    readEffectGeneration: () => undefined,
-    claimEffect: () => undefined,
   };
   const kernel = await mountPersonalVault({ ...opts, issueLinkToken: issueTestLink });
   let closed = false;
@@ -367,17 +397,6 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         aborted: () => heldSignal?.aborted,
       };
     },
-    async fence() {
-      active = "owner";
-      oc.mint({ name: "unexpected" });
-      try {
-        action = "forget";
-        expect(await command(receipt)).toMatch(/operator/i);
-      } finally {
-        active = "other";
-        action = "enroll";
-      }
-    },
     linked() {
       const db = new DatabaseSync(join(stateDir, "personal-vault.sqlite"), { readOnly: true });
       try {
@@ -412,77 +431,13 @@ async function completedOAuth(f: Awaited<ReturnType<typeof setup>>) {
   f.advance(2000);
   await f.poll();
 }
-test("fence raised while locating the ready DM prevents the send", async () => {
-  const entered = barrier(),
-    resume = barrier();
-  let holdReady = false;
-  const f = await setup("sentry", "owner@example.com", {
-    otherDM: true,
-    async locatingOther() {
-      if (!holdReady) return;
-      entered.resolve();
-      await resume.promise;
-    },
-  });
-  await completedOAuth(f);
-  await confirmLatest(f);
-  f.switchDM();
-  await completedOAuth(f);
-  holdReady = true;
-  const second = confirmLatest(f, "other");
-  await entered.promise;
-  try {
-    await f.fence();
-  } finally {
-    resume.resolve();
-    await second;
-  }
-  expect(f.notices.filter((n) => n.includes("Connected to"))).toHaveLength(1);
-  expect(f.notices.at(-1)).toMatch(/operator/i);
-});
-test.each(["fresh OAuth", "retained form", "pending callback", "in-flight callback"] as const)(
-  "issuer fence blocks %s without activation or ready notice",
-  async (mode) => {
-    const f = await setup("sentry", "owner@example.com", { otherDM: true });
-    const submit = (url: string) => f.page(url, "");
-    await submit(await f.link());
-    f.advance(2000);
-    await f.poll();
-    await confirmLatest(f);
-    expect(f.linked()).toBe(1);
-    expect(f.notices.length).toBe(2);
-    f.switchDM();
-    const page = mode === "fresh OAuth" ? undefined : await f.link();
-    if (mode.includes("callback")) {
-      await submit(page!);
-      f.advance(2000);
-    }
-    const hold = mode.startsWith("in-flight")
-      ? f.hold("/v1/connections/by-id/verified")
-      : undefined;
-    const underway = hold ? f.poll() : undefined;
-    if (hold) await hold.entered;
-    try {
-      await f.fence();
-      const n = f.calls.length;
-      if (mode === "fresh OAuth") await f.commandReply();
-      if (mode === "retained form") await submit(page!);
-      if (mode === "pending callback") await f.poll();
-      expect(f.calls.slice(n)).toEqual([]);
-      if (hold) expect(hold.aborted()).toBe(true);
-    } finally {
-      hold?.resume();
-      await underway;
-    }
-    expect(f.linked()).toBe(0);
-    expect(f.notices.filter((n) => n.includes("Connected to"))).toHaveLength(1);
-    if (mode.includes("callback")) expect(f.notices.at(-1)).toMatch(/operator/i);
-  },
-);
 test.each(["github", "sentry"])(
   "forwarded %s setup cannot activate without the original owner confirming the verified account",
   async (service) => {
-    const f = await setup(service, "external-account@example.com");
+    const f = await setup(
+      service,
+      service === "github" ? "fixture-login" : "external-account@example.com",
+    );
     const forwarded = await f.link();
     const done = await f.page(forwarded, "");
     expect(done.ok || done.status === 303).toBe(true);
@@ -490,7 +445,9 @@ test.each(["github", "sentry"])(
     await f.poll();
     expect(f.linked()).toBe(0);
     expect(f.notices).toHaveLength(1);
-    expect(f.notices[0]).toContain("external-account@example.com");
+    expect(f.notices[0]).toContain(
+      service === "github" ? "fixture-login" : "external-account@example.com",
+    );
     const code = f.notices[0]?.match(/confirm \w+ ([0-9a-f-]{36})/)?.[1];
     expect(code).toBeDefined();
     await f.confirm("other", code!);
@@ -524,11 +481,13 @@ test.each([
     expect(f.notices[0]).not.toContain("private provider detail");
   },
 );
-test("unknown service lists supported choices; forgetting without a grant explains how to link", async () => {
+test("unknown service explains the issuer limitation; forget does not suggest reconnecting", async () => {
   const unknown = await setup("not-a-service");
-  expect(await unknown.commandReply()).toMatch(/supported.*github/is);
+  expect(await unknown.commandReply()).toMatch(/issuer does not support OAuth/i);
   const f = await setup("github");
-  expect(await f.commandReply("forget")).toMatch(/no.*connection.*\/login github/is);
+  const reply = await f.commandReply("forget");
+  expect(reply).toMatch(/can no longer use github.*team.s OpenConnector.*operator/i);
+  expect(reply).not.toMatch(/\/login|\/pi-login|reconnect/i);
   expect(f.calls).toEqual([]);
 });
 test("expired and already-used pages give no-store recovery without replaying a connect", async () => {
@@ -554,51 +513,24 @@ test.each(["opaque-principal-1", "opaque-principal-2"])(
     await f.poll();
     expect(f.notices.join(" ")).not.toContain("presentation@example.com");
     expect(f.notices.join(" ")).toMatch(/identity not reported/i);
-    expect(f.linked()).toBe(0);
+    expect(f.notices.join(" ")).not.toContain(principal);
+    await confirmLatest(f);
+    expect(f.linked()).toBe(1);
+    expect(f.notices.join(" ")).not.toContain(principal);
   },
 );
-test("tagged compact discovery confirms and announces enrollment", async () => {
-  const f = await setup("sentry", "owner@example.com", { discovery: "tagged compact" });
+test("a service supplied only by issuer discovery can enroll and confirm in its own DM", async () => {
+  const f = await setup("company_fixture", "owner@example.com");
+  await completedOAuth(f);
+  await confirmLatest(f);
+  expect(f.linked()).toBe(1);
+});
+test("confirming the connected account does not depend on a particular provider action", async () => {
+  const f = await setup("sentry", "owner@example.com", { discovery: "empty tools" });
   await completedOAuth(f);
   await confirmLatest(f);
   expect(f.linked()).toBe(1);
   expect(f.notices.some((n) => n.includes("Connected to"))).toBe(true);
-});
-test.each([
-  "empty tools",
-  "wrong action",
-  "unavailable",
-  "conflicting text",
-  "conflicting MCP status",
-  "result error",
-  "nested error",
-  "list RPC error",
-] as const)("authenticated discovery with %s leaves enrollment inactive", async (discovery) => {
-  const f = await setup("sentry", "owner@example.com", { discovery });
-  await completedOAuth(f);
-  const reply = await confirmLatest(f);
-  expect(f.linked()).toBe(0);
-  const db = new DatabaseSync(join(f.stateDir, "personal-vault.sqlite"), { readOnly: true });
-  try {
-    expect(db.prepare("SELECT id FROM enrollment_notices WHERE id LIKE 'ready:%'").all()).toEqual(
-      [],
-    );
-  } finally {
-    db.close();
-  }
-  expect(reply).toMatch(
-    discovery === "list RPC error"
-      ? /not ready.*operator/i
-      : /connected.*not usable here yet.*operator/i,
-  );
-  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
-});
-test("refused scoped bearer cannot activate or announce a ready grant", async () => {
-  const f = await setup("sentry", "owner@example.com", { rejectScopedBearer: true });
-  await completedOAuth(f);
-  await confirmLatest(f);
-  expect(f.linked()).toBe(0);
-  expect(f.notices.some((n) => n.includes("Connected to"))).toBe(false);
 });
 test("disconnect during ready route lookup suppresses stale success", async () => {
   const entered = barrier(),
@@ -638,11 +570,29 @@ test.each([true, false])(
     const next = await setup("sentry", "owner@example.com", { dir: f.stateDir, remote });
     next.advance(2100);
     await next.poll();
-    expect(remote.deletes).toBe(forgotten ? 1 : 0);
+    expect(remote.deletes).toBe(0);
+    if (forgotten) expect(next.notices.join(" ")).not.toMatch(/confirm sentry/i);
     expect(next.linked()).toBe(0);
     if (!forgotten) expect(next.notices.join(" ")).toMatch(/confirm sentry/i);
   },
 );
+test("an expired offline callback leaves OC intact and another DM can still enroll", async () => {
+  const remote = { completed: false, deletes: 0 };
+  const f = await setup("sentry", undefined, { remote });
+  await f.page(await f.link(), "");
+  await f.close();
+  remote.completed = true;
+  const next = await setup("sentry", undefined, {
+    dir: f.stateDir,
+    remote,
+    startTime: 700000,
+    otherDM: true,
+  });
+  expect(remote.deletes).toBe(0);
+  expect(next.linked()).toBe(0);
+  next.switchDM();
+  expect(await next.link()).toMatch(/^https:/);
+});
 test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
   "%s does not accept keys when issuer creation has no recoverable receipt",
   async (service) => {
@@ -650,6 +600,31 @@ test.each(["openai", "anthropic", "openrouter", "gemini", "vercel"])(
     expect(await f.commandReply()).toMatch(/API.key enrollment is disabled.*do not send/i);
     expect(f.calls).toEqual([]);
     expect(f.linked()).toBe(0);
+  },
+);
+test.each([
+  ["github", "GitHub"],
+  ["sentry", "Sentry"],
+])(
+  "missing OC OAuth client gives the verified DM setup instructions for %s",
+  async (service, label) => {
+    const f = await setup(service, undefined, {
+      initiationFailure: Response.json(
+        {
+          success: false,
+          errorCode: "oauth_client_config_required",
+          message: "private-provider-secret",
+          data: null,
+          meta: { detail: "private-provider-secret" },
+        },
+        { status: 400 },
+      ),
+    });
+    expect(await f.commandReply()).toBe(
+      `${label} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`,
+    );
+    expect(f.linked()).toBe(0);
+    expect(f.notices).toEqual([]);
   },
 );
 test("OAuth initiation rejection returns only a safe reason to the verified command receipt", async () => {
@@ -839,14 +814,17 @@ test.each([
   expect((await f.page(url, "")).status).toBe(303);
   f.advance(2000);
   await f.poll();
-  expect(f.calls.map((c) => c.path)).toEqual([
-    "/v1/connections/" + service + "/connect",
+  const paths = f.calls.map((c) => c.path);
+  const initiation = `/v1/connections/${service}/connect`;
+  expect(paths.filter((path) => path === initiation)).toHaveLength(1);
+  expect(service === "github" ? [...new Set(paths)] : paths).toEqual([
+    initiation,
     "/v1/connection-requests/req-one",
     "/v1/connections/by-id/verified",
   ]);
   expect(f.notices).toHaveLength(1);
 });
-test("only a confirmed OAuth page redirects; completion notifies the original DM using validator identity", async () => {
+test("only a confirmed OAuth page redirects; completion notifies the original DM using the verified actor", async () => {
   const f = await setup("github", "fixture-login");
   const url = await f.link();
   expect(await (await f.page(url)).text()).toMatch(/only open your own link/i);

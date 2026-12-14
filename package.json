@@ -22,8 +22,6 @@
   "files": [
     "dist",
     "docs/testing/unattributed-connection.md",
-    "docs/testing/issuer-startup.md",
-    "scripts/with-issuer-observation.sh",
     "CHANGELOG.md"
   ],
   "type": "module",
@@ -40,7 +38,6 @@
     "test:office:docker": "node scripts/verify-office-docker.mjs",
     "lint": "oxlint -c .config/oxlintrc.json --deny-warnings",
     "lint:fix": "oxlint -c .config/oxlintrc.json --fix",
-    "architecture": "node scripts/architecture-view.mjs",
     "fmt": "oxfmt -c .config/oxfmtrc.json",
     "fmt:check": "oxfmt -c .config/oxfmtrc.json --check",
     "knip": "knip && knip --production --dependencies",
@@ -58,12 +55,12 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-codemode": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
-    "@earendil-works/pi-env": "1.8.0",
-    "@earendil-works/pi-mcp": "1.8.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-codemode": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-env": "1.10.0",
+    "@earendil-works/pi-mcp": "1.10.0",
     "@mdream/js": "^2.0.1",
     "@novnc/novnc": "^1.7.0",
     "@opentelemetry/api": "^1.9.1",
@@ -103,7 +100,6 @@
     "oxlint": "^1.71.0",
     "remark-gfm": "^4.0.1",
     "shx": "^0.4.0",
-    "smol-toml": "^1.7.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"
   },
@@ -126,8 +122,9 @@
       "openssl"
     ],
     "entry": [
+      "e2e/first-dm.mjs",
+      "e2e/telegram-login.mjs",
       "src/main.ts!",
-      "src/infrastructure/pin-issuer.ts!",
       "src/observability/instrument.ts!"
     ],
     "ignore": [

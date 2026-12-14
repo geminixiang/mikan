@@ -1,7 +1,5 @@
 # src/adapters/github
 
-Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - Experimental: settings and the conversation layout may change in a minor release.

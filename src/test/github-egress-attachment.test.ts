@@ -82,7 +82,6 @@ test.skipIf(!available)(
     const computer = openGithubComputer({
       instance: owner!,
       observe: async () => owner,
-      generation: generation.signal,
       owner: { signal: generation.signal, current: () => true, grant: async () => grant },
     });
     await githubComputerListener("docker", { cert: ca, key: readFileSync(key) })(owner!, computer);
@@ -119,7 +118,6 @@ test.skipIf(!available)(
     const other = openGithubComputer({
       instance: sibling!,
       observe: async () => sibling,
-      generation: otherLife.signal,
       owner: {
         signal: otherLife.signal,
         current: () => true,

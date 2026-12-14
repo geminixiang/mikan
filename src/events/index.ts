@@ -317,6 +317,7 @@ export class OfficeEventStore implements EventStore {
   constructor(
     private readonly records: BoundEventFiles,
     private readonly scheduler?: EventScheduleSink,
+    private readonly pendingSchedule?: (id: string) => string | undefined,
   ) {
     this.address = records.address;
   }
@@ -336,15 +337,30 @@ export class OfficeEventStore implements EventStore {
     return this.records
       .list()
       .toSorted()
-      .map((filename) => {
+      .flatMap((filename) => {
         const file = this.records.read(filename);
-        let payload;
+        let record;
+        let nextRun: string | undefined;
         try {
-          payload = parseEventPayload(file.content, filename);
+          record = parseStoredEvent(file.content, filename);
+          const { payload } = record;
+          if (!record.personalSchedule && payload.type === "periodic")
+            nextRun = upcomingRuns(payload.schedule, payload.timezone, 1)[0]?.toISOString();
+          if (payload.type === "one-shot") nextRun = payload.at;
         } catch {
-          payload = null;
+          record = undefined;
         }
-        return { filename, payload, size: file.size, mtimeMs: file.mtimeMs };
+        const payload = record?.payload ?? null;
+        if (record?.personalSchedule) {
+          const { platform, conversationId } = this.address;
+          if (!record.registrationId || filename !== `work-${record.registrationId}.json`)
+            return [];
+          nextRun = this.pendingSchedule?.(
+            scheduleKey(platform, conversationId, record.registrationId, file.identity),
+          );
+          if (!nextRun) return [];
+        }
+        return [{ filename, payload, nextRun, size: file.size, mtimeMs: file.mtimeMs }];
       });
   }
   async listSummaries() {

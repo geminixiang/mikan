@@ -6,14 +6,15 @@ const executing = new AsyncLocalStorage<object>();
 const MAX_OUTPUT_CHARS = 131072;
 export async function executeTurnOutput(
   current: () => boolean,
-  execute: (emit: Emit) => Promise<void>,
+  execute: (emit: Emit, finish: Emit) => Promise<void>,
+  preview?: (text: string) => Promise<void>,
 ) {
   const instance = Object.freeze({});
   let open = true;
   let response: string | undefined;
   try {
-    await executing.run(instance, () =>
-      execute(async function emit(event) {
+    const sink = (partial: boolean): Emit =>
+      async function emit(event) {
         if (
           arguments.length !== 1 ||
           !open ||
@@ -28,9 +29,11 @@ export async function executeTurnOutput(
         const text: unknown = Object.getOwnPropertyDescriptor(event, "text")?.value;
         if (typeof text !== "string" || (kind !== "answer" && kind !== "partial")) return;
         const base = kind === "answer" ? "" : (response ?? "");
-        if (base.length + text.length <= MAX_OUTPUT_CHARS) response = base + text;
-      }),
-    );
+        if (base.length + text.length > MAX_OUTPUT_CHARS) return;
+        response = base + text;
+        if (partial) await preview?.(response);
+      };
+    await executing.run(instance, () => execute(sink(true), sink(false)));
     return response;
   } finally {
     open = false;

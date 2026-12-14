@@ -96,6 +96,9 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
     {
       ...runtimeServices(workspace.stateDir),
       models: MikanModels.create({ modelsJsonPath: join(dir, "models.json") }),
+      openOwnerMcp: async () => {
+        throw Error("File receipt cannot select owner MCP");
+      },
       runnerFactory: async ({ address }) => ({
         compact: async () => {
           throw new Error("unexpected compact");
@@ -104,6 +107,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
         dispose: async () => {},
         syncChatHistory: async () => {},
         run: async (message, responder) => {
+          expect(message.taskFence?.openOwnerMcp).toBeUndefined();
           expect(message.projection).toBeDefined();
           expect(verifiedComputerAdmission(journal, message.projection!)).toBeUndefined();
           inputs.push(message.text);

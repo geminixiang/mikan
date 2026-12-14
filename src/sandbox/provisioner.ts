@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import * as log from "../log.js";
 import { isPublishedSandboxImage } from "./published-image.js";
@@ -107,15 +107,20 @@ export class DockerContainerManager {
 
   projectedJobs(
     projection: Parameters<typeof materializeWorkspace>[0],
-    registration: Pick<Parameters<typeof jobLease>[0], "work" | "currentWork" | "register">,
+    registration: Pick<
+      Parameters<typeof jobLease>[0],
+      "work" | "currentWork" | "register" | "verifyStop"
+    >,
   ) {
+    const engine = this.engine;
+    const run = (args: readonly string[]) => this.execFileImpl(engine, [...args]);
     return jobLease({
       ...registration,
-      engine: (args) => this.run([...args]),
+      engine: run,
       createFromProjection: (command) => {
         const plan = materializeWorkspace(projection);
         const cwd = plan.mounts[0]!.target;
-        return this.run([
+        return run([
           "create",
           "--network",
           "none",
@@ -585,6 +590,38 @@ export class DockerContainerManager {
     } catch {
       return undefined;
     }
+  }
+
+  async checkWorkspace(root: string): Promise<void> {
+    let dir: string | undefined;
+    try {
+      dir = mkdtempSync(join(root, ".mikan-check-"));
+      const { stdout } = await this.run([
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        ...this.mountArgs([{ source: dir, target: "/workspace" }]),
+        "--entrypoint",
+        "sh",
+        this.image,
+        "-c",
+        "printf ok > /workspace/check && cat /workspace/check",
+      ]);
+      if (stdout !== "ok" || !lstatSync(join(dir, "check")).isFile())
+        throw Error("Workspace bind failed");
+    } catch {
+      throw Error(
+        `${this.engine} could not write and read a file in the workspace (${root}). Check that mikan can write here and the engine can mount the directory and run ${this.image}. On Linux, container root must map to mikan's UID (${process.getuid?.()}); use a rootless engine such as Podman.`,
+      );
+    } finally {
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+    log.logInfo("Workspace write/read check passed");
   }
 
   prepareImage(): Promise<void> {

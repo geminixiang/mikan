@@ -26,7 +26,8 @@ import {
   type ObservabilitySpan,
 } from "../observability/index.js";
 import { appendTriggerAttribution } from "./prompt.js";
-import { toRunEvent, toolLabel, toolResultText } from "./run-events.js";
+import { disclosePrivateReply } from "./tools/secret-redaction.js";
+import { toRunEvent, toolLabel } from "./run-events.js";
 import { splitSuggestions } from "./suggestions.js";
 import { REACT_TOOL } from "./tools/react.js";
 
@@ -423,8 +424,6 @@ function runningTools(runState: RunnerSessionState): ToolTiming[] {
 
 function observeToolStart(event: ToolStartEvent, context: RunObserverContext): void {
   const { runState, logCtx, baseAttrs } = context;
-  const args = (event.args ?? {}) as { label?: string };
-  const label = args.label || event.toolName;
   runState.toolCallCount += 1;
   runState.toolInputCharacters += serializedLength(event.args);
   runState.pendingTools.set(event.toolCallId, {
@@ -448,7 +447,7 @@ function observeToolStart(event: ToolStartEvent, context: RunObserverContext): v
     ),
   );
   addLifecycleEvent("agent.tool.started", { tool: event.toolName, ...baseAttrs });
-  log.logToolStart(logCtx, event.toolName, label, event.args as Record<string, unknown>);
+  log.logToolStart(logCtx, event.toolName);
 }
 
 function recordToolMetrics(
@@ -506,12 +505,11 @@ function observeToolEnd(event: ToolEndEvent, context: RunObserverContext): void 
   });
   spansFor(runState).tools.delete(event.toolCallId);
   recordToolMetrics(event, durationMs, context);
-  const resultStr = toolResultText(event.result);
   if (event.isError) {
-    log.logToolError(logCtx, event.toolName, durationMs, resultStr);
+    log.logToolError(logCtx, event.toolName, durationMs);
     return;
   }
-  log.logToolSuccess(logCtx, event.toolName, durationMs, resultStr);
+  log.logToolSuccess(logCtx, event.toolName, durationMs);
   if (context.platformToolRoles.finalResponseTools.has(event.toolName)) {
     runState.finalResponseHandledByTool = true;
   }
@@ -706,7 +704,10 @@ function presentToolStarted(event: RunEventOf<"tool_started">, context: FrontPro
   const { runState, responder, queue } = context;
   if (event.toolName !== REACT_TOOL) acknowledgeWorkOnce(context);
   runState.answerStreamStarted = false;
-  runState.toolProgress.set(event.toolCallId, { label: event.label, status: "running" });
+  runState.toolProgress.set(event.toolCallId, {
+    label: disclosePrivateReply(event.label, false),
+    status: "running",
+  });
   queue.enqueue(() => replaceResponseWithToolProgress(responder, runState), "tool progress update");
 }
 
@@ -735,9 +736,12 @@ function presentAssistantDelta(
 }
 
 function presentThinking(thinking: string, context: FrontProjectionContext): void {
-  log.logThinking(context.logCtx, thinking);
+  log.logThinking(context.logCtx, thinking.length);
   context.queue.enqueue(
-    () => context.responder.respondDiagnostic(`_${thinking}_`),
+    () =>
+      context.responder.displayThinking
+        ? context.responder.displayThinking(thinking)
+        : context.responder.respondDiagnostic(`_${thinking}_`),
     "thinking diagnostic",
   );
 }
@@ -748,7 +752,7 @@ function presentAssistantMessage(
 ): void {
   for (const thinking of event.thinking) presentThinking(thinking, context);
   if (!event.text.trim() || event.callsTools || context.runState.finalResponseHandledByTool) return;
-  log.logResponse(context.logCtx, event.text);
+  log.logResponse(context.logCtx, event.text.length);
 }
 
 function presentNotice(notice: string, errorContext: string, context: FrontProjectionContext) {

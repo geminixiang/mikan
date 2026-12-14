@@ -19,6 +19,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -205,7 +206,8 @@ describe("createEventTool", () => {
   });
 
   test("supports list, read, update, and delete", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(1700000000003);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1700000000003);
     const { tool, own } = officeTool();
     await callableTool(tool).execute("call-1", {
       type: "immediate",
@@ -238,6 +240,8 @@ describe("createEventTool", () => {
       timezone: "Asia/Taipei",
     });
 
+    const upcoming = await callableTool(tool).execute("list-updated", { action: "list" });
+    expect(JSON.parse(firstText(upcoming)).events[0].nextRun).toBe("2023-11-15T01:00:00.000Z");
     await callableTool(tool).execute("call-5", {
       action: "delete",
       filename: "deploy-1700000000003.json",

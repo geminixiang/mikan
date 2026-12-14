@@ -1,6 +1,8 @@
 import type { OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
 import { isRecord } from "../../unknown-values.js";
 
+import { MintJournalFailure } from "../startup-diagnostic.js";
+
 type MintClass = "dm" | "public";
 function journalFile(kind: MintClass) {
   return kind === "dm" ? "open-connector-mint-intents.json" : "public-mint-intents.json";
@@ -22,11 +24,14 @@ function readIntents(
   if (
     !isRecord(parsed) ||
     parsed.version !== 2 ||
-    parsed.issuerIdentity !== issuerIdentity ||
-    parsed.endpoint !== endpoint ||
+    typeof parsed.issuerIdentity !== "string" ||
+    typeof parsed.endpoint !== "string" ||
     !isRecord(parsed.intents)
   ) {
-    throw new Error("Invalid or mismatched OpenConnector mint journal");
+    throw new MintJournalFailure("format", "Invalid OpenConnector mint journal");
+  }
+  if (parsed.issuerIdentity !== issuerIdentity || parsed.endpoint !== endpoint) {
+    throw new MintJournalFailure("deployment", "Mismatched OpenConnector mint journal");
   }
   const intents = new Map<string, string | null>();
   for (const [name, id] of Object.entries(parsed.intents)) {
@@ -34,7 +39,7 @@ function readIntents(
       !new RegExp(`^mikan-${kind}:[0-9a-f-]{36}$`).test(name) ||
       (id !== null && !isTokenId(id))
     ) {
-      throw new Error("Invalid OpenConnector mint intent");
+      throw new MintJournalFailure("format", "Invalid OpenConnector mint intent");
     }
     intents.set(name, id);
   }
@@ -50,8 +55,12 @@ export function mintJournal(
   let intents: Map<string, string | null>;
   try {
     intents = readIntents(files, endpoint, issuerIdentity, kind);
-  } catch {
-    throw new Error("OpenConnector mint journal could not be read for this deployment");
+  } catch (error) {
+    if (error instanceof MintJournalFailure) throw error;
+    throw new MintJournalFailure(
+      "unreadable",
+      "OpenConnector mint journal could not be read for this deployment",
+    );
   }
 
   function update(name: string, id: string | null | undefined): void {

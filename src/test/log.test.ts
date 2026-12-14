@@ -30,13 +30,13 @@ describe("log context formatting", () => {
 
   test("formats DM conversations using the user name", () => {
     const ctx: LogContext = { conversationId: "D123", userName: "alice" };
-    log.logResponse(ctx, "hi there");
+    log.logResponse(ctx, 8);
     expect(cap.output()).toContain("[DM:alice]");
-    expect(cap.output()).toContain("hi there");
+    expect(cap.output()).toContain("Response (8 chars)");
   });
 
   test("falls back to the conversation id for DMs without a user name", () => {
-    log.logResponse({ conversationId: "D999" }, "anon");
+    log.logResponse({ conversationId: "D999" }, 4);
     expect(cap.output()).toContain("[DM:D999]");
   });
 
@@ -47,18 +47,18 @@ describe("log context formatting", () => {
       userName: "bob",
       sessionId: "s7",
     };
-    log.logResponse(ctx, "hello");
+    log.logResponse(ctx, 5);
     expect(cap.output()).toContain("[#general:bob:s7]");
   });
 
   test("does not double-prefix a conversation name already starting with #", () => {
-    log.logResponse({ conversationId: "C1", conversationName: "#ops", userName: "bob" }, "x");
+    log.logResponse({ conversationId: "C1", conversationName: "#ops", userName: "bob" }, 1);
     expect(cap.output()).toContain("[#ops:bob]");
     expect(cap.output()).not.toContain("##ops");
   });
 
   test("uses 'unknown' for a channel message without a user name", () => {
-    log.logResponse({ conversationId: "C1", conversationName: "general" }, "x");
+    log.logResponse({ conversationId: "C1", conversationName: "general" }, 1);
     expect(cap.output()).toContain("[#general:unknown]");
   });
 });
@@ -75,46 +75,22 @@ describe("log tool + response output", () => {
     cap.spy.mockRestore();
   });
 
-  test("logs tool start with a label and indented args", () => {
-    log.logToolStart(ctx, "bash", "run tests", { command: "npm test" });
+  test("logs only the tool lifecycle and duration", () => {
+    log.logToolStart(ctx, "read");
+    log.logToolSuccess(ctx, "read", 1500);
+    log.logToolError(ctx, "read", 500);
+    expect(cap.lines).toEqual([
+      expect.stringMatching(/↳ read$/),
+      expect.stringMatching(/✓ read \(1\.5s\)$/),
+      expect.stringMatching(/✗ read \(0\.5s\)$/),
+    ]);
+  });
+
+  test("logs the thinking part length without its content", () => {
+    log.logThinking(ctx, 18);
     const out = cap.output();
-    expect(out).toContain("↳ bash: run tests");
-    expect(out).toContain("npm test");
-  });
-
-  test("logs tool start without an args block when there are no args", () => {
-    log.logToolStart(ctx, "noop", "nothing", {});
-    expect(cap.lines.length).toBe(1);
-    expect(cap.output()).toContain("↳ noop: nothing");
-  });
-
-  test("logs tool success with a formatted duration", () => {
-    log.logToolSuccess(ctx, "bash", 1500, "ok");
-    const out = cap.output();
-    expect(out).toContain("✓ bash (1.5s)");
-    expect(out).toContain("ok");
-  });
-
-  test("logs tool errors with the error body", () => {
-    log.logToolError(ctx, "bash", 500, "boom");
-    const out = cap.output();
-    expect(out).toContain("✗ bash (0.5s)");
-    expect(out).toContain("boom");
-  });
-
-  test("truncates long previews and notes the cut", () => {
-    log.logToolSuccess(ctx, "read", 100, "x".repeat(2000));
-    expect(cap.output()).toContain("(truncated at 1000 chars)");
-  });
-
-  test("logs thinking and response bodies", () => {
-    log.logThinking(ctx, "pondering");
-    log.logResponse(ctx, "the answer");
-    const out = cap.output();
-    expect(out).toContain("💭 Thinking");
-    expect(out).toContain("pondering");
-    expect(out).toContain("💬 Response");
-    expect(out).toContain("the answer");
+    expect(out).not.toContain("oct_SYNTHETIC_ONLY");
+    expect(out).toContain("💭 Thinking (18 chars)");
   });
 
   test("shows the model display name only when it differs from the model id", () => {

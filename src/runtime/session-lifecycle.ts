@@ -154,12 +154,14 @@ export class SessionLifecycle {
     address: OfficeAddress,
     sessionKey: string,
     run: () => Promise<void>,
+    onWaiting?: () => void,
   ): Promise<void> {
     const id = runtimeSessionId(address, sessionKey);
-    const previous = this.queues.get(id) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(run);
+    const previous = this.queues.get(id);
+    const next = (previous ?? Promise.resolve()).catch(() => {}).then(run);
     this.queues.set(id, next);
     try {
+      if (previous) onWaiting?.();
       await next;
     } finally {
       if (this.queues.get(id) === next) this.queues.delete(id);

@@ -2,6 +2,8 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import type { SlackBlockKitOps } from "../types.js";
 import { renderSlackBlocks } from "../blocks.js";
+import { errorMessage } from "../../../unknown-values.js";
+import { disclosePrivateReply } from "../../../harness/tools/secret-redaction.js";
 import { LABEL_PARAMETER } from "../../../harness/tools/host-fn-tool.js";
 
 export const SLACK_BLOCKKIT_TOOL = "slack_blockkit";
@@ -67,20 +69,31 @@ const blockkitSchema = Type.Object({
 
 type BlockKitArgs = Static<typeof blockkitSchema>;
 
-const plainText = (text: string) => ({ type: "plain_text", text });
+const plainText = (text: string) => ({
+  type: "plain_text",
+  text: disclosePrivateReply(text, false),
+});
+
+function actionValue(value: string): string {
+  if (disclosePrivateReply(value, false) !== value)
+    throw new Error(
+      "Sensitive action value: use a non-secret identifier for the button or menu option.",
+    );
+  return value;
+}
 
 function interactiveElements(args: BlockKitArgs): object[] {
   const buttons = (args.buttons ?? []).map((button, index) => ({
     type: "button",
     action_id: `button_${index + 1}`,
     text: plainText(button.text),
-    value: button.value,
+    value: actionValue(button.value),
     style: button.style,
   }));
   if (!args.menu) return buttons;
   const options = args.menu.options.map((option) => ({
     text: plainText(option.text),
-    value: option.value,
+    value: actionValue(option.value),
   }));
   return [
     ...buttons,
@@ -97,7 +110,7 @@ function buildMessage(
   args: BlockKitArgs,
   ops: SlackBlockKitOps,
 ): { text: string; blocks: object[] } {
-  const rendered = renderSlackBlocks(ops.resolveMentions(args.text));
+  const rendered = renderSlackBlocks(disclosePrivateReply(ops.resolveMentions(args.text), false));
   const elements = interactiveElements(args);
   if (elements.length === 0) return rendered;
   if (rendered.blocks.length >= MAX_MESSAGE_BLOCKS) {
@@ -121,11 +134,14 @@ function formatSlackApiError(err: unknown): Error {
   const data = (
     err as { data?: { error?: string; response_metadata?: { messages?: string[] } } } | undefined
   )?.data;
-  if (!data?.error) return err instanceof Error ? err : new Error(String(err));
-  const details = data.response_metadata?.messages?.length
-    ? `\n${data.response_metadata.messages.join("\n")}`
-    : "";
-  return new Error(`Slack rejected the request: ${data.error}${details}`);
+  const details = data?.response_metadata?.messages;
+  const message = data?.error
+    ? [
+        `Slack rejected the request: ${data.error}`,
+        ...(Array.isArray(details) ? details : []),
+      ].join("\n")
+    : errorMessage(err);
+  return new Error(disclosePrivateReply(message, false));
 }
 
 export function createSlackBlockKitTool(): {
@@ -153,14 +169,16 @@ export function createSlackBlockKitTool(): {
           "slack_blockkit is for messages people answer by clicking: give `buttons` or `menu`. For anything else, reply normally; your Markdown is rendered natively.",
         );
       }
-      const message = buildMessage(args, ops);
-
       try {
+        const message = buildMessage(args, ops);
         if (args.update_ts) {
           await ops.updateBlocks({ ts: args.update_ts, ...message });
           return {
             output: [
-              { type: "text" as const, text: `Updated the message (ts: ${args.update_ts}).` },
+              {
+                type: "text" as const,
+                text: `Updated the message (ts: ${disclosePrivateReply(args.update_ts, false)}).`,
+              },
             ],
             details: undefined,
           };
@@ -170,7 +188,7 @@ export function createSlackBlockKitTool(): {
           output: [
             {
               type: "text" as const,
-              text: `Posted the message (ts: ${ts}). A click arrives as a "[Slack action] <id>: <value>" message; pass ts back as update_ts to replace this message.`,
+              text: `Posted the message (ts: ${disclosePrivateReply(ts, false)}). A click arrives as a "[Slack action] <id>: <value>" message; pass ts back as update_ts to replace this message.`,
             },
           ],
           details: undefined,

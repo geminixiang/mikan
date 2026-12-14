@@ -105,11 +105,11 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
   steps={[
     {
       title: "Install",
-      body: "One npm install, supervised by PM2 so it restarts on failure and starts on boot.",
+      body: "Use the version in the quickstart and check your container engine.",
     },
     {
       title: "Connect",
-      body: "Set a bot token per platform in mikan.env — run as many platforms at once as you like.",
+      body: "Have your chat token and model key ready before starting setup.",
     },
     {
       title: "Talk to it",
@@ -118,10 +118,10 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
   ]}
   terminalTitle="~/.mikan"
   lines={[
-    "$ npm i -g @geminixiang/mikan pm2",
+    "$ mikan --version",
     "$ mikan onboard",
-    "$ pm2 start ~/.mikan/ecosystem.config.cjs",
-    "  mikan online — Slack, Telegram, Discord, GitHub",
+    "$ mikan --env-file ~/.mikan/mikan.env --sandbox=oci",
+    "  Workspace write/read check passed",
   ]}
 />
 

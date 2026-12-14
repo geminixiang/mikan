@@ -82,6 +82,14 @@ export interface SessionInspection {
 
 export interface TaskFence {
   readonly personalTools?: readonly ToolRegistration[];
+  openOwnerMcp?(): Promise<
+    | {
+        tools: readonly ToolRegistration[];
+        instructions?: string;
+        close(): Promise<void>;
+      }
+    | undefined
+  >;
   readonly workId: string;
   readonly instance: string;
   readonly conversation: number;

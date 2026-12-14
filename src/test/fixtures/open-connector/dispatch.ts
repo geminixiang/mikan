@@ -1,4 +1,3 @@
-import { publicStorySchemas } from "../../../vault/public-story-schemas.js";
 import { createHash } from "node:crypto";
 import { bindOwnedFiles } from "../../../infrastructure/owned-files.js";
 import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
@@ -49,6 +48,10 @@ interface Call {
 }
 
 interface Policy {
+  scope?: string;
+  allowConnect?: boolean;
+  allowedProxies?: string[];
+  allowedTriggers?: string[];
   name: string;
   allowedConnections?: string[];
   allowedActions?: string[];
@@ -71,7 +74,12 @@ export function openConnectorFixture(
   const replies: Response[] = [];
   let count = 0;
   const accounts = [ownerA, ownerB];
-  const settings: { independentAuth: boolean; output?: unknown } = { independentAuth };
+  const settings: {
+    independentAuth: boolean;
+    output?: unknown;
+    scopeOf?(id: string): string | undefined;
+    apps?(scope: string): unknown[];
+  } = { independentAuth };
   const tokens = new Map<string, Policy & { id: string }>();
   const dispatches: string[] = [];
   const mint = (policy: Policy) => {
@@ -100,6 +108,30 @@ export function openConnectorFixture(
       bearer === (credentials?.admin ?? adminToken)
     )
       return Response.json({ success: true, data: [], meta: {} });
+    if (request.method === "GET" && /^\/v1\/providers\/[^/]+\/setup$/.test(pathname)) {
+      if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
+      const service = pathname.split("/")[3];
+      if (!service || service === "not-a-service") return new Response(null, { status: 404 });
+      return Response.json({
+        success: true,
+        data: {
+          service,
+          auth: [
+            {
+              type: ["openai", "anthropic", "openrouter", "gemini", "vercel"].includes(service)
+                ? "api_key"
+                : "oauth2",
+            },
+          ],
+        },
+      });
+    }
+    if (pathname === "/v1/apps") {
+      const policy = tokens.get(hash(bearer));
+      if (!policy?.scope || !policy.blockedActions?.includes("*") || policy.allowConnect !== false)
+        return new Response(null, { status: 403 });
+      return Response.json({ success: true, data: settings.apps?.(policy.scope) ?? [] });
+    }
     if (pathname.startsWith("/v1/actions/")) {
       const id = pathname.slice("/v1/actions/".length),
         policy = tokens.get(hash(bearer));
@@ -110,7 +142,9 @@ export function openConnectorFixture(
           ? "sentry-integration-metadata.json"
           : id === "github.get_repository"
             ? "github-repo-metadata.json"
-            : undefined;
+            : id === "github.get_current_user"
+              ? "github-self-metadata.json"
+              : undefined;
       if (!file) return new Response(null, { status: 404 });
       return Response.json({
         success: true,
@@ -121,21 +155,6 @@ export function openConnectorFixture(
       return new Response(null, { status: settings.independentAuth || tokens.size ? 401 : 200 });
     if (pathname.startsWith("/api/")) {
       if (bearer !== (credentials?.admin ?? adminToken)) return new Response(null, { status: 401 });
-      if (pathname === "/api/providers/hackernews")
-        return Response.json({
-          service: "hackernews",
-          authTypes: ["no_auth"],
-          actions: [
-            {
-              ...publicStorySchemas,
-              id: "hackernews.get_top_stories",
-              service: "hackernews",
-              operationType: "read",
-              requiredScopes: [],
-              providerPermissions: [],
-            },
-          ],
-        });
       if (pathname === "/api/connections" && request.method === "GET") return Response.json([]);
       if (pathname === "/api/runtime-tokens" && request.method === "POST") {
         return Response.json(mint((await request.json()) as Policy), { status: 201 });
@@ -158,11 +177,40 @@ export function openConnectorFixture(
       return new Response(null, { status: 401 });
     const rpc = (await request.json()) as Call;
     if (policy && rpc.method === "tools/call" && replies.length) return replies.shift()!;
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (rpc.method === "initialize")
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          protocolVersion: "2025-03-26",
+          capabilities: { tools: {} },
+          serverInfo: { name: "fixture", version: "1" },
+        },
+      });
     if (rpc.method === "tools/list")
       return Response.json({
         jsonrpc: "2.0",
         id: rpc.id,
-        result: { tools: [{ name: "execute_action" }, { name: "search_actions" }] },
+        result: {
+          tools: [
+            {
+              name: "execute_action",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  actionId: { type: "string" },
+                  connectionName: { type: "string" },
+                  input: { type: "object" },
+                },
+              },
+            },
+            {
+              name: "search_actions",
+              inputSchema: { type: "object", properties: { query: { type: "string" } } },
+            },
+          ],
+        },
       });
     const { actionId, connectionName, input } = rpc.params.arguments;
     const payload = (structuredContent: unknown) =>
@@ -188,28 +236,14 @@ export function openConnectorFixture(
       });
     }
     const deny = (code: string) => payload({ ok: false, error: { code } });
-    if (
-      actionId === "hackernews.get_top_stories" &&
-      rpc.params.name === "execute_action" &&
-      connectionName === "default" &&
-      policy?.allowedActions?.includes(actionId) &&
-      policy.allowedConnections?.includes("hackernews:default")
-    )
-      return payload({
-        ok: true,
-        connection: {
-          service: "hackernews",
-          id: "hackernews:default",
-          connectionName: "default",
-          default: true,
-          authType: "no_auth",
-          profile: { accountId: "hackernews:public", grantedScopes: [] },
-        },
-        data: { story_ids: [123, 456], count: 2 },
-      });
     if (rpc.method !== "tools/call") return deny("unsupported_fixture_request");
     if (
-      !["example.read", "example.write", "sentry.list_organization_integrations"].includes(actionId)
+      ![
+        "example.read",
+        "example.write",
+        "github.get_current_user",
+        "sentry.list_organization_integrations",
+      ].includes(actionId)
     )
       return deny("unknown_action");
     if (policy?.blockedActions?.some((pattern) => matches(pattern, actionId)))
@@ -220,7 +254,11 @@ export function openConnectorFixture(
     ) {
       return deny("action_not_allowed");
     }
-    const connection = accounts.find((account) => account.alias === (connectionName ?? "default"));
+    const connection = accounts.find(
+      (account) =>
+        (account.alias === (connectionName ?? "default") || account.id === connectionName) &&
+        (!settings.scopeOf || settings.scopeOf(account.id) === policy?.scope),
+    );
     if (
       policy?.allowedConnections?.length &&
       !policy.allowedConnections.includes(connection?.id ?? "")
@@ -231,6 +269,33 @@ export function openConnectorFixture(
     if (rpc.params.name === "get_action_guide") return payload({ ok: true, data: { actionId } });
     if (rpc.params.name !== "execute_action") return deny("unsupported_fixture_tool");
     dispatches.push(connection.principal);
+    if (actionId === "github.get_current_user") {
+      if (
+        !input ||
+        Object.keys(input).length ||
+        !policy?.scope?.startsWith("p2:") ||
+        policy.allowedActions?.length !== 1 ||
+        policy.allowedConnections?.length !== 1 ||
+        policy.allowConnect !== false ||
+        policy.allowedProxies?.length !== 0 ||
+        policy.allowedTriggers?.length !== 0
+      )
+        return deny("invalid_policy");
+      return payload({
+        ok: true,
+        executionId: "self",
+        auditPersisted: true,
+        connection: {
+          id: connection.id,
+          connectionName: connection.alias,
+          authType: "oauth2",
+          service: "github",
+          profile: { accountId: connection.principal },
+          default: false,
+        },
+        data: settings.output ?? { id: 101, login: connection.principal, type: "User" },
+      });
+    }
     return payload({
       ok: true,
       data:

@@ -17,8 +17,8 @@
     "slash_commands": [
       {
         "command": "/pi-login",
-        "description": "Store credentials in your private vault",
-        "usage_hint": "Service to connect, or forget <service> to disconnect",
+        "description": "Manage optional personal accounts in your DM",
+        "usage_hint": "Service to connect, or forget <service> to remove only Mikan’s access",
         "should_escape": false
       },
       {

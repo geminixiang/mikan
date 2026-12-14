@@ -372,9 +372,9 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
       return {
         mounts,
         close,
-        check() {
+        current() {
           check();
-          if (!guards.every((test) => test())) throw new Error("Stale public projection");
+          return guards.every((test) => test());
         },
       };
     } catch (err) {

@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Architecture and change approval
+
+Superseded: maintaining the map and ledger slowed changes; tests at the actual isolation boundaries enforce the behavior.
 
 **Approved by the owner on 2026-12-11 (spec v2).** Seven product blocks and one infrastructure block. A caller may carry an owned value; it may not reconstruct it. No new packages required. Paths cite `b36ac941`; **C** cites the credentials branch at `8ffea48f`.
 

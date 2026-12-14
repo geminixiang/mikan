@@ -29,7 +29,6 @@ async function envelope(reply: Response) {
   return isRecord(json) && json.success === true && isRecord(json.data) ? json.data : undefined;
 }
 
-import { enrollmentAuth } from "./personal-catalog.js";
 const email = (v: unknown): v is string =>
   typeof v === "string" &&
   v.length <= 254 &&
@@ -43,8 +42,7 @@ function verifiedConnection(data: unknown, service: string, ownerScope: string) 
     typeof data.providerAccountId !== "string" ||
     !data.providerAccountId.trim() ||
     data.status !== "active" ||
-    !enrollmentAuth(service) ||
-    data.authType !== enrollmentAuth(service) ||
+    data.authType !== "oauth2" ||
     data.marketplace !== undefined ||
     typeof data.alias !== "string" ||
     !data.alias ||
@@ -137,7 +135,6 @@ function bindStart({
   return async function start() {
     if (
       arguments.length ||
-      enrollmentAuth(service) !== "oauth2" ||
       !safeId(service) ||
       !safeId(nonce) ||
       !current() ||
@@ -151,9 +148,21 @@ function bindStart({
     )
       return;
     try {
-      const d = await envelope(
-        await admin(`/v1/connections/${service}/connect`, "POST", { scope: ownerScope }),
-      );
+      const response = await admin(`/v1/connections/${service}/connect`, "POST", {
+        scope: ownerScope,
+      });
+      if (response.status === 400) {
+        const failure: unknown = await response.json();
+        if (
+          current() &&
+          isRecord(failure) &&
+          failure.success === false &&
+          failure.errorCode === "oauth_client_config_required"
+        )
+          return { missingOAuthClient: true as const };
+        return;
+      }
+      const d = await envelope(response);
       if (
         !d ||
         d.status !== "initiated" ||

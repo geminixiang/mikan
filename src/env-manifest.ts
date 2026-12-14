@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
   unlinkSync,
@@ -14,6 +15,20 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "./unknown-values.js";
+
+export function loadMikanEnv(file: string, env: NodeJS.ProcessEnv = process.env): void {
+  for (const line of readFileSync(file, "utf8").split("\n").toReversed()) {
+    const trimmed = line.trim();
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0 || trimmed.startsWith("#")) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1).trim();
+    const quoted =
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"));
+    env[key] ??= quoted ? value.slice(1, -1) : value;
+  }
+}
 
 export function readEnv(name: string): string | undefined {
   const raw = process.env[name]?.trim();
@@ -132,21 +147,16 @@ export const ENV_MANIFEST: readonly EnvGroup[] = [
     key: "openconnector",
     title: "OpenConnector",
     kind: "feature",
-    doc: "Default open-connector MCP server and the admin token that mints per-conversation runtime tokens",
+    doc: "Optional personal accounts in DMs. Leave both variables unset to run without OpenConnector.",
     vars: [
       {
         name: "OPENCONNECTOR_ENDPOINT",
-        doc: "Default MCP endpoint used when a conversation does not declare open-connector",
-      },
-      {
-        name: "OPENCONNECTOR_PREFLIGHT_FD",
-        deploy: false,
-        doc: "Inherited one-shot launcher pipe containing this boot’s independently verified issuer observation",
+        doc: "OpenConnector MCP endpoint (https://oc.example.com/mcp); set LINK_URL for login links",
       },
       {
         name: "OPENCONNECTOR_ADMIN_TOKEN",
         secret: true,
-        doc: "Host-only admin token used to mint one runtime token per conversation for the default server",
+        doc: "Host-only admin token for personal OpenConnector access",
       },
     ],
   },

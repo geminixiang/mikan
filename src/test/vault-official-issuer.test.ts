@@ -1,6 +1,15 @@
-import { expect, test } from "vitest";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect, onTestFinished, test } from "vitest";
 import { randomBytes } from "node:crypto";
-import { bindOpenConnector, prepareOpenConnector } from "../vault/connector-binding/transport.js";
+import { mountPersonalVault } from "../vault/personal-kernel.js";
+import { issueTestLink } from "./fixtures/host-links.js";
+import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
+import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
+import { connectOwnerMcp } from "../harness/mcp.js";
+import { runTestTool } from "./tool-api.js";
+import { bindOwnerMcp, prepareOpenConnector } from "../vault/connector-binding/transport.js";
 import { fixtureJournalFiles } from "./fixtures/open-connector/dispatch.js";
 import { officialIssuer } from "./fixtures/open-connector/official.js";
 import { upstreamWitness } from "./fixtures/open-connector/upstream-witness.js";
@@ -45,32 +54,8 @@ test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
       if (mode === "runtime_token") await expect(prepareOpenConnector(config)).rejects.toThrow();
       else {
         const deployment = await prepareOpenConnector(config);
-        const bind = () =>
-          bindOpenConnector({
-            deployment,
-            currentGrant: () => ({
-              ownerScope: "p2:" + "a".repeat(64),
-              version: "mode-control",
-              connectionIds: ["fixture"],
-              actions: [
-                {
-                  id: "sentry.list_organization_integrations",
-                  connectionId: "fixture",
-                  connectionName: "fixture",
-                },
-              ],
-            }),
-          });
-        if (mode === "oauth") await expect(bind()).rejects.toThrow();
-        else {
-          const handle = await bind();
-          expect(handle).toBeDefined();
-          await handle!.revoke();
-        }
-        expect([...paths]).toContain("/v1/actions");
-        expect(
-          [...paths].some((p) => p.startsWith("/v1/git/github/") && p.endsWith("/info/refs")),
-        ).toBe(true);
+        await expect(deployment.enrollment("github")).resolves.toContain("oauth2");
+        expect([...paths]).toEqual(["/mcp"]);
       }
       const create = await oc.request("/api/runtime-tokens", "POST", {
         name: "fixture-mode-control",
@@ -87,6 +72,70 @@ test.skipIf(!binary).each(["runtime_token", "oauth", "mixed"] as const)(
       expect(check.status).toBe(mode === "oauth" ? 401 : 200);
       await check.body?.cancel();
       expect((await oc.request("/api/runtime-tokens/" + record.id, "DELETE")).ok).toBe(true);
+    } finally {
+      await oc.close();
+    }
+  },
+);
+test.skipIf(!binary)(
+  "official mixed issuer registers first DM login and serves the issued page",
+  async () => {
+    const oc = await officialIssuer(binary!);
+    try {
+      const stateDir = mkdtempSync(join(realpathSync(tmpdir()), "mikan-login-"));
+      onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
+      const receipt = await privateReceiptFixture(stateDir);
+      const calls: string[] = [];
+      const vault = await mountPersonalVault({
+        ...oc,
+        ...receipt.enrollment,
+        fetch: async (input, init) => {
+          const req = new Request(input, init);
+          expect(new URL(req.url).origin === oc.origin && req.redirect === "error").toBe(true);
+          const path = new URL(req.url).pathname;
+          const operator = req.headers.get("authorization") === `Bearer ${oc.adminToken}`;
+          if (path === "/mcp" || path === "/v1/apps") expect(operator).toBe(false);
+          calls.push(`${req.method} ${path} ${operator ? "operator" : "other"}`);
+          return fetch(req);
+        },
+        stateDir,
+        journalFiles: fixtureJournalFiles(stateDir),
+        pageOrigin: "https://mikan.example.com",
+        clock: Date.now,
+        signingKey: randomBytes(32),
+        issueLinkToken: issueTestLink,
+        connectNotices: enrollmentNoticeDelivery([]),
+      });
+      try {
+        calls.length = 0;
+        const empty = await receipt.loginSlash("one", "");
+        expect(empty).toContain("No local OAuth services are configured");
+        expect(empty).toContain("/pi-login forget <service>");
+        const configured = await oc.request("/api/oauth/configs/github", "PUT", {
+          clientId: "fixture",
+          clientSecret: randomBytes(32).toString("hex"),
+          redirectUri: oc.origin + "/oauth/callback",
+          requestedScopes: ["read:user"],
+        });
+        expect(configured.ok).toBe(true);
+        const usage = await receipt.loginSlash("one", "");
+        expect(usage?.split("\n")[0]).toBe("Configured local OAuth services: github");
+        expect(usage).not.toMatch(/https?:|fixture/);
+        expect(calls).toEqual(Array(2).fill("GET /api/oauth/configs operator"));
+        calls.length = 0;
+        const link = await receipt.loginSlash("one", "github");
+        expect(link?.startsWith("https://mikan.example.com/enroll/")).toBe(true);
+        expect(receipt.messages.at(-1)?.channel).toBe("DM-one");
+        const page = await vault.handlePage(new Request(link!));
+        expect(page.status).toBe(200);
+        expect(await page.text()).toContain("Connect my account");
+        expect(calls).toEqual([
+          "GET /v1/providers/github/setup operator",
+          "POST /v1/connections/github/connect operator",
+        ]);
+      } finally {
+        await vault.close();
+      }
     } finally {
       await oc.close();
     }
@@ -127,48 +176,116 @@ test.skipIf(!binary || !ip)(
         const a = await connect("A", scopeA),
           a2 = await connect("A2", scopeA),
           b = await connect("B", scopeB);
-        const stored = (r: typeof a) => ({
-          id: r.id,
-          alias: r.alias,
-          scope: r.scope!,
-          principal: r.providerAccountId,
-          service,
-        });
-        const retired = await connect("retired", scopeA);
-        const signed = [a, a2, b, retired].map(stored);
+        const unlinked = await connect("unlinked", scopeA);
+        let runtimeToken = "";
         const config = {
           ...oc,
+          fetch: async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/apps" || path === "/mcp")
+              expect(
+                new Headers(init?.headers).get("authorization") === `Bearer ${oc.adminToken}`,
+              ).toBe(false);
+            const reply = await fetch(input, init);
+            if (path === "/api/runtime-tokens" && init?.method === "POST")
+              runtimeToken = ((await reply.clone().json()) as { token: string }).token;
+            return reply;
+          },
           journalFiles: fixtureJournalFiles(),
-          ownsStoredConnection: (r: ReturnType<typeof stored>) =>
-            signed.some(
-              (s) =>
-                s.id === r.id &&
-                s.alias === r.alias &&
-                s.scope === r.scope &&
-                s.service === r.service &&
-                s.principal === r.principal,
-            ),
         };
         const deployment = await prepareOpenConnector(config);
-        await deployment.retire(stored(retired));
-        await prepareOpenConnector(config);
-        expect((await oc.request("/v1/connections/by-id/" + retired.id)).status).toBe(404);
-        expect((await oc.request("/v1/connections/by-id/" + b.id)).ok).toBe(true);
-        const grant = {
-          ownerScope: scopeA,
-          version: "a",
-          connectionIds: [a.id],
-          actions: [{ id: read, connectionId: a.id, connectionName: a.alias }],
-        };
-        const bound = await bindOpenConnector({ deployment, currentGrant: () => grant });
-        expect(bound).toBeDefined();
+        for (const [scope, accounts, foreign] of [
+          [scopeA, [a, a2], b],
+          [scopeB, [b], a],
+        ] as const) {
+          const lease = await bindOwnerMcp(
+            deployment,
+            scope,
+            () => true,
+            new AbortController().signal,
+            (apps) => {
+              const ids = apps.map((app) => app.id);
+              expect(ids).not.toContain(foreign.id);
+              return ids.filter((id) => accounts.some((account) => id === account.id));
+            },
+          );
+          const client = await connectOwnerMcp(lease!);
+          try {
+            const discovery = client.tools.find((t) => t.name === "mcp__owner__search_actions")!;
+            const found = await runTestTool(discovery, {
+              label: "Find custom tools",
+              service,
+              query: other,
+            });
+            expect(JSON.stringify(found.content).includes(other)).toBe(true);
+            const tool = client.tools.find((t) => t.name === "mcp__owner__execute_action")!;
+            const invoke = (actionId: string, connectionName: string) =>
+              runTestTool(tool, { label: "Invoke", actionId, connectionName, input: {} });
+            await Promise.all(accounts.map((c) => invoke(other, c.alias)));
+            const proxy = await oc.request(
+              "/v1/proxy/github",
+              "POST",
+              { endpoint: "/user", method: "GET" },
+              runtimeToken,
+            );
+            expect(proxy.status).toBe(403);
+            expect(await proxy.json()).toMatchObject({ errorCode: "proxy_not_allowed" });
+            expect(
+              (await oc.request("/api/runtime-tokens", "GET", undefined, runtimeToken)).status,
+            ).toBe(401);
+            const setup = await oc.request(
+              "/v1/providers/github/setup",
+              "GET",
+              undefined,
+              runtimeToken,
+            );
+            expect(setup.status).toBe(401);
+            await setup.body?.cancel();
+            const enrollment = await oc.request(
+              `/v1/connections/${service}/connect/custom-credential`,
+              "POST",
+              { values: { "X-Fixture": witness.credential("unused") } },
+              runtimeToken,
+            );
+            expect(enrollment.status).toBe(401);
+            const trigger = await oc.request(
+              "/v1/providers/github/triggers/github.on_repo_event/execute",
+              "POST",
+              { operation: "read", config: {}, checkpoint: null },
+              runtimeToken,
+            );
+            expect(trigger.status).toBe(403);
+            await runTestTool(tool, {
+              label: "Foreign scope is not authority",
+              actionId: other,
+              connectionName: foreign.alias,
+              scope: foreign.scope,
+              input: { scope: foreign.scope },
+            });
+            await invoke(other, foreign.id);
+            await invoke(other, unlinked.id);
+            await invoke(other, unlinked.alias);
+            expect(witness.calls.splice(0).toSorted()).toEqual(
+              scope === scopeA ? ["A2:other", "A:other"] : ["B:other"],
+            );
+          } finally {
+            await client.close();
+          }
+          expect(
+            (
+              await oc.request(
+                "/mcp",
+                "POST",
+                { jsonrpc: "2.0", id: 10, method: "tools/list" },
+                runtimeToken,
+              )
+            ).status,
+          ).toBe(401);
+        }
         const legacy = await connect("legacy");
-        await expect(bound!.execute(read, {})).rejects.toThrow();
-        expect(witness.calls).toEqual([]);
-        await bound!.revoke();
         await expect(
           prepareOpenConnector({ ...oc, journalFiles: fixtureJournalFiles() }),
-        ).rejects.toThrow("stored connections");
+        ).resolves.toBeDefined();
         async function mint(scope: string | undefined, ids: string[]) {
           const r = await oc.request("/api/runtime-tokens", "POST", {
             name: "fixture-token",
@@ -230,7 +347,7 @@ test.skipIf(!binary || !ip)(
   60000,
 );
 test.skipIf(!binary)(
-  "official issuer: virtual defaults pass; one leftover token closes readiness",
+  "official issuer: virtual defaults pass; unrelated runtime tokens remain live",
   async () => {
     const oc = await officialIssuer(binary!);
     const config = { ...oc, journalFiles: fixtureJournalFiles() };
@@ -255,7 +372,7 @@ test.skipIf(!binary)(
       const created = await oc.request("/api/runtime-tokens", "POST", policy);
       expect(created.status).toBe(200);
       const { record, token } = (await created.json()) as { record: { id: string }; token: string };
-      await expect(prepareOpenConnector(config)).rejects.toThrow("zero stored runtime tokens");
+      await expect(prepareOpenConnector(config)).resolves.toBeDefined();
       expect((await oc.request("/api/runtime-tokens", "GET", undefined, token)).status).toBe(401);
       expect((await oc.request("/api/runtime-tokens/" + record.id, "DELETE")).ok).toBe(true);
       await prepareOpenConnector(config);

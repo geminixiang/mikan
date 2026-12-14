@@ -28,7 +28,7 @@ function toolResultContentText(result: unknown): string | undefined {
   return textParts.length > 0 ? textParts.join("\n") : undefined;
 }
 
-export function toolResultText(result: unknown): string {
+function toolResultText(result: unknown): string {
   if (typeof result === "string") return result;
   return toolResultContentText(result) ?? JSON.stringify(result);
 }

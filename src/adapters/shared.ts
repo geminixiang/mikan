@@ -4,7 +4,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type { BindNoticeTarget, MessagingEventHandler } from "../runtime/types.js";
-import type { OfficeAddress } from "../office/types.js";
+import type { OfficeAddress, PlatformName } from "../office/types.js";
 import { sameOffice } from "../office/index.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import * as log from "../log.js";
@@ -17,7 +17,6 @@ import type {
   NativeEvent,
   QueueAdmission,
 } from "./types.js";
-import { errorMessage } from "../unknown-values.js";
 
 export function createChatResponseErrorReporter(
   resolve: () => Omit<ChatResponseErrorContext, "operation" | "extra">,
@@ -68,7 +67,7 @@ export class MessagingIntakeTracker {
   private accepting = true;
   private active = new Set<Promise<void>>();
 
-  constructor(private readonly name: string) {}
+  constructor(private readonly name: Capitalize<PlatformName>) {}
 
   run(work: () => Promise<void> | void): Promise<void> {
     if (!this.accepting) return Promise.resolve();
@@ -78,8 +77,8 @@ export class MessagingIntakeTracker {
     } catch (error) {
       result = Promise.reject(error);
     }
-    const task = Promise.resolve(result).catch((error) => {
-      log.logWarning(`${this.name} intake error`, errorMessage(error));
+    const task = Promise.resolve(result).catch(() => {
+      log.logWarning(`${this.name} intake failed`);
     });
     this.active.add(task);
     return task.finally(() => this.active.delete(task));
@@ -136,8 +135,8 @@ export class MessagingEventQueue {
     const work = this.queue.shift()!;
     try {
       await work();
-    } catch (err) {
-      log.logWarning(`${this.name ? this.name + " " : ""}queue error`, errorMessage(err));
+    } catch {
+      log.logWarning(`${this.name ? this.name + " " : ""}queue error`);
     }
     this.processing = false;
     if (this.queue.length > 0) {
@@ -228,9 +227,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions): Pr
       }
 
       const delay = baseDelayMs * Math.pow(2, attempt);
-      log.logWarning(
-        `Retrying after error in ${delay}ms (attempt ${attempt + 1}/${maxAttempts}): ${lastError.message}`,
-      );
+      log.logWarning(`Retrying after error in ${delay}ms (attempt ${attempt + 1}/${maxAttempts})`);
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }

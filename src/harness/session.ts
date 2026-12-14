@@ -53,6 +53,8 @@ import type {
 
 import * as log from "../log.js";
 import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
+import { isRecord } from "../unknown-values.js";
+import { withoutLabel } from "./tools/host-fn-tool.js";
 import { mcpServerNamespace } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
@@ -119,6 +121,30 @@ function followFrom(view: ConversationView): FollowedView {
 
 function liveState(view: ConversationView): LiveState {
   return (view.docs["pi.live"] ?? {}) as LiveState;
+}
+
+function ownerCallIdentity(name: string, args: unknown) {
+  return JSON.stringify([name, withoutLabel(args)], (_key, value: unknown) =>
+    isRecord(value)
+      ? Object.fromEntries(
+          Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : value,
+  );
+}
+
+function ownerDispatchConfirmed(
+  tool: string,
+  result: Awaited<ReturnType<ToolRegistration["execute"]>>,
+) {
+  if ("kind" in result || result.isError) return false;
+  if (tool !== "mcp__owner__execute_action") return true;
+  const envelope = result.structuredOutput;
+  return (
+    isRecord(envelope) &&
+    isRecord(envelope.structuredContent) &&
+    envelope.structuredContent.ok === true
+  );
 }
 
 export class MikanAgentSession {
@@ -236,7 +262,7 @@ export class MikanAgentSession {
     return { compacted: true, tokensBefore, tokensAfter: await contextTokens(conversation) };
   }
 
-  private async run(text: string, options?: RunOptions): Promise<void> {
+  private beginRun(options?: RunOptions): void {
     if (this.runActive) throw new Error("Agent is already processing a prompt");
     this.runActive = true;
     this.runAborted = false;
@@ -257,9 +283,14 @@ export class MikanAgentSession {
       toolCallCounts: {},
       startedAt: Date.now(),
     };
+  }
+
+  private async run(text: string, options?: RunOptions): Promise<void> {
+    this.beginRun(options);
     let runFailure: { error: unknown } | undefined;
     let watch: ConversationWatch | undefined;
     let acceptingTools = true;
+    let retireOwner: (() => Promise<void>) | undefined;
     let status: SessionRunStatus = "completed";
     try {
       if (!(await this.checkCallBudget())) return;
@@ -274,7 +305,11 @@ export class MikanAgentSession {
       if (this.runAborted) return;
       const tools = options?.tools ?? this.options.tools;
       const fence = options?.taskFence;
-      const bind = (tool: ToolRegistration, claim: typeof fence): ToolRegistration => ({
+      const bind = (
+        tool: ToolRegistration,
+        claim: typeof fence,
+        ownerMcp = false,
+      ): ToolRegistration => ({
         ...tool,
         execute: async (...args: Parameters<typeof tool.execute>) => {
           const current = () => acceptingTools && !this.runAborted;
@@ -288,14 +323,21 @@ export class MikanAgentSession {
             !current()
           )
             throw new Error("Tool invocation is not owned by current work");
+          if (!ownerMcp) {
+            const result = await tool.execute(...args);
+            if (!claim.current() || !current())
+              throw new Error("Work retired during tool dispatch");
+            return result;
+          }
           const digest = createHash("sha256")
-            .update(JSON.stringify([tool.name, args[0]]))
+            .update(ownerCallIdentity(tool.name, args[0]))
             .digest("hex");
           if (claim.claim(api.taskId, digest) !== "claimed")
             throw new Error(
               "Prior tool dispatch cannot safely be repeated; reconcile its outcome before retrying",
             );
           const result = await tool.execute(...args);
+          if (!ownerDispatchConfirmed(tool.name, result)) return result;
           if (!claim.acknowledge(api.taskId, digest))
             throw new Error("Work retired during tool dispatch");
           return result;
@@ -303,7 +345,10 @@ export class MikanAgentSession {
       });
       const bound = tools.map((tool) => bind(tool, fence));
       for (const tool of fence?.personalTools ?? []) bound.push(bind(tool, undefined));
-      await this.installRunTools(attached, bound);
+      const owner = await this.ownerServer(options, bound);
+      retireOwner = owner?.close;
+      if (owner) bound.push(...owner.tools.map((tool) => bind(tool, fence, true)));
+      await this.installRunTools(attached, bound, owner);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);
@@ -322,8 +367,32 @@ export class MikanAgentSession {
     } finally {
       acceptingTools = false;
       if (status !== "failed" && this.runAborted) status = "aborted";
-      await this.cleanupRun(runFailure, watch, status);
+      try {
+        await retireOwner?.();
+      } finally {
+        await this.cleanupRun(runFailure, watch, status);
+      }
     }
+  }
+
+  private async ownerServer(options: RunOptions | undefined, bound: ToolRegistration[]) {
+    const fence = options?.taskFence;
+    if (
+      !fence?.openOwnerMcp ||
+      !fence.current() ||
+      (options?.requestId !== fence.workId && !(options?.continueInterrupted && fence.resume))
+    )
+      return;
+    const owner = await fence.openOwnerMcp();
+    if (!owner) return;
+    if (
+      bound.some((t) => t.name.startsWith("mcp__owner__")) ||
+      this.sessionStore.mcpServers().some((s) => s.name === "owner")
+    ) {
+      await owner.close();
+      throw Error("Conflicting owner MCP registration");
+    }
+    return owner;
   }
 
   private async continueRun(pin?: object): Promise<SessionRunStatus> {
@@ -484,8 +553,11 @@ export class MikanAgentSession {
   private async installRunTools(
     attached: AttachedSessionHarness,
     registered: ToolRegistration[],
+    owner?: { instructions?: string },
   ): Promise<void> {
-    const servers = this.sessionStore.mcpServers();
+    const servers = this.sessionStore
+      .mcpServers()
+      .concat(owner ? [{ name: "owner", instructions: owner.instructions }] : []);
     const { conversation, registry, extensionName } = attached;
     const own = (id: ConversationId) => id === conversation.id;
     const serverExtensions = servers.map((server) => {

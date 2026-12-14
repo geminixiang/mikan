@@ -38,10 +38,10 @@ export function parseSandboxArg(value: string): SandboxConfig {
 export async function validateSandbox(config: SandboxConfig): Promise<void> {
   const engine = containerEngine();
   try {
-    await execSimple(engine, ["--version"]);
+    await execSimple(engine, ["info"]);
   } catch {
     throw new SandboxError(
-      `Error: no container engine found; install nerdctl, Podman, or Docker (tried '${engine}')`,
+      `Cannot reach the container engine. Run '${engine} info' as the user running mikan. Install or start Docker, Podman or nerdctl and check socket permissions.`,
     );
   }
   console.log(`  OCI sandbox enabled. Image: ${config.image} (engine: ${engine})`);

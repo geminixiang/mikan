@@ -7,6 +7,7 @@ import { cliCommand, nonEmptyValue, stateDirPath } from "./arg-grammar.js";
 const SUBCOMMANDS = ["doctor", "office", "env", "slack"] as const;
 
 interface BootOptions {
+  envFile?: string;
   sandbox?: string;
   help?: boolean;
   version?: boolean;
@@ -19,6 +20,11 @@ function bootCommand() {
     .helpOption(false)
     .argument("[working-directory...]", "Workspace directory (default: ~/.mikan/workspace)")
     .option("--sandbox <spec>", "oci | oci:<image[:tag]> (default: oci)", nonEmptyValue)
+    .option(
+      "--env-file <path>",
+      "Load saved credentials at startup (existing environment wins)",
+      nonEmptyValue,
+    )
     .option("--onboard", "Interactive first-run setup (also: mikan onboard)")
     .option("-v, --version", "Print version")
     .option("-V", "Print version")
@@ -39,6 +45,7 @@ export function resolveBoot(args: string[] = process.argv.slice(2)): BootPlan {
   return {
     mode: bootMode({ ...options, version: options.version || options.V }, onboardFirst),
     stateDir,
+    envFile: options.envFile,
     workingDir: workingDirArg ? resolve(workingDirArg) : join(stateDir, "workspace"),
     workingDirExplicit: workingDirArg !== undefined,
     sandbox: parseSandboxArg(sandboxArg ?? PUBLISHED_SANDBOX_SPEC),
@@ -72,7 +79,7 @@ export function helpText(): string {
     bootCommand().helpInformation() +
     `
 Commands:
-  mikan doctor               Show the last issuer verification and blocked offices.
+  mikan doctor               Show blocked offices from the local run journal.
   mikan office list          List office keys with their platform and conversation id.
   mikan env                  Show environment-variable inventory.
   mikan slack token          Store a Slack configuration token; mikan then keeps the Slack app configured.

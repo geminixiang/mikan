@@ -104,14 +104,18 @@ describe("ActorExecutionResolver", () => {
   test("engine job create uses the captured Office plan and refuses reuse after foreground exit", async () => {
     createGlobalSettingsFile(settingsStore(stateDir));
     const id = "b".repeat(64);
-    const calls: string[][] = [];
+    const calls: string[][] = [],
+      engines: string[] = [];
+    let selected = "original-engine";
     const manager = new DockerContainerManager("fixture", {
-      engine: "docker",
-      execFileImpl: async (_, args) => {
+      execFileImpl: async (engine, args) => {
+        engines.push(engine);
         calls.push(args);
+        if (args[0] === "create") selected = "replacement-engine";
         return { stdout: args[0] === "create" ? id : args[0] === "wait" ? "0" : "" };
       },
     });
+    vi.spyOn(manager, "engine", "get").mockImplementation(() => selected);
     const work = {};
     const complete = vi.fn(() => true);
     const lease = await withAdmittedProjection(
@@ -133,6 +137,7 @@ describe("ActorExecutionResolver", () => {
     expect(create?.slice(-5)).toEqual(["--entrypoint", "sh", "fixture", "-c", "printf ok"]);
     await expect(lease.lease.startJob("printf stale")).rejects.toThrow();
     expect(calls.filter((args) => args[0] === "create")).toHaveLength(1);
+    expect(new Set(engines)).toEqual(new Set(["original-engine"]));
   });
 
   test("a legacy full override never escalates to a workspace-root mount", async () => {

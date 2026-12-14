@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseStandardMcpServers, splitCredentialedMcpServers } from "../harness/mcp.js";
+import { splitCredentialedMcpServers } from "../harness/mcp.js";
 import type { McpServerConfig } from "../harness/types.js";
 
 const split = (entry: McpServerConfig) => splitCredentialedMcpServers({ server: entry });
@@ -83,57 +83,5 @@ describe("obvious token shapes in arguments and URL paths make an entry inert", 
     ["a short identifier in the path", { url: "https://mcp.example.com/orgs/acme/mcp" }],
   ])("%s still connects", (_case, entry) => {
     expect(split(entry)).toEqual({ connected: { server: entry }, inert: [] });
-  });
-});
-
-describe("an imported declaration is judged before anything is dropped", () => {
-  test.each<[string, Record<string, unknown>]>([
-    ["an auth field", { url: "https://mcp.example.com/mcp", auth: "x" }],
-    ["a Bearer field", { url: "https://mcp.example.com/mcp", Bearer: "x" }],
-    [
-      "nested oauth options",
-      { url: "https://mcp.example.com/mcp", options: { oauth: { id: "x" } } },
-    ],
-    ["case-variant Headers", { url: "https://mcp.example.com/mcp", Headers: { "X-Key": "x" } }],
-    ["case-variant ENV", { command: "server", ENV: { MODE: "x" } }],
-    [
-      "headers nested under another field",
-      { url: "https://mcp.example.com/mcp", transport: { headers: { a: "b" } } },
-    ],
-    ["a secret field", { command: "server", clientSecret: "x" }],
-    ["a password field", { command: "server", password: "x" }],
-    ["a nested private_key", { url: "https://mcp.example.com/mcp", options: { private_key: "x" } }],
-    ["a nested privateKey", { command: "server", config: { tls: { privateKey: "x" } } }],
-    ["a PRIVATE-KEY variant", { command: "server", "PRIVATE-KEY": "x" }],
-    ["a passwd field", { command: "server", passwd: "x" }],
-    ["a cookie field", { url: "https://mcp.example.com/mcp", cookie: "x" }],
-    ["a Session field", { url: "https://mcp.example.com/mcp", Session: "x" }],
-    ["a credentials field", { command: "server", credentials: { a: 1 } }],
-    ["an Authorization field", { url: "https://mcp.example.com/mcp", Authorization: "x" }],
-    ["a bare key field", { url: "https://mcp.example.com/mcp", key: "x" }],
-    ["an escaped key", JSON.parse('{"url":"https://mcp.example.com/mcp","\\u0061uth":"x"}')],
-  ])("%s refuses the whole entry, so nothing is stored or contacted", (_case, entry) => {
-    const parsed = parseStandardMcpServers(JSON.stringify({ mcpServers: { server: entry } }));
-
-    expect(parsed.servers).toBeUndefined();
-    expect(parsed.error).toMatch(/shared credential/);
-  });
-
-  test("an argument token shape refuses the whole entry on import", () => {
-    const parsed = parseStandardMcpServers(
-      JSON.stringify({ mcpServers: { server: npx("server", "ghp_abc123") } }),
-    );
-
-    expect(parsed.error).toMatch(/shared credential/);
-  });
-
-  test("a credential-free declaration imports unchanged", () => {
-    const parsed = parseStandardMcpServers(
-      JSON.stringify({
-        mcpServers: { server: { type: "http", url: "https://mcp.example.com/mcp" } },
-      }),
-    );
-
-    expect(parsed.servers).toEqual({ server: { url: "https://mcp.example.com/mcp" } });
   });
 });

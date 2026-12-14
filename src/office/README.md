@@ -1,7 +1,5 @@
 # src/office
 
-Block: **Office**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `index.ts`: `createOfficeAddress` and `officeKey` for a conversation, `createWorkspace` for the deployment, then `workspace.office(address)` for an `Office` value whose `dir`, `stateDir`, `key`, and `logPath` callers read instead of building paths.

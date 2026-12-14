@@ -34,7 +34,6 @@ export interface GithubComputerOwner {
 }
 interface GithubComputerOptions {
   instance: string;
-  generation: AbortSignal;
   observe(): Promise<string | undefined>;
   owner: GithubComputerOwner;
 }
@@ -47,6 +46,7 @@ const origins = new Set([
 const failure = (status: number, text: string) => ({ status, body: Buffer.from(text) });
 const refused = () => failure(403, "Personal GitHub access is only available in your verified DM.");
 const expired = () => failure(401, "Reconnect GitHub in your DM.");
+const gitDisabled = () => failure(422, "Git push isn't enabled here.");
 const unavailable = () =>
   failure(
     401,
@@ -83,9 +83,9 @@ function route(request: GithubEgressRequest) {
     );
   return git && ((git[1] && method === "GET") || (git[2] && method === "POST")) ? "git" : undefined;
 }
-function computerLifetime({ instance, generation, observe, owner }: GithubComputerOptions) {
+function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
   const retired = new AbortController();
-  const signal = AbortSignal.any([retired.signal, generation, owner.signal]);
+  const signal = AbortSignal.any([retired.signal, owner.signal]);
   const upstreamFence = new AbortController();
   const upstreamSignal = AbortSignal.any([signal, upstreamFence.signal]);
   let denial: typeof unavailable | undefined;
@@ -191,23 +191,19 @@ export function openGithubComputer(options: GithubComputerOptions) {
         if (!(await present())) return refused();
         if (lifetime.denial) return lifetime.denial();
         if (owner.gitSupported === false)
-          return failure(
-            422,
-            service === "git"
-              ? "Git push is not supported on this installation."
-              : "GitHub API forwarding is not supported on this installation. Contact the operator.",
-          );
+          return service === "git"
+            ? gitDisabled()
+            : failure(
+                422,
+                "GitHub API forwarding is not supported on this installation. Contact the operator.",
+              );
         const grant = await owner.grant();
         if (!(await present())) return refused();
         if (upstreamSignal.aborted) return fence(expired);
         if (!grant) return lifetime.hadGrant ? fence(expired) : unavailable();
-        if (signal.aborted || !owner.current()) {
-          close();
-          return refused();
-        }
         if (!watch(grant) || !grant.current()) return fence(expired);
         const forward = grant[service];
-        if (!forward) return failure(422, "Git push is not supported on this installation.");
+        if (!forward) return gitDisabled();
         const reply = await forward({
           method: request.method,
           path: request.path,

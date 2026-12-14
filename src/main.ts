@@ -62,9 +62,9 @@ import { configureHttpDispatcher } from "./harness/http.js";
 import { useJevModels } from "./harness/jev.js";
 import { defaultModelsJsonPath, MikanModels } from "./harness/models.js";
 import { RunEventHub } from "./harness/run-events.js";
-import { readEnv } from "./env-manifest.js";
-import { atomicWritePrivateFile, ensureDirExists } from "./file-guards.js";
-import { doctor, issuerReadinessRecorder, issuerRefusal } from "./cli/doctor.js";
+import { loadMikanEnv, readEnv } from "./env-manifest.js";
+import { ensureDirExists } from "./file-guards.js";
+import { doctor } from "./cli/doctor.js";
 import { packageVersion } from "./package-version.js";
 import { SandboxError } from "./sandbox/utils.js";
 import { validateSandbox } from "./sandbox/registry.js";
@@ -86,11 +86,15 @@ import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "./office/receipt-files.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
 import { configuredGithubEgress } from "./sandbox/github-installation.js";
-import { personalActionKernel, verifiedComputerAdmission } from "./runtime/live-receipts.js";
+import {
+  admittedOwnerWork,
+  admittedWorkTools,
+  verifiedComputerAdmission,
+} from "./runtime/live-receipts.js";
 import { enrollmentNoticeDelivery } from "./runtime/reply-outbox.js";
 import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
-import { launcherObservation, verifyIssuerPin } from "./infrastructure/issuer-pin.js";
+import { connectOwnerMcp } from "./harness/mcp.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
@@ -120,13 +124,22 @@ import {
 } from "./office/index.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
-import { publicReadTools } from "./runtime/public-read.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
+
+import { disclosePrivateReply } from "./harness/tools/secret-redaction.js";
 import { createConversationRuntime, publicFileReceipt } from "./runtime/conversation-runtime.js";
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage } from "./unknown-values.js";
+
+let plan: BootPlan;
+try {
+  plan = resolveBoot();
+  if (plan.mode === "run" && plan.envFile) loadMikanEnv(plan.envFile);
+} catch (error) {
+  handleStartupError(error);
+}
 
 const SLACK_APP_TOKEN = readEnv("SLACK_APP_TOKEN");
 const SLACK_BOT_TOKEN = readEnv("SLACK_BOT_TOKEN");
@@ -134,6 +147,8 @@ const TELEGRAM_BOT_TOKEN = readEnv("TELEGRAM_BOT_TOKEN");
 const DISCORD_BOT_TOKEN = readEnv("DISCORD_BOT_TOKEN");
 const GITHUB_AGENT_TOKEN = readEnv("GITHUB_AGENT_TOKEN");
 const GITHUB_WEBHOOK_SECRET = readEnv("GITHUB_WEBHOOK_SECRET");
+const OPENCONNECTOR_ENDPOINT = readEnv("OPENCONNECTOR_ENDPOINT");
+const OPENCONNECTOR_ADMIN_TOKEN = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
 const LINK_BASE_URL = resolveLinkBaseUrl();
 const LINK_PORT_RAW = readEnv("LINK_PORT");
 const LINK_PORT = LINK_PORT_RAW ? parseInt(LINK_PORT_RAW, 10) : LINK_BASE_URL ? 8181 : undefined;
@@ -304,13 +319,6 @@ function handleStartupError(error: unknown): never {
   }
   console.error(String(error));
   process.exit(1);
-}
-
-let plan: BootPlan;
-try {
-  plan = resolveBoot();
-} catch (error) {
-  handleStartupError(error);
 }
 
 if (plan.mode === "doctor") {
@@ -517,16 +525,32 @@ function githubComputerLeaf(root: string) {
     owned.close();
   }
 }
+function githubEgress() {
+  if (!OPENCONNECTOR_ENDPOINT || !OPENCONNECTOR_ADMIN_TOKEN || !portalBaseUrl()) return;
+  try {
+    return configuredGithubEgress(
+      githubComputerLeaf(join(stateDir, "github-egress")),
+      (projection) => personalVault?.githubOwnerFor(projection),
+    );
+  } catch {
+    log.logWarning(
+      "GitHub sandbox access is unavailable. Check the certificate and key in github-egress.",
+    );
+    return undefined;
+  }
+}
 const provisioner = new DockerContainerManager(sandbox.image, {
   limits: sandboxLimits,
   workspaceRoot: workspace.root,
   networkPool: readEnv("SANDBOX_NETWORK_POOL"),
-  githubEgress: configuredGithubEgress(
-    githubComputerLeaf(join(stateDir, "github-egress")),
-    (projection) => personalVault?.githubOwnerFor(projection),
-  ),
+  githubEgress: githubEgress(),
 });
-void provisioner.prepareImage();
+try {
+  await provisioner.prepareImage();
+  await provisioner.checkWorkspace(workspace.root);
+} catch (error) {
+  handleStartupError(error);
+}
 
 ensureDirExists(workspace.skillsDir);
 try {
@@ -635,12 +659,19 @@ function readNativeEvidence(handle: VerifiedInteraction) {
   return undefined;
 }
 const recoverSchedules = bindScheduleRecovery(workspace, readOfficeSchedules);
+const replyPlanners = new Map<string, (text: string) => string[]>();
 const journal = startTurnJournal(
   join(stateDir, "run-journal.sqlite"),
   officeRecords,
   readNativeEvidence,
   SessionStore.settledAnswer,
   {
+    disclosePrivateReply,
+    planPrivateReply(platform, text, installation) {
+      const planner = replyPlanners.get(JSON.stringify([platform, installation]));
+      if (!planner) throw Error("No bound final presentation planner");
+      return planner(text);
+    },
     connectSchedules: personalScheduleFiles({
       recover: recoverSchedules,
       bind: snapshots.schedulePublications(scheduleDirectory),
@@ -672,24 +703,14 @@ const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
   causeOwner: identity.causeOwner,
   causeOffice: identity.causeOffice,
 });
-const { tool: publicRead, connect: connectPublicReads } =
-  publicReadTools(personalToolInvocations());
-const personalSelections = personalActionKernel(
+const localWorkTools = admittedWorkTools(
   journal,
   personalToolInvocations(),
   provisioner.projectedJobs.bind(provisioner),
-  publicRead,
 );
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
-const recordIssuerReadiness = issuerReadinessRecorder((record) =>
-  atomicWritePrivateFile(join(stateDir, "issuer-readiness.json"), record),
-);
-function reportIssuerStatus(status: "configured" | "verified" | "stopped") {
-  const { persisted, message } = recordIssuerReadiness(status);
-  if (!persisted) log.logWarning(message);
-}
 const PERSONAL_VAULT_POLL_MS = 5_000;
 
 function signingKey(root: string): Uint8Array {
@@ -697,28 +718,26 @@ function signingKey(root: string): Uint8Array {
   if (opened.quarantined) {
     log.logWarning(
       "The personal vault signing key was missing; earlier personal grants were quarantined and are no longer used",
-      `quarantined at ${opened.quarantined}; each person must run /login again`,
+      "each person must run /login again",
     );
   }
   return opened.key;
 }
 
 async function startPersonalVault(): Promise<void> {
-  const endpoint = readEnv("OPENCONNECTOR_ENDPOINT");
-  const adminToken = readEnv("OPENCONNECTOR_ADMIN_TOKEN");
+  if (!OPENCONNECTOR_ENDPOINT && !OPENCONNECTOR_ADMIN_TOKEN) return;
   const pageOrigin = portalBaseUrl();
-  if (!endpoint || !adminToken || !pageOrigin) {
-    log.logWarning(recordIssuerReadiness("configuration").message);
+  if (!OPENCONNECTOR_ENDPOINT || !OPENCONNECTOR_ADMIN_TOKEN || !pageOrigin) {
+    enrollment.unavailable();
+    log.logWarning(
+      "Personal accounts are unavailable. Set OPENCONNECTOR_ENDPOINT, OPENCONNECTOR_ADMIN_TOKEN and LINK_URL, or unset both OpenConnector variables.",
+    );
     return;
   }
   try {
-    reportIssuerStatus("configured");
+    const endpoint = new URL(OPENCONNECTOR_ENDPOINT).href;
     const root = join(realpathSync(stateDir), "personal-vault");
-    const issuerIdentity = verifyIssuerPin(
-      root,
-      endpoint,
-      launcherObservation(readEnv("OPENCONNECTOR_PREFLIGHT_FD")),
-    );
+    mkdirSync(root, { recursive: true, mode: 0o700 });
     personalVaultFiles = bindOwnedFiles(root, [
       {
         ref: "public-mint-intents.json",
@@ -732,31 +751,22 @@ async function startPersonalVault(): Promise<void> {
       },
     ]);
     personalVault = await mountPersonalVault({
-      issuerIdentity,
+      issuerIdentity: endpoint,
       computerAdmission: (projection) => verifiedComputerAdmission(journal, projection),
       issueLinkToken: hostLinks.issue,
       endpoint,
-      adminToken,
+      adminToken: OPENCONNECTOR_ADMIN_TOKEN,
       stateDir: root,
       journalFiles: personalVaultFiles.files,
       publicJournalFiles: personalVaultFiles.files,
-      connectPublicReads,
       signingKey: signingKey(root),
       pageOrigin,
       clock: () => Date.now(),
-      installPrivateSelection: personalSelections.installPrivateSelection,
+      ownerAdmission: (work) => admittedOwnerWork(journal, work),
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
-      readEffectGeneration: personalSelections.readEffectGeneration,
-      claimEffect: personalSelections.claimEffect,
     });
-    reportIssuerStatus("verified");
-    personalVault.fence.addEventListener(
-      "abort",
-      () => log.logWarning(recordIssuerReadiness("fenced").message),
-      { once: true },
-    );
     personalVaultPoll = setInterval(() => {
       void personalVault
         ?.poll()
@@ -766,20 +776,17 @@ async function startPersonalVault(): Promise<void> {
     }, PERSONAL_VAULT_POLL_MS);
     personalVaultPoll.unref();
   } catch (error) {
-    enrollment.unavailable();
+    const warning = enrollment.unavailable(error);
     personalVaultFiles?.close();
     personalVaultFiles = undefined;
-    log.logWarning(recordIssuerReadiness(issuerRefusal(error)).message);
+    log.logWarning(warning);
   }
 }
 
 async function closePersonalVault(): Promise<void> {
   if (personalVaultPoll) clearInterval(personalVaultPoll);
   enrollment.unavailable();
-  if (personalVault) {
-    await personalVault.close();
-    reportIssuerStatus("stopped");
-  }
+  if (personalVault) await personalVault.close();
   personalVault = undefined;
   personalVaultFiles?.close();
   personalVaultFiles = undefined;
@@ -824,15 +831,6 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
     },
     attachBytes: journal.attachBytes,
     retireEngine: journal.retireEngine,
-    publicRead: (workId, current, storage, key) =>
-      publicRead({
-        workId,
-        current,
-        matches: async (instance, conversation) => {
-          const r = await SessionStore.engineRegistration(storage, key);
-          return r?.instance === instance && r.conversation === conversation;
-        },
-      }),
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),
@@ -841,14 +839,22 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       finish: journal.finishPublicJob,
       delivery: createRegistrationSource(connectNotices),
     }),
-    personalTools: personalSelections.tools,
+    personalTools: localWorkTools,
+    openOwnerMcp: async (run) => {
+      const lease = await personalVault?.openOwnerMcp(run);
+      return lease && connectOwnerMcp(lease);
+    },
     runnerFactory: ({ address, ...input }) =>
       createRunner({
         ...input,
         office: workspace.office(address),
         models: mikanModels,
         eventTool: createEventTool(
-          new OfficeEventStore(workspace.office(address).eventFiles(), eventScheduler),
+          new OfficeEventStore(
+            workspace.office(address).eventFiles(),
+            eventScheduler,
+            journal.pendingSchedule,
+          ),
         ),
         execution: sandboxLaunch.session(address, provisioner),
         platformToolPackFactories,
@@ -865,7 +871,12 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       const source = { ...native, evidence: snapshots.nativeIngress(native.evidence) };
       evidenceLookups.push(source.evidence);
       nativeSources.push(source);
-      if (source.recovery) noticeRoutes.push(source.recovery);
+      if (source.recovery) {
+        noticeRoutes.push(source.recovery);
+        const { platform, installation, planFinalParts } = source.recovery;
+        if (planFinalParts)
+          replyPlanners.set(JSON.stringify([platform, installation]), planFinalParts);
+      }
       return install({
         source: divertEnrollmentCommands(source, enrollment.route),
         journal,
@@ -899,6 +910,16 @@ log.logStartup(workingDir, `oci:${sandbox.image}`);
 logHarnessStartupSummary();
 
 function logHarnessStartupSummary(): void {
+  const access = [
+    hasSlack && "Slack: workspace DMs, mentions and enabled auto-replies",
+    hasTelegram && "Telegram: anyone who can DM the bot or mention it in a group",
+    hasDiscord && "Discord: DMs, mentions, replies and visible threads",
+    githubPolicy &&
+      `GitHub: configured repositories and triggers (${githubPolicy.minPermission}+${githubPolicy.users ? ", listed users only" : ""})`,
+  ].filter(Boolean);
+  log.logInfo(
+    `Model costs: the configured model account pays. Who can trigger work: ${access.join("; ")}.`,
+  );
   const proxy =
     process.env.HTTPS_PROXY ??
     process.env.https_proxy ??
@@ -1063,7 +1084,12 @@ const webServer = LINK_PORT
               }).token;
             },
             schedules: {
-              list: (office) => new OfficeEventStore(office.eventFiles()).listSummaries(),
+              list: (office) =>
+                new OfficeEventStore(
+                  office.eventFiles(),
+                  undefined,
+                  journal.pendingSchedule,
+                ).listSummaries(),
               delete: (office, name) =>
                 new OfficeEventStore(office.eventFiles(), eventScheduler).delete(name),
             },

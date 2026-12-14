@@ -15,6 +15,10 @@ import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { createWorkspace } from "./workspace-fixture.js";
+import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
+import { admittedWorkTools } from "../runtime/live-receipts.js";
+import { jobLease } from "../sandbox/job-lease.js";
+import { runTestTool } from "./tool-api.js";
 
 let dir: string;
 let secretBefore: string | undefined;
@@ -63,6 +67,95 @@ const script = (code: string) =>
 
 const lastToolResult = (context: Context) =>
   JSON.stringify(context.messages.findLast((message) => message.role === "toolResult"));
+
+test.each(["create", "start", "kill"])(
+  "the model sees a safe private job failure when the engine rejects %s",
+  async (failure) => {
+    const env = setup(),
+      store = await SessionStore.open(env.office, KEY);
+    const receipt = await privateReceiptFixture(dir);
+    const occurrence = {},
+      id = "a".repeat(64),
+      operations: string[] = [];
+    let task = 1,
+      seen = "";
+    const marker = "oct_SYNTHETIC_ENGINE_ONLY",
+      detail = "private engine fixture stderr";
+    const fail = () => {
+      throw Object.assign(new Error(`${detail}: ${marker}`, { cause: marker }), { stderr: marker });
+    };
+    let finish!: (result: { stdout: string }) => void;
+    const waiting = new Promise<{ stdout: string }>((resolve) => {
+      finish = resolve;
+    });
+    const pack = admittedWorkTools(
+      receipt.journal,
+      {
+        currentTask: () => task,
+        currentOccurrence: () => occurrence,
+        onInvocationEnd() {},
+        proof: async () => ({
+          occurrence,
+          workId: receipt.actual.workId,
+          instance: "fixture",
+          conversation: 1,
+        }),
+        wrap: (t) => t,
+      },
+      (_projection, registration) =>
+        jobLease({
+          ...registration,
+          createFromProjection: async () => {
+            operations.push("create");
+            if (failure === "create") fail();
+            return { stdout: id };
+          },
+          engine: async ([op]) => {
+            operations.push(op!);
+            if (op === failure) fail();
+            if (op === "wait") return waiting;
+            return { stdout: "" };
+          },
+        }),
+    );
+    try {
+      await receipt.close(async (_text, run) => {
+        run.attachEngine("fixture", 1);
+        const tools = pack(run);
+        let call = 'tools.start_job({command:"synthetic suite"})';
+        if (failure === "kill") {
+          const result = await runTestTool(
+            tools.find((t) => t.name === "start_job")!,
+            { command: "synthetic suite" },
+          );
+          const ref = result.content[0];
+          if (ref?.type !== "text") throw Error("Missing job handle");
+          task++;
+          call = `tools.stop_job({handle:${JSON.stringify(ref.text)}})`;
+        }
+        env.faux.setResponses([
+          script(`try { text(await ${call}) } catch(e) { text(String(e)) }`),
+          (context) => {
+            seen = lastToolResult(context);
+            return fauxAssistantMessage("done");
+          },
+        ]);
+        await env.wrap(store, tools).prompt("Run the fixture action");
+        return "done";
+      });
+      expect(operations.filter((op) => op === failure)).toHaveLength(1);
+      expect(seen).toContain(
+        failure === "kill"
+          ? "The job engine did not confirm the stop request. The job may still be running."
+          : "Job start was not confirmed. Do not repeat the command until you know whether it ran.",
+      );
+      for (const raw of [detail, marker, "Stop requested"]) expect(seen).not.toContain(raw);
+    } finally {
+      finish({ stdout: "0" });
+      await store.close();
+    }
+  },
+);
 
 test("a script interrupted by a restart continues without rerunning its finished calls", async () => {
   const env = setup();

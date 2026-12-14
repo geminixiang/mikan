@@ -1,7 +1,5 @@
 # src/adapters
 
-Block: **Edge**. Ownership, contracts, and allowed consumers are in [docs/architecture.md](../../docs/architecture.md); this file covers local use only.
-
 ## Local use
 
 - `intake.ts`: `processMessageIntake`, the one ingress pipeline every platform bot calls.

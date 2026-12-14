@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -50,6 +50,7 @@ test.skipIf(!available)(
       ],
       { stdio: "ignore" },
     );
+    chmodSync(cert, 0o644);
     const listen = vi.fn(
       githubComputerListener("docker", { cert: readFileSync(cert), key: readFileSync(key) }),
     );
@@ -110,7 +111,18 @@ test.skipIf(!available)(
       held.kill();
     });
     const exited = once(held, "close");
-    expect((await once(held.stdout, "data"))[0].toString()).toBe("ready");
+    let clientError = "";
+    held.stderr.on("data", (chunk: Buffer) => {
+      clientError += chunk.toString();
+    });
+    const nextMarker = (expected: string) =>
+      Promise.race([
+        once(held.stdout, "data").then(([chunk]) => chunk.toString()),
+        exited.then(([code]) => {
+          throw Error(`Held client exited before ${expected} (${code}): ${clientError}`);
+        }),
+      ]);
+    expect(await nextMarker("ready")).toBe("ready");
     expect(a).toHaveBeenCalledOnce();
     const ip = async (name: string) =>
       (
@@ -141,9 +153,9 @@ test.skipIf(!available)(
           shared.name,
         ]);
         expect(await ip(shared.name)).toBe(previous);
-        const next = once(held.stdout, "data");
+        const next = nextMarker("same-socket");
         held.stdin.write("again");
-        expect((await next)[0].toString()).toBe("same-socket");
+        expect(await next).toBe("same-socket");
         expect((await exited)[0]).toBe(0);
         expect(a).toHaveBeenCalledOnce();
         expect(listen).toHaveBeenCalledTimes(1);

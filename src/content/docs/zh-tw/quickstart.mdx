@@ -3,67 +3,42 @@ title: 快速開始
 description: 使用 Telegram 與 Docker sandbox，約 15 分鐘從零到收到第一則機器人回覆。
 ---
 
-import { Aside, Steps } from "@astrojs/starlight/components";
+import Install from "../../Install.astro";
 
-本指南約 15 分鐘就能讓機器人回覆你的訊息。示範使用 Telegram（只需要一個 token）。你需要 Node.js 24.15 以上與 Docker（也可以用 Podman 或 nerdctl，見 [OCI sandbox](/zh-tw/sandbox/oci/#容器引擎)）。最後附上其他平台與用 PM2 常駐執行的連結。
+全新安裝請使用 Node.js 24.15 以上。若已有 1.8 資料，請先看[升級指南](/upgrade-2.0.0/)。以下指令若指定本機壓縮檔，代表這是開發預覽版，請用同一份原始碼打包的檔案，不要安裝 npm 上的 1.8。確認 CLI 顯示的版本與下方一致。
 
-## 前置需求
+## 誰能使用？費用算誰的？
 
-- Node.js `>=24.15.0`
-- 一組 Anthropic API key（或其他支援 provider 的 key）
-- 一個 Telegram 帳號
+**模型費用由設定金鑰所屬的帳戶負擔。** 每個人的私訊工作區彼此獨立，帳單不會分開。啟動前請確認誰能接觸機器人，並在供應商支援時設定專案支出上限。若只允許團隊成員使用，請選擇能限制成員的工作區，並確認訪客權限。
 
-<Steps>
+- **Telegram**：任何能私訊機器人的人都能發起工作。群組中可用 @使用者名稱 提及機器人。私人群組與群組隱私模式都不限制私訊。
+- **Slack**：安裝所在工作區內能私訊 App 的使用者，以及在機器人可讀頻道中提及它的人。頻道自動回覆預設關閉；啟用自動回覆或模型判斷後，未提及也可能產生費用。
+- **Discord**：能私訊機器人的人。在機器人可讀的頻道中，提及、回覆與討論串訊息都可能啟動工作，不一定要提及機器人。
+- **GitHub**：沒有私訊。預設限設定中列出的私人儲存庫，發起者須有寫入以上權限。提及、指派、請求審查或在機器人已參與的議題或 PR 跟進都能啟動工作。公開儲存庫須另行啟用，非空的 `github.users` 名單會進一步限縮使用者。
 
-1. 安裝 mikan：
+## 安裝與啟動
 
-   ```bash
-   npm i -g @geminixiang/mikan
-   ```
+<Install />
 
-2. 執行互動式設定：
+1. 先在 Telegram 傳送 `/newbot` 給 [@BotFather](https://t.me/BotFather)，取得 bot token。準備一組模型 API key，並以執行 mikan 的帳號確認 `docker info` 可用。Linux 建議使用 rootless Podman；只有 Docker 群組權限不代表容器能寫入工作區。
+2. 在終端機執行 `mikan onboard`。依序選 Telegram 並輸入 token、選模型供應商並輸入 API key、選建議的 sandbox image，最後確認儲存。非互動模式只會建立設定範本。
+3. 啟動與重新啟動都用精靈印出的指令。以下是建議映像檔的範例。它會載入儲存的金鑰，已匯出的同名變數優先。
 
-   ```bash
-   mikan onboard
-   ```
+```bash
+mikan --env-file ~/.mikan/mikan.env --sandbox=oci
+```
 
-   三個問題——聊天平台（及其 token）、LLM provider（及其 API key）、sandbox image——會產生 `~/.mikan/settings.json`、`~/.mikan/mikan.env`（0600）與 `~/.mikan/ecosystem.config.cjs`。選推薦的 image 即可。選擇自訂 OpenAI 相容端點（vLLM、proxy）時也會寫出 `~/.mikan/models.json`。非互動式 stdin 只會寫出設定模板。所有欄位請參閱[設定](/zh-tw/configuration/)。
+等到 `Workspace write/read check passed` 和 Telegram 啟動訊息後，私訊機器人：「把 hello 寫入 hello.txt，再讀回來告訴我內容。」若啟動失敗，請檢查引擎、映像檔、主機 UID 與共享目錄設定，不要放寬檔案權限。
 
-   Key 也可以直接用環境變數提供（`<PROVIDER>_API_KEY`，例如 `ANTHROPIC_API_KEY`）；env 檔只是它們的持久化位置，pm2 模板會載入它。
+在私訊試試「每個工作日台北時間早上九點提醒我盤點」、「列出這裡的提醒和下次執行時間」，再說「取消盤點提醒」，重新查一次清單。這些操作不需要 OpenConnector。
 
-   Onboarding 不會寫入任何 office policy：visibility 跟隨平台對話類型。Telegram 私訊是 private office，Docker sandbox 會讓每個 office 的檔案只屬於它自己。
+## 邀請第二個人
 
-3. 建立 Telegram 機器人。傳訊息給 [@BotFather](https://t.me/BotFather)，送出 `/newbot`，依提示操作並複製它回傳的 token：
-
-   ```bash
-   export TELEGRAM_BOT_TOKEN="123456:ABC-..."
-   ```
-
-4. 在前景啟動 mikan；它會在啟動時拉取 sandbox image：
-
-   ```bash
-   mikan --sandbox=oci
-   ```
-
-   image 約 900 MB，第一次啟動要等幾分鐘。working directory 預設為 `~/.mikan/workspace`，並會自動建立；在旗標後面傳入路徑即可改用其他位置。
-
-   在那個 workspace 裡，每個對話都有自己的 **office**：一個存放該對話記憶、附件、工作階段記錄、skills 與工作區的目錄。Office 目錄是以 office key（`v1-telegram-…`）命名，而不是原始 chat id，因此要查看哪個 office 對應哪個對話，請使用 `mikan office list`。
-
-   如果啟動失敗，執行 `mikan env`：它會依平台與功能分組，列出 mikan 讀取的所有變數與各自目前的狀態。缺少平台 token 時，mikan 會直接結束，並在訊息中指出需要設定的變數；`mikan --help` 則列出所有旗標。
-
-5. 在 Telegram 開啟與機器人的私訊並傳送訊息。私訊會直接觸發 agent，幾秒內應該就會收到回覆。
-
-</Steps>
-
-<Aside type="tip" title="讓它持續執行">
-  關掉終端機後也要讓 mikan 繼續執行，請參閱[部署](/zh-tw/deployment/)： `pm2 start
-  ~/.mikan/ecosystem.config.cjs` 會在 PM2 底下執行同一個指令。
-</Aside>
+只分享 Telegram 機器人的使用者名稱，不要分享 token。請對方開啟自己的私訊，按「開始」並提問。不用提供模型金鑰、執行 `/login` 或請管理員重新設定。再把機器人加入共同的測試群組，兩人各提及它一次。群組訊息與檔案是共用的。
 
 ## 下一步
 
 - **改用 Slack、Discord 或 GitHub** — 每個平台需要各自的憑證；請參閱 [Slack 最小設定指南](/zh-tw/slack-bot-minimal-guide/)、[Discord 接入層](/zh-tw/platform-adapters/discord/)與 [GitHub 接入層](/zh-tw/platform-adapters/github/)。
-- **正式使用的隔離** — 拉取預建的 sandbox image 並以 `--sandbox=oci:...` 啟動；請參閱 [OCI sandbox](/zh-tw/sandbox/oci/)。
-- **提供 agent 工具所需的憑證** — 在私訊中輸入 `/login` 可開啟 vault portal 存放 API key 與 OAuth 憑證；請參閱 [Vault](/zh-tw/sandbox/vault/)。
+- 個人帳號是選用功能。聊天、工作區檔案與提醒不需要 OpenConnector。 [OpenConnector](/zh-tw/sandbox/vault/)
 - **以服務方式執行** — PM2 設定、升級與健康檢查請參閱[部署](/zh-tw/deployment/)。
 - **完整設定與指令** — [設定](/zh-tw/configuration/)與[聊天指令](/zh-tw/commands/)。

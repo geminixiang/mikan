@@ -19,7 +19,7 @@ mikan keeps the chat record, agent session, and execution runtime separate:
 
 [![mikan architecture — runtime ownership, pi-durable sessions, authorized execution, and response delivery](src/content/docs/assets/architecture.png)](docs/architecture.html)
 
-[Download the HTML/SVG source](docs/architecture.html) to view the full architecture diagram locally.
+See the [architecture overview](docs/architecture.md) for data flow and isolation boundaries. The [standalone SVG diagram](docs/architecture.html) shows the main components.
 
 - **Conversation office** is the unit everything else hangs off: one conversation's working area plus its own sandbox runtime. An office is identified by its platform and raw conversation id, and its directory is named by an office key (`v1-<platform>-<readable-id>-<hash>`), so two platforms can never collide on the same raw id.
 - **Chat / conversation data** is the platform-facing record: `log.jsonl`, attachments, and conversation files.
@@ -43,19 +43,15 @@ mikan keeps the chat record, agent session, and execution runtime separate:
 
 ## Quick Start
 
-You need Node.js 24.15 or later and a container engine: nerdctl, Podman, or Docker.
+Follow the [version-matched quickstart](https://geminixiang.github.io/quickstart/) for a new installation. Get a chat bot token and model key first, then run `mikan onboard` in a terminal. Use the start command it prints on every restart. With the recommended image:
 
 ```bash
-npm i -g @geminixiang/mikan pm2
-mikan onboard                                  # pick a chat platform, a model, and a sandbox image
-pm2 start ~/.mikan/ecosystem.config.cjs && pm2 save
+mikan --env-file ~/.mikan/mikan.env --sandbox=oci
 ```
 
-That's it: `@mention` the bot in a channel or send it a DM. mikan pulls the sandbox image when it starts, and pulls the matching image again after each upgrade; the recommended image is about 900 MB, so the first start takes a few minutes. Run `pm2 startup` once if mikan should start on boot.
+Wait for the workspace write/read check and bot startup, then send a DM. You need Node.js 24.15 or later and Docker, Podman or nerdctl. On Linux use a rootless engine under your account. [OpenConnector](https://geminixiang.github.io/sandbox/vault/) and [PM2](https://geminixiang.github.io/deployment/) are optional.
 
-Everything lives in `~/.mikan`: `settings.json` for behavior (model, sandbox limits, reply modes), `mikan.env` for secrets and platform tokens, and `ecosystem.config.cjs` for process supervision. To add another platform later, put its tokens in `mikan.env` and run `pm2 reload ~/.mikan/ecosystem.config.cjs` so pm2 rereads the file; `mikan env` lists every variable mikan reads.
-
-For 2.0, run `mikan migrate` on 1.8.x before upgrading. Follow the [2.0 upgrade guide](src/content/docs/upgrade-2.0.0.md) before installing or starting 2.0.
+Upgrading from 1.8? Run `mikan migrate` on 1.8.x and follow the [upgrade guide](https://geminixiang.github.io/upgrade-2.0.0/) before installing or starting 2.0.
 
 ## Platforms
 

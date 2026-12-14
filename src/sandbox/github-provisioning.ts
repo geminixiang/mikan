@@ -68,11 +68,9 @@ export class GithubComputerProvisioning {
       owner.signal.aborted
     )
       throw new Error("Unverified egress computer");
-    const generation = new AbortController();
     const computer = openGithubComputer({
       instance: stamp,
       observe: () => this.inspect(key),
-      generation: generation.signal,
       owner,
     });
     this.registrations.set(key, { computer, owner, stamp });

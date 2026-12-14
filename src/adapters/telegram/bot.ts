@@ -1,11 +1,13 @@
+import { privateResponseParts, telegramTypingRefreshMs } from "../response-parts.js";
+import type { NativeDelivery, NativeRecovery, WorkSignal } from "../types.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
-import { connectNativeReceipts } from "../native-receipts.js";
+import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
 import type { ConfirmChatReply } from "../types.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { Bot as GrammyMessagingBot, InputFile } from "grammy";
+import { Api, Bot as GrammyMessagingBot, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
 import type { MessagingEventHandler, MessagingInfo, MessagingBot } from "../../runtime/types.js";
 import type { ConversationKind } from "../../office/types.js";
@@ -28,6 +30,7 @@ import {
   tappedKeyboard,
   tappedSuggestedReplyOf,
   TELEGRAM_TAP_TS_PREFIX,
+  suggestedReplyKeyboard,
 } from "./suggested-replies.js";
 import { createOfficeAddress } from "../../office/index.js";
 import { errorMessage } from "../../unknown-values.js";
@@ -48,6 +51,40 @@ function confirmedMessageId(chatId: number, sent: Pick<Message, "chat" | "messag
   if (sent.chat?.id !== chatId || !Number.isSafeInteger(sent.message_id) || sent.message_id <= 0)
     throw new Error("Telegram did not confirm a reply in this chat");
   return sent.message_id;
+}
+
+class PrivateSendRefused extends Error {}
+
+function privateTextTransport(token: string) {
+  const api = new Api(token, { baseFetchConfig: { redirect: "error" } });
+  api.config.use(async (prev, method, payload, signal) => {
+    const response = await prev(method, payload, signal);
+    if (
+      method === "sendMessage" &&
+      response.ok === false &&
+      response.error_code === 403 &&
+      !("result" in response)
+    )
+      throw new PrivateSendRefused();
+    return response;
+  });
+  return api;
+}
+
+interface PrivateReplyTarget {
+  channel: string | number;
+  topic: number | undefined;
+  replyTo: number;
+  signal: AbortSignal;
+}
+
+function isPrivateReplyReceipt(sent: Message, chatId: number, topic: number | undefined) {
+  return (
+    sent?.chat?.id === chatId &&
+    Number.isSafeInteger(sent.message_id) &&
+    sent.message_id > 0 &&
+    (topic === undefined || sent.message_thread_id === topic)
+  );
 }
 
 function fromNativeHuman(msg: Message) {
@@ -100,6 +137,7 @@ function withKeyboard<T extends object>(
 
 export class TelegramMessagingBot implements MessagingBot {
   private client: TelegramClient;
+  private readonly privateTextApi: TelegramClient["api"];
   private handler: MessagingEventHandler;
   private botToken: string;
   readonly #connect: TelegramMessagingBotOptions["connectLive"];
@@ -107,6 +145,7 @@ export class TelegramMessagingBot implements MessagingBot {
   private botUserId: string | null = null;
   private botUsername: string | null = null;
   private stopped = false;
+  private lifetime = new AbortController();
   private readonly queues = new MessagingQueueMap("Telegram");
   private intake = new MessagingIntakeTracker("Telegram");
   private startupTime: number = 0;
@@ -136,6 +175,7 @@ export class TelegramMessagingBot implements MessagingBot {
     this.botToken = options.token;
     this.#connect = options.connectLive;
     this.client = options.client ?? new GrammyMessagingBot(options.token);
+    this.privateTextApi = options.client?.api ?? privateTextTransport(options.token);
     this.onPollingFailure =
       options.onPollingFailure ??
       ((error) => log.logWarning("Telegram polling error", error.message));
@@ -144,14 +184,68 @@ export class TelegramMessagingBot implements MessagingBot {
     });
   }
 
+  private privateReply({
+    channel,
+    topic,
+    replyTo,
+    signal,
+  }: PrivateReplyTarget): NativeDelivery["reply"] {
+    return async (text, confirm, refused) => {
+      signal.throwIfAborted();
+      const api = refused ? this.privateTextApi : this.client.api;
+      let sent: Message;
+      try {
+        sent = await api.sendMessage(channel, text, {
+          ...(topic !== undefined ? { message_thread_id: topic } : {}),
+          reply_parameters: { message_id: replyTo },
+        });
+      } catch (error) {
+        if (refused && error instanceof PrivateSendRefused) return refused();
+        throw error;
+      }
+      if (!isPrivateReplyReceipt(sent, Number(channel), topic)) return;
+      if (sent.is_topic_message && topic === undefined) return;
+      const parent = sent.reply_to_message;
+      if (
+        parent &&
+        (parent.message_id !== replyTo || (parent.chat && parent.chat.id !== sent.chat.id))
+      )
+        return;
+      confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
+    };
+  }
+
+  private privateRoute(signal: AbortSignal): NonNullable<NativeRecovery["locate"]> {
+    return async (channel, thread, occurrence) => {
+      const topic = thread?.startsWith("topic-") ? Number(thread.slice(6)) : undefined;
+      if (topic !== undefined && (!Number.isSafeInteger(topic) || topic <= 0)) return undefined;
+      const chat = await this.client.api.getChat?.(channel);
+      if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
+      return {
+        peer: String(chat.id),
+        postDiagnostic: (text, _message, active) =>
+          this.privateDiagnostic(chat.id, topic, text, () => active() && !signal.aborted),
+        signal: (kind, active) => this.privateWorkSignal(chat.id, topic, occurrence, kind, active),
+        editPreview: (message, text, buttons) =>
+          this.editPrivatePreview(chat.id, topic, message, text, buttons),
+        reply: this.privateReply({ channel: chat.id, topic, replyTo: Number(occurrence), signal }),
+      };
+    };
+  }
   async start(): Promise<void> {
     this.stopped = false;
+    this.lifetime.abort();
+    this.lifetime = new AbortController();
+    const { signal } = this.lifetime;
     const me = await this.client.api.getMe();
     this.botUserId = String(me.id);
     if (this.#connect)
       this.#capture = await connectNativeReceipts(this.#connect, {
         platform: "telegram",
         installation: this.botUserId,
+        typingRefreshMs: telegramTypingRefreshMs,
+        planFinalParts: (text) => privateResponseParts("telegram", text),
+        messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
         locateFile: async ({ office, peer, kind, thread, occurrence }) => {
           const chat = await this.client.api.getChat?.(office);
           if (
@@ -197,27 +291,7 @@ export class TelegramMessagingBot implements MessagingBot {
           });
           confirmedMessageId(Number(channel), sent);
         },
-        locate: async (channel, thread, occurrence) => {
-          const topic = thread?.startsWith("topic-") ? Number(thread.slice(6)) : undefined;
-          if (topic !== undefined && (!Number.isSafeInteger(topic) || topic <= 0)) return undefined;
-          const chat = await this.client.api.getChat?.(channel);
-          if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
-          return {
-            peer: String(chat.id),
-            reply: async (text, confirm) => {
-              const sent = await this.client.api.sendMessage(chat.id, text, {
-                ...(topic !== undefined ? { message_thread_id: topic } : {}),
-                reply_parameters: { message_id: Number(occurrence) },
-              });
-              if (
-                sent?.chat &&
-                String(sent.chat.id) === String(chat.id) &&
-                Number.isSafeInteger(sent.message_id)
-              )
-                confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
-            },
-          };
-        },
+        locate: this.privateRoute(signal),
       });
     this.botUsername = me.username ?? null;
     this.startupTime = Date.now();
@@ -236,8 +310,85 @@ export class TelegramMessagingBot implements MessagingBot {
     log.logInfo(`Telegram bot started as @${this.botUsername ?? this.botUserId}`);
   }
 
+  private async privateWorkSignal(
+    chatId: number,
+    topic: number | undefined,
+    occurrence: string,
+    kind: WorkSignal,
+    active: () => boolean,
+  ) {
+    if (this.stopped || !active()) return;
+    if (kind === "typing")
+      await this.client.api.sendChatAction(
+        chatId,
+        "typing",
+        topic === undefined ? {} : { message_thread_id: topic },
+      );
+    if (kind === "acknowledge")
+      await this.client.api.setMessageReaction(chatId, Number(occurrence), [
+        { type: "emoji", emoji: "🫡" },
+      ]);
+  }
+  private async privateDiagnostic(
+    chat: number,
+    topic: number | undefined,
+    text: string,
+    active: () => boolean,
+  ) {
+    for (const part of privateResponseParts("telegram", text)) {
+      if (!active()) return;
+      await this.client.api.sendRichMessage(
+        chat,
+        richMessage(part),
+        topic === undefined ? {} : { message_thread_id: topic },
+      );
+    }
+  }
+  private async editPrivatePreview(
+    channel: number,
+    topic: number | undefined,
+    message: string,
+    text: string,
+    buttons?: readonly string[],
+  ) {
+    if (this.stopped) throw Error("Telegram stopped");
+    try {
+      const keyboard = buttons?.length
+        ? suggestedReplyKeyboard(
+            buttons,
+            topic === undefined
+              ? String(channel)
+              : makeThreadSessionKey(String(channel), `topic-${topic}`),
+          )
+        : undefined;
+      const edited = await this.client.api.editMessageText(
+        channel,
+        Number(message),
+        text,
+        ...withKeyboard(undefined, keyboard),
+      );
+      if (
+        typeof edited !== "object" ||
+        edited.chat.id !== channel ||
+        String(edited.message_id) !== message ||
+        (topic !== undefined && edited.message_thread_id !== topic)
+      )
+        throw Error("Unconfirmed Telegram preview edit");
+    } catch (err) {
+      if (
+        !(
+          err instanceof Error &&
+          "error_code" in err &&
+          err.error_code === 400 &&
+          err.message.includes("message is not modified")
+        )
+      )
+        throw err;
+    }
+  }
   async stop(): Promise<void> {
     this.stopped = true;
+    this.lifetime.abort();
     try {
       await this.client.stop();
     } finally {
@@ -293,6 +444,7 @@ export class TelegramMessagingBot implements MessagingBot {
     },
   ): Promise<boolean> {
     if (!this.#capture || mc.chatType !== "private") return false;
+    const { signal } = this.lifetime;
     const { msg, chatId, msgId, userId, threadTs } = mc;
     if (!this.botUserId || !fromNativeHuman(msg)) return true;
     if (isOrdinaryControl(this.cleanText(mc.text))) return false;
@@ -318,6 +470,7 @@ export class TelegramMessagingBot implements MessagingBot {
         hasAttachments: receipt.hasAttachments,
         materialize: receipt.materialize,
         replyWithButton: async (text, button) => {
+          signal.throwIfAborted();
           const posted = await this.client.api.sendMessage(chatId, text, {
             ...target,
             reply_markup: {
@@ -327,22 +480,13 @@ export class TelegramMessagingBot implements MessagingBot {
             },
           });
           if (
-            String(posted.chat.id) !== chatId ||
-            !Number.isSafeInteger(posted.message_id) ||
-            posted.message_id <= 0
+            !isPrivateReplyReceipt(posted, Number(chatId), topic) ||
+            Boolean(posted.is_topic_message) !== (topic !== undefined)
           )
             throw new Error("Telegram did not confirm the owner button");
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
-        reply: async (text, confirm) => {
-          const sent = await this.client.api.sendMessage(chatId, text, target);
-          if (
-            sent?.chat &&
-            String(sent.chat.id) === String(chatId) &&
-            Number.isSafeInteger(sent.message_id)
-          )
-            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
-        },
+        reply: this.privateReply({ channel: chatId, topic, replyTo: copy.message_id, signal }),
       },
     );
     return true;
@@ -565,6 +709,9 @@ export class TelegramMessagingBot implements MessagingBot {
       msg.message_id <= 0
     )
       return;
+    const { signal } = this.lifetime;
+    const topic = msg.is_topic_message ? msg.message_thread_id : undefined;
+    if (msg.is_topic_message && (!Number.isSafeInteger(topic) || !topic || topic < 0)) return;
     const channel = String(msg.chat.id),
       message = String(msg.message_id);
     await this.#capture(
@@ -580,20 +727,10 @@ export class TelegramMessagingBot implements MessagingBot {
       },
       {
         text: "",
-        thread: null,
+        thread: topic === undefined ? null : `topic-${topic}`,
         materialize: async () => [],
         ephemeral,
-        reply: async (text, confirm) => {
-          const sent = await this.client.api.sendMessage(channel, text, {
-            reply_parameters: { message_id: msg.message_id },
-          });
-          if (
-            sent?.chat &&
-            String(sent.chat.id) === String(channel) &&
-            Number.isSafeInteger(sent.message_id)
-          )
-            confirm?.({ channel: String(sent.chat.id), message: String(sent.message_id) });
-        },
+        reply: this.privateReply({ channel, topic, replyTo: msg.message_id, signal }),
       },
     );
   }
