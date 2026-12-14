@@ -837,6 +837,8 @@ describe("TelegramMessagingBot verified intake", () => {
   test.each([
     ["exact", "x".repeat(4096)],
     ["over", "x".repeat(4097)],
+    ["two full parts", "x".repeat(8174)],
+    ["same prefix with a third part", "x".repeat(8175)],
     ["emoji", "🍊".repeat(2200) + "End"],
     ["newline", "x".repeat(4086) + "\r\n" + "y".repeat(20)],
   ])("private topic plain messages: %s", async (kind, answer) => {
@@ -899,8 +901,10 @@ describe("TelegramMessagingBot verified intake", () => {
       expect(writes.every((p) => p.length <= 4096 && Buffer.from(p).toString() === p)).toBe(true);
       if (answer.length <= 4096) expect(writes).toEqual([answer]);
       else {
+        if (answer.length === 8174) expect(writes).toHaveLength(2);
+        if (answer.length === 8175) expect(writes).toHaveLength(3);
         const bodies = writes.map((p, i) => {
-          const label = `(part ${i + 1})\n`;
+          const label = `(${i === writes.length - 1 ? "last" : "part"} ${i + 1})\n`;
           expect(p.startsWith(label)).toBe(true);
           return p.slice(label.length);
         });

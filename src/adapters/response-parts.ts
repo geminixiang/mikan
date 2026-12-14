@@ -21,7 +21,8 @@ export function telegramPlainParts(text: string): string[] {
     const prefix = `(part ${parts.length + 1})\n`;
     let end = Math.min(text.length, offset + telegramPlainLimit - prefix.length);
     if (text.codePointAt(end - 1)! > 0xffff || text.startsWith("\r\n", end - 1)) end--;
-    parts.push(prefix + text.slice(offset, end));
+    const heading = end === text.length ? `(last ${parts.length + 1})\n` : prefix;
+    parts.push(heading + text.slice(offset, end));
     offset = end;
   }
   return parts;
