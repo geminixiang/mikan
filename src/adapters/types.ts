@@ -80,6 +80,7 @@ export type NativeDisplay = Pick<
 export interface NativeRecovery {
   retired?(): boolean;
   typingRefreshMs?: number;
+  maxPreviewLength?: number;
   planFinalParts?: (disclosedText: string) => string[];
   messagingInfo?: () => NativeDisplay;
   locateFile?(target: {

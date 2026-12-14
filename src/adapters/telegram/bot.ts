@@ -1,4 +1,9 @@
-import { privateResponseParts, telegramTypingRefreshMs } from "../response-parts.js";
+import {
+  privateResponseParts,
+  telegramPlainLimit,
+  telegramPlainParts,
+  telegramTypingRefreshMs,
+} from "../response-parts.js";
 import type { NativeDelivery, NativeRecovery, WorkSignal } from "../types.js";
 import { connectChatReceipt } from "../chat-receipt.js";
 import { connectPublicListener } from "../public-occurrence.js";
@@ -244,7 +249,8 @@ export class TelegramMessagingBot implements MessagingBot {
         retired: () => signal.aborted,
         installation: this.botUserId,
         typingRefreshMs: telegramTypingRefreshMs,
-        planFinalParts: (text) => privateResponseParts("telegram", text),
+        maxPreviewLength: telegramPlainLimit,
+        planFinalParts: telegramPlainParts,
         messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
         locateFile: async ({ office, peer, kind, thread, occurrence }) => {
           const chat = await this.client.api.getChat?.(office);

@@ -834,6 +834,84 @@ describe("TelegramMessagingBot verified intake", () => {
     },
   );
 
+  test.each([
+    ["exact", "x".repeat(4096)],
+    ["over", "x".repeat(4097)],
+    ["emoji", "🍊".repeat(2200) + "End"],
+    ["newline", "x".repeat(4086) + "\r\n" + "y".repeat(20)],
+  ])("private topic plain messages: %s", async (kind, answer) => {
+    const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
+    const chat = privateChat(42);
+    let native: NativeSource;
+    const probe = receiptProbe(
+      workingDir,
+      false,
+      {
+        disclosePrivateReply: (text) => text,
+        planPrivateReply: (_, text) => native.recovery!.planFinalParts!(text),
+      },
+      kind === "emoji" ? "d".repeat(4097) : undefined,
+    );
+    const writes: string[] = [];
+    const destinations: unknown[] = [];
+    const { bot, client } = await startBot(
+      makeHandler(),
+      workspace,
+      {
+        getChat: vi.fn().mockResolvedValue(chat),
+        sendMessage: async (id, text, options) => {
+          writes.push(text);
+          destinations.push([
+            String(id),
+            options?.message_thread_id,
+            options?.reply_parameters?.message_id,
+          ]);
+          return {
+            chat,
+            text,
+            date: 1,
+            message_id: 500 + writes.length,
+            is_topic_message: true as const,
+            message_thread_id: 71,
+          };
+        },
+      },
+      {
+        connect(source) {
+          native = source;
+          return probe.connect(source);
+        },
+        observed: () => {},
+      },
+    );
+    try {
+      await client.deliverMessage(
+        makeMessage({
+          chat,
+          text: answer,
+          message_id: 11,
+          is_topic_message: true,
+          message_thread_id: 71,
+        }),
+      );
+      await probe.commits[0]!();
+      expect(destinations).toEqual(writes.map(() => ["42", 71, 11]));
+      expect(writes.every((p) => p.length <= 4096 && Buffer.from(p).toString() === p)).toBe(true);
+      if (answer.length <= 4096) expect(writes).toEqual([answer]);
+      else {
+        const bodies = writes.map((p, i) => {
+          const label = `(part ${i + 1})\n`;
+          expect(p.startsWith(label)).toBe(true);
+          return p.slice(label.length);
+        });
+        expect(bodies.join("")).toBe(answer);
+        expect(bodies.some((p) => p.endsWith("\r"))).toBe(false);
+      }
+    } finally {
+      await bot.stop();
+    }
+  });
+
   test.each(recoveryCases)("Telegram private work: %s", async (mode) => {
     const message = makeMessage({ text: "inspect" });
     const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });

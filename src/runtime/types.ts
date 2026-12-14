@@ -44,6 +44,7 @@ interface LiveSource<H> {
   recovery?: FileTransport & {
     retired?(): boolean;
     typingRefreshMs?: number;
+    maxPreviewLength?: number;
     messagingInfo?: () => MessagingInfo;
     locate(
       office: string,

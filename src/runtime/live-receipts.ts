@@ -305,6 +305,8 @@ function livePreview(
             return;
           const text = work.previewText(draft);
           if (!text || text === lastPhase) return;
+          if (native.maxPreviewLength !== undefined && text.length > native.maxPreviewLength)
+            return;
           lastPhase = text;
           const target = native.retired?.() ? work.confirmedPreview() : work.previewTarget();
           const active = () => consuming() && work.current();

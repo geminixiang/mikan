@@ -11,6 +11,22 @@ export const responseParts = {
     formatContinuation: (n: number) => `*(continued ${n})*`,
   },
 };
+export const telegramPlainLimit = 4096;
+
+export function telegramPlainParts(text: string): string[] {
+  if (text.length <= telegramPlainLimit) return [text];
+  const parts: string[] = [];
+  let offset = 0;
+  while (offset < text.length) {
+    const prefix = `(part ${parts.length + 1})\n`;
+    let end = Math.min(text.length, offset + telegramPlainLimit - prefix.length);
+    if (text.codePointAt(end - 1)! > 0xffff || text.startsWith("\r\n", end - 1)) end--;
+    parts.push(prefix + text.slice(offset, end));
+    offset = end;
+  }
+  return parts;
+}
+
 export function privateResponseParts(platform: string, text: string) {
   if (platform !== "slack" && platform !== "telegram" && platform !== "discord")
     throw Error("No private reply renderer");
