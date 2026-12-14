@@ -7,23 +7,11 @@ import {
   adminToken,
   endpoint,
   fixtureJournalFiles,
+  githubGitSpec,
   openConnectorFixture,
 } from "./fixtures/open-connector/dispatch.js";
 
 const root = "/v1/git/github/{connection}/{owner}/{repo}/";
-const binary = { schema: { type: "string", format: "binary" } };
-const spec = Object.fromEntries(
-  ["info/refs", "git-upload-pack", "git-receive-pack"].map((op) => {
-    const discovery = op === "info/refs";
-    const content = Object.fromEntries(
-      (discovery ? ["git-upload-pack", "git-receive-pack"] : [op]).map((service) => [
-        `application/x-${service}-${discovery ? "advertisement" : "result"}`,
-        binary,
-      ]),
-    );
-    return [root + op, { [discovery ? "get" : "post"]: { responses: { 200: { content } } } }];
-  }),
-);
 test("computer proxy derives one scoped, proxy-only OC token and revokes it after the upstream call", async () => {
   const oc = openConnectorFixture();
   const scope = "p2:" + "a".repeat(64);
@@ -40,7 +28,7 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
     fetch: async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
       const req = new Request(input, init),
         path = new URL(req.url).pathname;
-      if (path === "/openapi.json") return Response.json({ paths: spec });
+      if (path === "/openapi.json") return Response.json({ paths: githubGitSpec });
       if (path === "/v1/connections") return new Response(null, { status: 403 });
       if (path === "/api/runtime-tokens" && req.method === "POST") {
         mints++;
@@ -90,9 +78,9 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
   await prepareOpenConnector(config);
 });
 test.each([
-  ["patched", spec, true],
+  ["patched", githubGitSpec, true],
   ["stock", {}, false],
-  ["incomplete", { ...spec, [root + "git-receive-pack"]: {} }, false],
+  ["incomplete", { ...githubGitSpec, [root + "git-receive-pack"]: {} }, false],
 ] as const)(
   "pinned issuer startup detects %s git support at the fixed same-issuer schema endpoint without following redirects",
   async (_name, paths, expected) => {

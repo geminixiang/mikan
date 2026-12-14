@@ -33,6 +33,21 @@ export const endpoint = "http://127.0.0.1:3737/mcp";
 export const ownerA = { id: "account-a", alias: "alice", principal: "alice" };
 export const ownerB = { id: "account-b", alias: "default", principal: "bob" };
 
+const root = "/v1/git/github/{connection}/{owner}/{repo}/";
+const binary = { schema: { type: "string", format: "binary" } };
+export const githubGitSpec = Object.fromEntries(
+  ["info/refs", "git-upload-pack", "git-receive-pack"].map((op) => {
+    const discovery = op === "info/refs";
+    const content = Object.fromEntries(
+      (discovery ? ["git-upload-pack", "git-receive-pack"] : [op]).map((service) => [
+        `application/x-${service}-${discovery ? "advertisement" : "result"}`,
+        binary,
+      ]),
+    );
+    return [root + op, { [discovery ? "get" : "post"]: { responses: { 200: { content } } } }];
+  }),
+);
+
 interface Call {
   id: number;
   method: string;

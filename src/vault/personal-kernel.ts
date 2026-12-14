@@ -167,6 +167,10 @@ function grantStore(options: Options) {
     },
   };
 }
+interface VaultLease {
+  kind: "computer" | "owner-mcp";
+  revoke(waitForSiblings?: true): Promise<void>;
+}
 interface Kernel {
   signal: AbortSignal;
   outbox: ReturnType<Options["connectNotices"]>;
@@ -176,7 +180,7 @@ interface Kernel {
   intents: ReturnType<typeof openConnectionIntents>;
   store: ReturnType<typeof grantStore>;
   deployment: Awaited<ReturnType<typeof prepareOpenConnector>>;
-  leases: Map<string, Set<{ revoke(): Promise<void> }>>;
+  leases: Map<string, Set<VaultLease>>;
 }
 async function invalidate(leases: Kernel["leases"], scope: string, family: string) {
   await Promise.all([
@@ -377,6 +381,9 @@ async function usage(kernel: Kernel, platform: string) {
   const login = platform === "slack" ? "/pi-login" : "/login";
   return `${status}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
 }
+function enrollmentCurrent(kernel: Kernel) {
+  return !kernel.signal.aborted && kernel.store.current();
+}
 function mountReceipts(kernel: Kernel) {
   const {
     options,
@@ -408,6 +415,7 @@ function mountReceipts(kernel: Kernel) {
           return auth.includes("api_key") || auth.includes("custom_credential")
             ? `${auth.includes("api_key") ? "API-key" : "Custom credential"} enrollment is disabled in this DM. Do not send your key. Accounts already connected in your owner scope are available through OpenConnector.`
             : "This issuer does not support OAuth login for that service. Check the service name and its setup.";
+        if (!enrollmentCurrent(kernel)) return;
       }
       return await replaceEnrollment(kernel, scope, family, receipt);
     } catch {
@@ -569,12 +577,13 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
 }
 function pollEnrollments(kernel: Kernel) {
   const {
-    store: { db, row, current },
+    store: { db, row },
     intents,
   } = kernel;
   return async function poll() {
-    if (kernel.signal.aborted || !current()) return;
+    if (!enrollmentCurrent(kernel)) return;
     await recoverConsents(kernel, false);
+    if (!enrollmentCurrent(kernel)) return;
     for (const entry of db
       .prepare(
         "SELECT scope,family FROM generations JOIN families USING(version) WHERE phase='pending'",
@@ -688,7 +697,7 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
           if (!set.size && leases.get(key) === set) leases.delete(key);
         }));
     };
-    const lease = { revoke };
+    const lease: VaultLease = { kind: "owner-mcp", revoke };
     set.add(lease);
     admission.onClose(revoke);
     const handle = await mint;
@@ -744,9 +753,10 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
         set = new Set();
         leases.set(id, set);
       }
-      set.add(lease);
+      const tracked: VaultLease = { kind: "computer", revoke: lease.revoke };
+      set.add(tracked);
       return () => {
-        set.delete(lease);
+        set.delete(tracked);
         if (!set.size && leases.get(id) === set) leases.delete(id);
       };
     },
@@ -798,13 +808,39 @@ export async function mountPersonalVault(options: Options) {
       pages.clear();
       notices.clear();
       kernel.outbox.close();
-      await computers.close();
-      store.close();
-      await Promise.all(
-        [...leases.values()].flatMap((set) => [...set].map((lease) => lease.revoke())),
+      const batch = [...leases.values()].flatMap((set) =>
+        [...set].filter((lease) => lease.kind === "owner-mcp"),
       );
+      const failedKinds = new Set<VaultLease["kind"]>();
+      try {
+        await computers.close();
+      } catch {
+        failedKinds.add("computer");
+      }
+      for (const set of leases.values()) {
+        for (const lease of set) if (lease.kind === "computer") batch.push(lease);
+      }
+      const results = await Promise.allSettled(batch.map(async (lease) => lease.revoke(true)));
+      for (const [index, lease] of batch.entries()) {
+        if (results[index]?.status === "rejected") failedKinds.add(lease.kind);
+      }
+      const failures: Error[] = [];
+      for (const kind of ["computer", "owner-mcp"] as const) {
+        if (failedKinds.has(kind))
+          failures.push(new Error(`Personal vault ${kind} lease revocation failed`));
+      }
       leases.clear();
-      intents.close();
+      for (const [name, close] of [
+        ["grant", () => store.close()],
+        ["connection intent", () => intents.close()],
+      ] as const) {
+        try {
+          close();
+        } catch {
+          failures.push(new Error(`Personal vault ${name} store close failed`));
+        }
+      }
+      if (failures.length) throw new AggregateError(failures, "Personal vault close failed");
     },
   });
 }

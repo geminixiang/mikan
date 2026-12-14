@@ -245,7 +245,7 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       hold = undefined;
       await pending;
       computer.close();
-      bindings.close();
+      await bindings.close();
     }
   }
   for (const { user, connection } of owners.slice(0, 2)) {

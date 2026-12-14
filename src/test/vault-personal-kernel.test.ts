@@ -10,6 +10,42 @@ import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 
 import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
+import { githubComputerBindings } from "../vault/github-computer-bindings.js";
+
+type ComputerGrant = NonNullable<
+  Awaited<
+    ReturnType<
+      NonNullable<ReturnType<ReturnType<typeof githubComputerBindings>["ownerFor"]>>["grant"]
+    >
+  >
+>;
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
+
+function parkComputer(grant: ComputerGrant) {
+  const sent = barrier();
+  const finish = barrier();
+  const result = grant
+    .api({
+      method: "GET",
+      path: "/user",
+      body: Buffer.alloc(0),
+      signal: new AbortController().signal,
+      beforeSend: async () => {
+        sent.resolve();
+        await finish.promise;
+        return false;
+      },
+    })
+    .catch(() => undefined);
+  return { dispatched: sent.promise, release: finish.resolve, result };
+}
+
 interface FixtureAccount {
   id: string;
   alias: string;
@@ -27,18 +63,18 @@ async function fixture(
   question?: string,
 ) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
-  const { endpoint, adminToken, openConnectorFixture, ownerA, ownerB, fixtureJournalFiles } =
-    await import("./fixtures/open-connector/dispatch.js");
+  const {
+    endpoint,
+    adminToken,
+    openConnectorFixture,
+    githubGitSpec,
+    ownerA,
+    ownerB,
+    fixtureJournalFiles,
+  } = await import("./fixtures/open-connector/dispatch.js");
   const stateDir = at?.stateDir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
   if (!at) onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   const oc = openConnectorFixture();
-  function barrier() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-      resolve = done;
-    });
-    return { resolve, promise };
-  }
   const submitted = barrier();
   const release = barrier();
   const retirements: string[] = [];
@@ -64,10 +100,21 @@ async function fixture(
   const initialFamily = family;
   let now = 100_000;
   let seq = at ? 1000 : 0;
+  const tokenDeletes: string[] = [];
   let issuerRequests = 0;
+  let heldIssuer:
+    | { path: string; entered: ReturnType<typeof barrier>; release: ReturnType<typeof barrier> }
+    | undefined;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     issuerRequests++;
     const path = new URL(String(input)).pathname;
+    if (init?.method === "DELETE" && path.startsWith("/api/runtime-tokens/"))
+      tokenDeletes.push(path.slice("/api/runtime-tokens/".length));
+    if (path === heldIssuer?.path) {
+      heldIssuer.entered.resolve();
+      await heldIssuer.release.promise;
+    }
+    if (path === "/openapi.json") return Response.json({ paths: githubGitSpec });
     if (init?.method === "DELETE" && !path.startsWith("/api/runtime-tokens/"))
       nonTokenDeletes.push(path);
     if (holdSelection && ["/v1/connections", "/v1/apps"].includes(path) && init?.method === "GET") {
@@ -206,7 +253,9 @@ async function fixture(
     ownerAdmission: (candidate) => ownerAdmission?.(candidate),
     issuerIdentity: "fixture-issuer",
     computerAdmission: (projection) =>
-      projection === actual ? { person, office, verify: async () => matched } : undefined,
+      projection === actual
+        ? { person: { ...person }, office, verify: async () => matched }
+        : undefined,
     issueLinkToken: issueTestLink,
     ...config,
     connectNotices: enrollmentNoticeDelivery([
@@ -243,6 +292,11 @@ async function fixture(
     await k.close();
   };
   onTestFinished(close);
+  const requestEnrollment = () => {
+    seq++;
+    command = "enroll";
+    return receive(actual);
+  };
   return {
     close,
     openMcp: (candidate: object = work) => k.openOwnerMcp(candidate),
@@ -277,6 +331,7 @@ async function fixture(
     oc,
     retirements,
     nonTokenDeletes,
+    tokenDeletes,
     commandAdmitted: commandAdmitted.promise,
     accounts,
     rejectRevoke: () => {
@@ -337,10 +392,15 @@ async function fixture(
       kind = changes.kind ?? kind;
       peer = changes.peer ?? peer;
     },
+    requestEnrollment,
+    holdIssuer: (path: string) => {
+      const entered = barrier(),
+        resume = barrier();
+      heldIssuer = { path, entered, release: resume };
+      return { entered: entered.promise, release: resume.resolve };
+    },
     enroll: async (confirm = true) => {
-      seq++;
-      command = "enroll";
-      const link = await receive(actual);
+      const link = await requestEnrollment();
       if (link?.startsWith("https://"))
         await k.handlePage(
           new Request(link, {
@@ -766,4 +826,169 @@ test("a lost signing key quarantines old grants: they stay inert and a fresh /lo
   expect(await second.openMcp()).toBeUndefined();
   await second.enroll();
   expect(await second.openMcp()).toBeDefined();
+});
+
+test("an OAuth setup reply during vault close does not record a new enrollment", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await f.enroll();
+  const grant = (await f.computer()!.grant())!;
+  const { dispatched, release, result } = parkComputer(grant);
+  try {
+    await dispatched;
+    const [token] = await f.tokenIds();
+    expect(token).toBeDefined();
+    f.useFamily("sentry");
+    const setup = f.holdIssuer("/v1/providers/sentry/setup");
+    const enrollment = f.requestEnrollment();
+    await setup.entered;
+    const deletion = f.holdIssuer(`/api/runtime-tokens/${token}`);
+    const closing = f.close();
+    try {
+      await deletion.entered;
+      setup.release();
+      const reply = await enrollment;
+      const db = new DatabaseSync(join(f.stateDir, "personal-vault.sqlite"));
+      try {
+        expect(db.prepare("SELECT family FROM generations ORDER BY family").all()).toEqual([
+          { family: "github" },
+        ]);
+      } finally {
+        db.close();
+      }
+      expect(f.starts()).toBe(1);
+      expect(reply).toBeUndefined();
+    } finally {
+      setup.release();
+      deletion.release();
+      await closing;
+    }
+  } finally {
+    release();
+    await result;
+  }
+});
+
+test("vault shutdown refuses new computer grants from cached and fresh owners", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await f.enroll();
+  const owner = f.computer()!;
+  expect((await owner.grant())?.current()).toBe(true);
+  await f.close();
+  expect(owner.signal.aborted).toBe(true);
+  expect(await owner.grant()).toBeUndefined();
+  expect(f.computer()).toBeUndefined();
+});
+
+test("vault close still revokes owner MCP when computer token revocation fails", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await f.enroll();
+  expect(await f.openMcp()).toBeDefined();
+  const [mcp] = await f.tokenIds();
+  expect(mcp).toBeDefined();
+  const grant = (await f.computer()!.grant())!;
+  const { dispatched, release, result } = parkComputer(grant);
+  try {
+    await dispatched;
+    const computer = (await f.tokenIds()).filter((id) => id !== mcp);
+    expect(computer).toHaveLength(1);
+    f.rejectRevoke();
+    await expect(f.close()).rejects.toThrow(/revocation|vault close failed/i);
+    expect(await f.tokenIds()).toEqual(computer);
+  } finally {
+    release();
+    await result;
+  }
+});
+
+test("standalone computer bindings close waits for the issuer's token deletion", async () => {
+  const f = await fixture();
+  const bindings = githubComputerBindings({
+    deployment: await f.reopenIssuer(),
+    admission: () => ({
+      person: { platform: "slack", installation: "acme", user: "one" },
+      office: "dm-one",
+      verify: async () => true,
+    }),
+    read: () => ({
+      version: "fixture",
+      scope: "fixture",
+      connection: {
+        id: "account-a",
+        alias: "alice",
+        scope: "p2:" + "a".repeat(64),
+        principal: "alice",
+        service: "github",
+      },
+    }),
+    verifyConnection: async () => true,
+    track: () => () => {},
+  });
+  const grant = (await bindings.ownerFor({})!.grant())!;
+  const { dispatched, release, result } = parkComputer(grant);
+  let closing: Promise<void> | undefined;
+  try {
+    await dispatched;
+    const [token] = await f.tokenIds();
+    expect(token).toBeDefined();
+    const deletion = f.holdIssuer(`/api/runtime-tokens/${token}`);
+    try {
+      let closed = false;
+      closing = bindings.close().then(() => {
+        closed = true;
+      });
+      await deletion.entered;
+      expect(grant.signal.aborted).toBe(true);
+      expect(await f.tokenIds()).toEqual([token]);
+      expect(closed).toBe(false);
+    } finally {
+      deletion.release();
+    }
+    await closing;
+    expect(await f.tokenIds()).toEqual([]);
+  } finally {
+    release();
+    await result;
+  }
+});
+
+test("vault close revokes owner MCP while a displaced computer is still retiring", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await f.enroll();
+  expect(await f.openMcp()).toBeDefined();
+  const [mcp] = await f.tokenIds();
+  expect(mcp).toBeDefined();
+  const old = f.computer()!;
+  const grant = (await old.grant())!;
+  const parked = parkComputer(grant);
+  const start = f.tokenDeletes.length;
+  try {
+    await parked.dispatched;
+    const computers = (await f.tokenIds()).filter((id) => id !== mcp);
+    expect(computers).toHaveLength(1);
+    const deletion = f.holdIssuer(`/api/runtime-tokens/${computers[0]}`);
+    let closed = false;
+    let closing: Promise<void> | undefined;
+    try {
+      f.asOwner("two");
+      f.setReceipt({ office: "dm-one" });
+      expect(f.computer()).not.toBe(old);
+      await deletion.entered;
+      expect(grant.current()).toBe(false);
+      closing = f.close().then(() => {
+        closed = true;
+      });
+      await vi.waitFor(async () => expect(await f.tokenIds()).toEqual(computers));
+      expect(closed).toBe(false);
+    } finally {
+      deletion.release();
+      await closing;
+    }
+    expect(await f.tokenIds()).toEqual([]);
+    parked.release();
+    await parked.result;
+    expect(f.tokenDeletes.slice(start).toSorted()).toEqual([mcp!, computers[0]!].toSorted());
+  } finally {
+    parked.release();
+    await parked.result;
+  }
 });

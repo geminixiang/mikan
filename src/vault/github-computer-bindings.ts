@@ -12,14 +12,20 @@ interface BindingOptions {
     admission: ComputerAdmission,
   ): { version: string; scope: string; connection: Forward["connection"] } | undefined;
   verifyConnection(connection: Forward["connection"]): Promise<boolean>;
-  track(scope: string, lease: { revoke(): Promise<void> }): () => void;
+  track(scope: string, lease: { revoke(waitForSiblings?: true): Promise<void> }): () => void;
 }
 function grantLifetime(options: BindingOptions, scope: string, version: string) {
   const controller = new AbortController();
   const pending = new Set<() => Promise<void>>();
-  async function revoke() {
+  async function revoke(waitForSiblings?: true) {
     controller.abort();
-    await Promise.all([...pending].map((remove) => remove()));
+    const removals = [...pending].map((remove) => remove());
+    if (waitForSiblings) {
+      const results = await Promise.allSettled(removals);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+    } else {
+      await Promise.all(removals);
+    }
     untrack();
   }
   const untrack = options.track(scope, { revoke });
@@ -33,7 +39,11 @@ function grantLifetime(options: BindingOptions, scope: string, version: string) 
     },
   };
 }
-function computer(options: BindingOptions, admission: ComputerAdmission) {
+function computer(
+  options: BindingOptions,
+  admission: ComputerAdmission,
+  isStopping: () => boolean,
+) {
   const life = new AbortController();
   const signal = life.signal;
   let generation: ReturnType<typeof grantLifetime> | undefined;
@@ -43,16 +53,20 @@ function computer(options: BindingOptions, admission: ComputerAdmission) {
     refresh(next: ComputerAdmission) {
       admission = next;
     },
-    close() {
+    stop: () => life.abort(),
+    retire(waitForSiblings?: true) {
       life.abort();
-      return generation?.revoke();
+      return generation?.revoke(waitForSiblings);
     },
     owner: {
       signal,
       current,
       gitSupported: options.deployment.githubSmartHttp,
       async grant() {
-        if (!current() || !(await admission.verify())) {
+        if (isStopping()) return;
+        const verified = current() && (await admission.verify());
+        if (isStopping()) return;
+        if (!verified) {
           life.abort();
           await generation?.revoke();
           return;
@@ -104,8 +118,16 @@ function computer(options: BindingOptions, admission: ComputerAdmission) {
 }
 export function githubComputerBindings(options: BindingOptions) {
   const offices = new Map<string, ReturnType<typeof computer>>();
+  let stopped = false;
+  let closing: Promise<void> | undefined;
+  function stop() {
+    stopped = true;
+    for (const entry of offices.values()) entry.stop();
+    offices.clear();
+  }
   return {
     ownerFor(projection: object) {
+      if (stopped) return;
       const admission = options.admission?.(projection);
       if (!admission) return;
       const { person, office } = admission;
@@ -117,15 +139,22 @@ export function githubComputerBindings(options: BindingOptions) {
         bound.person.user !== person.user ||
         bound.person.installation !== person.installation
       ) {
-        void bound?.close()?.catch(() => undefined);
-        bound = computer(options, admission);
+        void bound?.retire()?.catch(() => undefined);
+        bound = computer(options, admission, () => stopped);
         offices.set(key, bound);
       } else bound.refresh(admission);
       return bound.owner;
     },
-    async close() {
-      await Promise.all([...offices.values()].map((entry) => entry.close()));
-      offices.clear();
+    stop,
+    close() {
+      if (closing) return closing;
+      const entries = [...offices.values()];
+      closing = Promise.resolve().then(async () => {
+        const results = await Promise.allSettled(entries.map(async (entry) => entry.retire(true)));
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+      });
+      stop();
+      return closing;
     },
   };
 }
