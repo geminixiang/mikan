@@ -19,6 +19,7 @@ export function splitSuggestions(text: string): { text: string; suggestions: str
     .slice(firstMarked)
     .map((line) => line.trim().slice(SUGGESTION_MARK.length).trim())
     .filter(Boolean)
-    .slice(0, MAX_SUGGESTIONS);
+    .slice(0, MAX_SUGGESTIONS)
+    .filter((suggestion) => suggestion !== "/new");
   return { text: body, suggestions };
 }

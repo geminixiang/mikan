@@ -27,6 +27,21 @@ describe("splitSuggestions", () => {
     });
   });
 
+  test("does not turn the reset command into a suggested reply", () => {
+    const body = "Type /new in the DM.\n↳ /new\nKeep this example.";
+    expect(splitSuggestions(`${body}\n↳   /new  \n↳ continue\n↳ third`)).toEqual({
+      text: body,
+      suggestions: ["continue"],
+    });
+    expect(splitSuggestions("↳ /new")).toEqual({ text: "↳ /new", suggestions: [] });
+    for (const option of ["/new report", "/NEW", "/newer", "/pi-new", "/status", "Use /new"]) {
+      expect(splitSuggestions(`Done.\n↳ ${option}\n↳ /new`)).toEqual({
+        text: "Done.",
+        suggestions: [option],
+      });
+    }
+  });
+
   test("returns a reply without marked lines unchanged", () => {
     const text = "404 means not found.\n\n";
     expect(splitSuggestions(text)).toEqual({ text, suggestions: [] });
@@ -91,6 +106,17 @@ describe("the final response", () => {
         suggestions: ["Make it shorter", "More formal"],
       },
     );
+  });
+
+  test("keeps the body and signature when reset is the only suggestion", async () => {
+    const { responder, replaceResponse } = makeResponder();
+    await finalizeRunResponse(responder, sessionAnswering("Type /new here.\n↳ /new"), {
+      ...createRunState(),
+      triggerAttribution: "@alice",
+    });
+    expect(replaceResponse.mock.calls).toEqual([
+      ["Type /new here.\n\n_Triggered by @alice_", { final: true, suggestions: undefined }],
+    ]);
   });
 
   test("carries no suggestions for a reply without marked lines", async () => {
