@@ -679,7 +679,30 @@ describe("PiAgentWrapper.run", () => {
     );
   });
 
-  test("error stop reasons surface an apology and a diagnostic", async () => {
+  test.each([undefined, ""])(
+    "an error with diagnostic %j never finalizes the draft",
+    async (detail) => {
+      const { runner, faux } = await createTestRunner();
+      const responder = makeResponder();
+      faux.setResponses([
+        fauxAssistantMessage("Incomplete draft", { stopReason: "error", errorMessage: detail }),
+      ]);
+      try {
+        const result = await runner.run(makeMessage(), responder, platform);
+        expect(result.stopReason).toBe("error");
+        expect(result.errorMessage).toBe(detail);
+        expect(faux.state.callCount).toBe(1);
+        expect(responder.respondDiagnostic).not.toHaveBeenCalled();
+        expect(
+          responder.replaceResponse.mock.calls.filter(([, options]) => options?.final),
+        ).toEqual([["_Sorry, something went wrong_", { final: true }]]);
+      } finally {
+        await runner.dispose();
+      }
+    },
+  );
+
+  test("an error keeps provider details out of the reply", async () => {
     const { runner, faux } = await createTestRunner();
     faux.setResponses([
       fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider exploded" }),
@@ -693,10 +716,7 @@ describe("PiAgentWrapper.run", () => {
     expect(responder.replaceResponse).toHaveBeenCalledWith("_Sorry, something went wrong_", {
       final: true,
     });
-    expect(responder.respondDiagnostic).toHaveBeenCalledWith(
-      expect.stringContaining("provider exploded"),
-      { style: "error" },
-    );
+    expect(responder.respondDiagnostic).not.toHaveBeenCalled();
   });
 
   test("a stop delivered before Pi starts cannot be lost or cancel a later turn", async () => {
@@ -747,6 +767,59 @@ describe("PiAgentWrapper.run", () => {
     expect(secondResponder.replaceResponse.mock.calls[0]?.[0]).toContain("second run ok");
     expect(secondResponder.respondDiagnostic).not.toHaveBeenCalled();
   });
+
+  test.each(["provider detail", "", undefined])(
+    "a confirmed card does not mask failure of the rest of the turn (detail: %s)",
+    async (errorMessage) => {
+      const postBlocks = vi.fn(async () => ({ ts: "first-card" }));
+      postBlocks
+        .mockResolvedValueOnce({ ts: "first-card" })
+        .mockRejectedValueOnce(new Error("invalid_blocks"));
+      const { runner, faux } = await createTestRunner({
+        platformToolPackFactories: [
+          (invocation) =>
+            createSlackToolPack(
+              { postBlocks, updateBlocks: async () => {}, resolveMentions: (s) => s },
+              invocation,
+            ),
+        ],
+      });
+      const confirmed = vi.fn();
+      const blockKit = {
+        installation: "T1",
+        channel: "C1",
+        thread: undefined,
+        confirmed,
+        owns: () => false,
+      };
+      const card = (text: string) =>
+        fauxAssistantMessage(
+          fauxToolCall("slack_blockkit", {
+            label: "Send choice",
+            text,
+            buttons: [{ text: "Yes", value: "yes" }],
+          }),
+          { stopReason: "toolUse" },
+        );
+      faux.setResponses([
+        card("First choice"),
+        card("Second choice"),
+        fauxAssistantMessage("unfinished answer", { stopReason: "error", errorMessage }),
+      ]);
+      const responder = makeResponder();
+      const result = await runner.run({ ...makeMessage(), blockKit }, responder, {
+        ...platform,
+        name: "slack",
+      });
+      expect(result.stopReason).toBe("error");
+      expect(postBlocks.mock.calls.length).toBe(2);
+      expect(confirmed.mock.calls).toEqual([["first-card"]]);
+      expect(responder.replaceResponse.mock.calls.filter(([, options]) => options?.final)).toEqual([
+        ["_Sorry, something went wrong_", { final: true }],
+      ]);
+      expect(responder.respondDiagnostic.mock.calls).toEqual([]);
+    },
+  );
 
   test("a successful Slack Block Kit call owns the final visible response", async () => {
     const postBlocks = vi.fn(async () => ({ ts: "block-message" }));
@@ -870,9 +943,7 @@ describe("PiAgentWrapper.run", () => {
         }
         if (error !== undefined) {
           expect(finalText).toBe("_Sorry, something went wrong_");
-          const diagnostics = responder.respondDiagnostic.mock.calls.map(([text]) => String(text));
-          expect(diagnostics.some((text) => text.includes(error))).toBe(true);
-          expect(diagnostics.some((text) => text.includes(sessionLink))).toBe(false);
+          expect(responder.respondDiagnostic).not.toHaveBeenCalled();
         }
         if (linked) {
           expect(create).toHaveBeenCalledWith();

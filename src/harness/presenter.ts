@@ -197,14 +197,13 @@ async function finalizeErrorResponse(
       context: {
         sessionConversation: options?.sessionConversation,
         sessionUuid: options?.sessionUuid,
-        hasErrorMessage: true,
+        hasErrorMessage: Boolean(runState.errorMessage),
         llmCallCount: runState.llmCallCount,
       },
     });
   }
   try {
     await responder.replaceResponse("_Sorry, something went wrong_", { final: true });
-    await responder.respondDiagnostic(`Error: ${runState.errorMessage}`, { style: "error" });
   } catch (err) {
     const errMsg = errorMessage(err);
     log.logWarning("Failed to post error message", errMsg);
@@ -229,7 +228,7 @@ export async function finalizeRunResponse(
   runState: RunnerSessionState,
   options?: FinalizeRunResponseOptions,
 ): Promise<void> {
-  if (runState.stopReason === "error" && runState.errorMessage) {
+  if (runState.stopReason === "error") {
     await finalizeErrorResponse(responder, runState, options);
     return;
   }
@@ -649,7 +648,7 @@ function observeLifecycleEvent(event: LifecycleEvent, context: RunObserverContex
   }
   if (event.type === "auto_retry_start") {
     context.runState.retryCount += 1;
-    log.logWarning(`Retrying (${event.attempt}/${event.maxAttempts})`, event.errorMessage);
+    log.logWarning(`Retrying (${event.attempt}/${event.maxAttempts})`);
     return;
   }
   context.runState.budgetExceeded = true;

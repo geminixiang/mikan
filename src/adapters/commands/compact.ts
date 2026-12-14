@@ -1,7 +1,7 @@
 import { slashForms, matchCommand } from "./manifest.js";
 import type { CommandContext, CommandHandler } from "./types.js";
 import { replySummary } from "./utils.js";
-import { errorMessage } from "../../unknown-values.js";
+import { ComputerProvisioningFailure } from "../../sandbox/provisioning-failure.js";
 
 const COMPACT_COMMANDS = slashForms("compact");
 const TITLE = "Compact";
@@ -17,6 +17,7 @@ export class CompactCommandHandler implements CommandHandler {
     }
 
     const instructions = matched.args.join(" ").trim() || undefined;
+    let compactReturned = false;
     try {
       const outcome = await context.services.runtime.handleCompactCommand({
         address: context.address,
@@ -24,6 +25,7 @@ export class CompactCommandHandler implements CommandHandler {
         platform: context.messagingInfo,
         instructions,
       });
+      compactReturned = true;
       await replySummary(
         context,
         TITLE,
@@ -35,7 +37,17 @@ export class CompactCommandHandler implements CommandHandler {
           : ["Nothing to compact yet; the conversation is still short."],
       );
     } catch (error) {
-      await replySummary(context, TITLE, [`Could not compact: ${errorMessage(error)}`]);
+      if (compactReturned) {
+        await replySummary(context, TITLE, ["Could not send the compact result."]);
+      } else if (error instanceof ComputerProvisioningFailure) {
+        await replySummary(context, TITLE, [
+          `Could not compact: ${ComputerProvisioningFailure.notice}`,
+        ]);
+      } else {
+        await replySummary(context, TITLE, [
+          "Could not compact the conversation. If a run is in progress, wait for it to finish before trying again.",
+        ]);
+      }
     }
     return true;
   }

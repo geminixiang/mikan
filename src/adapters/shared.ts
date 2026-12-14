@@ -21,13 +21,13 @@ import type {
 export function createChatResponseErrorReporter(
   resolve: () => Omit<ChatResponseErrorContext, "operation" | "extra">,
 ): ChatResponseErrorReporter {
-  return (err, operation, extra) => {
-    reportChatResponseError(err, { ...resolve(), operation, extra });
+  return (_err, operation, extra) => {
+    reportChatResponseError({ ...resolve(), operation, extra });
   };
 }
 
-function reportChatResponseError(err: unknown, context: ChatResponseErrorContext): void {
-  reportUserFacingError(err, {
+function reportChatResponseError(context: ChatResponseErrorContext): void {
+  reportUserFacingError(new Error("Chat response failed"), {
     domain: "chat_platform",
     surface: "chat_response",
     operation: context.operation,

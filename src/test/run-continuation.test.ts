@@ -246,6 +246,8 @@ test("all tasks are pinned before enumeration yields its first transcript", asyn
 
 test.each([
   "accepted",
+  "resumed then aborted",
+  "resumed without output",
   "full",
   "closed",
   "settled",
@@ -342,8 +344,8 @@ test.each([
           await store.close();
         }
         messages.push(message);
-        await responder.respond("answer");
-        return { stopReason: "stop" };
+        if (scenario !== "resumed without output") await responder.respond("answer");
+        return { stopReason: scenario === "resumed then aborted" ? "aborted" : "stop" };
       },
     }),
   });
@@ -364,7 +366,11 @@ test.each([
       await expect(commits[0]!()).rejects.toThrow("before resume");
     else await commits[0]!();
     await commits[0]!();
-    if (scenario === "accepted") {
+    if (
+      scenario === "accepted" ||
+      scenario === "resumed then aborted" ||
+      scenario === "resumed without output"
+    ) {
       expect(messages).toHaveLength(1);
       expect(messages[0]).toMatchObject({
         address: env.office.address,
@@ -373,7 +379,11 @@ test.each([
       });
       expect(messages[0]).not.toHaveProperty("personal");
       expect(messages[0]?.taskFence).toBeUndefined();
-      expect(replies).toEqual([key + ":Restarted; continuing", key + ":answer"]);
+      expect(replies).toEqual(
+        scenario === "accepted"
+          ? [key + ":Restarted; continuing", key + ":answer"]
+          : [key + ":Restarted; continuing"],
+      );
       const delivered = messages[0]!;
       await expect(
         new ActorExecutionResolver(undefined).resolve({

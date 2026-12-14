@@ -67,7 +67,6 @@ import type {
   ConversationRuntimeOptions,
   SessionStateOptions,
 } from "./types.js";
-import { errorMessage } from "../unknown-values.js";
 import { SessionStore } from "../sessions/session-store.js";
 
 import type { SubmitSessionTurn } from "./types.js";
@@ -116,7 +115,7 @@ async function collectedReply(
 ) {
   let response: string | undefined;
   const platform = message.address.platform;
-  await run(
+  const { stopReason } = await run(
     message,
     {
       respond: async (text) => {
@@ -129,7 +128,7 @@ async function collectedReply(
     },
     { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
   );
-  return response;
+  return { response, stopReason };
 }
 
 const fileOrigins = new WeakMap<
@@ -259,17 +258,29 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
       const { install, connect } = options.notices;
-      install((lookup) => connect(lookup, (message) => this.#runNotice(message)));
+      install((lookup) =>
+        connect(lookup, async (message) => {
+          const result = await this.#runNotice(message);
+          if (result?.response !== undefined && result.stopReason === "aborted")
+            throw new Error("Registered notice interrupted");
+          return result?.response;
+        }),
+      );
     }
     if (options.slackStartup && options.startupTranscripts)
-      installSlackStartup(options.startupTranscripts, options.slackStartup, (message, current) =>
-        this.#runNotice(message, current),
+      installSlackStartup(
+        options.startupTranscripts,
+        options.slackStartup,
+        async (message, current) => {
+          const result = await this.#runNotice(message, current);
+          return result?.stopReason === "aborted" ? undefined : result?.response;
+        },
       );
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
   }
 
   async #runNotice(message: ConversationMessage, current?: () => Promise<boolean>) {
-    let result: string | undefined;
+    let result: Awaited<ReturnType<typeof collectedReply>> | undefined;
     const { address, sessionKey } = message;
     await this.sessions.enqueue(address, sessionKey, async () => {
       if (this.isShuttingDown) return;
@@ -707,7 +718,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       return lease;
     } catch (err) {
       lease?.release();
-      reportUserFacingError(err, {
+      reportUserFacingError(new Error("Session setup failed"), {
         domain: "mikan",
         surface: "session_setup",
         operation: "get_or_create_state",
@@ -909,7 +920,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         });
         return result;
       } catch (err) {
-        reportUserFacingError(err, {
+        reportUserFacingError(new Error("Conversation run failed"), {
           domain: "mikan",
           surface: "agent_run",
           operation: "run",
@@ -924,7 +935,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           },
         });
         recordCounter("agent.run.errors", 1, attribution);
-        log.logWarning(`[${conversationId}] Run error`, errorMessage(err));
+        log.logWarning(`[${conversationId}] Run error`);
         if (err instanceof ComputerProvisioningFailure) throw err;
         await context.responder
           .replaceResponse("Could not complete the request. Please reply to retry or revise it.")

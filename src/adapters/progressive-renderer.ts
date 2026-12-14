@@ -199,8 +199,7 @@ class ProgressiveRenderer {
   ): Promise<void> {
     const operationPromise = this.queueTail.then(work);
     const handled = operationPromise.catch((err) => {
-      const message = errorMessage(err);
-      log.logWarning(`${this.platform.label} ${label} error`, message);
+      log.logWarning(`${this.platform.label} ${label} error`);
       this.reportResponseError?.(err, operation, extra());
       if (label === "finalResponse") throw err;
     });

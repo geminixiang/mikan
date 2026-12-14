@@ -889,7 +889,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
           registeredTicks.add(setInterval(tick, 1000).unref());
         },
         queue: (commit) => {
-          void commit().catch((error) => log.logWarning("Live receipt run failed", String(error)));
+          void commit().catch(() => log.logWarning("Live receipt run failed"));
         },
       });
     };
@@ -999,11 +999,8 @@ if (hasTelegram) {
     connectPublic,
     token: telegramToken,
     connectLive,
-    onPollingFailure: (error) => {
-      log.logWarning(
-        "Telegram stopped delivering messages; exiting so the process restarts",
-        error.message,
-      );
+    onPollingFailure: () => {
+      log.logWarning("Telegram stopped delivering messages; exiting so the process restarts");
       process.exit(1);
     },
   });

@@ -177,10 +177,9 @@ export class TelegramMessagingBot implements MessagingBot {
     this.client = options.client ?? new GrammyMessagingBot(options.token);
     this.privateTextApi = options.client?.api ?? privateTextTransport(options.token);
     this.onPollingFailure =
-      options.onPollingFailure ??
-      ((error) => log.logWarning("Telegram polling error", error.message));
-    this.client.catch((err) => {
-      log.logWarning("Telegram error", errorMessage(err));
+      options.onPollingFailure ?? (() => log.logWarning("Telegram polling error"));
+    this.client.catch(() => {
+      log.logWarning("Telegram error");
     });
   }
 
