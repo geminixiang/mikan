@@ -17,7 +17,7 @@ import { once } from "node:events";
 import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { beforeEach, afterEach, onTestFinished, test, expect, vi } from "vitest";
+import { beforeEach, afterEach, type TestContext, test, expect, vi } from "vitest";
 import { Type, type TSchema } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -267,14 +267,26 @@ beforeEach(async () => {
   vi.spyOn(bot, "setAssistantStatus").mockResolvedValue(undefined);
   vi.spyOn(bot, "tryReserveStreamStart").mockReturnValue(false);
 });
-afterEach(async () => {
+const sseBody = Symbol("Slack SSE fixture");
+type SseContext = TestContext & { [sseBody]?: () => Promise<void> };
+
+afterEach(async (ctx: SseContext) => {
+  let canRemove = true;
+  try {
+    if (ctx[sseBody]) await ctx[sseBody]();
+  } catch (error) {
+    canRemove = false;
+    ctx.onTestFinished(() => {
+      throw error;
+    });
+  }
   hold.resolve();
   await bot.stop();
   await runtime.shutdown();
 
   vi.restoreAllMocks();
   beforePromptPayload.mockReset();
-  rmSync(dir, { recursive: true, force: true });
+  if (canRemove) rmSync(dir, { recursive: true, force: true });
 });
 const callHold = () => fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" });
 
@@ -459,14 +471,27 @@ async function dm(text: string, thread_ts?: string) {
     channel_type: "im",
   });
 }
-test.each(["accepted", "unconfirmed", "before an answer"] as const)(
+const sseDeliveries = ["accepted", "unconfirmed", "before an answer"] as const;
+test.for(sseDeliveries)(
   "top-level Slack DM native status and message-end SSE thinking: %s",
-  async (delivery) => {
+  async (delivery, ctx: SseContext) => {
+    const resources = new AsyncDisposableStack();
+    const finished = deferred();
+    using testScope = new DisposableStack();
+    testScope.defer(finished.resolve);
+    ctx[sseBody] = async () => {
+      await finished.promise;
+      await resources.disposeAsync();
+    };
+    const report = (error: unknown) =>
+      ctx.onTestFinished(() => {
+        throw error;
+      });
     const channel = "D123",
       ts = eventTs(),
       answerTs = "100.123456";
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
-    onTestFinished(() => output.mockRestore());
+    ctx.onTestFinished(() => output.mockRestore());
     const parts = ["First display. ", "Second display. ", "Third display oct_SYNTHETIC_ONLY."];
     const chunks = Array.from(
       { length: 10 },
@@ -477,6 +502,13 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
     const firstAnswer = deferred(),
       lastEdit = deferred(),
       releaseEdit = deferred();
+    const release = () => {
+      firstAnswer.resolve();
+      lastEdit.resolve();
+      releaseEdit.resolve();
+    };
+    ctx.signal.addEventListener("abort", release, { once: true });
+    resources.defer(() => ctx.signal.removeEventListener("abort", release));
     const provider = createServer(async (_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       const chunk = (delta: object, finish_reason: string | null = null) =>
@@ -494,11 +526,17 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
       res.end("data: [DONE]\n\n");
     });
     provider.listen(0, "127.0.0.1");
-    await once(provider, "listening");
-    onTestFinished(() => {
-      provider.closeAllConnections();
-      provider.close();
+    await once(provider, "listening").catch((error: unknown) => {
+      if (ctx.signal.aborted) report(error);
+      throw error;
     });
+    resources.defer(async () => {
+      const closed = once(provider, "close");
+      provider.close();
+      provider.closeAllConnections();
+      await closed;
+    });
+    ctx.signal.throwIfAborted();
     const addr = provider.address();
     if (!addr || typeof addr === "string") throw Error("Missing fixture port");
     const modelPath = join(workspace.stateDir, "models.json");
@@ -527,6 +565,7 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
       undefined,
       { disclosePrivateReply, planPrivateReply: (_platform, text) => [text] },
     );
+    resources.defer(() => journal.close());
     let connectLive!: ConnectNativeSource, turn: Promise<unknown> | undefined;
     const actual = createConversationRuntime<VerifiedInteraction, Cause>(
       { ...services, models: registry, runnerFactory: localRunnerFactory(workspace, registry) },
@@ -546,11 +585,13 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
             persistenceFor: issuer.persistenceFor,
             queue: (work) => {
               turn = work();
+              void turn.catch(() => undefined);
             },
           });
         };
       },
     );
+    resources.defer(() => actual.shutdown());
     const transport = new FakeSlackSocket(),
       web = fakeSlackWebApi();
     let answerEditConfirmed = false;
@@ -592,8 +633,11 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
         return Response.json({ ok: true });
       },
     });
+    resources.defer(() => listener.stop());
+    let bodyError: unknown;
     try {
       await startAfterEpoch(listener);
+      ctx.signal.throwIfAborted();
       await transport.deliver("message", {
         channel,
         channel_type: "im",
@@ -601,9 +645,11 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
         ts,
         text: "Show the fixture answer",
       });
-      expect(turn).toBeDefined();
+      ctx.signal.throwIfAborted();
+      if (!turn) throw Error("Expected a local SSE turn");
       if (delivery === "before an answer") {
         await turn;
+        ctx.signal.throwIfAborted();
         expect(writes[0]).toMatchObject({ channel, thread_ts: ts });
         expect(JSON.stringify(writes[0]?.blocks)).toContain(
           "_First display. Second display. Third display [REDACTED]._",
@@ -611,10 +657,17 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
         expect(writes.filter((w) => w.thread_ts)).toHaveLength(1);
         return;
       }
-      await lastEdit.promise;
+      await Promise.race([
+        lastEdit.promise,
+        turn.then(() => {
+          throw Error("SSE turn ended before the last edit");
+        }),
+      ]);
+      ctx.signal.throwIfAborted();
       expect(diagnosticAfterEdit).toEqual([]);
       releaseEdit.resolve();
       await turn;
+      ctx.signal.throwIfAborted();
       expect(diagnosticAfterEdit).toEqual([true]);
       expect.soft(statuses).toContainEqual({ status: "Thinking", thread_ts: ts });
       expect.soft(writes.some((w) => w.text?.includes("Thinking…"))).toBe(false);
@@ -634,13 +687,17 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
       expect(logged).not.toContain("First display.");
       expect(logged).not.toContain("oct_SYNTHETIC_ONLY");
       expect(JSON.stringify(writes)).not.toContain("oct_SYNTHETIC_ONLY");
+    } catch (error) {
+      bodyError = error;
+      if (ctx.signal.aborted && error !== ctx.signal.reason) report(error);
+      throw error;
     } finally {
-      firstAnswer.resolve();
-      releaseEdit.resolve();
-      await turn;
-      await listener.stop();
-      await actual.shutdown();
-      journal.close();
+      release();
+      try {
+        await turn;
+      } catch (error) {
+        if (error !== bodyError) report(error);
+      }
     }
   },
 );
