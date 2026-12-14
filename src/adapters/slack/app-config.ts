@@ -1,10 +1,18 @@
 import { join } from "node:path";
-import { WebClient } from "@slack/web-api";
-import { Type } from "typebox";
+import {
+  LogLevel,
+  type Logger,
+  WebAPIHTTPError,
+  WebAPIPlatformError,
+  WebAPIRequestError,
+  WebClient,
+  type WebClientOptions,
+} from "@slack/web-api";
+import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { COMMAND_MANIFEST } from "../commands/manifest.js";
 import { atomicWritePrivateFile, readJsonSchemaFileIfExists } from "../../file-guards.js";
-import { errorMessage, isRecord } from "../../unknown-values.js";
+import { isRecord } from "../../unknown-values.js";
 import type {
   SlackAppApi,
   SlackAppCustomization,
@@ -119,14 +127,33 @@ export function slackAppManifest(customization: SlackAppCustomization = {}): Sla
   return manifest;
 }
 
+class SlackSetupDiagnostic extends Error {}
+
+function readSlackSettings<T extends TSchema>(stateDir: string, filename: string, schema: T) {
+  try {
+    return readJsonSchemaFileIfExists(join(stateDir, filename), schema, (detail, kind) => {
+      const field =
+        kind === "field" && filename === SLACK_APP_CUSTOMIZATION_FILE
+          ? [
+              "/display_information/name",
+              "/display_information/description",
+              "/display_information/long_description",
+              "/display_information/background_color",
+            ].find((path) => detail.startsWith(path + ":"))
+          : undefined;
+      throw new SlackSetupDiagnostic(
+        `Invalid ${filename}: ${field ?? (kind === "syntax" ? "invalid JSON" : "unexpected settings format")}`,
+      );
+    });
+  } catch (error) {
+    if (error instanceof SlackSetupDiagnostic) throw error;
+    throw new SlackSetupDiagnostic(`Could not read ${filename}: ${slackAppFailureReason(error)}`);
+  }
+}
+
 export function readSlackAppCustomization(stateDir: string): SlackAppCustomization {
-  const path = join(stateDir, SLACK_APP_CUSTOMIZATION_FILE);
   return (
-    readJsonSchemaFileIfExists(
-      path,
-      SlackAppCustomizationSchema,
-      (detail) => `Invalid ${path}: ${detail}. It may hold only display_information fields.`,
-    ) ?? {}
+    readSlackSettings(stateDir, SLACK_APP_CUSTOMIZATION_FILE, SlackAppCustomizationSchema) ?? {}
   );
 }
 
@@ -151,12 +178,7 @@ export function writeSlackAppCustomization(
 }
 
 function readConfigTokens(stateDir: string): SlackConfigTokens | undefined {
-  const path = join(stateDir, SLACK_CONFIG_TOKEN_FILE);
-  const stored = readJsonSchemaFileIfExists(
-    path,
-    ConfigTokenFileSchema,
-    (detail) => `Invalid ${path}: ${detail}`,
-  );
+  const stored = readSlackSettings(stateDir, SLACK_CONFIG_TOKEN_FILE, ConfigTokenFileSchema);
   return stored ? { token: stored.token, refreshToken: stored.refresh_token } : undefined;
 }
 
@@ -207,29 +229,68 @@ interface SyncSlackAppOptions {
   bot: SlackBotApi;
 }
 
+export function slackAppFailureReason(error: unknown): string {
+  if (error instanceof SlackSetupDiagnostic) return error.message;
+  if (error instanceof WebAPIPlatformError) {
+    switch (error.data.error) {
+      case "invalid_refresh_token":
+      case "invalid_auth":
+      case "token_revoked":
+      case "missing_scope":
+      case "invalid_manifest":
+      case "app_not_found":
+      case "channel_not_found":
+        return error.data.error;
+      default:
+        return "Slack API error";
+    }
+  }
+  if (error instanceof WebAPIHTTPError) return `Slack HTTP ${error.statusCode}`;
+  if (error instanceof WebAPIRequestError) return "Slack request failed";
+  if (isRecord(error)) {
+    switch (error.code) {
+      case "EACCES":
+      case "EPERM":
+      case "EIO":
+      case "ENOSPC":
+      case "EROFS":
+        return error.code;
+    }
+  }
+  return "details unavailable";
+}
+
 export async function syncSlackApp(options: SyncSlackAppOptions): Promise<SlackAppSyncResult> {
   const { stateDir, apps, bot } = options;
   const stored = readConfigTokens(stateDir);
   if (!stored) return { status: "no-token" };
+  let step = "rotate configuration token";
   try {
     const rotated = await apps.rotate(stored.refreshToken);
+    step = "store configuration token";
     writeConfigTokens(stateDir, rotated);
+    step = "identify Slack app";
     const appId = await bot.appId();
+    step = "read local manifest settings";
     const desired = slackAppManifest(readSlackAppCustomization(stateDir));
+    step = "export Slack manifest";
     if (sameManifest(await apps.export(rotated.token, appId), desired)) {
       return { status: "unchanged", appId };
     }
+    step = "update Slack manifest";
     const { permissionsUpdated } = await apps.update(rotated.token, appId, desired);
+    step = "check bot scopes";
     const granted = permissionsUpdated ? new Set(await bot.scopes()) : undefined;
     const missingScopes = granted
       ? (desired.oauth_config?.scopes?.bot ?? []).filter((scope) => !granted.has(scope))
       : [];
     if (missingScopes.length > 0) {
+      step = "notify configuration token owner";
       await bot.directMessage(rotated.userId, reinstallMessage(appId, missingScopes));
     }
     return { status: "updated", appId, missingScopes };
   } catch (error) {
-    return { status: "failed", reason: errorMessage(error) };
+    return { status: "failed", reason: `${step}: ${slackAppFailureReason(error)}` };
   }
 }
 
@@ -238,7 +299,7 @@ export function describeSlackAppSync(result: SlackAppSyncResult): string | undef
     case "no-token":
       return undefined;
     case "failed":
-      return `Slack app sync failed, app left as it was: ${result.reason}`;
+      return `Slack app sync failed: ${result.reason}`;
     case "unchanged":
       return `Slack app ${result.appId} already matches mikan's manifest`;
     case "updated":
@@ -257,20 +318,43 @@ interface CreateSlackAppOptions {
 export async function createSlackApp(
   options: CreateSlackAppOptions,
 ): Promise<{ appId: string; installUrl: string; tokens: SlackConfigTokens }> {
-  const tokens = await options.apps.rotate(options.refreshToken);
-  const created = await options.apps.create(tokens.token, slackAppManifest(options.customization));
+  const tokens = await options.apps.rotate(options.refreshToken).catch(() => {
+    throw new Error(
+      "Configuration token rotation was not confirmed. This attempt did not request a new Slack app.",
+    );
+  });
+  const created = await options.apps
+    .create(tokens.token, slackAppManifest(options.customization))
+    .catch((error: unknown) => {
+      const reason =
+        slackAppFailureReason(error) === "invalid_manifest" ? " (invalid_manifest)" : "";
+      throw new Error(
+        `Slack app creation was not confirmed${reason}. Check Your Apps in the intended workspace before deciding whether to create another app.`,
+      );
+    });
   return { ...created, tokens };
 }
 
 function required<T>(value: T | undefined, what: string): T {
-  if (value === undefined) throw new Error(`Slack did not return ${what}`);
+  if (value === undefined) throw new SlackSetupDiagnostic(`Slack did not return ${what}`);
   return value;
 }
 
 const NO_RETRIES = { retryConfig: { retries: 0 }, timeout: 15_000 };
 
-export function slackAppApi(): SlackAppApi {
-  const client = new WebClient(undefined, NO_RETRIES);
+const ignoreSlackSetupLog = () => {};
+const slackSetupLogger: Logger = {
+  setLevel: ignoreSlackSetupLog,
+  getLevel: () => LogLevel.ERROR,
+  debug: ignoreSlackSetupLog,
+  info: ignoreSlackSetupLog,
+  warn: ignoreSlackSetupLog,
+  error: ignoreSlackSetupLog,
+  setName: ignoreSlackSetupLog,
+};
+
+export function slackAppApi(fetch?: WebClientOptions["fetch"]): SlackAppApi {
+  const client = new WebClient(undefined, { ...NO_RETRIES, logger: slackSetupLogger, fetch });
   return {
     rotate: async (refreshToken) => {
       const result = await client.tooling.tokens.rotate({ refresh_token: refreshToken });
@@ -303,8 +387,8 @@ export function slackAppApi(): SlackAppApi {
   };
 }
 
-export function slackBotApi(botToken: string): SlackBotApi {
-  const client = new WebClient(botToken, NO_RETRIES);
+export function slackBotApi(botToken: string, fetch?: WebClientOptions["fetch"]): SlackBotApi {
+  const client = new WebClient(botToken, { ...NO_RETRIES, logger: slackSetupLogger, fetch });
   return {
     appId: async () => {
       const bot = required((await client.auth.test()).bot_id, "the bot ID");

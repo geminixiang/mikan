@@ -1,3 +1,4 @@
+import { WebAPIPlatformError } from "@slack/web-api";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,9 +86,14 @@ describe("mikan slack", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
-  test("token stores nothing when Slack refuses the refresh token", async () => {
+  test.each([
+    ["invalid_refresh_token", "invalid_refresh_token"],
+    ["opaque_fixture_credential", "Slack API error"],
+  ])("token stores nothing and prints only a safe diagnostic (%s)", async (upstream, display) => {
     const api = apps();
-    vi.mocked(api.rotate).mockRejectedValueOnce(new Error("invalid_refresh_token"));
+    vi.mocked(api.rotate).mockRejectedValueOnce(
+      new WebAPIPlatformError({ ok: false, error: upstream }),
+    );
 
     const code = await runSlackCommand(["token"], {
       stateDir,
@@ -97,6 +103,9 @@ describe("mikan slack", () => {
 
     expect(code).toBe(1);
     expect(existsSync(join(stateDir, SLACK_CONFIG_TOKEN_FILE))).toBe(false);
+    expect(console.error).toHaveBeenCalledExactlyOnceWith(
+      `Could not store the Slack configuration token: ${display}.`,
+    );
   });
 
   test("set says when the bot keeps its name because Slack cannot use the new one", async () => {

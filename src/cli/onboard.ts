@@ -113,7 +113,10 @@ async function createSlackAppInteractively(
   const refreshToken = await askRequired(io, "  Configuration refresh token (xoxe-1-…): ", true);
   const customization = await askSlackDisplay(io);
   const name = customization.display_information?.name ?? "mikan";
-  if (!(await io.confirm(`Create the Slack app "${name}" now?`))) return { cancelled: true };
+  if (!(await io.confirm(`Create the Slack app "${name}" now?`))) {
+    io.print("Cancelled before requesting a new Slack app in this attempt.");
+    return { cancelled: true };
+  }
   const created = await createSlackApp({ apps, refreshToken, customization });
   io.print(`  Created Slack app ${created.appId}. Two steps Slack only offers in its web pages:`);
   io.print(
@@ -122,8 +125,16 @@ async function createSlackAppInteractively(
   io.print(
     `  2. Create its Socket Mode token: https://api.slack.com/apps/${created.appId}/general\n     Under App-Level Tokens, generate a token with the connections:write scope and copy it (xapp-…).`,
   );
-  env.SLACK_BOT_TOKEN = await askRequired(io, "  SLACK_BOT_TOKEN (xoxb-…): ", true);
-  env.SLACK_APP_TOKEN = await askRequired(io, "  SLACK_APP_TOKEN (xapp-…): ", true);
+  try {
+    env.SLACK_BOT_TOKEN = await askRequired(io, "  SLACK_BOT_TOKEN (xoxb-…): ", true);
+    env.SLACK_APP_TOKEN = await askRequired(io, "  SLACK_APP_TOKEN (xapp-…): ", true);
+  } catch (error) {
+    if (error instanceof OnboardAborted)
+      io.print(
+        "Setup stopped after Slack confirmed this app. Before running onboard again, verify that app in Slack using the ID above. Finish installing it if needed, then choose “Use a Slack app I already created” with both tokens from that app.",
+      );
+    throw error;
+  }
   return { slackApp: { appId: created.appId, tokens: created.tokens, customization } };
 }
 
@@ -141,6 +152,9 @@ async function askAdapter(
   );
   const group = platforms[index]!;
   if (group.key === "slack") {
+    io.print(
+      "If a previous setup stopped, check Your Apps in the intended Slack workspace first. If the app is there, choose “Use a Slack app I already created”.",
+    );
     const create = await askChoice(
       io,
       [
@@ -259,26 +273,26 @@ export async function runOnboardWizard(
   const { displayPath: settingsPath, exists } = inspect();
   if (exists) {
     io.print(`Global settings already exists at ${settingsPath}.`);
-    io.print("Remove it first to re-run onboarding, or edit it directly.");
+    io.print(
+      "Review the existing settings and credentials before making changes. Onboarding will not overwrite them.",
+    );
     return 1;
   }
 
   const env: Record<string, string> = {};
   const apps = deps.slackApps ?? slackAppApi();
   const adapter = await askAdapter(io, env, apps);
-  if (adapter.cancelled) {
-    io.print("Onboarding cancelled; nothing was created or written.");
-    return 1;
-  }
+  if (adapter.cancelled) return 1;
   const { slackApp } = adapter;
+  let code: number;
   try {
-    const code = await finishOnboarding({ settings, inspect, io, env, adapter, paths });
-    if (code !== 0) await discardSlackApp(io, apps, slackApp);
-    return code;
+    code = await finishOnboarding({ settings, inspect, io, env, adapter, paths });
   } catch (error) {
     await discardSlackApp(io, apps, slackApp);
     throw error;
   }
+  if (code !== 0) await discardSlackApp(io, apps, slackApp);
+  return code;
 }
 
 async function discardSlackApp(
@@ -287,7 +301,14 @@ async function discardSlackApp(
   slackApp: CreatedSlackApp | undefined,
 ): Promise<void> {
   if (!slackApp) return;
-  await apps.delete(slackApp.tokens.token, slackApp.appId);
+  try {
+    await apps.delete(slackApp.tokens.token, slackApp.appId);
+  } catch {
+    io.print(
+      "Slack app deletion was not confirmed. Check the app ID shown above in Your Apps before taking further action.",
+    );
+    return;
+  }
   io.print(`Deleted the Slack app ${slackApp.appId} created during onboarding.`);
 }
 
@@ -386,7 +407,7 @@ export async function runOnboardCommand(
     return code;
   } catch (err) {
     if (err instanceof OnboardAborted) {
-      prompts.cancel("Onboarding aborted; nothing was written.");
+      prompts.cancel("Onboarding stopped.");
       return 1;
     }
     throw err;

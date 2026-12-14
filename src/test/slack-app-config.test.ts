@@ -1,3 +1,4 @@
+import { WebAPIPlatformError } from "@slack/web-api";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -207,18 +208,27 @@ describe("syncSlackApp", () => {
     expect(text).toContain("https://api.slack.com/apps/A0123456789/install-on-team");
   });
 
-  test("reports a failed rotation without throwing and keeps the stored token", async () => {
-    storeTokens();
-    const apps = fakeApps(slackAppManifest());
-    apps.rotate.mockRejectedValueOnce(new Error("invalid_refresh_token"));
+  test.each([
+    ["invalid_refresh_token", "invalid_refresh_token"],
+    ["opaque_fixture_credential", "Slack API error"],
+  ])(
+    "reports a safe rotation failure and keeps the stored token (%s)",
+    async (upstream, display) => {
+      storeTokens();
+      const apps = fakeApps(slackAppManifest());
+      apps.rotate.mockRejectedValueOnce(new WebAPIPlatformError({ ok: false, error: upstream }));
 
-    const result = await syncSlackApp({ stateDir, apps, bot: fakeBot([]) });
+      const result = await syncSlackApp({ stateDir, apps, bot: fakeBot([]) });
 
-    expect(result).toEqual({ status: "failed", reason: "invalid_refresh_token" });
-    expect(JSON.parse(readFileSync(join(stateDir, SLACK_CONFIG_TOKEN_FILE), "utf8")).token).toBe(
-      "xoxe.xoxp-old",
-    );
-  });
+      expect(result).toEqual({
+        status: "failed",
+        reason: `rotate configuration token: ${display}`,
+      });
+      expect(JSON.parse(readFileSync(join(stateDir, SLACK_CONFIG_TOKEN_FILE), "utf8")).token).toBe(
+        "xoxe.xoxp-old",
+      );
+    },
+  );
 });
 
 describe("describeSlackAppSync", () => {

@@ -15,11 +15,31 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { loadMikanEnv, pinOperatorInstallation } from "../env-manifest.js";
 import { operatorInstallation } from "../office/operator-view.js";
-import { renderEnvFile, runOnboardWizard as onboard } from "../cli/onboard.js";
+import * as prompts from "@clack/prompts";
+import { runOnboardCommand, renderEnvFile, runOnboardWizard as onboard } from "../cli/onboard.js";
 import type { OnboardIo } from "../cli/types.js";
-import { slackAppManifest } from "../adapters/slack/app-config.js";
+import { slackAppApi, slackAppManifest } from "../adapters/slack/app-config.js";
 import type { SlackAppApi } from "../adapters/slack/types.js";
 import { settingsStore } from "./workspace-fixture.js";
+
+vi.mock("@clack/prompts", async (original) => {
+  const actual = await original<typeof import("@clack/prompts")>();
+  return {
+    ...actual,
+    select: vi.fn(),
+    confirm: vi.fn(),
+    text: vi.fn(),
+    password: vi.fn(),
+    intro: vi.fn(),
+    outro: vi.fn(),
+    cancel: vi.fn(),
+    log: { ...actual.log, info: vi.fn() },
+  };
+});
+vi.mock("../adapters/slack/app-config.js", async (original) => ({
+  ...(await original<typeof import("../adapters/slack/app-config.js")>()),
+  slackAppApi: vi.fn(),
+}));
 
 async function runOnboardWizard(
   dir: string,
@@ -366,6 +386,92 @@ describe("runOnboardWizard", () => {
     expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
   });
 
+  test.each([
+    ["SLACK_BOT_TOKEN", "cancel"],
+    ["SLACK_APP_TOKEN", "cancel"],
+    ["SLACK_BOT_TOKEN", "io-error"],
+    ["SLACK_APP_TOKEN", "io-error"],
+    ["TELEGRAM_BOT_TOKEN", "cancel"],
+    ["TELEGRAM_BOT_TOKEN", "io-error"],
+  ] as const)("%s prompt: %s", async (stopAt, kind) => {
+    const slack = stopAt !== "TELEGRAM_BOT_TOKEN";
+    const apps = slackApps();
+    vi.mocked(slackAppApi).mockReturnValue(apps);
+    vi.mocked(prompts.select).mockImplementation(async ({ options }) => {
+      const label = slack ? "Slack" : "Telegram";
+      return (options.find((option) => option.label === label) ?? options[0]!).value;
+    });
+    vi.mocked(prompts.confirm).mockResolvedValue(true);
+    vi.mocked(prompts.text).mockResolvedValue("");
+    const error = Object.assign(new Error("fixture read failure"), { code: "EIO" });
+    const stops: string[] = [];
+    vi.mocked(prompts.password).mockImplementation(async ({ message }) => {
+      if (!message.startsWith(stopAt)) return "synthetic input";
+      stops.push(stopAt);
+      if (kind === "io-error") throw error;
+      return prompts.CANCEL_SYMBOL;
+    });
+    const info = vi.mocked(prompts.log.info).mockClear();
+    const cancel = vi.mocked(prompts.cancel).mockClear();
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    try {
+      const run = runOnboardCommand(settingsStore(dir), () => ({
+        exists: false,
+        displayPath: join(dir, "settings.json"),
+      }));
+      if (kind === "io-error") await expect(run).rejects.toBe(error);
+      else expect(await run).toBe(1);
+    } finally {
+      if (tty) Object.defineProperty(process.stdin, "isTTY", tty);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+    }
+    expect(stops).toEqual([stopAt]);
+    expect(cancel).toHaveBeenCalledTimes(Number(kind === "cancel"));
+    const lines = info.mock.calls.map(([line]) => line);
+    expect(lines.some((line) => line.includes("verify that app in Slack"))).toBe(
+      slack && kind === "cancel",
+    );
+    if (!slack)
+      expect([...lines, ...cancel.mock.calls.map(([line]) => line)].join("\n")).not.toMatch(
+        /Slack|Your Apps/i,
+      );
+    expect(lines.join("\n")).not.toContain("synthetic input");
+    expect(apps.create).toHaveBeenCalledTimes(Number(slack));
+    expect(apps.rotate).toHaveBeenCalledTimes(Number(slack));
+    expect(apps.delete).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, "settings.json"))).toBe(false);
+    if (slack && kind === "cancel") {
+      const next = scriptedIo(["1", "2", "xapp-made", "xoxb-made", "1", "llm-fixture", "1"]);
+      expect(await runOnboardWizard(dir, next, undefined, { slackApps: apps })).toBe(0);
+      expect(apps.create).toHaveBeenCalledTimes(1);
+      expect(apps.rotate).toHaveBeenCalledTimes(1);
+      expect(apps.delete).not.toHaveBeenCalled();
+    }
+  });
+
+  test.each([false, true])(
+    "an unconfirmed create (accepted: %s) is not a retry instruction",
+    async (accepted) => {
+      const apps = slackApps();
+      const remote: string[] = [];
+      vi.mocked(apps.create).mockImplementation(async () => {
+        if (accepted) remote.push("A1");
+        throw new Error("private diagnostic canary");
+      });
+      const io = scriptedIo(CREATE_ANSWERS.slice(0, 5));
+      await expect(runOnboardWizard(dir, io, undefined, { slackApps: apps })).rejects.toThrow(
+        /^Slack app creation was not confirmed\. Check Your Apps in the intended workspace before deciding whether to create another app\.$/,
+      );
+      expect(io.transcript.join("\n")).not.toContain("Created Slack app");
+      expect(io.transcript.join("\n")).not.toContain("private diagnostic canary");
+      expect(apps.create).toHaveBeenCalledTimes(1);
+      expect(apps.delete).not.toHaveBeenCalled();
+      expect(remote).toHaveLength(Number(accepted));
+      expect(existsSync(join(dir, "settings.json"))).toBe(false);
+    },
+  );
+
   test("declining to create the Slack app creates nothing and writes nothing", async () => {
     const apps = slackApps();
     const io = scriptedIo(CREATE_ANSWERS.slice(0, 5));
@@ -375,6 +481,55 @@ describe("runOnboardWizard", () => {
 
     expect(apps.create).not.toHaveBeenCalled();
     expect(existsSync(join(dir, "settings.json"))).toBe(false);
+  });
+
+  test.each([
+    ["decline", false],
+    ["decline", true],
+    ["write error", false],
+    ["write error", true],
+  ] as const)("%s with unconfirmed cleanup (remote deleted: %s)", async (reason, deleted) => {
+    const apps = slackApps();
+    let remoteExists = true;
+    vi.mocked(apps.delete).mockImplementation(async () => {
+      if (deleted) remoteExists = false;
+      throw new Error("private-delete-diagnostic", { cause: "private-delete-cause" });
+    });
+    const io = scriptedIo([...CREATE_ANSWERS, "1", "sk-ant", "1"]);
+    const confirms = [true, reason !== "decline"];
+    io.confirm = async () => confirms.shift() ?? false;
+    const store = settingsStore(dir);
+    const primary = Object.assign(new Error("fixture write failed"), { code: "EIO" });
+    const run = onboard(
+      {
+        stateDir: store.stateDir,
+        files: {
+          ...store.files,
+          writeAtomic: () => {
+            throw primary;
+          },
+        },
+      },
+      () => ({ exists: false, displayPath: join(dir, "settings.json") }),
+      io,
+      undefined,
+      { slackApps: apps },
+    );
+    if (reason === "decline") expect(await run).toBe(1);
+    else await expect(run).rejects.toBe(primary);
+    expect(apps.delete).toHaveBeenCalledTimes(1);
+    expect(apps.delete).toHaveBeenCalledWith("xoxe.xoxp-new", "A0123456789");
+    expect(remoteExists).toBe(!deleted);
+    expect(
+      io.transcript.filter(
+        (line) =>
+          line ===
+          "Slack app deletion was not confirmed. Check the app ID shown above in Your Apps before taking further action.",
+      ),
+    ).toHaveLength(1);
+    expect(io.transcript.join("\n")).not.toMatch(
+      /Deleted the Slack app|private-delete-(diagnostic|cause)/,
+    );
   });
 
   test("declining to save after the app was created deletes that app", async () => {

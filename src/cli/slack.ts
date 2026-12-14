@@ -2,6 +2,7 @@ import * as prompts from "@clack/prompts";
 import {
   readSlackAppCustomization,
   slackAppApi,
+  slackAppFailureReason,
   slackBotNameProblem,
   writeConfigTokens,
   writeSlackAppCustomization,
@@ -50,7 +51,9 @@ async function storeToken(deps: SlackCommandDeps): Promise<number> {
   try {
     writeConfigTokens(deps.stateDir, await deps.apps.rotate(refreshToken));
   } catch (error) {
-    console.error(`Slack refused the refresh token (${errorMessage(error)}); nothing was stored.`);
+    console.error(
+      `Could not store the Slack configuration token: ${slackAppFailureReason(error)}.`,
+    );
     return 1;
   }
   console.log("Stored. mikan applies its Slack app configuration on its next start.");
