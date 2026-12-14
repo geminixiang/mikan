@@ -49,6 +49,7 @@ test.each([
     resume = new Promise<void>((r) => {
       release = r;
     });
+  let pauseNextEdit = mode === "stale preview";
   let late: Promise<void> | undefined;
   const edits: { channel: string; ts: string; text?: string }[] = [];
   async function boot() {
@@ -109,7 +110,8 @@ test.each([
         },
         chat: {
           update: async (msg) => {
-            if (mode === "stale preview" && "text" in msg && msg.text === "late progress") {
+            if (pauseNextEdit) {
+              pauseNextEdit = false;
               entered();
               await resume;
             }
@@ -266,7 +268,10 @@ test.each([
   }
   if (mode === "stale preview") {
     await late;
-    expect(edits.at(-1)?.text).toBe("result");
+    expect(edits.map((edit) => edit.text)).toEqual([
+      disclosePrivateReply("late progress", true),
+      "result",
+    ]);
   }
   if (mode === "no preview continuation") {
     expect(sent).toHaveLength(2);

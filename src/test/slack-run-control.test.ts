@@ -553,7 +553,10 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
     );
     const transport = new FakeSlackSocket(),
       web = fakeSlackWebApi();
+    let answerEditConfirmed = false;
+    const diagnosticAfterEdit: boolean[] = [];
     web.chat.postMessage = async (msg) => {
+      if (msg.thread_ts) diagnosticAfterEdit.push(answerEditConfirmed);
       writes.push(msg);
       if (msg.thread_ts && delivery === "unconfirmed")
         throw Error("First display. oct_SYNTHETIC_ONLY");
@@ -568,6 +571,7 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
       if (text.includes("Paragraph 10:")) {
         lastEdit.resolve();
         await releaseEdit.promise;
+        answerEditConfirmed = true;
       }
       return { ok: true, channel, ts: msg.ts };
     };
@@ -608,9 +612,10 @@ test.each(["accepted", "unconfirmed", "before an answer"] as const)(
         return;
       }
       await lastEdit.promise;
-      await vi.waitFor(() => expect(writes.some((w) => w.thread_ts === answerTs)).toBe(true));
+      expect(diagnosticAfterEdit).toEqual([]);
       releaseEdit.resolve();
       await turn;
+      expect(diagnosticAfterEdit).toEqual([true]);
       expect.soft(statuses).toContainEqual({ status: "Thinking", thread_ts: ts });
       expect.soft(writes.some((w) => w.text?.includes("Thinking…"))).toBe(false);
       expect
@@ -925,7 +930,11 @@ test.each([
               recoveryFor: issuer.recoveryFor,
               queue: (commit) => {
                 if (!restarted && holdQueue) queued.push(commit);
-                else pending.push(commit().catch(() => {}));
+                else {
+                  const done = commit();
+                  const observed = done.catch(() => {});
+                  pending.push(restarted ? done : observed);
+                }
               },
             });
           };
@@ -948,6 +957,7 @@ test.each([
         appToken: "test",
       });
       await startAfterEpoch(listener);
+      if (restarted) await Promise.all(pending);
       return {
         listener,
         transport,

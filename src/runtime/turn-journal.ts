@@ -15,7 +15,7 @@ import {
   missedRuns,
   offlinePrefix,
 } from "./recovery-notices.js";
-import { enqueueReply, openReplyOutbox } from "./reply-outbox.js";
+import { enqueueReply, openReplyOutbox, publicFailureId } from "./reply-outbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import {
@@ -1226,8 +1226,7 @@ function publicFailureOutbox(
     const delivery = JSON.stringify([platform, installation, office, facts.nativeId]);
     if (isClosed() || !db.prepare("SELECT 1 FROM public_occurrences WHERE id=?").get(delivery))
       return;
-    const id =
-      (retry === "native-route-only" ? "public-start:native-only:" : "public-start:") + delivery;
+    const id = publicFailureId(delivery, retry);
     if (notice === undefined) {
       if (peer === "discord-thread" || peer === "discord-parent-message")
         db.prepare(
@@ -1271,11 +1270,10 @@ function publicClaims({
     const insertOccurrence = () =>
       db.prepare("INSERT OR IGNORE INTO public_occurrences VALUES(?)").run(id).changes === 1;
     if (!staging) return insertOccurrence();
-    const replyId = "public-start:native-only:" + id;
     return transaction(
       () =>
         insertOccurrence() &&
-        stagePublic(replyId, publicDestination(staging), incompleteAttachmentNotice),
+        stagePublic(id, publicDestination(staging), incompleteAttachmentNotice),
     );
   }
   return claimPublic;

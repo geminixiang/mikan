@@ -8,7 +8,7 @@ import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress } from "../office/types.js";
 import { takeEventRegistration, eventRunId, parseStoredEvent } from "./index.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
-import { errorMessage, isRecord } from "../unknown-values.js";
+import { isRecord } from "../unknown-values.js";
 
 const NODE_MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -121,9 +121,9 @@ export class EventScheduler implements EventScheduleSink {
     let event: MikanEvent;
     try {
       event = this.resolve(record, address);
-    } catch (error) {
+    } catch {
       if (rejectStored) return rejectStored("invalid office address");
-      log.logWarning(`Rejecting event ${record.filename}`, errorMessage(error));
+      log.logWarning("Rejecting event: invalid office address");
       file.retire();
       return false;
     }
@@ -157,9 +157,9 @@ export class EventScheduler implements EventScheduleSink {
             const tick = cron.currentRun();
             if (tick) this.execute(entry, false, tick.toISOString());
           });
-        } catch (error) {
+        } catch {
           if (rejectStored) return rejectStored("invalid cron schedule");
-          log.logWarning(`Invalid cron schedule for ${record.filename}`, String(error));
+          log.logWarning("Rejecting event: invalid cron schedule");
           file.retire();
           return false;
         }
@@ -229,15 +229,18 @@ export class EventScheduler implements EventScheduleSink {
       ]),
     });
     void deliver({ kind: "scheduled", text: buildEventPrompt(event) })
-      .then((outcome) => {
-        if (this.scheduled.get(key) !== entry) return;
-        if (outcome !== "accepted") this.reportQueueFailure(entry, deleteAfter, outcome);
-        if (deleteAfter) {
-          this.scheduled.delete(key);
-          if (outcome === "accepted") entry.file.retire();
-        }
-      })
-      .catch((error) => log.logWarning("Scheduled notice delivery failed", errorMessage(error)));
+      .then(
+        (outcome) => {
+          if (this.scheduled.get(key) !== entry) return;
+          if (outcome !== "accepted") this.reportQueueFailure(entry, deleteAfter, outcome);
+          if (deleteAfter) {
+            this.scheduled.delete(key);
+            if (outcome === "accepted") entry.file.retire();
+          }
+        },
+        () => log.logWarning("Scheduled event queue admission unconfirmed"),
+      )
+      .catch(() => log.logWarning("Scheduled event queue outcome handling failed"));
   }
   private reportQueueFailure(entry: Scheduled, deleteAfter: boolean, outcome: QueueOutcome): void {
     reportUserFacingError(new Error(`Scheduled event delivery failed: queue ${outcome}`), {

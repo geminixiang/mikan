@@ -23,6 +23,7 @@ import {
   splitText,
   withRetry,
 } from "../adapters/shared.js";
+import * as log from "../log.js";
 import { appendOfficeLog } from "../office/log.js";
 import { createOfficeAddress, officeKey, sameOffice } from "../office/index.js";
 import type { Office } from "../office/types.js";
@@ -97,7 +98,11 @@ describe("shared stop-target helpers", () => {
 });
 
 describe("withRetry", () => {
-  test("retries rate-limited errors and returns the eventual success", async () => {
+  test("retries rate-limited errors and returns the eventual success", async ({
+    onTestFinished,
+  }) => {
+    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
     let calls = 0;
     const result = await withRetry(
       async () => {
@@ -109,6 +114,10 @@ describe("withRetry", () => {
     );
     expect(result).toBe("ok");
     expect(calls).toBe(3);
+    expect(warning.mock.calls).toEqual([
+      ["Retrying after error in 1ms (attempt 1/3)"],
+      ["Retrying after error in 2ms (attempt 2/3)"],
+    ]);
   });
 
   test("non-rate-limited errors propagate immediately without retrying", async () => {
@@ -171,7 +180,9 @@ describe("MessagingEventQueue", () => {
     expect(queue.admit(async () => {})).toBe("started");
   });
 
-  test("a failing job is swallowed and later jobs still run", async () => {
+  test("a failing job is swallowed and later jobs still run", async ({ onTestFinished }) => {
+    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
     const queue = new MessagingEventQueue("test");
     const ran: string[] = [];
     queue.enqueue(async () => {
@@ -181,7 +192,9 @@ describe("MessagingEventQueue", () => {
       ran.push("second");
     });
 
-    await vi.waitFor(() => expect(ran).toEqual(["second"]));
+    await queue.close();
+    expect(ran).toEqual(["second"]);
+    expect(warning.mock.calls).toEqual([["test queue error"]]);
   });
 
   test("jobs run one at a time, in enqueue order", async () => {

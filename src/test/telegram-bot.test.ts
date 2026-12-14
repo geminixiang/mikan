@@ -508,14 +508,12 @@ describe("TelegramMessagingBot verified intake", () => {
           is_topic_message: requestedTopic ? true : undefined,
           message_thread_id: requestedTopic,
         });
-      const send = vi
-        .fn()
-        .mockResolvedValue({
-          ...msg,
-          message_id: 500,
-          is_topic_message: topicFlag,
-          message_thread_id: returnedTopic,
-        });
+      const send = vi.fn().mockResolvedValue({
+        ...msg,
+        message_id: 500,
+        is_topic_message: topicFlag,
+        message_thread_id: returnedTopic,
+      });
       const { client, bot } = await startBot(
         makeHandler(),
         createWorkspace({ root: workingDir, stateDir: workingDir }),

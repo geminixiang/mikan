@@ -6,6 +6,7 @@ import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, vi, onTestFinished as cleanupAfterTest } from "vitest";
@@ -256,6 +257,15 @@ test.each(["github", "slack"] as const)(
     expect(info.diagnostics?.showUsageSummary).toBe(false);
   },
 );
+function pendingReplies(path: string) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return db.prepare("SELECT id FROM replies").all();
+  } finally {
+    db.close();
+  }
+}
+
 test.each(["slack", "telegram", "discord"] as const)(
   "%s: an admitted channel setup failure replies once to the bound responder across replay",
   async (platform) => {
@@ -299,6 +309,9 @@ test.each(["slack", "telegram", "discord"] as const)(
       .receipt("C2", "sibling")()
       .catch(() => {});
     journals[0]!.close();
+    expect(pendingReplies(path)).toEqual([
+      { id: `public-start:["${platform}","installation","C2","9"]` },
+    ]);
     const second = boot();
     const deliverSharedFailure = vi.fn(async () => {});
     const locate = vi.fn();
@@ -318,7 +331,8 @@ test.each(["slack", "telegram", "discord"] as const)(
 
 function stagingJournal(platform: "discord" | "telegram" | "slack" = "discord") {
   const dir = mkdtempSync(join(tmpdir(), "public-staging-"));
-  const open = () => startTurnJournal(join(dir, "journal"), connectOfficeRecords);
+  const path = join(dir, "journal");
+  const open = () => startTurnJournal(path, connectOfficeRecords);
   let journal = open();
   cleanupAfterTest(() => {
     journal.close();
@@ -326,6 +340,7 @@ function stagingJournal(platform: "discord" | "telegram" | "slack" = "discord") 
   });
   const deliverSharedFailure = vi.fn(async () => {});
   return {
+    path,
     boot: (execute?: (turn: RunSessionOptions) => Promise<void | boolean>) =>
       fixture(
         journal.claimPublic,
@@ -448,7 +463,7 @@ test.each(["discord", "telegram"] as const)(
 );
 
 test("a staged Slack maintenance reply survives a failed send, replay, and restart only on its original thread", async () => {
-  const { boot, reopen, route, deliverSharedFailure } = stagingJournal("slack");
+  const { path, boot, reopen, route, deliverSharedFailure } = stagingJournal("slack");
   const execute = vi.fn(async () => {
     throw new ComputerProvisioningFailure({ cause: Error("fixture-resource-id") });
   });
@@ -463,6 +478,9 @@ test("a staged Slack maintenance reply survives a failed send, replay, and resta
     .receipt("C-original", "thread", batch)()
     .catch(() => {});
   expect(live.postNotice).toHaveBeenCalledOnce();
+  expect(pendingReplies(path)).toEqual([
+    { id: 'public-start:native-only:["slack","original","C-original","9"]' },
+  ]);
   reopen();
   await route("other").retry();
   expect(deliverSharedFailure).not.toHaveBeenCalled();

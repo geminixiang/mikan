@@ -167,6 +167,10 @@ function acknowledgeReply(db: DatabaseSync, id: string, message?: string) {
 type Transaction = <T>(write: () => T) => T;
 const replyColumns =
   "(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)";
+const publicFailurePrefix = "public-start:";
+export function publicFailureId(delivery: string, retry?: "native-route-only") {
+  return publicFailurePrefix + (retry === "native-route-only" ? "native-only:" : "") + delivery;
+}
 function publicStaging(
   db: DatabaseSync,
   transaction: Transaction,
@@ -180,7 +184,8 @@ function publicStaging(
     db.exec(rejectStaging);
     db.exec("DELETE FROM public_staging");
   });
-  return (id: string, target: OutboundReply, notice: string) => {
+  return (delivery: string, target: OutboundReply, notice: string) => {
+    const id = publicFailureId(delivery, "native-route-only");
     db.prepare("INSERT INTO public_staging VALUES(?,?,?,?,?,?,?,?)").run(
       id,
       target.platform,
@@ -263,6 +268,7 @@ function finalButtons(stored: unknown): string[] {
 interface ReplyPresentation extends StoredReplyOptions {
   preview: string | undefined;
   planned: boolean;
+  publicStart: boolean;
 }
 async function resolveStoredReply(options: ReplyPresentation) {
   const { native, id, row, retryLater, db, live, closed, preview, planned } = options;
@@ -276,7 +282,7 @@ async function resolveStoredReply(options: ReplyPresentation) {
     typeof row.occurrence !== "string"
   )
     return;
-  if (id.startsWith("public-start:"))
+  if (options.publicStart)
     return sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
   if (preview || planned) {
     const dest = await native.locate(row.office, row.thread, row.occurrence);
@@ -325,9 +331,10 @@ async function resolveStoredReply(options: ReplyPresentation) {
               .run(id, part.part!).changes
           )
             throw Error("Unconfirmed continuation; replacement refused");
-          message = (await sendForConfirmation(next.reply, String(part.text), office)).message;
+          const receipt = await sendForConfirmation(next.reply, String(part.text), office);
           if (closed()) return;
-          if (!message) throw Error("Unconfirmed continuation");
+          if (receipt.status !== "confirmed") throw Error("Unconfirmed continuation");
+          message = receipt.message;
           db.prepare("UPDATE private_reply_parts SET message=? WHERE reply=? AND part=?").run(
             message,
             id,
@@ -349,24 +356,21 @@ async function resolveStoredReply(options: ReplyPresentation) {
   if (!reply) retryLater();
   return reply;
 }
+type DeliveryReceipt = { status: "confirmed"; message: string } | { status: "refused" | "unknown" };
+
 async function sendForConfirmation(reply: Reply, text: string, office: unknown, once = false) {
-  let message: string | undefined;
-  let confirmations = 0,
-    refusals = 0;
-  const confirm: Confirm = (ref) => {
-    confirmations++;
-    if (ref.channel === office && typeof ref.message === "string" && ref.message.trim())
-      message = ref.message;
+  let receipt: DeliveryReceipt | undefined;
+  function record(result: DeliveryReceipt) {
+    receipt = receipt ? { status: "unknown" } : result;
+  }
+  const confirm: Confirm = ({ channel, message }) => {
+    if (channel !== office || typeof message !== "string" || !message.trim())
+      return record({ status: "unknown" });
+    record({ status: "confirmed", message });
   };
-  if (once)
-    await reply(text, confirm, () => {
-      refusals++;
-    });
+  if (once) await reply(text, confirm, () => record({ status: "refused" }));
   else await reply(text, confirm);
-  return {
-    message: confirmations === 1 && !refusals ? message : undefined,
-    refused: refusals === 1 && !confirmations,
-  };
+  return receipt ?? ({ status: "unknown" } as const);
 }
 const unattempted = "NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id)";
 const unknownDelivery = "Private delivery unconfirmed; automatic resend suppressed.";
@@ -395,13 +399,14 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
     .get(id);
   if (planned?.unconfirmed === 1) return;
   const reconciliation = id.startsWith("legacy-file:");
+  const publicStart = id.startsWith(publicFailurePrefix);
   const privateText =
     !attempt &&
     !planned &&
     !reconciliation &&
-    !id.startsWith("public-start:") &&
+    !publicStart &&
     (row.platform === "slack" || row.platform === "telegram");
-  const reply = await resolveStoredReply({ ...options, preview, planned: !!planned });
+  const reply = await resolveStoredReply({ ...options, preview, planned: !!planned, publicStart });
   if (closed() || !reply) return;
   const text = replyText(db, id, row.text);
   const claim = privateText || reconciliation;
@@ -411,20 +416,16 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
   )
     return;
   try {
-    const { message: ack, refused } = await sendForConfirmation(
-      reply,
-      text,
-      row.office,
-      privateText,
-    );
-    if (refused && !closed()) {
+    const receipt = await sendForConfirmation(reply, text, row.office, privateText);
+    if (receipt.status === "refused" && !closed()) {
       db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
       return options.retryLater();
     }
-    if (privateText && (!ack || closed())) return logWarning(unknownDelivery);
+    if (privateText && (receipt.status !== "confirmed" || closed()))
+      return logWarning(unknownDelivery);
     if (!closed())
       transaction(() => {
-        acknowledgeReply(db, id, ack);
+        acknowledgeReply(db, id, receipt.status === "confirmed" ? receipt.message : undefined);
         if (claim) db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
       });
   } catch (error) {

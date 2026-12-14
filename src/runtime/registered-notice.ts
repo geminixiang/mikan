@@ -1,3 +1,4 @@
+import { logWarning } from "../log.js";
 import { assertSessionKeyBelongsToConversation } from "../sessions/session-key.js";
 import type { PlatformName } from "../office/types.js";
 import type {
@@ -141,6 +142,11 @@ function bindRegisteredNotice({
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
     const target = bind(actual, Object.freeze({ address, sessionKey, thread }));
     const requestId = noticeId(facts);
+    function fail(message: string, error: unknown): never {
+      if (kind !== "scheduled") throw error;
+      logWarning(message);
+      throw new Error(message);
+    }
     let accepted = false;
     return async function deliver(notice: Notice) {
       if (
@@ -160,23 +166,33 @@ function bindRegisteredNotice({
         used = true;
         await Promise.resolve();
         if (outcome !== "accepted" || !target) return;
-        const enter = connectOffice((candidate) =>
-          candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
-        );
-        const result = await enter(actual, (scope) =>
-          execute({
-            projection: scope.workspaceProjection(),
-            address,
-            sessionKey,
-            id: occurrence,
-            requestId,
-            threadTs: thread,
-            conversationKind: target.kind,
-            userId: kind === "scheduled" ? "EVENT" : "JOB",
-            text,
-          }),
-        );
-        if (result !== undefined) await target.reply(result);
+        let result: string | undefined;
+        try {
+          const enter = connectOffice((candidate) =>
+            candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
+          );
+          result = await enter(actual, (scope) =>
+            execute({
+              projection: scope.workspaceProjection(),
+              address,
+              sessionKey,
+              id: occurrence,
+              requestId,
+              threadTs: thread,
+              conversationKind: target.kind,
+              userId: kind === "scheduled" ? "EVENT" : "JOB",
+              text,
+            }),
+          );
+        } catch (error) {
+          fail("Scheduled event work failed", error);
+        }
+        if (result === undefined) return;
+        try {
+          await target.reply(result);
+        } catch (error) {
+          fail("Scheduled event reply delivery unconfirmed", error);
+        }
       }
       accepted = true;
       try {

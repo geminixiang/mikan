@@ -9,8 +9,8 @@ import { isRecord } from "../unknown-values.js";
 import { stdinHandshake } from "./helper-handshake.js";
 const run = promisify(execFile);
 const hashes = {
-  arm64: "10f0f5ebdc278447b70c64061cd30de8d0fd555b6402805ad2d05ff75c861d46",
-  x64: "8d085377f551c153802db2965c1d7e2ada71aaf6cc0e7a1095a6629b115befe4",
+  arm64: "12affc5550897b5e0ae1628c414162a7d36716082614c93535539f9f19b34cfc",
+  x64: "5ec2e66d847ea7d29b83ca569f07e435fd90c6629e48af0bdea57cf768ab4509",
 };
 export const helperMount = Object.freeze({
   source: dirname(dirname(packagedDaemon({ platform: "linux", arch: "arm64" }))),

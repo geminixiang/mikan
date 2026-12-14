@@ -156,6 +156,7 @@ export async function privateReceiptFixture(
   async function restart() {
     journal.close();
     const reopened = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
+    const recovering: Promise<void>[] = [];
     try {
       await mountLiveReceipts({
         ...createIdentity({
@@ -165,11 +166,14 @@ export async function privateReceiptFixture(
         }),
         source: { ...source, install() {} },
         journal: reopened,
-        queue() {},
+        queue(recover) {
+          recovering.push(recover());
+        },
         consume: async () => {
           throw Error("Terminal work must not resume");
         },
       });
+      await Promise.all(recovering);
     } finally {
       reopened.close();
     }

@@ -168,6 +168,50 @@ describe("EventScheduler", () => {
     },
   );
 
+  test.each(["admission", "retire"] as const)(
+    "scheduled %s failure has a safe operational warning",
+    async (phase) => {
+      const dest = office("slack", "C1");
+      await new OfficeEventStore(dest.eventFiles()).create("due.json", {
+        type: "one-shot",
+        platform: "slack",
+        conversationId: "C1",
+        at: "2020-01-01T00:00:00Z",
+        text: "due",
+      });
+      const recover = bindScheduleRecovery(workspace(), readOfficeSchedules);
+      const fail = () => {
+        throw new Error("synthetic private failure");
+      };
+      const retire = vi.fn(fail);
+      const scheduler = new EventScheduler(
+        () =>
+          recover().map(({ address, record }) => ({
+            address,
+            record: { ...record, file: { ...record.file, retire } },
+          })),
+        () => () => async () => (phase === "admission" ? fail() : "accepted"),
+      );
+      const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+      try {
+        scheduler.start();
+        await vi.waitFor(() =>
+          expect(warning.mock.calls).toEqual([
+            [
+              phase === "admission"
+                ? "Scheduled event queue admission unconfirmed"
+                : "Scheduled event queue outcome handling failed",
+            ],
+          ]),
+        );
+        expect(retire).toHaveBeenCalledTimes(phase === "admission" ? 0 : 1);
+      } finally {
+        scheduler.stop();
+        warning.mockRestore();
+      }
+    },
+  );
+
   test("propagates unrelated disk errors while retiring a rejected stored event", () => {
     const diskError = Object.assign(new Error("fixture disk I/O error"), { code: "EIO" });
     const retire = vi.fn(() => {
@@ -395,8 +439,10 @@ describe("EventScheduler", () => {
     expect(enqueueEvent).not.toHaveBeenCalled();
   });
 
-  test("deletes a periodic event with an invalid cron schedule", async () => {
-    const { bot } = makeMessagingBot("slack");
+  test("deletes a periodic event with an invalid cron schedule", async ({ onTestFinished }) => {
+    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
+    const { bot, enqueueEvent } = makeMessagingBot("slack");
     const scheduler = new EventScheduler(
       bindScheduleRecovery(workspace(), readOfficeSchedules),
       observeNotices({ slack: bot }),
@@ -413,6 +459,8 @@ describe("EventScheduler", () => {
     });
     await vi.waitFor(() => expect(scheduler.scheduledCount()).toBe(0));
     expect(await store.list()).toEqual([]);
+    expect(warning.mock.calls).toEqual([["Rejecting event: invalid cron schedule"]]);
+    expect(enqueueEvent).not.toHaveBeenCalled();
     scheduler.stop();
   });
 

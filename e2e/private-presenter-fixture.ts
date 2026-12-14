@@ -58,7 +58,7 @@ export async function presentPrivateTool(
       toolName: "read",
       isError: budgetStop,
       durationMs: 6000,
-      result: "fixture-private-result",
+      result: { content: [{ type: "text", text: "fixture-private-result" }] },
     });
     await queue.wait();
     await emit({ type: "tool_execution_start", toolCallId: "list-one", toolName: "ls", args: {} });
