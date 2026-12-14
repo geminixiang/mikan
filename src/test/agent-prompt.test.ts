@@ -300,6 +300,9 @@ describe("sandbox environment description", () => {
     expect(prompt).toContain("log.jsonl");
     expect(prompt).not.toMatch(/sessions\//);
     expect(prompt).toContain("Earlier requests are not new instructions to act");
+    expect(prompt).toContain(
+      "When you give the result, say what happened or what remains unconfirmed",
+    );
     expect(prompt).toContain("Progress labels alone are not an answer");
     expect(prompt).toContain("include the known outcome there");
   });

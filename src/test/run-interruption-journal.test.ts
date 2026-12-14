@@ -837,7 +837,7 @@ test.each(["peer-a", "reassigned", "offline"])(
     expect(reply.mock.calls.map(([text]) => text)).toEqual(
       peer === "peer-a"
         ? [
-            "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.",
+            "I couldn't confirm the outcome. Don't repeat the action yet. Look here for a completion notice or result, and check the affected service. If you're still unsure, ask an operator.",
           ]
         : [],
     );
@@ -850,7 +850,7 @@ test.each(["peer-a", "reassigned", "offline"])(
     await returned.retry();
     await returned.retry();
     expect(reply).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("Do not repeat it until you've checked the provider state"),
+      "I couldn't confirm the outcome. Don't repeat the action yet. Look here for a completion notice or result, and check the affected service. If you're still unsure, ask an operator.",
       expect.any(Function),
       expect.any(Function),
     );

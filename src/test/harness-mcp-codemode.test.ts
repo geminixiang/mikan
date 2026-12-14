@@ -262,7 +262,9 @@ test.each([
         expect(original.messages).toEqual([
           {
             channel: "dm-one",
-            text: expect.stringMatching(/couldn't confirm.*do not repeat.*checked the provider/i),
+            text: expect.stringMatching(
+              /couldn't confirm.*don't repeat.*check the affected service.*ask an operator/i,
+            ),
           },
         ]);
       }

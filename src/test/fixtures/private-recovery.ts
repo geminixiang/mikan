@@ -52,7 +52,7 @@ export async function checkPrivateRecovery(
     : fresh
       ? "I couldn't confirm the outcome. Before trying again, check this chat for replies or files and check whether any requested action took effect."
       : mode === "unknown"
-        ? "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state."
+        ? "I couldn't confirm the outcome. Don't repeat the action yet. Look here for a completion notice or result, and check the affected service. If you're still unsure, ask an operator."
         : undefined;
   for (const generation of [1, 2, 3]) {
     const journal = startTurnJournal(path, snapshots.officeRecords);
@@ -264,7 +264,7 @@ export async function checkOwnerTapFailure(
       text:
         outcome === "acknowledged"
           ? "I couldn't confirm the outcome. Before trying again, check this chat for replies or files and check whether any requested action took effect."
-          : "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.",
+          : "I couldn't confirm the outcome. Don't repeat the action yet. Look here for a completion notice or result, and check the affected service. If you're still unsure, ask an operator.",
     },
   ]);
 }

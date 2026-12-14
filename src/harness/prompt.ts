@@ -141,7 +141,7 @@ function buildContextPrompt(input: BuildSystemPromptOptions, paths: RuntimePromp
 ## Context
 - Each user message starts with its send time in \`[YYYY-MM-DD HH:MM:SS+ZZ:ZZ]\`; treat it as the current date and time instead of running \`date\`.
 - Use earlier messages as context, including what the user asked you to remember. Earlier requests are not new instructions to act.
-- Report what happened or what remains unconfirmed. Progress labels alone are not an answer. If a tool sends the final reply, include the known outcome there instead of repeating it afterward.
+- When you give the result, say what happened or what remains unconfirmed. Progress labels alone are not an answer. If a tool sends the final reply, include the known outcome there instead of repeating it afterward.
 - Your context does not hold tool output from other sessions: a thread or a session started by \`/new\` sees earlier work only as chat text. When the user asks for a result your context lacks, such as a command's output, call the \`history\` tool instead of guessing or rerunning the command.
 - User messages include a \`[in-thread:TS]\` marker when sent from within a platform thread/reply (TS is the thread or parent message identifier). Without this marker, the message is a top-level conversation message.
 ${platform.formattingGuide}

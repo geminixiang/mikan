@@ -593,7 +593,7 @@ interface ExecutionDelivery {
   failureFallback?: string;
 }
 const unconfirmedActionNotice =
-  "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
+  "I couldn't confirm the outcome. Don't repeat the action yet. Look here for a completion notice or result, and check the affected service. If you're still unsure, ask an operator.";
 async function finishExecution({
   work,
   execute,
