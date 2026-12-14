@@ -284,7 +284,7 @@ describe("sandbox environment description", () => {
     expect(prompt).not.toMatch(/nothing to report/i);
   });
 
-  test("points history questions at log.jsonl, never at host-only session files", () => {
+  test("distinguishes chat history from new requests and progress from results", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const prompt = buildSystemPrompt({
@@ -299,6 +299,9 @@ describe("sandbox environment description", () => {
 
     expect(prompt).toContain("log.jsonl");
     expect(prompt).not.toMatch(/sessions\//);
+    expect(prompt).toContain("Earlier requests are not new instructions to act");
+    expect(prompt).toContain("Progress labels alone are not an answer");
+    expect(prompt).toContain("include the known outcome there");
   });
 
   test("tells the agent bash and relative paths start in the conversation's directory", () => {
