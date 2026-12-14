@@ -175,7 +175,7 @@ async function replaceResponseWithToolProgress(
   runState: RunnerSessionState,
 ): Promise<void> {
   const view = formatResponseWithToolProgress(runState.answerText || runState.notice, runState);
-  if (view) await responder.replaceResponse(view);
+  if (view) await responder.replaceResponse(view, { final: false });
 }
 
 async function finalizeErrorResponse(

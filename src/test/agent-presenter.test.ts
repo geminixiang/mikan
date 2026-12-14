@@ -167,7 +167,7 @@ describe("presenter event routing", () => {
     try {
       await emit({ type: "text_delta", delta: "next run" });
       await next.wait();
-      expect(nextResponder.replaceResponse.mock.calls).toEqual([["next run"]]);
+      expect(nextResponder.replaceResponse.mock.calls).toEqual([["next run", { final: false }]]);
       expect(responder.replaceResponse).not.toHaveBeenCalled();
     } finally {
       next.dispose();
@@ -187,7 +187,7 @@ describe("presenter event routing", () => {
     try {
       runQueue.dispose();
       await Promise.resolve();
-      expect(responder.replaceResponse).toHaveBeenCalledWith("queued answer");
+      expect(responder.replaceResponse).toHaveBeenCalledWith("queued answer", { final: false });
       expect(settled).toBe(false);
     } finally {
       release();
@@ -212,7 +212,7 @@ describe("presenter event routing", () => {
     expect(runState.responseModel).toBe(complete.model);
     expect(runState.firstTokenLatencyMs).toBeTypeOf("number");
     expect(runState.stopReason).toBe("stop");
-    expect(responder.replaceResponse.mock.calls).toEqual([["Hel"]]);
+    expect(responder.replaceResponse.mock.calls).toEqual([["Hel", { final: false }]]);
   });
 
   test("keeps the tool checklist above the final answer while the answer streams", async () => {
@@ -308,7 +308,7 @@ describe("presenter event routing", () => {
         label: "Inspect file",
       },
     ]);
-    expect(responder.replaceResponse).toHaveBeenCalledWith("• Inspect file");
+    expect(responder.replaceResponse).toHaveBeenCalledWith("• Inspect file", { final: false });
   });
 
   test("acknowledges the user's message once when the run starts its first work tool", async () => {
@@ -503,7 +503,9 @@ describe("presenter event routing", () => {
       });
       await runQueue.wait();
       expect([...runState.pendingTools.keys()]).toEqual(["first"]);
-      expect(responder.replaceResponse).toHaveBeenLastCalledWith("• first\n✗ second");
+      expect(responder.replaceResponse).toHaveBeenLastCalledWith("• first\n✗ second", {
+        final: false,
+      });
 
       await emit({
         type: "tool_execution_end",
@@ -515,11 +517,15 @@ describe("presenter event routing", () => {
       await runQueue.wait();
       expect(runState.pendingTools.size).toBe(0);
       expect([...runState.toolProgress.keys()]).toEqual(["first", "second"]);
-      expect(responder.replaceResponse).toHaveBeenLastCalledWith("✓ first\n✗ second");
+      expect(responder.replaceResponse).toHaveBeenLastCalledWith("✓ first\n✗ second", {
+        final: false,
+      });
 
       await emit({ type: "text_delta", delta: "answer" });
       await runQueue.wait();
-      expect(responder.replaceResponse).toHaveBeenLastCalledWith("✓ first\n✗ second\n\nanswer");
+      expect(responder.replaceResponse).toHaveBeenLastCalledWith("✓ first\n✗ second\n\nanswer", {
+        final: false,
+      });
     } finally {
       runQueue.dispose();
     }
@@ -675,7 +681,9 @@ describe("presenter event routing", () => {
       });
       await emit({ type: "text_delta", delta: "first answer" });
       await runQueue.wait();
-      expect(responder.replaceResponse).toHaveBeenLastCalledWith("✓ Inspect file\n\nfirst answer");
+      expect(responder.replaceResponse).toHaveBeenLastCalledWith("✓ Inspect file\n\nfirst answer", {
+        final: false,
+      });
 
       await emit({
         type: "tool_execution_start",
@@ -693,6 +701,7 @@ describe("presenter event routing", () => {
       await runQueue.wait();
       expect(responder.replaceResponse).toHaveBeenLastCalledWith(
         expect.stringContaining("Inspect code"),
+        { final: false },
       );
       expect(runState.toolProgress.size).toBe(2);
     } finally {
@@ -713,7 +722,9 @@ describe("presenter event routing", () => {
       const previousCalls = responder.replaceResponse.mock.calls.length;
       await emit({ type: "text_delta", delta: "second answer" });
       await next.wait();
-      expect(nextResponder.replaceResponse.mock.calls).toEqual([["second answer"]]);
+      expect(nextResponder.replaceResponse.mock.calls).toEqual([
+        ["second answer", { final: false }],
+      ]);
       expect(responder.replaceResponse).toHaveBeenCalledTimes(previousCalls);
     } finally {
       next.dispose();

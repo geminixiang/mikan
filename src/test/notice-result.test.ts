@@ -47,7 +47,9 @@ for (const kind of ["scheduled", "job-completed"] as const) {
           dispose: async () => {},
           syncChatHistory: async () => {},
           async run(_message, responder) {
-            await responder.respond("same text");
+            await responder.replaceResponse("same ");
+            await responder.respond("text");
+            await responder.replaceResponse("progress", { final: false });
             return { stopReason };
           },
         }),

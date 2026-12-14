@@ -114,6 +114,7 @@ async function collectedReply(
   message: ConversationMessage,
 ) {
   let response: string | undefined;
+  let hadProgress = false;
   const platform = message.address.platform;
   const { stopReason } = await run(
     message,
@@ -121,14 +122,18 @@ async function collectedReply(
       respond: async (text) => {
         response = (response ?? "") + text;
       },
-      replaceResponse: async (text) => {
+      replaceResponse: async (text, options) => {
+        if (options?.final === false) {
+          hadProgress = true;
+          return;
+        }
         response = text;
       },
       respondDiagnostic: async () => {},
     },
     { name: platform, formattingGuide: "Plain text", channels: [], users: [] },
   );
-  return { response, stopReason };
+  return { response, stopReason, hadProgress };
 }
 
 const fileOrigins = new WeakMap<
@@ -258,14 +263,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
       const { install, connect } = options.notices;
-      install((lookup) =>
-        connect(lookup, async (message) => {
-          const result = await this.#runNotice(message);
-          if (result?.response !== undefined && result.stopReason === "aborted")
-            throw new Error("Registered notice interrupted");
-          return result?.response;
-        }),
-      );
+      install((lookup) => connect(lookup, (message) => this.#registeredReply(message)));
     }
     if (options.slackStartup && options.startupTranscripts)
       installSlackStartup(
@@ -277,6 +275,13 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         },
       );
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
+  }
+
+  async #registeredReply(message: ConversationMessage) {
+    const result = await this.#runNotice(message);
+    if (result?.stopReason === "aborted" && (result.hadProgress || result.response !== undefined))
+      throw new Error("Registered notice interrupted");
+    return result?.response;
   }
 
   async #runNotice(message: ConversationMessage, current?: () => Promise<boolean>) {

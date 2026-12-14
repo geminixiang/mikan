@@ -6,7 +6,7 @@ import { connectOfficeRecords } from "../../office/scope.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 import { receiptProbe } from "../native-receipt-probe.js";
 
-type Boot = (
+export type Boot = (
   connect: ConnectNativeSource,
   record: (office: string, parent: number | null, text: string | undefined) => void,
 ) => Promise<{ admit(): Promise<unknown>; stop(): Promise<void> }>;

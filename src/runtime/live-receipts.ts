@@ -590,10 +590,18 @@ interface ExecutionDelivery {
   outbox: ConnectedOutbox;
   reply?: (text: string) => Promise<void>;
   unconfirmed?: string;
+  recoveryFailure?: string;
 }
 const unconfirmedActionNotice =
   "I couldn't confirm whether the action completed. Do not repeat it until you've checked the provider state.";
-async function finishExecution({ work, execute, outbox, reply, unconfirmed }: ExecutionDelivery) {
+async function finishExecution({
+  work,
+  execute,
+  outbox,
+  reply,
+  unconfirmed,
+  recoveryFailure,
+}: ExecutionDelivery) {
   let result: PrivateReply;
   try {
     result = await execute();
@@ -602,7 +610,9 @@ async function finishExecution({ work, execute, outbox, reply, unconfirmed }: Ex
       !(error instanceof InterruptedReceiptExecution) &&
       work.settle(
         unconfirmed ??
-          (work.hasUnconfirmedDispatch() ? unconfirmedActionNotice : startFailureNotice(error)),
+          (work.hasUnconfirmedDispatch()
+            ? unconfirmedActionNotice
+            : startFailureNotice(error, recoveryFailure)),
       )
     )
       await outbox.send(work.replyId, reply);
@@ -899,6 +909,9 @@ async function dispatchRegistered({
       }),
     outbox,
     unconfirmed,
+    recoveryFailure: recovered
+      ? "I couldn't confirm the outcome of your earlier request. Check what happened before deciding whether to repeat it."
+      : undefined,
     reply: unconfirmed ? undefined : bound.reply,
   });
 }

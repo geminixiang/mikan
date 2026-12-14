@@ -1,4 +1,5 @@
-import { checkPlannedReply } from "./fixtures/planned-private-reply.js";
+import { checkPrivateRecovery, recoveryCases } from "./fixtures/private-recovery.js";
+import { checkPlannedReply, type Boot } from "./fixtures/planned-private-reply.js";
 import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { bindPublicRun } from "../runtime/public-occurrence.js";
@@ -855,22 +856,37 @@ describe("verified Slack intake", () => {
       event: { type: "message", user: "U1", text, ts, channel: "D1", channel_type: "im" },
     });
 
+  function privateBoot(text: string): Boot {
+    let ts: string | undefined;
+    return async (connect, record) => {
+      const web = fakeWebApi();
+      web.chat.postMessage = async (message) => {
+        if (!("text" in message) || typeof message.text !== "string")
+          throw new Error("Expected a plain-text recovery reply");
+        const { channel, thread_ts } = message;
+        record(channel, thread_ts === undefined ? null : Number(thread_ts), message.text);
+        return { ok: true, channel, ts: "200.000001" };
+      };
+      const { socket, bot } = await boot(makeHandler(), connect, undefined, web);
+      return { admit: () => dm(socket, text, (ts ??= ago(0))).done, stop: () => bot.stop() };
+    };
+  }
+
+  test.each(recoveryCases)("Slack private work: %s", async (mode) => {
+    await checkPrivateRecovery(
+      workspace,
+      createOfficeAddress("slack", "D1"),
+      null,
+      mode,
+      privateBoot("inspect"),
+    );
+  });
+
   test.each([false, true])(
     "a stopped Slack reply is recovered once (lost receipt: %s)",
     async (lost) => {
       const text = "inventory summary";
-      await checkPlannedReply(dir, ["D1", null, text], lost, async (connect, record) => {
-        const web = fakeWebApi();
-        web.chat.postMessage = async (message) => {
-          if (!("text" in message) || typeof message.text !== "string")
-            throw new Error("Expected a plain-text recovery reply");
-          const { channel, thread_ts } = message;
-          record(channel, thread_ts === undefined ? null : Number(thread_ts), message.text);
-          return { ok: true, channel, ts: "200.000001" };
-        };
-        const { socket, bot } = await boot(makeHandler(), connect, undefined, web);
-        return { admit: () => dm(socket, text, ago(0)).done, stop: () => bot.stop() };
-      });
+      await checkPlannedReply(dir, ["D1", null, text], lost, privateBoot(text));
     },
   );
 
