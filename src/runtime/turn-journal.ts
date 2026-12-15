@@ -444,7 +444,9 @@ function boundReply(
             .get(replyId)?.message;
           const final =
             text ??
-            (typeof confirmed === "string" ? "This run ended without a final answer." : undefined);
+            (typeof confirmed === "string"
+              ? "Before repeating this request, check this conversation for replies or files and verify whether any requested actions took effect."
+              : undefined);
           if (final !== undefined) {
             const disclosed =
               final instanceof AdminCommandReply

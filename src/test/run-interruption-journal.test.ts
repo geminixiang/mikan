@@ -1250,6 +1250,24 @@ test("unobserved channel jobs restart as nonpersonal notices without creating a 
   ]);
 });
 
+test("a confirmed preview without final text does not rule out a separately delivered result", () => {
+  const journal = boot();
+  const work = journal.start(receipt)!;
+  expect(work.previewTarget()).toBeNull();
+  work.confirmPreview("preview");
+  expect(work.settle()).toBe(true);
+  journal.close();
+
+  const db = new DatabaseSync(path(), { readOnly: true });
+  try {
+    expect(db.prepare("SELECT text FROM replies WHERE id=?").get(work.replyId)?.text).toBe(
+      "Before repeating this request, check this conversation for replies or files and verify whether any requested actions took effect.",
+    );
+  } finally {
+    db.close();
+  }
+});
+
 test("a restarted daemon reports an unobserved job as unknown without creating personal work", async () => {
   const original = boot();
   const parent = original.start(receipt)!;
