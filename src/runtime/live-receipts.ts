@@ -124,6 +124,7 @@ const privateJobDescriptions: Partial<Record<string, string>> = {
     "Start a detached command in this DM. The handle is for control, not for reading output.",
     "For later inspection, prefer an existing per-run report. Otherwise have the command write a minimal report to a unique workspace-relative path.",
     "Keep the full relative path for follow-up and summarize results without exposing sensitive output.",
+    "For overlapping runs, verify which report belongs to each result; never infer it from completion order alone.",
   ].join(" "),
   stop_job: "Request a stop for this DM job. Acceptance does not confirm exit.",
 };
