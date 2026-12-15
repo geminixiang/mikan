@@ -42,6 +42,7 @@ test("recover copied historical journals without retiring an unrelated live mint
   }
   for (const stage of ["upgrade", "rollback"]) {
     const dir = join(root, stage);
+    mkdirSync(dir, { mode: 0o700 });
     cpSync(backup, dir, { recursive: true });
     const files = fixtureJournalFiles(dir);
     await prepareOpenConnector({
