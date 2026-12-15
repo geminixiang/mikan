@@ -1828,7 +1828,7 @@ describe("TelegramMessagingBot attachments", () => {
         expect(probe.commits).toHaveLength(0);
         expect(send.mock.calls.at(-1)).toEqual([
           "123",
-          "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+          "I couldn't read every attachment, so I didn't start this request. Some files may already be in the workspace. Resend the files or smaller copies in a new message.",
           { ...(id === 43 ? { message_thread_id: 7 } : {}), reply_parameters: { message_id: id } },
         ]);
       }

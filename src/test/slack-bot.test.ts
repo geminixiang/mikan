@@ -2541,7 +2541,7 @@ describe("SlackMessagingBot attachments", () => {
       expect(vi.mocked(web.chat.postMessage).mock.calls.at(-1)?.[0]).toMatchObject({
         channel: "C123",
         thread_ts: "1000.0001",
-        text: "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+        text: "I couldn't read every attachment, so I didn't start this request. Some files may already be in the workspace. Resend the files or smaller copies in a new message.",
       });
       expect(handler.handleEvent).not.toHaveBeenCalled();
     }

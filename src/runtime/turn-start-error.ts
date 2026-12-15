@@ -2,7 +2,7 @@ import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js"
 import { UnavailableModel } from "../harness/types.js";
 
 export const incompleteAttachmentNotice =
-  "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.";
+  "I couldn't read every attachment, so I didn't start this request. Some files may already be in the workspace. Resend the files or smaller copies in a new message.";
 
 export function startFailureNotice(
   error: unknown,

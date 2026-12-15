@@ -190,7 +190,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
       {
         channel: "D1",
         thread_ts: thread,
-        text: "I couldn't read every attachment, so I didn't start this request. Resend the files or smaller copies in a new message.",
+        text: "I couldn't read every attachment, so I didn't start this request. Some files may already be in the workspace. Resend the files or smaller copies in a new message.",
       },
     ]);
   }
