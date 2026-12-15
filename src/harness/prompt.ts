@@ -186,7 +186,6 @@ ${workspaceRoot}/
 └── ${office.key}/           # This conversation
     ├── MEMORY.md                # Conversation-specific memory
     ├── log.jsonl                # Human-readable message history (no tool results)
-    ├── attachments/             # User-shared files
     ├── scratch/                 # Working directory for clones/downloads/experiments: ${scratchPath}
     └── skills/                  # Conversation-specific tools
 

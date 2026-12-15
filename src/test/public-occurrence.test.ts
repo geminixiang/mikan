@@ -405,7 +405,7 @@ test.each([true, false])(
       "C1",
       "thread",
       "9",
-      expect.stringContaining("Resend the files"),
+      expect.stringContaining("I didn't start work"),
     );
     finish([]);
     await Promise.all([pending, textOnly, unverified]);
@@ -498,6 +498,30 @@ test("a staged Slack maintenance reply survives a failed send, replay, and resta
   );
 });
 
+test("reopening after files are saved but before dispatch reports only the unstarted message", async () => {
+  const { boot, reopen, route, deliverSharedFailure } = stagingJournal();
+  const live = boot();
+  const materialize = vi.fn(async () => {
+    const files = [{ name: "report.pdf", workspaceFile: "attachment-a-0-report.pdf" }];
+    reopen();
+    return files;
+  });
+  await live.receipt("C1", "thread", {
+    nativeHumanInput: true,
+    hasAttachments: true,
+    materialize,
+  })();
+  expect(materialize).toHaveBeenCalledOnce();
+  expect(live.dispatched).toEqual([]);
+  await route().retry();
+  expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith(
+    "C1",
+    "thread",
+    "9",
+    "I didn't start work on one message with attachments. Some files may already be in the workspace. Other messages are handled separately.",
+  );
+});
+
 test("a rejected batch survives reopening before the original notice is delivered", async () => {
   const { boot, reopen, route, deliverSharedFailure } = stagingJournal();
   const live = boot();
@@ -526,7 +550,7 @@ test("a rejected batch survives reopening before the original notice is delivere
     "C1",
     "thread",
     "9",
-    expect.stringContaining("Resend the files"),
+    expect.stringContaining("I didn't start work"),
   );
   expect(live.dispatched).toEqual([]);
 });
@@ -554,7 +578,7 @@ test("thrown shared file staging retries on the original transport without redel
     "C1",
     "thread",
     "9",
-    expect.stringContaining("Resend the files"),
+    expect.stringContaining("I didn't start work"),
   );
   expect(live.dispatched).toEqual([]);
 });

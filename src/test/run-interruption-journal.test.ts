@@ -905,7 +905,7 @@ test.each([
     phase === "ordinary text"
       ? []
       : [
-          "I couldn't read every attachment, so I didn't start this request. Some files may already be in the workspace. Resend the files or smaller copies in a new message.",
+          "I didn't start work on one message with attachments. Some files may already be in the workspace. Other messages are handled separately.",
         ],
   );
   await receive(fresh);

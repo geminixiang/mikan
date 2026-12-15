@@ -1749,9 +1749,7 @@ describe("TelegramMessagingBot attachments", () => {
         message_thread_id: 42,
         reply_parameters: { message_id: 55 },
       });
-      expect(JSON.stringify(send.mock.calls[0]?.[1])).toContain(
-        "Resend the files or smaller copies",
-      );
+      expect(JSON.stringify(send.mock.calls[0]?.[1])).toContain("I didn't start work");
       expect(handler.handleEvent).not.toHaveBeenCalled();
     } finally {
       await bot.stop();
@@ -1828,7 +1826,7 @@ describe("TelegramMessagingBot attachments", () => {
         expect(probe.commits).toHaveLength(0);
         expect(send.mock.calls.at(-1)).toEqual([
           "123",
-          "I couldn't read every attachment, so I didn't start this request. Some files may already be in the workspace. Resend the files or smaller copies in a new message.",
+          "I didn't start work on one message with attachments. Some files may already be in the workspace. Other messages are handled separately.",
           { ...(id === 43 ? { message_thread_id: 7 } : {}), reply_parameters: { message_id: id } },
         ]);
       }

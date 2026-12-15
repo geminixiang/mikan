@@ -4,6 +4,7 @@ import type { ConversationMessage } from "../runtime/types.js";
 
 test("the prompt lists the host-selected workspace file, never a host path or a name lookup", async () => {
   const paths = [
+    "attachments/report.pdf",
     "attachment-receipt-a-0-report.pdf",
     "attachment-receipt-b-0-report.pdf",
     "attachment-receipt-c-0-image.png",

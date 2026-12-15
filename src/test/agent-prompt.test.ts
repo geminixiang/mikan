@@ -435,6 +435,7 @@ describe("system prompt memory guidance", () => {
     expect(prompt).not.toMatch(/start_job[^\n]*originating DM/i);
     expect(prompt).toContain("Write important shared knowledge to");
     expect(prompt).not.toContain("mounted read-only");
+    expect(prompt).not.toMatch(/attachments\/\s+# User-shared files/);
   });
 
   test("private visibility tells the agent shared memory is read-only", () => {
@@ -455,6 +456,7 @@ describe("system prompt memory guidance", () => {
     expect(prompt).toContain("mounted read-only for this private office");
     expect(prompt).toContain("writes to it are rejected");
     expect(prompt).toContain("it never leaves this conversation");
+    expect(prompt).not.toMatch(/attachments\/\s+# User-shared files/);
   });
 
   test("treats memory as a revisable anchor below newer and Live evidence", () => {

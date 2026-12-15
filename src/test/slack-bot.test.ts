@@ -2446,7 +2446,7 @@ describe("SlackMessagingBot attachments", () => {
           channel: "C123",
           thread_ts: "1000.0001",
           text: expect.stringContaining(
-            phase === "before download" ? "Resend the files" : "Do not repeat",
+            phase === "before download" ? "I didn't start work" : "Do not repeat",
           ),
         });
       } finally {
@@ -2541,7 +2541,7 @@ describe("SlackMessagingBot attachments", () => {
       expect(vi.mocked(web.chat.postMessage).mock.calls.at(-1)?.[0]).toMatchObject({
         channel: "C123",
         thread_ts: "1000.0001",
-        text: "I couldn't read every attachment, so I didn't start this request. Some files may already be in the workspace. Resend the files or smaller copies in a new message.",
+        text: "I didn't start work on one message with attachments. Some files may already be in the workspace. Other messages are handled separately.",
       });
       expect(handler.handleEvent).not.toHaveBeenCalled();
     }
