@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,6 +12,7 @@ import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { TEST_CONTEXT } from "./tool-api.js";
 import { containerEngine } from "../sandbox/engine.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
+import { isRecord } from "../unknown-values.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
@@ -25,6 +27,35 @@ afterAll(() => {
 
 function inContainer(name: string, command: string): string {
   return execFileSync(ENGINE, ["exec", name, "sh", "-c", command]).toString().trim();
+}
+
+function inspectBridge(name: string) {
+  const network: unknown = JSON.parse(
+    execFileSync(ENGINE, ["network", "inspect", "--format", "{{json .}}", name], {
+      encoding: "utf8",
+    }),
+  );
+  if (!isRecord(network) || (network.Name ?? network.name) !== name) {
+    throw new Error("Unexpected network inspect object for " + name);
+  }
+  const ipam = isRecord(network.IPAM) ? network.IPAM.Config : undefined;
+  const lists = [ipam, network.subnets, network.Subnets].filter((value) => value !== undefined);
+  const entries = lists[0];
+  const entry: unknown = Array.isArray(entries) && entries.length === 1 ? entries[0] : undefined;
+  if (lists.length !== 1 || !isRecord(entry)) {
+    throw new Error("Expected exactly one unambiguous subnet for " + name);
+  }
+  const values = [entry.Subnet, entry.subnet].filter((value) => value !== undefined);
+  const subnet = values[0];
+  const address =
+    typeof subnet === "string"
+      ? /^([^/]+)\/(?:[0-9]|[12][0-9]|3[0-2])$/.exec(subnet)?.[1]
+      : undefined;
+  if (values.length !== 1 || typeof subnet !== "string" || !address || !isIPv4(address)) {
+    throw new Error("Expected one IPv4 CIDR for " + name);
+  }
+  const labels = network.Labels ?? network.labels;
+  return { subnet, workspaceOwner: isRecord(labels) ? labels["mikan.workspace"] : undefined };
 }
 
 describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
@@ -61,17 +92,11 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
       expect(logs).not.toHaveBeenCalledWith(expect.stringContaining("out of date"));
 
       const bridge = DockerContainerManager.networkName(key);
-      const inspectBridge = () =>
-        execFileSync(
-          ENGINE,
-          ["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", bridge],
-          { encoding: "utf8" },
-        ).trim();
-      expect(inspectBridge()).toMatch(/^10\.240\.\d+\.\d+\/28$/);
+      expect(inspectBridge(bridge).subnet).toMatch(/^10\.240\.\d+\.\d+\/28$/);
       await sandbox.stop(key);
       const restarted = new DockerContainerManager(IMAGE, { workspaceRoot: root });
       await restarted.reconcile(root);
-      expect(inspectBridge()).toContain("/28");
+      expect(inspectBridge(bridge).subnet).toMatch(/^10\.240\.\d+\.\d+\/28$/);
       execFileSync(ENGINE, ["rm", name]);
       await restarted.reconcile(root);
       expect(
@@ -148,15 +173,9 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
           cli("rm", "-f", container);
           cli("network", "rm", id);
           await manager.provision(key, { mounts });
-          expect(
-            cli(
-              "network",
-              "inspect",
-              "--format",
-              '{{index .Labels "mikan.workspace"}} {{(index .IPAM.Config 0).Subnet}}',
-              network,
-            ),
-          ).toMatch(/^[a-f0-9]{64} .*\/28$/);
+          const replacement = inspectBridge(network);
+          expect(replacement.workspaceOwner).toMatch(/^[a-f0-9]{64}$/);
+          expect(replacement.subnet).toMatch(/^10\.240\.\d+\.\d+\/28$/);
         }
       } finally {
         if (container) spawnSync(ENGINE, ["rm", "-f", container]);
