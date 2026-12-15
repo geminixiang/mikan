@@ -521,6 +521,23 @@ function bindTurn(
       },
       engineMatches,
       forkPoint,
+      unboundJobExitCode() {
+        if (!current()) return undefined;
+        const row = db
+          .prepare(
+            `SELECT CASE WHEN json_valid(j.outcome) THEN
+               CASE WHEN json_extract(j.outcome,'$.status')='exited'
+                 AND json_type(j.outcome,'$.exitCode')='integer'
+                 AND json_extract(j.outcome,'$.exitCode') BETWEEN 0 AND 255
+               THEN json_extract(j.outcome,'$.exitCode') END
+             END AS code
+             FROM personal_jobs j WHERE j.child=?
+             AND NOT EXISTS (SELECT 1 FROM pi_sessions WHERE work=j.child)
+             AND NOT EXISTS (SELECT 1 FROM private_previews WHERE work=j.child)`,
+          )
+          .get(work);
+        return typeof row?.code === "number" ? row.code : undefined;
+      },
       async captureAnswer() {
         if (
           arguments.length ||

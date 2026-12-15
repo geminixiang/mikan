@@ -529,6 +529,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
       finalSuggestions: work.finalSuggestions,
       ...liveOutput,
       resetKey: work.resetKey,
+      unboundJobExitCode: work.unboundJobExitCode,
       fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
       chat: scope.chat,

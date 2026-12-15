@@ -136,6 +136,7 @@ export interface ReceiptRun {
   readonly owner: Person;
   readonly recovered: boolean;
   readonly resetKey?: string;
+  unboundJobExitCode: Work["unboundJobExitCode"];
   readonly fileInputOnly?: true;
   issueButton?(text: string, actionId: string): Promise<void>;
   retire(): void;

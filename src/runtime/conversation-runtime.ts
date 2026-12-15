@@ -72,6 +72,11 @@ import { SessionStore } from "../sessions/session-store.js";
 import type { SubmitSessionTurn } from "./types.js";
 type RunResult = Awaited<ReturnType<SubmitSessionTurn>>;
 
+function interruptedJobAnalysis(exitCode: number | undefined) {
+  if (exitCode === undefined) return undefined;
+  return `A background job exited with code ${exitCode}. I couldn't confirm delivery of the follow-up analysis. Check the original conversation and results before running it again.`;
+}
+
 function requestStop(state: ConversationRuntimeState): void {
   state.retireActiveWork?.();
   state.stopRequested = true;
@@ -328,8 +333,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
-  private liveCommandReply(text: string, actual: ReceiptRun): PrivateReply {
-    if (actual.recovered || !actual.current()) return undefined;
+  private liveCommandReply(text: string, actual: ReceiptRun, sessionKey: string) {
+    if (actual.fileInputOnly || actual.recovered || !actual.current()) return undefined;
+    if (actual.resetKey === sessionKey) return this.#resetAdmitted(actual, sessionKey);
     if (matchCommand(text, slashForms("admin"), { stripMention: true })) {
       if (!this.options.portalBaseUrl) return "Admin portal is not configured.";
       return new AdminCommandReply(
@@ -347,12 +353,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const { address } = actual.officeView();
     const { conversationId } = address;
     const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
-    if (!actual.fileInputOnly) {
-      const commandReply = this.liveCommandReply(input.text, actual);
-      if (commandReply !== undefined) return commandReply;
-      if (actual.resetKey === sessionKey && !actual.recovered)
-        return this.#resetAdmitted(actual, sessionKey);
-    }
+    const commandReply = this.liveCommandReply(input.text, actual, sessionKey);
+    if (commandReply !== undefined) return commandReply;
     const storage = actual.sessionStorage();
     let response: string | undefined;
     const dispatch = async () => {
@@ -360,7 +362,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         throw new Error("Private work is no longer current");
       if (actual.recovered) {
         const engine = await SessionStore.engineRegistration(storage, sessionKey, workId);
-        if (!engine || !actual.engineMatches(engine.instance, engine.conversation)) return;
+        if (!engine) {
+          response = interruptedJobAnalysis(actual.unboundJobExitCode());
+          return;
+        }
+        if (!actual.engineMatches(engine.instance, engine.conversation)) return;
       }
       const point = actual.forkPoint();
       if (point) await SessionStore.forkRegistered(storage, sessionKey, point);

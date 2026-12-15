@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   contentText,
@@ -18,7 +19,14 @@ import { storedOfficeRecords } from "../office/scope.js";
 import type { OfficeAddress } from "../office/types.js";
 import { admittedWorkTools } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
-import { installSessionStorage, personalToolInvocations } from "../sessions/session-store.js";
+import {
+  installSessionStorage,
+  personalToolInvocations,
+  SessionStore,
+} from "../sessions/session-store.js";
+import { privateResponseParts } from "../adapters/response-parts.js";
+import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
+import { identityFixture } from "./identity-fixture.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import type {
   ConversationContext,
@@ -494,3 +502,190 @@ test("a personal reminder whose text is /new is sent to the model, not reset", a
     journal.close();
   }
 });
+
+for (const platform of ["slack", "telegram"] as const) {
+  test.each([false, true])(
+    platform + " reports a job outcome once (restart during destination lookup: %s)",
+    async (restart) => {
+      const { models, faux } = createFauxModels();
+      const stateDir = join(workingDir, "state");
+      const workspace = createWorkspace({ root: workingDir, stateDir });
+      const path = join(stateDir, "jobs.sqlite");
+      const slack = platform === "slack";
+      const channel = slack ? "D1" : "42";
+      const peer = slack ? "U1" : channel;
+      const thread = slack ? "100.1" : "topic-71";
+      const occurrence = slack ? "100.2" : "81";
+      const office = createOfficeAddress(platform, channel);
+      workspace.office(office).ensure();
+      const installation = "fixture";
+      const key = channel + ":" + thread;
+      await (await SessionStore.open(workspace.office(office), key)).close();
+      const runnerFactory = vi.fn(localRunnerFactory(workspace, models));
+      const command = "PRIVATE_INVENTORY_COMMAND";
+      const answer = "Inventory analysis complete.";
+      const prompts: string[] = [];
+      faux.setResponses([
+        (context) => {
+          prompts.push(userTextsOf(context).at(-1) ?? "");
+          return fauxAssistantMessage(answer);
+        },
+      ]);
+      const openJobs = vi.fn((): never => {
+        throw new Error("Unexpected job launch");
+      });
+      const replies: { epoch: number; destination: unknown[]; text: string }[] = [];
+      let child: unknown;
+      for (const epoch of [0, 1, 2]) {
+        const journal = startTurnJournal(
+          path,
+          storedOfficeRecords(stateDir, installSessionStorage, workspace),
+          undefined,
+          SessionStore.settledAnswer,
+          { disclosePrivateReply, planPrivateReply: privateResponseParts },
+        );
+        const commits: Promise<void>[] = [];
+        let connect!: ConnectNativeSource;
+        let tick!: () => void;
+        const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+          {
+            ...runtimeServices(stateDir),
+            models,
+            personalTools: admittedWorkTools(journal, personalToolInvocations(), openJobs),
+            retireEngine: journal.retireEngine,
+            runnerFactory,
+          },
+          (install) => {
+            connect = (source) =>
+              install({
+                source,
+                journal,
+                ...createIdentity({
+                  evidence: source.evidence,
+                  hostRecords: journal.facts,
+                  clock: Date.now,
+                }),
+                queue: (commit) => commits.push(commit()),
+                installRegisteredTick: (run) => {
+                  tick = run;
+                },
+              });
+          },
+        );
+        let release!: () => void;
+        const lookup = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let enter!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          enter = resolve;
+        });
+        const locating = vi.fn();
+        const cut = restart && epoch === 0;
+        const db = new DatabaseSync(path, { readOnly: true });
+        try {
+          await connectNativeReceipts(connect, {
+            platform,
+            installation,
+            async locate(target, parent, original) {
+              locating(target, parent, original);
+              enter();
+              if (cut) await lookup;
+              return {
+                peer,
+                async reply(text, confirm) {
+                  replies.push({ epoch, destination: [target, parent, original], text });
+                  confirm?.({ channel: target, message: slack ? "101.2" : "82" });
+                },
+              };
+            },
+          });
+          if (epoch === 0) {
+            const { identity, interaction } = identityFixture();
+            const dm = interaction({ office, installation, user: peer, peer, occurrence });
+            const parent = journal.start({
+              platform,
+              installation,
+              privateOfficeId: channel,
+              privatePeerId: peer,
+              ownerUserId: peer,
+              occurrenceId: occurrence,
+              replyThreadId: thread,
+              encodedCause: identity.persistenceFor(identity.attestDM(dm)).encodeCause(),
+            })!;
+            const engine = await parent.withOffice((scope) =>
+              SessionStore.engineRegistration(scope.sessionStorage(), key),
+            );
+            expect(parent.attachEngine(engine!.instance, engine!.conversation)).toBe(true);
+            const job = parent.registerJob(command)!;
+            expect(parent.settle()).toBe(true);
+            expect(job.complete({ status: "exited", exitCode: 17 })).toBe(true);
+          }
+          tick();
+          expect(commits).toHaveLength(epoch === 0 || (epoch === 1 && restart) ? 1 : 0);
+          if (cut) {
+            await Promise.race([entered, ...commits]);
+            expect(locating).toHaveBeenCalledWith(channel, thread, occurrence);
+            expect(replies).toEqual([]);
+            expect(prompts).toEqual([]);
+          } else {
+            await Promise.all(commits);
+          }
+          const rows = db
+            .prepare(
+              "SELECT j.child,t.settled,t.fence FROM personal_jobs j LEFT JOIN turns t ON t.work=j.child",
+            )
+            .all();
+          if (epoch === 0) child = rows[0]?.child;
+          expect(child).toEqual(expect.any(String));
+          expect(rows).toEqual([
+            {
+              child,
+              settled: cut ? null : expect.any(Number),
+              fence: restart && epoch > 0 ? 1 : 0,
+            },
+          ]);
+          if (restart)
+            expect(
+              db.prepare("SELECT work FROM pi_sessions WHERE work=?").get(String(child)),
+            ).toBeUndefined();
+          expect(db.prepare("SELECT id FROM replies").all()).toEqual([]);
+          if (epoch === 2) expect(locating).not.toHaveBeenCalled();
+        } finally {
+          db.close();
+          journal.close();
+          release();
+          await Promise.all(commits).finally(() => runtime.shutdown());
+        }
+      }
+      if (restart) expect(runnerFactory).not.toHaveBeenCalled();
+      expect(openJobs).not.toHaveBeenCalled();
+      expect(prompts).toEqual(
+        restart
+          ? []
+          : [
+              expect.stringContaining(
+                'Job PRIVATE_INVENTORY_COMMAND: {"status":"exited","exitCode":17}',
+              ),
+            ],
+      );
+      expect(replies).toEqual([
+        {
+          epoch: restart ? 1 : 0,
+          destination: [channel, thread, occurrence],
+          text: expect.any(String),
+        },
+      ]);
+      const text = replies[0]!.text;
+      expect(text).not.toContain(command);
+      if (restart) {
+        expect(text).toBe(
+          "A background job exited with code 17. I couldn't confirm delivery of the follow-up analysis. Check the original conversation and results before running it again.",
+        );
+        expect(text).not.toContain(answer);
+      } else {
+        expect(text).toContain(answer);
+      }
+    },
+  );
+}
