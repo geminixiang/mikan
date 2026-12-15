@@ -499,6 +499,17 @@ describe("DockerContainerManager", () => {
       false,
     );
   });
+  test("invalid bridge metadata is reported before labels without echoing the invalid ID", async () => {
+    const engine = new FakeEngine();
+    const bridge = DockerContainerManager.networkName("unrelated");
+    engine.networks.add(bridge);
+    vi.spyOn(engine, "networkId").mockReturnValue("invalid-engine-value");
+    const result = manager(engine).provision("unrelated");
+    await expect(result).rejects.toThrow(/not owned.*bridge metadata/);
+    await expect(result).rejects.not.toThrow("invalid-engine-value");
+    expect(engine.networks.has(bridge)).toBe(true);
+  });
+
   test("restart reaps only its own unused bridge, preserving legacy, foreign and attached bridges", async () => {
     const engine = new FakeEngine();
     const ours = { workspaceRoot: "/workspace-a" },
@@ -520,8 +531,10 @@ describe("DockerContainerManager", () => {
         .map(DockerContainerManager.networkName)
         .toSorted(),
     );
-    await expect(restarted.provision("unrelated")).rejects.toThrow("not owned");
+    await expect(restarted.provision("unrelated")).rejects.toThrow(/not owned.*management labels/);
+    await expect(restarted.provision("foreign")).rejects.toThrow(/not owned.*workspace label/);
     expect(engine.networks.has(other)).toBe(true);
+    expect(engine.networks.has(DockerContainerManager.networkName("foreign"))).toBe(true);
   });
   test("release failure is visible and crash recovery retries the unused network by ID", async () => {
     const engine = new FakeEngine();

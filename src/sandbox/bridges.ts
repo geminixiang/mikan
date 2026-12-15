@@ -56,20 +56,21 @@ export class SandboxBridges {
     const labels = raw.Labels ?? raw.labels,
       id = raw.Id ?? raw.id,
       endpoints = raw.Containers ?? raw.containers;
+    const validId = typeof id === "string" && /^[a-f0-9]{64}$/.test(id);
+    const unverified = (check: string) =>
+      Error(
+        `Bridge ${name} (${validId ? id : "invalid ID"}) is not owned by this workspace (${check}). Leave it untouched; reconcile offline on the recorded engine before retrying.`,
+      );
+    if ((raw.Name ?? raw.name) !== name || (raw.Driver ?? raw.driver) !== "bridge" || !validId)
+      throw unverified("bridge metadata");
     if (
-      (raw.Name ?? raw.name) !== name ||
-      (raw.Driver ?? raw.driver) !== "bridge" ||
-      typeof id !== "string" ||
-      !/^[a-f0-9]{64}$/.test(id) ||
       !isRecord(labels) ||
       labels["mikan.managed"] !== "true" ||
       labels["mikan.sandbox"] !== "image" ||
-      labels[keyLabel] !== key ||
-      labels[workspaceLabel] !== this.workspaceOwner
+      labels[keyLabel] !== key
     )
-      throw Error(
-        `Bridge ${name} (${id}) is not owned by this workspace. Leave it untouched; reconcile offline on the recorded engine before retrying.`,
-      );
+      throw unverified("management labels");
+    if (labels[workspaceLabel] !== this.workspaceOwner) throw unverified("workspace label");
     return {
       id,
       owner: labels[workspaceLabel],
