@@ -1,5 +1,6 @@
 import {
   privateResponseParts,
+  telegramNoticeParts,
   telegramPlainLimit,
   telegramPlainParts,
   telegramTypingRefreshMs,
@@ -165,7 +166,11 @@ export class TelegramMessagingBot implements MessagingBot {
         installation: () => this.botUserId,
         closed: () => this.stopped,
         kind: this.conversationKindOf.bind(this),
-        post: this.postMessage.bind(this),
+        post: async (channel, text) => {
+          for (const part of telegramNoticeParts(text)) {
+            await this.postMessage(channel, part);
+          }
+        },
         postInThread: (channel, thread, text) =>
           this.postReply(Number(channel), Number(thread), text),
       }),

@@ -238,6 +238,7 @@ export function splitText(
   text: string,
   limit: number,
   formatContinuation: (partNum: number) => string,
+  partEnd?: (text: string, end: number) => number,
 ): string[] {
   if (text.length <= limit) return [text];
   const parts: string[] = [];
@@ -246,8 +247,9 @@ export function splitText(
   while (remaining.length > 0) {
     const suffixReserve = formatContinuation(partNum).length + 8;
     const chunkLimit = Math.max(1, limit - suffixReserve);
-    const chunk = remaining.slice(0, chunkLimit);
-    remaining = remaining.slice(chunkLimit);
+    const end = partEnd?.(remaining, Math.min(chunkLimit, remaining.length)) ?? chunkLimit;
+    const chunk = remaining.slice(0, end);
+    remaining = remaining.slice(end);
     const suffix = remaining.length > 0 ? `\n${formatContinuation(partNum)}` : "";
     parts.push(chunk + suffix);
     partNum++;

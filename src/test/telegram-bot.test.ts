@@ -34,6 +34,8 @@ import type { OfficeAddress, SavedAttachments } from "../office/types.js";
 import { publicOfficeSnapshots } from "../office/public-snapshots.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
+import { createRegistrationSource } from "../runtime/registered-notice.js";
+import type { BindNoticeTarget } from "../runtime/types.js";
 import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
 import { conversationIdOf } from "../sessions/session-key.js";
@@ -256,6 +258,67 @@ function handledEvent(handler: MessagingEventHandler, index = 0): ConversationEv
 function officeLogPath(workingDir: string, sessionKey: string): string {
   return join(workingDir, officeKey(officeOf(sessionKey)), "log.jsonl");
 }
+
+test.each(["confirmed", "blank tail", "wrong chat", "lost reply"] as const)(
+  "registered Telegram reports wait for each part: %s",
+  async (outcome) => {
+    const sendRichMessage = vi.fn().mockImplementation(async () => {
+      const message_id = sendRichMessage.mock.calls.length;
+      if (message_id === 2 && outcome === "lost reply") throw Error("lost reply");
+      return makeMessage({
+        message_id,
+        chat: groupChat(message_id === 2 && outcome === "wrong chat" ? -124 : -123),
+      });
+    });
+    let bind!: BindNoticeTarget;
+    const bot = new TelegramMessagingBot(makeHandler(), {
+      token: "fixture",
+      client: new FakeTelegramClient({ sendRichMessage }),
+      installNoticeTarget: (target) => {
+        bind = target;
+      },
+    });
+    await bot.start();
+    try {
+      const register = createRegistrationSource((lookup) => (actual) => {
+        const target = bind(lookup)(actual)!;
+        return async ({ text }) => {
+          await target.reply(text);
+          return "accepted";
+        };
+      });
+      const deliver = register({
+        address: createOfficeAddress("telegram", "-123"),
+        sessionKey: "-123",
+        kind: "scheduled",
+        occurrence: "event:report",
+        fireId: "report-1",
+        thread: undefined,
+      });
+      const first = "a".repeat(29978);
+      const second = "🍊" + "b".repeat(29976);
+      const last = outcome === "blank tail" ? "\r\n" + " ".repeat(28) : "\r\nFinal verdict";
+      const text = first + second + last;
+      const delivery = deliver({ kind: "scheduled", text });
+      const success = outcome === "confirmed" || outcome === "blank tail";
+      if (success) await delivery;
+      else await expect(delivery).rejects.toThrow();
+      const calls = sendRichMessage.mock.calls;
+      expect(calls).toHaveLength(success ? 3 : 2);
+      const expected = [
+        first + "\n(continued 1)",
+        second + "\n(continued 2)",
+        outcome === "blank tail" ? "(last 3)\n" + last : last,
+      ];
+      for (const [index, [id, body]] of calls.entries()) {
+        expect(id).toBe(-123);
+        expect(body.markdown).toBe(expected[index]);
+      }
+    } finally {
+      await bot.stop();
+    }
+  },
+);
 
 describe("TelegramMessagingBot verified intake", () => {
   let workingDir: string;
