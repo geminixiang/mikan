@@ -135,7 +135,7 @@ function expandedBlockTotal(blocks: KnownBlock[]): number {
 }
 
 export function hasRoomForSlackBlock(blocks: KnownBlock[]): boolean {
-  return expandedBlockTotal(blocks) < MAX_BLOCKS;
+  return blocks.length < MAX_BLOCKS && expandedBlockTotal(blocks) < MAX_BLOCKS;
 }
 
 function fitSlackBlockLimit(blocks: KnownBlock[]): KnownBlock[] {

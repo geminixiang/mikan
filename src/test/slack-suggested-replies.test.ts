@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, type MutableModels } from "@earendil-works/pi-ai";
 import type { KnownBlock } from "@slack/types";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
+import { renderSlackBlocks } from "../adapters/slack/blocks.js";
 import {
   suggestedReplyOf,
   withTappedSuggestedReply,
@@ -92,6 +93,23 @@ describe("the suggested replies block", () => {
     expect(withSuggestedReplies({ blocks: full.blocks.slice(1) }, ["next"]).blocks).toHaveLength(
       50,
     );
+  });
+
+  test.each([49, 50])("honors the physical limit with %i rendered blocks", (slots) => {
+    const source = Array.from({ length: 25 }, (_, index) => {
+      const i = index + 1;
+      const prose = i === 1 ? "[fixture-ref]: https://example.com/ref" : `Module ${i}`;
+      if (i === 25 && slots === 49) return prose;
+      return `${prose}\n\n| Case |\n| --- |\n| CASE-${i} |`;
+    }).join("\n\n");
+    const rendered = renderSlackBlocks(source);
+    expect(rendered.blocks).toHaveLength(slots);
+    expect(rendered.text).toContain(slots === 49 ? "Module 25" : "CASE-25");
+
+    const { blocks } = withSuggestedReplies(rendered, ["Check the details"]);
+    expect(blocks.slice(0, slots)).toEqual(rendered.blocks);
+    expect(blocks).toHaveLength(50);
+    expect(blocks.filter((block) => block.type === "actions")).toHaveLength(slots === 49 ? 1 : 0);
   });
 
   test("is not added without suggestions", () => {
