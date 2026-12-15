@@ -1622,7 +1622,7 @@ describe("TelegramMessagingBot attachments", () => {
             ? "Legacy file delivery requires reconciliation. Check the original conversation; do not resend."
             : failure === "unknown"
               ? "File delivery is unconfirmed. Check the original conversation before deciding whether to resend."
-              : "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+              : "I had trouble preparing an attachment. Check this chat for files already sent. If a file is missing, check that it's readable in the workspace and no larger than 100 MiB.",
           { reply_parameters: { message_id: 100 } },
         );
         expect(sendDocument).toHaveBeenCalledTimes(failure === "unknown" ? 1 : 0);

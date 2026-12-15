@@ -520,7 +520,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             kind: "answer",
             text:
               deliveryGuidance ??
-              "File not sent. Choose a workspace file of 100 MiB or less, then ask again.",
+              "I had trouble preparing an attachment. Check this chat for files already sent. If a file is missing, check that it's readable in the workspace and no larger than 100 MiB.",
           });
       },
       actual.progress,
