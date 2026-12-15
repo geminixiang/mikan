@@ -470,9 +470,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   if (emoji === "saluting_face") await actual.signal?.("acknowledge");
                 }
               : undefined,
-            showsPartialAnswer: !!actual.progress,
-            respond: (text) => emit({ kind: "partial", text }),
+            get showsPartialAnswer() {
+              return !!actual.progress && !deliveryGuidance && !refused;
+            },
+            respond: async (text) => {
+              if (!deliveryGuidance && !refused) await emit({ kind: "partial", text });
+            },
             replaceResponse: (text, options) => {
+              if ((deliveryGuidance || refused) && options?.final !== false)
+                return Promise.resolve();
               if (options?.final && options.suggestions)
                 actual.finalSuggestions?.(
                   text + (actual.diagnosticNotice?.() ?? ""),
@@ -1040,7 +1046,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         : undefined,
       attachmentRefused: responder.attachmentRefused,
       eventSessionLink: message.id.startsWith("event:") ? link : undefined,
-      showsPartialAnswer: responder.showsPartialAnswer,
+      get showsPartialAnswer() {
+        return responder.showsPartialAnswer;
+      },
       respond: duringTurn(responder.respond),
       replaceResponse: duringTurn(
         (text: string, options?: { final?: boolean; suggestions?: readonly string[] }) =>

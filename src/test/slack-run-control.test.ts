@@ -38,6 +38,7 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
+import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { RUN_CAUSE_CUSTOM_TYPE, type ConversationMessage } from "../runtime/types.js";
 import { slackTestIntake } from "./fixtures/slack-intake.js";
@@ -778,6 +779,108 @@ test("only a Slack DM waiting behind another turn gets a queued hourglass on its
     journal.close();
   }
 });
+test.each(["lost ACK", "confirmed ACK"])("presents attachment follow-up after %s", async (ack) => {
+  const channel = "D123";
+  const thread = "100.1";
+  const office = workspace.office(createOfficeAddress("slack", channel));
+  office.ensure();
+  writeFileSync(join(office.dir, "report.txt"), "fixture report\n");
+
+  const attachmentSocket = new FakeSlackSocket();
+  const web = fakeSlackWebApi();
+  const upload = vi.fn<SlackWebApi["files"]["uploadV2"]>(async () => {
+    if (ack === "lost ACK") throw Error("lost upload ACK");
+    return { ok: true, files: [{ ok: true, files: [{ id: "F1" }] }] };
+  });
+  web.files.uploadV2 = upload;
+  const writes: string[] = [];
+  web.chat.postMessage = async (msg) => {
+    writes.push("text" in msg ? (msg.text ?? "") : "");
+    return { ok: true, channel: msg.channel, ts: "100.2" };
+  };
+  web.chat.update = async (msg) => {
+    writes.push("text" in msg ? (msg.text ?? "") : "");
+    return { ok: true, channel: msg.channel, ts: msg.ts };
+  };
+  const source = await listenSlackReceipts({
+    socket: attachmentSocket,
+    web: { ...web, users: { info: web.users.info! } },
+  });
+  const journal = startTurnJournal(
+    join(dir, "attachment-preview.sqlite"),
+    storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
+    undefined,
+    undefined,
+    { disclosePrivateReply },
+  );
+  const queue = vi.fn<(commit: () => Promise<void>) => void>();
+  const actual = createConversationRuntime(
+    { ...services, models, runnerFactory: localRunnerFactory(workspace, models) },
+    {
+      source,
+      journal,
+      queue,
+      ...createIdentity({ evidence: source.evidence, hostRecords: journal.facts, clock: Date.now }),
+    },
+  );
+  const draft = "The upload has completed.";
+  const answer = "The report is attached.";
+  const observe = vi.fn();
+  faux.setResponses([
+    fauxAssistantMessage(
+      fauxToolCall("attach", { label: "Attach the report", path: "report.txt" }),
+      {
+        stopReason: "toolUse",
+      },
+    ),
+    ({ messages }) => {
+      observe(messages.findLast((message) => message.role === "toolResult"));
+      return fauxAssistantMessage(
+        [
+          { type: "text", text: draft },
+          fauxToolCall("read", { label: "Read the report", path: "report.txt" }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    },
+    ({ messages }) => {
+      observe(messages.findLast((message) => message.role === "toolResult"));
+      return fauxAssistantMessage(answer);
+    },
+  ]);
+  try {
+    await attachmentSocket.deliver("message", {
+      channel,
+      channel_type: "im",
+      user: "U1",
+      ts: eventTs(),
+      thread_ts: thread,
+      text: "Attach and inspect the saved report.",
+    });
+    expect(queue).toHaveBeenCalledOnce();
+    await queue.mock.calls[0]![0]();
+
+    expect(upload).toHaveBeenCalledOnce();
+    expect(observe.mock.calls).toEqual([
+      [expect.objectContaining({ toolName: "attach", isError: ack === "lost ACK" })],
+      [expect.objectContaining({ toolName: "read", isError: false })],
+    ]);
+    expect(writes.slice(0, -1)).toContainEqual(expect.stringContaining("✓ Read the report"));
+    if (ack === "lost ACK") {
+      expect(writes.join("\n")).not.toContain(draft);
+      expect(writes.join("\n")).not.toContain(answer);
+      expect(writes.at(-1)).toBe(
+        "File delivery is unconfirmed. Check the original conversation before deciding whether to resend.",
+      );
+    } else {
+      expect(writes.at(-1)).toContain(answer);
+    }
+  } finally {
+    await actual.shutdown();
+    journal.close();
+  }
+});
+
 test("admin link issuance distinguishes an actual human DM from app-attributed DM text", async () => {
   const journal = startTurnJournal(
     join(dir, "journal.sqlite"),

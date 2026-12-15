@@ -174,7 +174,10 @@ async function replaceResponseWithToolProgress(
   responder: TurnResponder,
   runState: RunnerSessionState,
 ): Promise<void> {
-  const view = formatResponseWithToolProgress(runState.answerText || runState.notice, runState);
+  const view = formatResponseWithToolProgress(
+    responder.showsPartialAnswer ? runState.answerText || runState.notice : runState.notice,
+    runState,
+  );
   if (view) await responder.replaceResponse(view, { final: false });
 }
 
