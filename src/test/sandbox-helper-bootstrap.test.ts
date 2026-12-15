@@ -93,13 +93,24 @@ test.skipIf(!available)(
     }
   },
 );
-test("changed executable bytes from the pinned instance fail the package hash check", async () => {
+test.each([
+  ["missing host configuration", null, "host configuration"],
+  ["unverified privilege mode", {}, "privilege mode"],
+  ["missing drop list", { Privileged: false }, "capability drop list"],
+  ["empty drop list", { Privileged: false, CapDrop: [] }, "all capabilities"],
+  [
+    "nonempty additions",
+    { Privileged: false, CapDrop: ["ALL"], CapAdd: ["example"] },
+    "added capabilities",
+  ],
+  ["changed executable", { Privileged: false, CapDrop: ["ALL"] }, "integrity verification failed"],
+] as const)("reports the failed helper check: %s", async (_, hostConfig, reason) => {
   const dir = mkdtempSync(join(tmpdir(), "helper-hash-"));
   const cli = join(dir, "engine");
   const meta = {
     Id: "a".repeat(64),
     Image: "fixture",
-    HostConfig: { Privileged: false, CapDrop: ["ALL"] },
+    HostConfig: hostConfig,
     Mounts: [
       { Type: "bind", Source: helperMount.source, Destination: helperMount.target, RW: false },
     ],
@@ -119,7 +130,7 @@ test("changed executable bytes from the pinned instance fail the package hash ch
   try {
     await expect(
       instanceTransport(() => cli, meta.Id)(randomBytes(16).toString("hex"), events),
-    ).rejects.toThrow("integrity verification failed");
+    ).rejects.toThrow(reason);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

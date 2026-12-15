@@ -86,15 +86,16 @@ export function instanceTransport(
       throw Error("Invalid OCI instance");
     const id = info.Id;
     if (expectedId !== id) throw Error("Sandbox instance replaced");
-    if (
-      !trustedMounts(info.Mounts) ||
-      !isRecord(info.HostConfig) ||
-      info.HostConfig.Privileged !== false ||
-      !Array.isArray(info.HostConfig.CapDrop) ||
-      !info.HostConfig.CapDrop.includes("ALL") ||
-      (Array.isArray(info.HostConfig.CapAdd) && info.HostConfig.CapAdd.length)
-    )
-      throw Error("Sandbox requires the read-only host helper mount and dropped capabilities");
+    if (!trustedMounts(info.Mounts))
+      throw Error("Sandbox requires the read-only host helper mount");
+    const host = info.HostConfig;
+    if (!isRecord(host)) throw Error("Cannot verify sandbox host configuration");
+    if (host.Privileged !== false) throw Error("Cannot verify sandbox privilege mode");
+    if (!Array.isArray(host.CapDrop)) throw Error("Cannot verify sandbox capability drop list");
+    if (!host.CapDrop.includes("ALL"))
+      throw Error("Cannot confirm sandbox dropped all capabilities");
+    if (Array.isArray(host.CapAdd) && host.CapAdd.length)
+      throw Error("Sandbox cannot run with added capabilities");
     const path = await verifiedHelper(engine, id, info.Image);
     lease?.throwIfAborted();
     const handshake = stdinHandshake(token, events);
