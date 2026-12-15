@@ -15,8 +15,10 @@ import type { ConnectNativeSource } from "../adapters/types.js";
 import { createIdentity } from "../identity/index.js";
 import type { Cause, VerifiedInteraction } from "../identity/types.js";
 import { storedOfficeRecords } from "../office/scope.js";
+import type { OfficeAddress } from "../office/types.js";
+import { admittedWorkTools } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
-import { installSessionStorage } from "../sessions/session-store.js";
+import { installSessionStorage, personalToolInvocations } from "../sessions/session-store.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
 import type {
   ConversationContext,
@@ -28,6 +30,7 @@ import type {
 import { MikanModels } from "../harness/models.js";
 import { createOfficeAddress } from "../office/index.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
+import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js";
 import { runtimeServices } from "./runtime-services.js";
 import { localRunnerFactory } from "./local-execution.js";
 import { createWorkspace, settingsStore } from "./workspace-fixture.js";
@@ -227,6 +230,44 @@ describe("queued message provider context", () => {
   });
 });
 
+interface NativeDmMessage {
+  office: OfficeAddress;
+  user: string;
+  occurrence: string;
+  text: string;
+}
+
+async function sendNativeDm(
+  submit: Awaited<ReturnType<typeof connectNativeReceipts>>,
+  commits: (() => Promise<void>)[],
+  { office, user, occurrence, text }: NativeDmMessage,
+) {
+  const replies: string[] = [];
+  await submit(
+    {
+      office,
+      user,
+      peer: user,
+      occurrence,
+      installation: "fixture",
+      kind: "direct",
+      origin: "own_message",
+    },
+    {
+      text,
+      thread: null,
+      materialize: async () => [],
+      async reply(answer, confirm) {
+        replies.push(answer);
+        confirm?.({ channel: office.conversationId, message: `reply-${occurrence}` });
+      },
+    },
+  );
+  expect(commits).toHaveLength(1);
+  await commits.shift()!();
+  return replies;
+}
+
 test.each(["slack", "telegram"] as const)(
   "%s ordinary DM can look up its earlier tool result without running it again",
   async (platform) => {
@@ -282,37 +323,19 @@ test.each(["slack", "telegram"] as const)(
         installation: "fixture",
         locate: async () => undefined,
       });
-      const replies = new Map<string, string>();
       let serial = 0;
       const say = async (employee: number, text: string) => {
         const channel = platform === "slack" ? `D${employee}` : String(employee);
         const user = platform === "slack" ? `U${employee}` : channel;
-        const occurrence = String(++serial);
-        const address = createOfficeAddress(platform, channel);
-        workspace.office(address).ensure();
-        await submit(
-          {
-            office: address,
-            installation: "fixture",
-            user,
-            peer: user,
-            kind: "direct",
-            origin: "own_message",
-            occurrence,
-          },
-          {
-            text,
-            thread: null,
-            materialize: async () => [],
-            async reply(answer, confirm) {
-              replies.set(occurrence, answer);
-              confirm?.({ channel, message: `reply-${occurrence}` });
-            },
-          },
-        );
-        expect(commits).toHaveLength(1);
-        await commits.shift()!();
-        return replies.get(occurrence);
+        const office = createOfficeAddress(platform, channel);
+        workspace.office(office).ensure();
+        const replies = await sendNativeDm(submit, commits, {
+          office,
+          user,
+          occurrence: String(++serial),
+          text,
+        });
+        return replies.at(-1);
       };
       faux.setResponses([
         fauxAssistantMessage(fauxToolCall("report", { label: "Read report" }), {
@@ -368,3 +391,106 @@ test.each(["slack", "telegram"] as const)(
     }
   },
 );
+
+test("a personal reminder whose text is /new is sent to the model, not reset", async () => {
+  const { models, faux } = createFauxModels();
+  const stateDir = join(workingDir, "state");
+  const workspace = createWorkspace({ root: workingDir, stateDir });
+  const address = createOfficeAddress("slack", "D1");
+  workspace.office(address).ensure();
+  const journal = startTurnJournal(
+    join(stateDir, "reminders.sqlite"),
+    storedOfficeRecords(stateDir, installSessionStorage, workspace),
+    undefined,
+    undefined,
+    { connectSchedules: registeredScheduleFiles(stateDir, "fixture", ["D1"]) },
+  );
+  const commits: (() => Promise<void>)[] = [];
+  let connect!: ConnectNativeSource;
+  let tick!: () => void;
+  const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+    {
+      ...runtimeServices(stateDir),
+      models,
+      personalTools: admittedWorkTools(journal, personalToolInvocations()),
+      retireEngine: journal.retireEngine,
+      runnerFactory: localRunnerFactory(workspace, models),
+    },
+    (install) => {
+      connect = (source) =>
+        install({
+          source,
+          journal,
+          ...createIdentity({
+            evidence: source.evidence,
+            hostRecords: journal.facts,
+            clock: Date.now,
+          }),
+          queue: (commit) => commits.push(commit),
+          installRegisteredTick: (registeredTick) => {
+            tick = registeredTick;
+          },
+        });
+    },
+  );
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const delivered: string[] = [];
+    const submit = await connectNativeReceipts(connect, {
+      platform: "slack",
+      installation: "fixture",
+      locate: async (office, thread) => {
+        expect([office, thread]).toEqual(["D1", null]);
+        return {
+          peer: "U1",
+          async reply(answer, confirm) {
+            delivered.push(answer);
+            confirm?.({ channel: "D1", message: "1000.2" });
+          },
+        };
+      },
+    });
+    const due = Date.now() + 60_000;
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("schedule_once", { text: "/new", at: new Date(due).toISOString() }),
+        { stopReason: "toolUse" },
+      ),
+      ({ messages }) => {
+        const result = messages.findLast((message) => message.role === "toolResult");
+        expect(result?.role === "toolResult" && !result.isError).toBe(true);
+        expect(result?.role === "toolResult" && contentText(result.content, "\n")).toContain(
+          "Scheduled",
+        );
+        return fauxAssistantMessage("Reminder saved.");
+      },
+    ]);
+    const nativeReplies = await sendNativeDm(submit, commits, {
+      office: address,
+      user: "U1",
+      occurrence: "1000.1",
+      text: "Set my reminder",
+    });
+    expect(nativeReplies).toEqual([expect.stringContaining("Reminder saved.")]);
+    tick();
+    expect(commits).toHaveLength(0);
+
+    faux.setResponses([
+      (context) => {
+        expect(userTextsOf(context).at(-1)).toMatch(/: \/new$/);
+        return fauxAssistantMessage("Time for your reminder.");
+      },
+    ]);
+    vi.setSystemTime(due + 1);
+    tick();
+    expect(commits).toHaveLength(1);
+    await commits.shift()!();
+    expect(delivered).toEqual([expect.stringContaining("Time for your reminder.")]);
+    tick();
+    expect(commits).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+    await runtime.shutdown();
+    journal.close();
+  }
+});

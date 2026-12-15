@@ -501,6 +501,7 @@ function bindTurn(
       record,
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
+      resetKey,
       ...stagedBatch(db, anchor, current),
       attachBytes: receiptFileSender(db, anchor, current, file),
       registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),

@@ -350,7 +350,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     if (!actual.fileInputOnly) {
       const commandReply = this.liveCommandReply(input.text, actual);
       if (commandReply !== undefined) return commandReply;
-      if (input.text.trim() === "/new" && !actual.recovered)
+      if (actual.resetKey === sessionKey && !actual.recovered)
         return this.#resetAdmitted(actual, sessionKey);
     }
     const storage = actual.sessionStorage();

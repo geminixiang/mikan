@@ -135,6 +135,7 @@ export interface ReceiptRun {
   slackBlockKitStore(): SlackBlockKitScope;
   readonly owner: Person;
   readonly recovered: boolean;
+  readonly resetKey?: string;
   readonly fileInputOnly?: true;
   issueButton?(text: string, actionId: string): Promise<void>;
   retire(): void;
