@@ -16,6 +16,7 @@ const MARKDOWN_TEXT_LIMIT = 12000;
 const FIELD_TEXT_LIMIT = 2000;
 const NOTIFICATION_TEXT_BYTE_LIMIT = 4000;
 const ELLIPSIS = "…";
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const LEGACY_MRKDWN_LINK_PATTERN = /<(https?:\/\/[^<>|\s]+)\|([^<>\n]+)>/g;
 
@@ -43,6 +44,13 @@ export function resolveSlackMentions(
   });
 }
 
+function tableCellText(cell: string): string {
+  if (!cell) return " ";
+  if (cell.length <= FIELD_TEXT_LIMIT) return cell;
+  const end = FIELD_TEXT_LIMIT - ELLIPSIS.length;
+  return cell.slice(0, graphemes.segment(cell).containing(end)!.index) + ELLIPSIS;
+}
+
 function buildTableBlock(headers: string[], rows: string[][]): KnownBlock {
   const addIndex = headers[0] !== "#" && headers.length < MAX_TABLE_COLUMNS;
   const tableHeaders = addIndex ? ["#", ...headers] : headers;
@@ -52,7 +60,7 @@ function buildTableBlock(headers: string[], rows: string[][]): KnownBlock {
   return {
     type: "table",
     rows: [tableHeaders, ...tableRows].map((row) =>
-      row.map((cell) => ({ type: "raw_text", text: (cell || " ").slice(0, FIELD_TEXT_LIMIT) })),
+      row.map((cell) => ({ type: "raw_text", text: tableCellText(cell) })),
     ),
     column_settings: tableHeaders.map(() => ({ is_wrapped: true })),
   } as KnownBlock;

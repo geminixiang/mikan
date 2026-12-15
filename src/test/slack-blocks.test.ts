@@ -102,6 +102,27 @@ describe("renderSlackBlocks", () => {
     ]);
   });
 
+  test.each([
+    ["x".repeat(1999), "x".repeat(1999)],
+    ["x".repeat(1998) + "🍊", "x".repeat(1998) + "🍊"],
+    ["x".repeat(2001), "x".repeat(1999) + "…"],
+    ["x".repeat(1998) + "🍊y", "x".repeat(1998) + "…"],
+    ["x".repeat(1999) + "🍊", "x".repeat(1999) + "…"],
+    ["x".repeat(1998) + "e\u0301y", "x".repeat(1998) + "…"],
+    ["x".repeat(1997) + "👩‍💻", "x".repeat(1997) + "…"],
+  ])("marks clipped table cells without splitting emoji (case %#)", (cell, expected) => {
+    const { blocks } = renderSlackBlocks(`| # | ${cell} |\n|---|---|\n| 1 | ${cell} |`);
+    expect(blocks).toMatchObject([
+      {
+        type: "table",
+        rows: [
+          [{ text: "#" }, { text: expected }],
+          [{ text: "1" }, { text: expected }],
+        ],
+      },
+    ]);
+  });
+
   test("converts wide markdown tables into Slack table blocks", () => {
     const rendered = renderSlackBlocks(
       "| 產品 | 分類 | 價格 | 庫存 | 評分 |\n|---|---|---|---|---|\n| AirPods | 耳機 | 249 | 1280 | 4.7 |\n| Kindle | 閱讀器 | 419 | 890 | 4.5 |",
