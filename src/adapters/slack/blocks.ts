@@ -11,6 +11,7 @@ import {
 const markdown = new MarkdownIt({ html: false });
 
 const MAX_BLOCKS = 50;
+const MAX_TABLE_COLUMNS = 20;
 const MARKDOWN_TEXT_LIMIT = 12000;
 const FIELD_TEXT_LIMIT = 2000;
 const NOTIFICATION_TEXT_BYTE_LIMIT = 4000;
@@ -43,11 +44,11 @@ export function resolveSlackMentions(
 }
 
 function buildTableBlock(headers: string[], rows: string[][]): KnownBlock {
-  const hasIndex = headers[0] === "#";
-  const tableHeaders = hasIndex ? headers : ["#", ...headers];
-  const tableRows = hasIndex
-    ? rows
-    : rows.map((row, rowNumber) => [String(rowNumber + 1)].concat(row));
+  const addIndex = headers[0] !== "#" && headers.length < MAX_TABLE_COLUMNS;
+  const tableHeaders = addIndex ? ["#", ...headers] : headers;
+  const tableRows = addIndex
+    ? rows.map((row, rowNumber) => [String(rowNumber + 1)].concat(row))
+    : rows;
   return {
     type: "table",
     rows: [tableHeaders, ...tableRows].map((row) =>
