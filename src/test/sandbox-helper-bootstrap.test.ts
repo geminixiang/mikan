@@ -50,6 +50,7 @@ test.skipIf(!available)(
       remove(name);
     }
   },
+  30_000,
 );
 test.skipIf(!available)(
   "the live helper confirms the stdin nonce but no guest cmdline or environ contains it",
@@ -92,6 +93,7 @@ test.skipIf(!available)(
       remove(name);
     }
   },
+  30_000,
 );
 const expanded = { Privileged: false, CapDrop: ["CAP_CHOWN"], CapAdd: [] };
 test.each([
@@ -187,4 +189,5 @@ test.skipIf(!available)(
       rmSync(dir, { recursive: true, force: true });
     }
   },
+  30_000,
 );

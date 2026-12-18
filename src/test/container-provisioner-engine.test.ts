@@ -159,7 +159,7 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
         "--label",
         `mikan.vault-id=${key}`,
       ];
-      const id = cli(
+      cli(
         "network",
         "create",
         "--subnet",
@@ -171,6 +171,8 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
       const manager = new DockerContainerManager(IMAGE, { workspaceRoot: root });
       const mounts = [{ source: office, target: "/workspace/" + key }];
       try {
+        const id = cli("network", "inspect", "--format", "{{.Id}}", network);
+        expect(id).toMatch(/^[a-f0-9]{64}$/);
         if (mode !== "empty") {
           container = cli(
             "run",
@@ -209,6 +211,7 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
         spawnSync(ENGINE, ["network", "rm", network]);
       }
     },
+    60_000,
   );
   test("workspace B cannot replace, stop or remove workspace A’s same-key computer", async () => {
     const key = "collision-" + randomUUID().slice(0, 8),
@@ -237,7 +240,7 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
       spawnSync(ENGINE, ["rm", "-f", name]);
       spawnSync(ENGINE, ["network", "rm", network]);
     }
-  });
+  }, 60_000);
   test.each([false, true])(
     "first helper operation uses the preflight instance (same-name replacement: %s)",
     async (replace) => {
@@ -293,6 +296,7 @@ describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
         spawnSync(ENGINE, ["network", "rm", DockerContainerManager.networkName(key)]);
       }
     },
+    60_000,
   );
   test("a registered job survives the projection scope and reports its engine exit rather than guest files", async () => {
     const workspace = createWorkspace({

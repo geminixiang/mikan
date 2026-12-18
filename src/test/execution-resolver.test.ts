@@ -34,7 +34,7 @@ describe("ActorExecutionResolver", () => {
 
   test("session sandbox refuses a foreign admitted projection and retires its environment and limit authority", async () => {
     const address = createOfficeAddress("slack", "C123");
-    const manager = new DockerContainerManager("fixture");
+    const manager = new DockerContainerManager("fixture", { engine: "fixture" });
     vi.spyOn(manager, "provision").mockResolvedValue("fixture");
     const status = vi.spyOn(manager, "getLimitStatus");
     const execution = new ActorExecutionResolver(manager).session(address, manager);
@@ -59,7 +59,7 @@ describe("ActorExecutionResolver", () => {
 
   test("release revokes only the captured foreground environment, even while its Office projection is still live", async () => {
     const address = createOfficeAddress("slack", "C123"),
-      manager = new DockerContainerManager("fixture");
+      manager = new DockerContainerManager("fixture", { engine: "fixture" });
     const provision = vi
       .spyOn(manager, "provision")
       .mockRejectedValue(Error("fixture reached engine"));
