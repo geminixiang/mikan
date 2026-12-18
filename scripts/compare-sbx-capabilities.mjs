@@ -13,7 +13,7 @@ function index(report) {
 const left = index(before);
 const right = index(after);
 const changes = [];
-for (const command of [...new Set([...left.keys(), ...right.keys()])].sort()) {
+for (const command of [...new Set([...left.keys(), ...right.keys()])].toSorted()) {
   const a = left.get(command);
   const b = right.get(command);
   if (a?.status !== b?.status || a?.help !== b?.help) {
@@ -25,5 +25,14 @@ for (const command of [...new Set([...left.keys(), ...right.keys()])].sort()) {
     });
   }
 }
-console.log(JSON.stringify({ before: { platform: before.platform, arch: before.arch },
-  after: { platform: after.platform, arch: after.arch }, changes }, null, 2));
+console.log(
+  JSON.stringify(
+    {
+      before: { platform: before.platform, arch: before.arch },
+      after: { platform: after.platform, arch: after.arch },
+      changes,
+    },
+    null,
+    2,
+  ),
+);

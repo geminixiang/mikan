@@ -1,3 +1,4 @@
+import { GithubComputerProvisioning } from "../sandbox/github-provisioning.js";
 import { test, expect, vi } from "vitest";
 import { createWorkspace } from "./workspace-fixture.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
@@ -81,3 +82,28 @@ test.skipIf(!available)(
   },
   30000,
 );
+
+test("an ambiguous engine observation never receives a credential listener", async () => {
+  const id = "1".repeat(64);
+  const owner = {
+    signal: new AbortController().signal,
+    current: () => true,
+    grant: async () => undefined,
+  };
+  const listen = vi.fn(async () => {});
+  const network = DockerContainerManager.networkName("alice");
+  const stamp = [
+    id,
+    "true",
+    "2026-01-01T00:00:00Z",
+    network + "=" + "2".repeat(64) + "/" + "3".repeat(64) + ";",
+  ].join("\t");
+  for (const suffix of ["=extra", "\textra", "another=endpoint;"]) {
+    const broker = new GithubComputerProvisioning(
+      { ownerFor: () => owner, listen },
+      async () => stamp + suffix,
+    );
+    await expect(broker.attach("alice", id, owner)).rejects.toThrow("Unverified egress computer");
+  }
+  expect(listen).not.toHaveBeenCalled();
+});

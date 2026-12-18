@@ -17,7 +17,8 @@ function execProbe(args, input) {
     const child = spawn("sbx", ["--no-input", "exec", "--no-progress", "-i", name, ...args], {
       stdio: ["pipe", "pipe", "pipe"],
     });
-    const stdout = [], stderr = [];
+    const stdout = [],
+      stderr = [];
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error("sbx exec timed out"));
@@ -41,7 +42,27 @@ try {
   console.log((await run("sbx", ["--version"], options)).stdout.trim());
   await writeFile(join(workspace, "host.txt"), "host marker");
   attempted = true;
-  await run("sbx", ["--no-input", "create", "--no-progress", "--skills", "off", "--static-mcp", "none", "--name", name, "--cpus", "1", "--memory", "1024m", "shell", workspace], options);
+  await run(
+    "sbx",
+    [
+      "--no-input",
+      "create",
+      "--no-progress",
+      "--skills",
+      "off",
+      "--static-mcp",
+      "none",
+      "--name",
+      name,
+      "--cpus",
+      "1",
+      "--memory",
+      "1024m",
+      "shell",
+      workspace,
+    ],
+    options,
+  );
   const payload = Buffer.concat([Buffer.from([0, 255, 13, 10]), randomBytes(65536)]);
   const echo = await execProbe(["cat"], payload);
   assert.equal(echo.code, 0);
@@ -50,7 +71,13 @@ try {
   assert.equal(status.code, 23);
   assert.equal(status.stdout.toString(), "out");
   assert.equal(status.stderr.toString(), "err");
-  const shared = await execProbe(["sh", "-c", 'cat "$1/host.txt" && printf guest > "$1/guest.txt"', "sh", workspace]);
+  const shared = await execProbe([
+    "sh",
+    "-c",
+    'cat "$1/host.txt" && printf guest > "$1/guest.txt"',
+    "sh",
+    workspace,
+  ]);
   assert.equal(shared.code, 0);
   assert.equal(shared.stdout.toString(), "host marker");
   assert.equal(await readFile(join(workspace, "guest.txt"), "utf8"), "guest");
@@ -61,7 +88,9 @@ try {
   const resumed = await execProbe(["cat", join(workspace, "guest.txt")]);
   assert.equal(resumed.code, 0);
   assert.equal(resumed.stdout.toString(), "guest");
-  console.log("PASS: binary exec, exit status, stderr separation, shared workspace, inspection, stop/resume");
+  console.log(
+    "PASS: binary exec, exit status, stderr separation, shared workspace, inspection, stop/resume",
+  );
 } finally {
   try {
     if (attempted) await run("sbx", ["--no-input", "rm", "--force", name], options);

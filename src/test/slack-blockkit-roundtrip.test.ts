@@ -239,6 +239,7 @@ test("a queued Slack button updates the original DM once after an intervening vi
     botToken: "test",
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi,
+    fetch: async () => Response.json({ ok: true }),
     socket,
   });
   const now = vi.spyOn(Date, "now").mockReturnValue(0);

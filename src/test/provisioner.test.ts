@@ -20,6 +20,7 @@ interface FakeMount {
 }
 
 interface FakeContainer {
+  networks?: string[];
   image?: string;
   running: boolean;
   mounts: FakeMount[];
@@ -182,8 +183,14 @@ class FakeEngine {
         Propagation: "rprivate",
       })),
     );
+    const networks = container.networks ?? [
+      DockerContainerManager.networkName(container.labels["mikan.vault-id"]!),
+    ];
     const fields: Record<string, string> = {
       "{{.Id}}": hash(name),
+      "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}": networks
+        .map((n) => n + ";")
+        .join(""),
       "{{.State.Running}}": String(container.running),
       "{{.State.StartedAt}}": container.startedAt,
       "{{.Config.Image}}": container.image ?? "",
@@ -317,7 +324,16 @@ describe("DockerContainerManager", () => {
           /docker.*workspace.*UID.*rootless/i,
         );
         expect(run.mock.calls[0]?.[1]).toEqual(
-          expect.arrayContaining(["--rm", "--network", "none", "--cap-drop", "ALL", IMAGE]),
+          expect.arrayContaining([
+            "--rm",
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--pids-limit",
+            "1024",
+            IMAGE,
+          ]),
         );
         expect(readdirSync(root)).toEqual([]);
       } finally {
@@ -963,6 +979,41 @@ describe("DockerContainerManager", () => {
 
     await sandbox.stopIdle(999);
     expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u123-d123")]]);
+  });
+
+  test.each(
+    [[], ["other"], [DockerContainerManager.networkName("alice"), "other"]].map((networks) => ({
+      networks,
+    })),
+  )("a correct label cannot authorize unexpected live networks $networks", async ({ networks }) => {
+    const engine = new FakeEngine();
+    engine.seed("mikan-sandbox-alice", "alice", { networks });
+    const sandbox = manager(engine);
+    await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/network attachment/);
+    await expect(sandbox.provision("alice")).rejects.toThrow(/network attachment/);
+    for (const op of ["exec", "start", "rm", "run"]) expect(engine.callsOf(op)).toEqual([]);
+  });
+
+  test("reconcile requires a local writable office, even with local read-only mounts", async () => {
+    const engine = new FakeEngine();
+    const root = "/srv/a/workspace";
+    const shared = { source: root + "/skills", target: "/workspace/skills", readOnly: true };
+    for (const [key, mounts] of [
+      ["readonly", [shared]],
+      ["mixed", [...mountedAt(root), { source: "/other/x", target: "/workspace/x" }]],
+      ["foreign", [...mountedAt("/other"), shared]],
+    ] as const) {
+      engine.seed("mikan-sandbox-" + key, key, {
+        mounts: [...mounts],
+        labels: { "mikan.workspace": hash(root) },
+      });
+    }
+    const sandbox = manager(engine);
+    await sandbox.reconcile(root);
+    await sandbox.stopIdle(-1);
+    expect(engine.callsOf("stop")).toEqual([]);
+    await expect(sandbox.exec("foreign", ["true"])).rejects.toThrow(/not owned/);
+    expect(engine.callsOf("exec")).toEqual([]);
   });
 
   test("reconcile leaves containers of another workspace alone", async () => {

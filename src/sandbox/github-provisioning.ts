@@ -1,3 +1,4 @@
+import { SandboxBridges } from "./bridges.js";
 import { basename } from "node:path/posix";
 import { hasSingleConversation, materializeWorkspace } from "../office/projection.js";
 import { openGithubComputer } from "./github-computer.js";
@@ -55,15 +56,16 @@ export class GithubComputerProvisioning {
   }
   async attach(key: string, id: string, owner: GithubComputerOwner) {
     const stamp = await this.inspect(key);
-    const [instance, running, started, endpoint] = stamp.split("\t");
-    const [network, attachment] = endpoint?.split("=") ?? [];
+    const [instance, running, started, endpoint, extra] = stamp.split("\t");
+    const prefix = SandboxBridges.networkName(key) + "=";
     if (
       !/^[a-f0-9]{64}$/.test(id) ||
       instance !== id ||
       running !== "true" ||
       !Date.parse(started ?? "") ||
-      network !== `mikan-sandbox-net-${key}` ||
-      !/^[a-f0-9]{64}\/[a-f0-9]{64};$/.test(attachment ?? "") ||
+      extra !== undefined ||
+      !endpoint?.startsWith(prefix) ||
+      !/^[a-f0-9]{64}\/[a-f0-9]{64};$/.test(endpoint.slice(prefix.length)) ||
       !owner.current() ||
       owner.signal.aborted
     )

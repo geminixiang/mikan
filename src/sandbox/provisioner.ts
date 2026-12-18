@@ -7,6 +7,14 @@ import * as log from "../log.js";
 import { isPublishedSandboxImage } from "./published-image.js";
 import { reportUserFacingError } from "../observability/index.js";
 
+const isolationArgs = [
+  "--cap-drop",
+  "ALL",
+  "--security-opt",
+  "no-new-privileges",
+  "--pids-limit",
+  "1024",
+] as const;
 const execFileAsync = promisify(execFile);
 
 function isSnapshotKey(key: string) {
@@ -27,7 +35,7 @@ interface ContainerSnapshot {
   mountSignature?: string;
   network?: string;
   imageId?: string;
-  mountsJson: string;
+  binds: ContainerMount[];
 }
 
 import type {
@@ -66,7 +74,6 @@ export class DockerContainerManager {
   private readonly execFileImpl: DockerExecFile;
   private readonly configuredEngine: string | undefined;
   private readonly timeZone: string;
-  private readonly workspaceRoot?: string;
   private imagePull?: Promise<void>;
 
   constructor(
@@ -78,7 +85,6 @@ export class DockerContainerManager {
       pool: options.networkPool,
       workspaceRoot: options.workspaceRoot,
     });
-    this.workspaceRoot = options.workspaceRoot;
     this.limits = options.limits;
     this.github =
       options.githubEgress &&
@@ -124,12 +130,7 @@ export class DockerContainerManager {
           "create",
           "--network",
           "none",
-          "--cap-drop",
-          "ALL",
-          "--security-opt",
-          "no-new-privileges",
-          "--pids-limit",
-          "1024",
+          ...isolationArgs,
           ...this.resourceLimitArgs(this.limits),
           ...this.mountArgs([...plan.mounts]),
           "--workdir",
@@ -332,7 +333,7 @@ export class DockerContainerManager {
     );
 
     for (const { containerName, details } of inspected) {
-      if (!details || !mountsWithin(details.bindSources, workspaceRoot)) continue;
+      if (!details || workspaceOwnership(details.binds, workspaceRoot) !== "local") continue;
       const containerKey = this.containerKeyFromContainerName(containerName);
       if (!containerKey) {
         log.logWarning(`Skipping unmanaged-style container without container key`, containerName);
@@ -412,12 +413,7 @@ export class DockerContainerManager {
       containerName,
       "--network",
       networkId,
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--pids-limit",
-      "1024",
+      ...isolationArgs,
       "--env",
       `TZ=${this.timeZone}`,
       ...(this.github?.owner(containerKey, options)
@@ -516,7 +512,10 @@ export class DockerContainerManager {
     snapshot: ContainerSnapshot,
     mounts: ContainerMount[],
   ): Promise<DriftReason | undefined> {
-    if (this.hasBindMountDrift(containerKey, snapshot, mounts)) return "binds";
+    const expected = this.bindSpecs([...mounts, helperMount]);
+    const actual = this.bindSpecs(snapshot.binds);
+    if (expected.length !== actual.length || expected.some((spec, i) => spec !== actual[i]))
+      return "binds";
     if (mounts.length > 0 && snapshot.mountSignature !== this.mountSignature(mounts)) {
       return "mount-content";
     }
@@ -525,31 +524,8 @@ export class DockerContainerManager {
     return undefined;
   }
 
-  private hasBindMountDrift(
-    containerKey: string,
-    snapshot: ContainerSnapshot,
-    mounts: ContainerMount[],
-  ): boolean {
-    const containerName = DockerContainerManager.containerName(containerKey);
-    const binds = parseBindMounts(snapshot.mountsJson, containerName)
-      .map((mount) => this.toBindSpec(mount))
-      .toSorted();
-    return !this.sameBinds(this.expectedBinds([...mounts, helperMount]), binds);
-  }
-
-  private expectedBinds(mounts: ContainerMount[]): string[] {
-    return mounts
-      .map((mount) => this.toBindSpec(mount))
-      .slice()
-      .toSorted();
-  }
-
-  private sameBinds(expected: string[], actual: string[]): boolean {
-    if (expected.length !== actual.length) {
-      return false;
-    }
-
-    return expected.every((bind, index) => bind === actual[index]);
+  private bindSpecs(mounts: ContainerMount[]) {
+    return mounts.map((mount) => this.toBindSpec(mount)).toSorted();
   }
 
   private mountSignature(mounts: ContainerMount[]): string {
@@ -601,10 +577,7 @@ export class DockerContainerManager {
         "--rm",
         "--network",
         "none",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
+        ...isolationArgs,
         ...this.mountArgs([{ source: dir, target: "/workspace" }]),
         "--entrypoint",
         "sh",
@@ -722,6 +695,7 @@ export class DockerContainerManager {
         labelField(DockerContainerManager.MOUNT_SIGNATURE_LABEL_KEY),
         labelField(DockerContainerManager.NETWORK_LABEL_KEY),
         labelField(DockerContainerManager.IMAGE_ID_LABEL_KEY),
+        "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}",
         "{{json .Mounts}}",
       ].join("\t"),
       containerName,
@@ -737,6 +711,7 @@ export class DockerContainerManager {
       mountSignature,
       network,
       imageId,
+      attachments,
       ...mounts
     ] = stdout.trim().split("\t");
     const binds = parseBindMounts(mounts.join("\t"), containerName);
@@ -747,16 +722,15 @@ export class DockerContainerManager {
       mode !== "image" ||
       vaultId !== key ||
       owner !== this.bridges.workspaceOwner ||
-      (this.workspaceRoot &&
-        binds.some(
-          (m) =>
-            !m.readOnly &&
-            m.target.startsWith("/workspace/") &&
-            !mountsWithin([m.source], this.workspaceRoot!),
-        ))
+      (this.bridges.workspaceRoot &&
+        workspaceOwnership(binds, this.bridges.workspaceRoot) === "foreign")
     )
       throw Error(
         `Container ${containerName} (${id}) is not owned by this workspace. Leave it untouched; reconcile offline on the recorded engine before retrying.`,
+      );
+    if (running === "true" && attachments !== DockerContainerManager.networkName(key) + ";")
+      throw Error(
+        `Unexpected network attachment for ${containerName}. Reconcile offline before retrying.`,
       );
     if (!(await this.bridges.find(key)))
       throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
@@ -767,7 +741,7 @@ export class DockerContainerManager {
       mountSignature: this.normalizeDockerValue(mountSignature),
       network: this.normalizeDockerValue(network),
       imageId: this.normalizeDockerValue(imageId),
-      mountsJson: mounts.join("\t"),
+      binds,
     };
   }
 
@@ -801,7 +775,7 @@ export class DockerContainerManager {
 
   private async inspectContainerDetails(
     containerName: string,
-  ): Promise<{ running: boolean; startedAtMs?: number; bindSources: string[] } | undefined> {
+  ): Promise<{ running: boolean; startedAtMs?: number; binds: ContainerMount[] } | undefined> {
     try {
       const { stdout } = await this.run([
         "inspect",
@@ -812,12 +786,7 @@ export class DockerContainerManager {
       const [runningRaw, startedAtRaw, mountsRaw] = stdout.trim().split("\t");
       const running = runningRaw === "true";
       const startedAtMs = parseEngineTimestamp(this.normalizeDockerValue(startedAtRaw));
-      const bindSources = parseBindMounts(mountsRaw ?? "", containerName)
-        .filter(
-          (m) => m.source !== helperMount.source || m.target !== helperMount.target || !m.readOnly,
-        )
-        .map((mount) => mount.source);
-      return { running, startedAtMs, bindSources };
+      return { running, startedAtMs, binds: parseBindMounts(mountsRaw ?? "", containerName) };
     } catch (err) {
       log.logWarning(
         `Failed to inspect container ${containerName} during reconcile`,
@@ -869,13 +838,7 @@ function cpuQuotaArgs(cpus: string): string[] {
   return ["--cpu-period", String(CPU_PERIOD_MICROSECONDS), "--cpu-quota", String(quota)];
 }
 
-interface BindMount {
-  source: string;
-  target: string;
-  readOnly: boolean;
-}
-
-function parseBindMounts(raw: string, containerName: string): BindMount[] {
+function parseBindMounts(raw: string, containerName: string): ContainerMount[] {
   const payload = raw.trim();
   const parsed: unknown = JSON.parse(payload.length > 0 ? payload : "null");
   if (parsed === null) return [];
@@ -901,9 +864,21 @@ function parseEngineTimestamp(value: string | undefined): number | undefined {
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
-function mountsWithin(sources: readonly string[], root: string): boolean {
-  return sources.some((source) => {
+function workspaceOwnership(binds: ContainerMount[], root: string) {
+  const offices = binds.filter(
+    (m) => !m.readOnly && (m.target === "/workspace" || m.target.startsWith("/workspace/")),
+  );
+  if (!offices.length) return "absent";
+  return offices.every(({ source }) => {
     const path = relative(root, source);
-    return path !== "" && !path.startsWith("..") && !isAbsolute(path);
-  });
+    return (
+      isAbsolute(source) &&
+      path !== "" &&
+      path !== ".." &&
+      !path.startsWith("../") &&
+      !isAbsolute(path)
+    );
+  })
+    ? "local"
+    : "foreign";
 }

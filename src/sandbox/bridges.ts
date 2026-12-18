@@ -19,10 +19,10 @@ export class SandboxBridges {
     return prefix + key;
   }
   private readonly allocate: ReturnType<typeof bridgeSubnets>;
-  private owner?: string;
+  private root?: string;
   constructor(private options: Options) {
     this.allocate = bridgeSubnets(options.pool);
-    this.owner = options.workspaceRoot ? ownerOf(options.workspaceRoot) : undefined;
+    if (options.workspaceRoot) this.bindWorkspace(options.workspaceRoot);
   }
   private async list(...args: string[]) {
     return lines((await this.options.run(["network", "ls", ...args])).stdout);
@@ -42,8 +42,11 @@ export class SandboxBridges {
       ).stdout,
     );
   }
+  get workspaceRoot() {
+    return this.root;
+  }
   get workspaceOwner() {
-    return this.owner ?? ownerOf(process.cwd());
+    return ownerOf(this.root ?? process.cwd());
   }
   async find(key: string) {
     const name = SandboxBridges.networkName(key);
@@ -113,9 +116,9 @@ export class SandboxBridges {
     if (bridge) await this.options.run(["network", "rm", bridge.id]);
   }
   bindWorkspace(root: string) {
-    const owner = ownerOf(root);
-    if (this.owner && this.owner !== owner) throw Error("Sandbox workspace changed");
-    this.owner = owner;
+    const path = resolve(root);
+    if (this.root && this.root !== path) throw Error("Sandbox workspace changed");
+    this.root = path;
   }
   async reconcile(hasContainer: (key: string) => Promise<boolean>) {
     const owner = this.workspaceOwner;

@@ -25,12 +25,12 @@ If all gates pass, extract only the necessary provisioning and transport seams f
 
 ## Results
 
-| Gate | Linux | macOS |
-| --- | --- | --- |
-| Local provisioning | Not run | Not run |
-| Transport and helper integrity | Not run | Not run |
-| Workspace and vault isolation | Not run | Not run |
+| Gate                            | Linux   | macOS   |
+| ------------------------------- | ------- | ------- |
+| Local provisioning              | Not run | Not run |
+| Transport and helper integrity  | Not run | Not run |
+| Workspace and vault isolation   | Not run | Not run |
 | Resource and lifecycle contract | Not run | Not run |
-| Pi conformance and acceptance | Not run | Not run |
+| Pi conformance and acceptance   | Not run | Not run |
 
 A missing required capability is a negative result, not a reason to relax ADR 0022. No production backend should ship until all gates pass.
