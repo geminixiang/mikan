@@ -6,7 +6,19 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
-const run = promisify(execFile);
+const invoke = promisify(execFile);
+async function run(binary, args, options) {
+  const verb = args.find((a) => !a.startsWith("-")) ?? args[0];
+  const start = performance.now();
+  try {
+    return await invoke(binary, args, options);
+  } catch (error) {
+    const reason = error.stderr?.includes("not signed in") ? "login required" : error.code;
+    throw Error(`sbx ${verb} failed (${reason})`, { cause: error });
+  } finally {
+    console.log(verb, Math.round(performance.now() - start), "ms");
+  }
+}
 const name = "mikan-probe-" + randomBytes(8).toString("hex");
 const workspace = await realpath(await mkdtemp(join(tmpdir(), "mikan-sbx-")));
 const options = { timeout: 120_000, maxBuffer: 1024 * 1024 };
@@ -91,9 +103,15 @@ try {
   console.log(
     "PASS: binary exec, exit status, stderr separation, shared workspace, inspection, stop/resume",
   );
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
 } finally {
   try {
     if (attempted) await run("sbx", ["--no-input", "rm", "--force", name], options);
+  } catch (error) {
+    console.error(error.message, "Check for leftover sandbox", name);
+    process.exitCode = 1;
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

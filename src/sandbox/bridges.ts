@@ -48,6 +48,25 @@ export class SandboxBridges {
   get workspaceOwner() {
     return ownerOf(this.root ?? process.cwd());
   }
+  private async nativeBridge(name: string, id: string) {
+    const { stdout } = await this.options.run([
+      "network",
+      "inspect",
+      "--mode=native",
+      "--format",
+      "{{json .CNI}}",
+      id,
+    ]);
+    const cni: unknown = JSON.parse(stdout);
+    return (
+      isRecord(cni) &&
+      cni.name === name &&
+      cni.nerdctlID === id &&
+      Array.isArray(cni.plugins) &&
+      isRecord(cni.plugins[0]) &&
+      cni.plugins[0].type === "bridge"
+    );
+  }
   async find(key: string) {
     const name = SandboxBridges.networkName(key);
     if (!(await this.list("--filter", `name=^${name}$`, "--format", "{{.Name}}")).includes(name))
@@ -64,7 +83,12 @@ export class SandboxBridges {
       Error(
         `Bridge ${name} (${validId ? id : "invalid ID"}) is not owned by this workspace (${check}). Leave it untouched; reconcile offline on the recorded engine before retrying.`,
       );
-    if ((raw.Name ?? raw.name) !== name || (raw.Driver ?? raw.driver) !== "bridge" || !validId)
+    const driver = raw.Driver ?? raw.driver;
+    if (
+      (raw.Name ?? raw.name) !== name ||
+      !validId ||
+      (driver === undefined ? !(await this.nativeBridge(name, id)) : driver !== "bridge")
+    )
       throw unverified("bridge metadata");
     if (
       !isRecord(labels) ||
@@ -76,6 +100,7 @@ export class SandboxBridges {
     if (labels[workspaceLabel] !== this.workspaceOwner) throw unverified("workspace label");
     return {
       id,
+      native: driver === undefined,
       owner: labels[workspaceLabel],
       empty: isRecord(endpoints) && Object.keys(endpoints).length === 0,
     };

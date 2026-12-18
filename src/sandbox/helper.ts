@@ -42,6 +42,19 @@ function trustedMounts(mounts: unknown[]) {
   }
   return match;
 }
+function emptySet(value: unknown) {
+  return value === null || (Array.isArray(value) && !value.length);
+}
+async function emptyNativeCapabilities(engine: string, id: string) {
+  const { stdout } = await run(engine, [
+    "inspect",
+    "--mode=native",
+    "--format",
+    "{{with .Spec.Process.Capabilities}}{{len .Bounding}} {{len .Effective}} {{len .Permitted}} {{len .Inheritable}} {{len .Ambient}}{{end}}",
+    id,
+  ]);
+  return stdout.trim() === "0 0 0 0 0";
+}
 async function verifiedHelper(engine: string, id: string, image: string) {
   const architecture = (
     await run(engine, ["image", "inspect", "--format", "{{.Architecture}}", image])
@@ -92,8 +105,12 @@ export function instanceTransport(
     if (!isRecord(host)) throw Error("Cannot verify sandbox host configuration");
     if (host.Privileged !== false) throw Error("Cannot verify sandbox privilege mode");
     if (!Array.isArray(host.CapDrop)) throw Error("Cannot verify sandbox capability drop list");
-    if (!host.CapDrop.includes("ALL"))
-      throw Error("Cannot confirm sandbox dropped all capabilities");
+    const dropped =
+      "BoundingCaps" in info || "EffectiveCaps" in info
+        ? emptySet(info.BoundingCaps) && emptySet(info.EffectiveCaps)
+        : host.CapDrop.includes("ALL") ||
+          (host.CapDrop.length > 0 && (await emptyNativeCapabilities(engine, id)));
+    if (!dropped) throw Error("Cannot confirm sandbox dropped all capabilities");
     if (Array.isArray(host.CapAdd) && host.CapAdd.length)
       throw Error("Sandbox cannot run with added capabilities");
     const path = await verifiedHelper(engine, id, info.Image);

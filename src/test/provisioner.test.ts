@@ -21,6 +21,7 @@ interface FakeMount {
 
 interface FakeContainer {
   networks?: string[];
+  networkMode?: string;
   image?: string;
   running: boolean;
   mounts: FakeMount[];
@@ -66,6 +67,7 @@ class FakeEngine {
   readonly bridgeLabels = new Map<string, Record<string, string>>();
   readonly subnets = new Map<string, string>();
   readonly foreignEndpoints = new Set<string>();
+  cniDriver?: string;
   exhaustDefaults = false;
   readonly images = new Map<string, string>([[IMAGE, "sha256:current"]]);
   readonly calls: string[][] = [];
@@ -188,6 +190,7 @@ class FakeEngine {
     ];
     const fields: Record<string, string> = {
       "{{.Id}}": hash(name),
+      "{{.HostConfig.NetworkMode}}": container.networkMode ?? "",
       "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}": networks
         .map((n) => n + ";")
         .join(""),
@@ -216,6 +219,14 @@ class FakeEngine {
     if (args[1] === "inspect") {
       if (args.includes("{{range .IPAM.Config}}{{println .Subnet}}{{end}}"))
         return lines([...this.subnets.values()]);
+      if (args.includes("--mode=native")) {
+        const network = [...this.networks].find((n) => this.networkId(n) === name);
+        return JSON.stringify({
+          name: network,
+          nerdctlID: name,
+          plugins: [{ type: this.cniDriver }],
+        });
+      }
       if (!this.networks.has(name)) throw Error("network not found");
       const key = name.replace(/^mikan-sandbox-net-/, "");
       const labels = this.bridgeLabels.get(name) ?? {
@@ -226,7 +237,7 @@ class FakeEngine {
       return JSON.stringify({
         Id: this.networkId(name),
         Name: name,
-        Driver: "bridge",
+        Driver: this.cniDriver ? undefined : "bridge",
         Labels: labels,
         Containers: this.foreignEndpoints.has(name) ? { foreign: {} } : {},
         IPAM: { Config: [{ Subnet: this.subnets.get(name) }] },
@@ -992,6 +1003,20 @@ describe("DockerContainerManager", () => {
     await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/network attachment/);
     await expect(sandbox.provision("alice")).rejects.toThrow(/network attachment/);
     for (const op of ["exec", "start", "rm", "run"]) expect(engine.callsOf(op)).toEqual([]);
+  });
+
+  test("native CNI identity must confirm the driver behind an unnamed interface", async () => {
+    const engine = new FakeEngine();
+    const instance = engine.seed("mikan-sandbox-alice", "alice", { networks: ["unknown-eth0"] });
+    const sandbox = manager(engine);
+    engine.cniDriver = "macvlan";
+    await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/bridge metadata/);
+    engine.cniDriver = "bridge";
+    instance.networkMode = engine.networkId(DockerContainerManager.networkName("bob"));
+    await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/network attachment/);
+    instance.networkMode = engine.networkId(DockerContainerManager.networkName("alice"));
+    await sandbox.exec("alice", ["true"]);
+    expect(engine.callsOf("exec")).toHaveLength(1);
   });
 
   test("reconcile requires a local writable office, even with local read-only mounts", async () => {

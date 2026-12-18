@@ -695,6 +695,7 @@ export class DockerContainerManager {
         labelField(DockerContainerManager.MOUNT_SIGNATURE_LABEL_KEY),
         labelField(DockerContainerManager.NETWORK_LABEL_KEY),
         labelField(DockerContainerManager.IMAGE_ID_LABEL_KEY),
+        "{{.HostConfig.NetworkMode}}",
         "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}",
         "{{json .Mounts}}",
       ].join("\t"),
@@ -711,6 +712,7 @@ export class DockerContainerManager {
       mountSignature,
       network,
       imageId,
+      networkMode,
       attachments,
       ...mounts
     ] = stdout.trim().split("\t");
@@ -728,12 +730,16 @@ export class DockerContainerManager {
       throw Error(
         `Container ${containerName} (${id}) is not owned by this workspace. Leave it untouched; reconcile offline on the recorded engine before retrying.`,
       );
-    if (running === "true" && attachments !== DockerContainerManager.networkName(key) + ";")
+    const bridge = await this.bridges.find(key);
+    if (!bridge)
+      throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
+    const attached = bridge.native
+      ? networkMode === bridge.id && attachments === "unknown-eth0;"
+      : attachments === DockerContainerManager.networkName(key) + ";";
+    if (running === "true" && !attached)
       throw Error(
         `Unexpected network attachment for ${containerName}. Reconcile offline before retrying.`,
       );
-    if (!(await this.bridges.find(key)))
-      throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
     return {
       id,
       running: running === "true",

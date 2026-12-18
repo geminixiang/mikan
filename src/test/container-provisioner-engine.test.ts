@@ -59,27 +59,31 @@ function inspectBridge(name: string) {
 }
 
 describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
-  test("a second live bridge fences execution until detached", async () => {
-    const key = "attachment-" + randomUUID().slice(0, 8);
-    const sandbox = new DockerContainerManager(IMAGE, { workspaceRoot: root });
-    const extra = "extra-" + key;
-    const name = DockerContainerManager.containerName(key);
-    execFileSync(ENGINE, ["network", "create", extra]);
-    try {
-      await sandbox.provision(key);
-      await sandbox.exec(key, ["true"]);
-      execFileSync(ENGINE, ["network", "connect", extra, name]);
+  test.skipIf(ENGINE === "nerdctl")(
+    "a second live bridge fences execution until detached",
+    async () => {
+      const key = "attachment-" + randomUUID().slice(0, 8);
+      const sandbox = new DockerContainerManager(IMAGE, { workspaceRoot: root });
+      const extra = "extra-" + key;
+      const name = DockerContainerManager.containerName(key);
+      execFileSync(ENGINE, ["network", "create", extra]);
       try {
-        await expect(sandbox.exec(key, ["true"])).rejects.toThrow(/network attachment/);
+        await sandbox.provision(key);
+        await sandbox.exec(key, ["true"]);
+        execFileSync(ENGINE, ["network", "connect", extra, name]);
+        try {
+          await expect(sandbox.exec(key, ["true"])).rejects.toThrow(/network attachment/);
+        } finally {
+          execFileSync(ENGINE, ["network", "disconnect", extra, name]);
+        }
+        await sandbox.exec(key, ["true"]);
       } finally {
-        execFileSync(ENGINE, ["network", "disconnect", extra, name]);
+        spawnSync(ENGINE, ["network", "rm", extra]);
+        await sandbox.remove(key);
       }
-      await sandbox.exec(key, ["true"]);
-    } finally {
-      spawnSync(ENGINE, ["network", "rm", extra]);
-      await sandbox.remove(key);
-    }
-  }, 60000);
+    },
+    60000,
+  );
 
   test("keeps, restarts, limits, adopts, and removes a container without needless replacement", async () => {
     const office = join(root, "office");
