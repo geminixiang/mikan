@@ -1237,6 +1237,21 @@ describe("DockerContainerManager", () => {
     ]);
   });
 
+  test("a resumed container must still be able to use its mounts", async () => {
+    const engine = new FakeEngine();
+    const sandbox = manager(engine);
+    const mounts = [{ source: "/host/office", target: "/workspace/office" }];
+    await sandbox.provision("alice", { mounts });
+    await sandbox.stop("alice");
+    engine.failures.set("exec", new Error("Mount is inaccessible after restart"));
+
+    await expect(sandbox.provision("alice", { mounts })).rejects.toThrow(
+      /cannot write \/workspace\/office/,
+    );
+    expect(engine.containers.has("mikan-sandbox-alice")).toBe(false);
+    await expect(sandbox.provision("alice", { mounts })).resolves.toBe(hash("mikan-sandbox-alice"));
+  });
+
   test("a container that cannot use a mount is removed and the error says why", async () => {
     const engine = new FakeEngine();
     engine.failures.set("exec", new Error("Command failed: docker exec … test -w"));

@@ -197,6 +197,7 @@ export class DockerContainerManager {
         if (leftBehind) await this.removeImageIfUnused(leftBehind);
       } else if (snapshot && !snapshot.running) {
         await this.run(["start", snapshot.id]);
+        await this.assertMountsUsable(snapshot.id, mounts);
         log.logInfo(`Container ${containerName} started`);
       } else if (!snapshot) {
         await this.github?.retire(containerKey);
