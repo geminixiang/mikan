@@ -43,11 +43,11 @@ The OCI resume path now runs the same mount access probe as container creation. 
 Additional probes on the same host and version:
 
 - **Cancellation.** A guest command wrote a start marker, slept for six seconds, and then wrote a completion marker. Sending SIGTERM to the host `sbx exec` process after observing the start marker returned `context canceled`. The guest still wrote the completion marker. The policy log for this sandbox also attributed the HTTPS 403 to default deny.
-- **Mixin composition.** The deprecated `sbx kit add` rejected a v2 local mixin on the v3 shell kit in 687 ms. Same-version composition and retention across workload replacement were outside this probe.
+- **Mixin composition.** The deprecated `sbx kit add` rejected a v2 local mixin on the v3 shell kit in 687 ms. Building a v3 mixin from local source stopped before creation with Docker CLI rejecting `-f`. This host's Docker CLI did not have the Buildx subcommand. Successful v3 composition and retention across workload replacement remain unverified.
 - **MCP Gateway.** A local stdio fixture was registered and `sbx mcp load` reported success when targeting a shell sandbox created with an empty static set. The probe stopped at that response, so effective tool visibility and invocation remain unverified.
 - **Credential proxy.** A sandbox-scoped synthetic custom secret targeted a loopback fixture via `host.docker.internal`, with a sandbox-scoped network allow and a temporary localhost-only plaintext setting. The bound and unbound header requests both returned 403. Successful injection remains unverified. The sandbox and setting override were removed.
 
-Cross-office isolation and retained storage across sandbox removal and recreation still need separate probes.
+- **Workspace isolation and recreation.** Two shell sandboxes with separate sibling workspace mounts each read their own fixture. Neither saw the other workspace, and the second did not see the first sandbox's guest scratch file. Removing and recreating the first sandbox under the same name preserved its host fixture and discarded its guest scratch. This probe did not attach a kit-owned retained volume.
 
 ## Decisions for Mikan
 
