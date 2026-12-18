@@ -14,7 +14,7 @@ let attempted = false;
 
 function execProbe(args, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn("sbx", ["exec", "-i", name, ...args], {
+    const child = spawn("sbx", ["--no-input", "exec", "--no-progress", "-i", name, ...args], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     const stdout = [], stderr = [];
@@ -41,7 +41,7 @@ try {
   console.log((await run("sbx", ["--version"], options)).stdout.trim());
   await writeFile(join(workspace, "host.txt"), "host marker");
   attempted = true;
-  await run("sbx", ["create", "--name", name, "--cpus", "1", "--memory", "1024m", "shell", workspace], options);
+  await run("sbx", ["--no-input", "create", "--no-progress", "--skills", "off", "--static-mcp", "none", "--name", name, "--cpus", "1", "--memory", "1024m", "shell", workspace], options);
   const payload = Buffer.concat([Buffer.from([0, 255, 13, 10]), randomBytes(65536)]);
   const echo = await execProbe(["cat"], payload);
   assert.equal(echo.code, 0);
@@ -54,10 +54,17 @@ try {
   assert.equal(shared.code, 0);
   assert.equal(shared.stdout.toString(), "host marker");
   assert.equal(await readFile(join(workspace, "guest.txt"), "utf8"), "guest");
-  console.log("PASS: binary exec, exit status, stderr separation, shared workspace");
+  const inspection = JSON.parse((await run("sbx", ["inspect", "--json", name], options)).stdout);
+  assert.ok(inspection && typeof inspection === "object");
+  console.log("Inspection top-level fields:", Object.keys(inspection));
+  await run("sbx", ["--no-input", "stop", name], options);
+  const resumed = await execProbe(["cat", join(workspace, "guest.txt")]);
+  assert.equal(resumed.code, 0);
+  assert.equal(resumed.stdout.toString(), "guest");
+  console.log("PASS: binary exec, exit status, stderr separation, shared workspace, inspection, stop/resume");
 } finally {
   try {
-    if (attempted) await run("sbx", ["rm", name], options);
+    if (attempted) await run("sbx", ["--no-input", "rm", "--force", name], options);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
