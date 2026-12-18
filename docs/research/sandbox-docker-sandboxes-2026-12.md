@@ -38,7 +38,16 @@ The local network policy was initialized to deny-all. Both runs used a shell wor
 
 A second create took 6.14 s. Inspection reported one CPU, `1024m`, and an empty static MCP set. The guest observed one online CPU and `MemTotal` of 1,012,976 kB. Writing to the read-only projection failed with EROFS. A sibling host fixture outside both mounts was absent in the guest. The writable host marker and a guest-only file survived stop and exec-triggered restart, which took 2.14 s. An outbound HTTPS request to `example.com` returned 403 under deny-all. Both sandboxes were removed after their probes. These samples include CLI overhead and do not establish a memory pressure limit or a timing distribution.
 
-The OCI resume path now runs the same mount access probe as container creation. The regression covers mount access becoming unavailable across stop/start, cleanup, and a successful retry. Live credential injection, MCP calls, cancellation, cross-office isolation, and retained storage across removal and recreation still need separate probes.
+The OCI resume path now runs the same mount access probe as container creation. The regression covers mount access becoming unavailable across stop/start, cleanup, and a successful retry.
+
+Additional probes on the same host and version:
+
+- **Cancellation.** A guest command wrote a start marker, slept for six seconds, and then wrote a completion marker. Sending SIGTERM to the host `sbx exec` process after observing the start marker returned `context canceled`. The guest still wrote the completion marker. The policy log for this sandbox also attributed the HTTPS 403 to default deny.
+- **Mixin composition.** The deprecated `sbx kit add` rejected a v2 local mixin on the v3 shell kit in 687 ms. Same-version composition and retention across workload replacement were outside this probe.
+- **MCP Gateway.** A local stdio fixture was registered and `sbx mcp load` reported success when targeting a shell sandbox created with an empty static set. The probe stopped at that response, so effective tool visibility and invocation remain unverified.
+- **Credential proxy.** A sandbox-scoped synthetic custom secret targeted a loopback fixture via `host.docker.internal`, with a sandbox-scoped network allow and a temporary localhost-only plaintext setting. The bound and unbound header requests both returned 403. Successful injection remains unverified. The sandbox and setting override were removed.
+
+Cross-office isolation and retained storage across sandbox removal and recreation still need separate probes.
 
 ## Decisions for Mikan
 
