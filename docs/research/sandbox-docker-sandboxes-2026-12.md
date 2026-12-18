@@ -30,6 +30,16 @@ The Kit probe generates a disposable key outside the artifact and deletes it aft
 
 Offline validation skips daemon source and signature policies. The warning does not demonstrate a network connection or secret delivery. The [Linux installation requirements](https://docs.docker.com/sandboxes-cli/install/) include KVM for local execution. This host has no /dev/kvm. No macOS host was available. Guest exec, restart, storage, filtering and credential delivery remain unmeasured on SBX.
 
+## macOS microVM observations
+
+Apple silicon MacBook Air, macOS 27.0, local CLI and daemon v0.57.0 (`9d19048e`). The official macOS archive matched release SHA-256 `5db7df0d8d98ffe55ed8538c2351c73fa9fa7a941fced58e94325e7f2b109954`. The capability probe reported all 19 help pages. The offline Kit tests reproduced the Linux results, including the uncovered credential destination warning and rejected signature after a permission change. Individual Kit commands took 124–206 ms in one run.
+
+The local network policy was initialized to deny-all. Both runs used a shell workload, temporary fixture mounts, skills off, and an empty static MCP set. The transport script passed binary input/output, exit 23, separate stderr, host/guest writes, JSON inspection, and stop/resume. Create took 28.9 s, inspect 286 ms, stop 780 ms, and removal 1.27 s.
+
+A second create took 6.14 s. Inspection reported one CPU, `1024m`, and an empty static MCP set. The guest observed one online CPU and `MemTotal` of 1,012,976 kB. Writing to the read-only projection failed with EROFS. A sibling host fixture outside both mounts was absent in the guest. The writable host marker and a guest-only file survived stop and exec-triggered restart, which took 2.14 s. An outbound HTTPS request to `example.com` returned 403 under deny-all. Both sandboxes were removed after their probes. These samples include CLI overhead and do not establish a memory pressure limit or a timing distribution.
+
+The OCI resume path now runs the same mount access probe as container creation. The regression covers mount access becoming unavailable across stop/start, cleanup, and a successful retry. Live credential injection, MCP calls, cancellation, cross-office isolation, and retained storage across removal and recreation still need separate probes.
+
 ## Decisions for Mikan
 
 | Documented SBX behavior                                                                                                                                                                                                                                                                                                                                              | Consequence for Mikan                                                                                                                                                                                                                                                                                     |
