@@ -38,6 +38,8 @@ The local network policy was initialized to deny-all. Both runs used a shell wor
 
 A second create took 6.14 s. Inspection reported one CPU, `1024m`, and an empty static MCP set. The guest observed one online CPU and `MemTotal` of 1,012,976 kB. Writing to the read-only projection failed with EROFS. A sibling host fixture outside both mounts was absent in the guest. The writable host marker and a guest-only file survived stop and exec-triggered restart, which took 2.14 s. An outbound HTTPS request to `example.com` returned 403 under deny-all. Both sandboxes were removed after their probes. These samples include CLI overhead and do not establish a memory pressure limit or a timing distribution.
 
+In one additional idle-resource sample, the guest reported `MemAvailable` of 902,592 kB and zero swap. The sum of RSS snapshots for processes matching the extracted SBX bundle path was 194,864 KiB before creation, 790,528 KiB after creation, and 214,416 KiB after stop, with process counts of 3, 4 and 3. Shared pages can count more than once and the selector excludes other system processes. Three invocations of a 256 MiB guest copy from `/dev/zero` to `/dev/null` took 0.67, 0.26 and 0.77 s wall time through `sbx exec`, including transport overhead.
+
 The OCI resume path now runs the same mount access probe as container creation. The regression covers mount access becoming unavailable across stop/start, cleanup, and a successful retry.
 
 Additional probes on the same host and version:
