@@ -192,11 +192,11 @@ class FakeEngine {
     const fields: Record<string, string> = {
       "{{.Id}}": hash(name),
       "{{.HostConfig.NetworkMode}}": container.networkMode ?? "",
-      "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}": networks
-        .map((n) => n + ";")
-        .join(""),
-      "{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}":
-        container.attachmentId ?? networks.map((n) => this.networkId(n)).join(""),
+      "{{json .NetworkSettings.Networks}}": JSON.stringify(
+        Object.fromEntries(
+          networks.map((n) => [n, { NetworkID: container.attachmentId ?? this.networkId(n) }]),
+        ),
+      ),
       "{{.State.Running}}": String(container.running),
       "{{.State.StartedAt}}": container.startedAt,
       "{{.Config.Image}}": container.image ?? "",

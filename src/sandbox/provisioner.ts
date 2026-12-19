@@ -700,8 +700,7 @@ export class DockerContainerManager {
         labelField(DockerContainerManager.NETWORK_LABEL_KEY),
         labelField(DockerContainerManager.IMAGE_ID_LABEL_KEY),
         "{{.HostConfig.NetworkMode}}",
-        "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}",
-        "{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}",
+        "{{json .NetworkSettings.Networks}}",
         "{{json .Mounts}}",
       ].join("\t"),
       containerName,
@@ -718,8 +717,7 @@ export class DockerContainerManager {
       network,
       imageId,
       networkMode,
-      attachments,
-      attachmentId,
+      networkJson,
       ...mounts
     ] = stdout.trim().split("\t");
     const binds = parseBindMounts(mounts.join("\t"), containerName);
@@ -739,14 +737,24 @@ export class DockerContainerManager {
     const bridge = await this.bridges.find(key);
     if (!bridge)
       throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
-    const attached = bridge.native
-      ? networkMode === bridge.id && attachments === "unknown-eth0;"
-      : attachments === DockerContainerManager.networkName(key) + ";" &&
-        (attachmentId === "" || attachmentId === bridge.id);
-    if (running === "true" && !attached)
-      throw Error(
-        `Unexpected network attachment for ${containerName}. Reconcile offline before retrying.`,
-      );
+    if (running === "true") {
+      const networks: unknown = JSON.parse(networkJson || "null");
+      const expected = bridge.native ? "unknown-eth0" : DockerContainerManager.networkName(key);
+      const endpoint = isRecord(networks) ? networks[expected] : undefined;
+      if (
+        !isRecord(networks) ||
+        Object.keys(networks).length !== 1 ||
+        !isRecord(endpoint) ||
+        (bridge.native
+          ? networkMode !== bridge.id
+          : endpoint.NetworkID !== undefined &&
+            endpoint.NetworkID !== "" &&
+            endpoint.NetworkID !== bridge.id)
+      )
+        throw Error(
+          `Unexpected network attachment for ${containerName}. Reconcile offline before retrying.`,
+        );
+    }
     return {
       id,
       running: running === "true",
