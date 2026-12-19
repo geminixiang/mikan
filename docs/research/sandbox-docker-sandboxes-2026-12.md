@@ -2,6 +2,8 @@
 
 [Issue #207](https://github.com/geminixiang/mikan/issues/207) · Linux x86-64, 2026-12-18 · CLI v0.57.0 (9d19048e). SBX is an optional research tool. Mikan still uses its open-source OCI path under [ADR 0022](../adr/0022-sandbox-contract-not-a-container-engine.md).
 
+The [Vault follow-up](sandbox-vault-2026-12.md) compares storage, approval, proxy delivery, and live rotation and removal.
+
 ## Reproduce the observations
 
 Use a disposable account and empty workspace. Download the [release archive](https://github.com/docker/sbx-releases/releases/tag/v0.57.0) for the host, verify it against the release digest and place sbx on PATH. The Linux amd64 tarball used here had SHA-256 `115ff8ba8d12d5fab74e82191ca21219acb34f203674c11f6eef71ed745c6089`. We extracted the CLI without installing a service. No account, token, production vault or cloud runtime was used.
