@@ -19,10 +19,10 @@ export class SandboxBridges {
     return prefix + key;
   }
   private readonly allocate: ReturnType<typeof bridgeSubnets>;
-  private owner?: string;
+  private root?: string;
   constructor(private options: Options) {
     this.allocate = bridgeSubnets(options.pool);
-    this.owner = options.workspaceRoot ? ownerOf(options.workspaceRoot) : undefined;
+    if (options.workspaceRoot) this.bindWorkspace(options.workspaceRoot);
   }
   private async list(...args: string[]) {
     return lines((await this.options.run(["network", "ls", ...args])).stdout);
@@ -42,8 +42,30 @@ export class SandboxBridges {
       ).stdout,
     );
   }
+  get workspaceRoot() {
+    return this.root;
+  }
   get workspaceOwner() {
-    return this.owner ?? ownerOf(process.cwd());
+    return ownerOf(this.root ?? process.cwd());
+  }
+  private async nativeBridge(name: string, id: string) {
+    const { stdout } = await this.options.run([
+      "network",
+      "inspect",
+      "--mode=native",
+      "--format",
+      "{{json .CNI}}",
+      id,
+    ]);
+    const cni: unknown = JSON.parse(stdout);
+    return (
+      isRecord(cni) &&
+      cni.name === name &&
+      cni.nerdctlID === id &&
+      Array.isArray(cni.plugins) &&
+      isRecord(cni.plugins[0]) &&
+      cni.plugins[0].type === "bridge"
+    );
   }
   async find(key: string) {
     const name = SandboxBridges.networkName(key);
@@ -61,7 +83,12 @@ export class SandboxBridges {
       Error(
         `Bridge ${name} (${validId ? id : "invalid ID"}) is not owned by this workspace (${check}). Leave it untouched; reconcile offline on the recorded engine before retrying.`,
       );
-    if ((raw.Name ?? raw.name) !== name || (raw.Driver ?? raw.driver) !== "bridge" || !validId)
+    const driver = raw.Driver ?? raw.driver;
+    if (
+      (raw.Name ?? raw.name) !== name ||
+      !validId ||
+      (driver === undefined ? !(await this.nativeBridge(name, id)) : driver !== "bridge")
+    )
       throw unverified("bridge metadata");
     if (
       !isRecord(labels) ||
@@ -73,6 +100,7 @@ export class SandboxBridges {
     if (labels[workspaceLabel] !== this.workspaceOwner) throw unverified("workspace label");
     return {
       id,
+      native: driver === undefined,
       owner: labels[workspaceLabel],
       empty: isRecord(endpoints) && Object.keys(endpoints).length === 0,
     };
@@ -113,9 +141,9 @@ export class SandboxBridges {
     if (bridge) await this.options.run(["network", "rm", bridge.id]);
   }
   bindWorkspace(root: string) {
-    const owner = ownerOf(root);
-    if (this.owner && this.owner !== owner) throw Error("Sandbox workspace changed");
-    this.owner = owner;
+    const path = resolve(root);
+    if (this.root && this.root !== path) throw Error("Sandbox workspace changed");
+    this.root = path;
   }
   async reconcile(hasContainer: (key: string) => Promise<boolean>) {
     const owner = this.workspaceOwner;

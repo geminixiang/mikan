@@ -20,6 +20,9 @@ interface FakeMount {
 }
 
 interface FakeContainer {
+  networks?: string[];
+  attachmentId?: string;
+  networkMode?: string;
   image?: string;
   running: boolean;
   mounts: FakeMount[];
@@ -65,6 +68,7 @@ class FakeEngine {
   readonly bridgeLabels = new Map<string, Record<string, string>>();
   readonly subnets = new Map<string, string>();
   readonly foreignEndpoints = new Set<string>();
+  cniDriver?: string;
   exhaustDefaults = false;
   readonly images = new Map<string, string>([[IMAGE, "sha256:current"]]);
   readonly calls: string[][] = [];
@@ -182,8 +186,17 @@ class FakeEngine {
         Propagation: "rprivate",
       })),
     );
+    const networks = container.networks ?? [
+      DockerContainerManager.networkName(container.labels["mikan.vault-id"]!),
+    ];
     const fields: Record<string, string> = {
       "{{.Id}}": hash(name),
+      "{{.HostConfig.NetworkMode}}": container.networkMode ?? "",
+      "{{json .NetworkSettings.Networks}}": JSON.stringify(
+        Object.fromEntries(
+          networks.map((n) => [n, { NetworkID: container.attachmentId ?? this.networkId(n) }]),
+        ),
+      ),
       "{{.State.Running}}": String(container.running),
       "{{.State.StartedAt}}": container.startedAt,
       "{{.Config.Image}}": container.image ?? "",
@@ -209,6 +222,14 @@ class FakeEngine {
     if (args[1] === "inspect") {
       if (args.includes("{{range .IPAM.Config}}{{println .Subnet}}{{end}}"))
         return lines([...this.subnets.values()]);
+      if (args.includes("--mode=native")) {
+        const network = [...this.networks].find((n) => this.networkId(n) === name);
+        return JSON.stringify({
+          name: network,
+          nerdctlID: name,
+          plugins: [{ type: this.cniDriver }],
+        });
+      }
       if (!this.networks.has(name)) throw Error("network not found");
       const key = name.replace(/^mikan-sandbox-net-/, "");
       const labels = this.bridgeLabels.get(name) ?? {
@@ -219,7 +240,7 @@ class FakeEngine {
       return JSON.stringify({
         Id: this.networkId(name),
         Name: name,
-        Driver: "bridge",
+        Driver: this.cniDriver ? undefined : "bridge",
         Labels: labels,
         Containers: this.foreignEndpoints.has(name) ? { foreign: {} } : {},
         IPAM: { Config: [{ Subnet: this.subnets.get(name) }] },
@@ -317,7 +338,16 @@ describe("DockerContainerManager", () => {
           /docker.*workspace.*UID.*rootless/i,
         );
         expect(run.mock.calls[0]?.[1]).toEqual(
-          expect.arrayContaining(["--rm", "--network", "none", "--cap-drop", "ALL", IMAGE]),
+          expect.arrayContaining([
+            "--rm",
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--pids-limit",
+            "1024",
+            IMAGE,
+          ]),
         );
         expect(readdirSync(root)).toEqual([]);
       } finally {
@@ -348,6 +378,22 @@ describe("DockerContainerManager", () => {
 
     expect(engine.callsOf("start")).toEqual([["start", hash("mikan-sandbox-slack-u123")]]);
     expect(engine.callsOf("run")).toEqual([]);
+    expect(engine.callsOf("rm")).toEqual([]);
+  });
+
+  test("checks the resumed container's live bridge before probing mounts", async () => {
+    const engine = new FakeEngine();
+    const sandbox = manager(engine);
+    const mounts = [{ source: "/host/office", target: "/workspace/office" }];
+    const name = "mikan-sandbox-alice";
+    await sandbox.provision("alice", { mounts });
+    await sandbox.stop("alice");
+    engine.containers.get(name)!.networks = [DockerContainerManager.networkName("alice"), "other"];
+    const execCount = engine.callsOf("exec").length;
+
+    await expect(sandbox.provision("alice", { mounts })).rejects.toThrow(/network attachment/);
+    expect(engine.callsOf("start")).toEqual([["start", hash(name)]]);
+    expect(engine.callsOf("exec")).toHaveLength(execCount);
     expect(engine.callsOf("rm")).toEqual([]);
   });
 
@@ -965,6 +1011,63 @@ describe("DockerContainerManager", () => {
     expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u123-d123")]]);
   });
 
+  test.each(
+    [[], ["other"], [DockerContainerManager.networkName("alice"), "other"]].map((networks) => ({
+      networks,
+    })),
+  )("a correct label cannot authorize unexpected live networks $networks", async ({ networks }) => {
+    const engine = new FakeEngine();
+    engine.seed("mikan-sandbox-alice", "alice", { networks });
+    const sandbox = manager(engine);
+    await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/network attachment/);
+    await expect(sandbox.provision("alice")).rejects.toThrow(/network attachment/);
+    for (const op of ["exec", "start", "rm", "run"]) expect(engine.callsOf(op)).toEqual([]);
+  });
+
+  test("a matching network name cannot authorize a different bridge ID", async () => {
+    const engine = new FakeEngine();
+    const instance = engine.seed("mikan-sandbox-alice", "alice");
+    instance.attachmentId = engine.networkId(DockerContainerManager.networkName("bob"));
+    await expect(manager(engine).exec("alice", ["true"])).rejects.toThrow(/network attachment/);
+    expect(engine.callsOf("exec")).toEqual([]);
+  });
+
+  test("native CNI identity must confirm the driver behind an unnamed interface", async () => {
+    const engine = new FakeEngine();
+    const instance = engine.seed("mikan-sandbox-alice", "alice", { networks: ["unknown-eth0"] });
+    const sandbox = manager(engine);
+    engine.cniDriver = "macvlan";
+    await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/bridge metadata/);
+    engine.cniDriver = "bridge";
+    instance.networkMode = engine.networkId(DockerContainerManager.networkName("bob"));
+    await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/network attachment/);
+    instance.networkMode = engine.networkId(DockerContainerManager.networkName("alice"));
+    await sandbox.exec("alice", ["true"]);
+    expect(engine.callsOf("exec")).toHaveLength(1);
+  });
+
+  test("reconcile requires a local writable office, even with local read-only mounts", async () => {
+    const engine = new FakeEngine();
+    const root = "/srv/a/workspace";
+    const shared = { source: root + "/skills", target: "/workspace/skills", readOnly: true };
+    for (const [key, mounts] of [
+      ["readonly", [shared]],
+      ["mixed", [...mountedAt(root), { source: "/other/x", target: "/workspace/x" }]],
+      ["foreign", [...mountedAt("/other"), shared]],
+    ] as const) {
+      engine.seed("mikan-sandbox-" + key, key, {
+        mounts: [...mounts],
+        labels: { "mikan.workspace": hash(root) },
+      });
+    }
+    const sandbox = manager(engine);
+    await sandbox.reconcile(root);
+    await sandbox.stopIdle(-1);
+    expect(engine.callsOf("stop")).toEqual([]);
+    await expect(sandbox.exec("foreign", ["true"])).rejects.toThrow(/not owned/);
+    expect(engine.callsOf("exec")).toEqual([]);
+  });
+
   test("reconcile leaves containers of another workspace alone", async () => {
     const engine = new FakeEngine();
     engine.seed("mikan-sandbox-slack-u1", "slack-u1", { mounts: mountedAt("/srv/a/workspace") });
@@ -1159,6 +1262,21 @@ describe("DockerContainerManager", () => {
       ["exec", hash("mikan-sandbox-slack-u123"), "test", "-w", "/workspace/office"],
       ["exec", hash("mikan-sandbox-slack-u123"), "test", "-r", "/workspace/public"],
     ]);
+  });
+
+  test("a resumed container must still be able to use its mounts", async () => {
+    const engine = new FakeEngine();
+    const sandbox = manager(engine);
+    const mounts = [{ source: "/host/office", target: "/workspace/office" }];
+    await sandbox.provision("alice", { mounts });
+    await sandbox.stop("alice");
+    engine.failures.set("exec", new Error("Mount is inaccessible after restart"));
+
+    await expect(sandbox.provision("alice", { mounts })).rejects.toThrow(
+      /cannot write \/workspace\/office/,
+    );
+    expect(engine.containers.has("mikan-sandbox-alice")).toBe(false);
+    await expect(sandbox.provision("alice", { mounts })).resolves.toBe(hash("mikan-sandbox-alice"));
   });
 
   test("a container that cannot use a mount is removed and the error says why", async () => {

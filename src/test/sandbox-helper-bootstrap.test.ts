@@ -50,6 +50,7 @@ test.skipIf(!available)(
       remove(name);
     }
   },
+  30_000,
 );
 test.skipIf(!available)(
   "the live helper confirms the stdin nonce but no guest cmdline or environ contains it",
@@ -92,7 +93,9 @@ test.skipIf(!available)(
       remove(name);
     }
   },
+  30_000,
 );
+const expanded = { Privileged: false, CapDrop: ["CAP_CHOWN"], CapAdd: [] };
 test.each([
   ["missing host configuration", null, "host configuration"],
   ["unverified privilege mode", {}, "privilege mode"],
@@ -104,37 +107,59 @@ test.each([
     "added capabilities",
   ],
   ["changed executable", { Privileged: false, CapDrop: ["ALL"] }, "integrity verification failed"],
-] as const)("reports the failed helper check: %s", async (_, hostConfig, reason) => {
-  const dir = mkdtempSync(join(tmpdir(), "helper-hash-"));
-  const cli = join(dir, "engine");
-  const meta = {
-    Id: "a".repeat(64),
-    Image: "fixture",
-    HostConfig: hostConfig,
-    Mounts: [
-      { Type: "bind", Source: helperMount.source, Destination: helperMount.target, RW: false },
-    ],
-  };
-  writeFileSync(
-    cli,
-    [
-      "#!/bin/sh",
-      'case "$1" in',
-      `inspect) printf '%s\\n' '${JSON.stringify(meta)}';;`,
-      "image) echo amd64;;",
-      'cp) printf replacement > "$3";;',
-      "*) exit 1;; esac",
-    ].join("\n"),
-    { mode: 0o700 },
-  );
-  try {
-    await expect(
-      instanceTransport(() => cli, meta.Id)(randomBytes(16).toString("hex"), events),
-    ).rejects.toThrow(reason);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+  ["podman", expanded, "integrity verification failed", { BoundingCaps: null, EffectiveCaps: [] }],
+  [
+    "remaining capability",
+    expanded,
+    "all capabilities",
+    { BoundingCaps: ["CAP_CHOWN"], EffectiveCaps: null },
+  ],
+  [
+    "conflicting report",
+    { Privileged: false, CapDrop: ["ALL"] },
+    "all capabilities",
+    { BoundingCaps: null, EffectiveCaps: ["CAP_CHOWN"] },
+  ],
+  ["incomplete report", expanded, "all capabilities", { EffectiveCaps: [] }],
+  ["nerdctl", expanded, "integrity verification failed", {}, "0 0 0 0 0"],
+  ["native capability", expanded, "all capabilities", {}, "1 0 0 0 0"],
+  ["missing native evidence", expanded, "all capabilities", {}, ""],
+] as const)(
+  "reports the failed helper check: %s",
+  async (...[, hostConfig, reason, fields, native]) => {
+    const dir = mkdtempSync(join(tmpdir(), "helper-hash-"));
+    const cli = join(dir, "engine");
+    const meta = {
+      Id: "a".repeat(64),
+      Image: "fixture",
+      HostConfig: hostConfig,
+      ...fields,
+      Mounts: [
+        { Type: "bind", Source: helperMount.source, Destination: helperMount.target, RW: false },
+      ],
+    };
+    writeFileSync(
+      cli,
+      [
+        "#!/bin/sh",
+        'case "$1:$2" in',
+        `inspect:--mode=native) echo '${native ?? ""}';;`,
+        `inspect:*) echo '${JSON.stringify(meta)}';;`,
+        "image:*) echo amd64;;",
+        'cp:*) printf replacement > "$3";;',
+        "*) exit 1;; esac",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    try {
+      await expect(
+        instanceTransport(() => cli, meta.Id)(randomBytes(16).toString("hex"), events),
+      ).rejects.toThrow(reason);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 test.skipIf(!available)(
   "a substituted executable mounted over the genuine helper is refused",
   async () => {
@@ -164,4 +189,5 @@ test.skipIf(!available)(
       rmSync(dir, { recursive: true, force: true });
     }
   },
+  30_000,
 );

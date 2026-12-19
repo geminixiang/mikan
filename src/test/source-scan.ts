@@ -29,14 +29,17 @@ export function parseSource(file: string, text: string): ts.SourceFile {
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 }
 
-export function scanSourceTree(): ScannedSource[] {
+export function listSourceFiles(): string[] {
   return walkTypeScript(join(repositoryRoot, "src"))
     .map(toRepositoryPath)
-    .filter((file) => !nonSourcePrefixes.some((prefix) => file.startsWith(prefix)))
-    .map((file) => ({
-      file,
-      ast: parseSource(file, readFileSync(join(repositoryRoot, file), "utf8")),
-    }));
+    .filter((file) => !nonSourcePrefixes.some((prefix) => file.startsWith(prefix)));
+}
+
+export function scanSourceTree(): ScannedSource[] {
+  return listSourceFiles().map((file) => ({
+    file,
+    ast: parseSource(file, readRepositoryFile(file)),
+  }));
 }
 
 export function isProductionFile(file: string): boolean {

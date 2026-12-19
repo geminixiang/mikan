@@ -7,7 +7,7 @@ import type {
 } from "../identity/types.js";
 import { identityFixture } from "./identity-fixture.js";
 import { createOfficeAddress } from "../office/index.js";
-import { isProductionFile, readRepositoryFile, scanSourceTree } from "./source-scan.js";
+import { isProductionFile, listSourceFiles, readRepositoryFile } from "./source-scan.js";
 
 const DM = createOfficeAddress("slack", "D1");
 const OTHER_DM = createOfficeAddress("slack", "D2");
@@ -185,12 +185,11 @@ describe("Identity: cause persistence and recovery", () => {
 
 describe("no channel-to-DM lookup and no stray person constructors", () => {
   test("no production code looks up or carries a sender's DM", () => {
-    const offenders = scanSourceTree()
-      .filter((source) => isProductionFile(source.file))
-      .filter((source) =>
-        /directConversationIdOf|senderDirectConversationId/.test(readRepositoryFile(source.file)),
-      )
-      .map((source) => source.file);
+    const offenders = listSourceFiles()
+      .filter(isProductionFile)
+      .filter((file) =>
+        /directConversationIdOf|senderDirectConversationId/.test(readRepositoryFile(file)),
+      );
     expect(offenders).toEqual([]);
   });
 });

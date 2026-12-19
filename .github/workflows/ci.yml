@@ -77,27 +77,27 @@ jobs:
           curl -fsSLO "https://github.com/containerd/nerdctl/releases/download/v${NERDCTL_VERSION}/${archive}"
           echo "${NERDCTL_SHA256}  ${archive}" | sha256sum -c -
           sudo tar -xzf "${archive}" -C /usr/local bin/nerdctl libexec/cni
-          echo "ENGINE_PREFIX=sudo -E env PATH=$PATH" >> "$GITHUB_ENV"
-
-      # The sandbox container has no capabilities, so on a rootful engine its
-      # root can use a directory only when root owns it: mikan runs as root there.
-      - name: Run as root on rootful Docker
-        if: matrix.engine == 'docker'
-        run: echo "ENGINE_PREFIX=sudo -E env PATH=$PATH" >> "$GITHUB_ENV"
-
-      - name: Pull test images
-        run: |
-          $ENGINE_PREFIX ${{ matrix.engine }} --version
-          for image in docker.io/library/debian:trixie-slim docker.io/library/alpine:latest; do
-            $ENGINE_PREFIX ${{ matrix.engine }} pull -q "$image"
-          done
 
       - name: Real-container sandbox tests
         env:
           CONTAINER_ENGINE: ${{ matrix.engine }}
-        run: >-
-          $ENGINE_PREFIX npx vitest run
-          src/test/container-execution-env.test.ts
-          src/test/container-exec-docker.test.ts
-          src/test/container-provisioner-engine.test.ts
-          src/test/sandbox-helper-bootstrap.test.ts
+        run: |
+          prefix=()
+          if [[ "$CONTAINER_ENGINE" != podman ]]; then
+            prefix=(sudo env "PATH=$PATH")
+          fi
+          "${prefix[@]}" "$CONTAINER_ENGINE" --version
+          for image in docker.io/library/debian:trixie-slim docker.io/library/alpine:latest; do
+            "${prefix[@]}" "$CONTAINER_ENGINE" pull -q "$image"
+            "${prefix[@]}" "$CONTAINER_ENGINE" image inspect "$image" > /dev/null
+          done
+          tests=(
+            src/test/container-execution-env.test.ts
+            src/test/container-exec-docker.test.ts
+            src/test/container-provisioner-engine.test.ts
+            src/test/sandbox-helper-bootstrap.test.ts
+          )
+          if [[ "$CONTAINER_ENGINE" == docker ]]; then
+            tests+=(src/test/egress-provisioning.test.ts)
+          fi
+          "${prefix[@]}" env "CONTAINER_ENGINE=$CONTAINER_ENGINE" ./node_modules/.bin/vitest run "${tests[@]}"
