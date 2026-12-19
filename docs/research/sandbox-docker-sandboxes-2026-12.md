@@ -7,12 +7,12 @@
 Use a disposable account and empty workspace. Download the [release archive](https://github.com/docker/sbx-releases/releases/tag/v0.57.0) for the host, verify it against the release digest and place sbx on PATH. The Linux amd64 tarball used here had SHA-256 `115ff8ba8d12d5fab74e82191ca21219acb34f203674c11f6eef71ed745c6089`. We extracted the CLI without installing a service. No account, token, production vault or cloud runtime was used.
 
 ```sh
-node scripts/sbx-capability-inventory.mjs > /tmp/sbx-current.json
+node scripts/sbx-capability-inventory.js > /tmp/sbx-current.json
 # After collecting a second version, compare the reports with
-# node scripts/compare-sbx-capabilities.mjs /tmp/sbx-current.json /tmp/sbx-next.json
-node scripts/verify-sbx-kits.mjs
+# node scripts/compare-sbx-capabilities.js /tmp/sbx-current.json /tmp/sbx-next.json
+node scripts/verify-sbx-kits.js
 # On a disposable local host with the runtime installed, run
-node scripts/verify-sbx-transport.mjs
+node scripts/verify-sbx-transport.js
 ```
 
 The Kit probe generates a disposable key outside the artifact and deletes it after verification. It exercises local signatures only. OCI provenance and signer identity require independent checks. The first script found version output and 19 help pages (108–532 ms per invocation). Help indicates CLI surface only. Each result below is one wall-clock sample on a shared two-CPU machine, including process startup.

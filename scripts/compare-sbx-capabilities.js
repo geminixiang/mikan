@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 
 const [beforePath, afterPath] = process.argv.slice(2);
 if (!beforePath || !afterPath) {
-  console.error("Usage: node scripts/compare-sbx-capabilities.mjs before.json after.json");
+  console.error("Usage: node scripts/compare-sbx-capabilities.js before.json after.json");
   process.exit(2);
 }
 const before = JSON.parse(await readFile(beforePath, "utf8"));
