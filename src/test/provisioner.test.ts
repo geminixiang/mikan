@@ -21,6 +21,7 @@ interface FakeMount {
 
 interface FakeContainer {
   networks?: string[];
+  attachmentId?: string;
   networkMode?: string;
   image?: string;
   running: boolean;
@@ -194,6 +195,8 @@ class FakeEngine {
       "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}": networks
         .map((n) => n + ";")
         .join(""),
+      "{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}":
+        container.attachmentId ?? networks.map((n) => this.networkId(n)).join(""),
       "{{.State.Running}}": String(container.running),
       "{{.State.StartedAt}}": container.startedAt,
       "{{.Config.Image}}": container.image ?? "",
@@ -375,6 +378,22 @@ describe("DockerContainerManager", () => {
 
     expect(engine.callsOf("start")).toEqual([["start", hash("mikan-sandbox-slack-u123")]]);
     expect(engine.callsOf("run")).toEqual([]);
+    expect(engine.callsOf("rm")).toEqual([]);
+  });
+
+  test("checks the resumed container's live bridge before probing mounts", async () => {
+    const engine = new FakeEngine();
+    const sandbox = manager(engine);
+    const mounts = [{ source: "/host/office", target: "/workspace/office" }];
+    const name = "mikan-sandbox-alice";
+    await sandbox.provision("alice", { mounts });
+    await sandbox.stop("alice");
+    engine.containers.get(name)!.networks = [DockerContainerManager.networkName("alice"), "other"];
+    const execCount = engine.callsOf("exec").length;
+
+    await expect(sandbox.provision("alice", { mounts })).rejects.toThrow(/network attachment/);
+    expect(engine.callsOf("start")).toEqual([["start", hash(name)]]);
+    expect(engine.callsOf("exec")).toHaveLength(execCount);
     expect(engine.callsOf("rm")).toEqual([]);
   });
 
@@ -1003,6 +1022,14 @@ describe("DockerContainerManager", () => {
     await expect(sandbox.exec("alice", ["true"])).rejects.toThrow(/network attachment/);
     await expect(sandbox.provision("alice")).rejects.toThrow(/network attachment/);
     for (const op of ["exec", "start", "rm", "run"]) expect(engine.callsOf(op)).toEqual([]);
+  });
+
+  test("a matching network name cannot authorize a different bridge ID", async () => {
+    const engine = new FakeEngine();
+    const instance = engine.seed("mikan-sandbox-alice", "alice");
+    instance.attachmentId = engine.networkId(DockerContainerManager.networkName("bob"));
+    await expect(manager(engine).exec("alice", ["true"])).rejects.toThrow(/network attachment/);
+    expect(engine.callsOf("exec")).toEqual([]);
   });
 
   test("native CNI identity must confirm the driver behind an unnamed interface", async () => {

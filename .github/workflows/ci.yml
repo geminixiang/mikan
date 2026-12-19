@@ -91,8 +91,13 @@ jobs:
             "${prefix[@]}" "$CONTAINER_ENGINE" pull -q "$image"
             "${prefix[@]}" "$CONTAINER_ENGINE" image inspect "$image" > /dev/null
           done
-          "${prefix[@]}" env "CONTAINER_ENGINE=$CONTAINER_ENGINE" ./node_modules/.bin/vitest run \
-            src/test/container-execution-env.test.ts \
-            src/test/container-exec-docker.test.ts \
-            src/test/container-provisioner-engine.test.ts \
+          tests=(
+            src/test/container-execution-env.test.ts
+            src/test/container-exec-docker.test.ts
+            src/test/container-provisioner-engine.test.ts
             src/test/sandbox-helper-bootstrap.test.ts
+          )
+          if [[ "$CONTAINER_ENGINE" == docker ]]; then
+            tests+=(src/test/egress-provisioning.test.ts)
+          fi
+          "${prefix[@]}" env "CONTAINER_ENGINE=$CONTAINER_ENGINE" ./node_modules/.bin/vitest run "${tests[@]}"

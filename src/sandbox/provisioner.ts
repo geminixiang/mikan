@@ -197,6 +197,9 @@ export class DockerContainerManager {
         if (leftBehind) await this.removeImageIfUnused(leftBehind);
       } else if (snapshot && !snapshot.running) {
         await this.run(["start", snapshot.id]);
+        const resumed = await this.inspectContainer(containerKey);
+        if (!resumed?.running || resumed.id !== snapshot.id)
+          throw Error(`Sandbox container ${containerName} changed or stopped during restart`);
         await this.assertMountsUsable(snapshot.id, mounts);
         log.logInfo(`Container ${containerName} started`);
       } else if (!snapshot) {
@@ -698,6 +701,7 @@ export class DockerContainerManager {
         labelField(DockerContainerManager.IMAGE_ID_LABEL_KEY),
         "{{.HostConfig.NetworkMode}}",
         "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}};{{end}}",
+        "{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}",
         "{{json .Mounts}}",
       ].join("\t"),
       containerName,
@@ -715,6 +719,7 @@ export class DockerContainerManager {
       imageId,
       networkMode,
       attachments,
+      attachmentId,
       ...mounts
     ] = stdout.trim().split("\t");
     const binds = parseBindMounts(mounts.join("\t"), containerName);
@@ -736,7 +741,8 @@ export class DockerContainerManager {
       throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
     const attached = bridge.native
       ? networkMode === bridge.id && attachments === "unknown-eth0;"
-      : attachments === DockerContainerManager.networkName(key) + ";";
+      : attachments === DockerContainerManager.networkName(key) + ";" &&
+        (attachmentId === "" || attachmentId === bridge.id);
     if (running === "true" && !attached)
       throw Error(
         `Unexpected network attachment for ${containerName}. Reconcile offline before retrying.`,

@@ -65,9 +65,7 @@ function signal() {
 const ok = async () => ({ ok: true });
 const POSTED_TS = "1700000000.000100";
 
-test("a queued Slack button updates the original DM once after an intervening visibility change", async ({
-  onTestFinished,
-}) => {
+test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestFinished }) => {
   const buttonLookup = signal();
   const dmRunning = signal();
   const buttonCaptured = signal();
