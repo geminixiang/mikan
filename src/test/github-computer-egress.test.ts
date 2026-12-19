@@ -1,5 +1,5 @@
 import { test, expect, vi } from "vitest";
-import { openGithubComputer } from "../sandbox/github-computer.js";
+import { openGithubComputer, type GithubComputerOwner } from "../sandbox/github-computer.js";
 
 function deferred() {
   let resolve!: () => void;
@@ -19,7 +19,12 @@ function rig() {
     grantLife = new AbortController();
   let engine = "instance-a";
   const canary = "private-token-canary";
-  const send = vi.fn(async () => ({ status: 200, body: Buffer.from('{"login":"owner-a"}') }));
+  const send = vi.fn<NonNullable<Awaited<ReturnType<GithubComputerOwner["grant"]>>>["api"]>(
+    async () => ({
+      status: 200,
+      body: Buffer.from('{"login":"owner-a"}'),
+    }),
+  );
   const grant = { signal: grantLife.signal, current: vi.fn(() => true), api: send };
   const owner = {
     signal: generation.signal,
@@ -111,6 +116,31 @@ test("an upstream 401 immediately fences concurrent calls without retiring the l
   expect(await pending).toEqual(first);
   expect(await live.dispatch(request)).toEqual(first);
   expect(send).toHaveBeenCalledTimes(2);
+});
+test("forget fences new requests and marks an already submitted write as uncertain", async () => {
+  const { live, send, grantLife, canary } = rig();
+  const submitted = deferred();
+  const release = deferred();
+  send.mockImplementationOnce(async (operation) => {
+    operation.submitted();
+    submitted.resolve();
+    await release.promise;
+    return { status: 200, body: Buffer.from(canary) };
+  });
+  const mutation = { ...request, path: "/repos/acme/example/pulls" };
+  const pending = live.dispatch(mutation);
+  await submitted.promise;
+  grantLife.abort();
+  const upstreamAborted = send.mock.calls[0]?.[0].signal.aborted;
+  release.resolve();
+
+  expect(upstreamAborted).toBe(true);
+  expect(await pending).toEqual({
+    status: 502,
+    body: Buffer.from("Write outcome unknown. Check GitHub before retrying."),
+  });
+  expect((await live.dispatch(mutation)).status).toBe(401);
+  expect(send).toHaveBeenCalledOnce();
 });
 test("a submitted mutation with a lost result is never described as a login failure", async () => {
   const { live, send } = rig();

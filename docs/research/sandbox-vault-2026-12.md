@@ -29,8 +29,14 @@ Apple silicon macOS, SBX CLI and daemon v0.57.0 (`9d19048e`). Two running dispos
 
 The procedure exercised new requests after each CLI operation completed, using disposable values and a loopback server. It did not time refresh propagation, exercise requests already in flight, or revoke a token at an external provider. The test removed the scoped secret, both sandboxes, the fixture, and the temporary plaintext override.
 
+## Removing a secret during an upstream request
+
+On the same macOS and SBX versions, a loopback fixture held an authenticated request open after observing the injected synthetic header. While that request was pending, the host removed the sandbox-scoped secret and issued a fresh request from the same sandbox. The fresh request returned 401. Releasing the original request then produced its authenticated 204 response. The server provided an explicit arrival and release barrier, so the order did not depend on guessing proxy timing.
+
+This distinguishes blocking future delivery from canceling a request that has already reached the provider. In Mikan, the GitHub egress regression now covers that distinction on the local side: forgetting the grant aborts the transport signal, prevents another upstream send, and reports an already submitted write as having an unknown outcome. A transport abort cannot establish whether the provider applied a write. The SBX probe used disposable credentials and removed its sandbox and temporary plaintext override.
+
 ## Next comparisons
 
-- Measure concurrent requests at the rotation boundary and expiry of a failing dynamic source. In Mikan, use the existing generation and lease APIs to verify that a displaced grant cannot obtain a new route.
+- Measure concurrent requests during rotation and expiry of a failing dynamic source.
 - Exercise authenticated MCP tool calls before and after removing the associated connection, including an already-open client and a sibling owner. Distinguish stopping delivery, aborting in-flight work, and provider confirmation.
 - Compare which diagnostics let an operator distinguish a missing connection, expired or revoked lease, and upstream denial without opening stored material. Use synthetic fixture responses as the oracle.
