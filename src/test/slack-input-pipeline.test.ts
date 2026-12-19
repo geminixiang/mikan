@@ -959,6 +959,43 @@ describe("verified Slack intake", () => {
     expect(commits).toHaveLength(1);
   });
 
+  test("two Slack users keep their DM admissions and replies separate", async () => {
+    const probe = receiptProbe(dir);
+    const web = fakeWebApi();
+    const conversations = new Map([
+      ["D1", "U1"],
+      ["D2", "U2"],
+    ]);
+    web.conversations.info = async ({ channel }) => ({
+      ok: true,
+      channel: { id: channel, is_im: true, user: conversations.get(channel) },
+    });
+    web.users.info = async ({ user }) => ({
+      ok: true,
+      user: { id: user, team_id: "T1", is_bot: false, is_app_user: false },
+    });
+    const reply = vi.spyOn(web.chat, "postMessage");
+    const { socket } = await boot(makeHandler(), probe.connect, undefined, web);
+    const send = (user: string, channel: string, text: string) =>
+      socket.deliver("message", {
+        event: { type: "message", user, text, ts: ago(0), channel, channel_type: "im" },
+      }).done;
+
+    await send("U1", "D1", "first private turn");
+    await send("U2", "D2", "second private turn");
+    await send("U1", "D2", "wrong DM peer");
+
+    expect(probe.commits).toHaveLength(2);
+    for (const commit of probe.commits) await commit();
+    expect(probe.runs).toEqual(["first private turn", "second private turn"]);
+    expect(
+      reply.mock.calls.map(([message]) => [message.channel, "text" in message && message.text]),
+    ).toEqual([
+      ["D1", "first private turn"],
+      ["D2", "second private turn"],
+    ]);
+  });
+
   test("a DM whose platform-reported peer is someone else is not personal", async () => {
     dmPeer = "U2";
     const { socket, commits } = await verifiedBoot();

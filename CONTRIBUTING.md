@@ -25,6 +25,8 @@ Set the platform tokens you need before launching; see the [README](README.md#qu
 
 Run `npm run test:local` to verify the daemon, OCI workspace, Vault and GitHub egress locally. It requires a running Docker engine on a Unix socket, a checkout visible to Docker, and the `docker.io/library/debian:trixie-slim` image already present. The command uses disposable state and synthetic platform responses. It exercises daemon startup and shutdown, then runs the relevant OCI and Vault suites, including grant and revocation scenarios. It requires no platform accounts.
 
+Run `npm run test:local:multiuser` for the faster multiuser scenarios. They use a simulated Slack socket and Web API, synthetic OpenConnector accounts, and disposable Office state. The suite checks two users' DM admission and reply routing, shared versus private Office access, and revocation of one owner's grant while another owner's grant stays usable. It runs without Docker or a Slack account. To rerun one scenario, pass a Vitest name filter, for example `npm run test:local:multiuser -- -t "two Slack users"`. Use `npm run test:local` for live OCI checks.
+
 ```bash
 npm run lint          # oxlint
 npm run fmt:check     # oxfmt (npm run fmt fixes)
