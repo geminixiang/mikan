@@ -144,7 +144,7 @@ export async function handleSessionViewRequest(
   }
 
   if (req.method === "GET" && url.pathname === "/session/stream") {
-    await handleSessionStreamRequest(req, res, url, sessionViewTokenStore, interactive);
+    await handleSessionStreamRequest(res, url, sessionViewTokenStore, interactive);
     return true;
   }
 
@@ -431,7 +431,6 @@ function renderMarkdownBlock(text: string, variant: "user" | "assistant"): strin
 }
 
 async function handleSessionStreamRequest(
-  req: IncomingMessage,
   res: ServerResponse,
   url: URL,
   sessionViewTokenStore?: InMemorySessionViewTokenStore,
@@ -471,7 +470,7 @@ async function handleSessionStreamRequest(
   );
 
   let pending = Promise.resolve();
-  const send = (event: SessionStreamEvent) => {
+  const sendFrame = (frame: string) => {
     pending = pending
       .then(async () => {
         if (res.destroyed || res.writableEnded) return;
@@ -479,12 +478,13 @@ async function handleSessionStreamRequest(
           res.end();
           return;
         }
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
+        if (!res.destroyed && !res.writableEnded) res.write(frame);
       })
       .catch(() => {
         res.end();
       });
   };
+  const send = (event: SessionStreamEvent) => sendFrame(`data: ${JSON.stringify(event)}\n\n`);
   const unsubscribe = sessionViewStreamHub.subscribe(streamKey, send);
   const liveRun = createLiveRunProjection(send, async () => {
     const model = await loadSessionViewModel(entry);
@@ -500,11 +500,9 @@ async function handleSessionStreamRequest(
     activeSessionKey,
     liveRun,
   );
-  const heartbeat = setInterval(() => {
-    res.write(": keep-alive\n\n");
-  }, 15000);
+  const heartbeat = setInterval(() => sendFrame(": keep-alive\n\n"), 15_000);
 
-  req.on("close", () => {
+  res.once("close", () => {
     clearInterval(heartbeat);
     unsubscribe();
     unsubscribeRun();

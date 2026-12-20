@@ -10,7 +10,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { RunEventHub } from "../harness/run-events.js";
 import { InMemorySessionViewTokenStore } from "../adapters/web/session-view/portal.js";
 import { closeWebServer, startWebServer } from "../adapters/web/server.js";
@@ -95,8 +95,27 @@ async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
     return payloads;
   };
   await readUntil((seen) => seen.length > 0);
-  return { readUntil, cancel: () => reader.cancel().catch(() => {}) };
+  return {
+    readUntil,
+    read: () => reader.read(),
+    revoke: () => sessionViewTokenStore.consume(token),
+    cancel: () => reader.cancel().catch(() => {}),
+  };
 }
+
+test("an idle Session View stops its subscription when its grant is revoked", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const stream = await openSessionStream(new RunEventHub(), "C1");
+    stream.revoke();
+
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(await stream.read()).toEqual({ done: true, value: undefined });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("a live viewer refreshes through its grant without forwarding raw Run event text", async () => {
   const runEvents = new RunEventHub();
