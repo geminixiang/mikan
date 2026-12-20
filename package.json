@@ -54,7 +54,7 @@
     "docs:preview": "astro preview --config .config/astro.config.mjs",
     "test:local": "npm run build && node scripts/verify-local.js",
     "test:local:multiuser": "npm test -- src/test/slack-input-pipeline.test.ts src/test/slack-blockkit-roundtrip.test.ts src/test/office-visibility.test.ts src/test/vault-personal-kernel.test.ts",
-    "test:e2e:lab": "npm run build && node scripts/verify-lab.js"
+    "test:e2e:slack:fixture": "npm run build && node scripts/verify-local.js --slack"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",

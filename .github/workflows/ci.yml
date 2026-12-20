@@ -34,9 +34,6 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Local CLI lab E2E
-        run: node scripts/verify-lab.js
-
       - name: Type-check tests, e2e, and examples
         run: npm run typecheck
 
@@ -104,3 +101,9 @@ jobs:
             tests+=(src/test/egress-provisioning.test.ts)
           fi
           "${prefix[@]}" env "CONTAINER_ENGINE=$CONTAINER_ENGINE" ./node_modules/.bin/vitest run "${tests[@]}"
+
+      - name: Local Slack fixture E2E
+        if: matrix.engine == 'docker'
+        run: |
+          npm run build
+          sudo env "PATH=$PATH" node scripts/verify-local.js --slack
