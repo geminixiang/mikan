@@ -322,6 +322,10 @@ function handleStartupError(error: unknown): never {
   process.exit(1);
 }
 
+if (plan.mode === "lab") {
+  const { runLabCommand } = await import("./cli/lab.js");
+  process.exit(await runLabCommand(plan.labArgs ?? []));
+}
 if (plan.mode === "doctor") {
   console.log(doctor(plan.stateDir));
   process.exit(0);

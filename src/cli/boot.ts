@@ -4,7 +4,7 @@ import { parseSandboxArg, PUBLISHED_SANDBOX_SPEC } from "../sandbox/registry.js"
 import type { BootPlan } from "./types.js";
 import { cliCommand, nonEmptyValue, stateDirPath } from "./arg-grammar.js";
 
-const SUBCOMMANDS = ["doctor", "office", "env", "slack"] as const;
+const SUBCOMMANDS = ["doctor", "office", "env", "slack", "lab"] as const;
 
 interface BootOptions {
   envFile?: string;
@@ -59,6 +59,7 @@ function subcommandPlan(args: string[]): BootPlan | undefined {
   return {
     mode,
     officeArgs: mode === "office" ? args.slice(1) : undefined,
+    labArgs: mode === "lab" ? args.slice(1) : undefined,
     slackArgs: mode === "slack" ? args.slice(1) : undefined,
     stateDir,
     workingDir: join(stateDir, "workspace"),
@@ -85,6 +86,7 @@ Commands:
   mikan slack token          Store a Slack configuration token; mikan then keeps the Slack app configured.
   mikan slack set --name …   Customize the Slack app's name and description.
   mikan onboard              Interactive first-run setup.
+  mikan lab --help           Run local multiuser development scenarios.
 
 Environment (platform tokens select which chat adapters start):
 ${envSummaryLines().join("\n")}

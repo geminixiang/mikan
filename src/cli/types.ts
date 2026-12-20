@@ -10,9 +10,10 @@ export interface OnboardIo {
 }
 
 export interface BootPlan {
-  mode: "doctor" | "office" | "env" | "slack" | "help" | "version" | "onboard" | "run";
+  mode: "doctor" | "office" | "env" | "slack" | "lab" | "help" | "version" | "onboard" | "run";
   envFile?: string;
   officeArgs?: string[];
+  labArgs?: string[];
   slackArgs?: string[];
   stateDir: string;
   workingDir: string;

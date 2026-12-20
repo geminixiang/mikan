@@ -27,6 +27,10 @@ Run `npm run test:local` to verify the daemon, OCI workspace, Vault and GitHub e
 
 Run `npm run test:local:multiuser` for the faster multiuser scenarios. They use a simulated Slack socket and Web API, synthetic OpenConnector accounts, and disposable Office state. The suite checks two users' DM admission and reply routing, shared versus private Office access, and revocation of one owner's grant while another owner's grant stays usable. It runs without Docker or a Slack account. To rerun one scenario, pass a Vitest name filter, for example `npm run test:local:multiuser -- -t "two Slack users"`. Use `npm run test:local` for live OCI checks.
 
+Use `mikan lab start` to start a foreground, disposable CLI lab. In another terminal, copy the socket path printed by the lab and run `mikan lab --socket <path> --as alice open`. Use the returned session ID with `send <session> <text>`, `attach <session> --follow`, or `github <session>`. Repeat as `bob` to try a separate private session. The lab operator can switch synthetic identities and run `forget` to retire that identity's GitHub grant or `revoke` to remove its lab access. Ctrl-C on the foreground server shuts it down and clears its state.
+
+The lab keeps fixture transcripts in memory and uses Mikan's GitHub broker with a synthetic upstream. It uses a Unix socket in a private temporary directory and never starts the production daemon. Run `npm run test:e2e:lab` for the cross-process CLI scenario. Use the multiuser suite for actual Slack intake and Vault integration checks.
+
 ```bash
 npm run lint          # oxlint
 npm run fmt:check     # oxfmt (npm run fmt fixes)
