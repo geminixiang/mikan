@@ -58,6 +58,12 @@
       }
     },
     {
+      "files": ["**/src/main.ts"],
+      "rules": {
+        "eslint/max-lines-per-function": "off"
+      }
+    },
+    {
       "files": [
         "**/src/env-manifest.ts",
         "**/src/main.ts",

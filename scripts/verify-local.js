@@ -113,11 +113,9 @@ try {
   daemon = spawn(
     process.execPath,
     [
-      "--import",
-      slack
-        ? "./scripts/local-slack-fixture.js"
-        : `data:text/javascript,${encodeURIComponent(preload)}`,
-      "dist/main.js",
+      ...(slack
+        ? ["scripts/local-slack-fixture.js"]
+        : ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "dist/main.js"]),
       "--sandbox",
       `oci:${image}`,
       workspace,

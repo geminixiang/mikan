@@ -29,6 +29,8 @@ Run `npm run test:local:multiuser` for the faster multiuser scenarios. They use 
 
 Run `npm run test:e2e:slack:fixture` to submit Slack DM events to a separate Mikan daemon without Slack accounts. It uses the same local Docker prerequisites as `test:local`. The fixture supplies Slack transport and model responses. Mikan handles intake, sessions, workspaces, OCI provisioning and reply routing. The scenario checks separate replies, two OCI containers and Alice's ability to resume her own history without seeing Bob's.
 
+The fixture calls the same process entry point as the installed CLI and supplies its Slack transport and model catalog at startup. Keep test inputs at those boundaries so the production daemon remains responsible for identity, Office ownership and work admission.
+
 ```bash
 npm run lint          # oxlint
 npm run fmt:check     # oxfmt (npm run fmt fixes)

@@ -1,13 +1,6 @@
-import { registerHooks } from "node:module";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
-import { SlackMessagingBot as ActualBot } from "../dist/adapters/slack/bot.js?fixture-original";
-import {
-  MikanModels as ActualModels,
-  defaultModelsJsonPath,
-} from "../dist/harness/models.js?fixture-original";
-import "../dist/harness/http.js";
-
-export { defaultModelsJsonPath };
+import { MikanModels } from "../dist/harness/models.js";
+import { runMikan } from "../dist/main.js";
 
 const peers = new Map([
   ["D1", "U1"],
@@ -82,7 +75,7 @@ process.on("message", async ({ id, user, channel, text }) => {
     process.send({ type: "delivery-error", id, message: String(error) });
   }
 });
-globalThis.fetch = async (input) => {
+const fixtureFetch = async (input) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.origin === "https://slack.com" && url.pathname === "/api/auth.test")
     return Response.json(await auth());
@@ -91,42 +84,27 @@ globalThis.fetch = async (input) => {
   throw Error("Local Slack fixture blocked an unexpected outbound fetch");
 };
 
-export class SlackMessagingBot extends ActualBot {
-  constructor(handler, options) {
-    super(handler, { ...options, socket, webApi, fetch: globalThis.fetch });
-  }
+function createModels(options) {
+  const models = MikanModels.create(options);
+  const faux = fauxProvider();
+  models.models.setProvider(faux.provider);
+  faux.setResponses(
+    Array.from({ length: 4 }, () => (context) => {
+      const inputs = context.messages
+        .filter((entry) => entry.role === "user")
+        .map((entry) =>
+          typeof entry.content === "string"
+            ? entry.content
+            : entry.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+        );
+      process.send({ type: "model-context", inputs });
+      return fauxAssistantMessage(`Fixture reply: ${inputs.at(-1)}`);
+    }),
+  );
+  return models;
 }
 
-export class MikanModels extends ActualModels {
-  static create(options) {
-    const models = ActualModels.create(options);
-    const faux = fauxProvider();
-    models.models.setProvider(faux.provider);
-    faux.setResponses(
-      Array.from({ length: 4 }, () => (context) => {
-        const inputs = context.messages
-          .filter((entry) => entry.role === "user")
-          .map((entry) =>
-            typeof entry.content === "string"
-              ? entry.content
-              : entry.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
-          );
-        process.send({ type: "model-context", inputs });
-        return fauxAssistantMessage(`Fixture reply: ${inputs.at(-1)}`);
-      }),
-    );
-    return models;
-  }
-}
-
-const fixture = import.meta.url;
-const replaced = new Set([
-  new URL("../dist/adapters/slack/bot.js", fixture).href,
-  new URL("../dist/harness/models.js", fixture).href,
-]);
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const resolved = nextResolve(specifier, context);
-    return replaced.has(resolved.url) ? { ...resolved, url: fixture } : resolved;
-  },
+await runMikan(process.argv.slice(2), {
+  createModels,
+  slackTransport: { socket, webApi, fetch: fixtureFetch },
 });
