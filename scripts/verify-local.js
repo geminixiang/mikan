@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -22,7 +23,10 @@ try {
   throw Error(`Docker must be running with ${image} already available locally`);
 }
 
-const scratch = join(process.cwd(), ".workspace");
+const scratch =
+  process.platform === "linux" && process.getuid?.() === 0
+    ? tmpdir()
+    : join(process.cwd(), ".workspace");
 mkdirSync(scratch, { recursive: true });
 const root = realpathSync(mkdtempSync(join(scratch, "mikan-local-")));
 const home = join(root, "home");
