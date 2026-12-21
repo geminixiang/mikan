@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { equalHexDigest } from "./private-database.js";
 import type { NoticeDestination } from "./types.js";
 import type { openConnectionIntents } from "./connection-intents.js";
 type Intent = Parameters<ReturnType<typeof openConnectionIntents>["bind"]>[0];
@@ -47,7 +48,7 @@ export function consentJournal(
             typeof family !== "string" ||
             typeof version !== "string" ||
             typeof body !== "string" ||
-            marker(scope, family, version, "consent", body) !== signature
+            !equalHexDigest(signature, marker(scope, family, version, "consent", body))
           )
             throw Error("Invalid signed consent journal");
           const consent: Consent = JSON.parse(body);

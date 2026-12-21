@@ -1,24 +1,21 @@
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
+import { promisify } from "node:util";
 import type { RuntimePathContext } from "./types.js";
 
-export function execSimple(cmd: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (d) => {
-      stdout += d;
-    });
-    child.stderr?.on("data", (d) => {
-      stderr += d;
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(`${cmd}: ${stderr || `Exit code ${code}`}`));
-    });
-  });
+const execFileAsync = promisify(execFile);
+
+export async function execSimple(cmd: string, args: string[]): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync(cmd, args);
+    return stdout;
+  } catch (err) {
+    if (err instanceof Error && "code" in err && typeof err.code === "number") {
+      const stderr = "stderr" in err && typeof err.stderr === "string" ? err.stderr : "";
+      throw new Error(`${cmd}: ${stderr || `Exit code ${err.code}`}`, { cause: err });
+    }
+    throw err;
+  }
 }
 
 export function createMountedRuntimePathContext(

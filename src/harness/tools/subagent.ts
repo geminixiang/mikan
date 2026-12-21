@@ -7,6 +7,7 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { contentText } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import type { MikanToolContext } from "../types.js";
@@ -96,10 +97,7 @@ export function createSubagentTool(toolContext: MikanToolContext): ToolRegistrat
         }
         const entry = await api.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
         const message = entry?.model?.[0];
-        const text =
-          message?.role === "assistant"
-            ? message.content.map((part) => (part.type === "text" ? part.text : "")).join("")
-            : "";
+        const text = message?.role === "assistant" ? contentText(message.content, "") : "";
         return {
           output: [{ type: "text", text: text || "The subagent returned no text." }],
           usage,

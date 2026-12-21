@@ -4,7 +4,13 @@ import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import type { AssistantMessage, Message, Models, Usage } from "@earendil-works/pi-ai";
+import {
+  contentText as extractContentText,
+  type AssistantMessage,
+  type Message,
+  type Models,
+  type Usage,
+} from "@earendil-works/pi-ai";
 import { calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   AssistantEntry,
@@ -200,11 +206,7 @@ function messageTimestamp(message: Message | undefined): number {
 
 function contentText(message: Message | undefined): string {
   if (!message || !("content" in message)) return "";
-  if (typeof message.content === "string") return message.content;
-  return message.content
-    .map((part) => (part.type === "text" ? part.text : ""))
-    .filter(Boolean)
-    .join("\n");
+  return extractContentText(message.content);
 }
 
 function toSessionEntry(record: EntryRecord, sessionId: string): SessionEntry | undefined {

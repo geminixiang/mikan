@@ -3,7 +3,6 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,6 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { atomicWritePrivateFile } from "./file-guards.js";
+import { descriptorDirectory } from "./infrastructure/directory-descriptor.js";
 import { isRecord } from "./unknown-values.js";
 
 export function loadMikanEnv(file: string, env: NodeJS.ProcessEnv = process.env): void {
@@ -468,7 +469,11 @@ function assertTrustedAncestors(root: string): void {
 }
 
 function pinnedPath(dir: PinnedDir, name: string): string {
-  return join(process.platform === "linux" ? `/proc/self/fd/${dir.fd}` : dir.path, name);
+  try {
+    return join(descriptorDirectory(dir.fd), name);
+  } catch {
+    return join(dir.path, name);
+  }
 }
 
 function assertUnmoved(dir: PinnedDir): void {
@@ -561,22 +566,7 @@ export function pinOperatorInstallation(stateDir: string, settingsName: string) 
 
 function publishNoReplace(dir: PinnedDir, name: string, content: string): void {
   assertUnmoved(dir);
-  const staged = pinnedPath(dir, `.${name}.${process.pid}.${randomUUID()}.tmp`);
-  const fd = openSync(
-    staged,
-    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
-    0o600,
-  );
-  try {
-    try {
-      writeFileSync(fd, content);
-    } finally {
-      closeSync(fd);
-    }
-    linkSync(staged, pinnedPath(dir, name));
-  } finally {
-    unlinkSync(staged);
-  }
+  atomicWritePrivateFile(pinnedPath(dir, name), content, true);
   assertUnmoved(dir);
 }
 

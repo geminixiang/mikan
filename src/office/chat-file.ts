@@ -9,14 +9,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { OFFICE_LOG_FILENAME, officeKey, writeHistoryLine } from "./index.js";
+import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import type { OfficeAddress, Workspace } from "./types.js";
-
-function descriptorDirectory(fd: number) {
-  if (process.platform === "linux") return `/proc/self/fd/${fd}`;
-  if (process.platform !== "darwin") throw new Error("No pinned directory support");
-  const stat = fstatSync(fd, { bigint: true });
-  return `/.vol/${stat.dev}/${stat.ino}`;
-}
 
 export function pinOfficeChat(workspace: Workspace, address: OfficeAddress) {
   const { root } = workspace;

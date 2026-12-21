@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { atomicWritePrivateFile } from "../file-guards.js";
+import { descriptorDirectory } from "./directory-descriptor.js";
 
 type Change = { action: "save"; content: string } | { action: "delete" };
 const READ_DIR = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -24,14 +25,7 @@ function openDirectory<T>(path: string, system: boolean, consume: (pinned: strin
     const owner = Number(stat.uid);
     if ((owner !== process.getuid?.() && !(system && owner === 0)) || (stat.mode & 0o022n) !== 0n)
       throw new Error("Unsafe skill directory ownership or permissions");
-    const pinned =
-      process.platform === "linux"
-        ? `/proc/self/fd/${fd}`
-        : process.platform === "darwin"
-          ? `/.vol/${stat.dev}/${stat.ino}`
-          : undefined;
-    if (!pinned) throw new Error("Descriptor-relative skill operations unavailable");
-    return consume(pinned);
+    return consume(descriptorDirectory(fd));
   } finally {
     closeSync(fd);
   }

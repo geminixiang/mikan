@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { withImmediateTransaction } from "./private-database.js";
 interface OwnerIdentity {
   platform: string;
   installation: string;
@@ -39,8 +40,7 @@ export function ownerScopes(db: DatabaseSync, key: Uint8Array, issuer: string) {
     existing: (o: OwnerIdentity) => lookup(ownerKey(o)),
     enroll(o: OwnerIdentity) {
       const owner = ownerKey(o);
-      db.exec("BEGIN IMMEDIATE");
-      try {
+      return withImmediateTransaction(db, () => {
         let scope = lookup(owner);
         if (!scope) {
           scope = "p2:" + randomBytes(32).toString("hex");
@@ -51,12 +51,8 @@ export function ownerScopes(db: DatabaseSync, key: Uint8Array, issuer: string) {
             sign(owner, scope),
           );
         }
-        db.exec("COMMIT");
         return scope;
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
-      }
+      });
     },
   };
 }

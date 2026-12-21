@@ -30,9 +30,7 @@ export function createAttachTool(): {
         throw new Error("Upload function not configured");
       }
 
-      if (signal?.aborted) {
-        throw new Error("Operation aborted");
-      }
+      signal?.throwIfAborted();
 
       const base = basename(path);
       const ext = extname(base);

@@ -121,14 +121,8 @@ async function readModelIds(response: Response, provider: string): Promise<Set<s
   return new Set((body.data ?? []).map((model) => model.id).filter(isString));
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-  try {
-    return await fetch(url, { ...init, redirect: "error", signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
+function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
 }
 
 function modelIsListed(

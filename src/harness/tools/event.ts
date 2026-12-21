@@ -94,9 +94,7 @@ export function createEventTool(eventStore: EventStore): {
       "CRUD tool for scheduled events owned by the current office. Other offices' events cannot be listed, read, changed, or deleted. On Slack and Telegram, events target the current DM, channel, or group without selecting the original thread or topic. Event text must be self-contained.",
     parameters: eventSchema,
     execute: async (params: EventToolParams, _api, { abortSignal: signal }) => {
-      if (signal?.aborted) {
-        throw new Error("Operation aborted");
-      }
+      signal?.throwIfAborted();
       if (!eventContext) {
         throw new Error("Event context not configured");
       }
