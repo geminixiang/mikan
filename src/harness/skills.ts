@@ -8,6 +8,8 @@ import type {
 import type { Office } from "../office/types.js";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, matchesGlob, relative, sep } from "node:path";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { isRecord } from "../unknown-values.js";
 
 import * as log from "../log.js";
 
@@ -155,25 +157,32 @@ interface Frontmatter {
 }
 
 export function parseFrontmatter(content: string): Frontmatter {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  const match = content.match(/^---\r?\n(?:([\s\S]*?)\r?\n)?---\r?\n?/);
   if (!match) return { values: {}, body: content };
 
-  const values: Record<string, string> = {};
-  for (const line of (match[1] ?? "").split(/\r?\n/)) {
-    const separator = line.indexOf(":");
-    if (separator === -1) continue;
-    const key = line.slice(0, separator).trim();
-    if (!key) continue;
-    let value = line.slice(separator + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    values[key] = value;
+  const body = content.slice(match[0].length);
+  const raw = match[1] ?? "";
+  if (!raw.trim()) return { values: {}, body };
+
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(raw);
+  } catch {
+    return { values: {}, body };
   }
-  return { values, body: content.slice(match[0].length) };
+  if (!isRecord(parsed)) return { values: {}, body };
+
+  const values: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value === "string") values[key] = value.trim();
+    else if (typeof value === "number" || typeof value === "boolean") values[key] = String(value);
+  }
+  return { values, body };
+}
+
+export function formatSkillFrontmatter(name: string, description: string): string {
+  const body = stringifyYaml({ name, description }).trimEnd();
+  return `---\n${body}\n---\n`;
 }
 
 export function validateSkill(name: string, description: string): string[] {

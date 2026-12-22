@@ -9,10 +9,10 @@ import { forkSchema, replyFork, type AnswerPin } from "./reply-forks.js";
 import { sharedReplyPeer } from "./file-outbox.js";
 import { privateDeliveryRoute } from "./delivery-order.js";
 import {
+  encodeMissedRuns,
   interruptedJob,
   interruptedSchedule,
   jobOutcomePrefix,
-  missedRuns,
   offlinePrefix,
 } from "./recovery-notices.js";
 import { enqueueReply, openReplyOutbox, publicFailureId } from "./reply-outbox.js";
@@ -900,7 +900,7 @@ function reportOfflineTicks(db: DatabaseSync, now: Date, files?: ScheduleFiles) 
       db,
       `${offlinePrefix}${row.id}:${row.due}`,
       replyDestination(db, a),
-      missedRuns(missed.count, missed.next),
+      encodeMissedRuns(missed.count, missed.next),
     );
   }
 }

@@ -1,8 +1,18 @@
 import type { DatabaseSync } from "node:sqlite";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 
 export const jobOutcomePrefix = "job-outcome:";
 export const offlinePrefix = "offline:";
 export const interruptedJob = "Background job: Interrupted; outcome unknown";
+
+const MissedRunsSchema = Type.Object(
+  {
+    count: Type.Integer({ minimum: 1 }),
+    next: Type.String(),
+  },
+  { additionalProperties: false },
+);
 
 export function interruptedSchedule(due: string, neverStarted: boolean) {
   const status = neverStarted
@@ -13,18 +23,37 @@ export function interruptedSchedule(due: string, neverStarted: boolean) {
 }
 
 const nextRun = " while offline; next run at ";
-export function missedRuns(count: number, next: string) {
+function formatMissedRuns(count: number, next: string) {
   return `Missed ${count} runs${nextRun}${next}`;
+}
+
+export function encodeMissedRuns(count: number, next: string) {
+  return JSON.stringify({ count, next });
+}
+
+function validNextRun(next: string): boolean {
+  return next === "none" || new Date(next).toJSON() === next;
 }
 
 function storedMissedRuns(text: string) {
   const fallback = "Scheduled runs were missed while offline.";
+  if (text.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (Value.Check(MissedRunsSchema, parsed) && validNextRun(parsed.next)) {
+        return formatMissedRuns(parsed.count, parsed.next);
+      }
+      return fallback;
+    } catch {
+      return fallback;
+    }
+  }
   const count = Number(text.split(" ", 2)[1]);
   const boundary = text.lastIndexOf(nextRun);
   if (!Number.isSafeInteger(count) || count < 1 || boundary < 0) return fallback;
   const next = text.slice(boundary + nextRun.length);
-  if (next !== "none" && new Date(next).toJSON() !== next) return fallback;
-  const summary = missedRuns(count, next);
+  if (!validNextRun(next)) return fallback;
+  const summary = formatMissedRuns(count, next);
   if (text === summary) return summary;
   const prefix = `Missed ${count} runs of `;
   return text.startsWith(prefix) && boundary > prefix.length ? summary : fallback;
