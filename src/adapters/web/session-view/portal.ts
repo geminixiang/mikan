@@ -17,10 +17,20 @@ import { PRODUCT_NAME } from "../../messages.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { createHash } from "node:crypto";
 import { connectPublicListener } from "../../public-occurrence.js";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import {
   assertSessionKeyBelongsToConversation,
   threadSuffixOf,
 } from "../../../sessions/session-key.js";
+
+const SessionMessageBodySchema = Type.Object({
+  submissionId: Type.String({ pattern: "^[0-9a-f]{32}$" }),
+  token: Type.Optional(Type.String()),
+  text: Type.Optional(Type.String()),
+  session: Type.Optional(Type.String()),
+  sessionKey: Type.Optional(Type.String()),
+});
 
 const SESSION_VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -525,15 +535,15 @@ async function handleSessionMessageRequest(
   const body = await readJsonBody(req, res, 1024 * 1024);
   if (!body) return;
 
-  const token = typeof body.token === "string" ? body.token.trim() : "";
-  const text = typeof body.text === "string" ? body.text.trim() : "";
-  const requestedSession = typeof body.session === "string" ? body.session.trim() || null : null;
-  const requestedSessionKey = typeof body.sessionKey === "string" ? body.sessionKey.trim() : "";
-  const submissionId = body.submissionId;
-  if (typeof submissionId !== "string" || !/^[0-9a-f]{32}$/.test(submissionId)) {
+  if (!Value.Check(SessionMessageBodySchema, body)) {
     json(res, 400, { ok: false, error: "Missing or invalid submission ID." });
     return;
   }
+  const submissionId = body.submissionId;
+  const token = body.token?.trim() ?? "";
+  const text = body.text?.trim() ?? "";
+  const requestedSession = body.session?.trim() || null;
+  const requestedSessionKey = body.sessionKey?.trim() ?? "";
   if (!token || !text) {
     json(res, 400, { ok: false, error: "Missing token or text." });
     return;

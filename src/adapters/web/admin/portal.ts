@@ -125,7 +125,7 @@ async function routeGetApiRequest(
     case "/admin/api/skills/file":
       return serveSkillFile(res, url, services, token);
     case "/admin/api/conversations/events":
-      return serveConversationEventsList(res, url, services, token);
+      return serveConversationEventsList(res, services, token);
     default:
       jsonRes(res, 404, { error: "Not found" });
   }
@@ -383,14 +383,8 @@ function serveWorkspace(
   token: AdminToken,
   mode: "tree" | "file",
 ): void {
-  const requested = url.searchParams.get("conversationId");
-  const platform = url.searchParams.get("platform");
   const path = url.searchParams.get("path") ?? "";
-  if (
-    (requested && requested !== token.conversationId) ||
-    (platform && platform !== token.platform) ||
-    !isWorkspacePathAllowed(path)
-  ) {
+  if (!isWorkspacePathAllowed(path)) {
     jsonRes(res, 403, { error: "Invalid workspace scope" });
     return;
   }
@@ -601,19 +595,9 @@ async function serveSkillMutation(
 
 async function serveConversationEventsList(
   res: ServerResponse,
-  url: URL,
   services: AdminServices,
   token: AdminToken,
 ): Promise<void> {
-  if (
-    !matchesOffice(
-      res,
-      url.searchParams.get("conversationId"),
-      url.searchParams.get("platform"),
-      token,
-    )
-  )
-    return;
   if (!services.schedules) {
     jsonRes(res, 503, { error: "Schedules unavailable" });
     return;
@@ -630,7 +614,6 @@ async function serveConversationEventDelete(
   services: AdminServices,
   token: AdminToken,
 ): Promise<void> {
-  if (!matchesOffice(res, body.conversationId, body.platform, token)) return;
   let name: string;
   try {
     name = validateEventFilename(typeof body.name === "string" ? body.name : "");

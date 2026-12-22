@@ -1,3 +1,4 @@
+import MarkdownIt from "markdown-it";
 import {
   extractMarkdownTables,
   normalizeMarkdownTables,
@@ -7,6 +8,8 @@ import {
 const MAX_FENCED_TABLE_WIDTH = 120;
 
 const RULE = "─".repeat(30);
+
+const markdown = new MarkdownIt({ html: false });
 
 function convertTables(source: string): string {
   const normalized = normalizeMarkdownTables(source);
@@ -35,22 +38,33 @@ function convertTables(source: string): string {
   return out.join("\n");
 }
 
+function replaceImagesOutsideInlineCode(line: string): string {
+  return line.replace(
+    /(`+)[\s\S]*?\1|!\[([^\]]*)\]\(([^)\s]+)\)/g,
+    (match, codeTicks: string | undefined, alt: string | undefined, url: string | undefined) => {
+      if (codeTicks !== undefined) return match;
+      return alt?.trim() ? `${alt}\n${url}` : (url ?? match);
+    },
+  );
+}
+
 function convertUnsupportedSyntax(source: string): string {
-  let inFence = false;
-  return source
-    .split("\n")
-    .map((line) => {
-      if (/^\s*(```|~~~)/.test(line)) {
-        inFence = !inFence;
-        return line;
-      }
-      if (inFence) return line;
-
-      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return RULE;
-
-      return line.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_match, alt: string, url: string) =>
-        alt.trim() ? `${alt}\n${url}` : url,
-      );
+  const lines = source.split("\n");
+  const codeLines = new Set<number>();
+  const hrLines = new Set<number>();
+  for (const token of markdown.parse(source, {})) {
+    if (!token.map) continue;
+    if (token.type === "fence" || token.type === "code_block") {
+      for (let i = token.map[0]; i < token.map[1]; i++) codeLines.add(i);
+    } else if (token.type === "hr") {
+      for (let i = token.map[0]; i < token.map[1]; i++) hrLines.add(i);
+    }
+  }
+  return lines
+    .map((line, index) => {
+      if (codeLines.has(index)) return line;
+      if (hrLines.has(index)) return RULE;
+      return replaceImagesOutsideInlineCode(line);
     })
     .join("\n");
 }
