@@ -14,7 +14,7 @@ type ReplyHistory = ReturnType<SlackReplyHistory["forTarget"]>;
 import { SocketModeClient } from "@slack/socket-mode";
 import type { KnownBlock } from "@slack/types";
 import { WebAPIRateLimitedError, WebClient } from "@slack/web-api";
-import { readFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { basename } from "node:path";
 import type {
   MessagingBot,
@@ -24,7 +24,6 @@ import type {
 } from "../../runtime/types.js";
 import type { ConversationKind } from "../../office/types.js";
 import { createOfficeAddress } from "../../office/index.js";
-import type { PlatformChannelKind } from "../../office/types.js";
 import { enrollmentCommandOf } from "../enrollment-commands.js";
 import { COMMAND_MANIFEST, isPersonalCommand } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
@@ -333,7 +332,9 @@ export class SlackMessagingBot implements MessagingBot {
         clientPingTimeout: 12_000,
         clientOptions: { agent: new SlackSocketAgent() },
       });
-    this.webClient = config.webApi ?? new WebClient(config.botToken, { fetch: config.fetch });
+    this.webClient =
+      config.webApi ??
+      new WebClient(config.botToken, { retryConfig: { retries: 0 }, fetch: config.fetch });
     this.statusClient = new WebClient(config.botToken, {
       timeout: 3000,
       retryConfig: { retries: 0 },
@@ -669,10 +670,9 @@ export class SlackMessagingBot implements MessagingBot {
   ): Promise<void> {
     return slackRetry(async () => {
       const fileName = title || basename(filePath);
-      const fileContent = readFileSync(filePath);
       await this.webClient.files.uploadV2({
         channel_id: channel,
-        file: fileContent,
+        file: createReadStream(filePath),
         filename: fileName,
         title: fileName,
         ...(threadTs ? { thread_ts: threadTs } : {}),
@@ -723,17 +723,6 @@ export class SlackMessagingBot implements MessagingBot {
 
   conversationKindOf(conversationId: string): ConversationKind {
     return slackConversationKind(conversationId);
-  }
-
-  private channelKindFor(channelId: string): PlatformChannelKind | undefined {
-    if (channelId.startsWith("D")) return "im";
-    const channel = this.channels.get(channelId);
-    if (!channel) return undefined;
-    if (channel.name.startsWith("DM:")) return "im";
-    if (channel.isExternallyShared) return "external";
-    if (channel.isPrivate === true) return "private_channel";
-    if (channel.isPrivate === false) return "public_channel";
-    return undefined;
   }
 
   private processSlackMessageIntake(options: {

@@ -18,7 +18,6 @@ import {
   type NewsChannel,
   type ThreadChannel,
 } from "discord.js";
-import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 import type {
@@ -396,8 +395,7 @@ export class DiscordMessagingBot implements MessagingBot {
     return discordRetry(async () => {
       const ch = await this.fetchTextChannel(channelId);
       const fileName = title ?? basename(filePath);
-      const fileContent = readFileSync(filePath);
-      await ch.send({ files: [{ attachment: fileContent, name: fileName }] });
+      await ch.send({ files: [{ attachment: filePath, name: fileName }] });
     });
   }
 

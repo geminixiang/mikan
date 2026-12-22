@@ -1,4 +1,5 @@
 import { recordDiagnosticEvent } from "../../observability/index.js";
+import { isRecord } from "../../unknown-values.js";
 import type { KnownBlock } from "@slack/types";
 
 const pending = new WeakMap<object, Map<string, { at: number; attempts: number }>>();
@@ -22,7 +23,7 @@ const BLOCK_TYPES = new Set([
 ]);
 
 function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return isRecord(value) ? value : {};
 }
 
 function syntax(source: string) {

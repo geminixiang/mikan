@@ -11,7 +11,6 @@ import { connectPublicListener } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
 import type { ConfirmChatReply } from "../types.js";
-import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Api, Bot as GrammyMessagingBot, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
@@ -566,8 +565,7 @@ export class TelegramMessagingBot implements MessagingBot {
   async uploadFile(channel: string, filePath: string, title?: string): Promise<void> {
     return telegramRetry(async () => {
       const fileName = title ?? basename(filePath);
-      const fileContent = readFileSync(filePath);
-      await this.client.api.sendDocument(parseInt(channel), new InputFile(fileContent, fileName));
+      await this.client.api.sendDocument(parseInt(channel), new InputFile(filePath, fileName));
     });
   }
 
