@@ -1,7 +1,7 @@
 import { validateEventFilename } from "../../../events/index.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, matchesGlob } from "node:path";
-import { validateSkill } from "../../../harness/skills.js";
+import { formatSkillFrontmatter, validateSkill } from "../../../harness/skills.js";
 import { InMemoryTokenStore } from "../token-store.js";
 import type { AdminToken, AdminTokenCreateOptions } from "./types.js";
 import {
@@ -579,9 +579,7 @@ async function serveSkillMutation(
   }
 
   try {
-    const frontmatter = ["---", `name: ${name}`, `description: ${description}`, "---", ""].join(
-      "\n",
-    );
+    const frontmatter = formatSkillFrontmatter(name, description);
     services.mutateSkill(token.token, directory, {
       action,
       content: frontmatter + content.trim() + "\n",

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+  formatSkillFrontmatter,
   formatSkillsForPrompt,
   loadOfficeSkills,
   loadSkillsFromDir,
@@ -33,6 +34,22 @@ describe("parseFrontmatter", () => {
     const { values, body } = parseFrontmatter("# Just markdown\n");
     expect(values).toEqual({});
     expect(body).toBe("# Just markdown\n");
+  });
+
+  test("parses multiline folded YAML descriptions and comments", () => {
+    const { values, body } = parseFrontmatter(
+      "---\nname: deploy\ndescription: >\n  Deploy the app:\n  staging and prod\n# comment\n---\nBody\n",
+    );
+    expect(values).toEqual({ name: "deploy", description: "Deploy the app: staging and prod" });
+    expect(body).toBe("Body\n");
+  });
+
+  test("round-trips descriptions with colons, quotes, and newlines via formatSkillFrontmatter", () => {
+    const description = 'Handle "urgent": ops #1\nsecond line';
+    const doc = formatSkillFrontmatter("ops-skill", description) + "# Instructions\n";
+    const { values, body } = parseFrontmatter(doc);
+    expect(values).toEqual({ name: "ops-skill", description });
+    expect(body).toBe("# Instructions\n");
   });
 });
 
