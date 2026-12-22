@@ -1,6 +1,26 @@
+import { timingSafeEqual } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
+export function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    if (db.isTransaction) db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+export function equalHexDigest(actual: unknown, expected: string): boolean {
+  if (typeof actual !== "string") return false;
+  const a = Buffer.from(actual, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.byteLength === b.byteLength && timingSafeEqual(a, b);
+}
 
 export function privateDatabase(dir: string, name: string) {
   const root = realpathSync(dir);

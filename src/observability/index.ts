@@ -218,9 +218,9 @@ export async function shutdownObservability(timeoutMs: number): Promise<boolean>
     sentryClosed = await closeSentry(timeoutMs);
   } catch (error) {
     if (openTelemetryFailure !== undefined) {
-      const failure = new Error("Observability shutdown failed", { cause: error });
-      Object.assign(failure, { errors: [openTelemetryFailure, error] });
-      throw failure;
+      throw new AggregateError([openTelemetryFailure, error], "Observability shutdown failed", {
+        cause: error,
+      });
     }
     throw new Error("Sentry shutdown failed", { cause: error });
   }

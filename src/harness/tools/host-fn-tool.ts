@@ -44,9 +44,7 @@ export function defineHostFnTool<TFn, TParams extends TObject>(definition: {
       if (!bound) {
         throw new Error(definition.unavailable);
       }
-      if (context.abortSignal?.aborted) {
-        throw new Error("Operation aborted");
-      }
+      context.abortSignal?.throwIfAborted();
       return definition.run(bound, withoutLabel(args) as Static<TParams>, context.abortSignal);
     },
   };

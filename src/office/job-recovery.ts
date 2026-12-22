@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import type { OfficeAddress, OfficeRecord } from "./types.js";
 
 function pinnedDirectory<T>(path: string, use: (directory: string, identity: string) => T): T {
@@ -9,9 +10,7 @@ function pinnedDirectory<T>(path: string, use: (directory: string, identity: str
     if (process.getuid?.() !== Number(stat.uid) || (stat.mode & 0o022n) !== 0n)
       throw new Error("Unsafe job recovery directory");
     const identity = `${stat.dev}:${stat.ino}`;
-    if (process.platform === "linux") return use(`/proc/self/fd/${fd}`, identity);
-    if (process.platform === "darwin") return use(`/.vol/${stat.dev}/${stat.ino}`, identity);
-    throw new Error("Cannot pin job recovery directory");
+    return use(descriptorDirectory(fd), identity);
   } finally {
     closeSync(fd);
   }

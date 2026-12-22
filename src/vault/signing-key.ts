@@ -17,6 +17,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 
 const KEY_FILENAME = "installation-signing.key";
 const KEY_SIGNED_STORES = ["personal-vault.sqlite", "connection-intents.sqlite"];
@@ -100,7 +101,12 @@ function pinRoot(root: string): PinnedRoot {
     closeSync(fd);
     throw error;
   }
-  const base = process.platform === "linux" ? `/proc/self/fd/${fd}` : root;
+  let base: string;
+  try {
+    base = descriptorDirectory(fd);
+  } catch {
+    base = root;
+  }
   return { path: root, base, dev: stat.dev, ino: stat.ino, fd };
 }
 

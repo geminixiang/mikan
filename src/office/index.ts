@@ -22,6 +22,7 @@ import type {
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
 import { JOB_JOURNAL_FILENAME, registeredJobJournals } from "./job-recovery.js";
+import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import type { OwnedFileAppend, OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
 import { isRecord } from "../unknown-values.js";
 
@@ -739,13 +740,7 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
         actual.mode !== initial.mode
       )
         throw new Error("Schedule installation changed");
-      const pinned =
-        process.platform === "linux"
-          ? `/proc/self/fd/${fd}`
-          : process.platform === "darwin"
-            ? `/.vol/${actual.dev}/${actual.ino}`
-            : undefined;
-      if (!pinned) throw new Error("Pinned installation unavailable");
+      const pinned = descriptorDirectory(fd);
       const offices = readRegistryState(join(pinned, REGISTRY_FILENAME)).offices;
       let accessDenied = false;
       const records = offices.flatMap((address) => {

@@ -57,25 +57,28 @@ export function readRawBody(
   maxBytes: number,
 ): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
-    let data = "";
+    const chunks: Buffer[] = [];
+    let bytes = 0;
     let tooLarge = false;
 
     req.on("data", (chunk: Buffer) => {
       if (tooLarge) return;
-      data += chunk.toString();
-      if (data.length > maxBytes) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
         tooLarge = true;
         res.writeHead(413);
         res.end();
         req.destroy();
         resolve(null);
+        return;
       }
+      chunks.push(chunk);
     });
     req.on("end", () => {
-      if (!tooLarge) resolve(data);
+      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
     });
     req.on("error", () => {
-      if (!tooLarge) resolve(data);
+      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
     });
   });
 }

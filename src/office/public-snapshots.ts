@@ -2,7 +2,6 @@ import {
   constants,
   closeSync,
   fstatSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,11 +9,9 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
-  unlinkSync,
-  writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { atomicWritePrivateFile } from "../file-guards.js";
 import {
   bindSchedulePublication,
   OfficeRegistry,
@@ -114,14 +111,10 @@ function readBinding(path: string, key: string): Binding | undefined {
 function bindFirst(path: string, key: string, record: Binding) {
   if (record.office.platform === "github") return false;
   if (!readBinding(path, key)) {
-    const tmp = join(path, randomUUID());
-    writeFileSync(tmp, JSON.stringify(record), { flag: "wx", mode: 0o600 });
     try {
-      linkSync(tmp, join(path, key));
+      atomicWritePrivateFile(join(path, key), JSON.stringify(record), true);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    } finally {
-      unlinkSync(tmp);
     }
   }
   const saved = readBinding(path, key);

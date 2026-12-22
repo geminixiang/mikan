@@ -1,4 +1,4 @@
-import type { Message } from "@earendil-works/pi-ai";
+import { contentText, type Message } from "@earendil-works/pi-ai";
 
 const COMPACTION_SUMMARY_PREFIX =
   "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
@@ -10,10 +10,7 @@ export function wrapCompactionSummary(summary: string): string {
 
 export function compactionSummaryOf(message: Message): string | undefined {
   if (message.role !== "user") return undefined;
-  const text =
-    typeof message.content === "string"
-      ? message.content
-      : message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  const text = contentText(message.content, "");
   if (!text.startsWith(COMPACTION_SUMMARY_PREFIX) || !text.endsWith(COMPACTION_SUMMARY_SUFFIX))
     return undefined;
   return text.slice(COMPACTION_SUMMARY_PREFIX.length, -COMPACTION_SUMMARY_SUFFIX.length);

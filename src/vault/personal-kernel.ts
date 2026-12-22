@@ -25,7 +25,7 @@ import { enrollmentNotices } from "./enrollment-notices.js";
 import type { NoticeDestination } from "./types.js";
 import { consentJournal } from "./consent-journal.js";
 import { ownerScopes } from "./owner-scopes.js";
-import { privateDatabase } from "./private-database.js";
+import { privateDatabase, withImmediateTransaction } from "./private-database.js";
 
 interface Owner {
   platform: string;
@@ -236,8 +236,7 @@ async function requestOwnerConfirmation(
   const message = identity
     ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send ${login} confirm ${family.family} ${version}. If it is not yours, send ${login} forget ${family.family}.`
     : `Account connected (identity not reported) for ${label}. If you completed this login, send ${login} confirm ${family.family} ${version} in this DM. Otherwise send ${login} forget ${family.family}.`;
-  db.exec("BEGIN IMMEDIATE");
-  try {
+  const updated = withImmediateTransaction(db, () => {
     const committed = db
       .prepare(
         "UPDATE families SET phase='confirmation',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
@@ -255,11 +254,9 @@ async function requestOwnerConfirmation(
     }
     kernel.store.notices.enqueue(randomUUID(), target.destination, message);
     kernel.store.consents.forget(version);
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+    return true;
+  });
+  if (!updated) return false;
   kernel.notices.delete(version);
   await kernel.outbox.retry();
   return !kernel.signal.aborted;
@@ -291,15 +288,14 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
   )
     return unavailable;
   const body = JSON.stringify(binding);
-  store.db.exec("BEGIN IMMEDIATE");
-  try {
+  const confirmed = withImmediateTransaction(store.db, () => {
     if (
       !store.db
         .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
         .run(JSON.stringify([scope, receipt.occurrence])).changes
     ) {
       store.db.exec("ROLLBACK");
-      return;
+      return false;
     }
     const changed = store.db
       .prepare(
@@ -312,18 +308,16 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
       );
     if (!changed.changes) {
       store.db.exec("ROLLBACK");
-      return;
+      return false;
     }
     store.notices.enqueue(
       `ready:${prior.version}`,
       destination,
       `Connected to ${family.label ?? family.service}${identity ? ` as ${identity}` : ""}.`,
     );
-    store.db.exec("COMMIT");
-  } catch (error) {
-    store.db.exec("ROLLBACK");
-    throw error;
-  }
+    return true;
+  });
+  if (!confirmed) return;
   await kernel.outbox.retry();
   return undefined;
 }
@@ -466,15 +460,14 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
       .get(scope, family.family)
   )
     throw Error("Unverified enrollment");
-  db.exec("BEGIN IMMEDIATE");
-  try {
+  const replaced = withImmediateTransaction(db, () => {
     if (
       !db
         .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
         .run(JSON.stringify([scope, receipt.occurrence])).changes
     ) {
       db.exec("ROLLBACK");
-      return;
+      return false;
     }
     db.prepare(
       "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
@@ -491,11 +484,9 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
         body,
         marker(scope, family.family, version, "pending", body),
       );
-    db.exec("COMMIT");
-  } catch (e) {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    throw e;
-  }
+    return true;
+  });
+  if (!replaced) return;
   await invalidate(leases, scope, family.family);
   if (kernel.signal.aborted) return issuerInterrupted;
   if (!enroll) return unlinkReply(family.service, !!pending);
@@ -516,15 +507,10 @@ function finishConsent(
   text: string,
 ) {
   const { store } = kernel;
-  store.db.exec("BEGIN IMMEDIATE");
-  try {
+  withImmediateTransaction(store.db, () => {
     store.notices.enqueue(`ended:${version}`, destination, text);
     store.consents.forget(version);
-    store.db.exec("COMMIT");
-  } catch (error) {
-    store.db.exec("ROLLBACK");
-    throw error;
-  }
+  });
   kernel.notices.delete(version);
 }
 function expiredLogin(destination: NoticeDestination, family: string) {

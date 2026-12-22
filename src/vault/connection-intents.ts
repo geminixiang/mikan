@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { isRecord } from "../unknown-values.js";
-import { privateDatabase } from "./private-database.js";
+import { equalHexDigest, privateDatabase } from "./private-database.js";
 
 interface Intent {
   ownerScope: string;
@@ -213,7 +213,7 @@ async function readCompletion(request: BoundRequest) {
     !row ||
     !safeId(row.request) ||
     typeof row.until !== "number" ||
-    row.proof !== request.proof(row.request, row.until)
+    !equalHexDigest(row.proof, request.proof(row.request, row.until))
   )
     return;
   const r = await envelope(await admin("/v1/connection-requests/" + row.request, "GET"));
@@ -242,7 +242,7 @@ function bindPoll({ db, current, admin, clock, nonce, service, binding, proof }:
       !row ||
       !safeId(row.request) ||
       typeof row.until !== "number" ||
-      row.proof !== proof(row.request, row.until)
+      !equalHexDigest(row.proof, proof(row.request, row.until))
     )
       return;
     let phase = "done";

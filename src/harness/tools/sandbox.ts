@@ -41,9 +41,7 @@ export function createSandboxTool(controller: SandboxToolController) {
       "Inspect or temporarily set CPU/memory limits for the foreground sandbox used by this turn. Detached jobs run in separate containers. Limits are cleared when the sandbox stops.",
     parameters: sandboxSchema,
     execute: async (params: SandboxToolParams, _api, { abortSignal: signal }) => {
-      if (signal?.aborted) {
-        throw new Error("Operation aborted");
-      }
+      signal?.throwIfAborted();
       if (!controller.resourceController) {
         throw new Error("Sandbox limits are not configured");
       }

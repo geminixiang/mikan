@@ -86,7 +86,7 @@ export function createJevTool(): ToolRegistration<typeof jevSchema> {
     ].join(" "),
     parameters: jevSchema,
     execute: async (args, _api, { abortSignal: signal }) => {
-      if (signal?.aborted) throw new Error("Operation aborted");
+      signal?.throwIfAborted();
       const questions: JevQuestions = {};
       for (const [id, question] of Object.entries(args.questions)) {
         questions[id] = toJevQuestion(id, question);

@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { type ImportedSessionEntry, type SessionEntry } from "./types.js";
 import { SessionStore } from "./session-store.js";
@@ -476,12 +477,7 @@ function historyMessageText(message: HistoryMessage): string {
 
 function getSessionMessageText(entry: SessionEntry): string {
   if (entry.type !== "message" || !("content" in entry.message)) return "";
-  const content = entry.message.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) => (part.type === "text" && "text" in part ? part.text : ""))
-    .join("\n");
+  return contentText(entry.message.content);
 }
 
 const normalizeComparableText = stripHistoryLinePrefix;

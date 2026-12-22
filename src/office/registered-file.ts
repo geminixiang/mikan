@@ -9,6 +9,7 @@ import {
   readdirSync,
   unlinkSync,
 } from "node:fs";
+import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import { officeStateSubRoot } from "./index.js";
 import type { Office, OfficeScheduleScan } from "./types.js";
 import { basename, dirname, join } from "node:path";
@@ -23,14 +24,7 @@ function checkedDirectory(fd: number, expectIdentity?: string) {
     (stat.mode & 0o022n) !== 0n
   )
     throw new Error("Unsafe schedule directory");
-  const pinned =
-    process.platform === "linux"
-      ? `/proc/self/fd/${fd}`
-      : process.platform === "darwin"
-        ? `/.vol/${stat.dev}/${stat.ino}`
-        : undefined;
-  if (!pinned) throw new Error("Pinned schedule directories unavailable");
-  return { pinned, identity };
+  return { pinned: descriptorDirectory(fd), identity };
 }
 function openDirectory(path: string) {
   return openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);

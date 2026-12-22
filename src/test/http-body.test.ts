@@ -53,4 +53,27 @@ describe("readRawBody", () => {
     const result = await readRawBody(req, makeRes(req), 1024);
     expect(result).toBe("partial");
   });
+
+  test("decodes multi-byte UTF-8 sequences split across chunks", async () => {
+    const emoji = Buffer.from("🍊你好");
+    const req = new IncomingMessage(new Socket());
+    setImmediate(() => {
+      req.push(emoji.subarray(0, 2));
+      req.push(emoji.subarray(2, 5));
+      req.push(emoji.subarray(5));
+      req.push(null);
+    });
+    const result = await readRawBody(req, makeRes(req), 1024);
+    expect(result).toBe("🍊你好");
+  });
+
+  test("enforces maxBytes using byte length rather than UTF-16 code units", async () => {
+    const req = makeReq(["你好嗎"]);
+    const res = makeRes(req);
+
+    const result = await readRawBody(req, res, 6);
+
+    expect(result).toBeNull();
+    expect(res.statusCode).toBe(413);
+  });
 });

@@ -6,8 +6,10 @@ import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
 import type { ConversationKind } from "../../office/types.js";
 import {
   ApplicationCommandOptionType,
+  ButtonStyle,
   ChannelType,
   Client,
+  ComponentType,
   Events,
   GatewayIntentBits,
   Partials,
@@ -829,11 +831,11 @@ export class DiscordMessagingBot implements MessagingBot {
             reply: { messageReference: msgId },
             components: [
               {
-                type: 1,
+                type: ComponentType.ActionRow,
                 components: [
                   {
-                    type: 2,
-                    style: 1,
+                    type: ComponentType.Button,
+                    style: ButtonStyle.Primary,
                     label: button.actionId,
                     custom_id: nativeButtonValue(button),
                   },

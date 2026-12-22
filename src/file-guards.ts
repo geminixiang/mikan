@@ -15,6 +15,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { descriptorDirectory } from "./infrastructure/directory-descriptor.js";
 import type { PinnedDirectory } from "./infrastructure/types.js";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -92,7 +93,12 @@ export function pinDirectoryNoFollow(dir: string): PinnedDirectory {
   } catch (err) {
     throw new Error(`Expected a directory that is not a symbolic link: ${dir}`, { cause: err });
   }
-  const base = process.platform === "linux" ? `/proc/self/fd/${fd}` : dir;
+  let base: string;
+  try {
+    base = descriptorDirectory(fd);
+  } catch {
+    base = dir;
+  }
   return {
     pathOf(name) {
       if (basename(name) !== name || name === "." || name === "..") {
