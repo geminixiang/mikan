@@ -1,6 +1,11 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { ENV_MANIFEST, readEnv } from "../../env-manifest.js";
+import {
+  BEARER_TOKEN_PATTERN,
+  HOST_LINK_TOKEN_PATTERN,
+  OPEN_CONNECTOR_TOKEN_PATTERN,
+} from "../../secret-patterns.js";
 import type { ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 
 const MIN_SECRET_LENGTH = 8;
@@ -31,7 +36,7 @@ export function redactSecrets(
   let result = text;
   for (const { label, value } of secrets) {
     if (!result.includes(value)) continue;
-    result = result.split(value).join(`[SECRET:${label}]`);
+    result = result.replaceAll(value, `[SECRET:${label}]`);
   }
   return result;
 }
@@ -39,9 +44,9 @@ export function redactSecrets(
 export function disclosePrivateReply(text: string, preview: boolean) {
   const secrets = collectSecretEntries();
   const scrubbed = redactSecrets(text, secrets)
-    .replace(/oct_[A-Za-z0-9_-]*/gi, "[REDACTED]")
-    .replace(/mikan_link_[a-f0-9]+/gi, "[link]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]");
+    .replace(OPEN_CONNECTOR_TOKEN_PATTERN, "[REDACTED]")
+    .replace(HOST_LINK_TOKEN_PATTERN, "[link]")
+    .replace(BEARER_TOKEN_PATTERN, "Bearer [REDACTED]");
   let visible = scrubbed;
   if (preview) {
     for (const value of [...secrets.map((s) => s.value), "mikan_link_", "oct_", "Bearer "]) {

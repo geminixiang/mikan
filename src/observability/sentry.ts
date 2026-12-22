@@ -1,6 +1,7 @@
 import type { Breadcrumb, Event, EventHint, Scope } from "@sentry/node";
 import * as Sentry from "@sentry/node";
 import { readEnv } from "../env-manifest.js";
+import { redactKnownTokens } from "../secret-patterns.js";
 
 const REDACTED = "[REDACTED]";
 const REDACTED_PATH = "[REDACTED_PATH]";
@@ -54,13 +55,7 @@ const SENSITIVE_KEYS = new Set([
   "workspacepath",
 ]);
 
-const ABSOLUTE_PATH_PATTERN = /(?:(?<![A-Za-z0-9:/])\/(?!\/)[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/;
-const TOKEN_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{12,}\b/,
-  /\bxox[a-z]-[A-Za-z0-9-]{10,}\b/,
-  /\bAIza[0-9A-Za-z_-]{20,}\b/,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
-];
+const ABSOLUTE_PATH_PATTERN = /(?:(?<![A-Za-z0-9:/])\/(?!\/)[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/g;
 
 import type {
   ReportUserFacingErrorOptions,
@@ -374,10 +369,10 @@ function summarizeValue(value: unknown, key?: string): string {
 }
 
 export function sanitizeTelemetryString(value: string): string {
-  let sanitized = value.replace(new RegExp(ABSOLUTE_PATH_PATTERN, "g"), REDACTED_PATH);
-  for (const pattern of TOKEN_PATTERNS) {
-    sanitized = sanitized.replace(new RegExp(pattern, "g"), REDACTED);
-  }
+  const sanitized = redactKnownTokens(
+    value.replace(ABSOLUTE_PATH_PATTERN, REDACTED_PATH),
+    REDACTED,
+  );
   if (sanitized.length > MAX_STRING_LENGTH) {
     return `${sanitized.slice(0, MAX_STRING_LENGTH)}… [truncated ${sanitized.length - MAX_STRING_LENGTH} chars]`;
   }

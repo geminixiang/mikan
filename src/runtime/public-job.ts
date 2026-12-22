@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type { ReceiptRun, NoticeRoute, NoticeRegistration, Deliver } from "./types.js";
 import type { PersonalInvocation } from "./types.js";
 import type { OpenJobs } from "./live-receipts.js";
+
+const startJobSchema = Type.Object(
+  { command: Type.String({ minLength: 1 }) },
+  { additionalProperties: false },
+);
+
 interface Admission extends NoticeRoute {
   requestId: string;
   current(): boolean;
@@ -26,22 +34,9 @@ export function publicOfficeJobs(ports: Ports) {
     ports.engine.wrap({
       name: "start_job",
       description: "Start a detached credentialless job. Its completion is delivered here.",
-      parameters: {
-        type: "object",
-        properties: { command: { type: "string", minLength: 1 } },
-        required: ["command"],
-        additionalProperties: false,
-      },
+      parameters: startJobSchema,
       execute: async (args) => {
-        if (
-          !admitted.current() ||
-          !args ||
-          typeof args !== "object" ||
-          Reflect.ownKeys(args).length !== 1 ||
-          !("command" in args) ||
-          typeof args.command !== "string" ||
-          !args.command.trim()
-        )
+        if (!admitted.current() || !Value.Check(startJobSchema, args) || !args.command.trim())
           throw new Error("Invalid public job launch");
         const command = args.command,
           task = ports.engine.currentTask(),

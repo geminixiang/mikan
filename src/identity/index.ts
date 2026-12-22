@@ -1,3 +1,5 @@
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 import type {
   Person,
   VerifiedInteraction,
@@ -31,15 +33,17 @@ function freezeAddress(address: Readonly<OfficeAddress>): Readonly<OfficeAddress
   return Object.freeze({ platform: address.platform, conversationId: address.conversationId });
 }
 
-interface StoredShape {
-  version: number;
-  personal: boolean;
-  platform: string;
-  conversationId: string;
-  installation: string;
-  user: string | null;
-  occurrence: string;
-}
+const StoredShapeSchema = Type.Object({
+  version: Type.Literal(STORED_VERSION),
+  personal: Type.Boolean(),
+  platform: Type.String({ minLength: 1 }),
+  conversationId: Type.String({ minLength: 1 }),
+  installation: Type.String({ minLength: 1 }),
+  user: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  occurrence: Type.String({ minLength: 1 }),
+});
+
+type StoredShape = Static<typeof StoredShapeSchema>;
 
 function decodeStored(stored: StoredCause): StoredShape | undefined {
   let value: unknown;
@@ -48,34 +52,15 @@ function decodeStored(stored: StoredCause): StoredShape | undefined {
   } catch {
     return undefined;
   }
-  if (typeof value !== "object" || value === null) return undefined;
-  const record = value as Record<string, unknown>;
-  const text = (key: string) =>
-    typeof record[key] === "string" ? (record[key] as string) : undefined;
-  const platform = text("platform");
-  const conversationId = text("conversationId");
-  const installation = text("installation");
-  const occurrence = text("occurrence");
-  const user = record.user === null ? null : text("user");
-  if (
-    record.version !== STORED_VERSION ||
-    typeof record.personal !== "boolean" ||
-    !platform ||
-    !conversationId ||
-    !installation ||
-    !occurrence ||
-    user === undefined
-  ) {
-    return undefined;
-  }
+  if (!Value.Check(StoredShapeSchema, value)) return undefined;
   return {
     version: STORED_VERSION,
-    personal: record.personal,
-    platform,
-    conversationId,
-    installation,
-    user,
-    occurrence,
+    personal: value.personal,
+    platform: value.platform,
+    conversationId: value.conversationId,
+    installation: value.installation,
+    user: value.user,
+    occurrence: value.occurrence,
   };
 }
 
