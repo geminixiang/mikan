@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
+import { isHttpsOrLoopbackUrl } from "../private-database.js";
 import { MintJournalFailure } from "../startup-diagnostic.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
@@ -23,7 +24,6 @@ export type ConnectorDeployment = Readonly<{
   githubSmartHttp: boolean;
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
-const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const authProbe = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
 
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
@@ -60,7 +60,7 @@ function connectorEndpoint(options: ConnectorEndpoint) {
     url.password ||
     url.search ||
     url.hash ||
-    (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname)))
+    !isHttpsOrLoopbackUrl(url)
   ) {
     throw new Error("Invalid OpenConnector deployment configuration");
   }

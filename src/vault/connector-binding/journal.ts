@@ -1,7 +1,15 @@
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type { OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
-import { isRecord } from "../../unknown-values.js";
 
 import { MintJournalFailure } from "../startup-diagnostic.js";
+
+const MintJournalSchema = Type.Object({
+  version: Type.Literal(2),
+  issuerIdentity: Type.String(),
+  endpoint: Type.String(),
+  intents: Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()])),
+});
 
 type MintClass = "dm" | "public";
 function journalFile(kind: MintClass) {
@@ -21,24 +29,16 @@ function readIntents(
   const bytes = files.read(journalFile(kind));
   if (bytes === undefined) return new Map();
   const parsed: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
-  if (
-    !isRecord(parsed) ||
-    parsed.version !== 2 ||
-    typeof parsed.issuerIdentity !== "string" ||
-    typeof parsed.endpoint !== "string" ||
-    !isRecord(parsed.intents)
-  ) {
+  if (!Value.Check(MintJournalSchema, parsed)) {
     throw new MintJournalFailure("format", "Invalid OpenConnector mint journal");
   }
   if (parsed.issuerIdentity !== issuerIdentity || parsed.endpoint !== endpoint) {
     throw new MintJournalFailure("deployment", "Mismatched OpenConnector mint journal");
   }
+  const intentPattern = new RegExp(`^mikan-${kind}:[0-9a-f-]{36}$`);
   const intents = new Map<string, string | null>();
   for (const [name, id] of Object.entries(parsed.intents)) {
-    if (
-      !new RegExp(`^mikan-${kind}:[0-9a-f-]{36}$`).test(name) ||
-      (id !== null && !isTokenId(id))
-    ) {
+    if (!intentPattern.test(name) || (id !== null && !isTokenId(id))) {
       throw new MintJournalFailure("format", "Invalid OpenConnector mint intent");
     }
     intents.set(name, id);

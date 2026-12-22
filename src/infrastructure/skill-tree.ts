@@ -11,13 +11,11 @@ import {
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { atomicWritePrivateFile } from "../file-guards.js";
+import { errorCode } from "../unknown-values.js";
 import { descriptorDirectory } from "./directory-descriptor.js";
 
 type Change = { action: "save"; content: string } | { action: "delete" };
 const READ_DIR = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-function hasCode(error: unknown, code: string) {
-  return error instanceof Error && "code" in error && error.code === code;
-}
 function openDirectory<T>(path: string, system: boolean, consume: (pinned: string) => T): T {
   const fd = openSync(path, READ_DIR);
   try {
@@ -34,7 +32,7 @@ function createDirectory(path: string) {
   try {
     mkdirSync(path, { mode: 0o700 });
   } catch (error) {
-    if (!hasCode(error, "EEXIST")) throw error;
+    if (errorCode(error) !== "EEXIST") throw error;
   }
 }
 function removeContents(pinned: string) {
@@ -62,7 +60,7 @@ function mutate(root: string, directory: string, change: Change) {
       )
         throw new Error("Unsafe skill file");
     } catch (error) {
-      if (!hasCode(error, "ENOENT")) throw error;
+      if (errorCode(error) !== "ENOENT") throw error;
       exists = false;
     }
     if (change.action === "delete") {
@@ -91,7 +89,7 @@ export function mutateOfficeSkill(skillsRoot: string, directory: string, change:
   try {
     return openDirectory("/", true, (root) => descend(root, 0));
   } catch (error) {
-    if (change.action === "delete" && hasCode(error, "ENOENT")) return false;
+    if (change.action === "delete" && errorCode(error) === "ENOENT") return false;
     throw error;
   }
 }

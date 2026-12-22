@@ -15,7 +15,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { atomicWritePrivateFile } from "./file-guards.js";
 import { descriptorDirectory } from "./infrastructure/directory-descriptor.js";
-import { isRecord } from "./unknown-values.js";
+import { errorCode, isRecord } from "./unknown-values.js";
 
 export function loadMikanEnv(file: string, env: NodeJS.ProcessEnv = process.env): void {
   for (const line of readFileSync(file, "utf8").split("\n").toReversed()) {
@@ -393,10 +393,6 @@ interface PinnedDir {
   readonly fd: number;
   readonly dev: number;
   readonly ino: number;
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && "code" in error ? String(error.code) : undefined;
 }
 
 function ownUid(): number | undefined {
