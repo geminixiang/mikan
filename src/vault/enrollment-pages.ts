@@ -1,3 +1,5 @@
+import { isHttpsOrLoopbackUrl } from "./private-database.js";
+
 interface Page {
   expiresAt: number;
   isCurrent(): boolean;
@@ -48,11 +50,7 @@ async function form(req: Request) {
 }
 export function enrollmentPages(origin: string, clock: () => number, issueLinkToken: () => string) {
   const base = new URL(origin);
-  if (
-    base.origin !== origin ||
-    (base.protocol !== "https:" &&
-      !(base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)))
-  )
+  if (base.origin !== origin || !isHttpsOrLoopbackUrl(base))
     throw new Error("Invalid enrollment origin");
   const pages = new Map<string, Page>();
   return {

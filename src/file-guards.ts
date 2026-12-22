@@ -20,7 +20,7 @@ import type { PinnedDirectory } from "./infrastructure/types.js";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { errorMessage } from "./unknown-values.js";
+import { errorCode, errorMessage } from "./unknown-values.js";
 
 type JsonFailureKind = "syntax" | "shape" | "field";
 
@@ -37,7 +37,7 @@ function openRegularFileNoFollow(path: string, flags: number): number {
   try {
     fd = openSync(path, flags | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK, 0o644);
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ELOOP") {
+    if (errorCode(err) === "ELOOP") {
       throw new Error(`Refusing to follow a symbolic link: ${path}`, { cause: err });
     }
     throw err;
@@ -54,7 +54,7 @@ export function readTextFileNoFollowIfExists(path: string): string | undefined {
   try {
     fd = openRegularFileNoFollow(path, fsConstants.O_RDONLY);
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") return undefined;
+    if (errorCode(err) === "ENOENT") return undefined;
     throw err;
   }
   try {
@@ -72,7 +72,7 @@ export function readSmallTextFileNoFollowIfExists(
   try {
     fd = openRegularFileNoFollow(path, fsConstants.O_RDONLY);
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") return undefined;
+    if (errorCode(err) === "ENOENT") return undefined;
     throw err;
   }
   try {
@@ -127,7 +127,7 @@ export function readTextFileIfExists(path: string): string | undefined {
   try {
     return readFileSync(path, "utf-8");
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+    if (errorCode(err) === "ENOENT") {
       return undefined;
     }
     throw err;

@@ -67,7 +67,11 @@ import * as log from "../log.js";
 import { compactionSummaryOf, wrapCompactionSummary } from "./compaction-summary.js";
 import { isThreadSessionKey } from "./session-key.js";
 import { continuedRunId } from "../harness/continued-run.js";
-import { interruptedSubmissionTask, ownsInvocationTask } from "./interrupted-submission.js";
+import {
+  interruptedSubmissionTask,
+  isLiveConversationTask,
+  ownsInvocationTask,
+} from "./interrupted-submission.js";
 import { SlotPool } from "./slot-pool.js";
 import { errorMessage, isRecord, toJsonValue } from "../unknown-values.js";
 
@@ -952,17 +956,7 @@ async function pinnedTask(tx: Tx, conversation: ConversationId) {
   const { run } = await tx.doc(LiveDoc, conversation);
   if (!run) return;
   const task = await tx.task(run.taskId);
-  if (
-    task &&
-    task.conversationId === conversation &&
-    !task.owner &&
-    !task.background &&
-    !task.abortRequested &&
-    task.state.status !== "terminal" &&
-    task.state.status !== "completing"
-  )
-    return task.id;
-  return undefined;
+  return isLiveConversationTask(task, conversation, { rootOnly: true }) ? task.id : undefined;
 }
 async function matchesTranscriptPin(tx: Tx, pin: TranscriptPin) {
   const record = (await tx.doc(SessionIndexDoc)).sessions[pin.sessionKey];

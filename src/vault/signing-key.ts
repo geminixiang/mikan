@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
+import { errorCode } from "../unknown-values.js";
 
 const KEY_FILENAME = "installation-signing.key";
 const KEY_SIGNED_STORES = ["personal-vault.sqlite", "connection-intents.sqlite"];
@@ -60,7 +61,7 @@ function createKey(root: string, path: string): void {
     try {
       linkSync(staged, path);
     } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      if (errorCode(error) !== "EEXIST") throw error;
     }
   } finally {
     unlinkSync(staged);

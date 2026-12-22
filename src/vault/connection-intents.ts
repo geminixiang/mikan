@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { isRecord } from "../unknown-values.js";
-import { equalHexDigest, privateDatabase } from "./private-database.js";
+import { equalHexDigest, isHttpsOrLoopbackUrl, privateDatabase } from "./private-database.js";
 
 interface Intent {
   ownerScope: string;
@@ -74,8 +74,7 @@ function issuer(options: Options, fence?: AbortSignal) {
     url.search ||
     url.hash ||
     url.pathname !== "/mcp" ||
-    (url.protocol !== "https:" &&
-      !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+    !isHttpsOrLoopbackUrl(url)
   )
     throw new Error("Invalid OC issuer");
   function admin(
