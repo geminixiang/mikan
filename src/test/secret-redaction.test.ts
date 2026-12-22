@@ -13,6 +13,7 @@ import {
   withSecretRedaction,
   type SecretEntry,
 } from "../harness/tools/secret-redaction.js";
+import { redactKnownTokens } from "../secret-patterns.js";
 
 function textOf(result: { content: Array<{ type: string; text?: string }> }): string {
   return result.content
@@ -156,5 +157,25 @@ describe("withSecretRedaction", () => {
 
     expect(result.isError).toBe(true);
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: "exit_code" }));
+  });
+});
+
+describe("redactKnownTokens", () => {
+  test("redacts unified provider, GitHub, GitLab, OpenConnector, host-link, and Bearer tokens", () => {
+    const sample = [
+      "sk-or-v1-abcdefgh12345678",
+      "xoxb-1114947441234",
+      "AIzaSyA12345678901234567890",
+      "ghp_abcdefghijklmnopqrstuvwxyz",
+      "github_pat_11ABCDEFG_0123456789abcdef",
+      "glpat-abcdefghijklmno",
+      "oct_1234567890abcdef",
+      "mikan_link_0123456789abcdef",
+      "Bearer tok.abc_123",
+    ].join(" ");
+
+    expect(redactKnownTokens(sample)).toBe(
+      "[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] Bearer [REDACTED]",
+    );
   });
 });

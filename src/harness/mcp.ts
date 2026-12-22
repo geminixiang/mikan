@@ -14,6 +14,7 @@ import { Type, type TSchema } from "typebox";
 
 import { readStandardEnv } from "../env-manifest.js";
 import * as log from "../log.js";
+import { TOKEN_PREFIX_PATTERN } from "../secret-patterns.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
 
 const SERVER_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
@@ -39,7 +40,6 @@ const CREDENTIAL_FIELD_NAMES = [
   "session",
 ];
 const CARRIER_KEY_RE = /^(headers|env)$/i;
-const TOKEN_PREFIX_RE = /\b(gh[pousr]_|github_pat_|sk-|sk_(live|test)_|xox[a-z]-|glpat-)/i;
 const KEY_VALUE_RE = new RegExp(String.raw`(${CREDENTIAL_NAME}|key)[\w-]*\s*[=:]\s*\S`, "i");
 const BEARER_RE = /\bbearer\s+\S/i;
 const CREDENTIAL_FLAG_RE = new RegExp(String.raw`^--?[\w-]*(${CREDENTIAL_NAME})[\w-]*$`, "i");
@@ -85,7 +85,7 @@ function isHighEntropy(token: string): boolean {
 
 function looksLikeToken(text: string): boolean {
   return (
-    TOKEN_PREFIX_RE.test(text) ||
+    TOKEN_PREFIX_PATTERN.test(text) ||
     KEY_VALUE_RE.test(text) ||
     BEARER_RE.test(text) ||
     text.split(/[^A-Za-z0-9_\-+=.~]/).some(isHighEntropy)

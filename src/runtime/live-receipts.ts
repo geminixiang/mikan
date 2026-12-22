@@ -4,9 +4,19 @@ import { UnavailableJobHandle } from "../sandbox/job-lease.js";
 import type { WorkSignal, PrivateReply } from "./types.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { randomBytes } from "node:crypto";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type { PersonalInvocation, LiveReceiptOptions, ReceiptRun, ReceiptInput } from "./types.js";
 import type { Person } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
+
+const ownerButtonSchema = Type.Object(
+  {
+    text: Type.String({ minLength: 1 }),
+    actionId: Type.String({ pattern: "^[A-Za-z0-9_-]{1,24}$" }),
+  },
+  { additionalProperties: false },
+);
 
 type Journal = ReturnType<typeof startTurnJournal>;
 type Work = NonNullable<ReturnType<Journal["start"]>>;
@@ -41,15 +51,7 @@ function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegis
       name: "owner_button",
       description:
         "Post a one-use confirmation button in this DM. A verified tap starts the named action.",
-      parameters: {
-        type: "object",
-        properties: {
-          text: { type: "string", minLength: 1 },
-          actionId: { type: "string", pattern: "^[A-Za-z0-9_-]{1,24}$" },
-        },
-        required: ["text", "actionId"],
-        additionalProperties: false,
-      },
+      parameters: ownerButtonSchema,
       execute: async (args) => {
         const task = engine.currentTask(),
           proof = await engine.proof();
@@ -62,18 +64,7 @@ function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegis
           !run.engineMatches(proof.instance, proof.conversation)
         )
           throw new Error("No active owner button admission");
-        if (
-          !args ||
-          typeof args !== "object" ||
-          Reflect.ownKeys(args).length !== 2 ||
-          !("text" in args) ||
-          typeof args.text !== "string" ||
-          !args.text ||
-          !("actionId" in args) ||
-          typeof args.actionId !== "string" ||
-          !/^[A-Za-z0-9_-]{1,24}$/.test(args.actionId)
-        )
-          throw new Error("Invalid owner button");
+        if (!Value.Check(ownerButtonSchema, args)) throw new Error("Invalid owner button");
         const digest = JSON.stringify(["owner-button", args.text, args.actionId]);
         if (run.claim(task, digest) !== "claimed")
           throw new Error("Prior button issuance not repeated");
@@ -144,24 +135,22 @@ function registeredWorkTools(
     fields: readonly string[],
     execute: (args: Record<string, string>) => Promise<string>,
   ): ToolRegistration {
+    const schema = Type.Object(
+      Object.fromEntries(fields.map((f) => [f, Type.String({ minLength: 1 })])),
+      { additionalProperties: false },
+    );
     return engine.wrap({
       name,
       description: privateJobDescriptions[name] ?? name.replaceAll("_", " "),
-      parameters: {
-        type: "object",
-        properties: Object.fromEntries(fields.map((f) => [f, { type: "string", minLength: 1 }])),
-        required: [...fields],
-        additionalProperties: false,
-      },
+      parameters: schema,
       execute: async (args) => {
         const task = engine.currentTask();
         if (task === undefined || !(await currentWork()) || engine.currentTask() !== task)
           throw new Error("No active registered work");
-        if (!args || typeof args !== "object" || Reflect.ownKeys(args).length !== fields.length)
-          throw new Error("Invalid arguments");
+        if (!Value.Check(schema, args)) throw new Error("Invalid arguments");
         const values: Record<string, string> = {};
         for (const field of fields) {
-          const value = Object.getOwnPropertyDescriptor(args, field)?.value;
+          const value = args[field];
           if (typeof value !== "string" || !value.trim()) throw new Error("Invalid argument");
           values[field] = value;
         }

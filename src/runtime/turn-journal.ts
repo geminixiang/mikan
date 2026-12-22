@@ -70,6 +70,24 @@ const anchorSchema = Type.Object(
 type Anchor = Readonly<Static<typeof anchorSchema>>;
 type Receipt = Omit<Anchor, "version" | "sessionInstanceId" | "workId" | "inputRef">;
 
+const jobOutcomeSchema = Type.Object(
+  {
+    status: Type.Union([Type.Literal("exited"), Type.Literal("stopped"), Type.Literal("unknown")]),
+    exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+  },
+  { additionalProperties: false },
+);
+
+function parseAnchor(raw: unknown): Anchor | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(String(raw));
+  } catch {
+    return undefined;
+  }
+  return Value.Check(anchorSchema, parsed) ? parsed : undefined;
+}
+
 function openPrivate(path: string) {
   const fd = openSync(
     path,
@@ -174,8 +192,8 @@ export function startTurnJournal<H>(
           "SELECT r.work,r.original FROM receipts r JOIN turns t ON r.work=t.work AND r.original=t.anchor",
         )
         .iterate()) {
-        const anchor: unknown = JSON.parse(String(row.original));
-        if (Value.Check(anchorSchema, anchor) && row.work === anchor.workId)
+        const anchor = parseAnchor(row.original);
+        if (anchor && row.work === anchor.workId)
           yield {
             work: anchor.workId,
             target: { ...replyDestination(db, anchor), kind: "direct" as const },
@@ -610,17 +628,7 @@ function registrations(
       db.prepare("INSERT INTO personal_jobs VALUES(?,?,?,NULL,NULL)").run(id, work, command);
       return Object.freeze({
         complete(outcome: { status: "exited" | "stopped" | "unknown"; exitCode?: number }) {
-          if (
-            arguments.length !== 1 ||
-            isClosed() ||
-            !outcome ||
-            !["exited", "stopped", "unknown"].includes(outcome.status) ||
-            !Object.keys(outcome).every((k) => k === "status" || k === "exitCode") ||
-            (outcome.exitCode !== undefined &&
-              (!Number.isSafeInteger(outcome.exitCode) ||
-                outcome.exitCode < 0 ||
-                outcome.exitCode > 255))
-          )
+          if (arguments.length !== 1 || isClosed() || !Value.Check(jobOutcomeSchema, outcome))
             return false;
           return (
             db
@@ -738,9 +746,8 @@ function recoverRecords({
         .all(epoch, platform ?? null, platform ?? null, installation ?? null, installation ?? null)
         .flatMap((row) => {
           if (typeof row.anchor !== "string" || typeof row.fence !== "number") return [];
-          const anchor: unknown = JSON.parse(row.anchor);
-          if (!Value.Check(anchorSchema, anchor) || anchor.privatePeerId !== anchor.ownerUserId)
-            return [];
+          const anchor = parseAnchor(row.anchor);
+          if (!anchor || anchor.privatePeerId !== anchor.ownerUserId) return [];
           if (row.batch === "null") {
             db.prepare("UPDATE turns SET settled=? WHERE work=?").run(Date.now(), anchor.workId);
             enqueueReply(
@@ -865,8 +872,8 @@ function reportUnobservedJobs(db: DatabaseSync) {
     )
     .all();
   for (const row of rows) {
-    const a: unknown = JSON.parse(String(row.original));
-    if (!Value.Check(anchorSchema, a)) throw new Error("Invalid job registration");
+    const a = parseAnchor(row.original);
+    if (!a) throw new Error("Invalid job registration");
     const notice = jobOutcomePrefix + row.id;
     enqueueReply(db, notice, replyDestination(db, a), interruptedJob);
     db.prepare("UPDATE personal_jobs SET outcome=?, child=? WHERE id=?").run(
@@ -886,8 +893,8 @@ function reportOfflineTicks(db: DatabaseSync, now: Date, files?: ScheduleFiles) 
   for (const row of rows) {
     const rule = defs?.get(String(row.id));
     if (!rule || !("cron" in rule) || !rule.current()) continue;
-    const a: unknown = JSON.parse(String(row.original));
-    if (!Value.Check(anchorSchema, a)) throw new Error("Invalid periodic schedule registration");
+    const a = parseAnchor(row.original);
+    if (!a) throw new Error("Invalid periodic schedule registration");
     const missed = advancePeriodic(db, String(row.id), rule, String(row.due), now)!;
     enqueueReply(
       db,
@@ -911,9 +918,8 @@ function reportInterruptedFires({
       )
       .all();
     for (const row of unfinished) {
-      const a: unknown = JSON.parse(String(row.original));
-      if (!Value.Check(anchorSchema, a) || typeof row.id !== "string")
-        throw new Error("Invalid schedule fire registration");
+      const a = parseAnchor(row.original);
+      if (!a || typeof row.id !== "string") throw new Error("Invalid schedule fire registration");
       const notice = interruptedSchedule(
         String(row.due),
         row.phase === "queued" && row.child === null,
@@ -944,8 +950,8 @@ function completedJobs({ db, isClosed, transaction, insert }: FireContext) {
           )
           .all(source?.platform ?? null, source?.platform ?? null, source?.installation ?? null)
           .flatMap((j) => {
-            const a: unknown = JSON.parse(String(j.original));
-            if (!Value.Check(anchorSchema, a)) return [];
+            const a = parseAnchor(j.original);
+            if (!a) return [];
             const child = insertChild(
               { insert, db, transaction, isClosed },
               a,
@@ -1025,8 +1031,8 @@ function dueFires({
                   !schedules?.recover("tick").get(key)?.current()
                 )
                   return undefined;
-                const a: unknown = JSON.parse(registered.original);
-                if (!Value.Check(anchorSchema, a)) return undefined;
+                const a = parseAnchor(registered.original);
+                if (!a) return undefined;
                 const work = insertChild(
                   { insert, db, transaction, isClosed },
                   a,
@@ -1082,9 +1088,9 @@ function buttonClaims<H>({
           )
           .get(digest, actual.click.message, actual.click.actionId);
         if (typeof row?.original !== "string") return undefined;
-        const a: unknown = JSON.parse(row.original);
+        const a = parseAnchor(row.original);
         if (
-          !Value.Check(anchorSchema, a) ||
+          !a ||
           a.platform !== actual.platform ||
           (a.platform === "telegram" &&
             (a.replyThreadId?.startsWith("topic-") ? a.replyThreadId : null) !== callbackThread) ||

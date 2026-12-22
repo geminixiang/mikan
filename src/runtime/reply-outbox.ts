@@ -1,7 +1,11 @@
+import { Type } from "typebox";
+import { parseJsonSchemaValue } from "../file-guards.js";
 import { logWarning } from "../log.js";
 import type { PrivateStream } from "./types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import type { DatabaseSync } from "node:sqlite";
+
+const FinalButtonsSchema = Type.Array(Type.String({ maxLength: 128 }), { maxItems: 2 });
 
 type Confirm = (ref: { channel: string; message: string }) => void;
 type Reply = (text: string, confirm?: Confirm, refused?: () => void) => Promise<void>;
@@ -258,14 +262,11 @@ async function closePreviewStream(
     db.prepare("UPDATE private_streams SET phase='closed' WHERE work=?").run(row.work!);
 }
 function finalButtons(stored: unknown): string[] {
-  const buttons: unknown = JSON.parse(String(stored ?? "[]"));
-  if (
-    !Array.isArray(buttons) ||
-    buttons.length > 2 ||
-    !buttons.every((v) => typeof v === "string" && v.length <= 128)
-  )
-    throw Error("Invalid final presentation");
-  return buttons;
+  return parseJsonSchemaValue(
+    String(stored ?? "[]"),
+    FinalButtonsSchema,
+    () => "Invalid final presentation",
+  );
 }
 interface ReplyPresentation extends StoredReplyOptions {
   preview: string | undefined;
