@@ -95,6 +95,7 @@ async function createTestRunner(
     platformToolPackFactories?: readonly PlatformToolPackFactory[];
     sessionKey?: string;
     threadRootMessage?: ThreadRootMessage;
+    personalWorkspace?: string;
     prepareOffice?: (office: Office) => Promise<void>;
   } = {},
 ) {
@@ -111,7 +112,7 @@ async function createTestRunner(
 
   const runner = await createRunner({
     eventTool: createEventTool(new OfficeEventStore(office.eventFiles())),
-    execution: localExecution(office),
+    execution: localExecution(office, options.personalWorkspace),
     sessionKey,
     office,
     trustModel: options.trustModel ?? "membership",
@@ -641,6 +642,58 @@ describe("PiAgentWrapper.run", () => {
 
     expect(published[0]?.type).toBe("run_started");
     expect(published.at(-1)?.type).toBe("run_ended");
+  });
+
+  test("a linked DM shares the personal report, not the same-named office file or old memory", async () => {
+    const address = createOfficeAddress("slack", "D1");
+    const personalWorkspace = join(dir, "workspace", "personal-test");
+    mkdirSync(personalWorkspace, { recursive: true });
+    writeFileSync(join(personalWorkspace, "result.txt"), "new result");
+    const { runner, office, faux } = await createTestRunner({
+      address,
+      sessionKey: "D1",
+      personalWorkspace,
+    });
+    writeFileSync(join(office.dir, "result.txt"), "stale report");
+    writeFileSync(office.memoryPath, "PRIVATE_LEGACY_NOTE");
+    mkdirSync(join(office.dir, "scratch", "old-checkout"), { recursive: true });
+    let prompt = "";
+    const responder = makeResponder();
+    const uploads: string[] = [];
+    responder.attachBytes = async (bytes) => {
+      uploads.push(Buffer.from(bytes).toString());
+    };
+    const send = (path: string) =>
+      fauxAssistantMessage(fauxToolCall("attach", { label: "send", path }), {
+        stopReason: "toolUse",
+      });
+    faux.setResponses([
+      (context: Context) => {
+        prompt = JSON.stringify([context.systemPrompt, context.messages]);
+        return send("result.txt");
+      },
+      send(join(office.dir, "result.txt")),
+      fauxAssistantMessage("done"),
+    ]);
+    try {
+      await runner.run(
+        makeMessage({ address, sessionKey: "D1", conversationKind: "direct" }),
+        responder,
+        platform,
+      );
+      expect(uploads).toEqual(["new result"]);
+      expect(prompt).toContain(personalWorkspace);
+      for (const absent of [
+        office.key,
+        "PRIVATE_LEGACY_NOTE",
+        "old-checkout",
+        "log.jsonl",
+        "per-conversation container",
+      ])
+        expect(prompt).not.toContain(absent);
+    } finally {
+      await runner.dispose();
+    }
   });
 
   test("uploads a workspace file through the executor's regular base64 reader", async () => {

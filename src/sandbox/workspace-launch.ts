@@ -140,6 +140,7 @@ export class ActorExecutionResolver {
       });
     };
     const projection = {
+      personalWorkspace: plan.computerId ? own.target : undefined,
       visibility: "private" as const,
       source: "unknown" as const,
       readableConversationIds: [...plan.readableConversationIds],

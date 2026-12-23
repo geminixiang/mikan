@@ -50,9 +50,9 @@ function formatScratchListing(listing: ScratchListing): string {
   return listing.omitted > 0 ? `${names} (and ${listing.omitted} older; run \`ls -t\`)` : names;
 }
 
-function buildRuntimePaths(runtimeWorkspaceRoot: string, office: Office) {
+function buildRuntimePaths(runtimeWorkspaceRoot: string, office: Office, personal?: string) {
   const workspaceRoot = runtimeWorkspaceRoot.replace(/\/+$/, "") || "/";
-  const conversationPath = posix.join(workspaceRoot, office.key);
+  const conversationPath = personal ?? posix.join(workspaceRoot, office.key);
   return {
     workspaceRoot,
     conversationPath,
@@ -134,7 +134,11 @@ function buildContextPrompt(input: BuildSystemPromptOptions, paths: RuntimePromp
     platform.users.map((u) => `${u.id}\t@${u.userName}\t${u.displayName}`),
     "(no users loaded)",
   );
-  const envDescription = buildEnvDescription(workspaceRoot, conversationPath);
+  const envDescription = projection.personalWorkspace
+    ? `You are using the account's personal computer. Commands and relative attachment paths start in ${conversationPath}.
+- Files here are accessible from other linked private chats. They are not private notes for this conversation.
+- Only this project directory persists across rebuilds. Office files, old attachments, chat logs and skills are not mounted. Do not assume access to another chat's history or credentials.`
+    : buildEnvDescription(workspaceRoot, conversationPath);
 
   return `You are mikan, a ${platform.name} bot assistant. Be concise. No emojis.
 
@@ -156,7 +160,7 @@ When mentioning users, write <@userName> using the exact userName from the Users
 ## Environment
 ${envDescription}
 - Default place for clones, downloads, and experiments: ${scratchPath}
-- Folders already in scratch: ${formatScratchListing(input.scratch)}
+${projection.personalWorkspace ? "- Check scratch before use and create it if needed." : `- Folders already in scratch: ${formatScratchListing(input.scratch)}`}
 - Before cloning a repository, check whether one of these folders already holds it (\`git -C <folder> remote get-url origin\`). Reuse it with \`git fetch\`, and use \`git worktree add\` when a branch or pull request needs its own checkout. Clone only when no folder holds the repository.
 - Do not use host-only paths unless you are running in host mode and verified they exist.`;
 }
@@ -276,7 +280,10 @@ grep '"userName":"mario"' log.jsonl | tail -20 | jq -c '{date: .date[0:19], text
 
 \`\`\`
 
-## Tools
+${buildToolsPrompt(projection)}`;
+}
+function buildToolsPrompt(projection: BuildSystemPromptOptions["projection"]) {
+  return `## Tools
 A tool result saying the tool was interrupted means the service restarted during it: check what it already did, rerun it if that is safe, and finish the request.
 - bash: Run shell commands (primary tool). Install packages as needed.
 - read: Read files
@@ -307,8 +314,11 @@ function buildCredentialsPrompt(): string {
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {
-  const paths = buildRuntimePaths(input.workspacePath, input.office);
+  const personal = input.projection.personalWorkspace;
+  const paths = buildRuntimePaths(input.workspacePath, input.office, personal);
   const suggestedReplies = input.platform.showsSuggestedReplies ? SUGGESTED_REPLIES_PROMPT : "";
+  if (personal)
+    return `${buildContextPrompt(input, paths)}\n\n${buildToolsPrompt(input.projection)}${suggestedReplies}`;
   return `${buildContextPrompt(input, paths)}\n\n${buildWorkspaceSkillsPrompt(input, paths)}\n\n${buildOperatingPrompt(input, paths)}${suggestedReplies}`;
 }
 

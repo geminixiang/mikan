@@ -61,7 +61,7 @@ export function createMikanTools(
       createSubagentTool(toolContext),
       ...packTools,
     ].map(withSecretRedaction),
-    bindRun: ({ message, responder, platformName, runtimeWorkspaceRoot }) => {
+    bindRun: ({ message, responder, platformName, runtimeWorkspaceRoot, personalWorkspace }) => {
       const { address, userId } = message;
       setEventContext({
         platform: platformName,
@@ -74,8 +74,8 @@ export function createMikanTools(
         try {
           runtimePath = normalizeAttachRuntimePath(
             filePath,
-            runtimeWorkspaceRoot,
-            posix.join(runtimeWorkspaceRoot, officeKey(address)),
+            personalWorkspace ?? runtimeWorkspaceRoot,
+            personalWorkspace ?? posix.join(runtimeWorkspaceRoot, officeKey(address)),
           );
           bytes = await readRuntimeFile(toolContext.env(), runtimePath);
         } catch (error) {

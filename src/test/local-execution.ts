@@ -7,17 +7,18 @@ import type { Office, Workspace } from "../office/types.js";
 import type { RunnerFactory } from "../runtime/types.js";
 import { createMountedRuntimePathContext } from "../sandbox/utils.js";
 
-export function localExecution(office: Office): RunnerExecutionContext {
+export function localExecution(office: Office, personalWorkspace?: string): RunnerExecutionContext {
   const workspace = office.workspace;
   const pathContext = createMountedRuntimePathContext(workspace.root, workspace.root);
   let env: NodeExecutionEnv | undefined;
   return {
     env: () => env,
     resolveForRun: async () => {
-      env = new NodeExecutionEnv({ cwd: office.dir });
+      env = new NodeExecutionEnv({ cwd: personalWorkspace ?? office.dir });
       return {
         pathContext,
         projection: {
+          personalWorkspace,
           readableConversationIds: [office.address.conversationId],
           promptSources: { globalKnowledgeReadOnly: true },
         },

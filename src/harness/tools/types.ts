@@ -34,6 +34,7 @@ export interface MikanToolRunContext {
   responder: TurnResponder;
   platformName: string;
   runtimeWorkspaceRoot: string;
+  personalWorkspace?: string;
 }
 
 export interface WebFetchToolOptions {

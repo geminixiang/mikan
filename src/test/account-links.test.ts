@@ -51,6 +51,7 @@ function fixture() {
     facts: Partial<EdgeFacts>,
     text: string,
     execute?: (scope: ReceiptRun) => Promise<void>,
+    download?: () => Promise<readonly { name: string; workspaceFile: string }[]>,
   ) {
     const actual = issuer.interaction({ occurrence: randomUUID(), ...facts });
     let handle: ((actual: VerifiedInteraction) => Promise<void>) | undefined;
@@ -70,7 +71,8 @@ function fixture() {
             ? {
                 text,
                 thread: null,
-                materialize: async () => [],
+                hasAttachments: !!download,
+                materialize: download ?? (async () => []),
                 reply: async (s) => {
                   answer = s;
                 },
@@ -216,7 +218,8 @@ test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }
       await f.message(record, "execute", async (scope) => {
         const session = resolver.session(scope.officeView().address, manager);
         try {
-          await session.resolveForRun(scope.workspaceProjection());
+          const selected = await session.resolveForRun(scope.workspaceProjection());
+          expect(selected.projection.personalWorkspace).toBe(`/workspace/${key}`);
           const env = session.env();
           if (!env) throw Error("missing environment");
           let out = "";
@@ -296,3 +299,17 @@ test("a job completion keeps its original computer grant or stops; it never fall
     expect(materializeWorkspace(scope.workspaceProjection()).computerId).toBeTruthy(),
   );
 });
+
+test.each(["own_message", "human_file"] as const)(
+  "linked %s refuses inbound office files before download instead of looking up a stale name",
+  async (origin) => {
+    const f = fixture();
+    expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+    const download = vi.fn(async () => [{ name: "report", workspaceFile: "old-report" }]);
+    const actor = { ...slack, origin, occurrence: "file-01" };
+    expect(await f.message(actor, "summarize", undefined, download)).toContain("not available");
+    expect(await f.message(actor, "summarize", undefined, download)).toBeUndefined();
+    expect(download).not.toHaveBeenCalled();
+    expect(f.queued).toHaveLength(0);
+  },
+);

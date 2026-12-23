@@ -687,6 +687,15 @@ async function admitDmInput(
   }
   const computerLink = personal ? journal.computerLink(receipt) : undefined;
   const anchor = computerLink ? { ...receipt, computerLink } : receipt;
+  if (computerLink && hasAttachments) {
+    const rejected = journal.start(
+      anchor,
+      { text: "", attachments: [] },
+      "Incoming attachments are not available on the personal computer yet. No work was started.",
+    );
+    if (rejected) await outbox.send(rejected.replyId, reply);
+    return;
+  }
   const staged = hasAttachments ? journal.start(anchor, { text, attachments: null }) : undefined;
   if (hasAttachments && !staged) return;
   let attachments: ReceiptInput["attachments"] | undefined;
@@ -712,6 +721,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const {
     source,
     journal,
+    personalComputers,
     attestDM,
     bindAdmission,
     persistenceFor,
@@ -789,8 +799,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
         replyThreadId: thread,
         encodedCause: persistenceFor(cause).encodeCause(),
       };
-      const enabled = options.personalComputers && receipt.origin === "own_message";
-      const batch = await admitDmInput(journal, anchor, delivery, outbox, enabled);
+      const batch = await admitDmInput(journal, anchor, delivery, outbox, personalComputers);
       if (!batch) return;
       enqueueReceipt({
         ...admission,

@@ -58,6 +58,7 @@ interface PrepareRunParams {
 
 interface RunPromptContext {
   pathContext: { runtimeWorkspaceRoot: string };
+  personalWorkspace?: string;
   memory: string;
   systemPrompt: string;
   triggerAttribution: string | undefined;
@@ -68,42 +69,44 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
   const conversationId = office.address.conversationId;
   const decision = await execution.resolveForRun(message.projection);
   const { pathContext, projection } = decision;
-  const memory = getMemory(office);
-  const conversationSkillLoad = loadMikanSkills(
-    office,
-    pathContext.runtimeWorkspaceRoot,
-    loadSkillPatterns(office),
-  );
+  const { personalWorkspace } = projection;
+  if (personalWorkspace && message.attachments?.length)
+    throw Error("Conversation attachments are not mounted on the personal computer");
+  if (!personalWorkspace) await mkdir(join(office.dir, "scratch"), { recursive: true });
+  const memory = personalWorkspace ? "" : getMemory(office);
+  const conversationSkillLoad = personalWorkspace
+    ? undefined
+    : loadMikanSkills(office, pathContext.runtimeWorkspaceRoot, loadSkillPatterns(office));
   const triggerAttribution = resolveTriggerAttribution(message);
   const systemPrompt = buildSystemPrompt({
     workspacePath: pathContext.runtimeWorkspaceRoot,
     office,
     memory,
     platform,
-    skills: conversationSkillLoad.skills,
+    skills: conversationSkillLoad?.skills ?? [],
     projection,
-    skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
-    scratch: listScratchFolders(office),
+    skippedSkillLinks: conversationSkillLoad?.skippedSkillLinks,
+    scratch: personalWorkspace ? { folders: [], omitted: 0 } : listScratchFolders(office),
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);
   log.logInfo(
     `[${conversationId}] System prompt (base): ${systemPrompt.length} chars, sha ${promptHash}`,
   );
-  return { pathContext, memory, systemPrompt, triggerAttribution };
+  return { pathContext, personalWorkspace, memory, systemPrompt, triggerAttribution };
 }
 
 async function prepareRunContext(params: PrepareRunParams): Promise<PreparedRunContext> {
-  const { message, platform, office } = params;
+  const { message, platform } = params;
   const sessionConversation = conversationIdOf(message.sessionKey);
-  await mkdir(join(office.dir, "scratch"), { recursive: true });
-  const { pathContext, memory, systemPrompt, triggerAttribution } =
+  const { pathContext, personalWorkspace, memory, systemPrompt, triggerAttribution } =
     await preparePromptContext(params);
   params.bindTools({
     message,
     responder: params.responder,
     platformName: platform.name,
     runtimeWorkspaceRoot: pathContext.runtimeWorkspaceRoot,
+    personalWorkspace,
   });
 
   log.logInfo(
