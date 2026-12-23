@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 
@@ -40,18 +40,21 @@ function fixture() {
       storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
     );
   let journal = boot();
+  let enabled: true | undefined = true;
   onTestFinished(() => {
     journal.close();
     rmSync(root, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
   const queued: (() => Promise<void>)[] = [];
+  const inputs: string[][] = [];
   const plans: ReturnType<typeof materializeWorkspace>[] = [];
   async function message(
     facts: Partial<EdgeFacts>,
     text: string,
     execute?: (scope: ReceiptRun) => Promise<void>,
     download?: () => Promise<readonly { name: string; workspaceFile: string }[]>,
+    personalFiles?: readonly import("../office/types.js").IncomingAttachment[],
   ) {
     const actual = issuer.interaction({ occurrence: randomUUID(), ...facts });
     let handle: ((actual: VerifiedInteraction) => Promise<void>) | undefined;
@@ -60,7 +63,7 @@ function fixture() {
     await mountLiveReceipts({
       ...issuer.identity,
       journal,
-      personalComputers: true,
+      personalComputers: enabled,
       source: {
         install(fn) {
           handle = fn;
@@ -71,7 +74,9 @@ function fixture() {
             ? {
                 text,
                 thread: null,
-                hasAttachments: !!download,
+                hasAttachments: !!download || !!personalFiles,
+                personalFiles,
+                nativeComputerControl: true,
                 materialize: download ?? (async () => []),
                 reply: async (s) => {
                   answer = s;
@@ -83,7 +88,8 @@ function fixture() {
         if (execute) executeTurn = fn;
         else queued.push(fn);
       },
-      consume: async (_, run) => {
+      consume: async (input, run) => {
+        inputs.push(input.attachments.map((a) => a.workspaceFile));
         plans.push(materializeWorkspace(run.workspaceProjection()));
         await execute?.(run);
         return undefined;
@@ -96,17 +102,21 @@ function fixture() {
   }
   async function link() {
     const offer = await message(slack, "/computer link");
-    expect(offer).toMatch(/^\/computer join /);
+    expect(offer).toMatch(/^!computer join /);
     const accept = await message(telegram, String(offer));
-    expect(accept).toMatch(/^\/computer confirm /);
+    expect(accept).toMatch(/^!computer confirm /);
     return String(accept);
   }
   return {
     workspace,
+    inputs,
     message,
     link,
     queued,
     plans,
+    disable() {
+      enabled = undefined;
+    },
     restart() {
       journal.close();
       journal = boot();
@@ -313,3 +323,121 @@ test.each(["own_message", "human_file"] as const)(
     expect(f.queued).toHaveLength(0);
   },
 );
+
+test.each([slack, telegram])(
+  "personal inbox publishes distinct verified files only into the linked computer: $installation",
+  async (actor) => {
+    const f = fixture();
+    await f.message(slack, await f.link());
+    const files = ["first", "second"].map((value) => ({
+      name: "../同名.csv",
+      download: async (path: string) => {
+        writeFileSync(path, value);
+      },
+    }));
+    const legacy = vi.fn(async () => []);
+    await f.message(
+      { ...actor, origin: actor === slack ? "human_file" : "own_message" },
+      "read",
+      async () => {},
+      legacy,
+      files,
+    );
+    expect(legacy).not.toHaveBeenCalled();
+    const names = f.inputs[0] ?? [];
+    expect(new Set(names).size).toBe(2);
+    const mount = f.plans[0]!.mounts[0]!;
+    expect(names.map((name) => readFileSync(join(mount.source, name), "utf8"))).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(
+      readdirSync(f.workspace.office(actor.office).dir).filter((n) => n.startsWith("attachment-")),
+    ).toEqual([]);
+  },
+);
+test("revoking during a download prevents publication and execution", async () => {
+  const f = fixture();
+  await f.message(slack, await f.link());
+  await f.message(slack, "check", async () => {});
+  let reached = false;
+  await f.message(telegram, "read", undefined, undefined, [
+    {
+      name: "private.txt",
+      download: async (path) => {
+        writeFileSync(path, "cancelled");
+        reached = true;
+        await f.message(telegram, "/computer unlink");
+      },
+    },
+  ]);
+  expect(reached).toBe(true);
+  expect(f.queued).toHaveLength(0);
+  expect(readdirSync(f.plans[0]!.mounts[0]!.source)).toEqual([]);
+});
+
+test("relinking keeps files but starts an empty context, not a legacy or previously revoked session", async () => {
+  const f = fixture();
+  const seen = new Set<string>();
+  let computer: string | undefined;
+  await f.message(telegram, "before", async (run) => {
+    await run.chat.append({ text: "old chat" });
+  });
+  for (let i = 0; i < 2; i++) {
+    expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+    for (const actor of i === 0 ? [slack, telegram] : [telegram])
+      await f.message(actor, "now", async (run) => {
+        expect(await run.chat.read({ offset: 0, limit: 20 })).toEqual([]);
+        const id = materializeWorkspace(run.workspaceProjection()).computerId;
+        computer ??= id;
+        expect(id).toBe(computer);
+        expect(run.personalContext).toBeTruthy();
+        if (!run.personalContext) throw Error("unbound");
+        expect(seen.has(run.personalContext)).toBe(false);
+        seen.add(run.personalContext);
+      });
+    await f.message(telegram, "/computer unlink");
+  }
+});
+
+test("plain-text controls name both ends, reject edited confirmations, and never start agent work", async () => {
+  const f = fixture();
+  const offer = await f.message(slack, "!computer link");
+  expect(offer).toMatch(/^!computer join [a-f0-9-]+ slack:T1:U1$/);
+  const approval = await f.message(telegram, String(offer));
+  expect(approval).toMatch(/^!computer confirm [a-f0-9-]+ telegram:bot:123$/);
+  expect(await f.message(slack, String(approval).replace(/123$/, "456"))).toBe(
+    "Computer request refused.",
+  );
+  expect(await f.message(slack, String(approval))).toBe("Computer linked.");
+  expect(await f.message(telegram, "!computer status")).toContain("Linked");
+  expect(await f.message(slack, "!computer unlink")).toBe("Computer link cancelled.");
+  expect(await f.message(slack, "!computer status")).toContain("Not linked");
+  expect(f.queued).toHaveLength(0);
+});
+
+test("switching off linked computers never redirects their next message into a legacy office", async () => {
+  const f = fixture();
+  await f.message(slack, await f.link());
+  f.disable();
+  expect(await f.message(telegram, "my private work")).toContain("disabled");
+  expect(f.queued).toHaveLength(0);
+  await f.message({ ...slack, installation: "unlinked" }, "ordinary");
+  expect(f.queued).toHaveLength(1);
+});
+test("a failed batch never starts the agent or publishes the first successful download", async () => {
+  const f = fixture();
+  await f.message(slack, await f.link());
+  await f.message(slack, "check", async () => {});
+  await f.message(telegram, "read files", undefined, undefined, [
+    { name: "first", download: async (path) => writeFileSync(path, "ok") },
+    {
+      name: "second",
+      download: async () => {
+        throw Error("missing");
+      },
+    },
+  ]);
+  expect(readdirSync(f.plans[0]!.mounts[0]!.source)).toEqual([]);
+  expect(f.queued).toHaveLength(0);
+});

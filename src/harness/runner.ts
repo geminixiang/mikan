@@ -70,8 +70,7 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
   const decision = await execution.resolveForRun(message.projection);
   const { pathContext, projection } = decision;
   const { personalWorkspace } = projection;
-  if (personalWorkspace && message.attachments?.length)
-    throw Error("Conversation attachments are not mounted on the personal computer");
+
   if (!personalWorkspace) await mkdir(join(office.dir, "scratch"), { recursive: true });
   const memory = personalWorkspace ? "" : getMemory(office);
   const conversationSkillLoad = personalWorkspace
@@ -575,7 +574,10 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   const resolvedAgentConfig = resolveConversationSettings(office);
   const agentConfig = {
     ...resolvedAgentConfig,
-    mcpServers: trustModel === "open-trigger" ? {} : (resolvedAgentConfig.mcpServers ?? {}),
+    mcpServers:
+      options.personalContext || trustModel === "open-trigger"
+        ? {}
+        : (resolvedAgentConfig.mcpServers ?? {}),
   };
 
   const toolContext: MikanToolContext = { env: execution.env };

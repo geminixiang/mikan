@@ -380,6 +380,7 @@ export interface PiAgentWrapper {
 }
 
 export interface CreateRunnerOptions {
+  personalContext?: string;
   sessionKey: string;
   office: Office;
   trustModel: PlatformTrustModel;

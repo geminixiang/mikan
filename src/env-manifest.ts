@@ -167,6 +167,10 @@ export const ENV_MANIFEST: readonly EnvGroup[] = [
     kind: "feature",
     vars: [
       {
+        name: "PERSONAL_COMPUTERS",
+        doc: "Experimental Slack and Telegram private computer linking. Set to 1 to enable !computer in verified DMs.",
+      },
+      {
         name: "SANDBOX_NETWORK_POOL",
         doc: "Reserved non-overlapping RFC1918 IPv4 CIDR (/16 through /28) for isolated /28 sandbox bridges. Default: 10.240.0.0/16.",
       },

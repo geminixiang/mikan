@@ -71,6 +71,8 @@ interface LiveSource<H> {
     | {
         text: string;
         hasAttachments?: boolean;
+        personalFiles?: readonly IncomingAttachment[];
+        nativeComputerControl?: true;
         materialize(): Promise<ReceiptInput["attachments"] | undefined>;
         thread: string | null;
         reply(text: string): Promise<void>;
@@ -108,6 +110,8 @@ export interface PrivateStream {
 }
 export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
 export interface ReceiptRun {
+  readonly personalContext?: string;
+  readonly personalSessionKey?: string;
   messagingInfo?: () => Promise<MessagingInfo | undefined>;
   diagnosticNotice?: () => string;
   displayThinking?: (text: string) => Promise<void>;
@@ -170,7 +174,7 @@ export interface LiveReceiptOptions<H, C> {
 }
 import type { CompactOutcome, PiTurnExecution, RunEvent } from "../harness/types.js";
 
-import type { OfficeAddress } from "../office/types.js";
+import type { OfficeAddress, IncomingAttachment } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
 import type { ConversationKind, PublishedAttachment } from "../office/types.js";
@@ -257,6 +261,7 @@ export interface RunSessionOptions {
 }
 
 export interface SessionStateOptions {
+  personalContext?: string;
   address: OfficeAddress;
   sessionKey: string;
   trustModel: PlatformTrustModel;

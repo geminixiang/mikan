@@ -650,6 +650,7 @@ function buildPlatformToolPackFactories(platform: PlatformName): PlatformToolPac
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
+const personalComputers = readEnv("PERSONAL_COMPUTERS") === "1" ? true : undefined;
 const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
 const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
@@ -849,11 +850,12 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       const lease = await personalVault?.openOwnerMcp(run);
       return lease && connectOwnerMcp(lease);
     },
-    runnerFactory: ({ address, ...input }) =>
+    runnerFactory: ({ address, personalContext, ...input }) =>
       createRunner({
         ...input,
-        office: workspace.office(address),
+        office: workspace.office(address, personalContext),
         models: mikanModels,
+        personalContext,
         eventTool: createEventTool(
           new OfficeEventStore(
             workspace.office(address).eventFiles(),
@@ -884,6 +886,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       }
       return install({
         source: divertEnrollmentCommands(source, enrollment.route),
+        personalComputers,
         journal,
         attestDM: identity.attestDM,
         bindAdmission: identity.bindAdmission,
@@ -998,6 +1001,14 @@ if (hasTelegram) {
   }
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
     installIntake: snapshots.installTelegramIntake,
+    linkedComputer: (installation, channel) =>
+      !!journal.computerLink({
+        platform: "telegram",
+        installation,
+        privateOfficeId: channel,
+        ownerUserId: channel,
+        privatePeerId: channel,
+      }),
     installNoticeTarget: (bind) => {
       noticeTransports.install("telegram", bind);
     },

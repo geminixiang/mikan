@@ -456,13 +456,13 @@ interface VerifiedDmFiles {
 function verifiedDmFiles(
   { enter, receipts, download, current, installation }: MessageListenerOptions,
   { channel, user, ts, thread, text, privatePeer, files, origin }: VerifiedDmFiles,
-): NativeDelivery["materialize"] {
+) {
   const actual = Object.freeze({});
   const items = (files ?? []).map(({ id, name, url }) => ({
     nativeId: id,
     name,
     download: (dest: string) => {
-      if (!download) throw new Error("No file transport");
+      if (!download || !current?.(installation)) throw new Error("No file transport");
       return download(url, dest);
     },
   }));
@@ -484,7 +484,7 @@ function verifiedDmFiles(
     }),
   );
   let staged: ReturnType<NativeDelivery["materialize"]> | undefined;
-  return async () => {
+  const materialize: NativeDelivery["materialize"] = async () => {
     if (files && !items.length) return [];
     if (!enter || !current?.(installation) || (origin !== "own_message" && origin !== "human_file"))
       throw new Error("Inactive Slack file receipt");
@@ -495,6 +495,7 @@ function verifiedDmFiles(
       return saved;
     }));
   };
+  return { materialize, personalFiles: files ? items : undefined };
 }
 function messageListener(options: MessageListenerOptions) {
   const { web, ordinaryChannel, installation, botUser, capture } = options;
@@ -554,7 +555,7 @@ function messageListener(options: MessageListenerOptions) {
       await ordinaryChannel({ body, event, ack }, privatePeer);
       return;
     }
-    const materialize = verifiedDmFiles(options, {
+    const staged = verifiedDmFiles(options, {
       channel,
       user,
       ts,
@@ -580,7 +581,8 @@ function messageListener(options: MessageListenerOptions) {
         replyWithButton:
           origin === "own_message" ? slackButtonSender(web, channel, thread) : undefined,
         hasAttachments: files === undefined || files.length > 0,
-        materialize,
+        ...staged,
+        nativeComputerControl: origin === "own_message" ? true : undefined,
         reply: slackReply(web, channel, thread, () => options.current?.(installation)),
       },
     );

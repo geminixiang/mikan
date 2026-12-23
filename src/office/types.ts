@@ -13,7 +13,7 @@ export interface Workspace {
   readonly memoryPath: string;
   readonly skillsDir: string;
   readonly reservedNames: ReadonlySet<string>;
-  office(address: OfficeAddress): Office;
+  office(address: OfficeAddress, personalContext?: string): Office;
 }
 
 import type { pinEventRecordRoot } from "./registered-file.js";
@@ -124,6 +124,11 @@ export interface IncomingAttachment {
   download(destPath: string): Promise<void>;
 }
 
+export interface PersonalInbox {
+  personalInbox?: (
+    files: readonly IncomingAttachment[],
+  ) => Promise<readonly PublishedAttachment[] | undefined>;
+}
 export interface SavedAttachments {
   readonly saved: readonly PublishedAttachment[];
   readonly failed: readonly Readonly<{ name: string; error: "SAVE_FAILED" }>[];

@@ -164,9 +164,22 @@
     <h1>換個對話，繼續同一份工作。</h1>
     <p>假設你在 Slack 建了一份草稿，又開了一個預覽服務。出門後改用 Telegram，還能接著做什麼？</p>
     <aside>
-      <b>開發中，正式入口尚未開放。</b>
-      左欄是現行行為，右欄是開發版。測試使用模擬平台身分，沒有連接真實 Slack 或 Telegram。
+      <b>實驗功能，預設關閉。</b>
+      左欄是原本的行為，右欄是開啟後的行為。已用真實容器與 Pi 驗證，模型和平台 API 是模擬的。
     </aside>
+    <details>
+      <summary>怎麼開啟？只連結自己控制的帳號</summary>
+      <p>
+        在同一台 Mikan 主機設定 <code>MIKAN_PERSONAL_COMPUTERS=1</code> 並重新啟動。在第一端私訊輸入
+        <code>!computer link</code>，核對身分後把 join 那一行貼到另一端私訊，再把 confirm
+        那一行貼回原端。限五分鐘，請不要使用別人給的連結碼。
+      </p>
+      <p>
+        用 <code>!computer status</code> 查詢。第二端輸入
+        <code>!computer unlink</code>
+        只解除自己；發起端使用則解除兩端。不刪檔案，也不會停止已執行的程序。停用功能前請先解除綁定。
+      </p>
+    </details>
     <nav aria-label="篩選情境">
       <button aria-pressed="true" data-k="all">全部</button
       ><button aria-pressed="false" data-k="work">接續工作</button
@@ -179,18 +192,35 @@
       <p>
         已從雙端確認一路測到真實容器。兩端在綁定後同時執行，啟動服務後關閉並重開工作紀錄資料庫，再由另一端接續。比對容器
         ID、實際掛載、兩端與主機讀回的檔案，以及只有執行中 Python
-        服務持有的隨機值。使用合成事件、真實 SQLite 與 Mikan 的收件流程。另用模擬模型驅動真實 Agent
-        工具，放置兩份同名但內容不同的檔案，比對本機收件端收到的實際內容。
+        服務持有的隨機值。使用合成事件、真實 SQLite 與 Mikan
+        的收件流程。以兩個模擬模型設定跨入口讀取隨機附件內容，重綁後檢查新模型輸入。另用模擬模型驅動真實
+        Agent 工具，放置兩份同名但內容不同的檔案，比對本機收件端收到的實際內容。
       </p>
       <p>尚未驗證真實平台送達、切換模型後自動理解「剛才」的含義，或重建後保留執行中的服務。</p>
       <code
-        >src/test/personal-computer.test.ts<br />src/test/account-links.test.ts<br />src/test/agent-runner.test.ts</code
+        >src/test/personal-computer.test.ts<br />src/test/account-links.test.ts<br />src/test/agent-runner.test.ts<br />src/test/telegram-bot.test.ts</code
       >
     </details>
     <footer>基準 main · c1d13a48　／　開發紀錄，依驗收結果手動更新，非即時監控。</footer>
   </main>
   <script>
     const data = [
+      [
+        "privacy",
+        "解除再綁定，Agent 會記得上次私訊嗎？",
+        "同一對話通常持續使用原有的工作階段。",
+        "解除的入口再綁定時會建立新的 Pi 對話資料庫，不把之前的訊息或工具結果帶入新上下文。",
+        "本機重新綁定已驗證",
+        "檔案仍然存在。新會話可以重新讀取個人電腦上的檔案，這和自動繼承對話歷史不同。",
+      ],
+      [
+        "link",
+        "管理員關閉功能後，訊息會改送哪裡？",
+        "一般私訊使用原本的工作區。",
+        "仍有綁定的入口會收到停用提示，不會把新工作轉送到舊目錄。未綁定的入口不受影響。",
+        "本機停用測試通過",
+        "若要恢復一般私訊，先開啟功能、解除綁定，再停用。",
+      ],
       [
         "work",
         "請 Agent 傳回 result.txt，會拿到哪一份？",
@@ -211,9 +241,9 @@
         "work",
         "我可以直接傳新附件給個人電腦嗎？",
         "原對話可收附件，檔案放在原對話目錄。",
-        "暫時不行。已綁定的入口會先告知限制，不下載附件，也不啟動該次工作。",
-        "本機拒絕測試通過",
-        "傳回電腦上的成果和接收新檔案是兩個方向；舊對話仍照原方式收檔。",
+        "可以。綁定後，新附件存進個人電腦，每份使用不同檔名。另一端的 Agent 可以讀取同一份內容。",
+        "跨入口讀回已驗證",
+        "下載失敗或中途撤銷時，不啟動該次工作。舊檔不會自動搬過來。",
       ],
       [
         "work",
@@ -253,7 +283,7 @@
         "Slack 和 Telegram 各自識別你，沒有共用電腦的連結。",
         "第一端發起，第二端接受，再由原端確認。整個流程限時五分鐘，確認只能用一次。確認後的新工作才使用同一台電腦，重新開啟帳號資料庫仍有效。",
         "合成私訊已驗證",
-        "不靠同名或相同 Email 猜測。這不是已發布的操作指南。",
+        "不靠同名或相同 Email 猜測。請在一般私訊中操作，不使用討論串。",
       ],
       [
         "link",
@@ -268,7 +298,7 @@
     rows.innerHTML = data
       .map(
         ([k, t, b, a, s, n], i) =>
-          `<article data-k="${k}"><div class="meta"><span>0${i + 1}</span><span>${s}</span></div><h2>${t}</h2><div class="cols"><div><label>BEFORE · 目前</label>${b}</div><div><label>AFTER · 開發版</label>${a}</div></div><p class="note">${n}</p></article>`,
+          `<article data-k="${k}"><div class="meta"><span>0${i + 1}</span><span>${s}</span></div><h2>${t}</h2><div class="cols"><div><label>BEFORE · 原本</label>${b}</div><div><label>AFTER · 啟用後</label>${a}</div></div><p class="note">${n}</p></article>`,
       )
       .join("");
     const buttons = document.querySelectorAll("button");

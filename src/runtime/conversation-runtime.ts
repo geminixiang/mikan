@@ -352,7 +352,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     if (!actual.current() || this.isShuttingDown) return undefined;
     const { address } = actual.officeView();
     const { conversationId } = address;
-    const sessionKey = thread ? makeThreadSessionKey(conversationId, thread) : conversationId;
+    const sessionKey =
+      actual.personalSessionKey ??
+      (thread ? makeThreadSessionKey(conversationId, thread) : conversationId);
     const commandReply = this.liveCommandReply(input.text, actual, sessionKey);
     if (commandReply !== undefined) return commandReply;
     const storage = actual.sessionStorage();
@@ -370,10 +372,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       }
       const point = actual.forkPoint();
       if (point) await SessionStore.forkRegistered(storage, sessionKey, point);
-      const lease = await this.acquireState(
-        { address, sessionKey, trustModel: "membership", currentMessageId: actual.occurrence },
-        actual,
-      );
+      const lease = await this.acquireState(receiptSession(actual, sessionKey), actual);
       try {
         if (!actual.current()) throw new Error("Private work is no longer current");
         const engine = await SessionStore.engineRegistration(
@@ -398,7 +397,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   instance: engine.instance,
                   resume: actual.recovered,
                   openOwnerMcp:
-                    actual.fileInputOnly || !this.options.openOwnerMcp
+                    actual.personalContext || actual.fileInputOnly || !this.options.openOwnerMcp
                       ? undefined
                       : () => this.options.openOwnerMcp!(actual),
                   personalTools: actual.fileInputOnly
@@ -1108,6 +1107,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   ) {
     return this.options.runnerFactory({
       address: options.address,
+      ...(options.personalContext ? { personalContext: options.personalContext } : {}),
       sessionKey: options.sessionKey,
       trustModel: options.trustModel,
       signal,
@@ -1174,6 +1174,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 }
 
+function receiptSession(actual: ReceiptRun, sessionKey: string) {
+  return {
+    address: actual.officeView().address,
+    sessionKey,
+    trustModel: "membership" as const,
+    currentMessageId: actual.occurrence,
+    personalContext: actual.personalContext,
+  };
+}
 function admittedSurfaces(actual: ReceiptRun) {
   return {
     chat: { read: actual.chat.read },

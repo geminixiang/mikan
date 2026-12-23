@@ -156,6 +156,7 @@ export class TelegramMessagingBot implements MessagingBot {
   private startupTime: number = 0;
   private readonly onPollingFailure: (error: Error) => void;
 
+  readonly #linkedComputer: TelegramMessagingBotOptions["linkedComputer"];
   readonly #record: ReturnType<typeof connectChatReceipt>;
   readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
@@ -177,6 +178,7 @@ export class TelegramMessagingBot implements MessagingBot {
     this.#publicReceipt = options.connectPublic
       ? connectPublicListener("telegram", options.connectPublic, () => this.botUserId)
       : undefined;
+    this.#linkedComputer = options.linkedComputer;
     this.#record = connectChatReceipt(options.installIntake, () =>
       this.stopped ? null : this.botUserId,
     );
@@ -450,6 +452,7 @@ export class TelegramMessagingBot implements MessagingBot {
     mc: MessageContext,
     receipt: {
       hasAttachments: boolean;
+      personalFiles: readonly IncomingAttachment[];
       materialize(): Promise<SavedAttachments["saved"] | undefined>;
     },
   ): Promise<boolean> {
@@ -479,6 +482,8 @@ export class TelegramMessagingBot implements MessagingBot {
         thread: topic !== undefined ? `topic-${topic}` : (threadTs ?? null),
         hasAttachments: receipt.hasAttachments,
         materialize: receipt.materialize,
+        personalFiles: receipt.personalFiles,
+        nativeComputerControl: true,
         replyWithButton: async (text, button) => {
           signal.throwIfAborted();
           const posted = await this.client.api.sendMessage(chatId, text, {
@@ -573,6 +578,10 @@ export class TelegramMessagingBot implements MessagingBot {
     if (!mc.nativeId || !mc.msg.from || (mc.chatType === "private" && !fromNativeHuman(mc.msg)))
       return false;
     const items = this.#fileItems(mc.msg);
+    const privateInput =
+      mc.chatType === "private" &&
+      (/^[!/]computer(?:\s|$)/i.test(this.cleanText(mc.text).trim()) ||
+        (this.botUserId && this.#linkedComputer?.(this.botUserId, mc.chatId)));
     let receive: (() => Promise<SavedAttachments>) | undefined;
     const confirm = this.#record({
       attachments: {
@@ -590,13 +599,14 @@ export class TelegramMessagingBot implements MessagingBot {
       thread: mc.threadTs,
       user: mc.userId,
       userName: mc.userName,
-      text: this.cleanText(mc.text),
-      files: Object.freeze(items.map((item) => item.name)),
+      text: privateInput ? "[private computer]" : this.cleanText(mc.text),
+      files: privateInput ? [] : Object.freeze(items.map((item) => item.name)),
     });
     if (!confirm) return false;
     return {
       confirm,
       hasAttachments: items.length > 0,
+      personalFiles: items,
       materialize: async () => {
         if (!items.length) return [];
         if (!receive) throw new Error("Missing receipt file grant");

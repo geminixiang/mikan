@@ -30,15 +30,18 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-type OfficeScope = Pick<
-  ReceiptRun,
-  "chat" | "officeView" | "workspaceProjection" | "sessionStorage" | "slackBlockKitStore"
->;
+import type { PersonalInbox } from "../office/types.js";
+type OfficeScope = PersonalInbox &
+  Pick<
+    ReceiptRun,
+    "chat" | "officeView" | "workspaceProjection" | "sessionStorage" | "slackBlockKitStore"
+  >;
 type EnterOffice = <T>(
   record: BoundHostRecord,
   consume: (scope: OfficeScope) => T,
 ) => Promise<Awaited<T>>;
 type OfficeRecordFacts = HostFacts & {
+  personalContext?: string;
   personalComputer?: Readonly<{ id: string }>;
   threadId?: string;
   sessionKey: string;
@@ -277,6 +280,17 @@ function replyDestination(db: DatabaseSync, anchor: Anchor) {
     occurrence: originOccurrence(db, anchor.workId) ?? anchor.occurrenceId,
   };
 }
+function personalContext(anchor: Anchor) {
+  return anchor.computerLink
+    ? createHash("sha256").update(anchor.computerLink).digest("hex")
+    : undefined;
+}
+function sessionOf(anchor: Anchor) {
+  const key = anchor.replyThreadId
+    ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+    : anchor.privateOfficeId;
+  return anchor.computerLink ? `${key}:personal-${personalContext(anchor)}` : key;
+}
 function stillLinked(db: DatabaseSync, receipt: Receipt) {
   return (
     receipt.computerLink === undefined ||
@@ -300,6 +314,7 @@ function officeAdmission(
       return undefined;
     return {
       personalComputer,
+      personalContext: personalContext(anchor),
       office: { platform, conversationId: anchor.privateOfficeId },
       kind: "direct" as const,
       installation: anchor.installation,
@@ -308,9 +323,7 @@ function officeAdmission(
       occurrence: originOccurrence(db, work) ?? anchor.occurrenceId,
       work,
       threadId: anchor.replyThreadId ?? undefined,
-      sessionKey: anchor.replyThreadId
-        ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
-        : anchor.privateOfficeId,
+      sessionKey: sessionOf(anchor),
       stored: anchor.encodedCause,
       forkPoint,
       resetKey,
@@ -532,6 +545,8 @@ function bindTurn(
     const record = officeAdmission(db, records, anchor, current, { forkPoint, resetKey });
     return Object.freeze({
       record,
+      personalContext: personalContext(anchor),
+      sessionKey: sessionOf(anchor),
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
       resetKey,
@@ -579,9 +594,7 @@ function bindTurn(
           !db.prepare("SELECT 1 FROM pi_sessions WHERE work=?").get(work)
         )
           return;
-        const key = anchor.replyThreadId
-          ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
-          : anchor.privateOfficeId;
+        const key = sessionOf(anchor);
         const pin = await enter(record, (scope) => readAnswer(scope.sessionStorage(), key, work));
         if (pin) pinAnswer(pin);
       },
@@ -838,7 +851,9 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
     terminalNotice?: string,
   ) {
     const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
-    const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
+    const parts = [...dm, receipt.privatePeerId, receipt.replyThreadId];
+    if (receipt.computerLink) parts.push(receipt.computerLink);
+    const route = JSON.stringify(parts);
     const occurrence = JSON.stringify([...dm, receipt.occurrenceId]);
     if (
       db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence) ||
@@ -1238,9 +1253,7 @@ function noticeAdmissions({
 
 function admittedResetKey(text: string, anchor: Anchor) {
   if (anchor.fileInputOnly || text.trim() !== "/new") return undefined;
-  return anchor.replyThreadId
-    ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
-    : anchor.privateOfficeId;
+  return sessionOf(anchor);
 }
 
 function publicDestination(facts: PublicFailureDestination) {
@@ -1329,7 +1342,7 @@ function accountOperations(db: DatabaseSync, transaction: JournalContext["transa
     computerCommand(receipt: Receipt, text: string) {
       return transaction(() => computerCommand(db, receipt, text));
     },
-    computerLink(receipt: Receipt) {
+    computerLink(receipt: Parameters<typeof computerBinding>[1]) {
       return computerBinding(db, receipt)?.binding;
     },
   };

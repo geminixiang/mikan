@@ -72,6 +72,19 @@ Other conversations can read eligible public workspaces through read-only snapsh
 
 For routing, mounts, vault behavior, and managed container details, see [src/content/docs/sandbox.mdx](src/content/docs/sandbox.mdx).
 
+## Personal computer linking (experimental, off by default)
+
+For a trusted private deployment with both Slack and Telegram on the **same Mikan host**, set `MIKAN_PERSONAL_COMPUTERS=1` and restart. No cloud identity provider or extra service is required. Use top-level DMs, not threads, group chats, or Telegram topics. These are plain text messages, not Slack slash commands.
+
+1. In the DM you want to own the computer, send `!computer link`.
+2. Check that the returned `!computer join …` line identifies your own platform, installation and user. Copy the whole line into your other DM.
+3. Check the other account on the `!computer confirm …` line and send it back to the first DM within five minutes of starting. Never use a code someone else sent you. Both ends can read, modify and execute files on the computer.
+4. Use `!computer status` in either DM. `!computer unlink` cancels pending pairing; on the second endpoint it detaches that endpoint, and on the owner it detaches both. Reconnect from the original owner to reuse the same computer. Unlinking does not wipe files, undo dispatched actions or stop running processes.
+
+After confirmation, new DM work shares a project directory and running container. Inbound files receive unique names. Each binding gets separate Pi context; old offices, skills, files, transcripts and credentials are not merged. The computer is a shared trust boundary: only pair accounts you control. Do not rely on process survival after replacement. Existing ordinary chat controls are not a remote desktop for the linked environment.
+
+To return to ordinary DMs, unlink **before** disabling the setting. Disabling alone pauses access from linked endpoints rather than routing new work to a different computer. Back up the host state (including the run journal) and workspace together. This feature has been tested with simulated platform transports, not live workspaces.
+
 ## Chat commands
 
 | Command                                          | Purpose                                                   |

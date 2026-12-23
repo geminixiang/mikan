@@ -5,6 +5,7 @@ export interface AnswerPin {
   entryId: string;
 }
 interface ForkBinding {
+  computerLink?: string;
   workId: string;
   sessionInstanceId: string;
   platform: string;
@@ -35,7 +36,7 @@ export function replyFork(
       if (arguments.length || !current() || !anchor.replyThreadId) return undefined;
       const rows = db
         .prepare(
-          `SELECT f.instance,f.entry FROM reply_forks f JOIN receipts r ON r.work=f.parent JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE f.message=? AND json_extract(r.original,'$.platform')=? AND json_extract(r.original,'$.installation')=? AND json_extract(r.original,'$.privateOfficeId')=? AND json_extract(r.original,'$.privatePeerId')=? AND NOT EXISTS(SELECT 1 FROM registered_origins WHERE child=?)`,
+          `SELECT f.instance,f.entry FROM reply_forks f JOIN receipts r ON r.work=f.parent JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE f.message=? AND json_extract(r.original,'$.platform')=? AND json_extract(r.original,'$.installation')=? AND json_extract(r.original,'$.privateOfficeId')=? AND json_extract(r.original,'$.privatePeerId')=? AND json_extract(r.original,'$.computerLink') IS ? AND NOT EXISTS(SELECT 1 FROM registered_origins WHERE child=?)`,
         )
         .all(
           anchor.replyThreadId,
@@ -43,6 +44,7 @@ export function replyFork(
           anchor.installation,
           anchor.privateOfficeId,
           anchor.privatePeerId,
+          anchor.computerLink ?? null,
           anchor.workId,
         );
       if (rows.length !== 1) return undefined;

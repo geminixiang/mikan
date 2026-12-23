@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
-import { officeKey } from "./index.js";
+import { officeKey, sessionFilename } from "./index.js";
 import type { OfficeAddress } from "./types.js";
 
 function ensureSessionDirectory(path: string): void {
@@ -11,7 +11,7 @@ function ensureSessionDirectory(path: string): void {
   }
 }
 
-export function pinSessionRoot(stateDir: string, office: OfficeAddress) {
+export function pinSessionRoot(stateDir: string, office: OfficeAddress, personalContext?: string) {
   const uid = process.getuid?.();
   if (uid === undefined) throw new Error("Cannot verify session storage owner");
   const held: { path: string; fd: number }[] = [];
@@ -43,7 +43,7 @@ export function pinSessionRoot(stateDir: string, office: OfficeAddress) {
       });
       check();
     }
-    const database = join(root, "sessions.db");
+    const database = join(root, sessionFilename(personalContext));
     let expected = lstatSync(database, { throwIfNoEntry: false });
     return {
       existingDatabase(allowCreate: boolean) {

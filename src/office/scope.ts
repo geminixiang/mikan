@@ -9,6 +9,7 @@ import { registerWorkspaceProjection } from "./projection.js";
 import { pinWorkspaceMounts } from "./mount-plan.js";
 import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
 
+import { personalInbox } from "./index.js";
 import { pinSessionRoot } from "./session-root.js";
 import { boundCommandSettings, type SettingsInstruction } from "./command-settings.js";
 import { bindChat, type BoundChat } from "./bound-chat.js";
@@ -27,7 +28,7 @@ type InstallStorage = <T>(
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined,
 ) => T;
 
-import type { WorkspaceProjection } from "./types.js";
+import type { WorkspaceProjection, PersonalInbox } from "./types.js";
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
 export interface SlackBlockKitScope {
   readonly installation: string;
@@ -36,7 +37,7 @@ export interface SlackBlockKitScope {
   confirmed(ts: string): void;
   owns(ts: string): boolean;
 }
-export interface OfficeScope {
+export interface OfficeScope extends PersonalInbox {
   commandSettings?(): ReturnType<typeof boundCommandSettings> | undefined;
   slackBlockKitStore(): SlackBlockKitScope;
   readonly chat: BoundChat;
@@ -46,6 +47,7 @@ export interface OfficeScope {
 }
 
 interface OfficeFacts {
+  personalContext?: string;
   personalComputer?: Readonly<{ id: string }>;
   instruction?: SettingsInstruction;
   occurrence?: string;
@@ -113,6 +115,24 @@ function matchesRegistration(
     current.office.conversationId === registration.address.conversationId
   );
 }
+function admittedDatabase(
+  check: (n: number) => OfficeFacts,
+  initial: OfficeFacts,
+  root: ReturnType<typeof pinSessionRoot>,
+): Parameters<InstallStorage>[1] {
+  return (resetKey, key, work, initialize) => {
+    check(0);
+    if (
+      (initialize && !key) ||
+      (key !== undefined && key !== initial.sessionKey) ||
+      (work !== undefined && work !== initial.work)
+    )
+      throw new Error("Foreign session or work registration");
+    if (resetKey !== undefined && (!resetKey || initial.resetKey !== resetKey))
+      throw new Error("No reset admission for this session");
+    return root.existingDatabase(resetKey !== undefined || initialize === true);
+  };
+}
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
   storage?: StorageBinding,
@@ -126,6 +146,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
     const view = admittedOfficeView(initial);
     const { address } = view;
     const grant = initial.personalComputer;
+    const context = initial.personalContext;
     const registration = { address, kind: initial.kind, computerId: grant?.id };
     const projection = Object.freeze({}) as WorkspaceProjection;
     const handle = Object.freeze({}) as BoundSessionStorage;
@@ -137,15 +158,17 @@ export function connectOfficeRecords<RecordHandle extends object>(
         !invocation.active ||
         execution.getStore() !== invocation ||
         !matchesRegistration(current, registration) ||
+        current.personalContext !== context ||
         current.personalComputer !== grant
       )
         throw new Error("Office operation is outside the admitted work");
       return current;
     }
-    const root = storage && pinSessionRoot(storage.stateDir, address);
+    const root = storage && pinSessionRoot(storage.stateDir, address, initial.personalContext);
     let captured: Awaited<ReturnType<Snapshots["capture"]>> | undefined;
     let revoke: (() => void) | undefined;
     let mounts: ReturnType<typeof pinWorkspaceMounts> | undefined;
+    let inbox: OfficeScope["personalInbox"];
     let chatFile: ReturnType<typeof pinOfficeChat> | undefined;
     try {
       if (storage?.workspace) {
@@ -153,15 +176,18 @@ export function connectOfficeRecords<RecordHandle extends object>(
           captured = await storage.snapshots.capture(address, initial.installation);
         const pinned = (mounts = pinWorkspaceMounts(storage.workspace, registration, captured));
         chatFile = pinOfficeChat(storage.workspace, address);
-        revoke = registerWorkspaceProjection(projection, () => {
+        const read = () => {
           check(0);
           return pinned.materialize();
-        });
+        };
+        revoke = registerWorkspaceProjection(projection, read);
+        if (grant) inbox = personalInbox(storage.workspace.office(address), grant.id, read);
       }
       const run = () =>
         execution.run(invocation, () =>
           consume(
             Object.freeze({
+              personalInbox: inbox,
               commandSettings: commandSettingsAccess(storage?.workspace, address, check),
               chat: bindChat(chatFile, () => check(0)),
               sessionStorage() {
@@ -185,22 +211,8 @@ export function connectOfficeRecords<RecordHandle extends object>(
           ),
         );
       return await (root && storage
-        ? storage.install(
-            handle,
-            (resetKey, key, work, initialize) => {
-              check(0);
-              if (
-                (initialize && !key) ||
-                (key !== undefined && key !== initial.sessionKey) ||
-                (work !== undefined && work !== initial.work)
-              )
-                throw new Error("Foreign session or work registration");
-              if (resetKey !== undefined && (!resetKey || initial.resetKey !== resetKey))
-                throw new Error("No reset admission for this session");
-              return root.existingDatabase(resetKey !== undefined || initialize === true);
-            },
-            run,
-            () => check(0).forkPoint?.(),
+        ? storage.install(handle, admittedDatabase(check, initial, root), run, () =>
+            check(0).forkPoint?.(),
           )
         : run());
     } finally {

@@ -8,10 +8,11 @@ export async function saveIncomingAttachments(
   office: Office,
   items: readonly IncomingAttachment[],
   beforePublish?: () => void,
+  personal?: Pick<ReturnType<typeof officeFiles>["chat"], "create">,
 ): Promise<SavedAttachments> {
   if (items.length === 0) return { saved: [], failed: [] };
   try {
-    return await stageAndPublish(office, items, beforePublish);
+    return await stageAndPublish(office, items, beforePublish, personal);
   } catch {
     return { saved: [], failed: items.map(({ name }) => ({ name, error: "SAVE_FAILED" })) };
   }
@@ -21,6 +22,7 @@ async function stageAndPublish(
   office: Office,
   items: readonly IncomingAttachment[],
   beforePublish?: () => void,
+  personal?: Pick<ReturnType<typeof officeFiles>["chat"], "create">,
 ): Promise<SavedAttachments> {
   office.ensure();
   await mkdir(office.stateDir, { recursive: true, mode: 0o700 });
@@ -42,7 +44,8 @@ async function stageAndPublish(
       }
     }
     beforePublish?.();
-    const scope = publishReceiptFiles(office, files);
+    if (personal && failed.length) return { saved: [], failed };
+    const scope = publishReceiptFiles(office, files, personal);
     return {
       saved: scope.refs.map((ref) => ({ name: ref.name, workspaceFile: scope.workspaceFile(ref) })),
       failed,
@@ -64,11 +67,15 @@ export const RECEIPT_STORE_DIRNAME = "receipts";
 export const PUBLISHED_ATTACHMENT_PREFIX = "attachment-";
 const MANIFEST = "manifest.json";
 
-export function publishReceiptFiles(office: Office, files: readonly NativeFile[]) {
+export function publishReceiptFiles(
+  office: Office,
+  files: readonly NativeFile[],
+  personal?: Pick<ReturnType<typeof officeFiles>["chat"], "create">,
+) {
   office.ensure();
   const captured = captureReceiptFiles(office, files);
   const names = new WeakMap<ScopedAttachment, string>();
-  const { chat } = officeFiles(office);
+  const chat = personal ?? officeFiles(office).chat;
   const receipt = randomUUID();
   for (const [index, ref] of captured.refs.entries()) {
     const leaf = ref.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "file";
