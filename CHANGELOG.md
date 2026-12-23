@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Fixed
 
+- On restart, a DM with an attachment no longer resumes Agent work when a prior action is still unconfirmed. Check the affected service before repeating the action.
+
 - When reopening beta.5 work, do not continue a personal action whose old receipt is still claimed or whose result is explicitly unknown. Ask the original DM to check the service instead, including for file requests.
 
 ### Security

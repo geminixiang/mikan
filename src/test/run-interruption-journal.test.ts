@@ -918,9 +918,13 @@ test.each([
   expect(reply).toHaveBeenLastCalledWith("finished", expect.any(Function), expect.any(Function));
 });
 
-test.each(["peer-a", "reassigned", "offline"])(
-  "restart after a claimed personal write: only the original peer %s can receive reconciliation",
-  async (peer) => {
+test.each(
+  ["peer-a", "reassigned", "offline"].flatMap((peer) =>
+    [false, true].map((file) => ({ peer, file })),
+  ),
+)(
+  "restart after a claimed personal write: only the original peer $peer can receive reconciliation (file=$file)",
+  async ({ peer, file }) => {
     const initial = boot(),
       issuer = identityFixture();
     const actual = issuer.interaction({
@@ -930,10 +934,18 @@ test.each(["peer-a", "reassigned", "offline"])(
       peer: receipt.privatePeerId,
       occurrence: receipt.occurrenceId,
     });
-    const work = initial.start({
-      ...receipt,
-      encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
-    })!;
+    const work = initial.start(
+      {
+        ...receipt,
+        encodedCause: issuer.identity
+          .persistenceFor(issuer.identity.attestDM(actual))
+          .encodeCause(),
+      },
+      {
+        text: "submitted",
+        attachments: file ? [{ name: "input.csv" }] : [],
+      },
+    )!;
     expect(work.claimMutation(1, "dispatch")).toBe("claimed");
     initial.close();
     const journal = boot(),
@@ -1628,6 +1640,17 @@ test.each(["work-only", "missing"])("%s interruption cannot dispatch personally"
     disk.close();
   }
   expect(boot().recover()).toEqual([]);
+});
+
+test("a fresh step cannot bypass an uncertain effect inherited from another process", () => {
+  const first = boot();
+  const original = first.start(receipt)!;
+  expect(original.claimMutation(1, "original")).toBe("claimed");
+  first.close();
+  const [recovered] = boot().recover();
+  expect(recovered!.claimMutation(2, "rephrased")).toBe("unknown");
+  expect(recovered!.acknowledge(1, "original")).toBe(false);
+  expect(recovered!.hasUnconfirmedDispatch()).toBe(true);
 });
 
 test("crash after external commit but before acknowledgement never resends", () => {

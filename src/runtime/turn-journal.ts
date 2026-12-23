@@ -706,25 +706,19 @@ function mutationClaims(
   { db, transaction, isClosed, current, work }: BoundWorkState,
   fence: number,
 ) {
-  const unresolvedPersonalOperation = fence > 0 && unresolvedBetaOperation(db, work);
+  const pending = () =>
+    !!db
+      .prepare("SELECT 1 FROM effects WHERE work=? AND outcome IN ('claimed','unknown') LIMIT 1")
+      .get(work);
+  const inheritedUncertainty = fence > 0 && (unresolvedBetaOperation(db, work) || pending());
   return {
-    unresolvedPersonalOperation,
     hasUnconfirmedDispatch() {
-      return (
-        current() &&
-        (unresolvedPersonalOperation ||
-          !!db
-            .prepare(
-              "SELECT 1 FROM effects WHERE work=? AND outcome IN ('claimed','unknown') LIMIT 1",
-            )
-            .get(work))
-      );
+      return current() && (inheritedUncertainty || pending());
     },
     claimMutation(step: number, digest: string) {
       if (isClosed() || !Number.isSafeInteger(step) || step < 0 || !digest) return "refused";
       return transaction(() => {
         if (!current()) return "refused";
-        if (unresolvedPersonalOperation) return "unknown";
         const row = db
           .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=0")
           .get(work, step);
@@ -737,6 +731,7 @@ function mutationClaims(
           return "unknown";
         }
         if (
+          inheritedUncertainty ||
           db
             .prepare(
               "SELECT 1 FROM effects WHERE work=? AND digest=? AND outcome IN ('claimed','unknown')",
@@ -756,6 +751,7 @@ function mutationClaims(
     },
     acknowledge(step: number, digest: string) {
       return (
+        !inheritedUncertainty &&
         !isClosed() &&
         transaction(
           () =>

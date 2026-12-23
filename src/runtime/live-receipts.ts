@@ -935,10 +935,7 @@ async function dispatchRegistered({
     work.settle();
     return;
   }
-  if (
-    recovered &&
-    (work.unresolvedPersonalOperation || (work.hasUnconfirmedDispatch() && !work.hasAttachments()))
-  ) {
+  if (recovered && work.hasUnconfirmedDispatch()) {
     if (work.settle(unconfirmedActionNotice)) await outbox.send(work.replyId);
     return;
   }
