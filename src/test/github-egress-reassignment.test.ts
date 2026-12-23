@@ -144,23 +144,40 @@ test.skipIf(!available)(
         expect(turn.context.message.userId).toBe("A");
         const shared = await open(turn.context.message.projection!, id, "A");
         await run("docker", ["network", "disconnect", original.network, original.name]);
-        await run("docker", [
-          "network",
-          "connect",
-          "--ip",
-          previous,
-          original.network,
-          shared.name,
-        ]);
-        expect(await ip(shared.name)).toBe(previous);
-        const next = nextMarker("same-socket");
-        held.stdin.write("again");
-        expect(await next).toBe("same-socket");
-        expect((await exited)[0]).toBe(0);
-        expect(a).toHaveBeenCalledOnce();
-        expect(listen).toHaveBeenCalledTimes(1);
-        expect(ownerFor.mock.calls.map(([p]) => p)).not.toContain(turn.context.message.projection);
-        await expect(get(shared.name)).rejects.toThrow();
+        try {
+          await run("docker", [
+            "network",
+            "connect",
+            "--ip",
+            previous,
+            original.network,
+            shared.name,
+          ]);
+          try {
+            expect(await ip(shared.name)).toBe(previous);
+            const next = nextMarker("same-socket");
+            held.stdin.write("again");
+            expect(await next).toBe("same-socket");
+            expect((await exited)[0]).toBe(0);
+            expect(a).toHaveBeenCalledOnce();
+            expect(listen).toHaveBeenCalledTimes(1);
+            expect(ownerFor.mock.calls.map(([p]) => p)).not.toContain(
+              turn.context.message.projection,
+            );
+            await expect(get(shared.name)).rejects.toThrow();
+          } finally {
+            await run("docker", ["network", "disconnect", original.network, shared.name]);
+          }
+        } finally {
+          await run("docker", [
+            "network",
+            "connect",
+            "--ip",
+            previous,
+            original.network,
+            original.name,
+          ]);
+        }
       },
     );
     await channel.receipt(id, "thread", {
