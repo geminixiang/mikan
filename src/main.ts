@@ -419,9 +419,6 @@ try {
   handleStartupError(error);
 }
 ensureSecureStateDir(stateDir);
-if (!plan.workingDirExplicit) {
-  ensureDirExists(workingDir);
-}
 let globalSettingsFiles: ReturnType<typeof pinGlobalSettings>;
 try {
   assertStateDirOutsideWorkspace(stateDir, workingDir);

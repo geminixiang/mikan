@@ -68,6 +68,12 @@ Other conversations see eligible public workspaces as read-only snapshots taken 
 
 The retired door-policy settings (`sandbox.workspace.doorPolicy`, `layout`, `visibility`, and legacy `sandbox.image.workspaceMount`) are ignored if present and never change the projection. No setting lets an office reach another private office.
 
+### Personal computer preview
+
+`personalComputers` is a global boolean in `~/.mikan/settings.json`. It is off when omitted. Set it to `true` and restart only on a trusted host running both Slack and Telegram. There is no environment override. A per-conversation value is ignored. This opt-in changes who can read, modify and execute files in the same environment.
+
+Send `!computer` in a top-level DM for instructions. Pair only your own accounts. The five-minute window covers both steps. Chats keep separate histories, not separate files. To disable, use `!computer unlink` from the initiating DM before turning the setting off and restarting. Otherwise linked endpoints pause instead of reverting to their old workspaces.
+
 ## Jev
 
 Jev is the decision model behind auto-reply `jev` mode and the `jev` tool. mikan uses the first of these pi-ai built-in Jev models whose provider has a key: `openrouter/~typesafe/jev-latest` (`OPENROUTER_API_KEY`), `typesafe/jev-latest` (`TYPESAFE_API_KEY`), `vercel-ai-gateway/typesafe-ai/jev`, `cloudflare-workers-ai/typesafe/jev`, and `opencode/jev-1.13`. With none, those features fall back to their behavior without Jev.

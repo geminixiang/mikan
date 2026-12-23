@@ -17,7 +17,7 @@ mikan migrate --workspace /srv/acme/mikan/workspace
 mikan migrate --workspace /srv/acme/mikan/workspace --dry-run
 ```
 
-Both commands must succeed, and the dry run must report `No pending migrations.` Check both paths again before starting 2.0. Fresh 2.0 onboarding writes the same installation ID to state and workspace; upgraded installs lack this pairing check. A successful check on a different pair does not count.
+Both commands must succeed, and the dry run must report `No pending migrations.` Check both paths again before starting 2.0. Fresh 2.0 onboarding writes the same installation ID to state and workspace. A migrated 1.8 state has no installation ID, so it must use an existing, unmarked workspace. A missing workspace, a 2.0 workspace paired with 1.8 state, or a replaced workspace directory stops startup. Two unmarked legacy directories cannot be distinguished by this check. Verify the original paths and files before starting. Do not delete a baseline marker or create an empty directory to bypass a refusal.
 
 Remove group and other write permission from the state directory, the workspace root, and every parent of either path that the daemon user owns. Substitute the actual paths; repeat the second command for each such parent. Do not run this recursively. Startup errors name the offending path. A writable ancestor without the sticky bit, including a root-owned ancestor, can also block startup; use a trusted path rather than changing unrelated system directories.
 

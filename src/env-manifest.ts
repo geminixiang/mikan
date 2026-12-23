@@ -644,14 +644,12 @@ export function assertStateMigrated(stateDir: string, workspaceDir: string): Sta
     if (!record || RELEASED_MIGRATION_IDS.some((id) => !record.ids.has(id))) {
       throw new Error(`State at ${stateDir} is not migrated: ${UNMIGRATED_STATE_MESSAGE}`);
     }
-    if (record.installation !== undefined) {
-      const workspace = pinDir(workspaceDir);
-      pinned.push(workspace);
-      if (workspaceInstallation(workspace) !== record.installation) {
-        throw new Error(
-          `Workspace ${workspaceDir} does not belong to the installation at ${stateDir}: start mikan with the workspace onboarding created`,
-        );
-      }
+    const workspace = pinDir(workspaceDir);
+    pinned.push(workspace);
+    if (workspaceInstallation(workspace) !== record.installation) {
+      throw new Error(
+        `Workspace ${workspaceDir} does not belong to the installation at ${stateDir}: use the original state and workspace pair`,
+      );
     }
     return Object.freeze({
       assertUnchanged: () => {

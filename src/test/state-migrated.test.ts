@@ -183,6 +183,29 @@ describe("a state and workspace pair must belong to one installation", () => {
     expect(() => admit({ ...install, workspace: elsewhere })).toThrow(/does not belong/);
   });
 
+  test("a migrated 1.8 state cannot adopt another installation's marked workspace", () => {
+    const legacy = legacyInstall();
+    const fresh = freshInstall();
+    expect(() => admit({ ...legacy, workspace: fresh.workspace })).toThrow(/does not belong/);
+    expect(() => admit(legacy)).not.toThrow();
+    expect(() => admit(fresh)).not.toThrow();
+  });
+
+  test("a missing legacy workspace cannot silently become an empty replacement", () => {
+    const install = legacyInstall();
+    rmSync(install.workspace, { recursive: true });
+    expect(() => admit(install)).toThrow(/directory/);
+    expect(existsSync(install.workspace)).toBe(false);
+  });
+
+  test("a legacy workspace swapped after admission stops intake", () => {
+    const install = legacyInstall();
+    const fence = admit(install);
+    renameSync(install.workspace, install.workspace + "-old");
+    mkdirSync(install.workspace, { mode: 0o700 });
+    expect(() => fence.assertUnchanged()).toThrow(/replaced/);
+  });
+
   test("a fresh baseline paired with a legacy workspace is refused", () => {
     const install = freshInstall();
     const legacyWorkspace = join(tempRoot(), "workspace");
