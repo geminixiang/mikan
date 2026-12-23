@@ -53,6 +53,7 @@ import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
   findUnusedSettings,
   loadGithubPolicy,
+  personalComputersEnabled,
   loadGlobalSettings,
   MissingGlobalSettingsError,
 } from "./settings/index.js";
@@ -650,7 +651,7 @@ function buildPlatformToolPackFactories(platform: PlatformName): PlatformToolPac
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
-const personalComputers = readEnv("PERSONAL_COMPUTERS") === "1" ? true : undefined;
+const personalComputers = personalComputersEnabled(settingsStore) || undefined;
 const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
 const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];

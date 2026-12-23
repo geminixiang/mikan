@@ -57,6 +57,7 @@ import type { SlackAutoReplyMode } from "./types.js";
 const STORED_AUTO_REPLY_MODES: Exclude<SlackAutoReplyMode, "off">[] = ["on", "jev"];
 
 const SettingsFileSchema = Type.Object({
+  personalComputers: Type.Optional(Type.Boolean()),
   llm: Type.Optional(
     Type.Object({
       provider: Type.Optional(Type.String()),
@@ -197,6 +198,7 @@ function unusedSettingsKeys(file: SettingsFile, scope: "global" | "conversation"
   }
   const used = Value.Clean(SettingsFileSchema, structuredClone(settings));
   if (scope === "global" && isRecord(used) && isRecord(used.slack)) delete used.slack.autoReply;
+  if (scope === "conversation" && isRecord(used)) delete used.personalComputers;
   return unusedKeys(settings, used, "");
 }
 
@@ -267,6 +269,10 @@ function loadRawGlobalSettings(file: SettingsFile): Partial<AgentConfig> {
 
 export function loadGlobalSettings(store: SettingsStore): AgentConfig {
   return toAgentConfig(loadRawGlobalSettings(globalFile(store)));
+}
+
+export function personalComputersEnabled(store: SettingsStore): boolean {
+  return requireGlobalSettings(globalFile(store)).personalComputers === true;
 }
 
 export function loadGithubPolicy(store: SettingsStore) {
@@ -346,6 +352,7 @@ function hasDefinedValue(values: Record<string, unknown> | undefined): boolean {
 
 function compactSettingsConfig(config: SettingsFileConfig): SettingsFileConfig {
   return {
+    personalComputers: config.personalComputers,
     llm: hasDefinedValue(config.llm) ? config.llm : undefined,
     sandbox: hasDefinedValue(config.sandbox) ? config.sandbox : undefined,
     slack: hasDefinedValue(config.slack) ? config.slack : undefined,

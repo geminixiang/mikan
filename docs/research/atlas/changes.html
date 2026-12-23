@@ -170,7 +170,9 @@
     <details>
       <summary>怎麼開啟？只連結自己控制的帳號</summary>
       <p>
-        在同一台 Mikan 主機設定 <code>MIKAN_PERSONAL_COMPUTERS=1</code> 並重新啟動。在第一端私訊輸入
+        在主機既有的全域 <code>settings.json</code> 最外層加入
+        <code>"personalComputers": true</code
+        >，保留其他欄位並重新啟動。預設關閉，單一對話不能開啟。在第一端私訊輸入
         <code>!computer link</code>，核對身分後把 join 那一行貼到另一端私訊，再把 confirm
         那一行貼回原端。限五分鐘，請不要使用別人給的連結碼。
       </p>

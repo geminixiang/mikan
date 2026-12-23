@@ -74,7 +74,7 @@ For routing, mounts, vault behavior, and managed container details, see [src/con
 
 ## Personal computer linking (experimental, off by default)
 
-For a trusted private deployment with both Slack and Telegram on the **same Mikan host**, set `MIKAN_PERSONAL_COMPUTERS=1` and restart. No cloud identity provider or extra service is required. Use top-level DMs, not threads, group chats, or Telegram topics. These are plain text messages, not Slack slash commands.
+For a trusted private deployment with both Slack and Telegram on the **same Mikan host**, add `"personalComputers": true` at the top level of the existing global `settings.json` in the state directory and restart. Omit the key or set it to `false` to keep the feature off. Conversation settings cannot enable it. No cloud identity provider or extra service is required. Use top-level DMs, not threads, group chats, or Telegram topics. These are plain text messages, not Slack slash commands.
 
 1. In the DM you want to own the computer, send `!computer link`.
 2. Check that the returned `!computer join …` line identifies your own platform, installation and user. Copy the whole line into your other DM.
