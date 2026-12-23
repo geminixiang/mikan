@@ -533,6 +533,18 @@ function boundReply(
     },
   };
 }
+function unresolvedBetaOperation(db: DatabaseSync, work: string) {
+  const hasTable = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+  return !!(
+    (hasTable.get("personal_effects") &&
+      db
+        .prepare("SELECT 1 FROM personal_effects WHERE work=? AND state='claimed' LIMIT 1")
+        .get(work)) ||
+    (hasTable.get("personal_failures") &&
+      db.prepare("SELECT 1 FROM personal_failures WHERE work=? AND reason='unknown'").get(work))
+  );
+}
+
 function bindTurn(
   context: JournalContext &
     Pick<JournalOperations, "file"> &
@@ -627,7 +639,7 @@ function bindTurn(
       },
       ...boundReply(context, anchor, replyId, current, fence),
       ...registrations({ db, work, current, isClosed, transaction }, schedules, record),
-      ...mutationClaims({ db, transaction, isClosed, current, work }),
+      ...mutationClaims({ db, transaction, isClosed, current, work }, fence),
     });
   };
 }
@@ -690,28 +702,29 @@ function registrations(
     },
   };
 }
-function mutationClaims({
-  db,
-  transaction,
-  isClosed,
-  current,
-  work,
-}: Pick<JournalContext, "db" | "transaction" | "isClosed"> & { current(): boolean; work: string }) {
+function mutationClaims(
+  { db, transaction, isClosed, current, work }: BoundWorkState,
+  fence: number,
+) {
+  const unresolvedPersonalOperation = fence > 0 && unresolvedBetaOperation(db, work);
   return {
+    unresolvedPersonalOperation,
     hasUnconfirmedDispatch() {
       return (
         current() &&
-        !!db
-          .prepare(
-            "SELECT 1 FROM effects WHERE work=? AND outcome IN ('claimed','unknown') LIMIT 1",
-          )
-          .get(work)
+        (unresolvedPersonalOperation ||
+          !!db
+            .prepare(
+              "SELECT 1 FROM effects WHERE work=? AND outcome IN ('claimed','unknown') LIMIT 1",
+            )
+            .get(work))
       );
     },
     claimMutation(step: number, digest: string) {
       if (isClosed() || !Number.isSafeInteger(step) || step < 0 || !digest) return "refused";
       return transaction(() => {
         if (!current()) return "refused";
+        if (unresolvedPersonalOperation) return "unknown";
         const row = db
           .prepare("SELECT digest,outcome FROM effects WHERE work=? AND step=? AND ordinal=0")
           .get(work, step);

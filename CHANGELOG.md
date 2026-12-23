@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- When reopening beta.5 work, do not continue a personal action whose old receipt is still claimed or whose result is explicitly unknown. Ask the original DM to check the service instead, including for file requests.
+
 ### Security
 
 - Recheck the original personal computer binding before sending queued DM text, multipart continuations and attachments. Relinking the same person no longer authorizes pending results from an old binding.
