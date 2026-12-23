@@ -1,3 +1,6 @@
+export type DeliveryAuthority = (
+  target: Partial<Record<"platform" | "installation" | "office" | "occurrence" | "peer", unknown>>,
+) => boolean;
 export interface FileTarget {
   platform: string;
   installation: string;

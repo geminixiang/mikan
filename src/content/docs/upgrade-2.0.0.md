@@ -26,7 +26,7 @@ chmod go-w -- "$HOME/.mikan" /srv/acme/mikan/workspace
 chmod go-w -- /srv/acme/mikan
 ```
 
-**Do not run `mikan migrate` on 2.0.** On an upgraded install that passes state admission, `migrate` is parsed as the workspace argument. It can start the daemon using `./migrate` as the workspace instead of running any migration.
+**Do not run `mikan migrate` on 2.0.** Current builds reject the retired command. Earlier 2.0 betas may start a daemon in `./migrate` instead. If that is the intended workspace, use the explicit path `mikan ./migrate`.
 
 ## 1. Drain work
 

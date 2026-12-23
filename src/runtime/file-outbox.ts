@@ -26,6 +26,7 @@ interface FileEffect {
   task: number;
 }
 interface Retirement {
+  authorized?(target: FileTarget): boolean;
   order: ReturnType<typeof deliveryOrder>;
   admissions(): Iterable<{ work: string; target: FileTarget }>;
   notice(id: string, target: FileTarget): void;
@@ -175,11 +176,14 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
       throw new LegacyFileReconciliation();
   };
 }
-export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?: Retirement) {
+function initializeFileOutbox(db: DatabaseSync) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS file_replies(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,target TEXT NOT NULL,filename TEXT NOT NULL,title TEXT,content BLOB,digest TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','unknown','acknowledged')));
      CREATE INDEX IF NOT EXISTS pending_file_replies ON file_replies(platform,installation) WHERE status='pending';`,
   );
+}
+export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?: Retirement) {
+  initializeFileOutbox(db);
   const order = retirement?.order ?? deliveryOrder();
   const guardReplay = openFileRetirement(db, retirement);
   const routes = new Map<string, FileTransport>();
@@ -190,8 +194,11 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
     if (row.status === "acknowledged") return;
     if (row.status === "unknown") throw Error("Upload outcome unknown; not retrying");
     const route = routes.get(routeKey(String(row.platform), String(row.installation)));
-    const upload = await route?.locateFile?.(JSON.parse(String(row.target))).catch(() => undefined);
+    const target: FileTarget = Object.freeze(JSON.parse(String(row.target)));
+    const upload = await route?.locateFile?.(target).catch(() => undefined);
     if (!upload || closed()) throw Error("File delivery pending: destination unavailable");
+    if (retirement?.authorized?.(target) === false)
+      throw Error("File delivery authorization revoked");
     if (
       !db
         .prepare(
@@ -235,6 +242,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
           const id = String(row.id);
           try {
             const target: FileTarget = JSON.parse(String(row.target));
+            if (retirement?.authorized?.(target) === false) return;
             const key = "file:" + id;
             if (!order.has(key)) await order.run(key, target, () => send(id));
           } catch {

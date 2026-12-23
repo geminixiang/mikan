@@ -12,7 +12,7 @@ type Reply = (text: string, confirm?: Confirm, refused?: () => void) => Promise<
 import { replyText } from "./recovery-notices.js";
 import { deliveryOrder } from "./delivery-order.js";
 import { fileOutbox } from "./file-outbox.js";
-import type { FileTarget, FileTransport } from "./types.js";
+import type { FileTarget, FileTransport, DeliveryAuthority } from "./types.js";
 interface DestinationLookup extends FileTransport {
   retired?(): boolean;
   deliverSharedFailure?(
@@ -237,6 +237,7 @@ interface StoredReplyOptions {
   db: DatabaseSync;
   live?: Reply;
   closed(): boolean;
+  authorized(): boolean;
 }
 async function closePreviewStream(
   { db, id, closed, native }: StoredReplyOptions,
@@ -297,7 +298,7 @@ async function resolveStoredReply(options: ReplyPresentation) {
     const edit = dest.editPreview;
     return async (text: string, confirm?: Confirm) => {
       if (preview) await closePreviewStream(options, dest.stream, preview);
-      if (closed()) return;
+      if (closed() || !options.authorized()) return;
       const parts = db
         .prepare(
           "SELECT part,text,intent,message,version,suggestions FROM private_reply_parts WHERE reply=? ORDER BY part",
@@ -322,7 +323,7 @@ async function resolveStoredReply(options: ReplyPresentation) {
           continue;
         }
         const next = await native.locate(office, thread, occurrence);
-        if (closed()) return;
+        if (closed() || !options.authorized()) return;
         if (next?.peer !== peer || !next) throw Error("Unavailable continuation destination");
         let message = typeof part.message === "string" ? part.message : undefined;
         if (!message) {
@@ -348,7 +349,7 @@ async function resolveStoredReply(options: ReplyPresentation) {
         firstMessage ??= message;
         if (buttons.length && part.part === parts.at(-1)?.part) {
           const bound = await native.locate(office, thread, occurrence);
-          if (closed()) return;
+          if (closed() || !options.authorized()) return;
           if (!bound?.editPreview || bound.peer !== peer) throw Error("Unavailable button target");
           await bound.editPreview(message, String(part.text), buttons);
         }
@@ -392,7 +393,7 @@ function reportUnconfirmedDeliveries(db: DatabaseSync) {
 }
 async function deliverStoredReply(options: StoredReplyOptions, transaction: Transaction) {
   const { closed, row, db, id } = options;
-  if (closed() || typeof row.text !== "string") return;
+  if (closed() || !options.authorized() || typeof row.text !== "string") return;
   const attempt = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id);
   if (attempt && typeof attempt.message !== "string") return;
   const preview = typeof attempt?.message === "string" ? attempt.message : undefined;
@@ -411,7 +412,7 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
     !publicStart &&
     (row.platform === "slack" || row.platform === "telegram");
   const reply = await resolveStoredReply({ ...options, preview, planned: !!planned, publicStart });
-  if (closed() || !reply) return;
+  if (closed() || !options.authorized() || !reply) return;
   const text = replyText(db, id, row.text);
   const claim = privateText || reconciliation;
   if (
@@ -427,7 +428,7 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
     }
     if (privateText && (receipt.status !== "confirmed" || closed()))
       return logWarning(unknownDelivery);
-    if (!closed())
+    if (!closed() && options.authorized())
       transaction(() => {
         acknowledgeReply(db, id, receipt.status === "confirmed" ? receipt.message : undefined);
         if (claim) db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
@@ -437,22 +438,27 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
     logWarning(unknownDelivery);
   }
 }
-export function openReplyOutbox(
-  db: DatabaseSync,
-  transaction: Transaction,
-  admissions: () => Iterable<{ work: string; target: FileTarget }>,
-) {
+function initializeReplyOutbox(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS replies${replyColumns};
     CREATE TABLE IF NOT EXISTS private_streams(work TEXT PRIMARY KEY,phase TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS private_reply_parts(reply TEXT NOT NULL,part INTEGER NOT NULL,version INTEGER NOT NULL,text TEXT NOT NULL,suggestions TEXT NOT NULL,intent INTEGER NOT NULL DEFAULT 0,message TEXT,PRIMARY KEY(reply,part));
     CREATE TABLE IF NOT EXISTS private_previews(work TEXT PRIMARY KEY, message TEXT, reply TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS legacy_notice_attempts(id TEXT PRIMARY KEY)`);
   reportUnconfirmedDeliveries(db);
+}
+export function openReplyOutbox(
+  db: DatabaseSync,
+  transaction: Transaction,
+  admissions: () => Iterable<{ work: string; target: FileTarget }>,
+  authorized: DeliveryAuthority = () => true,
+) {
+  initializeReplyOutbox(db);
   let closed = false;
   const order = deliveryOrder();
   const files = fileOutbox(db, () => closed, {
     order,
     admissions,
+    authorized,
     notice(id, target) {
       if (target.occurrence === null) throw Error("Missing original occurrence");
       enqueueReply(
@@ -497,7 +503,16 @@ export function openReplyOutbox(
         if (closed) return;
         const row = db.prepare(`SELECT * FROM replies WHERE id=? AND ${unattempted}`).get(id);
         if (!row) return;
-        const options = { native, id, row, retryLater, db, live, closed: () => closed };
+        const options = {
+          native,
+          id,
+          row,
+          retryLater,
+          db,
+          live,
+          closed: () => closed,
+          authorized: () => authorized(row),
+        };
         await order
           .run(id, row, () => deliverStoredReply(options, transaction))
           .catch(() => {

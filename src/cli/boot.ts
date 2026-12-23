@@ -32,6 +32,7 @@ function bootCommand() {
 }
 
 export function resolveBoot(args: string[] = process.argv.slice(2)): BootPlan {
+  if (args[0] === "migrate") retiredMigration();
   const routed = subcommandPlan(args);
   if (routed) return routed;
 
@@ -40,6 +41,7 @@ export function resolveBoot(args: string[] = process.argv.slice(2)): BootPlan {
   const options = command.opts<BootOptions & { V?: boolean }>();
   const onboardFirst = args[0] === "onboard";
   const workingDirArg = (onboardFirst ? command.args.slice(1) : command.args).at(-1);
+  if (!onboardFirst && command.args[0] === "migrate") retiredMigration();
   const sandboxArg = options.sandbox;
   const stateDir = stateDirPath();
   return {
@@ -50,6 +52,12 @@ export function resolveBoot(args: string[] = process.argv.slice(2)): BootPlan {
     workingDirExplicit: workingDirArg !== undefined,
     sandbox: parseSandboxArg(sandboxArg ?? PUBLISHED_SANDBOX_SPEC),
   };
+}
+
+function retiredMigration(): never {
+  throw Error(
+    "mikan migrate was removed in 2.0. Finish migrations with the 1.8.x binary before upgrading. To open a directory named migrate, use ./migrate.",
+  );
 }
 
 function subcommandPlan(args: string[]): BootPlan | undefined {

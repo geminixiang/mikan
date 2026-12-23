@@ -1,6 +1,6 @@
 import { accountSchema, computerBinding, computerCommand } from "./account-links.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
-import type { PrivateReply } from "./types.js";
+import type { PrivateReply, DeliveryAuthority } from "./types.js";
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { registeredFileDestination } from "./conversation-runtime.js";
 import { incompleteAttachmentNotice } from "./turn-start-error.js";
@@ -147,6 +147,34 @@ interface JournalBindings {
   connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles;
   publicFileReceipt?: (message: object) => object | undefined;
 }
+function* journalAdmissions(db: DatabaseSync) {
+  for (const row of db
+    .prepare(
+      "SELECT r.work,r.original FROM receipts r JOIN turns t ON r.work=t.work AND r.original=t.anchor",
+    )
+    .iterate()) {
+    const anchor = parseAnchor(row.original);
+    if (anchor && row.work === anchor.workId)
+      yield {
+        work: anchor.workId,
+        target: { ...replyDestination(db, anchor), kind: "direct" as const },
+      };
+  }
+}
+function deliveryAuthority(db: DatabaseSync): DeliveryAuthority {
+  const source = db.prepare("SELECT original FROM receipts WHERE occurrence=?");
+  return (target) => {
+    const row = source.get(
+      JSON.stringify([target.platform, target.installation, target.office, target.occurrence]),
+    );
+    if (!row) return true;
+    const anchor = parseAnchor(row.original);
+    if (!anchor) return false;
+    return (
+      !anchor.computerLink || (anchor.privatePeerId === target.peer && stillLinked(db, anchor))
+    );
+  };
+}
 export function startTurnJournal<H>(
   path: string,
   connectOffice: ConnectOffice,
@@ -192,20 +220,7 @@ export function startTurnJournal<H>(
   const schedules = connectSchedules?.((record) => records.get(record)?.());
   let outbox: ReturnType<typeof openReplyOutbox>;
   try {
-    outbox = openReplyOutbox(db, transaction, function* () {
-      for (const row of db
-        .prepare(
-          "SELECT r.work,r.original FROM receipts r JOIN turns t ON r.work=t.work AND r.original=t.anchor",
-        )
-        .iterate()) {
-        const anchor = parseAnchor(row.original);
-        if (anchor && row.work === anchor.workId)
-          yield {
-            work: anchor.workId,
-            target: { ...replyDestination(db, anchor), kind: "direct" as const },
-          };
-      }
-    });
+    outbox = openReplyOutbox(db, transaction, () => journalAdmissions(db), deliveryAuthority(db));
   } catch (error) {
     db.close();
     lease.close();

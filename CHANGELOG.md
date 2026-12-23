@@ -11,6 +11,14 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Security
+
+- Recheck the original personal computer binding before sending queued DM text, multipart continuations and attachments. Relinking the same person no longer authorizes pending results from an old binding.
+
+### Changed
+
+- Reject the retired `mikan migrate` command instead of starting a daemon in the wrong directory. Use `./migrate` for a literal workspace name.
+
 - In the 2.0 beta, unlink a service in your DM with `/pi-login forget <service>` on Slack or `/login forget <service>` on Discord and Telegram. Mikan revokes its access, not the account connection in your team’s OpenConnector. Ask the operator if you want that connection removed too.
 
 ## [2.0.0-beta.5]

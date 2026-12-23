@@ -30,7 +30,7 @@ const telegram = {
   user: "123",
   peer: "123",
 } as const;
-function fixture() {
+function fixture(planPrivateReply?: (platform: string, text: string) => string[]) {
   const root = mkdtempSync(join(homedir(), ".mikan-account-"));
   const workspace = createWorkspace({ root: join(root, "work"), stateDir: join(root, "state") });
   const issuer = identityFixture();
@@ -38,6 +38,9 @@ function fixture() {
     startTurnJournal(
       join(root, "journal.sqlite"),
       storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
+      undefined,
+      undefined,
+      { planPrivateReply },
     );
   let journal = boot();
   let enabled: true | undefined = true;
@@ -168,12 +171,16 @@ test("revocation blocks queued and recovered work even if the same endpoints rec
 test("an expired invitation or confirmation cannot link, and a replay cannot rotate a request", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(1700000000000);
   const f = fixture();
+  expect(await f.message(slack, "!computer")).toContain("5-minute");
   const event = { ...slack, occurrence: "one" };
   const offer = await f.message(event, "/computer link");
   expect(await f.message(event, "/computer link")).toBe("Computer request refused.");
   now.mockReturnValue(1700000300000);
   expect(await f.message(telegram, String(offer))).toBe("Computer request refused.");
-  const confirm = await f.link();
+  const fresh = await f.message(slack, "!computer link");
+  now.mockReturnValue(1700000599999);
+  const confirm = String(await f.message(telegram, String(fresh)));
+  expect(confirm).toMatch(/^!computer confirm /);
   now.mockReturnValue(1700000600000);
   expect(await f.message(slack, confirm)).toBe("Computer request refused.");
   expect(f.queued).toHaveLength(0);
@@ -440,4 +447,113 @@ test("a failed batch never starts the agent or publishes the first successful do
   ]);
   expect(readdirSync(f.plans[0]!.mounts[0]!.source)).toEqual([]);
   expect(f.queued).toHaveLength(0);
+});
+
+test.each(["file", "reply"] as const)(
+  "unlink while resolving a %s cannot send the old result after relinking or restart",
+  async (kind) => {
+    const f = fixture();
+    expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+    await f.message(telegram, "old work");
+    const journal = f.restart();
+    const [work] = journal.recover();
+    if (!work) throw Error("missing work");
+    const received: string[] = [];
+    let revoked = false;
+    async function revoke() {
+      if (revoked) return;
+      revoked = true;
+      expect(await f.message(telegram, "!computer unlink")).toBe("Computer link cancelled.");
+      expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+    }
+    const destination = {
+      platform: "telegram",
+      installation: "bot",
+      locate: async () => {
+        await revoke();
+        return {
+          peer: "123",
+          reply: async (
+            text: string,
+            confirm?: (ref: { channel: string; message: string }) => void,
+          ) => {
+            received.push(text);
+            confirm?.({ channel: "123", message: "m1" });
+          },
+        };
+      },
+      locateFile: async () => {
+        await revoke();
+        return async (bytes: Uint8Array) => {
+          received.push(Buffer.from(bytes).toString());
+        };
+      },
+    };
+    const route = journal.connectOutbox(destination);
+    if (kind === "file") {
+      const result = await Promise.allSettled([
+        work.attachBytes(Buffer.from("old"), "old.txt", undefined, 1),
+      ]);
+      expect(received).toEqual([]);
+      expect(result[0]?.status).toBe("rejected");
+    } else {
+      expect(work.settle("old")).toBe(true);
+      await route.send(work.replyId);
+    }
+    expect(revoked).toBe(true);
+    expect(received).toEqual([]);
+    await f.message(telegram, "new work");
+    const next = f.restart();
+    const live = next.connectOutbox(destination);
+    await live.retry();
+    expect(received).toEqual([]);
+    const [fresh] = next.recover();
+    if (!fresh) throw Error("missing fresh work");
+    if (kind === "file") await fresh.attachBytes(Buffer.from("new"), "new.txt", undefined, 1);
+    else {
+      expect(fresh.settle("new")).toBe(true);
+      await live.send(fresh.replyId);
+    }
+    await live.retry();
+    expect(received).toEqual(["new"]);
+  },
+);
+
+test("unlink after part one keeps its acknowledgement but blocks remaining parts across restart", async () => {
+  const f = fixture((_, text) => text.split("|"));
+  await f.message(slack, await f.link());
+  await f.message(telegram, "split");
+  const journal = f.restart();
+  const [work] = journal.recover();
+  if (!work) throw Error("missing work");
+  const delivered: string[] = [];
+  let lookups = 0;
+  const destination = {
+    platform: "telegram",
+    installation: "bot",
+    locate: async () => {
+      if (++lookups === 3) {
+        await f.message(telegram, "!computer unlink");
+        await f.message(slack, await f.link());
+      }
+      return {
+        peer: "123",
+        reply: async (
+          text: string,
+          confirm?: (ref: { channel: string; message: string }) => void,
+        ) => {
+          delivered.push(text);
+          confirm?.({ channel: "123", message: "m1" });
+        },
+      };
+    },
+  };
+  const route = journal.connectOutbox(destination);
+  expect(work.settle("one|two")).toBe(true);
+  await route.send(work.replyId);
+  expect(lookups).toBe(3);
+  expect(delivered).toEqual(["one"]);
+  await f.restart().connectOutbox(destination).retry();
+  expect(delivered).toEqual(["one"]);
+  expect(lookups).toBe(3);
 });

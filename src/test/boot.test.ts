@@ -100,10 +100,16 @@ describe("resolveBoot", () => {
     expect(() => resolveBoot(["--worker-token"])).toThrow(/unknown option '--worker-token'/);
   });
 
-  test("2.0 has no migrate subcommand: the word is an ordinary working directory", () => {
-    const plan = resolveBoot(["migrate"]);
-    expect(plan.mode).toBe("run");
-    expect(plan.workingDir).toBe(resolve("migrate"));
+  test.each([
+    [["migrate"]],
+    [["migrate", "--workspace", "/tmp/example"]],
+    [["--env-file", "example.env", "migrate"]],
+  ])("retired migrate invocation cannot launch a daemon: %j", (args) => {
+    expect(() => resolveBoot(args)).toThrow(/mikan migrate.*1\.8/);
+  });
+  test("an explicit path can still select a workspace named migrate", () => {
+    expect(resolveBoot(["./migrate"]).workingDir).toBe(resolve("migrate"));
+    expect(resolveBoot(["--env-file", "migrate"]).workingDirExplicit).toBe(false);
   });
 
   test("env subcommand selects env mode", () => {

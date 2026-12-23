@@ -186,7 +186,7 @@
       <button aria-pressed="true" data-k="all">全部</button
       ><button aria-pressed="false" data-k="work">接續工作</button
       ><button aria-pressed="false" data-k="privacy">隱私與權限</button
-      ><button aria-pressed="false" data-k="link">綁定與解除</button>
+      ><button aria-pressed="false" data-k="link">綁定與管理</button>
     </nav>
     <section id="rows"></section>
     <details>
@@ -207,6 +207,22 @@
   </main>
   <script>
     const data = [
+      [
+        "privacy",
+        "解除後又綁回同一個人，之前沒送出的結果還會送嗎？",
+        "查詢收件端時解除再重綁，只檢查是否為同一人，可能把舊訊息或附件送出去。",
+        "每次送出前再核對原本的綁定。舊工作不能沿用新授權，重啟後也不補送。",
+        "本機競態測試通過",
+        "分段回覆若已送出第一段，只能擋住剩下的段落，不能撤回已送出的內容。",
+      ],
+      [
+        "link",
+        "升級後誤打 mikan migrate 呢？",
+        "舊命令可能被當成目錄名，意外在 ./migrate 啟動服務。",
+        "2.0 拒絕舊指令，提示要用 1.8.x 完成遷移。明確指定 ./migrate 仍是合法路徑。",
+        "啟動參數測試通過",
+        "這個保護不代表已完成整套升級與回滾演練。",
+      ],
       [
         "privacy",
         "解除再綁定，Agent 會記得上次私訊嗎？",

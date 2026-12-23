@@ -55,6 +55,7 @@ export function computerBinding(db: DatabaseSync, actor: Endpoint) {
     throw Error("Invalid computer binding");
   return { binding: row.binding, id: row.computer };
 }
+const pairingWindowMinutes = 5;
 const refused = "Computer request refused.";
 function attach(db: DatabaseSync, key: string, account: string) {
   db.prepare("INSERT INTO personal_endpoints VALUES(?,?,?)").run(key, account, randomUUID());
@@ -109,7 +110,7 @@ export function computerCommand(
   db.prepare("DELETE FROM personal_offers WHERE expires<=?").run(now);
   const current = lookup(db, key);
   if (text === "/computer")
-    return "Only link your own accounts. !computer link starts a five-minute pairing. Copy the join line to your other private chat, then copy the confirm line back here. Check both account IDs: both chats will be able to read, change and run files on one computer. Never paste a code sent by someone else. Use !computer status or !computer unlink.";
+    return `Only link your own accounts. !computer link starts a ${pairingWindowMinutes}-minute pairing. Copy the join line to your other private chat, then copy the confirm line back here. Check both account IDs: both chats will be able to read, change and run files on one computer. Never paste a code sent by someone else. Use !computer status or !computer unlink.`;
   if (text === "/computer status")
     return current ? "Linked to a personal computer." : "Not linked.";
   if (text === "/computer unlink") {
@@ -133,7 +134,7 @@ export function computerCommand(
     db.prepare("INSERT INTO personal_offers VALUES(?,NULL,?,?)").run(
       key,
       digest(code),
-      now + 300000,
+      now + pairingWindowMinutes * 60_000,
     );
     return `!computer join ${code} ${label(key)}`;
   }
