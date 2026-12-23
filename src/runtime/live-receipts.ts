@@ -673,11 +673,20 @@ type LiveDelivery = NonNullable<
 >;
 async function admitDmInput(
   journal: Journal,
-  anchor: Parameters<Journal["start"]>[0],
+  receipt: Parameters<Journal["start"]>[0],
   delivery: LiveDelivery,
   outbox: ConnectedOutbox,
+  enabled: boolean | undefined,
 ) {
   const { text, materialize, reply, hasAttachments } = delivery;
+  const personal = enabled && (receipt.platform === "slack" || receipt.platform === "telegram");
+  if (personal && /^\/computer(?:\s|$)/i.test(text.trim())) {
+    if (!hasAttachments && delivery.thread === null)
+      await reply(journal.computerCommand(receipt, text.trim()));
+    return;
+  }
+  const computerLink = personal ? journal.computerLink(receipt) : undefined;
+  const anchor = computerLink ? { ...receipt, computerLink } : receipt;
   const staged = hasAttachments ? journal.start(anchor, { text, attachments: null }) : undefined;
   if (hasAttachments && !staged) return;
   let attachments: ReceiptInput["attachments"] | undefined;
@@ -780,7 +789,8 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
         replyThreadId: thread,
         encodedCause: persistenceFor(cause).encodeCause(),
       };
-      const batch = await admitDmInput(journal, anchor, delivery, outbox);
+      const enabled = options.personalComputers && receipt.origin === "own_message";
+      const batch = await admitDmInput(journal, anchor, delivery, outbox, enabled);
       if (!batch) return;
       enqueueReceipt({
         ...admission,

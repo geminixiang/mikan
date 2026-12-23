@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Mikan｜改動前後</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #faf8f1;
+      color: #202e2c;
+      font:
+        16px/1.65 "PingFang TC",
+        "Noto Sans TC",
+        sans-serif;
+    }
+    main {
+      max-width: 1020px;
+      margin: auto;
+      padding: clamp(18px, 5vw, 54px);
+    }
+    header,
+    nav,
+    .meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    header {
+      border-bottom: 2px solid;
+      padding-bottom: 14px;
+    }
+    b {
+      font-weight: 650;
+    }
+    .brand {
+      font: italic bold 26px Georgia;
+      color: #a53b11;
+    }
+    .brand:before {
+      content: "";
+      display: inline-block;
+      width: 18px;
+      height: 16px;
+      background: #e6732f;
+      border-radius: 50%;
+      box-shadow: 5px -8px 0 -5px #436a55;
+      margin-right: 9px;
+    }
+    small,
+    label,
+    .meta,
+    footer {
+      font:
+        12px/1.6 ui-monospace,
+        monospace;
+      letter-spacing: 0.035em;
+    }
+    h1 {
+      font:
+        700 clamp(27px, 5vw, 45px)/1.3 "Songti TC",
+        serif;
+      margin: 34px 0 14px;
+    }
+    p {
+      margin: 8px 0 15px;
+    }
+    aside {
+      border-left: 3px solid #c85c25;
+      padding: 6px 12px;
+      background: #f7ebda;
+      font-size: 14px;
+    }
+    nav {
+      justify-content: flex-start;
+      margin: 26px 0 4px;
+      gap: 6px;
+    }
+    button {
+      background: none;
+      color: inherit;
+      padding: 7px 13px;
+      border: 1px solid #9ea59c;
+      border-radius: 99px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 14px;
+    }
+    button[aria-pressed="true"] {
+      color: white;
+      background: #213e36;
+    }
+    article {
+      border-bottom: 1px solid #c4c7bc;
+      padding: 24px 0;
+    }
+    .meta {
+      color: #50625a;
+    }
+    h2 {
+      font-size: 21px;
+      margin: 6px 0 13px;
+      line-height: 1.4;
+    }
+    .cols {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .cols div {
+      padding: 15px 18px;
+      background: #eeece4;
+    }
+    .cols div + div {
+      background: #e1eee4;
+      color: #173f31;
+    }
+    label {
+      font-weight: bold;
+      display: block;
+      margin-bottom: 5px;
+    }
+    .note {
+      font-size: 14px;
+      color: #526259;
+      margin: 10px 0 0;
+    }
+    summary {
+      cursor: pointer;
+    }
+    details,
+    footer {
+      padding: 18px 0;
+    }
+    footer {
+      color: #53625b;
+    }
+    code {
+      overflow-wrap: anywhere;
+    }
+    article[hidden] {
+      display: none;
+    }
+    @media (max-width: 590px) {
+      .cols {
+        grid-template-columns: 1fr;
+        gap: 4px;
+      }
+      .cols div {
+        padding: 12px 14px;
+      }
+      h2 {
+        font-size: 19px;
+      }
+    }
+  </style>
+  <main>
+    <header><span class="brand">mikan</span><small>行為變更誌　/　01　個人電腦</small></header>
+    <h1>換個對話，繼續同一份工作。</h1>
+    <p>假設你在 Slack 建了一份草稿，又開了一個預覽服務。出門後改用 Telegram，還能接著做什麼？</p>
+    <aside>
+      <b>開發中，正式入口尚未開放。</b>
+      左欄是現行行為，右欄是開發版。測試使用模擬平台身分，沒有連接真實 Slack 或 Telegram。
+    </aside>
+    <nav aria-label="篩選情境">
+      <button aria-pressed="true" data-k="all">全部</button
+      ><button aria-pressed="false" data-k="work">接續工作</button
+      ><button aria-pressed="false" data-k="privacy">隱私與權限</button
+      ><button aria-pressed="false" data-k="link">綁定與解除</button>
+    </nav>
+    <section id="rows"></section>
+    <details>
+      <summary>怎麼驗證？有哪些還不能承諾？</summary>
+      <p>
+        已從雙端確認一路測到真實容器。兩端在綁定後同時執行，啟動服務後關閉並重開工作紀錄資料庫，再由另一端接續。比對容器
+        ID、實際掛載、兩端與主機讀回的檔案，以及只有執行中 Python
+        服務持有的隨機值。使用合成事件、真實 SQLite 與 Mikan 的收件流程。在乾淨的 main
+        基底執行完整測試套件：2,910 項通過（含本輪 9 項），16 項跳過。
+      </p>
+      <p>尚未驗證真實平台送達、切換模型後自動理解「剛才」的含義，或重建後保留執行中的服務。</p>
+      <code>src/test/personal-computer.test.ts<br />src/test/account-links.test.ts</code>
+    </details>
+    <footer>基準 main · c1d13a48　／　開發紀錄，依驗收結果手動更新，非即時監控。</footer>
+  </main>
+  <script>
+    const data = [
+      [
+        "work",
+        "換到 Telegram，還能改 Slack 建的草稿嗎？",
+        "各自有一份工作目錄。另一邊預設看不到這份草稿。",
+        "兩端綁定後，能在個人電腦上修改同一份新草稿。回到 Slack 讀到的是修改後的版本。",
+        "真實容器已驗證",
+        "既有對話的同名檔案不會自動搬移或合併。",
+      ],
+      [
+        "work",
+        "預覽服務要再開一次嗎？",
+        "換到另一個對話的容器，連不到原容器內的本機服務。",
+        "原電腦仍運行時，另一端能接上同一個服務，不必重開。",
+        "真實容器已驗證",
+        "測到的是切換入口，不是關機、重建或跨主機搬遷。",
+      ],
+      [
+        "privacy",
+        "共用電腦，會連私訊也一起搬過去嗎？",
+        "各自保有聊天紀錄，自己對話的目錄會掛進執行環境。",
+        "聊天紀錄仍分開。個人電腦只掛入專用工作目錄及執行助手，不掛入兩份舊私訊目錄。",
+        "本機已驗證",
+        "放進個人電腦的檔案，另一個已綁定入口也能讀。不要把它當作各入口的私密保險箱。",
+      ],
+      [
+        "privacy",
+        "我在群組發問，也能用個人電腦嗎？",
+        "群組使用自己的工作區。",
+        "仍然不行。即使誤把個人電腦指派給群組，執行前也會拒絕。",
+        "本機拒絕測試通過",
+        "這是刻意維持的行為，不是把所有對話合併。",
+      ],
+      [
+        "link",
+        "怎麼讓兩邊知道是同一個人？",
+        "Slack 和 Telegram 各自識別你，沒有共用電腦的連結。",
+        "第一端發起，第二端接受，再由原端確認。整個流程限時五分鐘，確認只能用一次。確認後的新工作才使用同一台電腦，重新開啟帳號資料庫仍有效。",
+        "合成私訊已驗證",
+        "不靠同名或相同 Email 猜測。這不是已發布的操作指南。",
+      ],
+      [
+        "link",
+        "解除綁定後，排隊中的舊工作怎麼辦？",
+        "原本沒有跨平台共用電腦的授權。",
+        "解除 Telegram 綁定後，原本排隊的工作不再啟動。即使重新綁定再開啟工作紀錄，也只有新授權下的工作能使用這台電腦。",
+        "本機撤銷與恢復測試通過",
+        "也檢查了背景工作完成時的後續處理。已送出去的操作不能靠解除綁定撤回。",
+      ],
+    ];
+    const rows = document.getElementById("rows");
+    rows.innerHTML = data
+      .map(
+        ([k, t, b, a, s, n], i) =>
+          `<article data-k="${k}"><div class="meta"><span>0${i + 1}</span><span>${s}</span></div><h2>${t}</h2><div class="cols"><div><label>BEFORE · 目前</label>${b}</div><div><label>AFTER · 開發版</label>${a}</div></div><p class="note">${n}</p></article>`,
+      )
+      .join("");
+    const buttons = document.querySelectorAll("button");
+    for (const b of buttons)
+      b.onclick = () => {
+        for (const x of buttons) x.setAttribute("aria-pressed", String(x === b));
+        for (const r of rows.children)
+          r.hidden = b.dataset.k !== "all" && r.dataset.k !== b.dataset.k;
+      };
+  </script>
+</html>

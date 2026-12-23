@@ -1,0 +1,298 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { execFileSync, spawnSync } from "node:child_process";
+
+import { DockerContainerManager } from "../sandbox/provisioner.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
+import { TEST_CONTEXT } from "./tool-api.js";
+import type { ReceiptRun } from "../runtime/types.js";
+import { join } from "node:path";
+import { expect, test, onTestFinished, vi } from "vitest";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { installSessionStorage } from "../sessions/session-store.js";
+import { storedOfficeRecords } from "../office/scope.js";
+import { materializeWorkspace } from "../office/projection.js";
+import { createWorkspace } from "./workspace-fixture.js";
+import { identityFixture } from "./identity-fixture.js";
+import { mountLiveReceipts } from "../runtime/live-receipts.js";
+import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
+
+const slack = {
+  office: { platform: "slack", conversationId: "D1" },
+  installation: "T1",
+  user: "U1",
+  peer: "U1",
+} as const;
+const telegram = {
+  office: { platform: "telegram", conversationId: "123" },
+  installation: "bot",
+  user: "123",
+  peer: "123",
+} as const;
+function fixture() {
+  const root = mkdtempSync(join(homedir(), ".mikan-account-"));
+  const workspace = createWorkspace({ root: join(root, "work"), stateDir: join(root, "state") });
+  const issuer = identityFixture();
+  const boot = () =>
+    startTurnJournal(
+      join(root, "journal.sqlite"),
+      storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
+    );
+  let journal = boot();
+  onTestFinished(() => {
+    journal.close();
+    rmSync(root, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+  const queued: (() => Promise<void>)[] = [];
+  const plans: ReturnType<typeof materializeWorkspace>[] = [];
+  async function message(
+    facts: Partial<EdgeFacts>,
+    text: string,
+    execute?: (scope: ReceiptRun) => Promise<void>,
+  ) {
+    const actual = issuer.interaction({ occurrence: randomUUID(), ...facts });
+    let handle: ((actual: VerifiedInteraction) => Promise<void>) | undefined;
+    let answer: string | undefined;
+    let executeTurn: (() => Promise<void>) | undefined;
+    await mountLiveReceipts({
+      ...issuer.identity,
+      journal,
+      personalComputers: true,
+      source: {
+        install(fn) {
+          handle = fn;
+        },
+        evidence: issuer.evidence,
+        delivery: (h) =>
+          h === actual
+            ? {
+                text,
+                thread: null,
+                materialize: async () => [],
+                reply: async (s) => {
+                  answer = s;
+                },
+              }
+            : undefined,
+      },
+      queue(fn) {
+        if (execute) executeTurn = fn;
+        else queued.push(fn);
+      },
+      consume: async (_, run) => {
+        plans.push(materializeWorkspace(run.workspaceProjection()));
+        await execute?.(run);
+        return undefined;
+      },
+    });
+    if (!handle) throw Error("not installed");
+    await handle(actual);
+    if (executeTurn) await executeTurn();
+    return answer;
+  }
+  async function link() {
+    const offer = await message(slack, "/computer link");
+    expect(offer).toMatch(/^\/computer join /);
+    const accept = await message(telegram, String(offer));
+    expect(accept).toMatch(/^\/computer confirm /);
+    return String(accept);
+  }
+  return {
+    workspace,
+    message,
+    link,
+    queued,
+    plans,
+    restart() {
+      journal.close();
+      journal = boot();
+      return journal;
+    },
+  };
+}
+
+test("two verified private endpoints confirm once; only future work shares the computer after restart", async () => {
+  const f = fixture();
+  await f.message(telegram, "before");
+  const confirm = await f.link();
+  expect(await f.message(telegram, confirm)).toBe("Computer request refused.");
+  expect(await f.message(slack, confirm)).toBe("Computer linked.");
+  expect(await f.message(slack, confirm)).toBe("Computer request refused.");
+  expect(f.queued).toHaveLength(1);
+  await f.queued[0]!();
+  expect(f.plans[0]?.computerId).toBeUndefined();
+  f.restart();
+  for (const actor of [slack, telegram, { ...slack, installation: "other" }]) {
+    await f.message(actor, "work");
+    await f.queued.at(-1)!();
+  }
+  expect(f.plans[1]?.computerId).toBeTruthy();
+  expect(f.plans[2]?.computerId).toBe(f.plans[1]?.computerId);
+  expect(f.plans[3]?.computerId).toBeUndefined();
+});
+
+test("revocation blocks queued and recovered work even if the same endpoints reconnect", async () => {
+  const f = fixture();
+  expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+  await f.message(telegram, "queued");
+  await f.message(slack, "keep");
+  expect(await f.message(telegram, "/computer unlink")).toBe("Computer link cancelled.");
+  expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+  await f.queued[0]!();
+  expect(f.plans).toHaveLength(0);
+  const recovered = f.restart().recover();
+  expect(recovered.map((w) => w.anchor.platform)).toEqual(["slack"]);
+  const id = await recovered[0]!.withOffice(
+    (scope) => materializeWorkspace(scope.workspaceProjection()).computerId,
+  );
+  await f.message(telegram, "new");
+  await f.queued.at(-1)!();
+  expect(id).toBeTruthy();
+  expect(f.plans[0]?.computerId).toBe(id);
+});
+
+test("an expired invitation or confirmation cannot link, and a replay cannot rotate a request", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1700000000000);
+  const f = fixture();
+  const event = { ...slack, occurrence: "one" };
+  const offer = await f.message(event, "/computer link");
+  expect(await f.message(event, "/computer link")).toBe("Computer request refused.");
+  now.mockReturnValue(1700000300000);
+  expect(await f.message(telegram, String(offer))).toBe("Computer request refused.");
+  const confirm = await f.link();
+  now.mockReturnValue(1700000600000);
+  expect(await f.message(slack, confirm)).toBe("Computer request refused.");
+  expect(f.queued).toHaveLength(0);
+});
+
+test("shared, mismatched, app and forged-installation attempts do not join; existing owners cannot merge", async () => {
+  const f = fixture();
+  for (const override of [
+    { kind: "shared" },
+    { origin: "app" },
+    { peer: "someone-else" },
+  ] as const) {
+    expect(await f.message({ ...telegram, ...override }, "/computer link")).toBeUndefined();
+  }
+  const confirm = await f.link();
+  expect(await f.message({ ...slack, installation: "foreign" }, confirm)).toBe(
+    "Computer request refused.",
+  );
+  expect(await f.message(slack, confirm)).toBe("Computer linked.");
+  const another = { ...slack, installation: "other" };
+  const offer = await f.message(another, "/computer link");
+  expect(await f.message(telegram, String(offer))).toBe("Computer request refused.");
+  expect(await f.message(slack, "/computer unlink")).toBe("Computer link cancelled.");
+  await f.message(telegram, "after");
+  await f.queued[0]!();
+  expect(f.plans[0]?.computerId).toBeUndefined();
+});
+const image = "mikan-sandbox:local-arm64";
+test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0)(
+  "two admitted private offices reach the same live process through independent Pi Env leases",
+  async () => {
+    const f = fixture();
+    expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+    await f.message(slack, "inspect");
+    await f.queued.shift()!();
+    const computer = f.plans[0]?.computerId;
+    if (!computer) throw Error("No computer");
+    const key = `personal-${computer}`;
+    f.restart();
+    const manager = new DockerContainerManager(image, {
+      engine: "docker",
+      workspaceRoot: f.workspace.root,
+    });
+    const resolver = new ActorExecutionResolver(manager);
+    const name = DockerContainerManager.containerName(key);
+    const docker = (...args: string[]) =>
+      execFileSync("docker", args, { encoding: "utf8", timeout: 8000 }).trim();
+    const inspect = (field: string) => docker("inspect", "--format", field, name);
+    const value = randomUUID();
+    const run = async (record: Partial<EdgeFacts>, command: string) => {
+      let output: string | undefined;
+      await f.message(record, "execute", async (scope) => {
+        const session = resolver.session(scope.officeView().address, manager);
+        try {
+          await session.resolveForRun(scope.workspaceProjection());
+          const env = session.env();
+          if (!env) throw Error("missing environment");
+          let out = "";
+          const result = await env.exec(
+            command,
+            { timeout: 6, onOutput: (t) => (out += t) },
+            TEST_CONTEXT,
+          );
+          if (!result.ok) throw result.error;
+          expect(result.value.exitCode, out).toBe(0);
+          output = out.trim();
+        } finally {
+          session.endRun();
+        }
+      });
+
+      if (output === undefined) throw Error("No result");
+      return output;
+    };
+    try {
+      const starts = await Promise.allSettled([
+        run(slack, `printf %s ${value} > draft && cat draft`),
+        run(telegram, "pwd"),
+      ]);
+      expect(starts).toEqual([
+        { status: "fulfilled", value },
+        { status: "fulfilled", value: `/workspace/${key}` },
+      ]);
+      const id = inspect("{{.Id}}");
+      expect(
+        inspect("{{range .Mounts}}{{println .Destination}}{{end}}").split("\n").toSorted(),
+      ).toEqual(["/mikan-sandbox-helper", `/workspace/${key}`]);
+      const secret = await run(
+        slack,
+        `python3 - <<'PYTHON'
+import os, socket, secrets
+s=socket.socket();s.bind(('127.0.0.1',17893));s.listen();v=secrets.token_hex(24);print(v,flush=True)
+if os.fork():os._exit(0)
+os.setsid()
+for fd in range(3):os.close(fd)
+s.settimeout(30)
+for _ in range(2):
+ c,_=s.accept();c.sendall(v.encode());c.close()
+PYTHON`,
+      );
+      expect(secret).toMatch(/^[0-9a-f]{48}$/);
+      f.restart();
+      const query = `python3 -c 'import socket; print(socket.create_connection(("127.0.0.1",17893),2).recv(64).decode())'`;
+      expect(await run(telegram, `${query} && cat draft && printf ' edited' >> draft`)).toBe(
+        `${secret}\n${value}`,
+      );
+      expect(await run(slack, `${query} && cat draft`)).toBe(`${secret}\n${value} edited`);
+      expect(inspect("{{.Id}}")).toBe(id);
+      expect(readFileSync(join(f.workspace.root, key, "draft"), "utf8")).toBe(`${value} edited`);
+    } finally {
+      await manager.remove(key);
+    }
+  },
+  40000,
+);
+
+test("a job completion keeps its original computer grant or stops; it never falls back to the office", async () => {
+  const f = fixture();
+  expect(await f.message(slack, await f.link())).toBe("Computer linked.");
+  for (const endpoint of [slack, telegram]) await f.message(endpoint, "start job");
+  const journal = f.restart();
+  for (const w of journal.recover()) {
+    const job = w.registerJob("check");
+    expect(job).toBeDefined();
+    w.settle();
+    expect(job?.complete({ status: "exited", exitCode: 0 })).toBe(true);
+  }
+  await f.message(telegram, "/computer unlink");
+  const children = journal.acceptCompletedJobs();
+  expect(children.map((w) => w.anchor.platform)).toEqual(["slack"]);
+  await children[0]!.withOffice((scope) =>
+    expect(materializeWorkspace(scope.workspaceProjection()).computerId).toBeTruthy(),
+  );
+});

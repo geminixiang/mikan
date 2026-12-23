@@ -43,5 +43,11 @@ export function identityFixture() {
     identity.personOf(
       interaction({ office: createOfficeAddress(platform, "D1"), user, installation, peer: user }),
     );
-  return { identity, interaction, record, person };
+  return {
+    identity,
+    interaction,
+    record,
+    person,
+    evidence: (handle: VerifiedInteraction) => interactions.get(handle),
+  };
 }

@@ -156,6 +156,7 @@ export interface ReceiptRun {
   current(): boolean;
 }
 export interface LiveReceiptOptions<H, C> {
+  personalComputers?: true;
   source: LiveSource<H>;
   journal: Journal;
   attestDM(actual: H): C;

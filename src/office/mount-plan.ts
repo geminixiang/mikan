@@ -1,4 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { join } from "node:path";
 import type { ConversationKind, Office, OfficeAddress, Workspace } from "./types.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
 const guestWorkspacePath = (segment: string) => `/workspace/${segment}`;
@@ -42,14 +43,64 @@ function checkPinnedSources(held: readonly { path: string; fd: number }[]) {
   }
 }
 
+interface MountRegistration {
+  address: OfficeAddress;
+  kind: ConversationKind | undefined;
+  computerId?: string;
+}
+function workspaceMounts(
+  office: Office,
+  computerId: string | undefined,
+  pin: (path: string, directory: boolean) => void,
+) {
+  const { workspace } = office;
+  if (computerId !== undefined) {
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(computerId))
+      throw new Error("Invalid personal computer admission");
+    const key = `personal-${computerId}`;
+    const source = join(workspace.root, key);
+    try {
+      mkdirSync(source, { mode: 0o700 });
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+    }
+    pin(source, true);
+    return Object.freeze([
+      Object.freeze({ source, target: guestWorkspacePath(key), readOnly: false }),
+    ]);
+  }
+  pin(office.dir, true);
+  try {
+    closeSync(
+      openSync(
+        workspace.memoryPath,
+        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+        0o600,
+      ),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  pin(workspace.memoryPath, false);
+  try {
+    mkdirSync(workspace.skillsDir, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  pin(workspace.skillsDir, true);
+  return officeMountEntries(office);
+}
+
 export function pinWorkspaceMounts(
   workspace: Workspace,
-  { address, kind }: { address: OfficeAddress; kind: ConversationKind | undefined },
+  { address, kind, computerId }: MountRegistration,
   snapshots?: {
     current(): boolean;
     mounts: readonly { source: string; target: string; readOnly: true; conversationId: string }[];
   },
 ) {
+  if (computerId !== undefined && (kind !== "direct" || snapshots))
+    throw Error("Invalid personal computer admission");
   const held: { path: string; fd: number }[] = [];
   function pin(path: string, directory: boolean) {
     const fd = openSync(
@@ -76,30 +127,12 @@ export function pinWorkspaceMounts(
     const office = workspace.office(address);
     const visibilityOverride = loadOfficeVisibilityOverride(office);
     office.ensure();
-    pin(office.dir, true);
-    try {
-      closeSync(
-        openSync(
-          workspace.memoryPath,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-          0o600,
-        ),
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    pin(workspace.memoryPath, false);
-    try {
-      mkdirSync(workspace.skillsDir, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    pin(workspace.skillsDir, true);
-    const mounts = officeMountEntries(office);
+    const mounts = workspaceMounts(office, computerId, pin);
     for (const snapshot of snapshots?.mounts ?? []) pin(snapshot.source, true);
     const plan = Object.freeze({
       address: office.address,
       kind,
+      computerId,
       officeMounts: mounts,
       mounts: Object.freeze([
         ...mounts,

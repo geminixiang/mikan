@@ -1,3 +1,4 @@
+import { accountSchema, computerBinding, computerCommand } from "./account-links.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
 import type { PrivateReply } from "./types.js";
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
@@ -38,6 +39,7 @@ type EnterOffice = <T>(
   consume: (scope: OfficeScope) => T,
 ) => Promise<Awaited<T>>;
 type OfficeRecordFacts = HostFacts & {
+  personalComputer?: Readonly<{ id: string }>;
   threadId?: string;
   sessionKey: string;
   resetKey?: string;
@@ -61,6 +63,7 @@ const anchorSchema = Type.Object(
     inputRef: nonempty,
     fileInputOnly: Type.Optional(Type.Literal(true)),
     encodedCause: nonempty,
+    computerLink: Type.Optional(nonempty),
     version: Type.Literal(1),
     sessionInstanceId: nonempty,
     workId: nonempty,
@@ -163,7 +166,7 @@ export function startTurnJournal<H>(
     throw error;
   }
   try {
-    db.exec(schema + forkSchema + slackReceiptSchema);
+    db.exec(accountSchema + schema + forkSchema + slackReceiptSchema);
   } catch (error) {
     db.close();
     lease.close();
@@ -274,6 +277,12 @@ function replyDestination(db: DatabaseSync, anchor: Anchor) {
     occurrence: originOccurrence(db, anchor.workId) ?? anchor.occurrenceId,
   };
 }
+function stillLinked(db: DatabaseSync, receipt: Receipt) {
+  return (
+    receipt.computerLink === undefined ||
+    computerBinding(db, receipt)?.binding === receipt.computerLink
+  );
+}
 function officeAdmission(
   db: DatabaseSync,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
@@ -283,11 +292,14 @@ function officeAdmission(
 ) {
   const work = anchor.workId;
   const record = Object.freeze({}) as BoundHostRecord;
+  const pinned = anchor.computerLink ? computerBinding(db, anchor) : undefined;
+  const personalComputer = pinned && Object.freeze({ id: pinned.id });
   records.set(record, () => {
     const platform = anchor.platform;
     if (!current() || (platform !== "slack" && platform !== "discord" && platform !== "telegram"))
       return undefined;
     return {
+      personalComputer,
       office: { platform, conversationId: anchor.privateOfficeId },
       kind: "direct" as const,
       installation: anchor.installation,
@@ -507,6 +519,7 @@ function bindTurn(
     const replyId = randomUUID();
     const current = () =>
       !isClosed() &&
+      stillLinked(db, anchor) &&
       !!db
         .prepare(`SELECT 1 ${currentRows} AND t.work=? AND t.holder=? AND t.fence=?`)
         .get(work, epoch, fence);
@@ -748,6 +761,7 @@ function recoverRecords({
           if (typeof row.anchor !== "string" || typeof row.fence !== "number") return [];
           const anchor = parseAnchor(row.anchor);
           if (!anchor || anchor.privatePeerId !== anchor.ownerUserId) return [];
+          if (!stillLinked(db, anchor)) return [];
           if (row.batch === "null") {
             db.prepare("UPDATE turns SET settled=? WHERE work=?").run(Date.now(), anchor.workId);
             enqueueReply(
@@ -800,6 +814,7 @@ function insertChild(context: FireContext, a: Anchor, occurrenceId: string, text
       occurrenceId,
       replyThreadId: a.replyThreadId,
       encodedCause: a.encodedCause,
+      computerLink: a.computerLink,
     },
     { text, attachments: [] },
   );
@@ -825,7 +840,12 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
     const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
     const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
     const occurrence = JSON.stringify([...dm, receipt.occurrenceId]);
-    if (db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence)) return undefined;
+    if (
+      db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence) ||
+      db.prepare("SELECT 1 FROM personal_commands WHERE occurrence=?").get(occurrence)
+    )
+      return undefined;
+    if (!stillLinked(db, receipt)) return undefined;
     db.prepare("INSERT OR IGNORE INTO sessions VALUES(?,?)").run(route, randomUUID());
     const instance = db.prepare("SELECT instance FROM sessions WHERE route=?").get(route)?.instance;
     if (typeof instance !== "string") throw new Error("No Run session registration");
@@ -1304,6 +1324,16 @@ function publicClaims({
   }
   return claimPublic;
 }
+function accountOperations(db: DatabaseSync, transaction: JournalContext["transaction"]) {
+  return {
+    computerCommand(receipt: Receipt, text: string) {
+      return transaction(() => computerCommand(db, receipt, text));
+    },
+    computerLink(receipt: Receipt) {
+      return computerBinding(db, receipt)?.binding;
+    },
+  };
+}
 function journalOperations<H>({
   publicFileReceipt,
   file,
@@ -1358,6 +1388,7 @@ function journalOperations<H>({
     },
     publicFailure: publicFailureOutbox(db, isClosed, connectOutbox),
     claimPublic: publicClaims({ db, isClosed, transaction, stagePublic }),
+    ...accountOperations(db, transaction),
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() &&

@@ -32,6 +32,7 @@ export class ActorExecutionResolver {
     if (!handle) throw new Error("Sandbox launch requires an admitted workspace projection");
     const read = () => materializeWorkspace(handle);
     const plan = read();
+    if (plan.computerId && purpose === "desktop") throw Error("Personal desktop not admitted");
     const own = plan.mounts[0]!;
     const officeKey = posix.basename(own.target);
     const key =
@@ -50,9 +51,9 @@ export class ActorExecutionResolver {
       try {
         if (!this.provisioner) throw Error("No sandbox provisioner");
         id = await this.provisioner.provision(key, {
-          projection: handle,
+          projection: current.computerId ? undefined : handle,
           mounts: [...(purpose === "desktop" ? current.officeMounts : current.mounts)],
-          conversationId: context.address.conversationId,
+          conversationId: current.computerId ? undefined : context.address.conversationId,
         });
       } catch (cause) {
         logWarning(

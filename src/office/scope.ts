@@ -46,6 +46,7 @@ export interface OfficeScope {
 }
 
 interface OfficeFacts {
+  personalComputer?: Readonly<{ id: string }>;
   instruction?: SettingsInstruction;
   occurrence?: string;
   threadId?: string;
@@ -124,7 +125,8 @@ export function connectOfficeRecords<RecordHandle extends object>(
     if (!initial) throw new Error("No live office registration");
     const view = admittedOfficeView(initial);
     const { address } = view;
-    const registration = { address, kind: initial.kind };
+    const grant = initial.personalComputer;
+    const registration = { address, kind: initial.kind, computerId: grant?.id };
     const projection = Object.freeze({}) as WorkspaceProjection;
     const handle = Object.freeze({}) as BoundSessionStorage;
     const invocation = { active: true };
@@ -134,7 +136,8 @@ export function connectOfficeRecords<RecordHandle extends object>(
         argumentCount !== 0 ||
         !invocation.active ||
         execution.getStore() !== invocation ||
-        !matchesRegistration(current, registration)
+        !matchesRegistration(current, registration) ||
+        current.personalComputer !== grant
       )
         throw new Error("Office operation is outside the admitted work");
       return current;
@@ -146,10 +149,9 @@ export function connectOfficeRecords<RecordHandle extends object>(
     let chatFile: ReturnType<typeof pinOfficeChat> | undefined;
     try {
       if (storage?.workspace) {
-        if (storage.snapshots && initial.installation)
+        if (!grant && storage.snapshots && initial.installation)
           captured = await storage.snapshots.capture(address, initial.installation);
-        const pinned = pinWorkspaceMounts(storage.workspace, registration, captured);
-        mounts = pinned;
+        const pinned = (mounts = pinWorkspaceMounts(storage.workspace, registration, captured));
         chatFile = pinOfficeChat(storage.workspace, address);
         revoke = registerWorkspaceProjection(projection, () => {
           check(0);
