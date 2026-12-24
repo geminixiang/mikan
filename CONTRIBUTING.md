@@ -60,6 +60,12 @@ E2E tests (`npm run test:e2e`, `npm run test:e2e:slack`) hit real platforms and 
 
 Source guards live in `src/test/source-guards.*.test.ts` and the contract tests beside them, each with its reason. When a guard fails, follow the owner or budget it names; change a guard only with a recorded reason. When you give a fact an owner, add the guard and keep only the reason in prose.
 
+### Changing a 2.x compatibility example
+
+Keep the examples in `src/test/compatibility-v2.test.ts` passing without editing them for ordinary refactors. If the contract suite or its checker must change, stage a new `docs/adr/<number>-<name>.md` with nonempty `## Compatibility`, `## Migration`, `## Rollback` and `## Evidence` sections, plus `CHANGELOG.md` in the same commit. Explain the old and new behavior, who is affected, alternatives, upgrade and restoration steps, and observed results. Include `## Removal condition` as for other ADRs. A record is not permission to break 2.x. See [ADR 0039](docs/adr/0039-stable-2x-contract.md).
+
+Run `node scripts/check-contract-change.mjs` to inspect the index or pass a full base commit SHA to compare that commit to HEAD. Run `npm test -- src/test/compatibility-v2.test.ts src/test/contract-change.test.ts` to check the behavior and the decision rule.
+
 ## Boundaries
 
 - This repository is public. Commits, docs, tests, issues, PRs, and release notes use placeholders such as `acme` and `example.com` for real organizations, people, hosts, and platform IDs; `src/test/public-placeholders.test.ts` checks the identifiers it can.

@@ -8,6 +8,27 @@ on:
     branches: [main]
 
 jobs:
+  compatibility:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Check the 2.x contract change record against the previous tree
+        run: |
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          git rev-parse --verify "$base^{commit}"
+          if git cat-file -e "$base:scripts/check-contract-change.mjs" 2>/dev/null; then
+            git show "$base:scripts/check-contract-change.mjs" | node --input-type=module - "$base"
+          else
+            node scripts/check-contract-change.mjs "$base"
+          fi
+
   build:
     runs-on: ubuntu-latest
     strategy:

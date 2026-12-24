@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Added
 
+- Protect the 2.x office, host history and guest path conventions with regression tests and a recorded migration and rollback requirement for changes to the baseline. No installation changes are required.
+
 - `mikan office preflight <workspace>` reports 1.8 chat and sandbox path hazards offline, including linked Git checkouts. It does not run Git, change files or certify an upgrade.
 
 - `mikan office sessions [office-key]` lists session metadata and actual fork points without opening the live database in Pi. The operator command requires temporary space for a private copy of each database in turn.
