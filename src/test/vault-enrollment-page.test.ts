@@ -708,9 +708,9 @@ test.each(["linked DM", "unlinked DM", "channel"])(
       projection: admittedProjection!,
       conversationId: address.conversationId,
       mounts: [
-        { source: office.dir, target: "/workspace/" + office.key, readOnly: false },
-        { source: workspace.memoryPath, target: "/workspace/MEMORY.md", readOnly: true },
-        { source: workspace.skillsDir, target: "/workspace/skills", readOnly: true },
+        { source: office.dir, target: "/workspace", readOnly: false },
+        { source: workspace.memoryPath, target: "/shared/MEMORY.md", readOnly: true },
+        { source: workspace.skillsDir, target: "/shared/skills", readOnly: true },
       ],
     });
   },

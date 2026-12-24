@@ -25,6 +25,8 @@ change in a minor release.
 
 ### Changed
 
+- Every managed conversation now starts in its own `/workspace`. Shared memory, skills and public snapshots move to read-only mounts under `/shared`. [Check saved sandbox paths](src/content/docs/upgrade-2.0.0.md#check-saved-sandbox-paths): `/workspace/skills/` and `/workspace/MEMORY.md` now refer to local files. Host directories have not moved.
+
 - Chat logs now live beside the host's session databases. Before first startup, follow the [host history cutover](src/content/docs/upgrade-2.0.0.md#host-history-cutover). Use `history` in the current conversation; other channels’ raw chat logs are no longer shared via public snapshots. Project files named `log.jsonl` below the office root are unaffected.
 
 - Keep one main session per conversation, including Telegram group top-level messages. Threads share the office computer and keep their own conversation context.

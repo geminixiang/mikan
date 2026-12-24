@@ -124,7 +124,7 @@ export class DockerContainerManager {
       engine: run,
       createFromProjection: (command) => {
         const plan = materializeWorkspace(projection);
-        const cwd = plan.mounts[0]!.target;
+        const cwd = plan.roots.runtimeWorkspaceRoot;
         return run([
           "create",
           "--network",

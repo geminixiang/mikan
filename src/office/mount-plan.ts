@@ -1,26 +1,26 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import type { ConversationKind, Office, OfficeAddress, Workspace } from "./types.js";
 import { loadOfficeVisibilityOverride } from "../settings/index.js";
-const guestWorkspacePath = (segment: string) => `/workspace/${segment}`;
+const roots = Object.freeze({ runtimeWorkspaceRoot: "/workspace", runtimeSharedRoot: "/shared" });
 export function publicSnapshotMount(key: string, source: string, conversationId: string) {
   return Object.freeze({
     source,
-    target: guestWorkspacePath(`public/${key}`),
+    target: `${roots.runtimeSharedRoot}/public/${key}`,
     conversationId,
     readOnly: true as const,
   });
 }
 function officeMountEntries(office: Office) {
   return Object.freeze([
-    Object.freeze({ source: office.dir, target: guestWorkspacePath(office.key), readOnly: false }),
+    Object.freeze({ source: office.dir, target: roots.runtimeWorkspaceRoot, readOnly: false }),
     Object.freeze({
       source: office.workspace.memoryPath,
-      target: guestWorkspacePath("MEMORY.md"),
+      target: `${roots.runtimeSharedRoot}/MEMORY.md`,
       readOnly: true,
     }),
     Object.freeze({
       source: office.workspace.skillsDir,
-      target: guestWorkspacePath("skills"),
+      target: `${roots.runtimeSharedRoot}/skills`,
       readOnly: true,
     }),
   ]);
@@ -99,6 +99,8 @@ export function pinWorkspaceMounts(
     for (const snapshot of snapshots?.mounts ?? []) pin(snapshot.source, true);
     const plan = Object.freeze({
       address: office.address,
+      key: office.key,
+      roots,
       kind,
       officeMounts: mounts,
       mounts: Object.freeze([

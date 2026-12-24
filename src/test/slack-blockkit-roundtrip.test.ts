@@ -160,7 +160,7 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
       expect(plan.readableConversationIds).toEqual(["D123"]);
     }
     launches.push({
-      publicMounts: opts.mounts.filter((m) => m.target.startsWith("/workspace/public/")).length,
+      publicMounts: opts.mounts.filter((m) => m.target.startsWith("/shared/public/")).length,
       computerAdmission,
     });
     return "fixture";

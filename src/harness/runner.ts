@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { ConversationMessage, MessagingInfo } from "../runtime/types.js";
 import type {
   RunnerExecutionContext,
+  RuntimeRoots,
   PlatformToolRoles,
   PreparedRunContext,
   RunPresentation,
@@ -57,7 +58,7 @@ interface PrepareRunParams {
 }
 
 interface RunPromptContext {
-  pathContext: { runtimeWorkspaceRoot: string };
+  pathContext: RuntimeRoots;
   memory: string;
   systemPrompt: string;
   triggerAttribution: string | undefined;
@@ -69,15 +70,10 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
   const decision = await execution.resolveForRun(message.projection);
   const { pathContext, projection } = decision;
   const memory = getMemory(office);
-  const conversationSkillLoad = loadMikanSkills(
-    office,
-    pathContext.runtimeWorkspaceRoot,
-    loadSkillPatterns(office),
-  );
+  const conversationSkillLoad = loadMikanSkills(office, pathContext, loadSkillPatterns(office));
   const triggerAttribution = resolveTriggerAttribution(message);
   const systemPrompt = buildSystemPrompt({
-    workspacePath: pathContext.runtimeWorkspaceRoot,
-    office,
+    paths: pathContext,
     memory,
     platform,
     skills: conversationSkillLoad.skills,

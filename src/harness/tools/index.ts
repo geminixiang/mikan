@@ -1,7 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createAttachTool, normalizeAttachRuntimePath, readRuntimeFile } from "./attach.js";
 import { posix } from "node:path";
-import { officeKey } from "../../office/index.js";
 import type { createEventTool } from "./event.js";
 import { createGenerateImageTool } from "./generate-image.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
@@ -72,11 +71,7 @@ export function createMikanTools(
       setUploadFunction(async (filePath, title, task) => {
         let runtimePath: string, bytes: Uint8Array;
         try {
-          runtimePath = normalizeAttachRuntimePath(
-            filePath,
-            runtimeWorkspaceRoot,
-            posix.join(runtimeWorkspaceRoot, officeKey(address)),
-          );
+          runtimePath = normalizeAttachRuntimePath(filePath, runtimeWorkspaceRoot);
           bytes = await readRuntimeFile(toolContext.env(), runtimePath);
         } catch (error) {
           responder.attachmentRefused?.();

@@ -3,10 +3,10 @@ title: 技能
 description: workspace-level 與 conversation-level skills 的載入位置、sandbox 路徑與工具結構。
 ---
 
-| 層級                               | 用途                                                 | Host path                                       | Sandbox 內 runtime path                        |
-| ---------------------------------- | ---------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------- |
-| Workspace-level（global skills）   | 整個 workspace 內所有 conversations 都可用的共用工具 | `<workspace>/skills/<skill-name>/`              | `/workspace/skills/<skill-name>/`              |
-| Conversation-level（local skills） | 只給單一 conversation / channel / DM 使用的工具      | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/<office-key>/skills/<skill-name>/` |
+| 層級                               | 用途                                                 | Host path                                       | Sandbox 內 runtime path           |
+| ---------------------------------- | ---------------------------------------------------- | ----------------------------------------------- | --------------------------------- |
+| Workspace-level（global skills）   | 整個 workspace 內所有 conversations 都可用的共用工具 | `<workspace>/skills/<skill-name>/`              | `/shared/skills/<skill-name>/`    |
+| Conversation-level（local skills） | 只給單一 conversation / channel / DM 使用的工具      | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
 office key 是 mikan 為每個對話推導出的 `v1-<platform>-<readable-id>-<hash>` 目錄名稱；你不需要自己組出它。Admin portal 的 skills 檢視會列出兩個層級（包含巢狀的 skill 目錄），能在任一層級建立 skill，也能開關 skills。
 
@@ -14,8 +14,8 @@ office key 是 mikan 為每個對話推導出的 `v1-<platform>-<readable-id>-<h
 mikan 會先載入 workspace-level skills，再載入 conversation-level skills。若兩邊有相同 `name`，conversation-level skill 會覆蓋 workspace-level skill。
 :::
 
-:::note[Private office 可讀取 workspace-level skills]
-每個對話都會列出並讀取 workspace-level skills。Private office（私人頻道、DM，或任何非 Slack 對話）會以唯讀方式掛載 `/workspace/skills/`，因此可以使用這些 skills，但要把自己的 skills 建在自己的 office 裡。見 [Sandbox](/zh-tw/sandbox/)。
+:::note
+所有對話都以唯讀方式掛載 `/shared/skills/`。要建立這個對話自己的技能，請寫入 `/workspace/skills/`。見 [Sandbox](/zh-tw/sandbox/)。
 :::
 
 ## 目錄結構

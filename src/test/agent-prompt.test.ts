@@ -16,12 +16,13 @@ import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 function promptProjection(office: { address: { conversationId: string } }) {
   return {
     readableConversationIds: [office.address.conversationId],
-    promptSources: { globalKnowledgeReadOnly: true },
+    promptSources: {},
   };
 }
 import { createGlobalSettingsFile } from "../settings/index.js";
 import type { MessagingInfo } from "../runtime/types.js";
 
+const paths = { runtimeWorkspaceRoot: "/workspace", runtimeSharedRoot: "/shared" };
 const NO_SCRATCH = { folders: [], omitted: 0 };
 
 const PLATFORM: MessagingInfo = {
@@ -140,33 +141,34 @@ describe("turn instructions", () => {
 
 describe("attach path validation", () => {
   test("resolves relative attach paths from the conversation directory", () => {
-    expect(normalizeAttachRuntimePath("report.md", "/workspace", "/workspace/C123")).toBe(
-      "/workspace/C123/report.md",
-    );
+    expect(normalizeAttachRuntimePath("report.md", "/workspace")).toBe("/workspace/report.md");
   });
 
   test("keeps absolute attach paths inside the runtime workspace", () => {
-    expect(
-      normalizeAttachRuntimePath("/workspace/C123/report.txt", "/workspace", "/workspace/C123"),
-    ).toBe("/workspace/C123/report.txt");
+    expect(normalizeAttachRuntimePath("/workspace/C123/report.txt", "/workspace")).toBe(
+      "/workspace/C123/report.txt",
+    );
   });
 
   test("rejects parent traversal in attach paths", () => {
+    expect(() => normalizeAttachRuntimePath("../outside.txt", "/workspace")).toThrow(
+      "parent-directory traversal",
+    );
     expect(() =>
-      normalizeAttachRuntimePath("../outside.txt", "/workspace", "/workspace/C123"),
-    ).toThrow("parent-directory traversal");
-    expect(() =>
-      normalizeAttachRuntimePath("/workspace/C123/../outside.txt", "/workspace", "/workspace/C123"),
+      normalizeAttachRuntimePath("/workspace/C123/../outside.txt", "/workspace"),
     ).toThrow("parent-directory traversal");
   });
 
   test("rejects absolute paths outside the runtime workspace", () => {
-    expect(() =>
-      normalizeAttachRuntimePath("/etc/passwd", "/workspace", "/workspace/C123"),
-    ).toThrow("runtime workspace");
-    expect(() =>
-      normalizeAttachRuntimePath("/workspace-other/file.txt", "/workspace", "/workspace/C123"),
-    ).toThrow("runtime workspace");
+    expect(() => normalizeAttachRuntimePath("/shared/MEMORY.md", "/workspace")).toThrow(
+      "runtime workspace",
+    );
+    expect(() => normalizeAttachRuntimePath("/etc/passwd", "/workspace")).toThrow(
+      "runtime workspace",
+    );
+    expect(() => normalizeAttachRuntimePath("/workspace-other/file.txt", "/workspace")).toThrow(
+      "runtime workspace",
+    );
   });
 });
 
@@ -189,8 +191,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "D123"));
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "",
       platform: PLATFORM,
       skills: [],
@@ -212,8 +213,7 @@ describe("sandbox environment description", () => {
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const build = (platform: MessagingInfo) =>
       buildSystemPrompt({
-        workspacePath: workspaceDir,
-        office,
+        paths,
         memory: "(no memory)",
         platform,
         skills: [],
@@ -233,8 +233,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -254,8 +253,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "D123"));
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -272,8 +270,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -292,8 +289,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -310,8 +306,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const prompt = buildSystemPrompt({
-      workspacePath: "/workspace",
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -334,8 +329,7 @@ describe("sandbox environment description", () => {
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const projection = promptProjection(office);
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -344,7 +338,7 @@ describe("sandbox environment description", () => {
     });
 
     expect(prompt).toContain(
-      `Bash commands start in this conversation's directory, ${workspaceDir}/${office.key}, and relative paths in every tool resolve there`,
+      `Bash commands start in this conversation's directory, /workspace, and relative paths in every tool resolve there`,
     );
   });
 
@@ -352,8 +346,7 @@ describe("sandbox environment description", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const prompt = buildSystemPrompt({
-      workspacePath: "/workspace",
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -367,35 +360,12 @@ describe("sandbox environment description", () => {
 });
 
 describe("system prompt memory guidance", () => {
-  let stateDir: string;
-  let workspaceDir: string;
-
-  beforeEach(() => {
-    stateDir = mkdtempSync(join(tmpdir(), "mikan-prompt-memory-"));
-    workspaceDir = join(stateDir, "workspace");
-    mkdirSync(workspaceDir, { recursive: true });
-    createGlobalSettingsFile(settingsStore(stateDir));
-  });
-
-  afterEach(() => {
-    rmSync(stateDir, { recursive: true, force: true });
-  });
-
-  function projectionFor(visibility: "public" | "private") {
-    return {
-      readableConversationIds: ["C123"],
-      promptSources: { globalKnowledgeReadOnly: visibility === "private" },
-    };
-  }
-
+  const projectionFor = () => ({ readableConversationIds: ["C123"], promptSources: {} });
   test("lists only the channels this office can read", () => {
-    const projection = { ...projectionFor("private"), readableConversationIds: ["C123", "C200"] };
-    const office = createWorkspace({ root: workspaceDir, stateDir }).office(
-      createOfficeAddress("slack", "C123"),
-    );
+    const projection = { ...projectionFor(), readableConversationIds: ["C123", "C200"] };
+
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "(no memory)",
       platform: {
         ...PLATFORM,
@@ -417,56 +387,26 @@ describe("system prompt memory guidance", () => {
     expect(prompt).not.toContain("DM:alice");
   });
 
-  test("public visibility tells the agent it can write shared memory", () => {
-    const projection = projectionFor("public");
-    const office = createWorkspace({ root: workspaceDir, stateDir }).office(
-      createOfficeAddress("slack", "C123"),
-    );
+  test("only local memory and skills are writable, even for a public channel", () => {
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
-      memory: "(no memory)",
+      paths,
+      memory: "",
       platform: PLATFORM,
       skills: [],
-      projection,
+      projection: projectionFor(),
       scratch: NO_SCRATCH,
     });
-
+    expect(prompt).toContain("/shared/MEMORY.md and /shared/skills/ are read-only");
+    expect(prompt).toContain("Write conversation-specific knowledge to `/workspace/MEMORY.md`");
+    expect(prompt).not.toContain("it never leaves this conversation");
     expect(prompt).not.toMatch(/start_job[^\n]*originating DM/i);
-    expect(prompt).toContain("Write important shared knowledge to");
-    expect(prompt).not.toContain("mounted read-only");
     expect(prompt).not.toMatch(/attachments\/\s+# User-shared files/);
   });
-
-  test("private visibility tells the agent shared memory is read-only", () => {
-    const projection = projectionFor("private");
-    const office = createWorkspace({ root: workspaceDir, stateDir }).office(
-      createOfficeAddress("slack", "C123"),
-    );
-    const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
-      memory: "(no memory)",
-      platform: PLATFORM,
-      skills: [],
-      projection,
-      scratch: NO_SCRATCH,
-    });
-
-    expect(prompt).toContain("mounted read-only for this private office");
-    expect(prompt).toContain("writes to it are rejected");
-    expect(prompt).toContain("it never leaves this conversation");
-    expect(prompt).not.toMatch(/attachments\/\s+# User-shared files/);
-  });
-
   test("treats memory as a revisable anchor below newer and Live evidence", () => {
-    const projection = projectionFor("public");
-    const office = createWorkspace({ root: workspaceDir, stateDir }).office(
-      createOfficeAddress("slack", "C123"),
-    );
+    const projection = projectionFor();
+
     const prompt = buildSystemPrompt({
-      workspacePath: workspaceDir,
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -507,8 +447,7 @@ describe("scratch folder listing", () => {
     mkdirSync(scratchDir, { recursive: true });
     prepare(scratchDir);
     return buildSystemPrompt({
-      workspacePath: "/workspace",
-      office,
+      paths,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],

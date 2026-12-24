@@ -3,10 +3,10 @@ title: スキル
 description: workspace-level と conversation-level skills の読み込み場所、sandbox path、tool 構造。
 ---
 
-| レベル                             | 用途                                                     | Host path                                       | Sandbox 内 runtime path                        |
-| ---------------------------------- | -------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------- |
-| Workspace-level（global skills）   | workspace 全体のすべての conversations で使える共有 tool | `<workspace>/skills/<skill-name>/`              | `/workspace/skills/<skill-name>/`              |
-| Conversation-level（local skills） | 単一の conversation / channel / DM だけで使う tool       | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/<office-key>/skills/<skill-name>/` |
+| レベル                             | 用途                                                     | Host path                                       | Sandbox 内 runtime path           |
+| ---------------------------------- | -------------------------------------------------------- | ----------------------------------------------- | --------------------------------- |
+| Workspace-level（global skills）   | workspace 全体のすべての conversations で使える共有 tool | `<workspace>/skills/<skill-name>/`              | `/shared/skills/<skill-name>/`    |
+| Conversation-level（local skills） | 単一の conversation / channel / DM だけで使う tool       | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
 office key は、mikan が各 conversation に対して導出する `v1-<platform>-<readable-id>-<hash>` という
 directory 名です。手で組み立てるものではありません。admin portal の skills view は、入れ子の skill
@@ -16,10 +16,8 @@ directory を含めて両方のレベルを一覧表示し、どちらにも ski
 mikan は workspace-level skills を先に読み込み、その後 conversation-level skills を読み込みます。両方に同じ `name` がある場合、conversation-level skill が workspace-level skill を上書きします。
 :::
 
-:::note[Private office は workspace-level skills を読み取ります]
-すべての conversation が workspace-level skills を一覧表示し、読み取れます。private office（private
-channel、DM、または Slack 以外の conversation）は `/workspace/skills/` を read-only で mount するため、
-それらの skills を使えますが、自分の skill は自分の office 内に作成します。[Sandbox](/ja/sandbox/) を参照してください。
+:::note
+すべての会話で `/shared/skills/` は読み取り専用です。会話専用のスキルは `/workspace/skills/` に作成します。[Sandbox](/ja/sandbox/) を参照してください。
 :::
 
 ## ディレクトリ構造

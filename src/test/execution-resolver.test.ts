@@ -132,7 +132,7 @@ describe("ActorExecutionResolver", () => {
       },
     );
     const create = calls.find((args) => args[0] === "create");
-    expect(create).toContain(`${join(workspaceDir, C123_OFFICE)}:/workspace/${C123_OFFICE}`);
+    expect(create).toContain(`${join(workspaceDir, C123_OFFICE)}:/workspace`);
     expect(create).not.toContain("--volumes-from");
     expect(create?.slice(-5)).toEqual(["--entrypoint", "sh", "fixture", "-c", "printf ok"]);
     await expect(lease.lease.startJob("printf stale")).rejects.toThrow();
@@ -222,6 +222,7 @@ describe("ActorExecutionResolver", () => {
 
     expect(decision.pathContext).toEqual({
       runtimeWorkspaceRoot: "/workspace",
+      runtimeSharedRoot: "/shared",
     });
     expect(decision.projection).toMatchObject({ visibility: "private", source: "unknown" });
     expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(true);

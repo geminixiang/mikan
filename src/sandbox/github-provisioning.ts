@@ -1,5 +1,4 @@
 import { SandboxBridges } from "./bridges.js";
-import { basename } from "node:path/posix";
 import { hasSingleConversation, materializeWorkspace } from "../office/projection.js";
 import { openGithubComputer } from "./github-computer.js";
 import type { ProvisionOptions, GithubEgressInstallation } from "./types.js";
@@ -26,7 +25,7 @@ export class GithubComputerProvisioning {
     const mounts = options.mounts ?? [];
     if (
       plan.address.conversationId !== options.conversationId ||
-      basename(plan.mounts[0]!.target) !== key ||
+      plan.key !== key ||
       mounts.length !== plan.mounts.length ||
       plan.mounts.some(
         (m, i) =>

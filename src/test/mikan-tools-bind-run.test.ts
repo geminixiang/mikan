@@ -43,7 +43,7 @@ function boundAttachTool(attachBytes: TurnResponder["attachBytes"]) {
     message: { address, sessionKey: "C1", conversationKind: "shared", userId: "U1" },
     responder: { attachBytes } as TurnResponder,
     platformName: "slack",
-    runtimeWorkspaceRoot: root,
+    runtimeWorkspaceRoot: join(root, officeKey(address)),
   });
   const attach = tools.find((tool) => tool.name === "attach");
   if (!attach) throw new Error("attach tool missing");

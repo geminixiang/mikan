@@ -3,10 +3,10 @@ title: Skills
 description: Load locations, sandbox paths, and tool structure for workspace-level and conversation-level skills.
 ---
 
-| Level                             | Purpose                                                    | Host path                                       | Runtime path inside sandbox                    |
-| --------------------------------- | ---------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------- |
-| Workspace-level (global skills)   | Shared tools available to all conversations in a workspace | `<workspace>/skills/<skill-name>/`              | `/workspace/skills/<skill-name>/`              |
-| Conversation-level (local skills) | Tools for one conversation / channel / DM only             | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/<office-key>/skills/<skill-name>/` |
+| Level                             | Purpose                                                    | Host path                                       | Runtime path inside sandbox       |
+| --------------------------------- | ---------------------------------------------------------- | ----------------------------------------------- | --------------------------------- |
+| Workspace-level (global skills)   | Shared tools available to all conversations in a workspace | `<workspace>/skills/<skill-name>/`              | `/shared/skills/<skill-name>/`    |
+| Conversation-level (local skills) | Tools for one conversation / channel / DM only             | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
 The office key is the `v1-<platform>-<readable-id>-<hash>` directory name mikan derives for each
 conversation; you do not construct it by hand. The admin portal's skills view lists both levels,
@@ -16,10 +16,8 @@ including nested skill directories, can create a skill in either, and turns skil
 mikan loads workspace-level skills first, then conversation-level skills. If both sides define the same `name`, the conversation-level skill overrides the workspace-level skill.
 :::
 
-:::note[Private offices read workspace-level skills]
-Every conversation lists and reads workspace-level skills. A private office (a private channel, DM,
-or any non-Slack conversation) mounts `/workspace/skills/` read-only, so it can use those skills but
-creates its own in its office. See [Sandbox](/sandbox/).
+:::note
+All conversations mount `/shared/skills/` read-only. Create conversation skills in `/workspace/skills/`. See [Sandbox](/sandbox/).
 :::
 
 ## Directory structure

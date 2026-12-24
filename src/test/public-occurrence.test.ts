@@ -142,7 +142,7 @@ test("Sandbox sees only the verified copy for this work; invalidation fences lau
     { platform: "slack", conversationId: "D-viewer" },
     async (handle) => {
       const plan = materializeWorkspace(handle);
-      const published = plan.mounts.find((m) => m.target === `/workspace/public/${source.key}`);
+      const published = plan.mounts.find((m) => m.target === `/shared/public/${source.key}`);
       expect(published?.readOnly).toBe(true);
       copy = published!.source;
       expect(copy).not.toBe(source.dir);

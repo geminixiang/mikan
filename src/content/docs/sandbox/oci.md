@@ -67,7 +67,7 @@ and let containers be replaced again.
 
 ## Mounts and the conversation office
 
-The conversation workspace is mounted read-write. Installation-wide `MEMORY.md` and `skills/` are read-only. Other eligible public workspaces appear as read-only snapshots under `/workspace/public/<office-key>`; new work sees later changes. Private workspaces are not shared.
+The writable working directory is `/workspace`. Installation-wide `/shared/MEMORY.md` and `/shared/skills/` are read-only. Other eligible public workspaces appear as read-only snapshots under `/shared/public/<office-key>`; new work sees later changes. Private workspaces are not shared.
 
 ## Container resource limits
 

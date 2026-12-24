@@ -1,4 +1,5 @@
 import type {
+  RuntimeRoots,
   MikanSkill,
   SkillDiagnostic,
   LoadSkillsResult,
@@ -124,14 +125,19 @@ export function loadOfficeSkills(options: LoadOfficeSkillsOptions): {
 
 export function loadMikanSkills(
   office: Office,
-  workspacePath: string,
+  paths: RuntimeRoots,
   patterns: SkillPatterns,
 ): { skills: MikanSkill[]; skippedSkillLinks: string[] } {
-  const hostWorkspacePath = office.workspace.root;
-  const translatePath = (hostPath: string): string =>
-    hostPath.startsWith(hostWorkspacePath)
-      ? workspacePath + hostPath.slice(hostWorkspacePath.length)
-      : hostPath;
+  const translatePath = (hostPath: string): string => {
+    for (const [source, target] of [
+      [office.skillsDir, paths.runtimeWorkspaceRoot],
+      [office.workspace.skillsDir, paths.runtimeSharedRoot],
+    ] as const) {
+      if (hostPath === source || hostPath.startsWith(source + sep))
+        return join(target, "skills", relative(source, hostPath));
+    }
+    throw Error("Skill path is outside mounted skill directories");
+  };
   const loaded = loadOfficeSkills({
     globalSkillsDir: office.workspace.skillsDir,
     conversationSkillsDir: office.skillsDir,

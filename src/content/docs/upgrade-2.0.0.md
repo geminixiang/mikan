@@ -78,6 +78,19 @@ Do this **once**, after stopping all writers and retiring old containers, before
 
 For rollback, stop all writers, preserve the failed cutover separately, then restore the **matched pre-upgrade backup** and previous binary. Do not point an older daemon at upgraded data.
 
+## Check saved sandbox paths
+
+Review scripts, skills, scheduled instructions, symlinks and configuration that use absolute guest paths before resuming work. Host directories and office keys do not change. A changed mount plan can replace the container; preserve required container-local files before cutover.
+
+| Previously inside the container | Now                                           |
+| ------------------------------- | --------------------------------------------- |
+| `/workspace/<office-key>/`      | `/workspace/` (the working directory)         |
+| `/workspace/MEMORY.md`          | `/shared/MEMORY.md` (read-only)               |
+| `/workspace/skills/`            | `/shared/skills/` (read-only)                 |
+| `/workspace/public/`            | `/shared/public/` (authorized snapshots only) |
+
+**The old shared memory and skill paths now refer to local, writable files.** Do not assume that an existing path is still the shared version. Use relative paths for local work. No compatibility links or automatic edits are made. Attachments must be sent from the conversation's own workspace, not directly from shared mounts.
+
 ## 4. Start and re-link
 
 Install the approved 2.0 build and start with the reviewed service configuration. Chat, workspace files and local reminders work without OpenConnector. Leave both OpenConnector variables unset to run without personal accounts, or follow [Personal accounts](/sandbox/vault/) to enable them.

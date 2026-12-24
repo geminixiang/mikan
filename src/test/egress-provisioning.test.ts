@@ -1,6 +1,7 @@
 import { GithubComputerProvisioning } from "../sandbox/github-provisioning.js";
 import { test, expect, vi } from "vitest";
 import { createWorkspace } from "./workspace-fixture.js";
+import { materializeWorkspace } from "../office/projection.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
@@ -106,4 +107,33 @@ test("an ambiguous engine observation never receives a credential listener", asy
     await expect(broker.attach("alice", id, owner)).rejects.toThrow("Unverified egress computer");
   }
   expect(listen).not.toHaveBeenCalled();
+});
+
+test("the common guest path cannot act as a computer key for Git authorization", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(homedir(), ".mikan-egress-key-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = createWorkspace({ root: join(root, "work"), stateDir: join(root, "state") });
+  const address = { platform: "slack" as const, conversationId: "D1" };
+  const owner = {
+    signal: new AbortController().signal,
+    current: () => true,
+    grant: async () => undefined,
+  };
+  const broker = new GithubComputerProvisioning(
+    { ownerFor: () => owner, listen: async () => {} },
+    async () => {
+      throw Error("unexpected engine lookup");
+    },
+  );
+  await withAdmittedProjection(workspace, address, async (projection) => {
+    const plan = materializeWorkspace(projection);
+    const opts = { projection, conversationId: address.conversationId, mounts: [...plan.mounts] };
+    expect(broker.owner(workspace.office(address).key, opts)).toBe(owner);
+    expect(() => broker.owner("workspace", opts)).toThrow("Foreign computer projection");
+    expect(() =>
+      broker.owner(workspace.office({ ...address, conversationId: "D2" }).key, opts),
+    ).toThrow("Foreign computer projection");
+  });
 });

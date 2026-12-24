@@ -68,15 +68,15 @@ describe("ActorExecutionResolver image mode", () => {
             mounts: [
               {
                 source: join(tmpDir, D123_OFFICE),
-                target: `/workspace/${D123_OFFICE}`,
+                target: "/workspace",
                 readOnly: false,
               },
-              { source: join(tmpDir, "MEMORY.md"), target: "/workspace/MEMORY.md", readOnly: true },
-              { source: join(tmpDir, "skills"), target: "/workspace/skills", readOnly: true },
+              { source: join(tmpDir, "MEMORY.md"), target: "/shared/MEMORY.md", readOnly: true },
+              { source: join(tmpDir, "skills"), target: "/shared/skills", readOnly: true },
             ],
           });
           expect(decision.env.id).toMatch(/^sandbox:[a-f0-9]{64}$/);
-          expect(decision.env.cwd).toBe(`/workspace/${D123_OFFICE}`);
+          expect(decision.env.cwd).toBe("/workspace");
         },
       );
     },

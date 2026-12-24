@@ -1,6 +1,6 @@
 import { spawnSync, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, chmodSync } from "node:fs";
+import { mkdtempSync, rmSync, chmodSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -94,6 +94,9 @@ test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }
     const { enter, office, id, workspace } = fixture();
     const officeFiles = workspace.office(office);
     appendOfficeLog(officeFiles, { text: "host-only message" });
+    writeFileSync(workspace.memoryPath, "shared");
+    mkdirSync(workspace.skillsDir);
+    writeFileSync(join(workspace.skillsDir, "check"), "global");
     const manager = new DockerContainerManager(image, {
       engine: "docker",
       workspaceRoot: workspace.root,
@@ -111,7 +114,18 @@ test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }
           const env = session.env()!;
           let out = "";
           const r = await env.exec(
-            `test ! -e /workspace/${key}/log.jsonl || exit 2; test -f /tmp/stamp || printf %s ${value} >/tmp/stamp; cat /tmp/stamp`,
+            `set -e
+            test "$PWD" = /workspace
+            test ! -e log.jsonl && test ! -e /workspace/${key} || exit 2
+            test "$(cat /shared/MEMORY.md)" = shared
+            test "$(cat /shared/skills/check)" = global
+            if (echo changed >/shared/MEMORY.md) 2>/dev/null; then exit 3; fi
+            if (echo changed >/shared/skills/check) 2>/dev/null; then exit 4; fi
+            mkdir -p skills
+            printf local >skills/check
+            printf local >MEMORY.md
+            test -f /tmp/stamp || printf %s ${value} >/tmp/stamp
+            cat /tmp/stamp`,
             { timeout: 8, onOutput: (t) => (out += t) },
             TEST_CONTEXT,
           );
@@ -133,6 +147,10 @@ test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }
       expect(await run(id + ":42", a)).toBe(first);
       expect(await run(id, a)).toBe(first);
       expect(keys.size).toBe(1);
+      expect(readFileSync(officeFiles.memoryPath, "utf8")).toBe("local");
+      expect(readFileSync(join(officeFiles.skillsDir, "check"), "utf8")).toBe("local");
+      expect(readFileSync(workspace.memoryPath, "utf8")).toBe("shared");
+      expect(readFileSync(join(workspace.skillsDir, "check"), "utf8")).toBe("global");
       expect(readOfficeLog(officeFiles).map((row) => row.text)).toEqual(["host-only message"]);
     } finally {
       for (const k of keys) await manager.remove(k);

@@ -23,12 +23,6 @@ export interface ContainerExecutionEnvOptions extends SandboxEnvOptions {
   engine?: string;
 }
 
-export interface RuntimePathContext {
-  hostWorkspaceRoot: string;
-  runtimeWorkspaceRoot: string;
-  runtimeToHostPath?: (runtimePath: string) => string;
-}
-
 export type DockerExecFile = (file: string, args: string[]) => Promise<{ stdout: string }>;
 
 export type DesktopStart = "ready" | "outdated-image" | "stopped";

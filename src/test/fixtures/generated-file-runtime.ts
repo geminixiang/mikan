@@ -53,7 +53,7 @@ export function generatedFileRuntime(
             ? readFileSync(join(office.dir, sample.workspaceFile), "utf8").replaceAll(", ", ",")
             : "id,value\n1,clean\n";
           writeFileSync(join(office.dir, "cleaned.csv"), csv);
-          const env = new NodeExecutionEnv({ cwd: workspace.root });
+          const env = new NodeExecutionEnv({ cwd: office.dir });
           const pack = createMikanTools(
             { env: () => env },
             createEventTool(new OfficeEventStore(office.eventFiles())),
@@ -63,7 +63,7 @@ export function generatedFileRuntime(
             message,
             responder,
             platformName: message.address.platform,
-            runtimeWorkspaceRoot: workspace.root,
+            runtimeWorkspaceRoot: office.dir,
           });
           if (failure === "size")
             truncateSync(join(office.dir, "cleaned.csv"), 100 * 1024 * 1024 + 1);

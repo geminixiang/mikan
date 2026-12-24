@@ -60,14 +60,14 @@ async function readPromptFile({
   const plan = materializeWorkspace(message.projection!);
   const shared = own.workspace.office({ platform: "slack", conversationId: "C-public" });
   const snapshot = own.address.platform === "slack";
-  const cwd = `/workspace/${own.key}`;
-  const allowed = [cwd, "/workspace/MEMORY.md", "/workspace/skills", helperMount.target];
-  if (snapshot) allowed.push(`/workspace/public/${shared.key}`);
+  const cwd = "/workspace";
+  const allowed = [cwd, "/shared/MEMORY.md", "/shared/skills", helperMount.target];
+  if (snapshot) allowed.push(`/shared/public/${shared.key}`);
   let launched: string | undefined;
   const resolver = new ActorExecutionResolver(
     {
       provision: async (key, options) => {
-        expect(snapshot ? key.startsWith(own.key + "-snapshot-") : key === own.key).toBe(true);
+        expect(key === own.key).toBe(true);
         for (const args of [
           ["ps", "-aq", "--filter", `name=^/${DockerContainerManager.containerName(key)}$`],
           ["network", "ls", "-q", "--filter", `name=^${DockerContainerManager.networkName(key)}$`],
@@ -86,9 +86,9 @@ async function readPromptFile({
     await execution.resolveForRun(message.projection);
     const env = execution.env()!;
     const command = [
-      `id -u; id -g; pwd; stat -c '%F %a %u:%g %s' . ../MEMORY.md '${path}'`,
-      `test ! -e ../${other.key}/other-private && test ! -e ../public/${other.key}/other-private && test ! -e receipts && test ! -e ../conversations || exit 19`,
-      `for dir in ../skills ../public/*; do test ! -e "$dir/receipts" && test ! -e "$dir/conversations" && test ! -e "$dir/other-private" || exit 19; done`,
+      `id -u; id -g; pwd; stat -c '%F %a %u:%g %s' . /shared/MEMORY.md '${path}'`,
+      `test ! -e /workspace/${other.key}/other-private && test ! -e /shared/public/${other.key}/other-private && test ! -e receipts && test ! -e ../conversations || exit 19`,
+      `for dir in /shared/skills /shared/public/*; do test ! -e "$dir/receipts" && test ! -e "$dir/conversations" && test ! -e "$dir/other-private" || exit 19; done`,
       `set -o pipefail; ${message.conversationKind === "direct" ? "cat" : "head -c " + (bytes.length + 1)} -- '${path}' | base64 -w0`,
     ].join("\n");
     let stdout = "",
@@ -119,12 +119,12 @@ async function readPromptFile({
       expect.arrayContaining([
         expect.objectContaining({
           Source: own.workspace.memoryPath,
-          Destination: "/workspace/MEMORY.md",
+          Destination: "/shared/MEMORY.md",
           RW: false,
         }),
         expect.objectContaining({
           Source: own.workspace.skillsDir,
-          Destination: "/workspace/skills",
+          Destination: "/shared/skills",
           RW: false,
         }),
       ]),

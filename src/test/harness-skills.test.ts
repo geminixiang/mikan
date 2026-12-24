@@ -6,11 +6,13 @@ import {
   formatSkillFrontmatter,
   formatSkillsForPrompt,
   loadOfficeSkills,
+  loadMikanSkills,
   loadSkillsFromDir,
   parseFrontmatter,
   resolveSkillEnabled,
 } from "../harness/skills.js";
 
+import { createWorkspace } from "./workspace-fixture.js";
 let dir: string;
 
 beforeEach(() => {
@@ -297,4 +299,29 @@ describe("loadOfficeSkills", () => {
     expect(prompt).toContain("- beta:");
     expect(prompt).not.toContain("- alpha:");
   });
+});
+
+test("runtime skill paths separate shared and local files without exposing the host office key", () => {
+  const workspace = createWorkspace({ root: join(dir, "work"), stateDir: join(dir, "state") });
+  const office = workspace.office({ platform: "slack", conversationId: "C1" });
+  office.ensure();
+  writeSkill(workspace.skillsDir, "common");
+  writeSkill(workspace.skillsDir, "deploy");
+  writeSkill(office.skillsDir, "deploy");
+  symlinkSync(workspace.skillsDir, join(office.skillsDir, "escaped"));
+  const view = loadMikanSkills(
+    office,
+    { runtimeWorkspaceRoot: "/workspace", runtimeSharedRoot: "/shared" },
+    { global: [], conversation: [] },
+  );
+  expect(view.skills.map((s) => s.filePath).toSorted()).toEqual([
+    "/shared/skills/common/SKILL.md",
+    "/workspace/skills/deploy/SKILL.md",
+  ]);
+  expect(view.skippedSkillLinks).toEqual(["/workspace/skills/escaped"]);
+  const prompt = formatSkillsForPrompt(view.skills);
+  expect(prompt).toContain('dir="/shared/skills"');
+  expect(prompt).toContain('dir="/workspace/skills"');
+  expect(prompt).not.toContain(office.key);
+  expect(prompt).not.toContain(dir);
 });

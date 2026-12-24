@@ -141,14 +141,14 @@ describe("admitted workspace projection", () => {
         const plan = materializeWorkspace(handle);
         expect(plan.address).toEqual(own.address);
         expect(plan.mounts.slice(0, 3)).toEqual([
-          { source: own.dir, target: `/workspace/${own.key}`, readOnly: false },
-          { source: workspace.memoryPath, target: "/workspace/MEMORY.md", readOnly: true },
-          { source: workspace.skillsDir, target: "/workspace/skills", readOnly: true },
+          { source: own.dir, target: "/workspace", readOnly: false },
+          { source: workspace.memoryPath, target: "/shared/MEMORY.md", readOnly: true },
+          { source: workspace.skillsDir, target: "/shared/skills", readOnly: true },
         ]);
         expect(plan.readableConversationIds).toEqual([own.address.conversationId, "C2"]);
         expect(plan.mounts.slice(3)).toEqual([
           expect.objectContaining({
-            target: `/workspace/public/${publicSource.key}`,
+            target: `/shared/public/${publicSource.key}`,
             readOnly: true,
           }),
         ]);

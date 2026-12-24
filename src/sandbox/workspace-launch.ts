@@ -1,7 +1,6 @@
 import { ComputerProvisioningFailure } from "./provisioning-failure.js";
 import { logWarning } from "../log.js";
 import type { SandboxResourceController } from "./types.js";
-import { posix } from "node:path";
 import { hasSingleConversation, materializeWorkspace } from "../office/projection.js";
 import { createContainerExecutionEnv } from "./container.js";
 import { DockerContainerManager } from "./provisioner.js";
@@ -31,8 +30,7 @@ export class ActorExecutionResolver {
     if (!handle) throw new Error("Sandbox launch requires an admitted workspace projection");
     const read = () => materializeWorkspace(handle);
     const plan = read();
-    const own = plan.mounts[0]!;
-    const key = posix.basename(own.target);
+    const key = plan.key;
     if (
       plan.address.platform !== context.address.platform ||
       plan.address.conversationId !== context.address.conversationId
@@ -66,7 +64,7 @@ export class ActorExecutionResolver {
       this.recordReadiness?.(plan.address.platform, plan.address.conversationId, purpose, false);
       return id;
     };
-    return { key, container, own, plan, ensureReady, read };
+    return { key, container, plan, ensureReady, read };
   }
   session(address: LaunchActor["address"], limits: SandboxResourceController) {
     let generation = 0;
@@ -109,8 +107,7 @@ export class ActorExecutionResolver {
     return { env, pathContext, projection, release };
   }
   private open(context: Pick<LaunchActor, "address" | "projection">) {
-    const { key, container, own, plan, ensureReady, read } = this.launch(context, "run");
-    const pathContext = { runtimeWorkspaceRoot: posix.dirname(own.target) };
+    const { key, container, plan, ensureReady, read } = this.launch(context, "run");
     const lease = new AbortController();
     let ready: Promise<string> | undefined;
     const provision = () =>
@@ -131,7 +128,7 @@ export class ActorExecutionResolver {
         lease: lease.signal,
         engine: this.provisioner?.engine,
         container,
-        cwd: own.target,
+        cwd: plan.roots.runtimeWorkspaceRoot,
         env: undefined,
         ensureReady: provision,
         markUsed: () => {
@@ -145,12 +142,11 @@ export class ActorExecutionResolver {
       source: "unknown" as const,
       readableConversationIds: [...plan.readableConversationIds],
       promptSources: {
-        globalKnowledgeReadOnly: true,
         personalGitRestrictedBySnapshots: plan.kind === "direct" && !hasSingleConversation(plan),
       },
     };
     return {
-      pathContext,
+      pathContext: plan.roots,
       projection,
       env: officeEnv(),
       ready: provision,

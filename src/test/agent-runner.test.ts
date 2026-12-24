@@ -645,7 +645,7 @@ describe("PiAgentWrapper.run", () => {
 
   test("uploads a workspace file through the executor's regular base64 reader", async () => {
     const { runner, faux } = await createTestRunner();
-    const scratchDir = join(dir, "workspace", "C1", "scratch");
+    const scratchDir = join(testOffice().dir, "scratch");
     const reportPath = join(scratchDir, "report.html");
     mkdirSync(scratchDir, { recursive: true });
     writeFileSync(reportPath, "<h1>Report</h1>");

@@ -41,8 +41,7 @@ test.each([
         });
         try {
           const input = {
-            workspacePath: "/workspace",
-            office: workspace.office(address),
+            paths: decision.pathContext,
             platform: { name: "slack" as const, formattingGuide: "", channels: [], users: [] },
             memory: "",
             skills: [],
@@ -56,7 +55,7 @@ test.each([
           ).toHaveLength(expected ? 2 : 1);
           const idsOnly = {
             readableConversationIds: [address.conversationId, "C2"],
-            promptSources: { globalKnowledgeReadOnly: true },
+            promptSources: {},
           };
           expect(buildSystemPrompt({ ...input, projection: idsOnly })).not.toContain(notice);
         } finally {

@@ -50,16 +50,6 @@ function formatScratchListing(listing: ScratchListing): string {
   return listing.omitted > 0 ? `${names} (and ${listing.omitted} older; run \`ls -t\`)` : names;
 }
 
-function buildRuntimePaths(runtimeWorkspaceRoot: string, office: Office) {
-  const workspaceRoot = runtimeWorkspaceRoot.replace(/\/+$/, "") || "/";
-  const conversationPath = posix.join(workspaceRoot, office.key);
-  return {
-    workspaceRoot,
-    conversationPath,
-    scratchPath: posix.join(conversationPath, "scratch"),
-  };
-}
-
 export async function buildPromptPayload(message: ConversationMessage): Promise<{
   userMessage: string;
   imageAttachments: ImageContent[];
@@ -99,10 +89,10 @@ export function getMemory(office: Office): string {
   return parts.length > 0 ? parts.join("\n\n") : "(no working memory yet)";
 }
 
-function buildEnvDescription(workspaceRoot: string, conversationPath: string): string {
+function buildEnvDescription(workspaceRoot: string): string {
   return `You are running inside a managed per-conversation container.
 - Runtime workspace root: ${workspaceRoot}
-- Bash commands start in this conversation's directory, ${conversationPath}, and relative paths in every tool resolve there
+- Bash commands start in this conversation's directory, ${workspaceRoot}, and relative paths in every tool resolve there
 - Install tools with the image's package manager
 - Only files under ${workspaceRoot} persist; installed packages and anything else in the container are discarded when the sandbox image is updated`;
 }
@@ -116,15 +106,14 @@ export function resolveTriggerAttribution(
   return undefined;
 }
 
-type RuntimePromptPaths = ReturnType<typeof buildRuntimePaths>;
-
 function mappingTable(rows: string[], empty: string): string {
   return rows.length > 0 ? rows.join("\n") : empty;
 }
 
-function buildContextPrompt(input: BuildSystemPromptOptions, paths: RuntimePromptPaths): string {
+function buildContextPrompt(input: BuildSystemPromptOptions): string {
   const { platform, projection } = input;
-  const { workspaceRoot, conversationPath, scratchPath } = paths;
+  const { runtimeWorkspaceRoot: workspaceRoot } = input.paths;
+  const scratchPath = posix.join(workspaceRoot, "scratch");
   const readable = new Set(projection.readableConversationIds);
   const channelMappings = mappingTable(
     platform.channels.filter((c) => readable.has(c.id)).map((c) => `${c.id}\t#${c.name}`),
@@ -134,7 +123,7 @@ function buildContextPrompt(input: BuildSystemPromptOptions, paths: RuntimePromp
     platform.users.map((u) => `${u.id}\t@${u.userName}\t${u.displayName}`),
     "(no users loaded)",
   );
-  const envDescription = buildEnvDescription(workspaceRoot, conversationPath);
+  const envDescription = buildEnvDescription(workspaceRoot);
 
   return `You are mikan, a ${platform.name} bot assistant. Be concise. No emojis.
 
@@ -161,38 +150,25 @@ ${envDescription}
 - Do not use host-only paths unless you are running in host mode and verified they exist.`;
 }
 
-function buildWorkspaceSkillsPrompt(
-  input: BuildSystemPromptOptions,
-  paths: RuntimePromptPaths,
-): string {
-  const { office, projection, skills, skippedSkillLinks = [] } = input;
-  const { workspaceRoot, conversationPath, scratchPath } = paths;
-  const knowledgeReadOnly = projection.promptSources.globalKnowledgeReadOnly === true;
-  const workspaceLayout = knowledgeReadOnly
-    ? `${workspaceRoot}/ contains this private conversation's directory, read-only shared MEMORY.md and skills/, and read-only public/ with every public channel's office.`
-    : `${workspaceRoot}/ contains this public conversation's directory, shared MEMORY.md and skills/, and read-only public/ with every public channel's office.`;
-  const publicOffices = `A public channel's office directory name contains its lowercased channel ID (\`ls ${workspaceRoot}/public | grep -i <channel ID>\`).`;
-  const skillStorageGuidance = knowledgeReadOnly
-    ? `Store skills in \`${conversationPath}/skills/<name>/\`; shared \`${workspaceRoot}/skills/\` is read-only for this private office.`
-    : `Store shared skills in \`${workspaceRoot}/skills/<name>/\` or conversation-specific skills in \`${conversationPath}/skills/<name>/\`.`;
-
+function buildWorkspaceSkillsPrompt(input: BuildSystemPromptOptions): string {
+  const {
+    skills,
+    skippedSkillLinks = [],
+    paths: { runtimeWorkspaceRoot: workspaceRoot, runtimeSharedRoot: sharedRoot },
+  } = input;
   return `## Workspace Layout
-${workspaceLayout}
-${publicOffices}
-${workspaceRoot}/
-├── MEMORY.md                    # Shared memory${knowledgeReadOnly ? " (read-only here)" : " (all public conversations)"}
-├── skills/                      # Shared CLI tools${knowledgeReadOnly ? " (read-only here)" : " you create"}
-├── public/<office-key>/         # Other public channels' offices (read-only)
-└── ${office.key}/           # This conversation
-    ├── MEMORY.md                # Conversation-specific memory
-    ├── scratch/                 # Working directory for clones/downloads/experiments: ${scratchPath}
-    └── skills/                  # Conversation-specific tools
+${workspaceRoot}/ is this conversation's writable directory, shared with its threads.
+├── MEMORY.md  # Conversation memory
+├── scratch/   # Clones, downloads and experiments
+└── skills/    # Conversation tools
+
+${sharedRoot}/MEMORY.md and ${sharedRoot}/skills/ are read-only. Authorized public work files, when available, are read-only snapshots under ${sharedRoot}/public/. A public channel's office directory name contains its lowercased channel ID (\`ls ${sharedRoot}/public | grep -i <channel ID>\`).
 
 ## Skills (Custom CLI Tools)
 You can create reusable CLI tools for recurring tasks (email, APIs, data processing, etc.).
 
 ### Creating Skills
-${skillStorageGuidance}
+Store skills in \`${workspaceRoot}/skills/<name>/\`.
 Each skill directory needs a \`SKILL.md\` with YAML frontmatter:
 
 \`\`\`markdown
@@ -217,15 +193,9 @@ ${skills.length > 0 ? formatSkillsForPrompt(skills) : "(no skills installed yet)
   }`;
 }
 
-function buildOperatingPrompt(input: BuildSystemPromptOptions, paths: RuntimePromptPaths): string {
+function buildOperatingPrompt(input: BuildSystemPromptOptions): string {
   const { memory, projection } = input;
-  const { workspaceRoot, conversationPath } = paths;
-  const globalMemoryReadOnly = projection.promptSources.globalKnowledgeReadOnly === true;
-  const memoryGuidance = globalMemoryReadOnly
-    ? `\`${workspaceRoot}/MEMORY.md\` is shared workspace memory mounted read-only for this private office: you can read what public channels have learned, but writes to it are rejected. Write everything you learn here to \`${conversationPath}/MEMORY.md\` instead; it never leaves this conversation.`
-    : `Write important shared knowledge to \`${workspaceRoot}/MEMORY.md\` and conversation-specific knowledge to \`${conversationPath}/MEMORY.md\`.
-
-Shared memory is read by every conversation in this workspace, so it holds only what every conversation needs: workspace-wide conventions, security rules, and decisions that apply regardless of who is asking or which project. Keep out of it: one person's preferences or identity (their language, their GitHub handle, how to address them), instructions for a specific tool or project (a query recipe, an API endpoint, a workflow's status rules), and one-off announcements. Those belong in \`${conversationPath}/MEMORY.md\`, or in the relevant skill's SKILL.md when they describe how to use that skill.`;
+  const { runtimeWorkspaceRoot: workspaceRoot, runtimeSharedRoot: sharedRoot } = input.paths;
   return `## Events
 Use the \`event\` tool to schedule follow-ups in this conversation. On Slack and Telegram, it targets the current DM, channel, or group without selecting the original thread or topic. For personal account work in a DM use \`schedule_once\` or \`schedule_periodic\` when available. All reminders live on the host, not in the workspace.
 
@@ -238,7 +208,7 @@ For one-shot reminders, include a timezone offset in \`at\`. For periodic events
 Immediate and one-shot events auto-delete after triggering; periodic events persist until deleted.
 
 ## Memory
-${memoryGuidance}
+\`${sharedRoot}/MEMORY.md\` is shared memory mounted read-only. Write conversation-specific knowledge to \`${workspaceRoot}/MEMORY.md\`. Public conversation files may be shared with other conversations; never put secrets there.
 Update it when you learn something important or when asked to remember something.
 
 Memory is a compact, revisable orientation anchor backed by conversation evidence, not a transcript or final truth.
@@ -292,9 +262,8 @@ function buildCredentialsPrompt(): string {
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {
-  const paths = buildRuntimePaths(input.workspacePath, input.office);
   const suggestedReplies = input.platform.showsSuggestedReplies ? SUGGESTED_REPLIES_PROMPT : "";
-  return `${buildContextPrompt(input, paths)}\n\n${buildWorkspaceSkillsPrompt(input, paths)}\n\n${buildOperatingPrompt(input, paths)}${suggestedReplies}`;
+  return `${buildContextPrompt(input)}\n\n${buildWorkspaceSkillsPrompt(input)}\n\n${buildOperatingPrompt(input)}${suggestedReplies}`;
 }
 
 export function buildTurnInstructions(eventName: string | undefined): string {

@@ -5,11 +5,10 @@ import { createRunner } from "../harness/runner.js";
 import type { CreateRunnerOptions, RunnerExecutionContext } from "../harness/types.js";
 import type { Office, Workspace } from "../office/types.js";
 import type { RunnerFactory } from "../runtime/types.js";
-import { createMountedRuntimePathContext } from "../sandbox/utils.js";
 
 export function localExecution(office: Office): RunnerExecutionContext {
   const workspace = office.workspace;
-  const pathContext = createMountedRuntimePathContext(workspace.root, workspace.root);
+  const pathContext = { runtimeWorkspaceRoot: office.dir, runtimeSharedRoot: workspace.root };
   let env: NodeExecutionEnv | undefined;
   return {
     env: () => env,
@@ -19,7 +18,7 @@ export function localExecution(office: Office): RunnerExecutionContext {
         pathContext,
         projection: {
           readableConversationIds: [office.address.conversationId],
-          promptSources: { globalKnowledgeReadOnly: true },
+          promptSources: {},
         },
         selectedCredentials: [],
       };

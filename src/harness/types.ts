@@ -12,7 +12,7 @@ import type { ConversationResponder, MessagingInfo } from "../runtime/types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
 interface WorkspaceProjection {
   readableConversationIds: readonly string[];
-  promptSources: { globalKnowledgeReadOnly?: boolean; personalGitRestrictedBySnapshots?: boolean };
+  promptSources: { personalGitRestrictedBySnapshots?: boolean };
 }
 import type { Office } from "../office/types.js";
 
@@ -31,9 +31,12 @@ export interface ScratchListing {
   omitted: number;
 }
 
+export interface RuntimeRoots {
+  runtimeWorkspaceRoot: string;
+  runtimeSharedRoot: string;
+}
 export interface BuildSystemPromptOptions {
-  workspacePath: string;
-  office: Office;
+  paths: RuntimeRoots;
   memory: string;
   platform: MessagingInfo;
   skills: MikanSkill[];
@@ -95,7 +98,7 @@ export interface RunnerExecutionContext {
   env(): ExecutionEnv | undefined;
   resources?: Parameters<typeof createSandboxTool>[0]["resourceController"];
   resolveForRun(handle: object | undefined): Promise<{
-    pathContext: { runtimeWorkspaceRoot: string };
+    pathContext: RuntimeRoots;
     projection: WorkspaceProjection;
   }>;
   endRun(): void;
