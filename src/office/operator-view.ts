@@ -1,4 +1,5 @@
-import { historyFootprint } from "./registered-file.js";
+import { inspectSessionIndex } from "../sessions/session-index.js";
+import { copyRegisteredSessions, historyFootprint } from "./registered-file.js";
 import { REGISTRY_FILENAME } from "./registry-file.js";
 import type { pinOperatorInstallation } from "../env-manifest.js";
 import { basename } from "node:path";
@@ -37,7 +38,7 @@ export function openGithubOperator(
   };
 }
 export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstallation) {
-  function inspect<T>(read: (rows: readonly OfficeListRow[], identity: string) => T) {
+  async function inspect<T>(read: (rows: readonly OfficeListRow[], identity: string) => T) {
     const root = operatorInstallation(stateDir, pin);
     try {
       const raw = root.readRegistry();
@@ -52,7 +53,7 @@ export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstall
                 key: officeKey({ platform, conversationId }),
               }),
             );
-      const result = read(rows, identity);
+      const result = await read(rows, identity);
       if (root.readRegistry() !== raw)
         throw Error("Office registry changed during inspection; run again");
       return result;
@@ -62,6 +63,20 @@ export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstall
   }
   return {
     list: () => inspect((rows) => rows),
+    sessions: (key?: string) =>
+      inspect(async (rows, identity) => {
+        const selected = key === undefined ? rows : rows.filter((r) => r.key === key);
+        if (key !== undefined && !selected.length)
+          throw Error("Unknown office key; use mikan office list");
+        const result = [];
+        for (const office of selected) {
+          const sessions = await inspectSessionIndex(office.conversationId, (file) =>
+            copyRegisteredSessions(stateDir, identity, office.key, file),
+          );
+          result.push({ office: office.key, sessions });
+        }
+        return result;
+      }),
     storage: () =>
       inspect((rows, identity) =>
         rows

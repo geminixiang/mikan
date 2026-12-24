@@ -1,3 +1,4 @@
+import { earlierSessionKey } from "../sessions/session-index.js";
 import { historyReader } from "./fixtures/history-reader.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,11 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runHistory } from "../harness/tools/history.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
-import {
-  SessionStore,
-  earlierSessionKey,
-  importOfficeSessions,
-} from "../sessions/session-store.js";
+import { SessionStore, importOfficeSessions } from "../sessions/session-store.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 let dir: string;

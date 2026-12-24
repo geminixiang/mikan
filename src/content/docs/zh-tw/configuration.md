@@ -129,8 +129,11 @@ workspace `skills/` 與對話自己的 `skills/` 底下的 skill 預設都會列
 | `mikan --help`                                 | 顯示 CLI 用法與平台 token 摘要                                      |
 | `mikan office list`                            | 列出每個 office key 及其平台與 conversation id                      |
 | `mikan office storage`                         | 依歷史檔案大小列出已登記的對話，由大到小，單位為位元組              |
+| `mikan office sessions [office-key]`           | 列出指定對話或全部已登記對話的 Session 與分支關係                   |
 
 由本機安裝的擁有者執行。統計主機上的 `log.jsonl`、`sessions.db` 及 `-wal`、`-shm`、`-journal` 三種附屬檔案的合計，不開啟 SQLite，也不讀聊天內容。`-` 表示缺檔，`0` 表示零位元組，`?` 表示無法檢查。無法檢查的對話不計入總量，指令回傳 1。這是逐檔觀測的檔案長度，不是實占磁碟、備份快照、Session 數量或資料庫健檢。不含工作目錄、舊版聊天檔和未登記的目錄。
+
+使用 `mikan office list` 的完整識別碼。本機擁有者可查看建立時間（UTC）、ID、已記錄的父工作階段與分岔點。不顯示正文或執行狀態，不根據討論串名稱猜測父子關係。指令逐一將完整資料庫和 WAL 複製至主機私有暫存目錄，檢查檔案變動，只用 Pi 開啟副本。請預留最大資料庫、WAL 和 SQLite 作業空間。正常完成或遇錯會移除副本，強制終止後請檢查是否殘留 `mikan-sessions-*` 目錄。來源有變動、不安全或不相容時標示 `unavailable` 並回傳 1。不是跨對話一致快照或原子備份。
 
 升級前，請在 1.8.x 執行 `mikan migrate`。詳見 [2.0 升級指南](/upgrade-2.0.0/)。
 

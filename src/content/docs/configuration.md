@@ -134,8 +134,11 @@ See [Platform adapters](/platform-adapters/) for platform-specific setup and per
 | `mikan --help`                                 | Show CLI usage and the platform-token summary                                                      |
 | `mikan office list`                            | List each office key with its platform and conversation id                                         |
 | `mikan office storage`                         | Inspect registered history file sizes in bytes, largest first                                      |
+| `mikan office sessions [office-key]`           | List sessions and fork lineage for one office or all registered offices                            |
 
 Run as the local installation owner. The report counts host `log.jsonl`, `sessions.db` and the combined `-wal`, `-shm` and `-journal` files. It does not open SQLite or read chat bodies. `-` means absent, `0` means zero bytes, `?` means unavailable. An unavailable office is excluded from the total and produces exit code 1. This is a live observation of file lengths, not disk allocation, a backup snapshot, a session count or a check of database health. It excludes workspaces, legacy logs and unregistered directories.
+
+Use an exact key from `mikan office list`. The local owner sees creation times (UTC), IDs and recorded parent/fork points, not transcripts or live activity. A thread without a recorded parent is not an inferred fork. The CLI copies each complete database and its WAL into a private host temporary directory, checks for file changes and uses Pi storage only on the copy. Allow space for the largest database, WAL and SQLite overhead. Normal success and failure remove the copy; after a forced termination check for abandoned `mikan-sessions-*` directories. An unstable, unsafe or incompatible source is reported as `unavailable` with exit 1. This is not an atomic backup or a cross-office snapshot.
 
 For pre-2.0 state migrations, run `mikan migrate` on 1.8.x before upgrading. See the [2.0 upgrade guide](/upgrade-2.0.0/).
 

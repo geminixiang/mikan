@@ -1,3 +1,4 @@
+import { SessionIndexDoc, type SessionIndexRecord, listIndex } from "./session-index.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -20,7 +21,6 @@ import {
   LiveDoc,
   MemoryStorage,
   ProviderDoc,
-  ROOT_CONVERSATION_ID,
   ToolResultEntry,
   UsageDoc,
   UserEntry,
@@ -90,22 +90,6 @@ const SessionDoc = defineDoc<SessionDocState>({
   history: "latest",
   fork: "initial",
   initial: () => ({}),
-  checkpointWhen: () => false,
-});
-
-type SessionIndexRecord = { instanceId?: string } & Required<{
-  conversationId: number;
-  id: string;
-  createdAt: number;
-}>;
-
-type SessionIndexState = Required<{ sessions: Record<string, SessionIndexRecord> }>;
-
-const SessionIndexDoc = defineDoc<SessionIndexState>({
-  kind: "mikan.sessions",
-  version: 1,
-  scope: "session",
-  initial: () => ({ sessions: {} }),
   checkpointWhen: () => false,
 });
 
@@ -661,16 +645,6 @@ async function parentSessionId(
   if (!parent) return undefined;
   const records = Object.values(await storage.index());
   return records.find((record) => record.conversationId === parent.conversationId)?.id;
-}
-
-const EARLIER_SESSION_PREFIX = "earlier:";
-
-export function earlierSessionKey(sessionId: string): string {
-  return `${EARLIER_SESSION_PREFIX}${sessionId}`;
-}
-
-export function isEarlierSessionKey(key: string): boolean {
-  return key.startsWith(EARLIER_SESSION_PREFIX);
 }
 
 async function appendSessionEntry(
@@ -1370,26 +1344,8 @@ export class SessionStore implements SessionInspection {
   static async list(office: Office): Promise<SessionListing[]> {
     if (!existsSync(office.sessionsPath)) return [];
     return withOfficeStorage(office, async (storage) => {
-      const index = await storage.index();
-      const byConversation = new Map(
-        Object.values(index).map((record) => [record.conversationId, record.id]),
-      );
-      return Promise.all(
-        Object.entries(index).map(async ([key, record]) => {
-          const parent = await storage.harness.commit(
-            async (tx) => (await tx.conversation(record.conversationId as ConversationId))?.parent,
-            context,
-          );
-          const parentId = parent ? byConversation.get(parent.conversationId) : undefined;
-          return {
-            key,
-            id: record.id,
-            createdAt: record.createdAt,
-            root: record.conversationId === ROOT_CONVERSATION_ID,
-            parentSessionId: parentId,
-            forkEntryId: parent && parentId ? `${parentId}:${parent.at}` : undefined,
-          };
-        }),
+      return listIndex(await storage.index(), (id) =>
+        storage.harness.commit((tx) => tx.conversation(id), context),
       );
     });
   }

@@ -169,7 +169,7 @@ test("office list reads a registry above the onboarding marker limit", async () 
   const bytes = JSON.stringify({ version: 1, offices });
   expect(bytes.length).toBeGreaterThan(65536);
   writeFileSync(join(state, "office-registry.json"), bytes, { mode: 0o600 });
-  expect(operatorOffices(state, pinOperatorInstallation).list()).toHaveLength(900);
+  expect(await operatorOffices(state, pinOperatorInstallation).list()).toHaveLength(900);
 });
 
 test("storage lists only registered conversations, largest first, without opening databases or creating files", async () => {

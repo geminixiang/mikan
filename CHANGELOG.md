@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Added
 
+- `mikan office sessions [office-key]` lists session metadata and actual fork points without opening the live database in Pi. The operator command requires temporary space for a private copy of each database in turn.
+
 - `mikan office storage` lists registered offices by host history size, including SQLite sidecars. It reports unavailable offices separately and never opens a session database.
 
 ### Fixed

@@ -9,6 +9,7 @@ import {
   readdirSync,
   unlinkSync,
 } from "node:fs";
+import { copyStableSqlite } from "../infrastructure/sqlite-snapshot.js";
 import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import {
   officeStateSubRoot,
@@ -253,12 +254,34 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
   });
 }
 
-export function historyFootprint(stateDir: string, identity: string, key: OfficeKey) {
+function enterOfficeState(stateDir: string, identity: string, key: OfficeKey) {
   if (!isOfficeKey(key)) throw Error("Invalid office key");
-  const enter = enterRegisteredDirectory(
+  return enterRegisteredDirectory(
     (consume) => underDirectory(stateDir, identity, consume),
     officeStateSubRoot(key).split("/"),
   );
+}
+export function copyRegisteredSessions(
+  stateDir: string,
+  identity: string,
+  key: OfficeKey,
+  target: string,
+) {
+  const enter = enterOfficeState(stateDir, identity, key);
+  let entered = false;
+  try {
+    return enter((dir) => {
+      entered = true;
+      return copyStableSqlite(join(dir, OFFICE_SESSIONS_FILENAME), target);
+    });
+  } catch (error) {
+    if (!entered && error instanceof Error && "code" in error && error.code === "ENOENT")
+      return false;
+    throw error;
+  }
+}
+export function historyFootprint(stateDir: string, identity: string, key: OfficeKey) {
+  const enter = enterOfficeState(stateDir, identity, key);
   try {
     return enter((dir) => {
       const size = (leaf: string) => {

@@ -65,18 +65,50 @@ export async function runOfficeCommand(
   command
     .command("list")
     .description("List each registered office key with its platform and conversation id")
-    .action(() => {
-      const offices = view.list();
+    .action(async () => {
+      const offices = await view.list();
       console.log(`Offices (${offices.length}):`);
       for (const office of offices)
         console.log(`  ${office.key}  ${office.platform}  ${office.conversationId}`);
       result = 0;
     });
   command
+    .command("sessions [office-key]")
+    .description("List session IDs and forks from temporary copies of registered databases")
+    .action(async (key?: string) => {
+      const rows = await view.sessions(key);
+      let count = 0,
+        unavailable = 0;
+      for (const { office, sessions } of rows) {
+        if (!sessions) {
+          unavailable++;
+          console.log(`${office}  unavailable`);
+          continue;
+        }
+        console.log(`${office}  ${sessions.length} sessions`);
+        for (const session of sessions) {
+          count++;
+          console.log(
+            "  " +
+              JSON.stringify({
+                key: session.key,
+                id: session.id,
+                created: new Date(session.createdAt).toISOString(),
+                root: session.root,
+                parent: session.parentSessionId,
+                fork: session.forkEntryId,
+              }),
+          );
+        }
+      }
+      console.log(`${rows.length} offices; ${count} sessions; ${unavailable} unavailable`);
+      result = unavailable ? 1 : 0;
+    });
+  command
     .command("storage")
     .description("Show host chat and session file sizes by office, largest first")
-    .action(() => {
-      const rows = view.storage();
+    .action(async () => {
+      const rows = await view.storage();
       let total = 0n,
         unavailable = 0;
       console.log("CHAT_BYTES\tDB_BYTES\tSIDECAR_BYTES\tTOTAL_BYTES\tOFFICE");

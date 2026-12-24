@@ -30,6 +30,8 @@ See the [architecture overview](docs/architecture.md) for data flow and isolatio
 
 Run `mikan office storage` as the local installation owner to see which conversations have the largest chat and session files. It reads the registry and file metadata, not message bodies or SQLite contents. `mikan office list` maps office keys back to platform IDs.
 
+For session IDs, creation times and verified fork relationships run `mikan office sessions <office-key>` or omit the key for all registered conversations. Unlike `storage`, this takes temporary private copies of complete databases, one at a time. Use a trusted host temp directory with free space. It does not start a harness, run recovery or print transcripts.
+
 ## Features
 
 - **Multi-platform** — Slack, Telegram, Discord, and GitHub (experimental) adapters
