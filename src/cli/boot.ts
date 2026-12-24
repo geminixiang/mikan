@@ -89,6 +89,7 @@ export function helpText(): string {
 Commands:
   mikan doctor               Show blocked offices from the local run journal.
   mikan office sessions [office-key]   List sessions and fork lineage from temporary copies.
+  mikan office preflight <workspace>  Check offline 1.8 guest paths before upgrading.
   mikan office storage       Show host chat and session file sizes, largest first.
   mikan office list          List office keys with their platform and conversation id.
   mikan env                  Show environment-variable inventory.

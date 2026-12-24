@@ -629,6 +629,7 @@ function closePinned(dirs: readonly PinnedDir[]): void {
 }
 
 interface StateFence {
+  close(): void;
   assertUnchanged(): void;
 }
 
@@ -668,7 +669,9 @@ export function assertStateMigrated(stateDir: string, workspaceDir: string): Sta
       );
     }
     return Object.freeze({
+      close: () => closePinned(pinned.splice(0)),
       assertUnchanged: () => {
+        if (!pinned.length) throw Error("Closed state fence");
         for (const dir of pinned) assertUnmoved(dir);
       },
     });

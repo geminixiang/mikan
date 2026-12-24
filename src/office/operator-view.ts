@@ -1,3 +1,4 @@
+import { mountPreflight } from "./mount-preflight.js";
 import { inspectSessionIndex } from "../sessions/session-index.js";
 import { copyRegisteredSessions, historyFootprint } from "./registered-file.js";
 import { REGISTRY_FILENAME } from "./registry-file.js";
@@ -62,6 +63,8 @@ export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstall
     }
   }
   return {
+    preflight: (workspace: string) =>
+      inspect((rows) => mountPreflight(stateDir, workspace, new Set(rows.map((r) => r.key)))),
     list: () => inspect((rows) => rows),
     sessions: (key?: string) =>
       inspect(async (rows, identity) => {

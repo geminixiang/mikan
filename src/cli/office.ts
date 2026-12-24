@@ -63,6 +63,14 @@ export async function runOfficeCommand(
   const command = cliCommand("mikan office").description("Inspect conversation offices");
   let result = 1;
   command
+    .command("preflight <workspace>")
+    .description(
+      "Check an offline 1.8 workspace for guest path and chat cutover risks without running Git",
+    )
+    .action(async (workspace: string) => {
+      result = await reportPreflight(view, workspace);
+    });
+  command
     .command("list")
     .description("List each registered office key with its platform and conversation id")
     .action(async () => {
@@ -146,4 +154,13 @@ export async function runOfficeCommand(
   } catch (error) {
     return commandExitCode(error, command);
   }
+}
+
+async function reportPreflight(view: ReturnType<typeof operatorOffices>, workspace: string) {
+  const issues = await view.preflight(workspace);
+  for (const issue of issues) console.log(JSON.stringify(issue));
+  console.log(
+    `${issues.length} findings. Limited scan: office logs, memory, top-level skills and scratch checkouts. Review other scripts and scheduled paths separately.`,
+  );
+  return issues.length ? 1 : 0;
 }

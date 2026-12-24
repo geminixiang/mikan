@@ -67,6 +67,22 @@ Version 2.0 mounts the packaged OCI helper from the host read-only, verifies its
 - Edit installation-wide settings, skills, models, and installation MCP configuration on the host. The web admin portal no longer edits those; `/admin` in a DM manages only that DM.
 - Review [installation MCP entries](/configuration/#mcp-servers). Never put credentials anywhere in an operator MCP entry. Structured credential fields and recognizable token shapes, including in arguments and URL paths, cause the entry to stay disconnected. Legacy per-conversation `mcpServers` entries also stay disconnected, even without credentials. Use OpenConnector for access to personal accounts.
 
+## Read-only path preflight
+
+After the 1.8 migrations, while all writers are stopped, run the **new** binary as the installation owner against the verified pair, preferably on a private rehearsal copy. Pass the workspace root, not one conversation directory. No daemon, Git command, repair or chat import runs.
+
+```bash
+mikan office preflight /srv/acme/mikan/workspace
+```
+
+Treat the output as private: it lists relative paths and reasons, not file contents. Exit 1 means review required or the scan failed. A rejected root (including a different owner) must be investigated; do not apply recursive permission changes. Two unmarked legacy roots still require independent verification.
+
+- `old-link`: a first-level `scratch` checkout points to another first-level checkout under the old guest path. Its backlink matches and `HEAD` and `index` exist. That is not proof of repository health. `incomplete-link` and `other-link` require individual investigation. Never guess a parent, prune or batch-rewrite pointers.
+- `shared-path` or `office-path`: review literal references in global and local `MEMORY.md`, direct skill Markdown files and `skills/<name>/SKILL.md`. `shadowed-path` means a local directory or file could take the place of the old office or public path. Do not blindly replace strings.
+- `legacy-chat`: follow the cutover below. `unavailable`, `missing-office` and `unregistered` require checking paths, access and ownership. A symlink or inspected text file larger than 1 MiB is not followed or read as ordinary input. The per-file scan bound is not a limit on the user's files.
+
+Exit 0 only covers these checks. Inspect nested checkouts, other scripts, virtual environments, scheduled actions, hooks, credentials and old session references separately. Verify that local commits, staged and unstaged changes, ignored files and pending deliverables survive on a disposable copy. For a confirmed old link, test Git's own `worktree repair` from the correct main checkout **inside an isolated new-layout guest** on the copy, not against host paths or the original. Do not run untrusted code or enable credentials. Verify each linked checkout independently. Rehearse restoring the unchanged pair in the old layout before switching.
+
 ## Host history cutover
 
 Do this **once**, after stopping all writers and retiring old containers, before starting this build. This also applies to earlier 2.0 previews. Keep a verified, offline backup of both directories. The daemon never imports guest-writable files on startup.
