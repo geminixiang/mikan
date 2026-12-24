@@ -69,7 +69,7 @@ description: 了解 mikan 的平台接入、conversation office、工作階段�
 職責：
 
 - 把每個 sandbox 提供為 Pi 的 `ExecutionEnv`
-- 把每個 office 在 workspace 中的部分投影進它的 container，並強制 private office visibility：無法觸及其他 private office，共用知識為唯讀
+- 把每個 office 在 workspace 中的部分投影進它的 container，無法觸及其他 office，共用知識為唯讀
 - 從 `oci` 映像為每個 office 自動建立與回收一個 container
 
 ### E. Conversation office 層
@@ -85,7 +85,7 @@ description: 了解 mikan 的平台接入、conversation office、工作階段�
 - `workspace.office(address)` 回傳一個所有路徑都已預先算好的凍結 `Office` 值——`dir`、`memoryPath`、`skillsDir`、`sessionsPath`、`attachmentsDir`、`logPath`，以及僅限 host 的 `stateDir`——再加上 `ensure()`，也就是唯一的實體化接縫
 - 推導出 `OfficeKey`（`v1-<platform>-<readable-id>-<sha256 prefix>`），用來在 host 上、sandbox runtime 內以及 vault 中命名該 office
 - 維護僅限 host 的 office registry（`office-registry.json`），作為 raw id ↔ office 的持久對照，因為 office key 無法反推
-- 解析該 office 的 visibility 與 workspace projection：哪些 host 路徑會掛進 sandbox runtime，以及 system prompt 可以提及哪些對話
+- 解析該 office 的 workspace projection：哪些 host 路徑會掛進 sandbox runtime
 
 ### F. 狀態與持久化層
 
@@ -192,17 +192,16 @@ state directory 是 `~/.mikan`。它必須位於 sandbox 可見的 workspace 路
 - Slack top-level 訊息共用 channel session；Slack thread replies 使用 `conversationId:threadTs`
 - Slack events 會先建立 top-level anchor message，再用 `conversationId:anchorTs` 執行
 
-### Office visibility 與 workspace projection
+### Workspace projection
 
-一個 office 的 sandbox runtime 實際看到什麼，取決於 _workspace projection_，而它是由該 office 的 visibility 解析出來的（ADR 0008）。Slack 公開頻道是 public office；私人頻道、DM、群組 DM、外部共享頻道、未知類型，以及所有 Telegram、Discord、GitHub 對話都是 private office。每個 office 的掛載形狀相同，只有唯讀旗標不同：
+一個 office 的 sandbox runtime 只看得到自己的 _workspace projection_。所有平台的每個對話都使用相同的三個掛載（[ADR 0042](https://github.com/geminixiang/mikan/blob/main/docs/adr/0042-no-cross-office-files.md)）：
 
-| 掛在 `/workspace` 底下                        | Public office | Private office |
-| --------------------------------------------- | ------------- | -------------- |
-| `<officeKey>/`——這個 office                   | 讀寫          | 讀寫           |
-| `MEMORY.md`、`skills/`——共用知識              | 讀寫          | 唯讀           |
-| `public/<officeKey>/`——其他每個 public office | 唯讀          | 唯讀           |
+| Container 內                           | 內容           | 權限 |
+| -------------------------------------- | -------------- | ---- |
+| `/workspace`                           | 這個對話的檔案 | 讀寫 |
+| `/shared/MEMORY.md`、`/shared/skills/` | 全安裝共用知識 | 唯讀 |
 
-沒有任何佈局會掛載 workspace root，也沒有任何 office 能觸及另一個 private office。System prompt 的頻道表只會列出該 office 自己以及它所掛載的 public office。Visibility 是資料存取邊界，它絕不會改變執行環境或網路隔離。Admin portal 可以把公開頻道縮為 private；沒有任何方式能放寬超過平台的設定——見[設定](/zh-tw/configuration/)。
+不會掛載 workspace root 或其他 office。要分享檔案，請貼到另一個對話。
 
 ## 5. Login / Vault / Sandbox 關係
 

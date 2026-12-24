@@ -5,7 +5,7 @@ description: 工作在受管 OCI sandbox 執行。
 
 工具在 nerdctl、Podman 或 Docker 管理的 OCI container 裡執行。`--sandbox=oci` 使用已安裝版本的映像；`--sandbox=oci:<image>` 選擇其他映像。
 
-每個對話有自己的 workspace。符合條件的公開 workspace 是工作開始時的唯讀快照。安裝層級的 `MEMORY.md` 和 `skills/` 在 sandbox 內唯讀。
+每個對話有自己的 workspace。看不到其他對話的檔案。安裝層級的 `MEMORY.md` 和 `skills/` 在 sandbox 內唯讀。
 
 個人帳號只在持有人的 DM 用於支援的 OpenConnector 操作。不會把已連結的 token 交給 sandbox 或頻道。
 

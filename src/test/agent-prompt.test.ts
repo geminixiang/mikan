@@ -249,7 +249,7 @@ describe("sandbox environment description", () => {
     expect(prompt).not.toMatch(/saluting_face/);
   });
 
-  test("distinguishes public work files from chat history", () => {
+  test("says other conversations are out of reach", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "D123"));
     const prompt = buildSystemPrompt({
@@ -261,9 +261,10 @@ describe("sandbox environment description", () => {
       scratch: NO_SCRATCH,
     });
 
-    expect(prompt).toContain("office directory name contains its lowercased channel ID");
-    expect(prompt).toContain("| grep -i <channel ID>");
-    expect(prompt).toContain("not other conversations’ chat histories");
+    expect(prompt).toContain(
+      "Other conversations’ files and chat histories are not available here",
+    );
+    expect(prompt).not.toContain("/public");
   });
 
   test("tells the agent a run has no credentials and how a person connects their own account", () => {

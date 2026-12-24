@@ -131,9 +131,7 @@ The bot responds in DMs and when mentioned in channels. Triggered Slack thread w
 ## 9. Sandbox
 
 mikan runs each conversation in its own container. Without `--sandbox` it uses `oci`, the image
-published for the installed mikan version, so the host needs nerdctl, Podman, or Docker. Office
-visibility follows the Slack conversation type: public channels are public offices that write the
-shared `MEMORY.md` and `skills/`, while private channels and DMs are private offices that only read
-them and cannot be read by any other office. The sandbox enforces this with no settings change.
+published for the installed mikan version, so the host needs nerdctl, Podman, or Docker. Each
+conversation has its own files. Shared `MEMORY.md` and `skills/` are read-only.
 
 See [Sandbox](/sandbox/) for details.

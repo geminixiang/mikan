@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { SlackMessagingBot } from "../../../adapters/slack/bot.js";
 import type { SlackSocketEventArgs, SlackWebApi } from "../../../adapters/slack/types.js";
-import { publicOfficeSnapshots } from "../../../office/public-snapshots.js";
+import { officeInstallations } from "../../../office/installations.js";
 import { installSessionStorage } from "../../../sessions/session-store.js";
 import { bindPublicRun } from "../../../runtime/public-occurrence.js";
 import { createWorkspace, slackReceiptJournal } from "../../workspace-fixture.js";
@@ -34,7 +34,7 @@ async function slackClickFlow(root: string, seeds: Seed[], occurrence: "action_t
     root: join(root, "slack-work"),
     stateDir: join(root, "slack-state"),
   });
-  const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+  const registry = officeInstallations(workspace, installSessionStorage);
   const handlers = new Map<string, (p: SlackSocketEventArgs) => unknown>();
   let button: { value: string; action_id: string } | undefined;
   let postFails = false,

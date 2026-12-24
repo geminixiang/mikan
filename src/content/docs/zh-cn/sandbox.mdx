@@ -5,7 +5,7 @@ description: 用受管理的 OCI 沙箱运行任务。
 
 工具在 nerdctl、Podman 或 Docker 管理的 OCI 容器里运行。`--sandbox=oci` 使用已安装版本的镜像；`--sandbox=oci:<image>` 选择其他镜像。
 
-每个对话都有自己的工作区。符合条件的公开工作区以工作开始时的只读快照共享。安装级 `MEMORY.md` 和 `skills/` 在沙箱中只读。
+每个对话都有自己的工作区。看不到其他对话的文件。安装级 `MEMORY.md` 和 `skills/` 在沙箱中只读。
 
 个人账户只能在持有者的私信中用于支持的 OpenConnector 操作。沙箱和频道不会获得关联 token。
 

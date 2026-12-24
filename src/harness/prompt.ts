@@ -162,7 +162,7 @@ ${workspaceRoot}/ is this conversation's writable directory, shared with its thr
 ├── scratch/   # Clones, downloads and experiments
 └── skills/    # Conversation tools
 
-${sharedRoot}/MEMORY.md and ${sharedRoot}/skills/ are read-only. Authorized public work files, when available, are read-only snapshots under ${sharedRoot}/public/. A public channel's office directory name contains its lowercased channel ID (\`ls ${sharedRoot}/public | grep -i <channel ID>\`).
+${sharedRoot}/MEMORY.md and ${sharedRoot}/skills/ are read-only.
 
 ## Skills (Custom CLI Tools)
 You can create reusable CLI tools for recurring tasks (email, APIs, data processing, etc.).
@@ -229,7 +229,7 @@ Querying, correcting, and forgetting memory are normal, expected requests, not e
 ${memory}
 
 ## Chat history
-Use the history tool with action "chat" for this conversation’s platform messages, including messages that never started a run. Public workspace snapshots share work files, not other conversations’ chat histories.
+Use the history tool with action "chat" for this conversation’s platform messages, including messages that never started a run. Other conversations’ files and chat histories are not available here; ask for the file to be attached if you need it.
 
 ## Tools
 A tool result saying the tool was interrupted means the service restarted during it: check what it already did, rerun it if that is safe, and finish the request.
@@ -247,7 +247,7 @@ A tool result saying the tool was interrupted means the service restarted during
 
 Each tool requires a "label" parameter (shown to user).
 
-${buildCredentialsPrompt()}${projection.promptSources.personalGitRestrictedBySnapshots ? "\nThe host could not establish private workspace continuity or rule out public snapshots. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction." : ""}
+${buildCredentialsPrompt()}${projection.promptSources.personalGitRestricted ? "\nThe host could not establish that this workspace has stayed private. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction." : ""}
 
 ## Signatures
 mikan adds the \`_Triggered by …_\` signature to your final chat response; do not write it there yourself. When you write to GitHub (\`gh issue comment\`, \`gh issue create\`, \`gh pr comment\`, \`gh pr create\`, \`gh pr review\`, or a github_* tool that posts text), end the body with \`_Triggered by @<user>_\`, where <user> is the name in the triggering message's \`[user]\` prefix. For a scheduled event, use \`_Triggered by [event: <name>]_\`, where <name> is the event file named in the Event Trigger Mode instructions, without \`.json\`.

@@ -13,7 +13,7 @@ import { scrubRunCredentials } from "./harness/execution-resolver.js";
 import { createIdentity } from "./identity/index.js";
 import type { Cause, EdgeFacts, VerifiedInteraction } from "./identity/types.js";
 import { join } from "node:path";
-import { publicOfficeSnapshots } from "./office/public-snapshots.js";
+import { officeInstallations } from "./office/installations.js";
 import { installSessionStorage, SessionStore } from "./sessions/session-store.js";
 import { startTurnJournal } from "./runtime/turn-journal.js";
 import type { MessagingBot, BindNoticeTarget } from "./runtime/types.js";
@@ -81,7 +81,6 @@ import {
 } from "./env-manifest.js";
 import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
-import { CHANNEL_KIND_FILE } from "./office/projection.js";
 import { REGISTRY_FILENAME, REGISTRY_MAX_BYTES } from "./office/registry-file.js";
 import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "./office/receipt-files.js";
@@ -187,11 +186,6 @@ function pinOfficeStateFiles(stateDir: string) {
         ref: officeStateRefPattern(OFFICE_LOG_FILENAME),
         modes: ["read", "append"],
         maxBytes: 1024 * 1024 * 1024,
-      },
-      {
-        ref: officeStateRefPattern(CHANNEL_KIND_FILE),
-        modes: ["read", "writeAtomic"],
-        maxBytes: 64,
       },
       {
         ref: officeStateRefPattern("events/work-*.json"),
@@ -648,8 +642,8 @@ function buildPlatformToolPackFactories(platform: PlatformName): PlatformToolPac
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
-const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-const officeRecords = snapshots.officeRecords;
+const installations = officeInstallations(workspace, installSessionStorage);
+const officeRecords = installations.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
 function readNativeEvidence(handle: VerifiedInteraction) {
   for (const lookup of evidenceLookups) {
@@ -674,7 +668,7 @@ const journal = startTurnJournal(
     },
     connectSchedules: personalScheduleFiles({
       recover: recoverSchedules,
-      bind: snapshots.schedulePublications(scheduleDirectory),
+      bind: installations.schedulePublications(scheduleDirectory),
     }),
     publicFileReceipt: (message) => publicFileReceipt(handler, message),
   },
@@ -682,7 +676,7 @@ const journal = startTurnJournal(
 const noticeTransports = noticeTransportRegistry(
   journal,
   officeRecords,
-  snapshots.conflictsWithScheduledInstallation,
+  installations.conflictsWithScheduledInstallation,
 );
 const identity = createIdentity({
   evidence: readNativeEvidence,
@@ -764,7 +758,7 @@ async function startPersonalVault(): Promise<void> {
         return {
           ...admission,
           verify: async () =>
-            (await admission.verify()) && snapshots.permitsPersonalGit(address, installation),
+            (await admission.verify()) && installations.permitsPersonalGit(address, installation),
         };
       },
       issueLinkToken: hostLinks.issue,
@@ -880,7 +874,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
   },
   (install) => {
     connectLive = (native) => {
-      const source = { ...native, evidence: snapshots.nativeIngress(native.evidence) };
+      const source = { ...native, evidence: installations.nativeIngress(native.evidence) };
       evidenceLookups.push(source.evidence);
       nativeSources.push(source);
       if (source.recovery) {
@@ -910,7 +904,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
     connectViewer = (source) => install(source.lookup, journal.claimPublic, officeRecords);
     connectPublic = (source) =>
       install(
-        snapshots.nativeIngress(source.lookup),
+        installations.nativeIngress(source.lookup),
         journal.claimPublic,
         officeRecords,
         journal.publicFailure,
@@ -968,9 +962,8 @@ if (hasSlack) {
       if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);
     },
     connectPublic,
-    installPublicVisibility: snapshots.installSlack,
     installIntake: (lookup) =>
-      snapshots.installSlackIntake(
+      installations.installSlackIntake(
         lookup,
         journal.slackReceiptReads({
           active: handler.isRunning.bind(handler),
@@ -978,9 +971,9 @@ if (hasSlack) {
           receiptSubmission: SessionStore.receiptSubmission,
         }),
       ),
-    installReplyHistory: snapshots.installSlackReply,
-    installHistory: snapshots.installHistory,
-    installJoinedHistory: snapshots.installJoinedHistory,
+    installReplyHistory: installations.installSlackReply,
+    installHistory: installations.installHistory,
+    installJoinedHistory: installations.installJoinedHistory,
     appToken: slackAppToken,
     botToken: slackMessagingBotToken,
     connectLive,
@@ -1004,7 +997,7 @@ if (hasTelegram) {
     throw new Error("Telegram startup requires TELEGRAM_BOT_TOKEN");
   }
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
-    installIntake: snapshots.installTelegramIntake,
+    installIntake: installations.installTelegramIntake,
     installNoticeTarget: (bind) => {
       noticeTransports.install("telegram", bind);
     },
@@ -1027,13 +1020,13 @@ if (hasDiscord) {
   const { DiscordMessagingBot } = await import("./adapters/discord/bot.js");
   const discordMessagingBot = new DiscordMessagingBot(handler, {
     claimInteraction: (id) => journal.claimPublic(JSON.stringify(["discord-interaction", id])),
-    installIntake: snapshots.installDiscordIntake,
+    installIntake: installations.installDiscordIntake,
     installNoticeTarget: (bind) => {
       noticeTransports.install("discord", bind);
     },
     connectPublic,
     token: discordToken,
-    installOffice: snapshots.installDiscordOffice,
+    installOffice: installations.installDiscordOffice,
     connectLive,
   });
   botsByPlatform.discord = discordMessagingBot;
@@ -1042,13 +1035,13 @@ if (hasDiscord) {
 let receiveGithub: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
 if (githubPolicy && GITHUB_AGENT_TOKEN) {
   botsByPlatform.github = new GithubMessagingBot(handler, {
-    connectParticipation: snapshots.githubParticipation,
+    connectParticipation: installations.githubParticipation,
     installNoticeTarget: (bind) => {
       noticeTransports.install("github", bind);
     },
     connectPublic,
     token: GITHUB_AGENT_TOKEN,
-    installIntake: snapshots.installGithubIntake,
+    installIntake: installations.installGithubIntake,
     installWebhook: (receive) => {
       receiveGithub = receive;
     },

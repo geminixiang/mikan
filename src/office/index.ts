@@ -652,7 +652,6 @@ function sleepSync(milliseconds: number): void {
 }
 
 import type { OfficeScope, storedOfficeRecords } from "./scope.js";
-import { readPlatformChannelKind } from "./projection.js";
 export function registeredSlackAddresses<T extends { sessionKey: string }>(
   workspace: Workspace,
   connect: (lookup: (ref: object) => Office | undefined) => (ref: object) => AsyncIterable<T>,
@@ -669,10 +668,7 @@ export function registeredSlackAddresses<T extends { sessionKey: string }>(
       const registered = office(record);
       issued.set(ref, registered);
       const address = registered.address;
-      const kind =
-        address.conversationId.startsWith("D") || readPlatformChannelKind(registered) === "im"
-          ? "direct"
-          : "shared";
+      const kind = address.conversationId.startsWith("D") ? "direct" : "shared";
       try {
         for await (const transcript of read(ref)) {
           const facts = { office: address, kind, sessionKey: transcript.sessionKey } as const;

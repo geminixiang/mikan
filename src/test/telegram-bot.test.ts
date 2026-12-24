@@ -31,7 +31,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConversationEvent, MessagingEventHandler } from "../runtime/types.js";
 import type { OfficeAddress, SavedAttachments } from "../office/types.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { createRegistrationSource } from "../runtime/registered-notice.js";
@@ -207,7 +207,7 @@ async function startBot(
 ): Promise<StartedTelegramBot> {
   const client = new FakeTelegramClient(api);
   const bot = new TelegramMessagingBot(handler, {
-    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
+    installIntake: officeInstallations(workspace, installSessionStorage).installTelegramIntake,
     connectLive: routing?.connect,
     connectPublic: routing?.public ?? publicTo(handler),
     token: "T",
@@ -335,7 +335,7 @@ describe("TelegramMessagingBot verified intake", () => {
       const chat = privateChat(42);
       const input = makeMessage({ chat, message_id: 11, text: "register" });
       const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
-      const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+      const snapshots = officeInstallations(workspace, installSessionStorage);
       let evidence: NativeSource["evidence"] | undefined;
       const journal = startTurnJournal(
         join(workingDir, "parent.sqlite"),
@@ -581,7 +581,7 @@ describe("TelegramMessagingBot verified intake", () => {
     const client = new FakeTelegramClient({});
     const workspace = createWorkspace({ root: workingDir, stateDir: workingDir });
     const bot = new TelegramMessagingBot(handler, {
-      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
+      installIntake: officeInstallations(workspace, installSessionStorage).installTelegramIntake,
       connectPublic: publicTo(handler),
       token: "T",
       client,
@@ -1153,8 +1153,7 @@ describe("TelegramMessagingBot message context", () => {
       const bot = new TelegramMessagingBot(handler, {
         client,
         token: "test",
-        installIntake: publicOfficeSnapshots(workspace, installSessionStorage)
-          .installTelegramIntake,
+        installIntake: officeInstallations(workspace, installSessionStorage).installTelegramIntake,
         connectPublic: probe.connectPublic,
       });
       try {
@@ -1321,7 +1320,7 @@ describe("TelegramMessagingBot message logging", () => {
     async (kind) => {
       const handler = makeHandler();
       const { bot, client } = await startBot(handler, workspace);
-      const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+      const registry = officeInstallations(workspace, installSessionStorage);
       const chat = groupChat(-987);
       expect(
         registry.nativeIngress(() => ({
@@ -1834,7 +1833,7 @@ describe("TelegramMessagingBot attachments", () => {
         },
       },
     };
-    const { installTelegramIntake } = publicOfficeSnapshots(workspace, installSessionStorage);
+    const { installTelegramIntake } = officeInstallations(workspace, installSessionStorage);
     expect(
       installTelegramIntake((candidate) => (candidate === actual ? receipt : undefined))(actual),
     ).toBeTruthy();

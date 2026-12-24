@@ -55,7 +55,7 @@ Rollback: 以前の mikan のバージョンを実行する（または以前の
 
 ## Mount と conversation office
 
-会話の workspace は読み書きできます。全体の `MEMORY.md` と `skills/` は読み取り専用です。他の公開 workspace は開始時点の読み取り専用スナップショットで、新しい work から更新が見えます。非公開の workspace は共有されません。
+会話の workspace は読み書きできます。全体の `MEMORY.md` と `skills/` は読み取り専用です。他の会話の workspace は mount されません。
 
 ## コンテナリソース制限
 

@@ -1,15 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import type { ConversationKind, Office, OfficeAddress, Workspace } from "./types.js";
-import { loadOfficeVisibilityOverride } from "../settings/index.js";
 const roots = Object.freeze({ runtimeWorkspaceRoot: "/workspace", runtimeSharedRoot: "/shared" });
-export function publicSnapshotMount(key: string, source: string, conversationId: string) {
-  return Object.freeze({
-    source,
-    target: `${roots.runtimeSharedRoot}/public/${key}`,
-    conversationId,
-    readOnly: true as const,
-  });
-}
 function officeMountEntries(office: Office) {
   return Object.freeze([
     Object.freeze({ source: office.dir, target: roots.runtimeWorkspaceRoot, readOnly: false }),
@@ -45,11 +36,7 @@ function checkPinnedSources(held: readonly { path: string; fd: number }[]) {
 export function pinWorkspaceMounts(
   workspace: Workspace,
   { address, kind }: { address: OfficeAddress; kind: ConversationKind | undefined },
-  snapshots?: {
-    restrictPersonalGit: boolean;
-    current(): boolean;
-    mounts: readonly { source: string; target: string; readOnly: true; conversationId: string }[];
-  },
+  permitsPersonalGit: () => boolean = () => true,
 ) {
   const held: { path: string; fd: number }[] = [];
   function pin(path: string, directory: boolean) {
@@ -75,7 +62,6 @@ export function pinWorkspaceMounts(
   try {
     pin(workspace.root, true);
     const office = workspace.office(address);
-    const visibilityOverride = loadOfficeVisibilityOverride(office);
     office.ensure();
     pin(office.dir, true);
     try {
@@ -97,44 +83,22 @@ export function pinWorkspaceMounts(
     }
     pin(workspace.skillsDir, true);
     const mounts = officeMountEntries(office);
-    for (const snapshot of snapshots?.mounts ?? []) pin(snapshot.source, true);
     const plan = Object.freeze({
       address: office.address,
       key: office.key,
       roots,
       kind,
-      personalGitRestrictedBySnapshots:
-        kind === "direct" &&
-        (snapshots?.restrictPersonalGit === true || !!snapshots?.mounts.length),
-      officeMounts: mounts,
-      mounts: Object.freeze([
-        ...mounts,
-        ...(snapshots?.mounts ?? []).map(({ source, target }) =>
-          Object.freeze({ source, target, readOnly: true }),
-        ),
-      ]),
-      readableConversationIds: Object.freeze([
-        address.conversationId,
-        ...(snapshots?.mounts ?? []).map((s) => s.conversationId),
-      ]),
+      personalGitRestricted: kind === "direct" && !permitsPersonalGit(),
+      mounts,
+      readableConversationIds: Object.freeze([address.conversationId]),
     });
-    let selected: typeof plan | undefined;
     return {
       close,
       materialize() {
-        const current = snapshots?.current() ?? true;
-        if (loadOfficeVisibilityOverride(office) !== visibilityOverride)
-          throw new Error("Stale workspace projection");
         checkPinnedSources(held);
-        if (!current && (kind !== "direct" || selected === plan))
-          throw new Error("Stale public projection");
-        return (selected ??= current
-          ? plan
-          : Object.freeze({
-              ...plan,
-              mounts,
-              readableConversationIds: Object.freeze([address.conversationId]),
-            }));
+        if (kind === "direct" && !plan.personalGitRestricted && !permitsPersonalGit())
+          throw new Error("Stale workspace projection");
+        return plan;
       },
     };
   } catch (error) {

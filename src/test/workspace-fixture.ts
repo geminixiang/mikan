@@ -13,7 +13,6 @@ import {
   slackBlockKitSubRoot,
   registryWriter,
 } from "../office/index.js";
-import { CHANNEL_KIND_FILE } from "../office/projection.js";
 import { REGISTRY_FILENAME, REGISTRY_MAX_BYTES } from "../office/registry-file.js";
 import { JOB_JOURNAL_FILENAME } from "../office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "../office/receipt-files.js";
@@ -75,7 +74,6 @@ export function createWorkspace(options: {
       modes: ["read", "append"],
       maxBytes: 1024 * 1024 * 1024,
     },
-    { ref: officeStateRefPattern(CHANNEL_KIND_FILE), modes: ["read", "writeAtomic"], maxBytes: 64 },
     {
       ref: officeStateRefPattern("events/work-*.json"),
       modes: ["create"],

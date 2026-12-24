@@ -55,7 +55,7 @@ mikan 透過 docker 指令集操作容器，nerdctl（containerd）、Podman、D
 
 ## Mount 與 conversation office
 
-目前對話的 workspace 可讀寫。安裝層級的 `MEMORY.md` 和 `skills/` 唯讀。其他公開 workspace 是工作開始時的唯讀快照，要到下一次工作才看得到更新。私人 workspace 不會分享。
+目前對話的 workspace 可讀寫。安裝層級的 `MEMORY.md` 和 `skills/` 唯讀。不會掛載其他對話的 workspace。
 
 ## 容器資源限制
 

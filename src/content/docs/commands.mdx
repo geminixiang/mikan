@@ -30,9 +30,9 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/pi-auto-reply <on\|off\|jev>`                    | Reply to every message in the current Slack channel (`on`), only to mentions (`off`), or when Jev judges a message addresses mikan (`jev`).               |
 | `/admin` / `/pi-admin`                             | Manage only the issuing DM.                                                                                                                               |
 
-### Office visibility
+### Files and other conversations
 
-Public workspaces are shared as read-only snapshots at the start of work. Private offices are not shared.
+Each conversation sees only its own files. Attach a file in the other conversation to share it.
 
 <Aside type="note" title="Platform command registration">
   Native slash commands must also be registered with the platform. The command inventory lives in

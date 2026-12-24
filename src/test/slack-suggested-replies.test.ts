@@ -1,5 +1,5 @@
 import { isRecord } from "../unknown-values.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { publicTo } from "./public-fixture.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -328,9 +328,8 @@ describe("suggested replies on Slack", () => {
     socket = new FakeSlackSocket();
     bot = new SlackMessagingBot(runtime, {
       connectPublic: publicTo(runtime),
-      installReplyHistory: publicOfficeSnapshots(workspace, installSessionStorage)
-        .installSlackReply,
-      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installSlackIntake,
+      installReplyHistory: officeInstallations(workspace, installSessionStorage).installSlackReply,
+      installIntake: officeInstallations(workspace, installSessionStorage).installSlackIntake,
       appToken: "test",
       botToken: "test",
       receiptJournal: slackReceiptJournal(workspace.stateDir),

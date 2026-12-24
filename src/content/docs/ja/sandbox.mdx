@@ -5,7 +5,7 @@ description: 会話の作業には管理された OCI sandbox を使います。
 
 ツールは nerdctl、Podman、Docker のいずれかで管理された OCI container 内で実行されます。`--sandbox=oci` はインストール済みバージョンのイメージ、`--sandbox=oci:<image>` は別のイメージを使います。
 
-会話ごとに workspace が分かれています。公開 workspace は work 開始時の読み取り専用スナップショットとして共有されます。全体の `MEMORY.md` と `skills/` は sandbox では読み取り専用です。
+会話ごとに workspace が分かれています。他の会話のファイルは見えません。全体の `MEMORY.md` と `skills/` は sandbox では読み取り専用です。
 
 個人アカウントは本人の DM で対応する OpenConnector 操作に使います。トークンを sandbox やチャネルに渡しません。
 

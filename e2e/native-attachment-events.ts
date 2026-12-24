@@ -8,11 +8,11 @@ import type { SlackSocketEventArgs } from "../src/adapters/slack/types.js";
 import { TelegramMessagingBot } from "../src/adapters/telegram/bot.js";
 import type { TelegramClient, TelegramUpdateHandler } from "../src/adapters/telegram/types.js";
 import type { MessagingEventHandler } from "../src/runtime/types.js";
-import type { publicOfficeSnapshots } from "../src/office/public-snapshots.js";
+import type { officeInstallations } from "../src/office/installations.js";
 import { slackReceiptJournal } from "../src/test/workspace-fixture.js";
 
 interface Ingress {
-  receiptReads: Parameters<ReturnType<typeof publicOfficeSnapshots>["installSlackIntake"]>[1];
+  receiptReads: Parameters<ReturnType<typeof officeInstallations>["installSlackIntake"]>[1];
   command?: string;
   loseStreamClose?: boolean;
   onStream?: (method: string, args: unknown) => void;
@@ -23,7 +23,7 @@ interface Ingress {
   onPost?: (message: { channel: string; text?: string; thread_ts?: string }) => void;
   thread?: string;
   handler: MessagingEventHandler;
-  snapshots: ReturnType<typeof publicOfficeSnapshots>;
+  snapshots: ReturnType<typeof officeInstallations>;
   stateDir: string;
   connectLive: ConnectNativeSource;
   connectPublic: PublicConnection;
@@ -37,7 +37,6 @@ export async function slack(input: Ingress, id: string, dm: boolean, name: strin
     ...input,
     installIntake: (lookup) => input.snapshots.installSlackIntake(lookup, input.receiptReads),
     installReplyHistory: input.snapshots.installSlackReply,
-    installPublicVisibility: input.snapshots.installSlack,
     receiptJournal: slackReceiptJournal(input.stateDir),
     appToken: "fixture",
     botToken: "fixture",

@@ -20,7 +20,6 @@ export interface AdminServices {
     thinkingLevel?: string;
     slack?: { replyMode?: string };
     patterns: string[];
-    visibility: { visibility: "private" | "public"; source: "platform" | "override" | "unknown" };
   };
   issueSessionLink?: (bearer: string) => Promise<string | undefined>;
   describeSkills(
@@ -50,7 +49,6 @@ export interface AdminServices {
       model: string,
       thinking?: ModelThinkingLevel,
     ): Applied | undefined;
-    visibility(bearer: string, value: "private" | null): Applied;
     replyMode(bearer: string, value: "top-level" | "thread"): Applied;
   };
   botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;

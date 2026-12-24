@@ -1,8 +1,4 @@
-import {
-  setOfficeVisibilityOverride,
-  updateConversationSettings,
-  updateGlobalSettings,
-} from "./index.js";
+import { updateConversationSettings, updateGlobalSettings } from "./index.js";
 
 import type { Office } from "../office/types.js";
 import type { AgentConfig, SettingsApplyResult, SettingsStore } from "./types.js";
@@ -41,16 +37,4 @@ export function applyGlobalSettings(
   const staleConversations =
     affectsCachedRunner(patch) && runtime ? runtime.refreshAllConversations().busy : [];
   return { ok: true, staleConversations };
-}
-
-export function applyOfficeVisibility(
-  runtime: RunnerCacheControl | undefined,
-  office: Office,
-  visibility: "private" | null,
-): SettingsApplyResult {
-  if (runtime && !runtime.refreshConversation(office.address)) {
-    return { ok: false };
-  }
-  setOfficeVisibilityOverride(office, visibility);
-  return { ok: true, runtimeSwitched: runtime ? true : null };
 }

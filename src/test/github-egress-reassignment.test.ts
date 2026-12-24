@@ -8,7 +8,7 @@ import { expect, test, vi } from "vitest";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { githubComputerListener } from "../sandbox/github-attachment.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import type { WorkspaceProjection } from "../office/types.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
@@ -138,7 +138,7 @@ test.skipIf(!available)(
     const id = "CA" + suffix;
     const channel = publicOccurrenceFixture(
       () => true,
-      publicOfficeSnapshots(ws, installSessionStorage),
+      officeInstallations(ws, installSessionStorage),
       "acme",
       async (turn) => {
         expect(turn.context.message.userId).toBe("A");

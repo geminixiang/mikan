@@ -53,11 +53,10 @@ export async function portalFlow(root: string, seeds: Seed[]) {
       adminTokenStore: services.adminTokenStore,
       readOffice: () => ({
         patterns: [],
-        visibility: { source: "platform", visibility: "private" },
       }),
       withAdminOffice: unused,
       mutateSkill: unused,
-      officeSettings: { skill: unused, visibility: unused, model: unused, replyMode: unused },
+      officeSettings: { skill: unused, model: unused, replyMode: unused },
     },
     sessionViewInteractive: {
       handler: {

@@ -50,7 +50,7 @@ Usage: {baseDir}/run.sh <args>
 
 ## 什麼時候用哪一層
 
-Workspace-level skills 適合共用工具：公司 API、常用 scripts、release helpers、reporting tools，或任何多個 conversations 都會用到的能力。只有 public office 能寫入它們。
+Workspace-level skills 適合共用工具：公司 API、常用 scripts、release helpers、reporting tools，或任何多個 conversations 都會用到的能力。所有對話都只能讀取，由管理員在主機上編輯。
 
 Conversation-level skills 適合本地工具：特定 channel workflow、暫時 helper，或不應出現在其他 conversations 的工具。每個 office 都能寫入它們，也是 private office 唯一可寫的層級。
 

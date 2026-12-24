@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { personalScheduleFiles } from "../../events/index.js";
 import { readOfficeSchedules, scheduleDirectory } from "../../office/registered-file.js";
-import { publicOfficeSnapshots } from "../../office/public-snapshots.js";
+import { officeInstallations } from "../../office/installations.js";
 import { installSessionStorage } from "../../sessions/session-store.js";
 import { bindScheduleRecovery } from "../../office/index.js";
 import { createWorkspace } from "../workspace-fixture.js";
@@ -15,7 +15,7 @@ export function registeredScheduleFiles(
   const root = join(stateDir, "workspace");
   mkdirSync(root, { recursive: true });
   const workspace = createWorkspace({ root, stateDir });
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   for (const conversation of offices)
     snapshots.nativeIngress(() => ({
       platform: "slack",

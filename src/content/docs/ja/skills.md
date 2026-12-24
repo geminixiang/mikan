@@ -52,7 +52,7 @@ Usage: {baseDir}/run.sh <args>
 
 ## どちらのレベルを使うべきか
 
-Workspace-level skills は共有 tool に適しています：会社 API、よく使う scripts、release helpers、reporting tools、または複数 conversations で使う能力。書き込めるのは public office だけです。
+Workspace-level skills は共有 tool に適しています：会社 API、よく使う scripts、release helpers、reporting tools、または複数 conversations で使う能力。どの conversation からも読み取り専用で、operator が host 上で編集します。
 
 Conversation-level skills はローカル tool に適しています：特定 channel workflow、一時的な helper、または他の conversations に出すべきではない tool。すべての office が書き込め、private office が書き込める唯一のレベルです。
 

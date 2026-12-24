@@ -4,7 +4,7 @@ import { expect, vi } from "vitest";
 import type { ConnectNativeSource } from "../../adapters/types.js";
 import { createIdentity } from "../../identity/index.js";
 import type { Cause, VerifiedInteraction } from "../../identity/types.js";
-import { publicOfficeSnapshots } from "../../office/public-snapshots.js";
+import { officeInstallations } from "../../office/installations.js";
 import type { OfficeAddress, Workspace } from "../../office/types.js";
 import { createConversationRuntime } from "../../runtime/conversation-runtime.js";
 import { InterruptedReceiptExecution, mountLiveReceipts } from "../../runtime/live-receipts.js";
@@ -40,7 +40,7 @@ export async function checkPrivateRecovery(
     await prior.close();
   }
   const path = join(workspace.stateDir, "private-recovery.sqlite");
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const attempts = vi.fn<Parameters<Boot>[1]>();
   const dispatch = vi.fn();
   const runModel = vi.fn(async () => ({ stopReason: "stop" }));
@@ -169,7 +169,7 @@ export async function checkOwnerTapFailure(
     stop(): Promise<void>;
   }>,
 ) {
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const path = join(workspace.stateDir, "tap-failure.sqlite");
   const failure = new Error("fixture error after action dispatch");
   let dispatches = 0;

@@ -108,6 +108,6 @@ Bot 會在 DM 中回應，也會在 channel 中被 mention 時回應。觸發的
 
 ## 9. Sandbox
 
-mikan 讓每個對話在自己的 container 中執行工具。不指定 `--sandbox` 時使用 `oci`，也就是為目前安裝的 mikan 版本發佈的映像，所以宿主機需要 nerdctl、Podman 或 Docker。Office visibility 會跟隨 Slack 對話類型：公開頻道是 public office，會寫入共用的 `MEMORY.md` 與 `skills/`；私密頻道與 DM 則是 private office，只會讀取它們，而且不會被其他任何 office 讀取。Sandbox 會強制這一點，不必更動設定。
+mikan 讓每個對話在自己的 container 中執行工具。不指定 `--sandbox` 時使用 `oci`，也就是為目前安裝的 mikan 版本發佈的映像，所以宿主機需要 nerdctl、Podman 或 Docker。每個對話有自己的檔案，共用的 `MEMORY.md` 與 `skills/` 唯讀。
 
 詳情請見 [Sandbox](/zh-tw/sandbox/)。

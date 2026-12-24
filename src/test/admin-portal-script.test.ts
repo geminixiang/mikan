@@ -58,45 +58,6 @@ describe("admin embedded UI shared flows", () => {
     expect(html).toContain('<option value="thread" selected>thread</option>');
     expect(html).not.toContain("operator-only");
   });
-  test("visibility card offers the hide switch only to public Slack channels", () => {
-    const p = page();
-    const render = (fields: string) =>
-      p.run(
-        `renderSettings({ thinkingLevel: 'high', slack: { replyMode: 'thread' }, autoReplyRules: [], ${fields} })`,
-      ) as string;
-
-    const publicChannel = render(
-      "officeVisibility: 'public', officeVisibilitySource: 'platform', officeVisibilityOverride: undefined",
-    );
-    expect(publicChannel).toContain('<input type="checkbox" id="m-visibility">');
-    expect(publicChannel).toContain("<strong>Shared</strong>");
-    expect(publicChannel).toContain("saveVisibility(this)");
-
-    const dm = render(
-      "officeVisibility: 'private', officeVisibilitySource: 'platform', officeVisibilityOverride: undefined",
-    );
-    expect(dm).not.toContain('id="m-visibility"');
-    expect(dm).toContain(
-      "a DM, a private channel, or a conversation on a platform other than Slack",
-    );
-    expect(dm).not.toContain("saveVisibility(this)");
-
-    const unknown = render(
-      "officeVisibility: 'private', officeVisibilitySource: 'unknown', officeVisibilityOverride: undefined",
-    );
-    expect(unknown).not.toContain('id="m-visibility"');
-    expect(unknown).toContain("treated as hidden");
-  });
-
-  test("saveVisibility maps the hide switch onto the visibility setting", async () => {
-    const p = page();
-    (p.get("m-visibility") as { checked?: boolean }).checked = true;
-    await p.run("saveVisibility(document.getElementById('button'))");
-    expect(p.fetch.mock.calls[0]?.[0]).toBe("/admin/api/conversations/visibility");
-    const body = JSON.parse(p.fetch.mock.calls[0]?.[1]?.body as string);
-    expect(body.visibility).toBe("private");
-  });
-
   test("settings load only the token conversation, without installation discovery", async () => {
     const p = page();
     await p.run("loadSettings()");

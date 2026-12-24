@@ -16,7 +16,6 @@ import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../..
 import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 
-import type { slackPublicVisibility } from "./public-visibility.js";
 export interface SlackWebApi {
   auth: Pick<WebClient["auth"], "test">;
   chat: Pick<WebClient["chat"], "postMessage" | "postEphemeral" | "update" | "delete">;
@@ -102,7 +101,6 @@ export interface SlackMessagingBotOptions {
     source: () => HistoryListing | undefined,
   ) => () => AsyncIterable<{ appendFetched(): Promise<number> }>;
   installJoinedHistory?: SlackMessagingBotOptions["installHistory"];
-  installPublicVisibility?: (port: Awaited<ReturnType<typeof slackPublicVisibility>>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;
   appToken: string;
@@ -205,8 +203,6 @@ export interface SlackChannel {
   id: string;
   name: string;
   peer?: string;
-  isPrivate?: boolean;
-  isExternallyShared?: boolean;
 }
 
 export interface SlackAdapterOptions {

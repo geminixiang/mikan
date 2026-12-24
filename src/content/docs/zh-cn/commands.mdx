@@ -30,9 +30,9 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/pi-auto-reply <on\|off\|jev>`                    | 让当前的 Slack channel 回复每一条消息（`on`）、只回复 mention（`off`），或由 Jev 判断消息是否在对 mikan 说话（`jev`）。 |
 | `/admin` / `/pi-admin`                             | 仅管理发出命令的私信。                                                                                                  |
 
-### 办公室 visibility
+### 文件与其他对话
 
-公开工作区以工作开始时的只读快照共享。私有办公室不会共享。
+每个对话只能看到自己的文件。要共享文件，请附加到另一个对话。
 
 <Aside type="note" title="平台注册命令">
   原生 slash commands 也必须在平台中注册。命令清单位于 `src/adapters/commands/manifest.ts`：Discord

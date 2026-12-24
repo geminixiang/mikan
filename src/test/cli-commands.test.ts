@@ -18,7 +18,7 @@ import { pinOperatorInstallation } from "../env-manifest.js";
 import { operatorOffices, openGithubOperator } from "../office/operator-view.js";
 import { runOfficeCommand } from "../cli/office.js";
 import { officeKey, createOfficeAddress } from "../office/index.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createWorkspace, pinTestStateFiles, writableRegistry } from "./workspace-fixture.js";
 vi.mock("@clack/prompts", () => ({ confirm: vi.fn() }));
@@ -54,7 +54,7 @@ test.each(["approve", "ID changed", "renamed", "decline", "office added"])(
     vi.stubEnv("GITHUB_AGENT_TOKEN", "transport-test");
     const workspace = createWorkspace({ root, stateDir });
     const accept = (installation: string, conversation: string) => {
-      const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+      const registry = officeInstallations(workspace, installSessionStorage);
       return registry.nativeIngress(() => ({
         platform: "github",
         kind: "shared" as const,

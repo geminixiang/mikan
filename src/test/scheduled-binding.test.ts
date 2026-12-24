@@ -6,7 +6,7 @@ import { MessagingQueueMap } from "../adapters/shared.js";
 import { OfficeEventStore } from "../events/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { bindScheduleRecovery } from "../office/index.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { readOfficeSchedules } from "../office/registered-file.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
@@ -44,7 +44,7 @@ test.each(cases)("scheduled $route $source: $fault", async ({ route, source, fau
   onTestFinished(() => log.mockRestore());
   function boot(id: string, badRead = false) {
     const ws = createWorkspace(paths),
-      snap = publicOfficeSnapshots(ws, installSessionStorage);
+      snap = officeInstallations(ws, installSessionStorage);
     const journal = startTurnJournal(join(dir, "journal.sqlite"), snap.officeRecords);
     const ports = noticeTransportRegistry(journal, snap.officeRecords, (office, installation) => {
       if (badRead && fault === "io" && office.conversationId === c1.conversationId)

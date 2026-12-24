@@ -4,11 +4,8 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readFileSync,
-  readdirSync,
-  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import { atomicWritePrivateFile } from "../file-guards.js";
@@ -16,22 +13,17 @@ import {
   bindSchedulePublication,
   OfficeRegistry,
   officeKey,
-  isOfficeKey,
   registryWriter,
   workspaceFiles,
 } from "./index.js";
-import { recordPlatformChannelKind } from "./projection.js";
-import type { Workspace, OfficeAddress, PlatformChannelKind } from "./types.js";
+import type { Workspace, OfficeAddress } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
-import { copySnapshotFiles } from "./snapshot-files.js";
 import { nativeIntake } from "./native-intake.js";
 import { nativeReceiptOffice } from "./native-receipt-office.js";
 import { githubIntake } from "./github-intake.js";
 import { slackIntakeChat } from "./intake-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
 import type { ConversationLogMessage } from "./types.js";
-import { loadOfficeVisibilityOverride } from "../settings/index.js";
-import { publicSnapshotMount } from "./mount-plan.js";
 
 interface HistoryListing {
   installation: string;
@@ -40,14 +32,6 @@ interface HistoryListing {
     kind: "direct" | "shared";
     fetch(): Promise<readonly ConversationLogMessage[]>;
   }[];
-}
-interface Visibility {
-  listedKind(channel: string): PlatformChannelKind | undefined;
-  installation: string;
-  capture(
-    installation: string,
-    channel: string,
-  ): Promise<{ publishable(): Promise<boolean>; current(): boolean } | "excluded" | undefined>;
 }
 interface PublicFacts {
   kind: "direct" | "shared";
@@ -198,17 +182,6 @@ function pinRegistry(registry: string) {
   };
 }
 
-function refreshListedKind(workspace: Workspace, binding: Binding, verifier?: Visibility) {
-  if (
-    !verifier ||
-    binding.office.platform !== "slack" ||
-    binding.installation !== verifier.installation
-  )
-    return;
-  const kind = verifier.listedKind(binding.office.conversationId);
-  if (kind && (binding.kind === "direct") === (kind === "im"))
-    recordPlatformChannelKind(workspace.office(binding.office), kind);
-}
 interface GithubReceipt {
   login: string;
   conversation: string;
@@ -338,123 +311,26 @@ function intakeInstallation(workspace: Workspace, registry: string, check: () =>
   };
 }
 
-interface SnapshotSource {
-  workspace: Workspace;
-  registry: string;
-  check: () => void;
-  verifiers: Map<string, Visibility>;
-}
-function snapshotHistory(
-  { workspace, registry, check }: Pick<SnapshotSource, "workspace" | "registry" | "check">,
-  key: string,
-  installation: string,
-) {
-  function current() {
-    check();
-    const binding = readBinding(registry, key);
-    if (!binding || binding.kind !== "direct" || binding.installation !== installation)
-      throw Error("Changed DM snapshot binding");
-    return binding;
-  }
-  return {
-    restricted() {
-      const binding = current();
-      return (
-        binding.publicSnapshotSeen === true ||
-        !binding.privateWorkspace ||
-        binding.privateWorkspace !== workspaceIdentity(workspace.office(binding.office).dir)
-      );
-    },
-    remember() {
-      const binding = current();
-      if (!binding.publicSnapshotSeen)
-        atomicWritePrivateFile(
-          join(registry, key),
-          JSON.stringify({ ...binding, publicSnapshotSeen: true }),
-        );
-    },
-  };
-}
-function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSource) {
-  return async function capture(viewer: OfficeAddress, installation: string) {
-    check();
-    const key = officeKey(viewer);
-    const owner = readBinding(registry, key);
-    const verifier =
-      owner?.installation === installation && viewer.platform === "slack"
-        ? verifiers.get(owner.installation)
-        : undefined;
-    const mounts: { source: string; target: string; readOnly: true; conversationId: string }[] = [];
-    const guards: (() => boolean)[] = [];
-    let restrictPersonalGit =
-      viewer.platform === "slack" && (!verifier || owner?.kind !== "direct");
-    const history =
-      viewer.platform === "slack" && owner?.kind === "direct" && owner.installation === installation
-        ? snapshotHistory({ workspace, registry, check }, key, installation)
-        : undefined;
-    const allowance = { entries: 0, bytes: 0 };
-    let staging: string | undefined;
-    const close = () => {
-      if (staging) rmSync(staging, { recursive: true, force: true });
-    };
+function personalGitAdmission(workspace: Workspace, registry: string, check: () => void) {
+  return function permitsPersonalGit(address: OfficeAddress, installation: string) {
+    if (address.platform !== "slack") return true;
     try {
-      if (verifier)
-        for (const other of readdirSync(registry)) {
-          if (other === key || !isOfficeKey(other)) continue;
-          const source = readBinding(registry, other);
-          if (
-            source?.kind !== "shared" ||
-            source.office.platform !== "slack" ||
-            source.installation !== verifier.installation
-          )
-            continue;
-          const office = workspace.office(source.office);
-          const eligible = () =>
-            verifiers.get(source.installation) === verifier &&
-            loadOfficeVisibilityOverride(office) !== "private";
-          if (!eligible()) continue;
-          const proof = await verifier.capture(source.installation, source.office.conversationId);
-          if (proof === "excluded") continue;
-          restrictPersonalGit = true;
-          if (!proof) continue;
-          staging ??= mkdtempSync(join(registry, "snapshot-"));
-          const dest = join(staging, other);
-          try {
-            await copySnapshotFiles(workspace.root, other, dest, allowance);
-          } catch {
-            rmSync(dest, { recursive: true, force: true });
-            continue;
-          }
-          if (!eligible() || !(await proof.publishable())) {
-            rmSync(dest, { recursive: true, force: true });
-            continue;
-          }
-          guards.push(() => proof.current() && eligible());
-          mounts.push(publicSnapshotMount(other, dest, source.office.conversationId));
-        }
-      if (mounts.length) history?.remember();
-      const restricted =
-        restrictPersonalGit ||
-        history?.restricted() === true ||
-        (verifier !== undefined && verifiers.get(installation) !== verifier);
-      return {
-        mounts,
-        restrictPersonalGit: restricted,
-        close,
-        current() {
-          check();
-          if (!restricted && history?.restricted()) throw Error("DM snapshot history changed");
-          return guards.every((test) => test());
-        },
-      };
-    } catch (err) {
-      close();
-      throw err;
+      check();
+      const binding = readBinding(registry, officeKey(address));
+      return (
+        binding?.kind === "direct" &&
+        binding.installation === installation &&
+        binding.publicSnapshotSeen !== true &&
+        binding.privateWorkspace !== undefined &&
+        binding.privateWorkspace === workspaceIdentity(workspace.office(address).dir)
+      );
+    } catch {
+      return false;
     }
   };
 }
 import { slackReplyTransport } from "./slack-reply.js";
-export function publicOfficeSnapshots(
+export function officeInstallations(
   workspace: Workspace,
   install: Parameters<typeof storedOfficeRecords>[1],
 ) {
@@ -470,19 +346,10 @@ export function publicOfficeSnapshots(
           r.installation !== undefined &&
           String(r.installation) === installation,
       );
-  const verifiers = new Map<string, Visibility>();
   const admit = intakeInstallation(workspace, registry, check);
-  const source = { workspace, registry, check, verifiers };
-  const capture = snapshotCapture(source);
+  const permitsPersonalGit = personalGitAdmission(workspace, registry, check);
   return {
-    permitsPersonalGit(address: OfficeAddress, installation: string) {
-      if (address.platform !== "slack") return true;
-      try {
-        return !snapshotHistory(source, officeKey(address), installation).restricted();
-      } catch {
-        return false;
-      }
-    },
+    permitsPersonalGit,
     conflictsWithScheduledInstallation(office: OfficeAddress, installation: string | undefined) {
       check();
       const saved = readBinding(registry, officeKey(office));
@@ -516,15 +383,6 @@ export function publicOfficeSnapshots(
       check();
       return githubBound(office, installation);
     }),
-    installSlack(verifier: Visibility) {
-      check();
-      verifiers.set(verifier.installation, verifier);
-      for (const key of readdirSync(registry)) {
-        if (!isOfficeKey(key)) continue;
-        const binding = readBinding(registry, key);
-        if (binding) refreshListedKind(workspace, binding, verifier);
-      }
-    },
     nativeIngress<H, F extends DirectFacts | PublicFacts>(lookup: (actual: H) => F | undefined) {
       return (actual: H) => {
         const facts = lookup(actual);
@@ -545,10 +403,11 @@ export function publicOfficeSnapshots(
         if (office.platform === "github")
           return githubBound(office, binding.installation) ? facts : undefined;
         if (!bindFirst(workspace, registry, officeKey(office), binding)) return undefined;
-        refreshListedKind(workspace, binding, verifiers.get(binding.installation));
         return facts;
       };
     },
-    officeRecords: storedOfficeRecords(workspace.stateDir, install, workspace, { capture }),
+    officeRecords: storedOfficeRecords(workspace.stateDir, install, workspace, {
+      permitsPersonalGit,
+    }),
   };
 }

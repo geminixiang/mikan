@@ -149,8 +149,6 @@ async function routePostApiRequest(
   switch (url.pathname) {
     case "/admin/api/conversations/model":
       return serveConversationModelUpdate(res, body, services, token);
-    case "/admin/api/conversations/visibility":
-      return serveConversationVisibilityUpdate(res, body, services, token);
     case "/admin/api/conversations/slack":
       return serveConversationSlackUpdate(res, body, services, token);
     case "/admin/api/conversations/session-link":
@@ -181,16 +179,12 @@ function serveConversationState(
   const conversationId = token.conversationId;
 
   const conversationConfig = services.readOffice(token.token);
-  const { visibility, source } = conversationConfig.visibility;
 
   jsonRes(res, 200, {
     conversationId,
     provider: conversationConfig.provider,
     model: conversationConfig.model,
     thinkingLevel: conversationConfig.thinkingLevel,
-    officeVisibility: visibility,
-    officeVisibilitySource: source,
-    officeVisibilityOverride: source === "override" ? "private" : null,
     slack: conversationConfig.slack,
   });
 }
@@ -233,32 +227,6 @@ function serveConversationModelUpdate(
       return;
     }
     jsonRes(res, 200, { ok: true, runtimeSwitched: result.runtimeSwitched });
-  } catch (err) {
-    jsonRes(res, 500, { error: errorMessage(err) });
-  }
-}
-
-function serveConversationVisibilityUpdate(
-  res: ServerResponse,
-  body: Record<string, unknown>,
-  services: AdminServices,
-  token: AdminToken,
-): void {
-  if (body.visibility !== "private" && body.visibility !== "default") {
-    jsonRes(res, 400, { error: "visibility must be 'private' or 'default'" });
-    return;
-  }
-
-  try {
-    const result = services.officeSettings.visibility(
-      token.token,
-      body.visibility === "private" ? "private" : null,
-    );
-    if (!result.ok) {
-      jsonRes(res, 409, { error: "Conversation is busy; retry when the current run finishes" });
-      return;
-    }
-    jsonRes(res, 200, { ok: true });
   } catch (err) {
     jsonRes(res, 500, { error: errorMessage(err) });
   }
@@ -692,7 +660,7 @@ const adminViewBody = `<div class="settings-shell">
 
       <div class="settings-panels">
         <div class="tab-panel active" id="panel-conversation">
-          ${settingsPane("settings", "Settings", "Model, thinking level, auto-reply, and workspace visibility for this conversation.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadSettings()">↻</button>', '<div id="settings-content"><div class="loading-msg">Loading…</div></div>')}
+          ${settingsPane("settings", "Settings", "Model, thinking level, and auto-reply for this conversation.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadSettings()">↻</button>', '<div id="settings-content"><div class="loading-msg">Loading…</div></div>')}
 
           ${settingsPane("workspace", "Workspace", "Read-only browser for this conversation's files on disk.", '<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="loadWorkspace()">↻</button>', '<div class="workspace-split"><div id="workspace-tree" class="workspace-tree"><div class="loading-msg">Loading…</div></div><div id="workspace-preview" class="workspace-preview"><div class="placeholder-msg">Click a file to preview</div></div></div>')}
 

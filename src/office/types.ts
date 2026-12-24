@@ -38,8 +38,6 @@ export interface Office {
   ensure(): string;
 }
 
-export type PlatformChannelKind = "public_channel" | "private_channel" | "im" | "external";
-
 declare const projectionBrand: unique symbol;
 export type WorkspaceProjection = Readonly<{ [projectionBrand]: true }>;
 
@@ -86,8 +84,6 @@ export interface OfficeRegistryState {
   readonly version: 1;
   readonly offices: readonly OfficeRecord[];
 }
-
-export type WorkspaceVisibility = "public" | "private";
 
 export interface RunAnswer {
   replyTo: string;

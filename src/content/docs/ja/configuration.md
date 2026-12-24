@@ -54,22 +54,21 @@ Office key は生のプラットフォーム id へ逆変換できないため�
 
 以下の値は onboarding によって生成されます。解決後のグローバル設定では `llm.provider`、`llm.model`、`llm.thinkingLevel` が必須で、その他のフィールドは省略できます。
 
-| フィールド          | Onboarding の値         | 説明                                                                                                              |
-| ------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `llm.provider`      | `anthropic`             | メイン AI provider                                                                                                |
-| `llm.model`         | `claude-sonnet-4-6`     | メイン model 名                                                                                                   |
-| `llm.thinkingLevel` | `off`                   | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか                                              |
-| `office.visibility` | 未設定                  | conversation 限定の上書き。`private` は Slack public channel を private office に狭めます。広げることはできません |
-| `github.*`          | GitHub を選ぶと `repos` | GitHub adapter が応答する場所とトリガーできる人。[GitHub](/ja/platform-adapters/github/#設定) を参照              |
-| `slack.replyMode`   | `top-level`             | Slack 応答モード：`top-level` または `thread`                                                                     |
+| フィールド          | Onboarding の値         | 説明                                                                                                 |
+| ------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| `llm.provider`      | `anthropic`             | メイン AI provider                                                                                   |
+| `llm.model`         | `claude-sonnet-4-6`     | メイン model 名                                                                                      |
+| `llm.thinkingLevel` | `off`                   | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか                                 |
+| `github.*`          | GitHub を選ぶと `repos` | GitHub adapter が応答する場所とトリガーできる人。[GitHub](/ja/platform-adapters/github/#設定) を参照 |
+| `slack.replyMode`   | `top-level`             | Slack 応答モード：`top-level` または `thread`                                                        |
 
-`/pi-model` は conversation の部分的な上書きを書き込み、admin portal の office ごとのスイッチは conversation の `office.visibility` の上書きを書き込みます。
+`/pi-model` は conversation の部分的な上書きを書き込みます。
 
 Slack auto-reply は `/pi-auto-reply on|off|jev` で変更し、`~/.mikan/conversations/<office-key>/` にあるその conversation の `settings.json` に `slack.autoReply`（`on` または `jev`）として保存します。`off` はそれを削除します。この key は conversation の設定からだけ読み取り、グローバル設定ファイルからは読み取りません。conversation office にある `auto-reply` という名前の file は何もしません。`on` は channel 内の mikan 宛てでない human message すべてに応答し、`jev` は message ごとに mikan 宛てかどうかを Jev が判断します。廃止済みの `autoReply` と `llm.autoReply` JSON 設定は無視され、daemon は起動時にそれらを表示するので削除できます。
 
-公開 workspace は別の会話から読み取り専用スナップショットとして参照されます。work 開始後の変更は次の work から見えます。非公開 workspace は共有しません。
+他の conversation の workspace ファイルは読めません。共有するには、相手の conversation に投稿してください。
 
-廃止された door policy 設定（`sandbox.workspace.doorPolicy`、`layout`、`visibility`、および legacy の `sandbox.image.workspaceMount`）は、存在しても無視され、projection を変えることはありません。office が別の private office に到達できるようにする設定はありません。
+廃止された共有・door policy 設定（`office.visibility`、`sandbox.workspace.doorPolicy`、`layout`、`visibility`、および legacy の `sandbox.image.workspaceMount`）は効果を持ちません。
 
 ## Jev
 

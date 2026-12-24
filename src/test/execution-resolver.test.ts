@@ -8,7 +8,6 @@ import { createGlobalSettingsFile } from "../settings/index.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
-import { recordPlatformChannelKind } from "../office/projection.js";
 import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const C123_OFFICE = officeKey(createOfficeAddress("slack", "C123"));
@@ -165,24 +164,6 @@ describe("ActorExecutionResolver", () => {
     expect(JSON.stringify(decision.projection)).not.toContain(workspaceDir);
   });
 
-  test("fails closed when conversation settings are malformed", async () => {
-    createGlobalSettingsFile(settingsStore(stateDir));
-    const settingsDir = join(stateDir, "conversations", C123_OFFICE);
-    mkdirSync(settingsDir, { recursive: true });
-    writeFileSync(join(settingsDir, "settings.json"), "{ invalid json }", "utf-8");
-    const resolver = new ActorExecutionResolver(undefined);
-
-    await expect(
-      withAdmittedProjection(workspace(), createOfficeAddress("slack", "C123"), (projection) =>
-        resolver.resolve({
-          userId: "U123",
-          address: createOfficeAddress("slack", "C123"),
-          projection,
-        }),
-      ),
-    ).rejects.toThrow(/Malformed settings file/);
-  });
-
   test("rejects path-bearing conversation ids before reading or creating directories", () => {
     createGlobalSettingsFile(settingsStore(stateDir));
     const resolver = new ActorExecutionResolver(undefined);
@@ -224,7 +205,7 @@ describe("ActorExecutionResolver", () => {
       runtimeWorkspaceRoot: "/workspace",
       runtimeSharedRoot: "/shared",
     });
-    expect(decision.projection).toMatchObject({ visibility: "private", source: "unknown" });
+    expect(decision.projection.readableConversationIds).toEqual(["C123"]);
     expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(true);
   });
 
@@ -242,19 +223,5 @@ describe("ActorExecutionResolver", () => {
     await admit();
 
     expect(existsSync(join(workspaceDir, C123_OFFICE))).toBe(true);
-  });
-
-  test("allows image mode for a platform-derived private channel", async () => {
-    createGlobalSettingsFile(settingsStore(stateDir));
-    const currentWorkspace = workspace();
-    const address = createOfficeAddress("slack", "C123");
-    recordPlatformChannelKind(currentWorkspace.office(address), "private_channel");
-    const resolver = new ActorExecutionResolver(undefined);
-
-    await expect(
-      withAdmittedProjection(currentWorkspace, address, (projection) =>
-        resolver.resolve({ userId: "U123", address, projection }),
-      ),
-    ).resolves.toBeDefined();
   });
 });

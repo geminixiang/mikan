@@ -1,4 +1,4 @@
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { bindScheduleRecovery } from "../office/index.js";
 import { readOfficeSchedules } from "../office/registered-file.js";
@@ -57,7 +57,7 @@ async function checkUnboundSchedule(team: string) {
   const ports = noticeTransportRegistry(
     journal,
     connectOfficeRecords,
-    publicOfficeSnapshots(workspace, installSessionStorage).conflictsWithScheduledInstallation,
+    officeInstallations(workspace, installSessionStorage).conflictsWithScheduledInstallation,
   );
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);

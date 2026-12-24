@@ -4,6 +4,8 @@ status: accepted
 
 # Preserve the Git restriction when Slack DM snapshot files disappear
 
+_Snapshots are no longer created ([ADR 0042](0042-no-cross-office-files.md)). An existing record still denies personal Git._
+
 2026-12-24. A DM's files persist beyond any one run. Checking just the current mount list fails when a public source becomes private after a previous turn. Deleting the source snapshot does not undo local copies. Do not scan user files for provenance or reset the workspace.
 
 ## Decision
@@ -24,7 +26,7 @@ Older code ignores this field. Keep Git egress off during rollback and preserve 
 
 ## Evidence
 
-`src/test/snapshot-git-continuity.test.ts` reproduces the change with local Slack receipts, an actual snapshot and journal, and a synthetic owner lookup. It proves neither credential disclosure nor complete prevention of untrusted inputs. The release gate remains open in `docs/2.0.md`.
+Until ADR 0042, `src/test/snapshot-git-continuity.test.ts` reproduced the change with local Slack receipts, an actual snapshot and journal, and a synthetic owner lookup. It proves neither credential disclosure nor complete prevention of untrusted inputs. The release gate remains open in `docs/2.0.md`.
 
 ## Removal condition
 

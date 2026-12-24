@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { publicOfficeSnapshots } from "../../office/public-snapshots.js";
+import type { officeInstallations } from "../../office/installations.js";
 import { connectPublicListener } from "../../adapters/public-occurrence.js";
 import { bindPublicRun } from "../../runtime/public-occurrence.js";
 import type { PublicInput } from "../../runtime/types.js";
@@ -12,7 +12,7 @@ import type {
 
 export function publicOccurrenceFixture(
   claim: (key: string) => boolean = () => true,
-  snapshots?: ReturnType<typeof publicOfficeSnapshots>,
+  snapshots?: ReturnType<typeof officeInstallations>,
   installation = "T1",
   consume?: (turn: RunSessionOptions) => Promise<void>,
   platform: "slack" | "github" = "slack",

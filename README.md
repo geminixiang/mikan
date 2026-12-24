@@ -36,7 +36,7 @@ For session IDs, creation times and verified fork relationships run `mikan offic
 
 - **Multi-platform** — Slack, Telegram, Discord, and GitHub (experimental) adapters
 - **Concurrent conversations** — Slack threads, Discord replies/threads, and Telegram reply chains have their own context within the same office
-- **Conversation offices** — one office directory and one sandbox runtime per conversation, with public/private visibility derived from the platform conversation type
+- **Conversation offices** — one office directory and one sandbox runtime per conversation
 - **Sandbox execution** — one managed container per conversation office, on nerdctl, Podman, or Docker
 - **Personal accounts** — run `/login` in your DM to link a supported account when OpenConnector is configured
 - **Web session viewer** — read-only web view of the current session via `session` / `/session`
@@ -68,11 +68,11 @@ Each conversation keeps its main session. Threads and replies are side branches,
 
 ## Sandbox
 
-mikan runs tools in the `oci` sandbox and enforces office visibility. `mikan onboard` sets it up.
+mikan runs tools in the `oci` sandbox and keeps each conversation's files separate. `mikan onboard` sets it up.
 
 `host` (run directly on the machine) and `container:<name>` (one shared, existing container) were removed in 1.6.0; `oci` is the only sandbox, and mikan uses it when no `--sandbox` flag is given.
 
-Tools start in `/workspace`, the writable directory for this conversation and its threads. Shared memory and skills are mounted read-only at `/shared/MEMORY.md` and `/shared/skills/`. Other conversations can read eligible public workspaces through read-only snapshots under `/shared/public/`. Snapshots are taken when work starts; later edits appear only to new work. Private offices are not shared.
+Tools start in `/workspace`, the writable directory for this conversation and its threads. Shared memory and skills are mounted read-only at `/shared/MEMORY.md` and `/shared/skills/`. Conversations cannot read each other's files; attach a file to share it.
 
 For routing, mounts, vault behavior, and managed container details, see [src/content/docs/sandbox.mdx](src/content/docs/sandbox.mdx).
 

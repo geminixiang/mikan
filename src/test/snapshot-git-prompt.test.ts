@@ -1,25 +1,23 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { buildSystemPrompt } from "../harness/prompt.js";
-import { publicSnapshotMount } from "../office/mount-plan.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 const notice =
-  "The host could not establish private workspace continuity or rule out public snapshots. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction.";
+  "The host could not establish that this workspace has stayed private. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction.";
 
 test.each([
-  ["direct", true, true, true],
-  ["direct", false, true, false],
-  ["direct", true, false, true],
-  ["shared", true, true, false],
+  ["direct", false, true],
+  ["direct", true, false],
+  ["shared", false, false],
 ] as const)(
-  "%s, captured=%s, current=%s: scoped Git notice=%s",
-  async (kind, captured, current, expected) => {
+  "%s, private continuity=%s: scoped Git notice=%s",
+  async (kind, permitted, expected) => {
     const dir = mkdtempSync(join(tmpdir(), "mikan-prompt-"));
     try {
       const workspace = createWorkspace({ root: join(dir, "workspace"), stateDir: dir });
@@ -27,16 +25,8 @@ test.each([
         platform: "slack",
         conversationId: kind === "direct" ? "D1" : "C1",
       } as const;
-      const source = join(dir, "snapshot");
-      mkdirSync(source);
-      const mounts = captured ? [publicSnapshotMount("shared", source, "C2")] : [];
       const withOffice = storedOfficeRecords(dir, installSessionStorage, workspace, {
-        capture: async () => ({
-          mounts,
-          restrictPersonalGit: captured,
-          current: () => current,
-          close() {},
-        }),
+        permitsPersonalGit: () => permitted,
       })(() => ({ office: address, installation: "acme", kind }));
       await withOffice({}, async (scope) => {
         const decision = await new ActorExecutionResolver(undefined).resolve({
@@ -52,9 +42,7 @@ test.each([
             skills: [],
             scratch: { folders: [], omitted: 0 },
           };
-          expect(decision.projection.readableConversationIds).toEqual(
-            captured && current ? [address.conversationId, "C2"] : [address.conversationId],
-          );
+          expect(decision.projection.readableConversationIds).toEqual([address.conversationId]);
           expect(
             buildSystemPrompt({ ...input, projection: decision.projection }).split(notice),
           ).toHaveLength(expected ? 2 : 1);

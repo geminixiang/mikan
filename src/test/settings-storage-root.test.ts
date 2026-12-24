@@ -13,8 +13,8 @@ import { expect, onTestFinished, test } from "vitest";
 import {
   createGlobalSettingsFile,
   loadGlobalSettings,
-  loadOfficeVisibilityOverride,
-  setOfficeVisibilityOverride,
+  resolveConversationSettings,
+  updateConversationSettings,
 } from "../settings/index.js";
 import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
@@ -26,7 +26,7 @@ function offices() {
   createGlobalSettingsFile(settingsStore(stateDir));
   const victim = workspace.office({ platform: "slack", conversationId: "C1" });
   const attacker = workspace.office({ platform: "slack", conversationId: "C2" });
-  setOfficeVisibilityOverride(victim, "private");
+  updateConversationSettings(victim, { provider: "victim" });
   return { base, stateDir, victim, attacker };
 }
 
@@ -34,9 +34,9 @@ test("a symlinked office state directory cannot rewrite another office's setting
   const { victim, attacker } = offices();
   rmSync(attacker.stateDir, { recursive: true, force: true });
   symlinkSync(victim.stateDir, attacker.stateDir);
-  expect(() => setOfficeVisibilityOverride(attacker, null)).toThrow();
-  expect(() => loadOfficeVisibilityOverride(attacker)).toThrow();
-  expect(loadOfficeVisibilityOverride(victim)).toBe("private");
+  expect(() => updateConversationSettings(attacker, { provider: "attacker" })).toThrow();
+  expect(() => resolveConversationSettings(attacker)).toThrow();
+  expect(resolveConversationSettings(victim).provider).toBe("victim");
 });
 
 test("a symlinked global settings file is not read", () => {
@@ -51,13 +51,13 @@ test("a symlinked global settings file is not read", () => {
 test("an office key with a parent segment cannot reach another office's settings", () => {
   const { victim, attacker } = offices();
   const escaped = { ...attacker, key: `../conversations/${victim.key}` } as typeof attacker;
-  expect(() => setOfficeVisibilityOverride(escaped, null)).toThrow();
-  expect(loadOfficeVisibilityOverride(victim)).toBe("private");
+  expect(() => updateConversationSettings(escaped, { provider: "attacker" })).toThrow();
+  expect(resolveConversationSettings(victim).provider).toBe("victim");
 });
 
 test("an office state directory writable by other users is refused", () => {
   const { victim } = offices();
   chmodSync(victim.stateDir, 0o777);
-  expect(() => loadOfficeVisibilityOverride(victim)).toThrow();
-  expect(() => setOfficeVisibilityOverride(victim, null)).toThrow();
+  expect(() => resolveConversationSettings(victim)).toThrow();
+  expect(() => updateConversationSettings(victim, { provider: "attacker" })).toThrow();
 });

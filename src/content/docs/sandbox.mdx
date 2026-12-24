@@ -5,7 +5,7 @@ description: Use a managed OCI sandbox for conversation work.
 
 mikan launches tools in managed OCI containers using nerdctl, Podman, or Docker. `--sandbox=oci` uses the image for the installed version; `--sandbox=oci:<image>` selects another image.
 
-Every conversation has its own writable `/workspace`. Relative paths resolve there. Other eligible public workspaces are shared as read-only snapshots taken when work starts. Installation-wide `/shared/MEMORY.md` and `/shared/skills/` are read-only in the sandbox.
+Every conversation has its own writable `/workspace`. Relative paths resolve there. It cannot see other conversations' files. Installation-wide `/shared/MEMORY.md` and `/shared/skills/` are read-only in the sandbox.
 
 A linked account is used through supported OpenConnector actions in its owner’s DM, not by exposing provider tokens to the sandbox. Channels do not get personal credentials.
 

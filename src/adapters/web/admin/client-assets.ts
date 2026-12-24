@@ -150,7 +150,6 @@ export const adminViewFunctionsScript = `    const activeConversationKey = defau
             '<div class="config-row"><label>Thinking</label><select id="m-thinking">' + thinkingOpts + '</select></div>',
           ].join(''), 'saveModel', 'Save model', 'model-save-result'),
 
-          renderVisibilityCard(data),
           renderConfigCard('Slack', [
             '<div class="config-row"><label>Reply mode</label><select id="m-slack-reply-mode">' + replyModeOpts + '</select></div>',
           ].join(''), 'saveSlack', 'Save Slack', 'slack-save-result'),
@@ -176,31 +175,6 @@ export const adminViewFunctionsScript = `    const activeConversationKey = defau
       const replyMode = document.getElementById('m-slack-reply-mode').value;
       const result = document.getElementById('slack-save-result');
       await saveConversationSetting(btn, result, 'slack', { replyMode }, 'Save Slack');
-    }
-
-    function renderVisibilityCard(data) {
-      const hidden = data.officeVisibilityOverride === 'private';
-      const canChoose = data.officeVisibilitySource === 'platform' ? data.officeVisibility === 'public' : hidden;
-      if (!canChoose) {
-        const why = data.officeVisibilitySource === 'platform'
-          ? 'This is a DM, a private channel, or a conversation on a platform other than Slack, so its files are hidden from every other office. The platform decides this; it cannot be opened up here.'
-          : 'Slack has not reported what kind of conversation this is yet, so it is treated as hidden until it does.';
-        return '<div class="config-block"><h3 class="card-subtitle">Who can see the files in this office</h3>' +
-          '<p><strong>Hidden</strong> — only this office.</p><p class="muted-note">' + why + '</p></div>';
-      }
-      return renderConfigCard('Who can see the files in this office', [
-        '<div class="config-row"><label><input type="checkbox" id="m-visibility"' + (hidden ? ' checked' : '') + '> Hide the files in this channel from other offices</label></div>',
-        '<p>' + (hidden
-          ? '<strong>Hidden</strong> — other offices cannot read the files in this channel, and it can read shared MEMORY.md and skills but not change them.'
-          : '<strong>Shared</strong> — every other office can read the files in this channel (read-only), and this channel may update shared MEMORY.md and skills.') + '</p>',
-        '<p class="muted-note">Slack says this is a public channel, which is why sharing is the default. Hiding is the only change allowed; nothing can be made more visible than Slack allows.</p>',
-      ].join(''), 'saveVisibility', 'Save', 'mount-save-result');
-    }
-
-    async function saveVisibility(btn) {
-      const visibility = document.getElementById('m-visibility').checked ? 'private' : 'default';
-      const result = document.getElementById('mount-save-result');
-      await saveConversationSetting(btn, result, 'visibility', { visibility }, 'Save visibility', loadSettings);
     }
 
     function saveConversationSetting(btn, result, setting, values, label, onSaved) {

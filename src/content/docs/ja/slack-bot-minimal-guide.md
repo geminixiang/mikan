@@ -108,6 +108,6 @@ Bot は DM で応答し、channel では mention されたときに応答しま�
 
 ## 9. Sandbox
 
-mikan は conversation ごとに専用の container で tools を実行します。`--sandbox` を指定しない場合は `oci`、つまりインストールされている mikan のバージョン用に公開されたイメージを使うため、host に nerdctl、Podman、Docker のいずれかが必要です。Office visibility は Slack の conversation type に従います。public channel は共有の `MEMORY.md` と `skills/` に書き込める public office であり、private channel と DM はそれらを読むだけで、他のどの office からも読まれない private office です。sandbox は設定を変更せずにこれを強制します。
+mikan は conversation ごとに専用の container で tools を実行します。`--sandbox` を指定しない場合は `oci`、つまりインストールされている mikan のバージョン用に公開されたイメージを使うため、host に nerdctl、Podman、Docker のいずれかが必要です。ファイルは conversation ごとに分かれ、共有の `MEMORY.md` と `skills/` は読み取り専用です。
 
 詳細は [Sandbox](/ja/sandbox/) を参照してください。

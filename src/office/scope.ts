@@ -1,9 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-interface Snapshots {
-  capture(
-    view: OfficeAddress,
-    installation: string,
-  ): Promise<NonNullable<Parameters<typeof pinWorkspaceMounts>[2]> & { close(): void }>;
+interface PersonalGitAdmission {
+  permitsPersonalGit(address: OfficeAddress, installation: string): boolean;
 }
 import { registerWorkspaceProjection } from "./projection.js";
 import { pinWorkspaceMounts } from "./mount-plan.js";
@@ -61,17 +58,17 @@ export function storedOfficeRecords(
   stateDir: string,
   install: InstallStorage,
   workspace?: Workspace,
-  snapshots?: Snapshots,
+  personalGit?: PersonalGitAdmission,
 ) {
   return <H extends object>(lookup: (record: H) => OfficeFacts | undefined) =>
-    connectOfficeRecords(lookup, { stateDir, install, workspace, snapshots });
+    connectOfficeRecords(lookup, { stateDir, install, workspace, personalGit });
 }
 
 interface StorageBinding {
   stateDir: string;
   install: InstallStorage;
   workspace?: Workspace;
-  snapshots?: Snapshots;
+  personalGit?: PersonalGitAdmission;
 }
 function commandSettingsAccess(
   workspace: Workspace | undefined,
@@ -134,15 +131,18 @@ export function connectOfficeRecords<RecordHandle extends object>(
       return current;
     }
     const root = storage && pinSessionRoot(storage.stateDir, address);
-    let captured: Awaited<ReturnType<Snapshots["capture"]>> | undefined;
     let revoke: (() => void) | undefined;
     let mounts: ReturnType<typeof pinWorkspaceMounts> | undefined;
     let chatFile: ReturnType<typeof pinOfficeChat> | undefined;
     try {
       if (storage?.workspace) {
-        if (storage.snapshots && initial.installation)
-          captured = await storage.snapshots.capture(address, initial.installation);
-        const pinned = pinWorkspaceMounts(storage.workspace, registration, captured);
+        const { personalGit } = storage;
+        const pinned = pinWorkspaceMounts(
+          storage.workspace,
+          registration,
+          personalGit &&
+            (() => personalGit.permitsPersonalGit(address, initial.installation ?? "")),
+        );
         mounts = pinned;
         chatFile = pinOfficeChat(storage.workspace, address);
         revoke = registerWorkspaceProjection(projection, () => {
@@ -197,7 +197,6 @@ export function connectOfficeRecords<RecordHandle extends object>(
       invocation.active = false;
       revoke?.();
       chatFile?.close();
-      captured?.close();
       mounts?.close();
       root?.close();
     }

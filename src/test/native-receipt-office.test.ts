@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
@@ -20,7 +20,7 @@ function receipts() {
     stateDir: join(base, "state"),
   });
   const facts = new WeakMap<object, Facts>();
-  const open = publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice(
+  const open = officeInstallations(workspace, installSessionStorage).installDiscordOffice(
     (actual) => facts.get(actual),
   );
   const receipt = (value: Facts) => {
@@ -33,7 +33,7 @@ function receipts() {
 
 test("owner clicks can use an existing DM registration, never establish or replace one", () => {
   const { workspace } = receipts();
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const original = {
     office: { platform: "slack", conversationId: "D1" },
     kind: "direct",

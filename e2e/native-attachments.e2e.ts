@@ -9,7 +9,7 @@ import { createIdentity } from "../src/identity/index.js";
 import { MikanModels } from "../src/harness/models.js";
 import { presentPrivateTool } from "./private-presenter-fixture.js";
 import { buildPromptPayload } from "../src/harness/prompt.js";
-import { publicOfficeSnapshots } from "../src/office/public-snapshots.js";
+import { officeInstallations } from "../src/office/installations.js";
 import { materializeWorkspace } from "../src/office/projection.js";
 import type { Office } from "../src/office/types.js";
 import { createConversationRuntime } from "../src/runtime/conversation-runtime.js";
@@ -58,11 +58,8 @@ async function readPromptFile({
     throw Error("Expected one office-relative attachment in the model prompt");
   expect(readFileSync(join(own.dir, path))).toEqual(bytes);
   const plan = materializeWorkspace(message.projection!);
-  const shared = own.workspace.office({ platform: "slack", conversationId: "C-public" });
-  const snapshot = own.address.platform === "slack";
   const cwd = "/workspace";
   const allowed = [cwd, "/shared/MEMORY.md", "/shared/skills", helperMount.target];
-  if (snapshot) allowed.push(`/shared/public/${shared.key}`);
   let launched: string | undefined;
   const resolver = new ActorExecutionResolver(
     {
@@ -87,8 +84,8 @@ async function readPromptFile({
     const env = execution.env()!;
     const command = [
       `id -u; id -g; pwd; stat -c '%F %a %u:%g %s' . /shared/MEMORY.md '${path}'`,
-      `test ! -e /workspace/${other.key}/other-private && test ! -e /shared/public/${other.key}/other-private && test ! -e receipts && test ! -e ../conversations || exit 19`,
-      `for dir in /shared/skills /shared/public/*; do test ! -e "$dir/receipts" && test ! -e "$dir/conversations" && test ! -e "$dir/other-private" || exit 19; done`,
+      `test ! -e /workspace/${other.key}/other-private && test ! -e /shared/public && test ! -e receipts && test ! -e ../conversations || exit 19`,
+      `for dir in /shared/skills; do test ! -e "$dir/receipts" && test ! -e "$dir/conversations" && test ! -e "$dir/other-private" || exit 19; done`,
       `set -o pipefail; ${message.conversationKind === "direct" ? "cat" : "head -c " + (bytes.length + 1)} -- '${path}' | base64 -w0`,
     ].join("\n");
     let stdout = "",
@@ -137,7 +134,7 @@ async function readPromptFile({
     const fields = stdout.split("\n");
     const evidence = {
       kind: message.conversationKind,
-      launch: snapshot ? "snapshot" : "office",
+      launch: "office",
       path,
       hostFile: [stat.uid, stat.gid, (stat.mode & 0o777).toString(8), stat.size],
       guest: fields.slice(0, 6),
@@ -220,7 +217,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     const stateDir = join(root, ".mikan");
     const workspace = createWorkspace({ root: join(stateDir, "workspace"), stateDir });
-    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+    const snapshots = officeInstallations(workspace, installSessionStorage);
     const id =
       platform === "telegram"
         ? String((dm ? 1 : -1) * randomInt(100000000, 999999999))

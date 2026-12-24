@@ -69,7 +69,7 @@ description: mikan のプラットフォーム接続、conversation office、セ
 責務:
 
 - 各 sandbox を Pi の `ExecutionEnv` として提供する
-- 各 office の workspace の該当部分をその container に投影し、private office の visibility を強制する: 他の private office には到達できず、共有知識は read-only
+- 各 office の workspace の該当部分をその container に投影し、他の office には到達できず、共有知識は read-only
 - `oci` のイメージから office ごとに container を 1 つ自動作成・回収する
 
 ### E. Conversation office レイヤー
@@ -85,7 +85,7 @@ description: mikan のプラットフォーム接続、conversation office、セ
 - `workspace.office(address)` は、すべての path を事前計算した frozen な `Office` を返す — `dir`、`memoryPath`、`skillsDir`、`sessionsPath`、`attachmentsDir`、`logPath`、host 専用の `stateDir` — さらに唯一の materialization seam である `ensure()` を持つ
 - host 上、sandbox runtime 内、vault のいずれでも office を指す `OfficeKey`（`v1-<platform>-<readable-id>-<sha256 prefix>`）を導出する
 - office key は逆変換できないため、生 id ↔ office の対応を保持する host 専用の office registry（`office-registry.json`）を管理する
-- office の visibility と workspace projection を解決する: どの host path が sandbox runtime に mount され、system prompt がどの conversation の名前を挙げてよいか
+- office の workspace projection を解決する: どの host path が sandbox runtime に mount されるか
 
 ### F. 状態と永続化レイヤー
 
@@ -191,17 +191,16 @@ state directory は `~/.mikan` です。sandbox から見える workspace paths 
 - Slack top-level メッセージは channel session を共有します。Slack thread replies は `conversationId:threadTs` を使います
 - Slack events は先に top-level anchor message を作成し、その後 `conversationId:anchorTs` で実行します
 
-### Office visibility と workspace projection
+### Workspace projection
 
-office の sandbox runtime が実際に見るものは _workspace projection_ であり、これは office の visibility（ADR 0008）から解決されます。Slack public channel は public office です。private channel、DM、group DM、外部共有 channel、unknown kind、およびすべての Telegram・Discord・GitHub の conversation は private です。すべての office は同じ mount 形状を持ち、異なるのは read-only フラグだけです:
+office の sandbox runtime から見えるのは _workspace projection_ だけです。どの platform のどの conversation も、同じ 3 つの mount を持ちます（[ADR 0042](https://github.com/geminixiang/mikan/blob/main/docs/adr/0042-no-cross-office-files.md)）:
 
-| `/workspace` 配下に mount されるもの               | Public office | Private office |
-| -------------------------------------------------- | ------------- | -------------- |
-| `<officeKey>/` — この office                       | read-write    | read-write     |
-| `MEMORY.md`、`skills/` — 共有知識                  | read-write    | read-only      |
-| `public/<officeKey>/` — 他のすべての public office | read-only     | read-only      |
+| container 内                           | 内容                         | アクセス     |
+| -------------------------------------- | ---------------------------- | ------------ |
+| `/workspace`                           | この conversation のファイル | 読み書き     |
+| `/shared/MEMORY.md`、`/shared/skills/` | installation 全体の共有知識  | 読み取り専用 |
 
-workspace root を mount するものはなく、どの office も別の private office には到達できません。system prompt の channel table が名前を挙げるのは、その office 自身と、mount している public office だけです。Visibility はデータアクセスの境界であり、実行やネットワークの隔離を変えることはありません。admin portal で public channel を private に狭められますが、platform の設定より広げることはできません — [設定](/ja/configuration/) を参照してください。
+workspace root や他の office は mount されません。ファイルを共有するには、相手の conversation に投稿してください。
 
 ## 5. Login / Vault / Sandbox の関係
 

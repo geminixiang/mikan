@@ -286,12 +286,28 @@ describe("loadGlobalSettings", () => {
     mkdirSync(conversation.stateDir, { recursive: true });
     writeFileSync(
       join(conversation.stateDir, "settings.json"),
-      JSON.stringify({ office: { visibility: "everyone" } }),
+      JSON.stringify({ slack: { replyMode: "everyone" } }),
       "utf-8",
     );
 
     expect(() => resolveConversationSettings(conversation)).toThrow(
-      /Malformed settings file.*visibility/,
+      /Malformed settings file.*replyMode/,
+    );
+  });
+
+  test("a retired office visibility setting is reported and has no effect", () => {
+    createGlobalSettingsFile(settingsStore(stateDir));
+    const conversation = office();
+    mkdirSync(conversation.stateDir, { recursive: true });
+    writeFileSync(
+      join(conversation.stateDir, "settings.json"),
+      JSON.stringify({ office: { visibility: "private" }, slack: { replyMode: "thread" } }),
+      { mode: 0o600 },
+    );
+
+    expect(resolveConversationSettings(conversation).slack?.replyMode).toBe("thread");
+    expect(JSON.stringify(findUnusedSettings(settingsStore(stateDir), [conversation]))).toContain(
+      "office",
     );
   });
 

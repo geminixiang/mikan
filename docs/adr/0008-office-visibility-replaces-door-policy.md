@@ -4,6 +4,8 @@ status: accepted
 
 # Office visibility follows the platform and replaces the door policy
 
+_Cross-office reads and the visibility switch are superseded by [ADR 0042](0042-no-cross-office-files.md)._
+
 An office's data policy is a single dimension — **is this office private?** — derived from the platform conversation type rather than chosen from a menu. Public offices (Slack public channels) can be read by every other office and may write the workspace-global `MEMORY.md` and `skills/`. Private offices (private channels, DMs, group DMs, Slack Connect) are readable only by themselves, read the global knowledge without writing it, and can still read every public office. Every office has read-write-execute access to its own directory. The `isolated / shared-support / full` door policy, its `public|private` visibility flag, and the legacy `image.workspaceMount` setting are retired.
 
 ## Considered Options

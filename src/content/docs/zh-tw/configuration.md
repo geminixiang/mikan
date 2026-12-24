@@ -59,17 +59,16 @@ Office key 無法反推回原始平台 id，因此 host 會在 `~/.mikan/office-
 | `llm.provider`      | `anthropic`                | 主要 AI 供應商                                                                            |
 | `llm.model`         | `claude-sonnet-4-6`        | 主要模型名稱                                                                              |
 | `llm.thinkingLevel` | `off`                      | `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`                               |
-| `office.visibility` | 未設定                     | 僅限對話的覆寫：`private` 把 Slack 公開頻道縮為 private office；不能放寬                  |
 | `github.*`          | 選擇 GitHub 時寫入 `repos` | GitHub adapter 要回應哪裡、誰可以觸發；見 [GitHub](/zh-tw/platform-adapters/github/#設定) |
 | `slack.replyMode`   | `top-level`                | Slack 回應模式：`top-level` 或 `thread`                                                   |
 
-`/pi-model` 會寫入部分對話覆寫；admin portal 中每個 office 的開關會寫入該對話的 `office.visibility` 覆寫。
+`/pi-model` 會寫入部分對話覆寫。
 
 Slack auto-reply 可透過 `/pi-auto-reply on|off|jev` 修改，並以 `slack.autoReply`（`on` 或 `jev`）保存在 `~/.mikan/conversations/<office-key>/` 下該 conversation 的 `settings.json`；`off` 會移除它。這個 key 只從 conversation 的設定讀取，不會從全域設定檔讀取，conversation office 裡名為 `auto-reply` 的檔案沒有任何作用：`on` 會回應該 channel 中每則未明確 address mikan 的 human message，`jev` 則由 Jev 逐則判斷訊息是否在對 mikan 說話。已退役的 `autoReply` 與 `llm.autoReply` JSON 設定會被忽略，daemon 啟動時會列出它們，方便刪除。
 
-其他對話讀到的公開 workspace 是工作開始時擷取的唯讀快照。後續修改要等下一次工作才看得到。私人 workspace 不會分享。
+任何對話都不能讀取其他對話的工作檔。要分享檔案，請貼到另一個對話。
 
-已退役的 door policy 設定（`sandbox.workspace.doorPolicy`、`layout`、`visibility`，以及舊版 `sandbox.image.workspaceMount`）如果存在會被忽略，也不會改變 projection。沒有任何設定能讓一個 office 觸及另一個 private office。
+已退役的分享與 door policy 設定（`office.visibility`、`sandbox.workspace.doorPolicy`、`layout`、`visibility`，以及舊版 `sandbox.image.workspaceMount`）不再有作用。
 
 ## Jev
 

@@ -1,9 +1,6 @@
-import { materializeWorkspace } from "../office/projection.js";
 import { installSessionStorage } from "../sessions/session-store.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
-import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
-import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { officeInstallations } from "../office/installations.js";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -23,7 +20,7 @@ import { createWorkspace } from "./workspace-fixture.js";
 
 function fixture(
   claim: (key: string) => boolean = () => true,
-  snapshots?: ReturnType<typeof publicOfficeSnapshots>,
+  snapshots?: ReturnType<typeof officeInstallations>,
   installation = "T1",
   platform: "slack" | "github" | "telegram" | "discord" = "slack",
   jobs?: NonNullable<Parameters<typeof bindPublicRun>[3]>["jobs"],
@@ -88,32 +85,13 @@ function fixture(
   };
   return { receipt, dispatched, handles, reopen, postNotice };
 }
-test("Sandbox sees only the verified copy for this work; invalidation fences launch and closing work removes it", async ({
+test("a channel turn carries no personal authority and a foreign installation is refused", async ({
   onTestFinished,
 }) => {
-  const root = mkdtempSync(join(tmpdir(), "verified-projection-"));
+  const root = mkdtempSync(join(tmpdir(), "channel-projection-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
-  mkdirSync(workspace.root, { recursive: true });
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-  const info = vi.fn(async ({ channel }: { channel: string }) => ({
-    ok: true,
-    channel: {
-      id: channel,
-      context_team_id: "acme",
-      is_channel: true,
-      is_member: true,
-      is_private: false,
-    },
-  }));
-  const verifier = await slackPublicVisibility({
-    auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
-    conversations: { info },
-  });
-  snapshots.installSlack(verifier);
-  const source = workspace.office({ platform: "slack", conversationId: "C-src" });
-  source.ensure();
-  writeFileSync(join(source.dir, "report"), "shared");
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const launch = {
     name: "start_job",
     description: "fixture",
@@ -136,25 +114,6 @@ test("Sandbox sees only the verified copy for this work; invalidation fences lau
   const foreign = fixture(() => true, snapshots, "other");
   await foreign.receipt("C-src", "2")();
   expect(foreign.dispatched).toHaveLength(0);
-  let copy = "";
-  await withAdmittedProjection(
-    workspace,
-    { platform: "slack", conversationId: "D-viewer" },
-    async (handle) => {
-      const plan = materializeWorkspace(handle);
-      const published = plan.mounts.find((m) => m.target === `/shared/public/${source.key}`);
-      expect(published?.readOnly).toBe(true);
-      copy = published!.source;
-      expect(copy).not.toBe(source.dir);
-      writeFileSync(join(source.dir, "report"), "private change");
-      expect(readFileSync(join(copy, "report"), "utf8")).toBe("shared");
-      verifier.invalidate();
-      expect(() => materializeWorkspace(handle)).toThrow(/stale/i);
-    },
-    snapshots,
-  );
-  expect(existsSync(copy)).toBe(false);
-  expect(info).toHaveBeenCalledTimes(2);
 });
 
 test("admitted channel launches once on its credentialless projection and delivers engine completion after turn exit", async ({
@@ -164,7 +123,7 @@ test("admitted channel launches once on its credentialless projection and delive
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const workspace = createWorkspace({ root: join(root, "workspace"), stateDir: root });
   mkdirSync(workspace.root, { recursive: true });
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const id = "a".repeat(64),
     occurrence = {};
   let complete!: (value: { stdout: string }) => void;

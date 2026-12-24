@@ -44,7 +44,7 @@ export class ActorExecutionResolver {
         if (!this.provisioner) throw Error("No sandbox provisioner");
         id = await this.provisioner.provision(key, {
           projection: handle,
-          mounts: [...(purpose === "desktop" ? current.officeMounts : current.mounts)],
+          mounts: [...current.mounts],
           conversationId: context.address.conversationId,
         });
       } catch (cause) {
@@ -138,11 +138,9 @@ export class ActorExecutionResolver {
       });
     };
     const projection = {
-      visibility: "private" as const,
-      source: "unknown" as const,
       readableConversationIds: [...plan.readableConversationIds],
       promptSources: {
-        personalGitRestrictedBySnapshots: plan.personalGitRestrictedBySnapshots,
+        personalGitRestricted: plan.personalGitRestricted,
       },
     };
     return {

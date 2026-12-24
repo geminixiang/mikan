@@ -80,11 +80,6 @@ const SettingsFileSchema = Type.Object({
       autoReply: Type.Optional(Type.Enum(STORED_AUTO_REPLY_MODES)),
     }),
   ),
-  office: Type.Optional(
-    Type.Object({
-      visibility: Type.Optional(Type.Literal("private")),
-    }),
-  ),
   sandbox: Type.Optional(
     Type.Object({
       cpus: Type.Optional(Type.String()),
@@ -349,7 +344,6 @@ function compactSettingsConfig(config: SettingsFileConfig): SettingsFileConfig {
     llm: hasDefinedValue(config.llm) ? config.llm : undefined,
     sandbox: hasDefinedValue(config.sandbox) ? config.sandbox : undefined,
     slack: hasDefinedValue(config.slack) ? config.slack : undefined,
-    office: hasDefinedValue(config.office) ? config.office : undefined,
     github: hasDefinedValue(config.github) ? config.github : undefined,
     mcpServers: config.mcpServers,
     skills: config.skills,
@@ -373,7 +367,6 @@ function patchSettingsConfig(
       ...existing.slack,
       ...config.slack,
     },
-    office: existing.office,
     ...(config.mcpServers !== undefined ? { mcpServers: config.mcpServers } : {}),
   };
 }
@@ -448,15 +441,4 @@ export function loadScopeMcpServers(office: Office): {
     global: loadRawGlobalSettings(officeGlobalFile(office)).mcpServers ?? {},
     conversation: loadSettingsFile(conversationSettings(office))?.mcpServers ?? {},
   };
-}
-
-export function loadOfficeVisibilityOverride(office: Office): "private" | null {
-  return loadSettingsFile(conversationSettings(office))?.office?.visibility ?? null;
-}
-
-export function setOfficeVisibilityOverride(office: Office, visibility: "private" | null): void {
-  rewriteSettingsFile(conversationSettings(office), {}, (existing) => ({
-    ...existing,
-    office: visibility ? { visibility } : undefined,
-  }));
 }

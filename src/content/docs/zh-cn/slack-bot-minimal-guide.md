@@ -108,6 +108,6 @@ Bot 会在 DM 中回复，也会在频道中被提及时回复。触发的 Slack
 
 ## 9. 沙箱
 
-mikan 让每个对话在自己的容器中运行工具。不带 `--sandbox` 时使用 `oci`，也就是为当前安装的 mikan 版本发布的镜像，所以主机需要 nerdctl、Podman 或 Docker。办公室 visibility 跟随 Slack 对话类型：公开频道是 public 办公室，可写入共享的 `MEMORY.md` 和 `skills/`；私密频道和 DM 是 private 办公室，只能读取它们，且其他任何办公室都无法读取它们。沙箱会强制执行这一点，无需更改设置。
+mikan 让每个对话在自己的容器中运行工具。不带 `--sandbox` 时使用 `oci`，也就是为当前安装的 mikan 版本发布的镜像，所以主机需要 nerdctl、Podman 或 Docker。每个对话有自己的文件，共享的 `MEMORY.md` 和 `skills/` 只读。
 
 详情请参阅 [Sandbox](/zh-cn/sandbox/)。

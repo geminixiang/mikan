@@ -1,7 +1,6 @@
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
-import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { InMemoryDesktopTokenStore } from "../adapters/web/desktop/index.js";
@@ -652,24 +651,7 @@ test.each(["linked DM", "unlinked DM", "channel"])(
       stateDir: f.stateDir,
       root: join(f.stateDir, "workspace"),
     });
-    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-    snapshots.installSlack(
-      await slackPublicVisibility({
-        auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
-        conversations: {
-          info: async ({ channel }) => ({
-            ok: true,
-            channel: {
-              id: channel,
-              is_channel: true,
-              is_private: false,
-              is_member: true,
-              context_team_id: "acme",
-            },
-          }),
-        },
-      }),
-    );
+    const snapshots = officeInstallations(workspace, installSessionStorage);
     const source = publicOccurrenceFixture(() => true, snapshots, "acme");
     await source.receipt("Cpublic", "1")();
     const dm = scenario !== "channel";
@@ -689,7 +671,6 @@ test.each(["linked DM", "unlinked DM", "channel"])(
         const projection = turn.context.message.projection!;
         expect(materializeWorkspace(projection).readableConversationIds).toEqual([
           address.conversationId,
-          "Cpublic",
         ]);
         admittedProjection = projection;
         const result = await open({ address: turn.event.address, projection });

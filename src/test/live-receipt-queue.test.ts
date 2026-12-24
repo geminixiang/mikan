@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { writeFile } from "node:fs/promises";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
@@ -42,7 +42,7 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
   const firstQueued = new Promise<void>((resolve) => {
     releaseSecond = resolve;
   });
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const native = await listenSlackReceipts({
     installIntake: snapshots.installSlackIntake,
     current: () => true,

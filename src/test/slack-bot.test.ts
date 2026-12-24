@@ -41,10 +41,9 @@ import type {
   SlackWebApi,
 } from "../adapters/slack/types.js";
 import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
-import { readPlatformChannelKind } from "../office/projection.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
 import { slackTestIntake } from "./fixtures/slack-intake.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import type { SlackMessagingBotOptions } from "../adapters/slack/types.js";
 import { isRecord } from "../unknown-values.js";
 import { MAX_ATTACHMENT_BYTES } from "../adapters/shared.js";
@@ -120,12 +119,9 @@ function createFakeWebApi(): SlackWebApi {
   };
 }
 
-import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
-import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
   connectLive?: SlackMessagingBotOptions["connectLive"];
   connectPublic?: SlackMessagingBotOptions["connectPublic"];
-  installVisibility?: ReturnType<typeof publicOfficeSnapshots>["installSlack"];
   installReplyHistory?: SlackMessagingBotOptions["installReplyHistory"];
   ims?: SlackConversation[];
   handler: MessagingEventHandler;
@@ -169,17 +165,16 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
   const bot = new SlackMessagingBot(options.handler, {
     installReplyHistory: options.installReplyHistory,
     connectLive: options.connectLive,
-    installPublicVisibility: options.installVisibility,
     connectPublic: options.connectPublic ?? publicTo(options.handler),
     appToken: "xapp-test",
     botToken: "xoxb-test",
     receiptJournal: slackReceiptJournal(options.workspace.stateDir),
     installIntake: options.installIntake ?? slackTestIntake(options.workspace, options.handler),
-    installJoinedHistory: publicOfficeSnapshots(options.workspace, installSessionStorage)
+    installJoinedHistory: officeInstallations(options.workspace, installSessionStorage)
       .installJoinedHistory,
     installHistory:
       options.installHistory ??
-      publicOfficeSnapshots(options.workspace, installSessionStorage).installHistory,
+      officeInstallations(options.workspace, installSessionStorage).installHistory,
     webApi: web,
     socket,
     fetch: options.fetch,
@@ -231,51 +226,6 @@ function apiMethod(url: string | URL | Request): string {
 function formBody(init: FetchInit): URLSearchParams {
   return new URLSearchParams(typeof init?.body === "string" ? init.body : "");
 }
-
-describe("Slack channel kind backfill", () => {
-  test("records kinds for registered offices from the loaded channel list", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "slack-kind-backfill-"));
-    try {
-      const workspace = createWorkspace({ root: join(dir, "ws"), stateDir: join(dir, "state") });
-      mkdirSync(workspace.root, { recursive: true });
-      const publicOffice = workspace.office(createOfficeAddress("slack", "CPUB"));
-      const privateOffice = workspace.office(createOfficeAddress("slack", "CPRIV"));
-      const dm = workspace.office(createOfficeAddress("slack", "D1"));
-      const unknown = workspace.office(createOfficeAddress("slack", "CGONE"));
-      const unbound = workspace.office(createOfficeAddress("slack", "CUNBOUND"));
-      for (const office of [publicOffice, privateOffice, dm, unknown, unbound]) office.ensure();
-      const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-      const ingress = publicOccurrenceFixture(() => true, snapshots, "acme");
-      for (const office of [publicOffice, privateOffice])
-        await ingress.receipt(office.address.conversationId, "1")();
-      await publicOccurrenceFixture(() => true, snapshots, "other").receipt("CGONE", "1")();
-      await withAdmittedProjection(workspace, dm.address, async () => {}, snapshots);
-
-      const { bot } = await startSlackHarness({
-        handler: makeHandler(),
-        workspace,
-        auth: { user_id: "bot", team_id: "acme" },
-        installVisibility: snapshots.installSlack,
-        ims: [{ id: "D1", user: "peer" }],
-        channels: [
-          { id: "CGONE", name: "foreign", is_member: true, is_private: false },
-          { id: "CUNBOUND", name: "legacy", is_member: true, is_private: false },
-          { id: "CPUB", name: "pub", is_member: true, is_private: false },
-          { id: "CPRIV", name: "priv", is_member: true, is_private: true },
-        ],
-      });
-      await bot.stop();
-
-      expect(readPlatformChannelKind(publicOffice)).toBe("public_channel");
-      expect(readPlatformChannelKind(privateOffice)).toBe("private_channel");
-      expect(readPlatformChannelKind(dm)).toBe("im");
-      expect(readPlatformChannelKind(unknown)).toBeUndefined();
-      expect(readPlatformChannelKind(unbound)).toBeUndefined();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
 
 class StalledSlackSocket extends FakeSlackSocket {
   private readonly connecting = deferred();
@@ -661,7 +611,7 @@ describe("SlackMessagingBot slash commands", () => {
   test("a shared slash command cannot append or dispatch into another installation's office", async () => {
     const channel = "C123";
     const office = workspace.office(createOfficeAddress("slack", channel));
-    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    const registry = officeInstallations(workspace, installSessionStorage);
     expect(
       registry.nativeIngress(() => ({
         kind: "shared" as const,
@@ -687,7 +637,7 @@ describe("SlackMessagingBot slash commands", () => {
       await context.responder.respond("model status");
     });
 
-    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    const registry = officeInstallations(workspace, installSessionStorage);
     const { web, socket } = await startSlackHarness({
       handler,
       workspace,
@@ -755,8 +705,7 @@ describe("SlackMessagingBot slash commands", () => {
       handler,
       workspace,
       members: [alice],
-      installReplyHistory: publicOfficeSnapshots(workspace, installSessionStorage)
-        .installSlackReply,
+      installReplyHistory: officeInstallations(workspace, installSessionStorage).installSlackReply,
     });
     await socket.deliver("slash_commands", {
       body: { command: "/pi-" + command, channel_id: "D123", user_id: alice.id },
@@ -1190,7 +1139,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     }
     setSlackConversationAutoReply(office, "jev");
     const handler = makeHandler();
-    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    const registry = officeInstallations(workspace, installSessionStorage);
     let held: { append(): void; readRecent(): readonly unknown[] } | undefined;
     const { bot, socket } = await startSlackHarness({
       handler,
@@ -1926,7 +1875,7 @@ describe("SlackMessagingBot backfill", () => {
         { mode: 0o600 },
       );
     }
-    const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+    const registry = officeInstallations(workspace, installSessionStorage);
     const capabilities: string[][] = [];
     const { bot, web } = createSlackHarness({
       handler,

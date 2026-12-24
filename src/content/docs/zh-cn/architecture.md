@@ -69,7 +69,7 @@ description: 了解 mikan 如何连接平台适配器、对话办公室、会话
 职责：
 
 - 把每个沙箱提供为 Pi 的 `ExecutionEnv`
-- 把每个办公室在工作区中的部分投影进它的容器，强制执行 private 办公室的 visibility：无法触及其他 private 办公室，共享知识为只读
+- 把每个办公室在工作区中的部分投影进它的容器，无法触及其他办公室，共享知识为只读
 - 从 `oci` 镜像为每个办公室自动创建和回收一个容器
 
 ### E. 对话办公室层
@@ -85,7 +85,7 @@ description: 了解 mikan 如何连接平台适配器、对话办公室、会话
 - `workspace.office(address)` 返回一个冻结的 `Office` 值，其中所有路径均已预先计算——`dir`、`memoryPath`、`skillsDir`、`sessionsPath`、`attachmentsDir`、`logPath` 以及仅主机的 `stateDir`——外加 `ensure()`，即唯一的物化缝隙
 - 派生 `OfficeKey`（`v1-<platform>-<readable-id>-<sha256 前缀>`），它在主机上、沙箱运行时内部以及 vault 中都用于命名该办公室
 - 维护仅主机的办公室注册表（`office-registry.json`），作为原始 id ↔ 办公室的持久映射，因为 office key 不可逆
-- 解析办公室的 visibility 与工作区投影：哪些主机路径会挂载进沙箱运行时，以及 system prompt 可以列出哪些对话
+- 解析办公室的工作区投影：哪些主机路径会挂载进沙箱运行时
 
 ### F. 状态和持久化层
 
@@ -192,17 +192,16 @@ state directory 为 `~/.mikan`。它必须位于沙箱可见的工作区路径�
 - Slack 顶层消息共享频道会话；Slack 话题回复使用 `conversationId:threadTs`
 - Slack 事件先创建顶层锚点消息，然后使用 `conversationId:anchorTs` 运行
 
-### 办公室 visibility 与工作区投影
+### 工作区投影
 
-一间办公室的沙箱运行时实际能看到什么，取决于**工作区投影**，它由该办公室的 visibility（ADR 0008）解析得出。Slack 公开频道是 public 办公室；私密频道、DM、群组 DM、外部共享频道、未知类型，以及所有 Telegram、Discord 和 GitHub 对话都是 private 办公室。每间办公室的挂载形状相同，只有只读标记不同：
+一间办公室的沙箱运行时只能看到自己的**工作区投影**。所有平台的每个对话都使用相同的三个挂载（[ADR 0042](https://github.com/geminixiang/mikan/blob/main/docs/adr/0042-no-cross-office-files.md)）：
 
-| 挂载在 `/workspace` 下                        | Public 办公室 | Private 办公室 |
-| --------------------------------------------- | ------------- | -------------- |
-| `<officeKey>/`——本办公室                      | 读写          | 读写           |
-| `MEMORY.md`、`skills/`——共享知识              | 读写          | 只读           |
-| `public/<officeKey>/`——其他每个 public 办公室 | 只读          | 只读           |
+| 容器内                                 | 内容             | 权限 |
+| -------------------------------------- | ---------------- | ---- |
+| `/workspace`                           | 这个对话的文件   | 读写 |
+| `/shared/MEMORY.md`、`/shared/skills/` | 整个安装共享知识 | 只读 |
 
-没有任何挂载会包含工作区根目录，也没有办公室能触及另一间 private 办公室。system prompt 中的频道表只列出办公室自身以及它挂载的 public 办公室。Visibility 是数据访问边界；它绝不改变执行或网络隔离。Admin portal 可以把公开频道收窄为 private；任何设置都不能放宽超过平台本身——参阅[配置](/zh-cn/configuration/)。
+不会挂载工作区根目录或其他办公室。要共享文件，请发到另一个对话。
 
 ## 5. Login / Vault / Sandbox 关系
 

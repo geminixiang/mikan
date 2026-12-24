@@ -19,13 +19,12 @@ and externally shared channels are excluded until explicitly authorized.
 
 ## Data policy
 
-| Resource                                                       | Default access                                                          |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Own Office working files                                       | Read/write, including execution of code using authorized capabilities   |
-| Other eligible public Office working files                     | Read-only within the same sharing domain                                |
-| Other private Office or DM working files                       | Denied                                                                  |
-| Session/control records, pending events, settings, credentials | Not public working files; separately scoped capabilities required       |
-| Shared skills and other published guidance                     | Readable in the sharing domain; publication requires explicit authority |
+| Resource                                                       | Default access                                                                    |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Own Office working files                                       | Read/write, including execution of code using authorized capabilities             |
+| Other Offices' working files                                   | Denied ([ADR 0042](adr/0042-no-cross-office-files.md)); share by posting the file |
+| Session/control records, pending events, settings, credentials | Not public working files; separately scoped capabilities required                 |
+| Shared skills and other published guidance                     | Readable in the sharing domain; publication requires explicit authority           |
 
 Public working files include intentionally public project files and Office memory,
 not automatic publication of raw session transcripts, execution traces, or secrets.
@@ -91,16 +90,16 @@ management requires explicit grants; it is not enabled merely to preserve legacy
 
 This document defines the target, not a release security guarantee.
 
-| Area                                                | Status                                                                                                                                             |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Event tool ownership and enumeration                | Office-confined store; other offices' records unreachable; `scope=all` denied                                                                      |
-| Event storage and scheduling                        | Host-only per-office state; no sandbox mount; no filesystem watcher; delete cancels not-yet-started work                                           |
-| Operator and actor-to-target grants                 | Not implemented                                                                                                                                    |
-| Office visibility and uniform projection (ADR 0008) | Implemented: platform-derived public/private, own dir rw, other public offices ro, shared knowledge rw/ro; no workspace-root mount; `full` retired |
-| Admin, login, MCP operation gates                   | Not implemented                                                                                                                                    |
-| Viewer capabilities and host reader containment     | Not implemented                                                                                                                                    |
-| Credential revocation, running-work revocation      | Not implemented                                                                                                                                    |
-| Production legacy settings and data                 | Retired door-policy keys are ignored at load; `channel-kind` backfilled from the Slack channel list at startup                                     |
+| Area                                            | Status                                                                                                         |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Event tool ownership and enumeration            | Office-confined store; other offices' records unreachable; `scope=all` denied                                  |
+| Event storage and scheduling                    | Host-only per-office state; no sandbox mount; no filesystem watcher; delete cancels not-yet-started work       |
+| Operator and actor-to-target grants             | Not implemented                                                                                                |
+| Uniform workspace projection (ADR 0042)         | Implemented: own dir rw, shared knowledge ro, no other office and no workspace root                            |
+| Admin, login, MCP operation gates               | Not implemented                                                                                                |
+| Viewer capabilities and host reader containment | Not implemented                                                                                                |
+| Credential revocation, running-work revocation  | Not implemented                                                                                                |
+| Production legacy settings and data             | Retired door-policy keys are ignored at load; `channel-kind` backfilled from the Slack channel list at startup |
 
 The event store is now confined per office and no longer shares a writable bus
 with sandboxes, so the earlier read-check-write race and create-overwrite are

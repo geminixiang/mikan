@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect, vi, onTestFinished } from "vitest";
 import { createWorkspace } from "./workspace-fixture.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 
@@ -14,7 +14,7 @@ function fixture() {
     root: join(root, "workspace"),
     stateDir: join(root, "state"),
   });
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const journal = startTurnJournal(join(root, "state", "run.sqlite"), snapshots.officeRecords);
   onTestFinished(() => {
     journal.close();

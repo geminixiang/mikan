@@ -56,7 +56,6 @@ import {
   withRetry,
 } from "../shared.js";
 import { matchMagicWord, processMessageIntake } from "../intake.js";
-import { slackPublicVisibility } from "./public-visibility.js";
 import { createSlackResponder } from "./context.js";
 import {
   resolveSlackSessionKey,
@@ -263,8 +262,6 @@ export class SlackMessagingBot implements MessagingBot {
   private handler: MessagingEventHandler;
   readonly #installHistory: SlackMessagingBotOptions["installHistory"];
   readonly #installJoinedHistory: SlackMessagingBotOptions["installJoinedHistory"];
-  readonly #installVisibility: SlackMessagingBotOptions["installPublicVisibility"];
-  #visibility?: Awaited<ReturnType<typeof slackPublicVisibility>>;
   readonly #connectLive: SlackMessagingBotOptions["connectLive"];
   readonly #installIntake: SlackMessagingBotOptions["installIntake"];
   private botToken: string;
@@ -312,7 +309,6 @@ export class SlackMessagingBot implements MessagingBot {
     this.#claimPersonalSlash = config.claimPersonalSlash;
     this.handler = handler;
     this.#connectLive = config.connectLive;
-    this.#installVisibility = config.installPublicVisibility;
     this.#installHistory = config.installHistory;
     this.#replyHistory = new SlackReplyHistory(config.installReplyHistory, () =>
       this.stopped ? null : this.teamId,
@@ -393,7 +389,6 @@ export class SlackMessagingBot implements MessagingBot {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    this.#visibility?.connection(false);
     try {
       await this.socketClient.disconnect();
     } finally {
@@ -1030,25 +1025,16 @@ export class SlackMessagingBot implements MessagingBot {
     }
   }
   private async setupEventHandlers(): Promise<void> {
-    if (this.#installVisibility) {
-      this.#visibility = await slackPublicVisibility(this.webClient, {
-        installation: this.teamId,
-        channels: this.channels,
-      });
-      this.#installVisibility(this.#visibility);
-    }
     this.socketClient.on("error", (err: unknown) => {
       log.logWarning("Slack socket error", err ? String(err) : "");
     });
     let connectionLostAt: number | undefined;
     this.socketClient.on("close", () => {
       if (this.stopped || connectionLostAt !== undefined) return;
-      this.#visibility?.connection(false);
       connectionLostAt = Date.now();
       log.logWarning("Slack connection lost; reconnecting");
     });
     this.socketClient.on("connected", () => {
-      this.#visibility?.connection(true);
       if (connectionLostAt === undefined) return;
       const seconds = Math.round((Date.now() - connectionLostAt) / 1000);
       connectionLostAt = undefined;
@@ -1066,33 +1052,11 @@ export class SlackMessagingBot implements MessagingBot {
             await payload.ack();
             return;
           }
-          if (event === "message" && isRecord(payload.event) && payload.event.subtype)
-            this.#visibility?.invalidate();
           await handle(withLoggedAck(event, payload));
         }),
       );
     const blockAction = ({ body, ack }: SlackSocketEventArgs) =>
       this.#handleBlockAction({ body: body as SlackBlockActionBody, ack });
-    if (this.#visibility)
-      for (const event of [
-        "member_joined_channel",
-        "member_left_channel",
-        "channel_archive",
-        "channel_unarchive",
-        "channel_deleted",
-        "channel_id_changed",
-        "channel_shared",
-        "channel_unshared",
-        "channel_left",
-        "group_left",
-        "channel_rename",
-        "channel_convert_to_private",
-        "channel_convert_to_public",
-      ])
-        on(event, ({ ack }) => {
-          this.#visibility?.invalidate();
-          return ack();
-        });
     on("app_mention", (payload) => this.#handleMessageEvent(payload, true));
     if (this.#connectLive) {
       await this.#connectLive(
@@ -1845,8 +1809,6 @@ export class SlackMessagingBot implements MessagingBot {
             name?: string;
             is_member?: boolean;
             is_private?: boolean;
-            is_shared?: boolean;
-            is_ext_shared?: boolean;
           }>
         | undefined;
       for (const c of channels ?? []) {
@@ -1855,8 +1817,6 @@ export class SlackMessagingBot implements MessagingBot {
         this.channels.set(c.id, {
           id: c.id,
           name: c.name,
-          isPrivate: typeof c.is_private === "boolean" ? c.is_private : undefined,
-          isExternallyShared: c.is_shared || c.is_ext_shared ? true : undefined,
         });
       }
       cursor = result.response_metadata?.next_cursor;

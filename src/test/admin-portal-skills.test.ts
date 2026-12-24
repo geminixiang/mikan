@@ -219,10 +219,6 @@ describe("Admin conversation scope", () => {
         provider: "anthropic",
         model: "claude",
       }),
-      post("/admin/api/conversations/visibility", {
-        conversationId: "../escape",
-        visibility: "private",
-      }),
       post("/admin/api/skills/mutate", {
         conversationId: "../escape",
         action: "delete",
@@ -236,13 +232,13 @@ describe("Admin conversation scope", () => {
 });
 
 describe("Admin response metadata", () => {
-  test("reading office visibility does not provision installation memory or skills", async () => {
+  test("reading office settings does not provision installation memory or skills", async () => {
     const memory = join(workspaceDir, "MEMORY.md"),
       skills = join(workspaceDir, "skills");
     expect([existsSync(memory), existsSync(skills)]).toEqual([false, false]);
-    const response = await get<{ officeVisibility: string }>("/admin/api/conversation-state");
+    const response = await get<Record<string, unknown>>("/admin/api/conversation-state");
     expect(response.status).toBe(200);
-    expect(response.body.officeVisibility).toBe("private");
+    expect(Object.keys(response.body)).not.toContain("officeVisibility");
     expect([existsSync(memory), existsSync(skills)]).toEqual([false, false]);
   });
   test("workspace browser confines list and preview to the token's office", async () => {

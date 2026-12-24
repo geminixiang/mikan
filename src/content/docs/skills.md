@@ -52,7 +52,7 @@ Usage: {baseDir}/run.sh <args>
 
 ## Which level to use
 
-Workspace-level skills are good for shared tools: company APIs, common scripts, release helpers, reporting tools, or any capability used by multiple conversations. Only public offices can write them.
+Workspace-level skills are good for shared tools: company APIs, common scripts, release helpers, reporting tools, or any capability used by multiple conversations. They are read-only in every conversation; the operator edits them on the host.
 
 Conversation-level skills are good for local tools: a specific channel workflow, a temporary helper, or tools that should not appear in other conversations. Every office can write them, and they are the only writable level a private office has.
 

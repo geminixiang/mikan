@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { assertWorkspaceChatMoved } from "../office/index.js";
 import { appendOfficeLog, readOfficeLog } from "../office/log.js";
-import { readPlatformChannelKind, recordPlatformChannelKind } from "../office/projection.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 function offices() {
@@ -27,7 +26,6 @@ function offices() {
   const victim = workspace.office({ platform: "slack", conversationId: "D1" });
   const attacker = workspace.office({ platform: "slack", conversationId: "D2" });
   appendOfficeLog(victim, { text: "victim" });
-  recordPlatformChannelKind(victim, "im");
   attacker.ensure();
   return { base, workspace, victim, attacker };
 }
@@ -69,15 +67,6 @@ test.each(["office state directory", "state root"])(
   },
 );
 
-test("a symlinked office state directory does not receive another office's channel kind", () => {
-  const { victim, attacker } = offices();
-  rmSync(attacker.stateDir, { recursive: true, force: true });
-  symlinkSync(victim.stateDir, attacker.stateDir);
-  expect(() => recordPlatformChannelKind(attacker, "public_channel")).toThrow();
-  expect(readFileSync(join(victim.stateDir, "channel-kind"), "utf8")).toBe("im\n");
-  expect(readPlatformChannelKind(attacker)).toBeUndefined();
-});
-
 test("a symlinked office registry is not replaced through", () => {
   const { base, workspace } = offices();
   const outside = join(base, "outside.json");
@@ -92,14 +81,10 @@ test("a symlinked office registry is not replaced through", () => {
 test("an office's storage refuses a sibling office's directory swapped into its place", () => {
   const { base, victim, attacker } = offices();
   appendOfficeLog(attacker, { text: "attacker" });
-  recordPlatformChannelKind(attacker, "public_channel");
   renameSync(victim.stateDir, join(base, "victim-dir"));
   renameSync(attacker.stateDir, victim.stateDir);
   expect(() => readOfficeLog(victim)).toThrow();
   expect(() => appendOfficeLog(victim, { text: "misrouted" })).toThrow();
-
-  expect(() => recordPlatformChannelKind(victim, "private_channel")).toThrow();
-  expect(readFileSync(join(victim.stateDir, "channel-kind"), "utf8")).toBe("public_channel\n");
 });
 
 test("history preflight refuses legacy, conflicting and linked sources without changing either copy", () => {

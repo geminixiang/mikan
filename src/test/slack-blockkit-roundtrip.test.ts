@@ -1,5 +1,5 @@
 import { isRecord } from "../unknown-values.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
@@ -66,12 +66,8 @@ const ok = async () => ({ ok: true });
 const POSTED_TS = "1700000000.000100";
 
 test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestFinished }) => {
-  const buttonLookup = signal();
   const dmRunning = signal();
-  const buttonCaptured = signal();
-  let dmHasLaunched = false;
-  let holdLookup = false;
-  let revoked = false;
+  const buttonQueued = signal();
   const dir = mkdtempSync(join(tmpdir(), "mikan-blockkit-roundtrip-"));
   const stateDir = join(dir, "state");
   mkdirSync(stateDir, { mode: 0o700 });
@@ -115,18 +111,13 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
       info: async ({ channel }) => {
         if (channel === "D123")
           return { ok: true, channel: { id: channel, is_im: true, user: "U1" } };
-        if (holdLookup) {
-          holdLookup = false;
-          buttonLookup.resolve();
-          await dmRunning.promise;
-        }
         return {
           ok: true,
           channel: {
             id: channel,
             context_team_id: "T1",
             is_channel: true,
-            is_private: revoked,
+            is_private: false,
             is_member: true,
           },
         };
@@ -143,24 +134,20 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
     files: { uploadV2: async () => ({ ok: true, files: [] }) },
     apiCall: ok,
   };
-  const snapshots = publicOfficeSnapshots(workspace, (...args) => {
-    if (dmHasLaunched) buttonCaptured.resolve();
-    return installSessionStorage(...args);
-  });
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   await publicOccurrenceFixture(() => true, snapshots, "T1").receipt("C1", "1")();
   const journal = startTurnJournal(join(stateDir, "turns.sqlite"), snapshots.officeRecords);
   const manager = new DockerContainerManager("fixture");
-  const launches: { publicMounts: number; computerAdmission: boolean }[] = [];
+  const launches: { computerAdmission: boolean }[] = [];
   vi.spyOn(manager, "provision").mockImplementation(async (_, opts) => {
     if (!opts?.projection || !opts.mounts) throw Error("Missing admitted launch plan");
     const computerAdmission = !!verifiedComputerAdmission(journal, opts.projection);
     if (!computerAdmission) {
       const plan = materializeWorkspace(opts.projection);
-      expect(opts.mounts).toEqual(plan.officeMounts);
+      expect(opts.mounts).toEqual(plan.mounts);
       expect(plan.readableConversationIds).toEqual(["D123"]);
     }
     launches.push({
-      publicMounts: opts.mounts.filter((m) => m.target.startsWith("/shared/public/")).length,
       computerAdmission,
     });
     return "fixture";
@@ -230,7 +217,6 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
   bot = new SlackMessagingBot(runtime, {
     connectPublic,
     connectLive,
-    installPublicVisibility: snapshots.installSlack,
     installReplyHistory: snapshots.installSlackReply,
     installIntake: snapshots.installSlackIntake,
     appToken: "test",
@@ -275,13 +261,8 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
     fauxAssistantMessage("asked"),
     async (context) => {
       expect(JSON.stringify(context.messages.at(-1))).toContain("Answer this first");
-      dmHasLaunched = true;
       dmRunning.resolve();
-      await buttonCaptured.promise;
-      revoked = true;
-      await socket.deliver("message", {
-        event: { type: "message", subtype: "message_changed", channel: "D123" },
-      });
+      await buttonQueued.promise;
       return fauxAssistantMessage("Ordinary answer");
     },
     (context) => {
@@ -348,9 +329,6 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
     });
   await tap("other");
   expect(faux.state.callCount).toBe(2);
-  holdLookup = true;
-  await tap("U1");
-  await buttonLookup.promise;
   await socket.deliver("message", {
     event: {
       type: "message",
@@ -362,7 +340,8 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
     },
   });
   await dmRunning.promise;
-  await buttonCaptured.promise;
+  await tap("U1");
+  buttonQueued.resolve();
   const answers = () =>
     [...posted, ...updated]
       .filter((m) => m.text === "Approved. [REDACTED]" || m.text?.includes("retry"))
@@ -377,9 +356,9 @@ test("queued Slack button updates its DM", { timeout: 30_000 }, async ({ onTestF
   ]);
   expect(faux.state.callCount).toBe(5);
   expect(launches).toEqual([
-    { publicMounts: 1, computerAdmission: true },
-    { publicMounts: 1, computerAdmission: true },
-    { publicMounts: 0, computerAdmission: false },
+    { computerAdmission: true },
+    { computerAdmission: true },
+    { computerAdmission: false },
   ]);
 
   const rows = readFileSync(

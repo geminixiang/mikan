@@ -12,9 +12,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect, vi, onTestFinished } from "vitest";
 import { createWorkspace } from "./workspace-fixture.js";
-import { slackPublicVisibility } from "../adapters/slack/public-visibility.js";
 import { installSessionStorage } from "../sessions/session-store.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { GithubComputerProvisioning } from "../sandbox/github-provisioning.js";
@@ -38,17 +37,7 @@ async function fixture() {
     },
   );
   async function boot() {
-    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-    snapshots.installSlack(
-      await slackPublicVisibility({
-        auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
-        conversations: {
-          info: async () => {
-            throw Error("unexpected lookup");
-          },
-        },
-      }),
-    );
+    const snapshots = officeInstallations(workspace, installSessionStorage);
     return snapshots;
   }
   const initial = await boot();
@@ -131,7 +120,7 @@ test("a workspace replaced mid-turn invalidates the pending projection and retai
     workspace,
     address,
     async (projection) => {
-      expect(materializeWorkspace(projection).personalGitRestrictedBySnapshots).toBe(false);
+      expect(materializeWorkspace(projection).personalGitRestricted).toBe(false);
       expect(initial.permitsPersonalGit(address, "acme")).toBe(true);
       renameSync(dm.dir, dm.dir + "-original");
       mkdirSync(dm.dir, { mode: 0o700 });

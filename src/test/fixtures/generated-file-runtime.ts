@@ -12,7 +12,7 @@ import {
   createConversationRuntime,
   publicFileReceipt,
 } from "../../runtime/conversation-runtime.js";
-import { publicOfficeSnapshots } from "../../office/public-snapshots.js";
+import { officeInstallations } from "../../office/installations.js";
 import { installSessionStorage } from "../../sessions/session-store.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 import { createIdentity } from "../../identity/index.js";
@@ -24,7 +24,7 @@ export function generatedFileRuntime(
   workspace: Workspace,
   failure?: "path" | "size" | "unknown" | "legacy",
 ) {
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const journal = startTurnJournal(
     join(workspace.stateDir, "files.sqlite"),
     snapshots.officeRecords,

@@ -32,7 +32,7 @@ import type {
 } from "../adapters/slack/types.js";
 import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 
 const CHANNEL = "C0123456789";
 const BOT = "UBOT";
@@ -183,7 +183,7 @@ async function boot(
   web = fakeWebApi(),
 ) {
   const socket = new FakeSlackSocket();
-  const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+  const registry = officeInstallations(workspace, installSessionStorage);
   const bot = new SlackMessagingBot(handler, {
     installReplyHistory: registry.installSlackReply,
     installIntake: (lookup) => {

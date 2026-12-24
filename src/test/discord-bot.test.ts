@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { ChannelType, Collection, Events, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import type { MessagingEventHandler } from "../runtime/types.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
@@ -126,11 +126,11 @@ async function startBot(
   onTestFinished(replay.close);
   const bot = new DiscordMessagingBot(handler, {
     claimInteraction: replay.claimInteraction,
-    installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
+    installIntake: officeInstallations(workspace, installSessionStorage).installDiscordIntake,
     connectLive: routing?.connect,
     connectPublic: journalDelivery ? replay.connectPublic : publicTo(handler),
     token: "TEST_TOKEN",
-    installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
+    installOffice: officeInstallations(workspace, installSessionStorage).installDiscordOffice,
     client,
   });
   await bot.start();
@@ -489,7 +489,7 @@ describe("DiscordMessagingBot message routing", () => {
     async (source) => {
       const handler = makeHandler();
       const { client, bot } = await startBot(handler, workspace);
-      const registry = publicOfficeSnapshots(workspace, installSessionStorage);
+      const registry = officeInstallations(workspace, installSessionStorage);
       expect(
         registry.nativeIngress(() => ({
           kind: "shared" as const,
@@ -715,7 +715,7 @@ describe("DiscordMessagingBot message routing", () => {
     const bot = new DiscordMessagingBot(makeHandler(), {
       connectPublic: publicTo(makeHandler()),
       token: "TEST_TOKEN",
-      installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
+      installOffice: officeInstallations(workspace, installSessionStorage).installDiscordOffice,
       client: new FakeDiscordClient(),
     });
 
@@ -729,10 +729,10 @@ describe("DiscordMessagingBot message routing", () => {
         probe = replayProbe(workingDir, handler),
         client = new FakeDiscordClient();
       const bot = new DiscordMessagingBot(handler, {
-        installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
+        installOffice: officeInstallations(workspace, installSessionStorage).installDiscordOffice,
         client,
         token: "test",
-        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
+        installIntake: officeInstallations(workspace, installSessionStorage).installDiscordIntake,
         connectPublic: probe.connectPublic,
       });
       const pending: (() => Promise<void>)[] = [];
@@ -781,10 +781,10 @@ describe("DiscordMessagingBot message routing", () => {
       const probe = replayProbe(workingDir, handler),
         client = new FakeDiscordClient();
       const bot = new DiscordMessagingBot(handler, {
-        installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
+        installOffice: officeInstallations(workspace, installSessionStorage).installDiscordOffice,
         client,
         token: "test",
-        installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
+        installIntake: officeInstallations(workspace, installSessionStorage).installDiscordIntake,
         connectPublic: probe.connectPublic,
       });
       try {
@@ -1119,10 +1119,10 @@ describe("DiscordMessagingBot verified intake", () => {
     const probe = receiptProbe(workingDir);
     const client = new FakeDiscordClient();
     const bot = new DiscordMessagingBot(handler, {
-      installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
+      installIntake: officeInstallations(workspace, installSessionStorage).installDiscordIntake,
       connectPublic: publicTo(handler),
       token: "TEST_TOKEN",
-      installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
+      installOffice: officeInstallations(workspace, installSessionStorage).installDiscordOffice,
       client,
       connectLive: probe.connect,
     });

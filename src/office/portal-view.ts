@@ -1,7 +1,6 @@
-import { applyConversationSettings, applyOfficeVisibility } from "../settings/apply.js";
+import { applyConversationSettings } from "../settings/apply.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isThinkingLevel } from "../settings/index.js";
-import { resolveOfficeVisibility } from "./projection.js";
 import type { AdminOfficeScope, Office, OfficeAddress, Workspace } from "./types.js";
 import {
   officeSettingsOverrides,
@@ -110,11 +109,6 @@ export function portalOfficeAccess<Row = never>(
         if (state !== "inherit") patterns.push((state === "load" ? "+" : "-") + directory);
         updateSkillPatterns(office, "conversation", patterns);
       },
-      visibility(bearer: string, value: "private" | null) {
-        const office = authenticatedOffice(bearer);
-        if (value !== null && value !== "private") throw new Error("Invalid office visibility");
-        return applyOfficeVisibility(settings.runtime, office, value);
-      },
       replyMode(bearer: string, replyMode: "top-level" | "thread") {
         const office = authenticatedOffice(bearer);
         if (office.address.platform !== "slack" || !["top-level", "thread"].includes(replyMode))
@@ -128,7 +122,6 @@ export function portalOfficeAccess<Row = never>(
       const office = authenticatedOffice(bearer);
       const { provider, model, thinkingLevel, slack } = officeSettingsOverrides(office);
       return {
-        visibility: resolveOfficeVisibility(office),
         provider,
         model,
         thinkingLevel,

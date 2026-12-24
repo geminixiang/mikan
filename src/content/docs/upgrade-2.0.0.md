@@ -90,7 +90,7 @@ Do this **once**, after stopping all writers and retiring old containers, before
 1. Inventory each `<workspace>/<officeKey>/log.jsonl` against the original installation's office registry. Check the platform and exact key. Review the provenance of old logs: the old guest could edit them. Resolve unknown offices, links, unexpected ownership or malformed records manually. Do not move nested project files of the same name.
 2. For each verified regular, single-link source, copy its exact bytes to `<state>/conversations/<officeKey>/log.jsonl` as the daemon user. Use private directories (0700), a new file (0600), **exclusive creation**, and no symbolic links in either path. Never overwrite, concatenate or deduplicate existing histories. If the destination exists, stop and reconcile using the backup.
 3. Compare source and destination byte for byte, verify owner, permissions and office counts, and flush the copies to disk. Only then archive the originals outside **all** mounted paths. If interrupted, inspect both locations before resuming. Do not start either version with mixed data.
-4. First startup refuses remaining office-root logs, then records the completed check in host state (`host-chat-v1`). Never create that record by hand. Subsequent guest-created files cannot replace host history. Verify an old message with the `history` tool's `chat` action and verify a new message appears only on the host. Public workspace snapshots no longer provide cross-channel chat search. Session databases and attachments do not move.
+4. First startup refuses remaining office-root logs, then records the completed check in host state (`host-chat-v1`). Never create that record by hand. Subsequent guest-created files cannot replace host history. Verify an old message with the `history` tool's `chat` action and verify a new message appears only on the host. Other conversations' chat can no longer be searched. Session databases and attachments do not move.
 
 For rollback, stop all writers, preserve the failed cutover separately, then restore the **matched pre-upgrade backup** and previous binary. Do not point an older daemon at upgraded data.
 
@@ -103,13 +103,13 @@ Review scripts, skills, scheduled instructions, symlinks and configuration that 
 | `/workspace/<office-key>/`      | `/workspace/` (the working directory)         |
 | `/workspace/MEMORY.md`          | `/shared/MEMORY.md` (read-only)               |
 | `/workspace/skills/`            | `/shared/skills/` (read-only)                 |
-| `/workspace/public/`            | `/shared/public/` (authorized snapshots only) |
+| `/workspace/public/`            | Removed; attach the file in this conversation |
 
 **The old shared memory and skill paths now refer to local, writable files.** Do not assume that an existing path is still the shared version. Use relative paths for local work. No compatibility links or automatic edits are made. Attachments must be sent from the conversation's own workspace, not directly from shared mounts.
 
 ## Personal Git and existing workspaces
 
-A Slack DM that receives a public workspace snapshot retains a host-side restriction on personal Git even if the source becomes private. Reconnecting is not a remedy. Older installation records cannot establish that the workspace was isolated. Personal Git is withheld from those Slack DMs, including when their old binding is lost. Copying or replacing a workspace directory can also change its filesystem identity and withhold Git even when the files are identical. Keep personal Git egress disabled on upgrades pending a verified cutover; do not delete records, scripts or working files to bypass the check. A denied operation is not proof of account expiry.
+A Slack DM created by an earlier version could read other channels' files. Older installation records cannot establish that the workspace was isolated. Personal Git is withheld from those Slack DMs, including when their old binding is lost. Copying or replacing a workspace directory can also change its filesystem identity and withhold Git even when the files are identical. Keep personal Git egress disabled on upgrades pending a verified cutover; do not delete records, scripts or working files to bypass the check. A denied operation is not proof of account expiry.
 
 ## 4. Start and re-link
 
@@ -123,4 +123,4 @@ Use supported OpenConnector actions for linked services, including GitHub. Linke
 
 When the personal vault first starts, it generates a signing key in `~/.mikan/personal-vault/`. Include it in subsequent restricted backups of that directory. Restore the key together with the matching vault data. If the key is lost, mikan quarantines old personal grants and creates a new key; users can restore access by running `/login` again in their DMs.
 
-Public workspaces shared across conversations are read-only snapshots captured when work starts. Start new work to see later changes.
+Conversations no longer read other channels' working files. Before upgrading, search saved scripts, skills and schedules for `/workspace/public/` and copy the files they need into their own conversation. The original files stay in the channel that owns them.

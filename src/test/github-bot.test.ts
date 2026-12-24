@@ -1,7 +1,7 @@
 import { bindScheduleRecovery } from "../office/index.js";
 import { readOfficeSchedules } from "../office/registered-file.js";
 import { publicTo } from "./public-fixture.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -357,7 +357,7 @@ describe("GithubMessagingBot", () => {
     overrides: { handler?: MessagingEventHandler; policy?: Partial<GithubPolicy> } = {},
   ) {
     const workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
-    const registrations = publicOfficeSnapshots(workspace, installSessionStorage);
+    const registrations = officeInstallations(workspace, installSessionStorage);
     let webhook: ((delivery: GithubWebhookDelivery) => Promise<void>) | undefined;
     const bot = new GithubMessagingBot(
       overrides.handler ?? handler,
@@ -420,13 +420,13 @@ describe("GithubMessagingBot", () => {
         const bot = new GithubMessagingBot(
           handler,
           {
-            installIntake: publicOfficeSnapshots(
+            installIntake: officeInstallations(
               createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
               installSessionStorage,
             ).installGithubIntake,
             token: AGENT_TOKEN,
             policy: makePolicy(),
-            connectParticipation: publicOfficeSnapshots(
+            connectParticipation: officeInstallations(
               createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") }),
               installSessionStorage,
             ).githubParticipation,

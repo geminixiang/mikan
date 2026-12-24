@@ -3,14 +3,8 @@ import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import * as log from "../log.js";
 import { createGlobalSettingsFile } from "../settings/index.js";
-import {
-  readPlatformChannelKind,
-  recordPlatformChannelKind,
-  resolveOfficeVisibility,
-  materializeWorkspace,
-} from "../office/projection.js";
+import { materializeWorkspace } from "../office/projection.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import type { Office, Workspace } from "../office/types.js";
 import { createWorkspace, settingsStore } from "./workspace-fixture.js";
@@ -56,49 +50,6 @@ describe("workspace office projection", () => {
     expect(lstatSync(join(workspaceDir, "skills")).isDirectory()).toBe(true);
   });
 
-  test("a channel kind snapshot updates in place and survives rereads", () => {
-    recordPlatformChannelKind(office, "public_channel");
-    expect(readPlatformChannelKind(office)).toBe("public_channel");
-    expect(resolveOfficeVisibility(office).visibility).toBe("public");
-
-    recordPlatformChannelKind(office, "private_channel");
-    expect(readPlatformChannelKind(office)).toBe("private_channel");
-    expect(resolveOfficeVisibility(office).visibility).toBe("private");
-  });
-
-  test("recording a channel kind creates the office state directory private to the owner", () => {
-    recordPlatformChannelKind(office, "public_channel");
-    expect(lstatSync(office.stateDir).mode & 0o777).toBe(0o700);
-  });
-
-  test("a corrupt channel kind file is treated as unknown (private)", () => {
-    recordPlatformChannelKind(office, "public_channel");
-    writeFileSync(join(office.stateDir, "channel-kind"), "banana\n");
-
-    expect(readPlatformChannelKind(office)).toBeUndefined();
-    expect(resolveOfficeVisibility(office)).toMatchObject({
-      visibility: "private",
-      source: "unknown",
-    });
-  });
-
-  test("warns and treats the office as private when channel kind metadata cannot be read", () => {
-    recordPlatformChannelKind(office, "public_channel");
-    const channelKindPath = join(office.stateDir, "channel-kind");
-    rmSync(channelKindPath);
-    mkdirSync(channelKindPath);
-    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
-
-    expect(resolveOfficeVisibility(office)).toMatchObject({
-      visibility: "private",
-      source: "unknown",
-    });
-    expect(warning).toHaveBeenCalledWith(
-      "Could not read platform channel kind; treating the office as private",
-      expect.stringContaining(channelKindPath),
-    );
-  });
-
   test("recreates missing shared roots with their required types", async () => {
     await project();
     rmSync(join(workspaceDir, "MEMORY.md"));
@@ -121,12 +72,6 @@ describe("workspace office projection", () => {
   test("rejects a wrong-type shared memory root", async () => {
     mkdirSync(join(workspaceDir, "MEMORY.md"));
     await expect(project()).rejects.toThrow(/Unsafe projection source/);
-  });
-
-  test("fails closed on a malformed conversation settings file", async () => {
-    mkdirSync(office.stateDir, { recursive: true });
-    writeFileSync(join(office.stateDir, "settings.json"), "{ broken");
-    await expect(project()).rejects.toThrow(/Malformed settings file/);
   });
 
   test.each(["", ".", "..", "../public", "nested/id", "nested\\id", "nul\0id"])(

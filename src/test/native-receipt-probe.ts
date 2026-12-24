@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { onTestFinished } from "vitest";
 import type { NativeSource, ConnectNativeSource } from "../adapters/types.js";
 import { createIdentity } from "../identity/index.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createWorkspace } from "./workspace-fixture.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -19,7 +19,7 @@ export function receiptProbe(
     root: join(dir, "probe-workspace"),
     stateDir: join(dir, "probe-state"),
   });
-  const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+  const snapshots = officeInstallations(workspace, installSessionStorage);
   const runs: string[] = [];
   const journal = startTurnJournal(
     join(dir, "probe.sqlite"),

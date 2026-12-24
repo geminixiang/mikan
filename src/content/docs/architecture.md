@@ -69,7 +69,7 @@ Responsibilities:
 Responsibilities:
 
 - provide each sandbox as Pi's `ExecutionEnv`
-- project each office's part of the workspace into its container, which enforces private office visibility: no reach into other private offices and read-only shared knowledge
+- project each office's part of the workspace into its container, with no reach into other offices and read-only shared knowledge
 - automatically create and recycle one container per office from the `oci` image
 
 ### E. Conversation office layer
@@ -85,7 +85,7 @@ Responsibilities:
 - `workspace.office(address)` returns a frozen `Office` value with every path precomputed — `dir`, `memoryPath`, `skillsDir`, `sessionsPath`, `attachmentsDir`, `logPath`, and the host-only `stateDir` — plus `ensure()`, the single materialization seam
 - derive the `OfficeKey` (`v1-<platform>-<readable-id>-<sha256 prefix>`) that names the office on the host, inside sandbox runtimes, and in the vault
 - keep the host-only office registry (`office-registry.json`) as the durable raw-id ↔ office mapping, because office keys are not reversible
-- resolve the office's visibility and workspace projection: which host paths are mounted into the sandbox runtime, and which conversations the system prompt may name
+- resolve the office's workspace projection: which host paths are mounted into the sandbox runtime
 
 ### F. State and persistence layer
 
@@ -192,17 +192,16 @@ Design points:
 - Slack top-level messages share a channel session; Slack thread replies use `conversationId:threadTs`
 - Slack events first create a top-level anchor message, then run with `conversationId:anchorTs`
 
-### Office visibility and the workspace projection
+### Workspace projection
 
-What an office's sandbox runtime actually sees is the _workspace projection_, resolved from the office's visibility (ADR 0008). Slack public channels are public offices; private channels, DMs, group DMs, externally shared channels, unknown kinds, and every Telegram, Discord, and GitHub conversation are private. Every office gets the same mount shape; only the read-only flags differ:
+An office's sandbox runtime sees only its _workspace projection_. Every conversation on every platform gets the same three mounts ([ADR 0042](https://github.com/geminixiang/mikan/blob/main/docs/adr/0042-no-cross-office-files.md)):
 
-| Mounted under `/workspace`                        | Public office | Private office |
-| ------------------------------------------------- | ------------- | -------------- |
-| `<officeKey>/` — this office                      | read-write    | read-write     |
-| `MEMORY.md`, `skills/` — shared knowledge         | read-write    | read-only      |
-| `public/<officeKey>/` — every other public office | read-only     | read-only      |
+| In the container                       | Contents                    | Access     |
+| -------------------------------------- | --------------------------- | ---------- |
+| `/workspace`                           | this conversation's files   | read-write |
+| `/shared/MEMORY.md`, `/shared/skills/` | installation-wide knowledge | read-only  |
 
-Nothing mounts the workspace root, and no office reaches another private office. The system prompt's channel table names only the office itself and the public offices it mounts. Visibility is a data-access boundary; it never changes execution or network isolation. The Admin portal can narrow a public channel to private; nothing can widen beyond the platform — see [Configuration](/configuration/).
+Nothing mounts the workspace root or another office. Share a file by posting it in the other conversation.
 
 ## 5. Login / Vault / Sandbox relationship
 

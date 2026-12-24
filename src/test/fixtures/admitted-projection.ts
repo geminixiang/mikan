@@ -1,4 +1,4 @@
-import type { publicOfficeSnapshots } from "../../office/public-snapshots.js";
+import type { officeInstallations } from "../../office/installations.js";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ export async function withAdmittedProjection<T>(
     projection: WorkspaceProjection,
     journal: ReturnType<typeof startTurnJournal>,
   ) => Promise<T>,
-  snapshots?: ReturnType<typeof publicOfficeSnapshots>,
+  snapshots?: ReturnType<typeof officeInstallations>,
   peer = "peer",
   turn?: { journal: ReturnType<typeof startTurnJournal>; ts: string },
 ) {

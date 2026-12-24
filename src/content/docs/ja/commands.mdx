@@ -30,9 +30,9 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/pi-auto-reply <on\|off\|jev>`                    | 現在の Slack channel で、すべてのメッセージに応答する（`on`）、mention にだけ応答する（`off`）、または Jev がメッセージが mikan 宛てかを判断する（`jev`）。      |
 | `/admin` / `/pi-admin`                             | 発行元の DM のみ管理します。                                                                                                                                     |
 
-### Office visibility
+### ファイルと他の conversation
 
-公開 workspace は work 開始時の読み取り専用スナップショットで共有します。非公開 office は共有しません。
+各 conversation から見えるのは自分のファイルだけです。共有するには、相手の conversation にファイルを添付してください。
 
 <Aside type="note" title="プラットフォームへのコマンド登録">
   Native slash commands はプラットフォームにも登録する必要があります。コマンド一覧は

@@ -23,6 +23,8 @@ change in a minor release.
 
 ### Fixed
 
+- A Slack conversation keeps its computer and installed software between turns when the workspace has active public channels. Before, every turn replaced it.
+
 - Office commands now read registries up to the same 16 MiB limit the daemon writes, and finish writing large reports before exiting when output is piped.
 
 - Refuse a missing workspace or a fresh installation’s marked workspace when starting with migrated 1.8 state. Check the original paths rather than creating an empty replacement.
@@ -35,17 +37,15 @@ change in a minor release.
 
 - A Slack DM with an old or missing installation binding cannot regain sandbox Git just by re-registering an existing workspace. Restoring to a new directory can also withhold personal Git. A new login is not a migration procedure.
 
-- Slack DMs that receive public workspace snapshots retain the personal Git restriction when a later turn no longer sees those files. Restarting or reconnecting an account does not clear the restriction. This change cannot reconstruct exposure on older versions.
-
-- A failed or withdrawn Slack public workspace snapshot no longer makes a DM eligible for personal Git by silently dropping mounts. An inconclusive visibility check also withholds personal Git for that run. This is not a request to reconnect the account.
-
 - The unreleased cross-platform linking preview has been retired. Active links require unlinking on the previous build before upgrade. Old linked work is not resumed or delivered into an ordinary office.
 
 ### Changed
 
-- Every managed conversation now starts in its own `/workspace`. Shared memory, skills and public snapshots move to read-only mounts under `/shared`. [Check saved sandbox paths](src/content/docs/upgrade-2.0.0.md#check-saved-sandbox-paths): `/workspace/skills/` and `/workspace/MEMORY.md` now refer to local files. Host directories have not moved.
+- Conversations no longer read other public channels' working files, and the admin switch that hid them is gone. Attach a file to share it. Before upgrading, look for `/workspace/public/` in saved scripts, skills and schedules. See [ADR 0042](docs/adr/0042-no-cross-office-files.md).
 
-- Chat logs now live beside the host's session databases. Before first startup, follow the [host history cutover](src/content/docs/upgrade-2.0.0.md#host-history-cutover). Use `history` in the current conversation; other channels’ raw chat logs are no longer shared via public snapshots. Project files named `log.jsonl` below the office root are unaffected.
+- Every managed conversation now starts in its own `/workspace`. Shared memory and skills move to read-only mounts under `/shared`. [Check saved sandbox paths](src/content/docs/upgrade-2.0.0.md#check-saved-sandbox-paths): `/workspace/skills/` and `/workspace/MEMORY.md` now refer to local files. Host directories have not moved.
+
+- Chat logs now live beside the host's session databases. Before first startup, follow the [host history cutover](src/content/docs/upgrade-2.0.0.md#host-history-cutover). Use `history` in the current conversation; other channels’ raw chat logs are no longer shared. Project files named `log.jsonl` below the office root are unaffected.
 
 - Keep one main session per conversation, including Telegram group top-level messages. Threads share the office computer and keep their own conversation context.
 - Retire `/new` and `/pi-new`. Pi Durable handles compaction; `/compact` remains available. Initial and incremental imports no longer drop eligible messages after 14 days or 200 messages. Previous reset boundaries still apply.

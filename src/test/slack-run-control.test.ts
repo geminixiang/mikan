@@ -45,7 +45,7 @@ import { slackTestIntake } from "./fixtures/slack-intake.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
-import { publicOfficeSnapshots } from "../office/public-snapshots.js";
+import { officeInstallations } from "../office/installations.js";
 import type { PublicConnection, ConnectNativeSource } from "../adapters/types.js";
 import type { Cause } from "../identity/types.js";
 import { createIdentity } from "../identity/index.js";
@@ -294,7 +294,7 @@ const callHold = () => fauxAssistantMessage(fauxToolCall("hold", {}), { stopReas
 test.each([undefined, "100.1"])(
   "a verified Slack file_share with a bare session caption is ordinary input in thread %s",
   async (thread) => {
-    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+    const snapshots = officeInstallations(workspace, installSessionStorage);
     const path = join(dir, "shared.sqlite");
     let journal = startTurnJournal(path, snapshots.officeRecords);
     const finished = deferred();

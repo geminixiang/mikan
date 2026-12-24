@@ -2,14 +2,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { loadOfficeVisibilityOverride } from "../settings/index.js";
 import { createOfficeAddress, officeStateDir } from "../office/index.js";
 import type { Office } from "../office/types.js";
-import {
-  applyConversationSettings,
-  applyOfficeVisibility,
-  applyGlobalSettings,
-} from "../settings/apply.js";
+import { applyConversationSettings, applyGlobalSettings } from "../settings/apply.js";
 import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 
 const C1 = createOfficeAddress("slack", "C1");
@@ -84,44 +79,6 @@ describe("applyConversationSettings", () => {
     });
     expect(result).toEqual({ ok: true, runtimeSwitched: null });
     expect(existsSync(conversationSettingsFile("C1"))).toBe(true);
-  });
-});
-
-describe("applyOfficeVisibility", () => {
-  test("writes the private override, clears the runner, keeps other settings", () => {
-    applyConversationSettings(undefined, office, { sandbox: { cpus: "2" } });
-    const runtime = {
-      refreshConversation: vi.fn().mockReturnValue(true),
-    };
-    const result = applyOfficeVisibility(runtime, office, "private");
-    expect(result).toEqual({ ok: true, runtimeSwitched: true });
-    expect(runtime.refreshConversation).toHaveBeenCalledWith(C1);
-    const written = JSON.parse(readFileSync(conversationSettingsFile("C1"), "utf-8"));
-    expect(written.office).toEqual({ visibility: "private" });
-    expect(written.sandbox.cpus).toBe("2");
-    expect(loadOfficeVisibilityOverride(office)).toBe("private");
-  });
-
-  test("null clears the override and a later generic patch does not resurrect or drop it", () => {
-    applyOfficeVisibility(undefined, office, "private");
-    applyConversationSettings(undefined, office, { sandbox: { cpus: "1" } });
-    expect(loadOfficeVisibilityOverride(office)).toBe("private");
-
-    const result = applyOfficeVisibility(undefined, office, null);
-    expect(result).toEqual({ ok: true, runtimeSwitched: null });
-    const written = JSON.parse(readFileSync(conversationSettingsFile("C1"), "utf-8"));
-    expect(written.office).toBeUndefined();
-    expect(written.sandbox.cpus).toBe("1");
-    expect(loadOfficeVisibilityOverride(office)).toBeNull();
-  });
-
-  test("busy conversation refuses without writing", () => {
-    const runtime = {
-      refreshConversation: vi.fn().mockReturnValue(false),
-    };
-    const result = applyOfficeVisibility(runtime, office, "private");
-    expect(result).toEqual({ ok: false });
-    expect(existsSync(conversationSettingsFile("C1"))).toBe(false);
   });
 });
 
