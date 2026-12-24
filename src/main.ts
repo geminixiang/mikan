@@ -82,6 +82,7 @@ import {
 import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
 import { CHANNEL_KIND_FILE } from "./office/projection.js";
+import { REGISTRY_FILENAME, REGISTRY_MAX_BYTES } from "./office/registry-file.js";
 import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "./office/receipt-files.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
@@ -103,7 +104,7 @@ import { withWorkspaceBrowser } from "./infrastructure/workspace-browser.js";
 import { describeSkillDocuments } from "./harness/skills.js";
 import { portalOfficeAccess } from "./office/portal-view.js";
 import { operatorInstallation } from "./office/operator-view.js";
-import { bindOperatorList, openGithubOperator } from "./office/operator-view.js";
+import { operatorOffices, openGithubOperator } from "./office/operator-view.js";
 import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import {
@@ -115,7 +116,6 @@ import {
   officeStateSubRoot,
   SLACK_BLOCKKIT_DIRNAME,
   slackBlockKitSubRoot,
-  REGISTRY_FILENAME,
   bindScheduleRecovery,
   createWorkspace,
   listRegisteredOffices,
@@ -163,7 +163,7 @@ const READABLE = { readableByOthers: true };
 function pinRegistryFiles(stateDir: string) {
   return bindOwnedFiles(
     realpathSync(stateDir),
-    [{ ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: 16 * 1024 * 1024 }],
+    [{ ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: REGISTRY_MAX_BYTES }],
     READABLE,
   );
 }
@@ -338,33 +338,28 @@ if (plan.mode === "slack") {
 if (plan.mode === "office") {
   try {
     const stateDir = plan.stateDir;
-    process.exit(
-      await runOfficeCommand(
-        plan.officeArgs ?? [],
-        () => {
-          const root = operatorInstallation(stateDir, pinOperatorInstallation);
-          try {
-            return bindOperatorList(root.readRegistry)();
-          } finally {
-            root.close();
-          }
+    const code = await runOfficeCommand(
+      plan.officeArgs ?? [],
+      operatorOffices(stateDir, pinOperatorInstallation),
+      {
+        token: GITHUB_AGENT_TOKEN,
+        open: () => {
+          const files = pinRegistryFiles(stateDir);
+          const operator = openGithubOperator(stateDir, pinOperatorInstallation, files.files);
+          return {
+            ...operator,
+            close() {
+              operator.close();
+              files.close();
+            },
+          };
         },
-        {
-          token: GITHUB_AGENT_TOKEN,
-          open: () => {
-            const files = pinRegistryFiles(stateDir);
-            const operator = openGithubOperator(stateDir, pinOperatorInstallation, files.files);
-            return {
-              ...operator,
-              close() {
-                operator.close();
-                files.close();
-              },
-            };
-          },
-        },
-      ),
+      },
     );
+    await new Promise<void>((resolve, reject) => {
+      process.stdout.write("", (error) => (error ? reject(error) : resolve()));
+    });
+    process.exit(code);
   } catch (error) {
     handleStartupError(error);
   }

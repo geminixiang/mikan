@@ -128,6 +128,9 @@ workspace の `skills/` と conversation 自身の `skills/` にある skill は
 | `mikan --version`                              | インストール済み version を表示                                                    |
 | `mikan --help`                                 | CLI の使い方と platform-token のサマリーを表示                                     |
 | `mikan office list`                            | 各 office key とそのプラットフォーム・conversation id を一覧表示                   |
+| `mikan office storage`                         | 登録済みの会話を履歴ファイルのバイト数が多い順に表示                               |
+
+ローカルの所有者が実行します。ホスト上の `log.jsonl`、`sessions.db` と付随ファイル（`-wal`、`-shm`、`-journal`）の合計を表示します。SQLite やチャット本文は読みません。`-` はファイルなし、`0` はゼロバイト、`?` は確認不能です。確認不能な会話は合計から除外し、終了コードは 1 になります。ファイル長はディスク使用量、バックアップ時点の値、セッション数、データベースの健全性を示すものではありません。ワークスペース、旧ログ、未登録のディレクトリは対象外です。
 
 アップグレード前に 1.8.x で `mikan migrate` を実行してください。[2.0 アップグレードガイド](/upgrade-2.0.0/) を参照してください。
 

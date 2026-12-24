@@ -10,8 +10,13 @@ import {
   unlinkSync,
 } from "node:fs";
 import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
-import { officeStateSubRoot } from "./index.js";
-import type { Office, OfficeScheduleScan } from "./types.js";
+import {
+  officeStateSubRoot,
+  OFFICE_LOG_FILENAME,
+  OFFICE_SESSIONS_FILENAME,
+  isOfficeKey,
+} from "./index.js";
+import type { Office, OfficeScheduleScan, OfficeKey } from "./types.js";
 import { basename, dirname, join } from "node:path";
 
 function checkedDirectory(fd: number, expectIdentity?: string) {
@@ -23,7 +28,7 @@ function checkedDirectory(fd: number, expectIdentity?: string) {
     stat.uid !== BigInt(process.getuid!()) ||
     (stat.mode & 0o022n) !== 0n
   )
-    throw new Error("Unsafe schedule directory");
+    throw new Error("Unsafe office directory");
   return { pinned: descriptorDirectory(fd), identity };
 }
 function openDirectory(path: string) {
@@ -48,9 +53,9 @@ function pinEventDirectory(eventsDir: string, rootIdentity?: string) {
     family = dirname(office),
     root = dirname(family);
   const levels = [basename(family), basename(office), basename(eventsDir)];
-  return enterEventDirectory((consume) => underDirectory(root, rootIdentity, consume), levels);
+  return enterRegisteredDirectory((consume) => underDirectory(root, rootIdentity, consume), levels);
 }
-function enterEventDirectory(
+function enterRegisteredDirectory(
   enterRoot: <T>(consume: (root: string) => T) => T,
   levels: readonly string[],
 ) {
@@ -170,7 +175,7 @@ export function pinEventRecordRoot(fd: number) {
         throw new Error("Invalid office record root");
       return bindEventFiles(
         office,
-        recordsIn(enterEventDirectory(enterRoot, [...levels, "events"])),
+        recordsIn(enterRegisteredDirectory(enterRoot, [...levels, "events"])),
       );
     },
   };
@@ -246,4 +251,42 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
       closeSync(fd);
     }
   });
+}
+
+export function historyFootprint(stateDir: string, identity: string, key: OfficeKey) {
+  if (!isOfficeKey(key)) throw Error("Invalid office key");
+  const enter = enterRegisteredDirectory(
+    (consume) => underDirectory(stateDir, identity, consume),
+    officeStateSubRoot(key).split("/"),
+  );
+  try {
+    return enter((dir) => {
+      const size = (leaf: string) => {
+        const stat = lstatSync(join(dir, leaf), { throwIfNoEntry: false });
+        if (!stat) return undefined;
+        if (
+          !stat.isFile() ||
+          stat.nlink !== 1 ||
+          stat.uid !== process.getuid?.() ||
+          stat.mode & 0o022 ||
+          !Number.isSafeInteger(stat.size)
+        )
+          throw Error("Unsafe history file");
+        return stat.size;
+      };
+      const chat = size(OFFICE_LOG_FILENAME);
+      const db = size(OFFICE_SESSIONS_FILENAME);
+      const sidecars = ["-wal", "-shm", "-journal"].reduce(
+        (sum, suffix) => sum + (size(OFFICE_SESSIONS_FILENAME + suffix) ?? 0),
+        0,
+      );
+      const total = (chat ?? 0) + (db ?? 0) + sidecars;
+      if (!Number.isSafeInteger(total)) throw Error("History size exceeds safe integer range");
+      return { chat, db, sidecars, total };
+    });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return { chat: undefined, db: undefined, sidecars: 0, total: 0 };
+    return undefined;
+  }
 }

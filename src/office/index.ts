@@ -31,7 +31,7 @@ import { isRecord } from "../unknown-values.js";
 
 export const OFFICE_LOG_FILENAME = "log.jsonl";
 const OFFICE_STATE_DIRNAME = "conversations";
-const OFFICE_SESSIONS_FILENAME = "sessions.db";
+export const OFFICE_SESSIONS_FILENAME = "sessions.db";
 const OFFICE_KEY_VERSION = "v1";
 const OFFICE_KEY_DOMAIN = "office-address-v1";
 const OFFICE_KEY_DIGEST_LENGTH = 16;
@@ -332,7 +332,7 @@ import { saveIncomingAttachments } from "./receipt-files.js";
 import type { IncomingAttachment } from "./types.js";
 
 const REGISTRY_VERSION = 1;
-export const REGISTRY_FILENAME = "office-registry.json";
+import { REGISTRY_FILENAME } from "./registry-file.js";
 const REGISTRY_LOCK_FILENAME = ".office-registry.lock";
 const REGISTRY_LOCK_RETRY_MS = 25;
 const REGISTRY_LOCK_TIMEOUT_MS = 5_000;

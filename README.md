@@ -28,6 +28,8 @@ See the [architecture overview](docs/architecture.md) for data flow and isolatio
 - **Sandbox runtime** runs tool commands in managed containers.
 - **Vault** binds personal OpenConnector connections to the DM owner without exposing linked tokens as sandbox environment variables or files.
 
+Run `mikan office storage` as the local installation owner to see which conversations have the largest chat and session files. It reads the registry and file metadata, not message bodies or SQLite contents. `mikan office list` maps office keys back to platform IDs.
+
 ## Features
 
 - **Multi-platform** — Slack, Telegram, Discord, and GitHub (experimental) adapters

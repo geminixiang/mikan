@@ -11,10 +11,10 @@ import {
   officeStateSubRoot,
   SLACK_BLOCKKIT_DIRNAME,
   slackBlockKitSubRoot,
-  REGISTRY_FILENAME,
   registryWriter,
 } from "../office/index.js";
 import { CHANNEL_KIND_FILE } from "../office/projection.js";
+import { REGISTRY_FILENAME, REGISTRY_MAX_BYTES } from "../office/registry-file.js";
 import { JOB_JOURNAL_FILENAME } from "../office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "../office/receipt-files.js";
 import { SETTINGS_FILENAME } from "../settings/index.js";
@@ -36,7 +36,7 @@ function pin(root: string, rules: Parameters<typeof bindOwnedFiles>[1], staging?
 
 export function pinTestStateFiles(stateDir: string) {
   return pin(stateDir, [
-    { ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: 16 * 1024 * 1024 },
+    { ref: REGISTRY_FILENAME, modes: ["read", "writeAtomic"], maxBytes: REGISTRY_MAX_BYTES },
     { ref: SETTINGS_FILENAME, modes: ["read", "writeAtomic"], maxBytes: SETTINGS_MAX_BYTES },
   ]).files;
 }

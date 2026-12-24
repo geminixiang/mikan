@@ -1,3 +1,6 @@
+import { historyFootprint } from "./registered-file.js";
+import { REGISTRY_FILENAME } from "./registry-file.js";
+import type { pinOperatorInstallation } from "../env-manifest.js";
 import { basename } from "node:path";
 import { globalSettingsPath } from "../settings/index.js";
 import { OfficeRegistry, officeKey, parseRegistryState, registryWriter } from "./index.js";
@@ -5,7 +8,6 @@ import type { WorkspaceFiles } from "./index.js";
 import type { OfficeAddress, OfficeKey } from "./types.js";
 
 type OfficeListRow = Readonly<OfficeAddress & { key: OfficeKey }>;
-type ListOperatorOffices = () => readonly OfficeListRow[];
 
 export function operatorInstallation<T>(
   stateDir: string,
@@ -34,19 +36,37 @@ export function openGithubOperator(
     },
   };
 }
-export function bindOperatorList(readRegistry: () => string | undefined): ListOperatorOffices {
-  return () => {
-    const raw = readRegistry();
-    if (raw === undefined) return Object.freeze([]);
-    const { offices } = parseRegistryState(JSON.parse(raw), "office-registry.json");
-    return Object.freeze(
-      offices.map((row) =>
-        Object.freeze({
-          key: officeKey(row),
-          platform: row.platform,
-          conversationId: row.conversationId,
-        }),
+export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstallation) {
+  function inspect<T>(read: (rows: readonly OfficeListRow[], identity: string) => T) {
+    const root = operatorInstallation(stateDir, pin);
+    try {
+      const raw = root.readRegistry();
+      const identity = root.identity();
+      const rows =
+        raw === undefined
+          ? []
+          : parseRegistryState(JSON.parse(raw), REGISTRY_FILENAME).offices.map(
+              ({ platform, conversationId }) => ({
+                platform,
+                conversationId,
+                key: officeKey({ platform, conversationId }),
+              }),
+            );
+      const result = read(rows, identity);
+      if (root.readRegistry() !== raw)
+        throw Error("Office registry changed during inspection; run again");
+      return result;
+    } finally {
+      root.close();
+    }
+  }
+  return {
+    list: () => inspect((rows) => rows),
+    storage: () =>
+      inspect((rows, identity) =>
+        rows
+          .map((office) => ({ ...office, bytes: historyFootprint(stateDir, identity, office.key) }))
+          .toSorted((a, b) => (b.bytes?.total ?? -1) - (a.bytes?.total ?? -1)),
       ),
-    );
   };
 }

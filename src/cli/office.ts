@@ -1,8 +1,4 @@
-type ListOperatorOffices = () => readonly {
-  platform: string;
-  conversationId: string;
-  key: string;
-}[];
+import type { operatorOffices } from "../office/operator-view.js";
 import { confirm } from "@clack/prompts";
 import { errorMessage } from "../unknown-values.js";
 import { GithubClient } from "../adapters/github/client.js";
@@ -61,7 +57,7 @@ async function rebindGithub(operator: GithubOperator) {
 }
 export async function runOfficeCommand(
   argv: string[],
-  list: ListOperatorOffices,
+  view: ReturnType<typeof operatorOffices>,
   operator?: GithubOperator,
 ): Promise<number> {
   const command = cliCommand("mikan office").description("Inspect conversation offices");
@@ -70,11 +66,35 @@ export async function runOfficeCommand(
     .command("list")
     .description("List each registered office key with its platform and conversation id")
     .action(() => {
-      const offices = list();
+      const offices = view.list();
       console.log(`Offices (${offices.length}):`);
       for (const office of offices)
         console.log(`  ${office.key}  ${office.platform}  ${office.conversationId}`);
       result = 0;
+    });
+  command
+    .command("storage")
+    .description("Show host chat and session file sizes by office, largest first")
+    .action(() => {
+      const rows = view.storage();
+      let total = 0n,
+        unavailable = 0;
+      console.log("CHAT_BYTES\tDB_BYTES\tSIDECAR_BYTES\tTOTAL_BYTES\tOFFICE");
+      for (const { key, bytes } of rows) {
+        if (!bytes) {
+          unavailable++;
+          console.log(`?\t?\t?\t?\t${key}`);
+          continue;
+        }
+        total += BigInt(bytes.total);
+        console.log(
+          `${bytes.chat ?? "-"}\t${bytes.db ?? "-"}\t${bytes.sidecars}\t${bytes.total}\t${key}`,
+        );
+      }
+      console.log(
+        `${rows.length} registered offices; ${total} observed bytes; ${unavailable} unavailable. - = absent, ? = unavailable`,
+      );
+      result = unavailable ? 1 : 0;
     });
   command
     .command("rebind-github")

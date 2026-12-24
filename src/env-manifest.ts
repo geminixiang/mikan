@@ -1,3 +1,4 @@
+import { REGISTRY_MAX_BYTES, REGISTRY_FILENAME } from "./office/registry-file.js";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -484,7 +485,11 @@ function assertUnmoved(dir: PinnedDir): void {
   }
 }
 
-function readPrivateRecord(dir: PinnedDir, name: string): string | undefined {
+function readPrivateRecord(
+  dir: PinnedDir,
+  name: string,
+  maxBytes = MAX_RECORD_BYTES,
+): string | undefined {
   const path = pinnedPath(dir, name);
   let fd: number;
   try {
@@ -507,12 +512,18 @@ function readPrivateRecord(dir: PinnedDir, name: string): string | undefined {
       throw new Error(`${join(dir.path, name)} is not owned by this user`);
     }
     if (stat.mode & 0o077) throw new Error(`${join(dir.path, name)} is not private`);
-    if (stat.size > MAX_RECORD_BYTES) {
-      throw new Error(`Expected at most ${MAX_RECORD_BYTES} bytes: ${join(dir.path, name)}`);
+    if (stat.size > maxBytes) {
+      throw new Error(`Expected at most ${maxBytes} bytes: ${join(dir.path, name)}`);
     }
-    const buffer = Buffer.alloc(MAX_RECORD_BYTES);
-    const read = readSync(fd, buffer, 0, MAX_RECORD_BYTES, 0);
-    return buffer.subarray(0, read).toString("utf-8");
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (!count) throw Error("Private record truncated");
+      offset += count;
+    }
+    if (fstatSync(fd).size !== offset) throw Error("Private record changed");
+    return buffer.toString("utf-8");
   } finally {
     closeSync(fd);
   }
@@ -536,9 +547,14 @@ export function pinOperatorInstallation(stateDir: string, settingsName: string) 
     assertUnmoved(dir);
   }
   return Object.freeze({
+    identity() {
+      checkOwner();
+      const { dev, ino } = fstatSync(dir.fd, { bigint: true });
+      return `${dev}:${ino}`;
+    },
     readRegistry() {
       checkOwner();
-      return readPrivateRecord(dir, "office-registry.json");
+      return readPrivateRecord(dir, REGISTRY_FILENAME, REGISTRY_MAX_BYTES);
     },
     inspectSettings() {
       checkOwner();

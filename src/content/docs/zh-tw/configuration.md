@@ -128,6 +128,9 @@ workspace `skills/` 與對話自己的 `skills/` 底下的 skill 預設都會列
 | `mikan --version`                              | 顯示已安裝版本                                                      |
 | `mikan --help`                                 | 顯示 CLI 用法與平台 token 摘要                                      |
 | `mikan office list`                            | 列出每個 office key 及其平台與 conversation id                      |
+| `mikan office storage`                         | 依歷史檔案大小列出已登記的對話，由大到小，單位為位元組              |
+
+由本機安裝的擁有者執行。統計主機上的 `log.jsonl`、`sessions.db` 及 `-wal`、`-shm`、`-journal` 三種附屬檔案的合計，不開啟 SQLite，也不讀聊天內容。`-` 表示缺檔，`0` 表示零位元組，`?` 表示無法檢查。無法檢查的對話不計入總量，指令回傳 1。這是逐檔觀測的檔案長度，不是實占磁碟、備份快照、Session 數量或資料庫健檢。不含工作目錄、舊版聊天檔和未登記的目錄。
 
 升級前，請在 1.8.x 執行 `mikan migrate`。詳見 [2.0 升級指南](/upgrade-2.0.0/)。
 

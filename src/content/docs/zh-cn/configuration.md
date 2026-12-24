@@ -128,6 +128,9 @@ workspace `skills/` 与对话自己的 `skills/` 下的 skill 默认都会列进
 | `mikan --version`                              | 输出已安装版本                                            |
 | `mikan --help`                                 | 显示 CLI 用法与平台令牌摘要                               |
 | `mikan office list`                            | 列出每个 office key 及其平台和对话 id                     |
+| `mikan office storage`                         | 按历史文件大小列出已登记的对话，按字节降序排列            |
+
+由本机安装的所有者执行。统计主机上的 `log.jsonl`、`sessions.db` 及 `-wal`、`-shm`、`-journal` 三种附属文件的合计，不打开 SQLite，也不读取聊天正文。`-` 表示缺少文件，`0` 表示零字节，`?` 表示无法检查。无法检查的对话不计入总量，命令返回 1。文件长度不代表磁盘实际占用、备份快照、会话数量或数据库健康状态。不含工作区、旧版聊天文件和未登记目录。
 
 升级前，请在 1.8.x 上运行 `mikan migrate`。详见 [2.0 升级指南](/upgrade-2.0.0/)。
 

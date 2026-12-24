@@ -11,7 +11,13 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- `mikan office storage` lists registered offices by host history size, including SQLite sidecars. It reports unavailable offices separately and never opens a session database.
+
 ### Fixed
+
+- Office commands now read registries up to the same 16 MiB limit the daemon writes, and finish writing large reports before exiting when output is piped.
 
 - Refuse a missing workspace or a fresh installation’s marked workspace when starting with migrated 1.8 state. Check the original paths rather than creating an empty replacement.
 
