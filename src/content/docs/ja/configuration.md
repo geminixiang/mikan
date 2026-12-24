@@ -71,12 +71,6 @@ Slack auto-reply は `/pi-auto-reply on|off|jev` で変更し、`~/.mikan/conver
 
 廃止された door policy 設定（`sandbox.workspace.doorPolicy`、`layout`、`visibility`、および legacy の `sandbox.image.workspaceMount`）は、存在しても無視され、projection を変えることはありません。office が別の private office に到達できるようにする設定はありません。
 
-### パーソナルコンピューター（プレビュー）
-
-`~/.mikan/settings.json` の `personalComputers` は全体に適用する真偽値で、省略時は無効です。Slack と Telegram を両方実行する信頼できるホストでのみ `true` に設定して再起動してください。環境変数や会話ごとの設定では上書きできません。
-
-通常の DM で `!computer` を送ると手順が表示されます。自分のアカウントだけを連携し、両方の確認を合わせて 5 分以内に済ませてください。会話履歴は別々ですが、どちらからも同じファイルを読み書きし実行できます。無効化する前に開始側の DM で `!computer unlink` を送り、設定を無効にして再起動します。解除しない場合は元の作業領域に戻らず、連携した入口が一時停止します。
-
 ## Jev
 
 Jev は auto-reply の `jev` モードと `jev` ツールが使う判断モデルです。mikan は pi-ai に組み込まれた次の Jev model のうち、provider に key がある最初のものを使います：`openrouter/~typesafe/jev-latest`（`OPENROUTER_API_KEY`）、`typesafe/jev-latest`（`TYPESAFE_API_KEY`）、`vercel-ai-gateway/typesafe-ai/jev`、`cloudflare-workers-ai/typesafe/jev`、`opencode/jev-1.13`。どれもなければ、これらの機能は Jev なしの動作に戻ります。

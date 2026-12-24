@@ -73,7 +73,6 @@ npm run test:e2e:slack
 - one-shot event delivery，以及 event anchor 的 thread 延续该 fork session。
 - 原生 streaming append 只追加 delta。
 - 响应源链接的 Block Kit 渲染，以及 `msg_too_long` 续传留在同一 thread 内。
-- `/new` 丢弃临时上下文，而持久记忆得以保留。
 - 针对 reply-waiting 辅助函数自身的 self-test。
 
 本机 E2E 只需要四个变数：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID` 与 `SLACK_BOT_TOKEN`。working directory 默认位于仓库根目录下的 `.workspace/mikan-workspace`；可用 `SLACK_QA_WORKING_DIR` 覆盖。读取某个对话历史记录的 scenario 会自行解析它的 office key——daemon 写入的是 `<workspace>/v1-slack-<channel>-<digest>/`，而不是原始 channel id。
@@ -145,7 +144,6 @@ scenario 内部的 `S-0xx` 编号相互独立——请不要把两者对应起�
 | ----- | ---------------------------------------- | ------------------------------------- |
 | M-020 | 连续多轮 DM conversation                 | 保留 context                          |
 | M-021 | Thread A 使用主题 A，thread B 使用主题 B | Context 不会跨 threads 混用           |
-| M-022 | 使用 `/pi-new` 或 new-session command    | Session reset                         |
 | M-023 | 长任务期间送出 `stop`                    | 任务停止且 bot 回报已停止             |
 | M-024 | 无任务执行时送出 `stop`                  | Bot 回报目前没有执行中的任务          |
 | M-025 | 若已启用，要求 session view              | Bot 回传 session view link 或清楚错误 |

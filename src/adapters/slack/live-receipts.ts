@@ -12,7 +12,12 @@ import type {
   SlackMessagingBotOptions,
 } from "./types.js";
 import { createHash } from "node:crypto";
-import { isCommandText, isOrdinaryControl, personalSlashCommand } from "../commands/manifest.js";
+import {
+  isCommandText,
+  isOrdinaryControl,
+  personalSlashCommand,
+  isRetiredNewCommand,
+} from "../commands/manifest.js";
 import { matchMagicWord } from "../intake.js";
 import { isRecord } from "../../unknown-values.js";
 
@@ -456,13 +461,13 @@ interface VerifiedDmFiles {
 function verifiedDmFiles(
   { enter, receipts, download, current, installation }: MessageListenerOptions,
   { channel, user, ts, thread, text, privatePeer, files, origin }: VerifiedDmFiles,
-) {
+): NativeDelivery["materialize"] {
   const actual = Object.freeze({});
   const items = (files ?? []).map(({ id, name, url }) => ({
     nativeId: id,
     name,
     download: (dest: string) => {
-      if (!download || !current?.(installation)) throw new Error("No file transport");
+      if (!download) throw new Error("No file transport");
       return download(url, dest);
     },
   }));
@@ -484,7 +489,7 @@ function verifiedDmFiles(
     }),
   );
   let staged: ReturnType<NativeDelivery["materialize"]> | undefined;
-  const materialize: NativeDelivery["materialize"] = async () => {
+  return async () => {
     if (files && !items.length) return [];
     if (!enter || !current?.(installation) || (origin !== "own_message" && origin !== "human_file"))
       throw new Error("Inactive Slack file receipt");
@@ -495,7 +500,6 @@ function verifiedDmFiles(
       return saved;
     }));
   };
-  return { materialize, personalFiles: files ? items : undefined };
 }
 function messageListener(options: MessageListenerOptions) {
   const { web, ordinaryChannel, installation, botUser, capture } = options;
@@ -526,6 +530,7 @@ function messageListener(options: MessageListenerOptions) {
       typeof ts !== "string" ||
       !ts ||
       typeof text !== "string" ||
+      isRetiredNewCommand(text) ||
       (thread_ts !== undefined && typeof thread_ts !== "string")
     ) {
       await ack();
@@ -555,7 +560,7 @@ function messageListener(options: MessageListenerOptions) {
       await ordinaryChannel({ body, event, ack }, privatePeer);
       return;
     }
-    const staged = verifiedDmFiles(options, {
+    const materialize = verifiedDmFiles(options, {
       channel,
       user,
       ts,
@@ -581,8 +586,7 @@ function messageListener(options: MessageListenerOptions) {
         replyWithButton:
           origin === "own_message" ? slackButtonSender(web, channel, thread) : undefined,
         hasAttachments: files === undefined || files.length > 0,
-        ...staged,
-        nativeComputerControl: origin === "own_message" ? true : undefined,
+        materialize,
         reply: slackReply(web, channel, thread, () => options.current?.(installation)),
       },
     );
@@ -611,11 +615,7 @@ function slashListener({
     if (!entry) return slash.ordinary(args);
     if (!isRecord(body)) return args.ack();
     const { team_id, channel_id: channel, user_id: user, trigger_id, text } = body;
-    if (
-      (entry.name === "new" || entry.name === "login") &&
-      typeof channel === "string" &&
-      /^[CG]/.test(channel)
-    )
+    if (entry.name === "login" && typeof channel === "string" && /^[CG]/.test(channel))
       return slash.ordinary(args);
     await args.ack();
     if (

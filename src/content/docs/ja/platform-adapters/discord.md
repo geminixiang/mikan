@@ -23,7 +23,7 @@ Channel permission overrides は引き続き適用されます。インストー
 Adapter は次を処理します：
 
 - DMs、guild channels、Discord thread channels の `messageCreate`
-- slash commands：`login`、`session`、`new`、`stop`、`model`、`sandbox`
+- slash commands：`login`、`session`、`stop`、`model`、`sandbox`
 - message attachments
 
 DM は直接起動します。Guild messages には通常、mention または mikan が処理する reply/thread context が必要です。Stop commands は通常の trigger gate より先に確認されます。
@@ -42,9 +42,7 @@ Discord は、コマンドまたは option の description が 100 文字を超�
 
 ## Session ルール
 
-mikan は `resolveChatSessionKey()` を使い、共有 conversations を隔離します。Discord は
-`persistentTopLevel: true` を渡すため、channel の top-level conversation は、trigger される
-メッセージごとに新しい session を分岐させるのではなく、1 つの永続 session を保ちます：
+Discord も他のアダプターと同様に `resolveChatSessionKey()` を使い、チャンネルごとにトップレベルのメッセージを 1 つのメインセッションにまとめます。
 
 | 状況                     | Conversation id   | Session key                           |
 | ------------------------ | ----------------- | ------------------------------------- |

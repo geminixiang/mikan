@@ -3,17 +3,17 @@ title: 会话
 description: mikan 如何将平台聊天历史记录与代理框架的结构化会话分离。
 ---
 
-import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
+import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 <CardGrid>
   <Card title="平台聊天历史记录" icon="open-book">
     `log.jsonl` 保存便于阅读的平台消息，用于初始化话题或回复上下文。
   </Card>
   <Card title="框架结构化上下文" icon="rocket">
-    仅存于主机的会话文件保存工具结果和代理轮次，使 mikan 代理框架可以继续工作。
+    主机上的 `sessions.db` 保存代理轮次和工具结果。
   </Card>
   <Card title="固定范围" icon="lock">
-    话题、回复链和共享频道映射到固定会话文件，避免不同对话相互污染。
+    平台和对话 ID 共同标识一个对话，每个对话只有一个活跃的主会话。
   </Card>
 </CardGrid>
 
@@ -23,18 +23,18 @@ import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 | 平台     | `sessionKey` 规则                                                                                       | 说明                                                          |
 | -------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Slack    | 顶层和 DM：`channelId`；话题（包括 DM 中的）：`channelId:threadTs`                                      | 话题会话是根据近期聊天历史记录初始化的固定文件                |
+| Slack    | 顶层和 DM：`channelId`；话题（包括 DM 中的）：`channelId:threadTs`                                      | 私信中的话题也有自己的会话。                                  |
 | Discord  | DM 和共享顶层：`channelId`；话题：`parentChannelId:threadChannelId`；回复：`channelId:repliedMessageId` | guild 话题以其父频道加上话题自身的 id 来寻址                  |
-| Telegram | 私聊：`chatId`；共享顶层：`chatId:messageId`；共享回复：`chatId:repliedMessageId`                       | 没有原生话题模型，因此被回复的那条消息就是范围                |
+| Telegram | 私聊或群组顶层: `chatId`; 群组回复: `chatId:repliedMessageId`; 论坛话题: `chatId:message_thread_id`     | 群组回复和论坛话题是同一聊天中的分支。                        |
 | GitHub   | `GH_<owner>_<repo>_<number>`                                                                            | 一个 issue 或 pull request 是一个扁平会话，含内联 review 话题 |
 
 ## 会话密钥与办公室
 
-会话密钥保持为原始平台值——`src/sessions/session-key.ts` 中的语法从不接触 office key。运行时状态按该对话的办公室加其会话密钥寻址，因此两个共用同一原始对话 id 的平台永远无法选中彼此的 runner、队列或 stop 状态。存储路径则跟随办公室：会话文件位于沙箱看不到的 `~/.mikan/conversations/<officeKey>/sessions/` 下。
+会话密钥保持为原始平台值——`src/sessions/session-key.ts` 中的语法从不接触 office key。运行时状态按该对话的办公室加其会话密钥寻址，因此两个共用同一原始对话 id 的平台永远无法选中彼此的 runner、队列或 stop 状态。
 
 ## 会话身份安全
 
-一个会话密钥始终只属于一个对话。平台适配器可以提供带范围的密钥，但对话接收层和运行时会拒绝其对话前缀与传入对话不符的密钥。对话身份和范围后缀也会在影响会话存储之前拒绝路径分隔符、控制字符以及特殊的 `.` / `..` 段。话题会话文件保留其现有名称和持久化行为；会话模块另外会拒绝符号链接会话目标，并确保派生路径始终位于该办公室的 sessions 目录内。会话头中记录的路径从不被打开；父会话一律按会话 id 查找。
+一个会话密钥始终只属于一个对话。平台适配器可以提供带范围的密钥，但对话接收层和运行时会拒绝其对话前缀与传入对话不符的密钥。对话身份和范围后缀也会在影响会话存储之前拒绝路径分隔符、控制字符以及特殊的 `.` / `..` 段。
 
 ## 文件
 
@@ -51,9 +51,9 @@ import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 ## 会话如何开始
 
-每个 office 把所有会话存放在一个 pi-durable SQLite 存储中：顶层会话，以及每个话题或回复范围各一个会话。
+主会话和话题共用同一个 office、容器和文件。不能通过关联跨平台账号来共享 office。仍可用 `/login` 连接个人服务。
 
-话题从引起它的事情开始。每次 run 会记录触发它的消息，log 也会在 run 的回答旁记录那条消息和执行它的会话。开在某次 run 的回答下、或开在触发那次 run 的消息下的话题，会 fork 那次 run：它带着该会话到那次 run 结束为止的上下文，包括工具调用及其输出，所以 agent 不必重跑命令就能说出命令输出了什么。其他话题只带起点消息和自己的回复。在此行为之前已存在的话题保留原有上下文。
+只有当话题起点可验证为 mikan 的回复时，Pi Durable 才会在该条回复处分支，继承父会话截至该回复的上下文，包括工具调用和结果，不含后续轮次。其他话题（包括从触发运行的消息发起的话题）只用根消息及其回复的聊天记录初始化。
 
 会话自己的回答才是它的记忆。聊天同步会把其他人、其他 bot 的消息以及 mikan 的通知，以标明发言者的聊天记录加入；其他会话的 run 发出的回答则留给那个会话。更早的历史仍可在 `log.jsonl` 中查询，agent 也能用 `history` 工具搜索同一对话的所有会话与聊天记录，包括工具调用及其输出。
 
@@ -61,13 +61,8 @@ import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 `mikan migrate` 会把 0.5.3 的会话文件导入该 office 的 `sessions.db`，并把原来的 `sessions/` 目录移到 `sessions-v3/`；详见 [State 迁移](/zh-cn/deployment/#state-迁移)。
 
-## Clean session 与记忆
+## 上下文压缩与记忆
 
-顶层会话会长期沿用，Pi 的自动 compaction 会让模型上下文保持在上限内。`/new` 会立即重置会话：模型从空的上下文开始，之前的记录仍留在存储中，`history` 工具与 session view 都能读取。它不会总结前一段对话，也不会等待记忆处理；现有对话 `MEMORY.md` 仍可独立使用。
+Pi 自动总结较早的内容，使上下文适合模型窗口。压缩不会重置会话，也不会因经过一定时间或达到某个消息数而更换会话。
 
 对话 `MEMORY.md`（**Memory anchor**）由 agent 在 run 中写入：用户给出长期规则或要求记住某件事时。之前 session 里发生的事留在 session storage，可用 `history` 工具搜索；没有任何计划任务会重写或整理它。它是精简且可修订的导向信息，不是最终真相。较新的对话 evidence 优先。可变的外部状态必须在回答当次从 Live source 或当前 API 验证；如果来源不可用，mikan 应说明目前无法验证，而不是把 memory 当作当前真相。
-
-<Aside type="tip" title="保留审计记录">
-  在私聊中使用 `new` / `/new`
-  可立即重新开始。除非手动删除，否则之前的会话文件仍会保留在磁盘上供检查。
-</Aside>

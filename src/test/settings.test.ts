@@ -9,7 +9,6 @@ import {
   createGlobalSettingsFile,
   findUnusedSettings,
   loadGlobalSettings,
-  personalComputersEnabled,
   resolveConversationSettings,
   loadGithubPolicy,
   setSlackConversationAutoReply,
@@ -42,31 +41,6 @@ describe("loadGlobalSettings", () => {
     delete process.env.MIKAN_AI_PROVIDER;
     delete process.env.MIKAN_AI_MODEL;
     if (existsSync(stateDir)) rmSync(stateDir, { recursive: true });
-  });
-
-  test("only the global boolean can enable personal computers and settings edits preserve it", () => {
-    const store = settingsStore(stateDir);
-    const path = join(stateDir, "settings.json");
-    writeFileSync(path, llmSettings("main"));
-    expect(personalComputersEnabled(store)).toBe(false);
-    const dm = office();
-    mkdirSync(dm.stateDir, { recursive: true });
-    writeFileSync(join(dm.stateDir, "settings.json"), JSON.stringify({ personalComputers: true }));
-    expect(findUnusedSettings(store, [dm])).toEqual([
-      { path: join(dm.stateDir, "settings.json"), keys: ["personalComputers"] },
-    ]);
-    expect(personalComputersEnabled(store)).toBe(false);
-    for (const enabled of [true, false]) {
-      writeFileSync(
-        path,
-        JSON.stringify({ llm: { provider: "faux", model: "main" }, personalComputers: enabled }),
-      );
-      updateGlobalSettings(store, { model: "updated" });
-      expect(personalComputersEnabled(store)).toBe(enabled);
-      expect(JSON.parse(readFileSync(path, "utf8")).personalComputers).toBe(enabled);
-    }
-    writeFileSync(path, JSON.stringify({ personalComputers: "true" }));
-    expect(() => personalComputersEnabled(store)).toThrow(/Malformed settings/);
   });
 
   test("ignores retired auto-reply configuration without rewriting existing files", () => {

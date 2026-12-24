@@ -54,7 +54,12 @@ import {
 import type { NativeRecovery } from "../types.js";
 import type { IncomingAttachment } from "../../office/types.js";
 import { enrollmentCommandOf } from "../enrollment-commands.js";
-import { COMMAND_MANIFEST, isPersonalCommand, isOrdinaryControl } from "../commands/manifest.js";
+import {
+  COMMAND_MANIFEST,
+  isPersonalCommand,
+  isOrdinaryControl,
+  isRetiredNewCommand,
+} from "../commands/manifest.js";
 import { processMessageIntake } from "../intake.js";
 import { createDiscordResponder } from "./context.js";
 import { connectReceiptOffice } from "./receipt-office.js";
@@ -598,8 +603,6 @@ export class DiscordMessagingBot implements MessagingBot {
     const sessionKey = resolveChatSessionKey({
       conversationId,
       conversationKind: isDM ? "direct" : "shared",
-      messageId: interaction.id,
-      persistentTopLevel: true,
       threadTs,
     });
     const commandArg = manifestEntry.arg
@@ -609,7 +612,7 @@ export class DiscordMessagingBot implements MessagingBot {
       ? `/${interaction.commandName} ${commandArg}`
       : `/${interaction.commandName}`;
 
-    if (isPersonalCommand(manifestEntry.name) && (isDM || manifestEntry.name !== "new")) {
+    if (isPersonalCommand(manifestEntry.name)) {
       if (isDM) await this.#admitPersonalInteraction(interaction, commandText);
       return;
     }
@@ -905,13 +908,12 @@ export class DiscordMessagingBot implements MessagingBot {
     const sessionKey = resolveChatSessionKey({
       conversationId,
       conversationKind,
-      messageId: msgId,
-      persistentTopLevel: true,
       threadTs,
     });
 
     const cleanedText = this.stripMessagingBotMention(msg.content);
 
+    if (isRetiredNewCommand(cleanedText)) return;
     if (enrollmentCommandOf(cleanedText) && (!isDM || !this.#capture))
       return this.#guideChannelLogin(msg);
     const eventBase: DiscordEvent = {

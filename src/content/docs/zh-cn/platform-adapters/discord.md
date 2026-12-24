@@ -23,7 +23,7 @@ mikan /path/to/workspace
 适配器处理：
 
 - DM、guild 频道和 Discord 话题频道中的 `messageCreate`
-- slash commands：`login`、`session`、`new`、`stop`、`model` 和 `sandbox`
+- slash commands：`login`、`session`、`stop`、`model` 和 `sandbox`
 - 消息附件
 
 DM 会直接触发。Guild 消息通常需要提及、mikan 所处理的回复/话题上下文，或匹配的自动回复策略。停止命令会在正常触发 gate 之前检查。
@@ -36,7 +36,7 @@ DM 会直接触发。Guild 消息通常需要提及、mikan 所处理的回复/�
 
 ## 会话规则
 
-mikan 使用 `resolveChatSessionKey()` 隔离共享对话。Discord 传入 `persistentTopLevel: true`，因此频道的顶层对话保持一个持久会话，而不是为每条触发消息分叉出新会话：
+和其他适配器一样，Discord 使用 `resolveChatSessionKey()`，让每个频道的顶层消息沿用同一个主会话：
 
 | 场景               | 对话 id    | 会话密钥                              |
 | ------------------ | ---------- | ------------------------------------- |

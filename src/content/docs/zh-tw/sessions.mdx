@@ -3,18 +3,17 @@ title: 工作階段
 description: mikan 如何分離平台聊天歷史與 agent harness 結構化工作階段。
 ---
 
-import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
+import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 <CardGrid>
   <Card title="平台聊天歷史" icon="open-book">
     `log.jsonl` 保留可供人閱讀的平台訊息，用來 bootstrap thread 或 reply context。
   </Card>
   <Card title="Harness 結構化 context" icon="rocket">
-    只存在 host 上的 session files 保存 tool results 與 agent turn，讓 mikan agent harness
-    可以延續工作。
+    主機上的 `sessions.db` 保存代理回合與工具結果。
   </Card>
   <Card title="固定 scope" icon="lock">
-    Thread、reply chain 與 shared channel 會映射到固定 session files，避免不同對話互相污染。
+    平台與對話 ID 共同識別一個對話，每個對話只有一個使用中的主要工作階段。
   </Card>
 </CardGrid>
 
@@ -24,18 +23,18 @@ Session key 要嘛是單獨的 `conversationId`，要嘛是代表 scoped session
 
 | 平台     | `sessionKey` 規則                                                                                                   | 備註                                                                        |
 | -------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Slack    | top-level 與 DM：`channelId`；thread（包含 DM 中的 thread）：`channelId:threadTs`                                   | thread sessions 是由近期聊天歷史 bootstrap 的固定檔案                       |
+| Slack    | top-level 與 DM：`channelId`；thread（包含 DM 中的 thread）：`channelId:threadTs`                                   | 私訊中的討論串也有自己的工作階段。                                          |
 | Discord  | DM 與 shared top-level：`channelId`；thread：`parentChannelId:threadChannelId`；reply：`channelId:repliedMessageId` | guild thread 以其 parent channel 加上該 thread 自己的 id 定址               |
-| Telegram | private chat：`chatId`；shared top-level：`chatId:messageId`；shared reply：`chatId:repliedMessageId`               | 沒有原生 thread model，因此被回覆的那則訊息就是 scope                       |
+| Telegram | 私訊或群組頂層: `chatId`; 群組回覆: `chatId:repliedMessageId`; 論壇主題: `chatId:message_thread_id`                 | 群組回覆和論壇主題是同一個聊天室中的分支。                                  |
 | GitHub   | `GH_<owner>_<repo>_<number>`                                                                                        | 一個 issue 或 pull request 就是一個扁平 session，包含 inline review threads |
 
 ## Session key 與 office
 
-Session key 維持原始平台值——`src/sessions/session-key.ts` 中的文法從不接觸 office key。Runtime 狀態是以該對話的 office 加上它的 session key 來定址，因此兩個共用同一個 raw conversation id 的平台，絕不可能選到對方的 runner、queue 或 stop 狀態。儲存路徑則跟著 office 走：session 檔案位於 sandbox 看不到的 `~/.mikan/conversations/<officeKey>/sessions/`。
+Session key 維持原始平台值——`src/sessions/session-key.ts` 中的文法從不接觸 office key。Runtime 狀態是以該對話的 office 加上它的 session key 來定址，因此兩個共用同一個 raw conversation id 的平台，絕不可能選到對方的 runner、queue 或 stop 狀態。
 
 ## 工作階段身分安全
 
-session key 一律只屬於單一對話。平台 adapter 可以提供 scoped key，但對話 intake 與 runtime 會拒絕 conversation prefix 與傳入對話不符的 key。Conversation identity 與 scoped suffix 也會在影響 session 儲存之前，拒絕 path separator、control character，以及特殊的 `.` / `..` segment。Thread session files 維持既有的檔名與持久化行為；sessions 模組還會拒絕 symlink session target，並確保衍生路徑仍留在該 office 的 sessions 目錄之內。session 標頭裡記錄的路徑從不被開啟；父 session 一律以 session id 找出。
+session key 一律只屬於單一對話。平台 adapter 可以提供 scoped key，但對話 intake 與 runtime 會拒絕 conversation prefix 與傳入對話不符的 key。Conversation identity 與 scoped suffix 也會在影響 session 儲存之前，拒絕 path separator、control character，以及特殊的 `.` / `..` segment。
 
 ## 檔案
 
@@ -52,9 +51,9 @@ session key 一律只屬於單一對話。平台 adapter 可以提供 scoped key
 
 ## Session 如何開始
 
-每個 office 把所有 session 存在一個 pi-durable SQLite 儲存區：top-level session，以及每個 thread 或 reply 範圍各一個 session。
+主要工作階段和討論串共用同一個 office、容器與檔案。無法透過連結跨平台帳號來共用 office。仍可用 `/login` 連接個人服務。
 
-Thread 從造成它的事情開始。每次 run 會記下觸發它的訊息，log 也會在 run 的回答旁記下那則訊息和執行它的 session。開在某次 run 的回答底下、或開在觸發那次 run 的訊息底下的 thread，會 fork 那次 run：它帶著該 session 到那次 run 結束為止的 context，包含工具呼叫與其輸出，所以 agent 不用重跑指令就能說出指令印了什麼。其他 thread 只帶起點訊息和自己的回覆。在這個行為之前就存在的 thread 維持原本的 context。
+只有在確認討論串起點是 mikan 的回覆時，Pi Durable 才會在該則回覆建立分支，繼承父工作階段截至該回覆的上下文，包括工具呼叫與結果，不含後續回合。其他討論串（包括從觸發執行的訊息開啟的討論串）只用起始訊息及其回覆的聊天紀錄初始化。
 
 Session 自己的回答才是它的記憶。聊天同步會把其他人、其他 bot 的訊息以及 mikan 的通知，以標明發言者的聊天紀錄加入；其他 session 的 run 貼出的回答則留給那個 session。更早的歷史仍可在 `log.jsonl` 查詢，agent 也能用 `history` 工具搜尋同一對話的所有 session 與聊天紀錄，包含工具呼叫與其輸出。
 
@@ -62,13 +61,8 @@ Session 自己的回答才是它的記憶。聊天同步會把其他人、其他
 
 `mikan migrate` 會把 0.5.3 的 session 檔匯入該 office 的 `sessions.db`，並把原本的 `sessions/` 目錄移到 `sessions-v3/`；詳見 [State 遷移](/zh-tw/deployment/#state-遷移)。
 
-## Clean session 與記憶
+## 上下文壓縮與記憶
 
-Top-level session 會長期沿用，Pi 的自動 compaction 會讓模型 context 維持在上限內。`/new` 會立即重設 session：模型從空的 context 開始，先前的紀錄仍留在儲存區，`history` 工具與 session view 都讀得到。它不會摘要前一段對話，也不會等待記憶處理；既有 conversation `MEMORY.md` 仍獨立可用。
+Pi 會自動摘要較早的內容，讓上下文符合模型視窗大小。壓縮不會重設工作階段，也不會因經過一定時間或達到某個訊息數而切換工作階段。
 
 conversation `MEMORY.md`（**Memory anchor**）由 agent 在 run 中寫入：使用者給出長期規則或要求記住某件事時。之前 session 發生的事留在 session storage，可用 `history` 工具搜尋；沒有任何排程會重寫或整理它。它是精簡且可修訂的導向資訊，不是最終真相。較新的 conversation evidence 優先。可變的外部狀態必須在回答當次從 Live source 或 current API 驗證；若來源無法使用，mikan 應說明目前無法驗證，而不是把 memory 當成當前真相。
-
-<Aside type="tip" title="保留可稽核紀錄">
-  在 private chat 中使用 `new` / `/new` 可立即重新開始。除非手動移除，先前的 session files
-  仍會留在磁碟上供檢查。
-</Aside>

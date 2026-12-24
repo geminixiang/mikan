@@ -86,9 +86,7 @@ test.each(["job", "schedule"])(
       try {
         await b!.withOffice((scope) => {
           expect(scope.officeView().address.conversationId).toBe("dm-b");
-          expect(() => SessionStore.bindReset(scope.sessionStorage(), "dm-b")).toThrow(
-            "No reset admission",
-          );
+          expect(SessionStore).not.toHaveProperty("bindReset");
           expect(Reflect.ownKeys(scope.workspaceProjection())).toEqual([]);
           expect(() => foreign.officeView()).toThrow();
           expect(() => foreign.workspaceProjection()).toThrow();

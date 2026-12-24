@@ -49,8 +49,6 @@ export type PublicConnection = (source: {
   lookup: PublicLookup;
 }) => (actual: PublicOccurrence) => () => Promise<void>;
 export interface NativeDelivery {
-  personalFiles?: readonly IncomingAttachment[];
-  nativeComputerControl?: true;
   ephemeral?(text: string): Promise<void>;
   replyWithButton?(
     text: string,

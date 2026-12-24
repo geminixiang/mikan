@@ -22,22 +22,20 @@ mikan は long polling を使用します。公開 Telegram webhook は不要で
 Adapter は次を処理します：
 
 - private、group、supergroup messages
-- `/login`、`/session`、`/new`、`/stop`、`/model` — command menu は `setMyCommands` を通じて `src/adapters/commands/manifest.ts` から登録されるため、共通インベントリからずれることはありません
+- `/login`、`/session`、`/stop`、`/model` — command menu は `setMyCommands` を通じて `src/adapters/commands/manifest.ts` から登録されるため、共通インベントリからずれることはありません
 - replies、photos、documents
 
 Private messages は直接起動します。Group messages には bot 宛ての command、mention、または対応する reply context が必要です。Telegram が先にメッセージを bot に配信する必要があり、配信範囲を広げても明示的なトリガー条件は変わりません。
 
 ## Session ルール
 
-Telegram には Slack 形式の `thread_ts` がありません。mikan は直近の reply 関係から scope を導出します：
+グループでの返信とフォーラムのトピックは同じチャット内の分岐です。
 
-| 状況                                   | Session identity                 |
-| -------------------------------------- | -------------------------------- |
-| Private chat                           | chat ID                          |
-| Trigger された group top-level message | `<chatId>:<messageId>`           |
-| Reply                                  | `<chatId>:<referencedMessageId>` |
-
-そのため nested replies は、プラットフォームが提供する永続的な thread root ではなく、参照された message IDs に従います。Telegram forum-topic の `message_thread_id` は現在、別の session dimension として文書化されていません。
+| 状況                                     | Session identity           |
+| ---------------------------------------- | -------------------------- |
+| 個人チャットまたはグループのトップレベル | `chatId`                   |
+| グループでの返信                         | `chatId:repliedMessageId`  |
+| フォーラムのトピック                     | `chatId:message_thread_id` |
 
 ## 返信と添付ファイル
 

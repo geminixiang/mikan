@@ -1,4 +1,4 @@
-import { accountSchema, computerBinding, computerCommand } from "./account-links.js";
+import { makeThreadSessionKey } from "../sessions/session-key.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
 import type { PrivateReply, DeliveryAuthority } from "./types.js";
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
@@ -30,22 +30,17 @@ import { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import type { PersonalInbox } from "../office/types.js";
-type OfficeScope = PersonalInbox &
-  Pick<
-    ReceiptRun,
-    "chat" | "officeView" | "workspaceProjection" | "sessionStorage" | "slackBlockKitStore"
-  >;
+type OfficeScope = Pick<
+  ReceiptRun,
+  "chat" | "officeView" | "workspaceProjection" | "sessionStorage" | "slackBlockKitStore"
+>;
 type EnterOffice = <T>(
   record: BoundHostRecord,
   consume: (scope: OfficeScope) => T,
 ) => Promise<Awaited<T>>;
 type OfficeRecordFacts = HostFacts & {
-  personalContext?: string;
-  personalComputer?: Readonly<{ id: string }>;
   threadId?: string;
   sessionKey: string;
-  resetKey?: string;
   forkPoint: ReturnType<typeof replyFork>["forkPoint"];
 };
 type ConnectOffice = (
@@ -66,7 +61,6 @@ const anchorSchema = Type.Object(
     inputRef: nonempty,
     fileInputOnly: Type.Optional(Type.Literal(true)),
     encodedCause: nonempty,
-    computerLink: Type.Optional(nonempty),
     version: Type.Literal(1),
     sessionInstanceId: nonempty,
     workId: nonempty,
@@ -168,11 +162,7 @@ function deliveryAuthority(db: DatabaseSync): DeliveryAuthority {
       JSON.stringify([target.platform, target.installation, target.office, target.occurrence]),
     );
     if (!row) return true;
-    const anchor = parseAnchor(row.original);
-    if (!anchor) return false;
-    return (
-      !anchor.computerLink || (anchor.privatePeerId === target.peer && stillLinked(db, anchor))
-    );
+    return parseAnchor(row.original) !== undefined;
   };
 }
 export function startTurnJournal<H>(
@@ -197,7 +187,16 @@ export function startTurnJournal<H>(
     throw error;
   }
   try {
-    db.exec(accountSchema + schema + forkSchema + slackReceiptSchema);
+    if (
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_endpoints'")
+        .get() &&
+      db.prepare("SELECT 1 FROM personal_endpoints LIMIT 1").get()
+    )
+      throw Error(
+        "Active personal computer preview links found. Back up state and workspace, then use !computer unlink on the previous build before upgrading. Do not delete or merge the old data.",
+      );
+    db.exec(schema + forkSchema + slackReceiptSchema);
   } catch (error) {
     db.close();
     lease.close();
@@ -295,41 +294,25 @@ function replyDestination(db: DatabaseSync, anchor: Anchor) {
     occurrence: originOccurrence(db, anchor.workId) ?? anchor.occurrenceId,
   };
 }
-function personalContext(anchor: Anchor) {
-  return anchor.computerLink
-    ? createHash("sha256").update(anchor.computerLink).digest("hex")
-    : undefined;
-}
 function sessionOf(anchor: Anchor) {
-  const key = anchor.replyThreadId
-    ? `${anchor.privateOfficeId}:${anchor.replyThreadId}`
+  return anchor.replyThreadId
+    ? makeThreadSessionKey(anchor.privateOfficeId, anchor.replyThreadId)
     : anchor.privateOfficeId;
-  return anchor.computerLink ? `${key}:personal-${personalContext(anchor)}` : key;
-}
-function stillLinked(db: DatabaseSync, receipt: Receipt) {
-  return (
-    receipt.computerLink === undefined ||
-    computerBinding(db, receipt)?.binding === receipt.computerLink
-  );
 }
 function officeAdmission(
   db: DatabaseSync,
   records: WeakMap<BoundHostRecord, () => OfficeRecordFacts | undefined>,
   anchor: Anchor,
   current: () => boolean,
-  { forkPoint, resetKey }: Pick<OfficeRecordFacts, "forkPoint" | "resetKey">,
+  forkPoint: OfficeRecordFacts["forkPoint"],
 ) {
   const work = anchor.workId;
   const record = Object.freeze({}) as BoundHostRecord;
-  const pinned = anchor.computerLink ? computerBinding(db, anchor) : undefined;
-  const personalComputer = pinned && Object.freeze({ id: pinned.id });
   records.set(record, () => {
     const platform = anchor.platform;
     if (!current() || (platform !== "slack" && platform !== "discord" && platform !== "telegram"))
       return undefined;
     return {
-      personalComputer,
-      personalContext: personalContext(anchor),
       office: { platform, conversationId: anchor.privateOfficeId },
       kind: "direct" as const,
       installation: anchor.installation,
@@ -341,7 +324,6 @@ function officeAdmission(
       sessionKey: sessionOf(anchor),
       stored: anchor.encodedCause,
       forkPoint,
-      resetKey,
     };
   });
   return record;
@@ -554,12 +536,11 @@ function bindTurn(
   readAnswer?: ReadAnswer,
 ) {
   const { db, epoch, isClosed, transaction, schedules, file } = context;
-  return (anchor: Anchor, fence: number, resetKey?: string) => {
+  return (anchor: Anchor, fence: number) => {
     const work = anchor.workId;
     const replyId = randomUUID();
     const current = () =>
       !isClosed() &&
-      stillLinked(db, anchor) &&
       !!db
         .prepare(`SELECT 1 ${currentRows} AND t.work=? AND t.holder=? AND t.fence=?`)
         .get(work, epoch, fence);
@@ -569,14 +550,12 @@ function bindTurn(
         .prepare("SELECT 1 FROM pi_sessions WHERE work=? AND instance=? AND conversation=?")
         .get(work, instance, conversation);
     const { forkPoint, pinAnswer } = replyFork(db, anchor, replyId, current, engineMatches);
-    const record = officeAdmission(db, records, anchor, current, { forkPoint, resetKey });
+    const record = officeAdmission(db, records, anchor, current, forkPoint);
     return Object.freeze({
       record,
-      personalContext: personalContext(anchor),
       sessionKey: sessionOf(anchor),
       withOffice: <T>(consume: (scope: OfficeScope) => T) => enter(record, consume),
       anchor: Object.freeze(anchor),
-      resetKey,
       ...stagedBatch(db, anchor, current),
       attachBytes: receiptFileSender(db, anchor, current, file),
       registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),
@@ -624,18 +603,6 @@ function bindTurn(
         const key = sessionOf(anchor);
         const pin = await enter(record, (scope) => readAnswer(scope.sessionStorage(), key, work));
         if (pin) pinAnswer(pin);
-      },
-      resetSession() {
-        return (
-          !isClosed() &&
-          transaction(
-            () =>
-              current() &&
-              db
-                .prepare("UPDATE sessions SET instance=? WHERE instance=?")
-                .run(randomUUID(), anchor.sessionInstanceId).changes === 1,
-          )
-        );
       },
       ...boundReply(context, anchor, replyId, current, fence),
       ...registrations({ db, work, current, isClosed, transaction }, schedules, record),
@@ -798,7 +765,6 @@ function recoverRecords({
           if (typeof row.anchor !== "string" || typeof row.fence !== "number") return [];
           const anchor = parseAnchor(row.anchor);
           if (!anchor || anchor.privatePeerId !== anchor.ownerUserId) return [];
-          if (!stillLinked(db, anchor)) return [];
           if (row.batch === "null") {
             db.prepare("UPDATE turns SET settled=? WHERE work=?").run(Date.now(), anchor.workId);
             enqueueReply(
@@ -851,7 +817,6 @@ function insertChild(context: FireContext, a: Anchor, occurrenceId: string, text
       occurrenceId,
       replyThreadId: a.replyThreadId,
       encodedCause: a.encodedCause,
-      computerLink: a.computerLink,
     },
     { text, attachments: [] },
   );
@@ -868,23 +833,11 @@ type JournalInput = Readonly<{
   attachments: readonly Readonly<{ name: string }>[] | null;
 }>;
 function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" | "bind">) {
-  return function insert(
-    receipt: Receipt,
-    input: JournalInput,
-    nativeAdmission = false,
-    terminalNotice?: string,
-  ) {
+  return function insert(receipt: Receipt, input: JournalInput, terminalNotice?: string) {
     const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
-    const parts = [...dm, receipt.privatePeerId, receipt.replyThreadId];
-    if (receipt.computerLink) parts.push(receipt.computerLink);
-    const route = JSON.stringify(parts);
+    const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
     const occurrence = JSON.stringify([...dm, receipt.occurrenceId]);
-    if (
-      db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence) ||
-      db.prepare("SELECT 1 FROM personal_commands WHERE occurrence=?").get(occurrence)
-    )
-      return undefined;
-    if (!stillLinked(db, receipt)) return undefined;
+    if (db.prepare("SELECT 1 FROM receipts WHERE occurrence=?").get(occurrence)) return undefined;
     db.prepare("INSERT OR IGNORE INTO sessions VALUES(?,?)").run(route, randomUUID());
     const instance = db.prepare("SELECT instance FROM sessions WHERE route=?").get(route)?.instance;
     if (typeof instance !== "string") throw new Error("No Run session registration");
@@ -914,11 +867,7 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
       epoch,
       terminalNotice === undefined ? null : Date.now(),
     );
-    const work = bind(
-      anchor,
-      0,
-      nativeAdmission ? admittedResetKey(input.text, anchor) : undefined,
-    );
+    const work = bind(anchor, 0);
     if (terminalNotice !== undefined)
       enqueueReply(db, work.replyId, replyDestination(db, anchor), terminalNotice);
     return work;
@@ -927,7 +876,7 @@ function turnWriter({ db, epoch, bind }: Pick<JournalOperations, "db" | "epoch" 
 function reportUnobservedJobs(db: DatabaseSync) {
   const rows = db
     .prepare(
-      `SELECT j.id,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work WHERE j.child IS NULL AND (j.outcome IS NULL OR json_extract(j.outcome,'$.status')='unknown')`,
+      `SELECT j.id,r.original FROM personal_jobs j JOIN receipts r ON r.work=j.work WHERE json_type(r.original,'$.computerLink') IS NULL AND j.child IS NULL AND (j.outcome IS NULL OR json_extract(j.outcome,'$.status')='unknown')`,
     )
     .all();
   for (const row of rows) {
@@ -945,7 +894,7 @@ function reportUnobservedJobs(db: DatabaseSync) {
 function reportOfflineTicks(db: DatabaseSync, now: Date, files?: ScheduleFiles) {
   const rows = db
     .prepare(
-      `SELECT s.id,s.due,r.original FROM schedule_bindings s JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE s.due<=?`,
+      `SELECT s.id,s.due,r.original FROM schedule_bindings s JOIN receipts r ON r.work=s.work JOIN sessions i ON i.route=r.route AND i.instance=r.instance WHERE json_type(r.original,'$.computerLink') IS NULL AND s.due<=?`,
     )
     .all(now.toISOString());
   const defs = rows.length ? files?.recover() : undefined;
@@ -973,7 +922,7 @@ function reportInterruptedFires({
     reportOfflineTicks(db, new Date(), schedules);
     const unfinished = db
       .prepare(
-        `SELECT f.id,f.child,f.phase,f.due,r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE f.phase IN ('queued','started')`,
+        `SELECT f.id,f.child,f.phase,f.due,r.original FROM schedule_fires f JOIN schedule_bindings s ON s.id=f.schedule JOIN receipts r ON r.work=s.work WHERE json_type(r.original,'$.computerLink') IS NULL AND f.phase IN ('queued','started')`,
       )
       .all();
     for (const row of unfinished) {
@@ -1275,11 +1224,6 @@ function noticeAdmissions({
   };
 }
 
-function admittedResetKey(text: string, anchor: Anchor) {
-  if (anchor.fileInputOnly || text.trim() !== "/new") return undefined;
-  return sessionOf(anchor);
-}
-
 function publicDestination(facts: PublicFailureDestination) {
   const { platform, installation, conversation: office, occurrence } = facts;
   const topic = platform === "telegram" && facts.telegramTopic !== undefined;
@@ -1361,16 +1305,6 @@ function publicClaims({
   }
   return claimPublic;
 }
-function accountOperations(db: DatabaseSync, transaction: JournalContext["transaction"]) {
-  return {
-    computerCommand(receipt: Receipt, text: string) {
-      return transaction(() => computerCommand(db, receipt, text));
-    },
-    computerLink(receipt: Parameters<typeof computerBinding>[1]) {
-      return computerBinding(db, receipt)?.binding;
-    },
-  };
-}
 function journalOperations<H>({
   publicFileReceipt,
   file,
@@ -1425,7 +1359,6 @@ function journalOperations<H>({
     },
     publicFailure: publicFailureOutbox(db, isClosed, connectOutbox),
     claimPublic: publicClaims({ db, isClosed, transaction, stagePublic }),
-    ...accountOperations(db, transaction),
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() &&
@@ -1443,18 +1376,7 @@ function journalOperations<H>({
       terminalNotice?: string,
     ) {
       if (isClosed()) return undefined;
-      return transaction(() => insert(receipt, input, true, terminalNotice));
-    },
-    retireEngine(instance: string) {
-      if (isClosed()) return;
-      transaction(() => {
-        db.prepare(
-          "UPDATE turns SET settled=? WHERE settled IS NULL AND work IN (SELECT work FROM pi_sessions WHERE instance=?)",
-        ).run(Date.now(), instance);
-        db.prepare(
-          "DELETE FROM sessions WHERE instance IN (SELECT r.instance FROM receipts r JOIN pi_sessions p ON p.work=r.work WHERE p.instance=?)",
-        ).run(instance);
-      });
+      return transaction(() => insert(receipt, input, terminalNotice));
     },
     recover: recoverRecords({ db, epoch, transaction, bind, isClosed }),
     close() {

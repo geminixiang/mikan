@@ -53,7 +53,6 @@ import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
   findUnusedSettings,
   loadGithubPolicy,
-  personalComputersEnabled,
   loadGlobalSettings,
   MissingGlobalSettingsError,
 } from "./settings/index.js";
@@ -648,7 +647,6 @@ function buildPlatformToolPackFactories(platform: PlatformName): PlatformToolPac
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
-const personalComputers = personalComputersEnabled(settingsStore) || undefined;
 const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
 const officeRecords = snapshots.officeRecords;
 const evidenceLookups: Array<(handle: VerifiedInteraction) => EdgeFacts | undefined> = [];
@@ -834,7 +832,6 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       },
     },
     attachBytes: journal.attachBytes,
-    retireEngine: journal.retireEngine,
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),
@@ -848,12 +845,11 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       const lease = await personalVault?.openOwnerMcp(run);
       return lease && connectOwnerMcp(lease);
     },
-    runnerFactory: ({ address, personalContext, ...input }) =>
+    runnerFactory: ({ address, ...input }) =>
       createRunner({
         ...input,
-        office: workspace.office(address, personalContext),
+        office: workspace.office(address),
         models: mikanModels,
-        personalContext,
         eventTool: createEventTool(
           new OfficeEventStore(
             workspace.office(address).eventFiles(),
@@ -884,7 +880,6 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       }
       return install({
         source: divertEnrollmentCommands(source, enrollment.route),
-        personalComputers,
         journal,
         attestDM: identity.attestDM,
         bindAdmission: identity.bindAdmission,
@@ -999,14 +994,6 @@ if (hasTelegram) {
   }
   const telegramMessagingBot = new TelegramMessagingBot(handler, {
     installIntake: snapshots.installTelegramIntake,
-    linkedComputer: (installation, channel) =>
-      !!journal.computerLink({
-        platform: "telegram",
-        installation,
-        privateOfficeId: channel,
-        ownerUserId: channel,
-        privatePeerId: channel,
-      }),
     installNoticeTarget: (bind) => {
       noticeTransports.install("telegram", bind);
     },

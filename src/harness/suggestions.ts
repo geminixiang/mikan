@@ -1,3 +1,4 @@
+import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
 const SUGGESTION_MARK = "↳";
 const MAX_SUGGESTIONS = 2;
 
@@ -20,6 +21,6 @@ export function splitSuggestions(text: string): { text: string; suggestions: str
     .map((line) => line.trim().slice(SUGGESTION_MARK.length).trim())
     .filter(Boolean)
     .slice(0, MAX_SUGGESTIONS)
-    .filter((suggestion) => suggestion !== "/new");
+    .filter((suggestion) => !isRetiredNewCommand(suggestion));
   return { text: body, suggestions };
 }

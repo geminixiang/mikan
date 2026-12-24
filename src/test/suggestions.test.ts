@@ -34,7 +34,9 @@ describe("splitSuggestions", () => {
       suggestions: ["continue"],
     });
     expect(splitSuggestions("↳ /new")).toEqual({ text: "↳ /new", suggestions: [] });
-    for (const option of ["/new report", "/NEW", "/newer", "/pi-new", "/status", "Use /new"]) {
+    for (const retired of ["/new report", "/NEW", "/pi-new", "/new@mikan_bot"])
+      expect(splitSuggestions(`Done.\n↳ ${retired}`).suggestions).toEqual([]);
+    for (const option of ["/newer", "/status", "Use /new"]) {
       expect(splitSuggestions(`Done.\n↳ ${option}\n↳ /new`)).toEqual({
         text: "Done.",
         suggestions: [option],

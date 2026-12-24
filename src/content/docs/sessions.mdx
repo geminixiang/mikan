@@ -3,19 +3,17 @@ title: Sessions
 description: How mikan separates platform chat history from the agent harness's structured sessions.
 ---
 
-import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
+import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 <CardGrid>
   <Card title="Platform chat history" icon="open-book">
     `log.jsonl` keeps human-readable platform messages used to bootstrap thread or reply context.
   </Card>
   <Card title="Harness structured context" icon="rocket">
-    Host-only session files store tool results and agent turns so the mikan agent harness can
-    continue work.
+    The host stores agent turns and tool results in `sessions.db`.
   </Card>
   <Card title="Fixed scope" icon="lock">
-    Threads, reply chains, and shared channels map to fixed session files so different conversations
-    do not contaminate each other.
+    Each platform and conversation ID pair identifies one conversation with one active main session.
   </Card>
 </CardGrid>
 
@@ -23,20 +21,20 @@ import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 A session key is `conversationId` on its own, or `conversationId:suffix` for a scoped session. The suffix is whatever the platform uses to identify a thread or reply target.
 
-| Platform | `sessionKey` rule                                                                                                    | Notes                                                                         |
-| -------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Slack    | top-level and DM: `channelId`; thread (including in a DM): `channelId:threadTs`                                      | thread sessions are fixed files bootstrapped from recent chat history         |
-| Discord  | DM and shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId` | a guild thread is addressed by its parent channel plus the thread's own id    |
-| Telegram | private chat: `chatId`; shared top-level: `chatId:messageId`; shared reply: `chatId:repliedMessageId`                | no native thread model, so the message replied to is the scope                |
-| GitHub   | `GH_<owner>_<repo>_<number>`                                                                                         | one issue or pull request is one flat session; inline review threads included |
+| Platform | `sessionKey` rule                                                                                                          | Notes                                                                         |
+| -------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Slack    | top-level and DM: `channelId`; thread (including in a DM): `channelId:threadTs`                                            | A DM thread has its own session.                                              |
+| Discord  | DM and shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId`       | a guild thread is addressed by its parent channel plus the thread's own id    |
+| Telegram | Private chat or group top level: `chatId`; Group reply: `chatId:repliedMessageId`; Forum topic: `chatId:message_thread_id` | Group replies and forum topics are branches of the same chat.                 |
+| GitHub   | `GH_<owner>_<repo>_<number>`                                                                                               | one issue or pull request is one flat session; inline review threads included |
 
 ## Session keys and offices
 
-Session keys stay raw platform values — the grammar in `src/sessions/session-key.ts` never sees an office key. Runtime state is addressed by the conversation's office plus its session key, so two platforms that share a raw conversation id can never select each other's runners, queues, or stop state. Storage paths follow the office: session files live under `~/.mikan/conversations/<officeKey>/sessions/`, which no sandbox sees.
+Session keys stay raw platform values — the grammar in `src/sessions/session-key.ts` never sees an office key. Runtime state is addressed by the conversation's office plus its session key, so two platforms that share a raw conversation id can never select each other's runners, queues, or stop state.
 
 ## Session identity safety
 
-A session key always belongs to exactly one conversation. Platform adapters may supply a scoped key, but conversation intake and the runtime reject a key whose conversation prefix differs from the incoming conversation. Conversation identities and scoped suffixes also reject path separators, control characters, and the special `.` / `..` segments before they can influence session storage. Thread session files keep their existing names and persistence behavior; the sessions module additionally rejects symlink session targets and proves derived paths remain inside the office's sessions directory. Paths recorded in session headers are never opened; a parent is found by its session id.
+A session key always belongs to exactly one conversation. Platform adapters may supply a scoped key, but conversation intake and the runtime reject a key whose conversation prefix differs from the incoming conversation. Conversation identities and scoped suffixes also reject path separators, control characters, and the special `.` / `..` segments before they can influence session storage.
 
 ## Files
 
@@ -53,9 +51,9 @@ A session key always belongs to exactly one conversation. Platform adapters may 
 
 ## How a session starts
 
-Each office keeps its sessions in one pi-durable SQLite storage: the top-level session and one session per thread or reply scope.
+The main session and its threads share the same office, container and files. Cross-platform accounts cannot be linked to share an office. `/login` still connects personal services.
 
-A thread starts from what caused it. Each run records the message that started it, and the log records its answer together with that message and the session that ran it. A thread opened under a run's answer, or under the message that started the run, forks that run: it begins with the session's context up to the end of the run, including its tool calls and their output, so the agent can say what a command printed without running it again. Any other thread starts from its root message and its own replies. Threads that existed before this behavior keep the context they started with.
+When a thread starts under a verified mikan reply, Pi Durable branches the parent session at that exact reply. The branch inherits earlier context, including tool calls and results, but not later turns. Other threads start with chat history only: the root message and its replies. The message that triggered a run is not itself a verified reply.
 
 A session's own answers are its memory. Chat sync adds other people's and other bots' messages, and mikan notices, as attributed chat lines; answers that a run in another session posted are left to that session. Older history stays searchable in `log.jsonl`, and the agent's `history` tool searches every session of the conversation and the chat log, including tool calls and their output.
 
@@ -63,13 +61,8 @@ A session's own answers are its memory. Chat sync adds other people's and other 
 
 `mikan migrate` imports 0.5.3 session files into the office's `sessions.db` and moves the original `sessions/` directory to `sessions-v3/`; see [State migrations](/deployment/#state-migrations).
 
-## Clean sessions and memory
+## Compaction and memory
 
-Top-level sessions are long-lived, and Pi's automatic compaction keeps the model context within the window. `/new` resets the session at once: the model starts from an empty context, and the earlier entries stay in storage, readable by the `history` tool and the session view. It does not summarize the predecessor or wait for memory processing. The conversation `MEMORY.md` remains available independently.
+Pi automatically summarizes older context to fit the model window. Compaction does not reset the session. Neither elapsed time nor message count starts a new session.
 
 The conversation `MEMORY.md`, the **Memory anchor**, is written by the agent during runs, when a user states a standing rule or asks it to remember something. What happened in earlier sessions stays in session storage, where the `history` tool searches it. Nothing rewrites or consolidates it on a schedule. It is compact, revisable orientation rather than final truth. Newer conversation evidence takes precedence. Mutable external state must be verified from its Live source or current API in the answering run; if that source is unavailable, mikan should report that it cannot verify the current value rather than treating memory as current truth.
-
-<Aside type="tip" title="Keep an audit trail">
-  Use `new` / `/new` in a private chat to start fresh immediately. Previous session files stay on
-  disk for inspection unless you remove them manually.
-</Aside>

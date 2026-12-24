@@ -64,15 +64,6 @@ export const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     telegramMenu: { description: "Stop ongoing conversation" },
   },
   {
-    name: "new",
-    description: "Reset conversation history and start fresh",
-    slackCommand: "/pi-new",
-    slackRoute: {},
-    discord: true,
-    telegramMenu: {},
-    telegramCommand: true,
-  },
-  {
     name: "compact",
     description: "Summarize older messages to free up context",
     arg: {
@@ -148,7 +139,13 @@ const COMMAND_TEXT_PATTERN = new RegExp(
   "i",
 );
 
-const personalControls = new Set(["admin", "login", "new"]);
+export function isRetiredNewCommand(text: string): boolean {
+  return /^\s*(?:(?:<@!?[\w-]+(?:\|[^>]+)?>|@[\w-]+)[:,]?\s*)?\/(?:pi-)?new(?:@\w+)?(?:\s|$)/i.test(
+    text,
+  );
+}
+
+const personalControls = new Set(["admin", "login"]);
 export function isPersonalCommand(name: string) {
   return personalControls.has(name);
 }
@@ -168,5 +165,5 @@ export function isOrdinaryControl(text: string) {
 }
 
 export function isCommandText(text: string): boolean {
-  return COMMAND_TEXT_PATTERN.test(text.trim());
+  return isRetiredNewCommand(text) || COMMAND_TEXT_PATTERN.test(text.trim());
 }

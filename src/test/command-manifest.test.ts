@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   COMMAND_MANIFEST,
   commandForms,
+  isRetiredNewCommand,
   matchCommand,
   slashForms,
   telegramCommandMenu,
@@ -22,6 +23,22 @@ describe("command manifest", () => {
     }
     expect(isCommandText("hello /login")).toBe(false);
     expect(isCommandText("/loginish")).toBe(false);
+  });
+
+  test("retired commands have no manifest entry but are recognized at intake", () => {
+    expect(() => commandManifestEntry("new")).toThrow(/Unknown command/);
+    expect(COMMAND_MANIFEST.some((entry) => entry.slackCommand === "/pi-new")).toBe(false);
+    for (const text of [
+      "/new",
+      " /PI-NEW arg",
+      "/new@mikan_bot",
+      "<@BOT> /new",
+      "<@!123> /pi-new",
+      "@bot /new@bot extra",
+    ])
+      expect(isRetiredNewCommand(text), text).toBe(true);
+    for (const text of ["new", "/newer", "/pi-news", "discuss /new"])
+      expect(isRetiredNewCommand(text), text).toBe(false);
   });
 
   test("session is the only bare command", () => {
@@ -58,7 +75,6 @@ describe("command manifest", () => {
       },
       { command: "model", description: "Switch this conversation's LLM model" },
       { command: "stop", description: "Stop ongoing conversation" },
-      { command: "new", description: "Reset conversation history and start fresh" },
       { command: "compact", description: "Summarize older messages to free up context" },
       { command: "admin", description: "Open the admin portal" },
     ]);

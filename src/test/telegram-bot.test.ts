@@ -202,7 +202,6 @@ async function startBot(
   api: Partial<TelegramApi> = {},
   routing?: {
     connect: ReturnType<typeof receiptProbe>["connect"];
-    observed: (office: string, key: string) => void;
     public?: ReturnType<typeof replayProbe>["connectPublic"];
   },
 ): Promise<StartedTelegramBot> {
@@ -210,9 +209,7 @@ async function startBot(
   const bot = new TelegramMessagingBot(handler, {
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installTelegramIntake,
     connectLive: routing?.connect,
-    connectPublic:
-      routing?.public ??
-      publicTo(handler, routing ? { root: workspace.root, observed: routing.observed } : undefined),
+    connectPublic: routing?.public ?? publicTo(handler),
     token: "T",
     client,
   });
@@ -405,7 +402,7 @@ describe("TelegramMessagingBot verified intake", () => {
           setMessageReaction: reaction,
           answerCallbackQuery: vi.fn().mockResolvedValue(true),
         },
-        { connect, observed: () => {} },
+        { connect },
       );
       try {
         await client.deliverMessage(input);
@@ -549,7 +546,6 @@ describe("TelegramMessagingBot verified intake", () => {
         getChat: vi.fn().mockResolvedValue(privateChat(123)),
       },
       {
-        observed: () => {},
         connect: async (source) => {
           const dest = await source.recovery!.locate("123", topic ? `topic-${topic}` : null, "100");
           await dest!.reply("notice", recovered);
@@ -609,7 +605,7 @@ describe("TelegramMessagingBot verified intake", () => {
       makeHandler(),
       createWorkspace({ root: workingDir, stateDir: workingDir }),
       { sendMessage: send, answerCallbackQuery },
-      { connect: probe.connect, observed: () => {} },
+      { connect: probe.connect },
     );
     try {
       await client.deliverMessage(msg);
@@ -652,7 +648,7 @@ describe("TelegramMessagingBot verified intake", () => {
         sendMessage: send,
         answerCallbackQuery: vi.fn().mockResolvedValue(true),
       },
-      { connect: probe.connect, observed: () => {} },
+      { connect: probe.connect },
     );
     try {
       await client.deliverMessage(msg);
@@ -707,7 +703,7 @@ describe("TelegramMessagingBot verified intake", () => {
         makeHandler(),
         createWorkspace({ root: workingDir, stateDir: workingDir }),
         { sendMessage: send, answerCallbackQuery: vi.fn().mockResolvedValue(true) },
-        { connect: probe.connect, observed: () => {} },
+        { connect: probe.connect },
       );
       try {
         await client.deliverMessage(msg);
@@ -733,7 +729,7 @@ describe("TelegramMessagingBot verified intake", () => {
       makeHandler(),
       workspace,
       { sendMessage: send, answerCallbackQuery: vi.fn().mockResolvedValue(true) },
-      { connect: probe.connect, observed: () => {} },
+      { connect: probe.connect },
     );
     try {
       await client.deliverMessage(msg);
@@ -754,7 +750,6 @@ describe("TelegramMessagingBot verified intake", () => {
         workspace,
         { sendMessage: send, getChat: vi.fn().mockResolvedValue(chat) },
         {
-          observed: () => {},
           connect: async (source) => {
             source.install(async () => {
               throw Error("unexpected work");
@@ -794,7 +789,6 @@ describe("TelegramMessagingBot verified intake", () => {
         answerCallbackQuery: vi.fn().mockResolvedValue(true),
       },
       {
-        observed: () => {},
         connect: (source) =>
           source.install(async (actual) => {
             await source.delivery(actual)!.reply("result", confirm);
@@ -833,7 +827,7 @@ describe("TelegramMessagingBot verified intake", () => {
             return { message_id: 501, date: message.date, chat: privateChat(123), text };
           },
         },
-        { connect, observed: () => {} },
+        { connect },
       );
       return { admit: () => client.deliverMessage(message, 101), stop: () => bot.stop() };
     };
@@ -881,7 +875,7 @@ describe("TelegramMessagingBot verified intake", () => {
               return true;
             },
           },
-          { connect, observed: () => {} },
+          { connect },
         );
         return {
           issue: () => client.deliverMessage(message, 101),
@@ -946,7 +940,6 @@ describe("TelegramMessagingBot verified intake", () => {
           native = source;
           return probe.connect(source);
         },
-        observed: () => {},
       },
     );
     try {
@@ -1068,12 +1061,12 @@ describe("TelegramMessagingBot verified intake", () => {
   });
 });
 
-describe("TelegramMessagingBot /new routing", () => {
+describe("TelegramMessagingBot command routing", () => {
   let workingDir: string;
   let workspace: Workspace;
 
   beforeEach(() => {
-    workingDir = join(tmpdir(), `mikan-telegram-new-${Date.now()}`);
+    workingDir = join(tmpdir(), `mikan-telegram-commands-${Date.now()}`);
     mkdirSync(workingDir, { recursive: true });
     workspace = createWorkspace({ root: workingDir, stateDir: join(workingDir, "state") });
   });
@@ -1124,30 +1117,17 @@ describe("TelegramMessagingBot /new routing", () => {
     },
   );
 
-  test.each([
-    ["private", privateChat(42), "direct"],
-    ["group", groupChat(123), "shared"],
-  ])("binds %s /new through C1 admission", async (_chatType, chat, conversationKind) => {
+  test("retired /new is neither registered nor dispatched as a message", async () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
-    const observed = vi.fn();
-    const { bot, client } = await startBot(
-      handler,
-      workspace,
-      {
-        sendMessage: vi.fn().mockResolvedValue(makeMessage()),
-        sendRichMessage: vi.fn().mockResolvedValue(makeMessage()),
-      },
-      { connect: probe.connect, observed },
-    );
-
-    await client.deliverCommand("new", makeMessage({ chat, text: "/new" }));
-
-    expect(handler.handleEvent).not.toHaveBeenCalled();
-    expect(probe.commits).toHaveLength(conversationKind === "direct" ? 1 : 0);
-    if (conversationKind === "shared") expect(observed).toHaveBeenCalledWith("123", "123:100");
-    else expect(observed).not.toHaveBeenCalled();
+    const { bot, client } = await startBot(handler, workspace, {}, { connect: probe.connect });
+    expect(() => client.deliverCommand("new", undefined)).toThrow("new handler not installed");
+    for (const chat of [privateChat(42), groupChat(123)]) {
+      await client.deliverMessage(makeMessage({ chat, text: "/new@mikan_bot" }));
+    }
     await bot.stop();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(probe.commits).toHaveLength(0);
   });
 });
 
@@ -1195,7 +1175,7 @@ describe("TelegramMessagingBot message context", () => {
     const { bot, client } = await startBot(handler, workspace);
 
     await client.deliverMessage(undefined);
-    await client.deliverCommand("new", undefined);
+    await client.deliverCommand("compact", undefined);
     await bot.stop();
 
     expect(handler.handleEvent).not.toHaveBeenCalled();
@@ -1239,16 +1219,19 @@ describe("TelegramMessagingBot message context", () => {
     expect(handledEvent(handler, 0).sessionKey).toBe(handledEvent(handler, 1).sessionKey);
   });
 
-  test("group chat: sessionKey includes msgId (per-message session)", async () => {
+  test("group chat: successive top-level messages use one conversation", async () => {
     const handler = makeHandler();
     const { bot, client } = await startBot(handler, workspace);
 
     await client.deliverMessage(
       makeMessage({ chat: groupChat(999), message_id: 50, text: "@mikan_bot hello" }),
     );
+    await client.deliverMessage(
+      makeMessage({ chat: groupChat(999), message_id: 51, text: "@mikan_bot follow-up" }),
+    );
     await bot.stop();
-
-    expect(handledEvent(handler).sessionKey).toBe("999:50");
+    expect(handledEvent(handler, 0).sessionKey).toBe("999");
+    expect(handledEvent(handler, 1).sessionKey).toBe("999");
   });
 
   test("group chat: reply uses threadTs in sessionKey", async () => {
@@ -1430,7 +1413,6 @@ describe("TelegramMessagingBot startup", () => {
       },
       { command: "model", description: "Switch this conversation's LLM model" },
       { command: "stop", description: "Stop ongoing conversation" },
-      { command: "new", description: "Reset conversation history and start fresh" },
       { command: "compact", description: "Summarize older messages to free up context" },
       { command: "admin", description: "Open the admin portal" },
     ]);
@@ -1789,7 +1771,6 @@ describe("TelegramMessagingBot attachments", () => {
           retry = replay.connectOutbox(source.recovery).retry;
           return live.connect(source);
         },
-        observed: () => {},
         public: replay.connectPublic,
       },
     );
@@ -1873,7 +1854,7 @@ describe("TelegramMessagingBot attachments", () => {
           return { file_id: id, file_unique_id: id, file_path: "files/ok" };
         },
       },
-      { connect: probe.connect, observed: () => {} },
+      { connect: probe.connect },
     );
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
@@ -2126,245 +2107,3 @@ describe("Telegram suggested replies", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
 });
-
-import { spawnSync } from "node:child_process";
-import { homedir } from "node:os";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import {
-  fauxProvider,
-  fauxAssistantMessage,
-  fauxToolCall,
-  type MutableModels,
-} from "@earendil-works/pi-ai";
-import { createConversationRuntime } from "../runtime/conversation-runtime.js";
-import { createRunner } from "../harness/runner.js";
-import { MikanModels } from "../harness/models.js";
-import { OfficeEventStore } from "../events/index.js";
-import { createEventTool } from "../harness/tools/event.js";
-import { DockerContainerManager } from "../sandbox/provisioner.js";
-import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
-import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
-import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
-import { runtimeServices } from "./runtime-services.js";
-
-import { updateConversationSettings } from "../settings/index.js";
-const personalImage = "mikan-sandbox:local-arm64";
-test.skipIf(
-  spawnSync("docker", ["image", "inspect", personalImage], { stdio: "ignore" }).status !== 0,
-)(
-  "verified Slack and Telegram adapters link, transfer file bytes and isolate Pi conversations across relinking",
-  async ({ onTestFinished }) => {
-    const root = mkdtempSync(join(homedir(), ".mikan-linked-"));
-    const workspace = createWorkspace({ root: join(root, "work"), stateDir: join(root, "state") });
-    writeFileSync(
-      join(workspace.stateDir, "settings.json"),
-      JSON.stringify({ llm: { provider: "faux", model: "faux-1", thinkingLevel: "off" } }),
-    );
-    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
-    const journal = startTurnJournal(join(root, "turns.sqlite"), snapshots.officeRecords);
-    const manager = new DockerContainerManager(personalImage, {
-      engine: "docker",
-      workspaceRoot: workspace.root,
-    });
-    const resolver = new ActorExecutionResolver(manager);
-    const models = MikanModels.create({ modelsJsonPath: join(root, "models.json") });
-    const provider = fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
-    updateConversationSettings(workspace.office(createOfficeAddress("telegram", "123")), {
-      provider: "faux",
-      model: "faux-2",
-    });
-    (models.models as MutableModels).setProvider(provider.provider);
-    const commits: (() => Promise<void>)[] = [];
-    let connect!: ConnectNativeSource;
-    const sessions = new Set<string>();
-    const runtime = createConversationRuntime<
-      VerifiedInteraction,
-      ReturnType<ReturnType<typeof createIdentity>["attestDM"]>
-    >(
-      {
-        ...runtimeServices(workspace.stateDir),
-        models,
-        runnerFactory: async ({ address, personalContext, ...rest }) => {
-          const office = workspace.office(address, personalContext);
-          sessions.add(office.sessionsPath);
-          return createRunner({
-            ...rest,
-            models,
-            personalContext,
-            office,
-            eventTool: createEventTool(new OfficeEventStore(office.eventFiles())),
-            execution: resolver.session(address, manager),
-          });
-        },
-      },
-      (install) => {
-        connect = async (native) => {
-          const source = { ...native, evidence: snapshots.nativeIngress(native.evidence) };
-          const identity = createIdentity({
-            evidence: source.evidence,
-            hostRecords: journal.facts,
-            clock: Date.now,
-          });
-          await install({
-            ...identity,
-            source,
-            journal,
-            personalComputers: true,
-            queue: (fn) => {
-              commits.push(fn);
-            },
-          });
-        };
-      },
-    );
-    let seq = 101;
-    const messages: string[] = [];
-    const client = new FakeTelegramClient({
-      sendMessage: async (_id, text) => {
-        messages.push(text);
-        return { ...makeMessage({ message_id: seq++, text }), text };
-      },
-      sendChatAction: async () => true,
-    });
-    const bot = new TelegramMessagingBot(makeHandler(), {
-      token: "fixture",
-      client,
-      connectLive: connect,
-      installIntake: snapshots.installTelegramIntake,
-      linkedComputer: (installation, channel) =>
-        !!journal.computerLink({
-          installation,
-          platform: "telegram",
-          ownerUserId: channel,
-          privateOfficeId: channel,
-          privatePeerId: channel,
-        }),
-    });
-    onTestFinished(async () => {
-      await bot.stop();
-      await runtime.shutdown();
-      journal.close();
-      for (const key of readdirSync(workspace.root))
-        if (/^personal-[0-9a-f-]{36}$/.test(key)) await manager.remove(key);
-      rmSync(root, { recursive: true, force: true });
-    });
-    await bot.start();
-    let receive!: (event: SlackSocketEventArgs) => unknown;
-    const bytes = "invoice-" + crypto.randomUUID();
-    const slack = await listenSlackReceipts({
-      current: () => true,
-      installIntake: snapshots.installSlackIntake,
-      download: async (_, path) => writeFile(path, bytes),
-      socket: {
-        on: (_, fn) => {
-          receive = fn;
-        },
-      },
-      web: {
-        auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
-        users: {
-          info: async () => ({
-            ok: true,
-            user: { id: "U1", team_id: "acme", is_bot: false, is_app_user: false },
-          }),
-        },
-        conversations: {
-          info: async () => ({ ok: true, channel: { id: "D1", is_im: true, user: "U1" } }),
-        },
-        chat: {
-          postMessage: async (args) => {
-            messages.push("text" in args ? (args.text ?? "") : "");
-            return { ok: true, channel: "D1", ts: `${seq++}.0` };
-          },
-        },
-      },
-    });
-    await connect(slack);
-    const send = async (text: string, file = false) => {
-      const event = {
-        type: "message",
-        channel_type: "im",
-        channel: "D1",
-        user: "U1",
-        ts: `${seq++}.1`,
-        text,
-        ...(file
-          ? {
-              subtype: "file_share",
-              files: [
-                {
-                  id: "F1",
-                  name: "report.txt",
-                  url_private_download: "https://files.slack.com/F1",
-                },
-              ],
-            }
-          : {}),
-      };
-      await receive({
-        ack: async () => {},
-        body: { type: "event_callback", team_id: "acme", event },
-        event,
-      });
-    };
-    const tg = (text: string) => client.deliverMessage(makeMessage({ message_id: seq++, text }));
-    const pair = async () => {
-      await send("!computer link");
-      expect(messages.at(-1)).toMatch(/^!computer join /);
-      await tg(messages.at(-1)!);
-      expect(messages.at(-1)).toMatch(/^!computer confirm /);
-      await send(messages.at(-1)!);
-      expect(messages.at(-1)).toBe("Computer linked.");
-      expect(commits).toHaveLength(0);
-    };
-    await pair();
-    const calls: string[] = [];
-    const prompts: string[] = [];
-    provider.setResponses([
-      (ctx, _options, _state, model) => {
-        calls.push(model.id);
-        prompts.push(JSON.stringify(ctx.messages));
-        return fauxAssistantMessage("slack ready");
-      },
-      (ctx, _options, _state, model) => {
-        calls.push(model.id);
-        prompts.push(JSON.stringify(ctx.messages));
-        return fauxAssistantMessage(
-          fauxToolCall("bash", { command: "cat attachment-*", label: "read" }),
-          { stopReason: "toolUse" },
-        );
-      },
-      (ctx, _options, _state, model) => {
-        calls.push(model.id);
-        prompts.push(JSON.stringify(ctx.messages));
-        return fauxAssistantMessage("telegram ready");
-      },
-      (ctx, _options, _state, model) => {
-        calls.push(model.id);
-        prompts.push(JSON.stringify(ctx.messages));
-        return fauxAssistantMessage("fresh");
-      },
-    ]);
-    await send("private-slack-request", true);
-    await commits.shift()!();
-    expect(prompts[0]).toContain("attachment-");
-    await tg("private-telegram-request");
-    await commits.shift()!();
-    expect(prompts[1]).not.toContain("private-slack-request");
-    expect(prompts[2]).toContain(bytes);
-    await tg("!computer unlink");
-    await pair();
-    await tg("new request");
-    await commits.shift()!();
-    expect(prompts[3]).toContain("new request");
-    expect(prompts[3]).not.toContain("private-telegram-request");
-    expect(prompts[3]).not.toContain(bytes);
-    expect(calls).toEqual(["faux-1", "faux-2", "faux-2", "faux-2"]);
-    expect(prompts.join("")).not.toContain("!computer");
-    expect(sessions.size).toBe(3);
-    for (const path of sessions) expect(existsSync(path)).toBe(true);
-    const log = readFileSync(officeLogPath(workspace.root, "123"), "utf8");
-    expect(log).not.toMatch(/!computer|private-telegram-request/);
-  },
-  45000,
-);

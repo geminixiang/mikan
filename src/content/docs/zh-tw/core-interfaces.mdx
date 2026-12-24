@@ -143,7 +143,6 @@ runtime/harness 的輸出 port。必要操作涵蓋最終文字、取代、診�
 | `handleEvent(event, bot, context)`                                        | 依 office 加上推導出的 session key 序列化，接著分派指令或 agent 執行 |
 | `runSession(options)`                                                     | 執行一個已序列化的單元；供受控制的 host 使用                         |
 | `handleStop(address, sessionKey, bot)` / `forceStop(address, sessionKey)` | 協作式/使用者可見的停止，相對於立即的內部停止                        |
-| `handleNewCommand(...)`                                                   | 中止、重設持久化的 session 狀態，並丟棄已快取的 runner               |
 
 ### 控制與檢查
 
@@ -269,7 +268,7 @@ Office key **不可逆**。`OfficeRegistry`（`office-registry.json`，僅限 ho
 
 Session key 使用 `conversationId[:suffix]`，而且維持**原始平台值**——這套文法從不接觸 office key。只有 `src/sessions/session-key.ts` 擁有它；呼叫端必須使用 `deriveSessionKey`、`conversationIdOf` 與 `threadSuffixOf`，絕不直接切割字串。Runtime 狀態是以 office 加上 session key 定址，這正是讓一個非全域唯一的原始 key 得以安全的原因。
 
-`ChatHistorySync` 會解析 top-level/thread scope、bootstrap 新 session、同步新的平台 log 項目、重設 session，並協調 thread 等待進行中的 parent run 封存。
+`ChatHistorySync` 會解析 top-level/thread scope、bootstrap 新 session、同步新的平台 log 項目，並協調 thread 等待進行中的 parent run 封存。
 
 ### Attachment
 

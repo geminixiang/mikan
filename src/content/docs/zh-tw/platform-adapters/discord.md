@@ -23,7 +23,7 @@ Channel permission overrides 仍會生效。成功安裝不保證能存取每個
 Adapter 處理：
 
 - DM、guild channels 與 Discord thread channels 中的 `messageCreate`
-- slash commands：`login`、`session`、`new`、`stop`、`model` 與 `sandbox`
+- slash commands：`login`、`session`、`stop`、`model` 與 `sandbox`
 - message attachments
 
 DM 會直接觸發。Guild 訊息通常需要 mention 或 mikan 處理的 reply/thread context。Stop commands 會在一般 trigger gate 前檢查。
@@ -36,7 +36,7 @@ DM 會直接觸發。Guild 訊息通常需要 mention 或 mikan 處理的 reply/
 
 ## Session 規則
 
-mikan 使用 `resolveChatSessionKey()` 隔離共享對話。Discord 會傳入 `persistentTopLevel: true`，因此頻道的 top-level 對話會保有一個持久的 session，而不是每則觸發訊息都分岔出一個新的：
+和其他介面卡一樣，Discord 使用 `resolveChatSessionKey()`，讓每個頻道的頂層訊息沿用同一個主要工作階段：
 
 | 情境                    | Conversation id   | Session key                           |
 | ----------------------- | ----------------- | ------------------------------------- |

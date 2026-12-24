@@ -1,18 +1,13 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadContextOrSkip } from "./helpers/client.js";
 import {
-  LOCAL_DELIVERY_TIMEOUT_MS,
   nowSeconds,
   openDmChannel,
-  postLocallyDeliveredMessage,
   postMessage,
   summarizeMessage,
   waitForBotReply,
 } from "./helpers/slack.js";
 
-const RESET_SUCCESS = "Conversation reset. Send a new message to start fresh.";
-const RESET_RESULT =
-  /Conversation reset|Could not preserve memory|current conversation was not reset/i;
 const ctx = loadContextOrSkip();
 
 describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack DM", () => {
@@ -69,30 +64,6 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack DM", () => {
 
   it("S-018 DM session retains multi-turn context", async () => {
     const dmChannel = await openDmChannel(client, botUserId);
-
-    const resetStartedAt = nowSeconds();
-    const { ts: resetTs } = await postLocallyDeliveredMessage({
-      client,
-      channel: dmChannel,
-      workingDir: env.workingDir,
-      text: () => "/pi-new",
-      timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,
-      pollMs: env.pollMs,
-    });
-    const resetReply = await waitForBotReply({
-      client,
-      channel: dmChannel,
-      botUserId,
-      rootTs: resetTs,
-      startedAt: resetStartedAt,
-      timeoutMs: Math.max(env.timeoutMs, 60_000),
-      pollMs: env.pollMs,
-      textMatches: RESET_RESULT,
-    });
-    expect(resetReply, "timed out waiting for clean DM session").not.toBeNull();
-    expect(resetReply?.text?.trim(), `reset failed: ${resetReply?.text ?? "no result"}`).toBe(
-      RESET_SUCCESS,
-    );
 
     const token = `QA_DM_CTX_${Date.now()}`;
     const firstStartedAt = nowSeconds();

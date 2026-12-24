@@ -73,7 +73,6 @@ Each scenario has its own `*.e2e.ts` file. When required env vars (`SLACK_QA_USE
 - one-shot event delivery, and the event anchor's thread continuing the fork session
 - native streaming appends that add only deltas
 - Block Kit rendering of response-source links, and `msg_too_long` continuations staying in the thread
-- `/new` discarding transient context while durable memory survives
 - self-tests for the reply-waiting helpers themselves
 
 Local E2E needs only four variables: `SLACK_QA_USER_TOKEN`, `SLACK_QA_CHANNEL_ID`, `SLACK_QA_BOT_USER_ID`, and `SLACK_BOT_TOKEN`. The working directory defaults to `.workspace/mikan-workspace` under the repo root; override it with `SLACK_QA_WORKING_DIR`. Scenarios that read a conversation's history resolve its office key themselves — the daemon writes under `<workspace>/v1-slack-<channel>-<digest>/`, not under the raw channel id.
@@ -147,7 +146,6 @@ match them up.
 | ----- | -------------------------------------------- | ------------------------------------------------ |
 | M-020 | Multi-turn DM conversation                   | context is retained                              |
 | M-021 | Thread A uses topic A, thread B uses topic B | context does not cross threads                   |
-| M-022 | Use `/pi-new` or new-session command         | session reset                                    |
 | M-023 | Send `stop` during a long task               | task stops and bot reports that it stopped       |
 | M-024 | Send `stop` when no task is running          | bot reports no task is currently running         |
 | M-025 | Request session view if enabled              | bot returns a session view link or a clear error |

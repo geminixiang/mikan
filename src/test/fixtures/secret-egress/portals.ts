@@ -78,9 +78,6 @@ export async function portalFlow(root: string, seeds: Seed[]) {
           journal.claimPublic,
           {
             connect: storage,
-            run: async () => {
-              throw Error("unexpected reset");
-            },
           },
         ),
     },

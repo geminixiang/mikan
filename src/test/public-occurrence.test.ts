@@ -55,7 +55,7 @@ function fixture(
           return execute?.(turn);
         },
         claim,
-        snapshots ? { connect: snapshots.officeRecords, jobs, run: async () => "" } : undefined,
+        snapshots ? { connect: snapshots.officeRecords, jobs } : undefined,
         { githubCapabilities: new Set(["triage"] as const), failure },
       )),
     () => installation,

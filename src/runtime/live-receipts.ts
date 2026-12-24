@@ -1,3 +1,4 @@
+import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
 import { deliveryOrder, privateDeliveryRoute } from "./delivery-order.js";
 import { logWarning } from "../log.js";
 import { UnavailableJobHandle } from "../sandbox/job-lease.js";
@@ -518,20 +519,10 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
           : undefined,
       finalSuggestions: work.finalSuggestions,
       ...liveOutput,
-      resetKey: work.resetKey,
       unboundJobExitCode: work.unboundJobExitCode,
       fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
-      chat: work.personalContext
-        ? {
-            read: async () => [],
-            append: async () => {
-              throw Error("Personal messages must not enter the legacy office log");
-            },
-          }
-        : scope.chat,
-      personalContext: work.personalContext,
-      personalSessionKey: work.personalContext ? work.sessionKey : undefined,
+      chat: scope.chat,
       sessionStorage: scope.sessionStorage,
       officeView: scope.officeView,
       workspaceProjection() {
@@ -551,6 +542,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
       occurrence: work.anchor.occurrenceId,
       workId: work.anchor.workId,
       sessionInstanceId: work.anchor.sessionInstanceId,
+      sessionKey: work.sessionKey,
       current: work.current,
       forkPoint() {
         if (arguments.length || !consuming || !work.current()) return undefined;
@@ -682,50 +674,24 @@ type LiveDelivery = NonNullable<
 >;
 async function admitDmInput(
   journal: Journal,
-  receipt: Parameters<Journal["start"]>[0],
+  anchor: Parameters<Journal["start"]>[0],
   delivery: LiveDelivery,
   outbox: ConnectedOutbox,
-  enabled: boolean | undefined,
 ) {
   const { text, materialize, reply, hasAttachments } = delivery;
-  const supported = receipt.platform === "slack" || receipt.platform === "telegram";
-  if (supported && /^[!/]computer(?:\s|$)/i.test(text.trim())) {
-    if (
-      !delivery.nativeComputerControl ||
-      hasAttachments ||
-      delivery.thread !== null ||
-      receipt.fileInputOnly
-    )
-      return;
-    if (!enabled) {
-      await reply("Personal computers are disabled on this server.");
-      return;
-    }
-    await reply(journal.computerCommand(receipt, text.trim().replace(/^!/, "/")));
-    return;
-  }
-  const computerLink = supported ? journal.computerLink(receipt) : undefined;
-  const anchor = computerLink ? { ...receipt, computerLink } : receipt;
-  const inbox = computerLink && hasAttachments ? delivery.personalFiles : undefined;
-  if (computerLink && (!enabled || (hasAttachments && !inbox?.length))) {
-    const rejected = journal.start(
-      anchor,
-      { text: "", attachments: [] },
-      enabled
-        ? "The private attachment is not available. No work was started."
-        : "Personal computers are disabled. No work was started in the old office.",
-    );
-    if (rejected) await outbox.send(rejected.replyId, reply);
+  if (!anchor.fileInputOnly && isRetiredNewCommand(text)) return;
+  if (
+    /^[!/]computer(?:\s|$)/i.test(text.trim()) &&
+    (anchor.platform === "slack" || anchor.platform === "telegram")
+  ) {
+    await reply("Computer linking has been retired. Each conversation uses its own computer.");
     return;
   }
   const staged = hasAttachments ? journal.start(anchor, { text, attachments: null }) : undefined;
   if (hasAttachments && !staged) return;
   let attachments: ReceiptInput["attachments"] | undefined;
   try {
-    attachments =
-      inbox && staged
-        ? await staged.withOffice((scope) => scope.personalInbox?.(inbox))
-        : await materialize();
+    attachments = await materialize();
   } catch (error) {
     if (staged?.settle(incompleteAttachmentNotice)) await outbox.send(staged.replyId);
     throw error;
@@ -746,7 +712,6 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const {
     source,
     journal,
-    personalComputers,
     attestDM,
     bindAdmission,
     persistenceFor,
@@ -779,7 +744,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       if (!receipt.click || !recoveryFor) return;
       const work = journal.consumeButton(actual, delivery.thread);
       if (work === "unavailable") return delivery.ephemeral?.(STALE_BUTTON_HINT);
-      if (!work || (work.personalContext && !personalComputers)) return;
+      if (!work) return;
       const owner = causeOwner(recoveryFor(work.record).restoreCause());
       if (!owner) {
         work.settle();
@@ -824,7 +789,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
         replyThreadId: thread,
         encodedCause: persistenceFor(cause).encodeCause(),
       };
-      const batch = await admitDmInput(journal, anchor, delivery, outbox, personalComputers);
+      const batch = await admitDmInput(journal, anchor, delivery, outbox);
       if (!batch) return;
       enqueueReceipt({
         ...admission,
@@ -849,7 +814,6 @@ function mountRegisteredWork<H, C>(
     consume,
     queue,
     installRegisteredTick,
-    personalComputers,
   }: LiveReceiptOptions<H, C>,
   outbox: ConnectedOutbox,
 ) {
@@ -877,7 +841,6 @@ function mountRegisteredWork<H, C>(
     });
   };
   function enqueue(work: Work, recovered: boolean) {
-    if (work.personalContext && !personalComputers) return;
     let started = false;
     queue(async function () {
       if (arguments.length || started) return;

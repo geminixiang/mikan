@@ -22,22 +22,20 @@ mikan 使用 long polling；不需要公開 Telegram webhook。
 Adapter 處理：
 
 - private、group 與 supergroup 訊息
-- `/login`、`/session`、`/new`、`/stop` 與 `/model`——指令選單是透過 `setMyCommands` 從 `src/adapters/commands/manifest.ts` 註冊的，因此絕不會與共用清單脫節
+- `/login`、`/session`、`/stop` 與 `/model`——指令選單是透過 `setMyCommands` 從 `src/adapters/commands/manifest.ts` 註冊的，因此絕不會與共用清單脫節
 - replies、photos 與 documents
 
 私人訊息會直接觸發。群組訊息需要指向 bot 的 command、mention 或支援的 reply context。Telegram 必須先將訊息送達 bot；擴大送達範圍不會繞過明確觸發條件。
 
 ## Session 規則
 
-Telegram 沒有 Slack 形式的 `thread_ts`。mikan 從直接 reply 關係推導 scope：
+群組回覆和論壇主題是同一個聊天室中的分支。
 
-| 情境                           | Session identity                 |
-| ------------------------------ | -------------------------------- |
-| Private chat                   | chat ID                          |
-| 觸發的 group top-level message | `<chatId>:<messageId>`           |
-| Reply                          | `<chatId>:<referencedMessageId>` |
-
-因此 nested replies 會依 referenced message IDs，而非平台提供的持久 thread root。Telegram forum-topic `message_thread_id` 目前不是個別記錄的 session dimension。
+| 情境           | Session identity           |
+| -------------- | -------------------------- |
+| 私訊或群組頂層 | `chatId`                   |
+| 群組回覆       | `chatId:repliedMessageId`  |
+| 論壇主題       | `chatId:message_thread_id` |
 
 ## 回覆與附件
 

@@ -1,7 +1,6 @@
 import { ComputerProvisioningFailure } from "./provisioning-failure.js";
 import { logWarning } from "../log.js";
 import type { SandboxResourceController } from "./types.js";
-import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { hasSingleConversation, materializeWorkspace } from "../office/projection.js";
 import { createContainerExecutionEnv } from "./container.js";
@@ -18,7 +17,7 @@ export class ActorExecutionResolver {
   constructor(
     private provisioner:
       | (Pick<DockerContainerManager, "provision" | "markUsed"> &
-          Partial<Pick<DockerContainerManager, "engine">>)
+          Partial<Pick<DockerContainerManager, "engine" | "retain">>)
       | undefined,
     private readonly recordReadiness?: (
       platform: string,
@@ -32,13 +31,8 @@ export class ActorExecutionResolver {
     if (!handle) throw new Error("Sandbox launch requires an admitted workspace projection");
     const read = () => materializeWorkspace(handle);
     const plan = read();
-    if (plan.computerId && purpose === "desktop") throw Error("Personal desktop not admitted");
     const own = plan.mounts[0]!;
-    const officeKey = posix.basename(own.target);
-    const key =
-      purpose === "desktop" || hasSingleConversation(plan)
-        ? officeKey
-        : `${officeKey}-snapshot-${createHash("sha256").update(JSON.stringify(plan.mounts)).digest("hex").slice(0, 24)}`;
+    const key = posix.basename(own.target);
     if (
       plan.address.platform !== context.address.platform ||
       plan.address.conversationId !== context.address.conversationId
@@ -51,13 +45,13 @@ export class ActorExecutionResolver {
       try {
         if (!this.provisioner) throw Error("No sandbox provisioner");
         id = await this.provisioner.provision(key, {
-          projection: current.computerId ? undefined : handle,
+          projection: handle,
           mounts: [...(purpose === "desktop" ? current.officeMounts : current.mounts)],
-          conversationId: current.computerId ? undefined : context.address.conversationId,
+          conversationId: context.address.conversationId,
         });
       } catch (cause) {
         logWarning(
-          `Computer provisioning blocked for ${officeKey} (${key}). Check the recorded engine, image and subnet capacity. For an ownership refusal, leave the resource untouched and reconcile the verified container and bridge IDs offline per the upgrade guide.`,
+          `Computer provisioning blocked for ${key}. Check the recorded engine, image and subnet capacity. For an ownership refusal, leave the resource untouched and reconcile the verified container and bridge IDs offline per the upgrade guide.`,
         );
         try {
           this.recordReadiness?.(plan.address.platform, plan.address.conversationId, purpose, true);
@@ -120,10 +114,17 @@ export class ActorExecutionResolver {
     const lease = new AbortController();
     let ready: Promise<string> | undefined;
     const provision = () =>
-      (ready ??= ensureReady().catch((error) => {
-        ready = undefined;
-        throw error;
-      }));
+      (ready ??= ensureReady()
+        .then((id) => {
+          lease.signal.throwIfAborted();
+          const release = this.provisioner?.retain?.(key);
+          if (release) lease.signal.addEventListener("abort", release, { once: true });
+          return id;
+        })
+        .catch((error) => {
+          ready = undefined;
+          throw error;
+        }));
     const officeEnv = () => {
       read();
       return createContainerExecutionEnv({
@@ -140,7 +141,6 @@ export class ActorExecutionResolver {
       });
     };
     const projection = {
-      personalWorkspace: plan.computerId ? own.target : undefined,
       visibility: "private" as const,
       source: "unknown" as const,
       readableConversationIds: [...plan.readableConversationIds],

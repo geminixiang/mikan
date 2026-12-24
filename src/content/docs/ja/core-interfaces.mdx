@@ -143,7 +143,6 @@ host に面した platform port です。次を組み合わせます:
 | `handleEvent(event, bot, context)`                                        | office と導出された session key の組で直列化し、command または agent run を dispatch する |
 | `runSession(options)`                                                     | すでに直列化済みの 1 単位を実行する。制御された host 用途を想定                           |
 | `handleStop(address, sessionKey, bot)` / `forceStop(address, sessionKey)` | 協調的/ユーザーに見える stop か、即時の内部 stop か                                       |
-| `handleNewCommand(...)`                                                   | abort し、永続化された session state をリセットし、cached runner を破棄する               |
 
 ### Control と inspection
 
@@ -269,7 +268,7 @@ Office key は**元に戻せません**。`OfficeRegistry`（`office-registry.js
 
 Session keys は `conversationId[:suffix]` を使い、**生の platform 値のまま**です。この文法が office key を目にすることはありません。所有するのは `src/sessions/session-key.ts` だけであり、呼び出し側は文字列を直接分割せず、`deriveSessionKey`、`conversationIdOf`、`threadSuffixOf` を使わなければなりません。runtime state は office と session key の組で指し示され、それこそが、グローバルには一意でない生の key を安全にしているものです。
 
-`ChatHistorySync` は、top-level/thread のスコープを解決し、新しい sessions を bootstrap し、新しい platform log entries を同期し、sessions をリセットし、active な parent run の seal を待つ thread を調整します。
+`ChatHistorySync` は、top-level/thread のスコープを解決し、新しい sessions を bootstrap し、新しい platform log entries を同期し、active な parent run の seal を待つ thread を調整します。
 
 ### Attachments
 

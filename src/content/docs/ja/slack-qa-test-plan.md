@@ -73,7 +73,6 @@ npm run test:e2e:slack
 - one-shot event delivery と、event anchor の thread が fork session を継続すること。
 - delta のみを追加するネイティブ streaming append。
 - response source のリンクの Block Kit rendering と、`msg_too_long` の継続メッセージが thread 内に留まること。
-- `/new` が一時的な文脈を破棄する一方、永続 memory は残ること。
 - reply 待ちヘルパー自体の self-test。
 
 ローカル E2E に必要な変数は 4 つだけです：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID`、`SLACK_BOT_TOKEN`。working directory は、既定でリポジトリ root 配下の `.workspace/mikan-workspace` になります。`SLACK_QA_WORKING_DIR` で上書きできます。conversation の履歴を読む scenario は、自分で office key を解決します。daemon が書き込むのは生の channel id 配下ではなく、`<workspace>/v1-slack-<channel>-<digest>/` 配下です。
@@ -146,7 +145,6 @@ deploy または config change のたびにこれらのテストを実行しま�
 | ----- | --------------------------------------------------- | --------------------------------------------------- |
 | M-020 | 複数ターンの DM conversation を続ける               | context を保持                                      |
 | M-021 | Thread A はトピック A、thread B はトピック B を使う | Context が threads 間で混ざらない                   |
-| M-022 | `/pi-new` または new-session command を使う         | Session reset                                       |
 | M-023 | 長時間タスク中に `stop` を送る                      | タスクが停止し bot が停止済みと報告                 |
 | M-024 | 実行中タスクがない状態で `stop` を送る              | Bot が現在実行中のタスクはないと報告                |
 | M-025 | 有効化済みなら session view を要求                  | Bot が session view link を返す、または明確なエラー |

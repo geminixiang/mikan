@@ -22,22 +22,20 @@ mikan 使用 long polling；不需要公开 Telegram webhook。
 适配器处理：
 
 - 私聊、群组和超级群组消息
-- `/login`、`/session`、`/new`、`/stop` 和 `/model`——命令菜单通过 `setMyCommands` 从 `src/adapters/commands/manifest.ts` 注册，因此绝不会与共享清单产生偏离
+- `/login`、`/session`、`/stop` 和 `/model`——命令菜单通过 `setMyCommands` 从 `src/adapters/commands/manifest.ts` 注册，因此绝不会与共享清单产生偏离
 - 回复、照片和文档
 
 私聊消息会直接触发。群组消息需要命令、提及、回复上下文或匹配的自动回复策略。Telegram 必须先将消息投递给 bot；隐私模式可能会阻止自动回复规则看到普通群组流量。
 
 ## 会话规则
 
-Telegram 没有 Slack 风格的 `thread_ts`。mikan 根据直接回复关系推导范围：
+群组回复和论坛话题是同一聊天中的分支。
 
-| 场景               | 会话身份                         |
-| ------------------ | -------------------------------- |
-| 私聊               | chat ID                          |
-| 触发的群组顶层消息 | `<chatId>:<messageId>`           |
-| 回复               | `<chatId>:<referencedMessageId>` |
-
-因此，嵌套回复会跟随所引用的消息 ID，而不是平台提供的持久话题根。Telegram 论坛话题 `message_thread_id` 目前不是单独记录的会话维度。
+| 场景           | 会话身份                   |
+| -------------- | -------------------------- |
+| 私聊或群组顶层 | `chatId`                   |
+| 群组回复       | `chatId:repliedMessageId`  |
+| 论坛话题       | `chatId:message_thread_id` |
 
 ## 回复和附件
 

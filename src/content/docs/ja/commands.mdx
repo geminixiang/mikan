@@ -10,8 +10,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
     `/login`: DM で個人アカウントのサービスを確認します。
   </Card>
   <Card title="セッション" icon="open-book">
-    `session` は現在の session viewer を開きます。`/new` は古い files を確認用に残したまま、 現在の
-    DM session をリセットします。
+    `session` は現在の session viewer を開きます。
   </Card>
   <Card title="管理" icon="setting">
     `/admin`: 発行元の DM のみ管理します。
@@ -25,7 +24,6 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/login` / `/pi-login`                             | DM で個人アカウントのサービスを確認します。                                                                                                                      |
 | `session` / `/session` / `/pi-session`             | 現在の session viewer を開きます。DM のみ。                                                                                                                      |
 | `/desktop` / `/pi-desktop`                         | この会話のデスクトップへの 24 時間有効な個人リンクを開きます。sandbox のデスクトップを見る・操作する、ターミナルを開くことができます。`oci:*` が必要です。       |
-| `/new` / `/pi-new`                                 | 現在の session をリセットします。DM のみ。                                                                                                                       |
 | `/compact [instructions]` / `/pi-compact`          | 古いメッセージを要約して context を空けます。DM とチャンネルで使えます。instructions で要約に残す内容を指定できます。以前のメッセージは session 履歴に残ります。 |
 | `/model` / `/pi-model [provider/model[:thinking]]` | 現在の conversation model を表示または切り替えます。Thinking levels：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。                                 |
 | `stop` / `/stop`                                   | 一致する実行中の run を停止します。Slack では thread-local routing を正確に保つため、テキスト形式を優先してください。                                            |
@@ -43,7 +41,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
   名を認識します。Discord は 100 文字を超える option description を拒否するため、manifest の引数
   description は command tests で長さが検証されます。Slack の
   `/pi-login`、`/pi-session`、`/pi-desktop`、
-  `/pi-new`、`/pi-compact`、`/pi-model`、`/pi-auto-reply`、`/pi-admin` は Slack App manifest
+  `/pi-compact`、`/pi-model`、`/pi-auto-reply`、`/pi-admin` は Slack App manifest
   にも登録する必要があります。
 </Aside>
 

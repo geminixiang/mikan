@@ -31,7 +31,7 @@ See the [architecture overview](docs/architecture.md) for data flow and isolatio
 ## Features
 
 - **Multi-platform** — Slack, Telegram, Discord, and GitHub (experimental) adapters
-- **Concurrent conversations** — Slack threads, Discord replies/threads, and Telegram reply chains run as independent sessions
+- **Concurrent conversations** — Slack threads, Discord replies/threads, and Telegram reply chains have their own context within the same office
 - **Conversation offices** — one office directory and one sandbox runtime per conversation, with public/private visibility derived from the platform conversation type
 - **Sandbox execution** — one managed container per conversation office, on nerdctl, Podman, or Docker
 - **Personal accounts** — run `/login` in your DM to link a supported account when OpenConnector is configured
@@ -60,7 +60,7 @@ Upgrading from 1.8? Run `mikan migrate` on 1.8.x and follow the [upgrade guide](
 - **Discord** — create an application in the [Discord Developer Portal](https://discord.com/developers/applications), enable **Message Content Intent**, and invite it with message/file permissions.
 - **GitHub (experimental)** — bind a regular GitHub account with a fine-grained PAT, point an organization webhook at `<LINK_URL>/github/webhook`, and list the repositories mikan answers in. People mention, assign, and request reviews from it like a teammate; one issue or PR is one conversation. See [src/content/docs/platform-adapters/github.md](src/content/docs/platform-adapters/github.md).
 
-Slack threads, Discord replies/threads, and Telegram reply chains are mapped to independent session scopes. See [src/content/docs/sessions.mdx](src/content/docs/sessions.mdx).
+Each conversation keeps its main session. Threads and replies are side branches, not new computers. See [src/content/docs/sessions.mdx](src/content/docs/sessions.mdx).
 
 ## Sandbox
 
@@ -72,18 +72,13 @@ Other conversations can read eligible public workspaces through read-only snapsh
 
 For routing, mounts, vault behavior, and managed container details, see [src/content/docs/sandbox.mdx](src/content/docs/sandbox.mdx).
 
-## Personal computer linking (experimental, off by default)
+## Conversation continuity
 
-For a trusted private deployment with both Slack and Telegram on the **same Mikan host**, add `"personalComputers": true` at the top level of the existing global `settings.json` in the state directory and restart. Omit the key or set it to `false` to keep the feature off. Conversation settings cannot enable it. No cloud identity provider or extra service is required. Use top-level DMs, not threads, group chats, or Telegram topics. These are plain text messages, not Slack slash commands.
+One platform conversation has one active main session and one managed computer. Threads branch the conversation, not the filesystem. A reply with a verified parent submission can inherit Pi context up to that answer. Otherwise the thread uses its own chat history. Separate DMs, channels and platforms stay separate. Host-authorized mount or access changes may require replacing a container; running processes are not guaranteed to survive replacement.
 
-1. In the DM you want to own the computer, send `!computer link`.
-2. Check that the returned `!computer join …` line identifies your own platform, installation and user. Copy the whole line into your other DM.
-3. Check the other account on the `!computer confirm …` line and send it back to the first DM within five minutes of starting. Never use a code someone else sent you. Both ends can read, modify and execute files on the computer.
-4. Use `!computer status` in either DM. `!computer unlink` cancels pending pairing; on the second endpoint it detaches that endpoint, and on the owner it detaches both. Reconnect from the original owner to reuse the same computer. Unlinking does not wipe files, undo dispatched actions or stop running processes.
+Mikan no longer drops eligible chat history by age or message count. Pi Durable compacts the model context automatically; use `/compact` (`/pi-compact` in Slack) to request a summary. This does not erase the transcript. Existing reset boundaries are honored.
 
-After confirmation, new DM work shares a project directory and running container. Inbound files receive unique names. Each binding gets separate Pi context; old offices, skills, files, transcripts and credentials are not merged. The computer is a shared trust boundary: only pair accounts you control. Do not rely on process survival after replacement. Existing ordinary chat controls are not a remote desktop for the linked environment.
-
-To return to ordinary DMs, unlink **before** disabling the setting. Disabling alone pauses access from linked endpoints rather than routing new work to a different computer. Back up the host state (including the run journal) and workspace together. This feature has been tested with simulated platform transports, not live workspaces.
+If you tested cross-platform computer linking, see [the upgrade notes](src/content/docs/upgrade-2.0.0.md) before updating. Personal service login is unrelated.
 
 ## Chat commands
 
@@ -91,7 +86,6 @@ To return to ordinary DMs, unlink **before** disabling the setting. Disabling al
 | ------------------------------------------------ | --------------------------------------------------------- |
 | `/login` / `/pi-login`                           | Link a personal account in your DM (`/pi-login` in Slack) |
 | `session` / `/session`                           | Open a read-only web view of the current session          |
-| `/new` / `/pi-new`                               | Reset the current session                                 |
 | `/compact` / `/pi-compact`                       | Summarize older messages to free up context               |
 | `/model` / `/pi-model provider/model[:thinking]` | Switch the LLM for the current conversation               |
 | `/pi-auto-reply <on\|off\|jev>`                  | Set mention-free replies for the current Slack channel    |

@@ -22,22 +22,20 @@ mikan uses long polling; no public Telegram webhook is required.
 The adapter handles:
 
 - private, group, and supergroup messages
-- `/login`, `/session`, `/new`, `/stop`, `/model`, and `/admin` — the command menu is registered from `src/adapters/commands/manifest.ts` through `setMyCommands`, so it never drifts from the shared inventory
+- `/login`, `/session`, `/stop`, `/model`, and `/admin` — the command menu is registered from `src/adapters/commands/manifest.ts` through `setMyCommands`, so it never drifts from the shared inventory
 - replies, photos, and documents
 
 Private messages trigger directly. Group messages require an addressed command, mention, or supported reply context. Telegram must first deliver the message to the bot; broader delivery does not bypass the explicit trigger gate.
 
 ## Session rules
 
-Telegram has no Slack-style `thread_ts`. mikan derives scope from the immediate reply relationship:
+Group replies and forum topics are branches of the same chat.
 
-| Scenario                          | Session identity                 |
-| --------------------------------- | -------------------------------- |
-| Private chat                      | chat ID                          |
-| Triggered group top-level message | `<chatId>:<messageId>`           |
-| Reply                             | `<chatId>:<referencedMessageId>` |
-
-Nested replies therefore follow the referenced message IDs rather than a platform-provided durable thread root. Telegram forum-topic `message_thread_id` is not currently a separate documented session dimension.
+| Scenario                        | Session identity           |
+| ------------------------------- | -------------------------- |
+| Private chat or group top level | `chatId`                   |
+| Group reply                     | `chatId:repliedMessageId`  |
+| Forum topic                     | `chatId:message_thread_id` |
 
 ## Replies and attachments
 

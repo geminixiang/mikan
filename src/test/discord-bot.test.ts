@@ -118,7 +118,6 @@ async function startBot(
   workspace: Workspace,
   routing?: {
     connect: ReturnType<typeof receiptProbe>["connect"];
-    observed: (office: string, key: string) => void;
   },
   journalDelivery = false,
 ): Promise<StartedDiscordBot> {
@@ -129,12 +128,7 @@ async function startBot(
     claimInteraction: replay.claimInteraction,
     installIntake: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordIntake,
     connectLive: routing?.connect,
-    connectPublic: journalDelivery
-      ? replay.connectPublic
-      : publicTo(
-          handler,
-          routing ? { root: workspace.root, observed: routing.observed } : undefined,
-        ),
+    connectPublic: journalDelivery ? replay.connectPublic : publicTo(handler),
     token: "TEST_TOKEN",
     installOffice: publicOfficeSnapshots(workspace, installSessionStorage).installDiscordOffice,
     client,
@@ -922,12 +916,10 @@ describe("DiscordMessagingBot message routing", () => {
     ["login", "github"],
     ["login", "forget github"],
     ["admin", ""],
-    ["new", ""],
   ])("Discord personal slash %s %s reaches personal admission", async (name, arg) => {
     const handler = makeHandler();
     const deliveries: string[] = [];
     const { client, bot } = await startBot(handler, workspace, {
-      observed: vi.fn(),
       connect: (s) =>
         s.install(async (h) => {
           deliveries.push(s.delivery(h)!.text);
@@ -962,7 +954,6 @@ describe("DiscordMessagingBot message routing", () => {
     const handler = makeHandler();
     const deliveries: string[] = [];
     const { client, bot } = await startBot(handler, workspace, {
-      observed: vi.fn(),
       connect: (s) =>
         s.install(async (h) => {
           deliveries.push(s.delivery(h)!.text);
@@ -1004,10 +995,8 @@ describe("DiscordMessagingBot message routing", () => {
     async (state) => {
       const handler = makeHandler();
       const probe = receiptProbe(workingDir);
-      const observed = vi.fn();
       const { bot, client } = await startBot(handler, workspace, {
         connect: probe.connect,
-        observed,
       });
       const interaction = new FakeCommandInteraction({
         id: "I1",
@@ -1028,17 +1017,15 @@ describe("DiscordMessagingBot message routing", () => {
       );
       expect(interaction.followUp).not.toHaveBeenCalled();
       expect(probe.commits).toHaveLength(0);
-      expect(observed).not.toHaveBeenCalled();
       expect(handler.handleEvent).not.toHaveBeenCalled();
     },
   );
 
-  test("/new slash command resets the resolved session and acknowledges", async () => {
+  test("retired DM /new interaction is ignored", async () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
     const { bot, client } = await startBot(handler, workspace, {
       connect: probe.connect,
-      observed: vi.fn(),
     });
     const interaction = new FakeCommandInteraction({
       id: "I3",
@@ -1050,21 +1037,17 @@ describe("DiscordMessagingBot message routing", () => {
 
     Reflect.set(client.channels, "fetch", async () => ({ ...dmChannel, id: "DM1" }));
     client.deliverInteraction(interaction);
-    await vi.waitFor(() => expect(probe.commits).toHaveLength(1));
     await bot.stop();
-
-    expect(probe.commits).toHaveLength(1);
+    expect(probe.commits).toHaveLength(0);
     expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(interaction.reply).not.toHaveBeenCalled();
   });
 
-  test("/new slash command in a guild enters its verified public occurrence", async () => {
+  test("retired guild /new interaction is ignored", async () => {
     const handler = makeHandler();
     const probe = receiptProbe(workingDir);
-    const observed = vi.fn();
     const { bot, client } = await startBot(handler, workspace, {
       connect: probe.connect,
-      observed,
     });
 
     client.deliverInteraction(
@@ -1078,7 +1061,6 @@ describe("DiscordMessagingBot message routing", () => {
     );
     await bot.stop();
 
-    expect(observed).toHaveBeenCalledWith("C1", "C1");
     expect(probe.commits).toHaveLength(0);
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
@@ -1148,7 +1130,6 @@ describe("DiscordMessagingBot verified intake", () => {
     const probe = receiptProbe(workingDir, true);
     const { bot, client } = await startBot(makeHandler(), workspace, {
       connect: probe.connect,
-      observed: () => {},
     });
     const send = vi.fn().mockResolvedValue({ id: "confirmed", channelId: "DM1" });
     Reflect.set(client.channels, "fetch", async () => ({

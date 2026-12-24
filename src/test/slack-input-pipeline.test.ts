@@ -358,12 +358,18 @@ function observePersonalSlash() {
     });
   return { deliveries, connect };
 }
+test("retired DM slash command never reaches personal or public dispatch", async () => {
+  const p = observePersonalSlash();
+  const { socket, handler } = await boot(makeHandler(), p.connect);
+  await socket.deliver("slash_commands", personalSlash("/pi-new", "", "1")).done;
+  expect(p.deliveries).toEqual([]);
+  expect(handler.handleEvent).not.toHaveBeenCalled();
+});
 test.each([
   ["/pi-login", "", "/login"],
   ["/pi-login", "github", "/login github"],
   ["/pi-login", "forget github", "/login forget github"],
   ["/pi-admin", "", "/admin"],
-  ["/pi-new", "", "/new"],
 ])(
   "verified DM slash %s %s reaches personal admission, not public dispatch",
   async (command, args, expected) => {

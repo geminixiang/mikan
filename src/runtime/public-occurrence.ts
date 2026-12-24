@@ -1,3 +1,4 @@
+import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { sharedReplyPeer } from "./file-outbox.js";
 import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-error.js";
@@ -20,12 +21,11 @@ interface Instruction {
   registered(provider: string, model: string): boolean;
   refresh(): boolean;
 }
-type ConnectResetOffice = (
+type ConnectPublicOffice = (
   lookup: (record: object) =>
     | {
         office: { platform: PlatformName; conversationId: string };
         kind: "direct" | "shared";
-        resetKey?: string;
         instruction?: Instruction;
         installation?: string;
         threadId?: string;
@@ -47,43 +47,22 @@ export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
     claim: PublicClaim,
-    bindOffice?: ConnectResetOffice,
+    bindOffice?: ConnectPublicOffice,
     failure?: PublicFailure,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
 import { githubPresentation } from "./github-presentation.js";
-interface PublicReset {
+interface PublicOffice {
   instruction?(facts: NonNullable<ReturnType<PublicLookup<unknown>>>): Instruction | undefined;
   bindGithubIssue?: ConversationRuntimeOptions["bindGithubIssue"];
   jobs?: ConversationRuntimeOptions["publicJobs"];
-  connect: ConnectResetOffice;
-  run: (scope: Scope, key: string) => Promise<string>;
+  connect: ConnectPublicOffice;
 }
-interface ResetDelivery {
+interface PublicDelivery {
   actual: unknown;
   facts: NonNullable<ReturnType<PublicLookup<unknown>>>;
   sessionKey: string;
-  reset?: PublicReset;
-}
-async function resetPublicSession({ actual, facts, sessionKey, reset }: ResetDelivery) {
-  if (
-    !reset ||
-    !actual ||
-    typeof actual !== "object" ||
-    facts.kind !== "shared" ||
-    !facts.actor ||
-    !["message", "mention", "command", "private_command", "dm"].includes(facts.type)
-  )
-    return;
-  const registration = Object.freeze({
-    office: createOfficeAddress(facts.platform, facts.conversation),
-    kind: facts.kind,
-    installation: facts.installation,
-    resetKey: sessionKey,
-    sessionKey,
-  });
-  const enter = reset.connect((candidate) => (candidate === actual ? registration : undefined));
-  await facts.responder.respond(await enter(actual, (scope) => reset.run(scope, sessionKey)));
+  officeAccess?: PublicOffice;
 }
 function presentation(
   facts: NonNullable<ReturnType<PublicLookup<unknown>>>,
@@ -167,7 +146,7 @@ const admissions = new WeakMap<Message, PublicAdmission>();
 export function publicAdmission(message: Message) {
   return admissions.get(message);
 }
-interface DispatchAdmission extends ResetDelivery {
+interface DispatchAdmission extends PublicDelivery {
   stagedAttachments: boolean;
   turn: RunSessionOptions;
   dispatch: (turn: RunSessionOptions, file?: FileTarget) => Promise<void | boolean>;
@@ -230,18 +209,18 @@ function slackDelivery(facts: DispatchAdmission["facts"]) {
     : undefined;
 }
 async function dispatchAdmitted(admission: DispatchAdmission) {
-  const { actual, facts, sessionKey, reset, turn, dispatch, requestId, stagedAttachments } =
+  const { actual, facts, sessionKey, officeAccess, turn, dispatch, requestId, stagedAttachments } =
     admission;
   const { address } = turn.context;
   const { kind, type, thread } = facts;
-  if (!reset)
+  if (!officeAccess)
     return type === "session_view" || facts.verifiedSlackFileShare ? undefined : dispatch(turn);
   if (!actual || typeof actual !== "object") return;
   const instruction =
     facts.nativeHumanInput && facts.actor && type !== "session_view"
-      ? reset.instruction?.(facts)
+      ? officeAccess.instruction?.(facts)
       : undefined;
-  const enter = reset.connect((candidate) =>
+  const enter = officeAccess.connect((candidate) =>
     candidate === actual
       ? {
           office: address,
@@ -261,7 +240,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
         projection: scope.workspaceProjection(),
         githubIssue:
           address.platform === "github" && kind === "shared" && type !== "session_view"
-            ? reset.bindGithubIssue?.(scope.officeView().address.conversationId, () => live)
+            ? officeAccess.bindGithubIssue?.(scope.officeView().address.conversationId, () => live)
             : undefined,
         blockKit:
           address.platform === "slack" && type !== "session_view"
@@ -270,7 +249,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
       };
       const jobs =
         kind === "shared" && type !== "session_view"
-          ? reset.jobs?.({
+          ? officeAccess.jobs?.({
               address,
               sessionKey,
               thread,
@@ -376,7 +355,7 @@ export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
   dispatch: DispatchAdmission["dispatch"],
   claim: PublicClaim,
-  reset?: PublicReset,
+  officeAccess?: PublicOffice,
   { githubCapabilities, failure }: PublicRunDelivery = {},
 ) {
   return (actual: H) => {
@@ -387,6 +366,7 @@ export function bindPublicRun<H>(
       used = true;
       const { platform, conversation, thread, kind, occurrence, type, actor } = facts;
       const { actorName, text, bot, responder } = facts;
+      if (!facts.verifiedSlackFileShare && isRetiredNewCommand(text)) return;
       const deliveryId = JSON.stringify([
         platform,
         facts.installation,
@@ -397,9 +377,10 @@ export function bindPublicRun<H>(
       const sessionKey = resolveChatSessionKey({
         conversationId: conversation,
         conversationKind: kind,
-        messageId: occurrence,
-        threadTs: thread ?? facts.parentMessageId,
-        persistentTopLevel: type === "session_view" || platform !== "telegram",
+        threadTs:
+          facts.telegramTopic !== undefined && platform === "telegram"
+            ? `topic-${facts.telegramTopic}`
+            : (thread ?? facts.parentMessageId),
         scopeDirectThreads: type === "session_view" || platform === "slack",
       });
       const requestId =
@@ -411,8 +392,6 @@ export function bindPublicRun<H>(
       const { files, staging } = batch;
       let accepted = false;
       try {
-        if (!facts.verifiedSlackFileShare && text.trim() === "/new")
-          return resetPublicSession({ actual, facts, sessionKey, reset });
         const attachments = files.map(({ name, workspaceFile }) => ({
           name,
           workspaceFile,
@@ -447,7 +426,7 @@ export function bindPublicRun<H>(
             actual,
             facts,
             sessionKey,
-            reset,
+            officeAccess,
             requestId,
             dispatch,
             turn: {

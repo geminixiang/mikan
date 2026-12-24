@@ -365,7 +365,6 @@ test.each([undefined, "100.1"])(
     const updates = vi.spyOn(web.chat, "update");
     const sessionLink = vi.spyOn(services.sessionViewTokenStore, "create");
     const adminLink = vi.spyOn(services.adminTokenStore, "create");
-    const reset = vi.spyOn(SessionStore, "bindReset");
     const stop = vi.spyOn(run, "handleStop");
     try {
       await startAfterEpoch(listener);
@@ -394,6 +393,7 @@ test.each([undefined, "100.1"])(
         { user_team: "T2" },
         { text: "<@BOT> /admin" },
         { text: "<@BOT> /new" },
+        { text: "<@BOT> /pi-new" },
         { text: "<@BOT> /login github" },
         { text: "<@BOT> stop" },
       ])
@@ -405,11 +405,10 @@ test.each([undefined, "100.1"])(
       expect(ephemeral).not.toHaveBeenCalled();
       expect(sessionLink).not.toHaveBeenCalled();
       expect(adminLink).not.toHaveBeenCalled();
-      expect(reset).not.toHaveBeenCalled();
       expect(stop).not.toHaveBeenCalled();
       expect(privateReceipt).not.toHaveBeenCalled();
       expect(JSON.stringify([...posts.mock.calls, ...updates.mock.calls])).not.toMatch(
-        /button|\/login|\/admin|token=|reset|\[Slack action\]/i,
+        /button|\/login|\/admin|\/(?:pi-)?new|token=|reset|\[Slack action\]/i,
       );
       expect(ranMessages).toHaveLength(1);
       const [message] = ranMessages;

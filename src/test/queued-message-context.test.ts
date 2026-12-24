@@ -94,8 +94,6 @@ function writeLog(entries: object[]): void {
 function newManager(): ChatHistorySync {
   return new ChatHistorySync({
     isCommandText,
-    recentDays: 7,
-    maxTopLevelMessages: 20,
     now: () => new Date("2026-05-01T00:00:13.000Z"),
   });
 }

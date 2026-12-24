@@ -71,12 +71,6 @@ Slack auto-reply 可通过 `/pi-auto-reply on|off|jev` 修改，并以 `slack.au
 
 已退役的门禁策略设置（`sandbox.workspace.doorPolicy`、`layout`、`visibility`，以及旧版 `sandbox.image.workspaceMount`）如果存在会被忽略，也不会改变投影。没有任何设置能让一个办公室访问另一个 private 办公室。
 
-### 个人电脑预览
-
-`personalComputers` 是 `~/.mikan/settings.json` 的全局布尔字段，默认关闭。仅在同时运行 Slack 和 Telegram 的可信主机上设为 `true` 并重启。环境变量和单个会话都不能覆盖此设置。
-
-在普通私信中发送 `!computer` 查看说明。只关联自己的账号，双方需在同一个五分钟时限内确认。会话历史分开，但双方都可以读写和执行同一台电脑的文件。停用前先从发起方私信发送 `!computer unlink`，再关闭设置并重启；否则已关联的入口会暂停，不会自动切回旧工作区。
-
 ## Jev
 
 Jev 是 auto-reply 的 `jev` 模式以及 `jev` 工具使用的判断模型。mikan 会使用下列 pi-ai 内置 Jev model 中，第一个 provider 有 key 的：`openrouter/~typesafe/jev-latest`（`OPENROUTER_API_KEY`）、`typesafe/jev-latest`（`TYPESAFE_API_KEY`）、`vercel-ai-gateway/typesafe-ai/jev`、`cloudflare-workers-ai/typesafe/jev`、`opencode/jev-1.13`。都没有时，这些功能回到没有 Jev 时的行为。

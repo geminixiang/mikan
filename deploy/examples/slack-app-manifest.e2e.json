@@ -30,11 +30,6 @@
         "should_escape": false
       },
       {
-        "command": "/pi-new",
-        "description": "new",
-        "should_escape": false
-      },
-      {
         "command": "/pi-compact",
         "description": "summarize older messages to free up context",
         "should_escape": false

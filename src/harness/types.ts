@@ -11,7 +11,6 @@ import type {
 import type { ConversationResponder, MessagingInfo } from "../runtime/types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
 interface WorkspaceProjection {
-  personalWorkspace?: string;
   readableConversationIds: readonly string[];
   promptSources: { globalKnowledgeReadOnly?: boolean; personalGitRestrictedBySnapshots?: boolean };
 }
@@ -380,7 +379,6 @@ export interface PiAgentWrapper {
 }
 
 export interface CreateRunnerOptions {
-  personalContext?: string;
   sessionKey: string;
   office: Office;
   trustModel: PlatformTrustModel;

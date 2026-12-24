@@ -84,7 +84,6 @@ Token 以 `xoxb-` 开头。
 示例 manifest 包含常用控制 slash commands：
 
 - `/pi-login` → 在私信中查看服务，用 `/pi-login <service>` 连接，或用 `/pi-login forget <service>` 断开。在频道里，只有你能看到使用私信的提示。
-- `/pi-new` → 开始新的 DM 会话
 - `/pi-compact` → 总结较早的消息以腾出上下文
 - `/pi-session` → 会话查看器
 - `/pi-model` → 切换此对话的 LLM（`provider/model[:thinking]`，例如 `anthropic/claude-sonnet-4-6:off`）

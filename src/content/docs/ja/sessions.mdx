@@ -3,7 +3,7 @@ title: セッション
 description: mikan がプラットフォームのチャット履歴と agent harness の構造化セッションをどのように分離するか。
 ---
 
-import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
+import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 <CardGrid>
   <Card title="プラットフォームのチャット履歴" icon="open-book">
@@ -11,12 +11,10 @@ import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
     bootstrap に使います。
   </Card>
   <Card title="Harness 構造化 context" icon="rocket">
-    host 専用の session files は tool results と agent turn を保存し、mikan の agent harness
-    が作業を継続できるようにします。
+    ホスト側の `sessions.db` にエージェントの応答とツールの実行結果を保存します。
   </Card>
   <Card title="固定 scope" icon="lock">
-    Thread、reply chain、shared channel は固定 session files
-    にマップされ、別の会話が混ざらないようにします。
+    プラットフォームと会話 ID の組ごとに会話は 1 つで、アクティブなメインセッションも 1 つです。
   </Card>
 </CardGrid>
 
@@ -24,20 +22,20 @@ import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 session key は `conversationId` 単体か、scoped session の場合は `conversationId:suffix` です。suffix は、そのプラットフォームが thread や reply の対象を識別するために使う値です。
 
-| プラットフォーム | `sessionKey` ルール                                                                                                 | 備考                                                                                      |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Slack            | top-level と DM: `channelId`; thread（DM 内も含む）: `channelId:threadTs`                                           | thread sessions は直近のチャット履歴から bootstrap される固定ファイルです                 |
-| Discord          | DM と shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId` | guild thread は parent channel と thread 自身の id の組で指し示されます                   |
-| Telegram         | private chat: `chatId`; shared top-level: `chatId:messageId`; shared reply: `chatId:repliedMessageId`               | ネイティブ thread model はないため、返信先のメッセージが scope になります                 |
-| GitHub           | `GH_<owner>_<repo>_<number>`                                                                                        | 1 つの issue または pull request が 1 つのフラットな session。inline review thread も含む |
+| プラットフォーム | `sessionKey` ルール                                                                                                                               | 備考                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Slack            | top-level と DM: `channelId`; thread（DM 内も含む）: `channelId:threadTs`                                                                         | DM 内のスレッドにも専用のセッションがあります。                                           |
+| Discord          | DM と shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId`                               | guild thread は parent channel と thread 自身の id の組で指し示されます                   |
+| Telegram         | 個人チャットまたはグループのトップレベル: `chatId`; グループでの返信: `chatId:repliedMessageId`; フォーラムのトピック: `chatId:message_thread_id` | グループでの返信とフォーラムのトピックは同じチャット内の分岐です。                        |
+| GitHub           | `GH_<owner>_<repo>_<number>`                                                                                                                      | 1 つの issue または pull request が 1 つのフラットな session。inline review thread も含む |
 
 ## Session key と office
 
-session key は生のプラットフォーム値のままです。`src/sessions/session-key.ts` の文法が office key を目にすることはありません。runtime state は、その conversation の office と session key の組で指し示されるため、生の conversation id を共有する 2 つのプラットフォームが互いの runner、queue、stop state を選ぶことは決してありません。ストレージの path は office に従い、session ファイルは sandbox から見えない `~/.mikan/conversations/<officeKey>/sessions/` 配下に置かれます。
+session key は生のプラットフォーム値のままです。`src/sessions/session-key.ts` の文法が office key を目にすることはありません。runtime state は、その conversation の office と session key の組で指し示されるため、生の conversation id を共有する 2 つのプラットフォームが互いの runner、queue、stop state を選ぶことは決してありません。
 
 ## セッション識別子の安全性
 
-session key は常にちょうど 1 つの会話に属します。プラットフォームアダプターは scoped key を提供できますが、会話の intake と runtime は、その会話 prefix が受信中の会話と異なる key を拒否します。会話の識別子と scoped suffix は、session storage に影響を与える前に、path separators、制御文字、特殊な `.` / `..` セグメントも拒否します。Thread session files は既存の名前と永続化の挙動を保持します。加えて sessions module は、symlink の session target を拒否し、導出された paths がその office の sessions ディレクトリ内に留まることを保証します。session header に記録された path は開かれず、親 session は session id で探します。
+session key は常にちょうど 1 つの会話に属します。プラットフォームアダプターは scoped key を提供できますが、会話の intake と runtime は、その会話 prefix が受信中の会話と異なる key を拒否します。会話の識別子と scoped suffix は、session storage に影響を与える前に、path separators、制御文字、特殊な `.` / `..` セグメントも拒否します。
 
 ## ファイル
 
@@ -54,9 +52,9 @@ session key は常にちょうど 1 つの会話に属します。プラット�
 
 ## Session の始まり方
 
-各 office はすべての session を 1 つの pi-durable SQLite storage に保存します。top-level session と、thread または reply の範囲ごとに 1 つの session です。
+メインセッションと各スレッドは同じ office、コンテナ、ファイルを使います。異なるプラットフォームのアカウントを連携して office を共有することはできません。個人用サービスへの接続には引き続き `/login` を使えます。
 
-Thread は、それを生んだものから始まります。各 run は自分を開始したメッセージを記録し、log は run の回答とともにそのメッセージと実行した session を記録します。ある run の回答の下、またはその run を開始したメッセージの下に開かれた thread は、その run を fork します。その session の run 終了時点までの context（tool call とその出力を含む）を持って始まるので、agent はコマンドを再実行せずに出力を答えられます。それ以外の thread は、起点のメッセージと自分の返信だけで始まります。この動作より前からある thread は、元の context を保ちます。
+スレッドの起点が mikan の返信だと検証できた場合のみ、Pi Durable はその返信の時点で親セッションを分岐します。それまでのツール呼び出しや結果を含む文脈を引き継ぎますが、それ以降のやり取りは含みません。実行のきっかけとなった投稿など、その他の投稿から始まるスレッドには、起点の投稿と返信のチャット履歴だけを使います。
 
 Session 自身の回答がその記憶です。チャット同期は、他の人や他の bot のメッセージ、mikan の通知を、発言者を明示したチャット行として追加します。別の session の run が投稿した回答は、その session に任せます。より古い履歴は `log.jsonl` で検索でき、agent は `history` tool で同じ conversation のすべての session とチャットログを、tool call とその出力を含めて検索できます。
 
@@ -64,13 +62,8 @@ Session 自身の回答がその記憶です。チャット同期は、他の人
 
 `mikan migrate` は 0.5.3 の session file を office の `sessions.db` に取り込み、元の `sessions/` ディレクトリを `sessions-v3/` に移します。詳しくは [State マイグレーション](/ja/deployment/#state-マイグレーション) を参照してください。
 
-## Clean session とメモリ
+## コンパクションとメモリ
 
-Top-level session は長期間使い続けられ、Pi の自動 compaction が model context を上限内に保ちます。`/new` は直ちに session をリセットします。model は空の context から始まり、以前のエントリは storage に残って `history` tool と session view から読めます。前の会話の要約や memory 処理の待機は行いません。既存の conversation `MEMORY.md` は独立して利用できます。
+Pi はモデルの上限に合わせて古い文脈を自動で要約します。セッションはリセットされず、経過時間やメッセージ数でも切り替わりません。
 
 conversation `MEMORY.md`（**Memory anchor**）は、ユーザーが継続的なルールを示したり覚えるよう頼んだりしたときに、run 中に agent が書き込みます。以前の session で起きたことは session storage に残り、`history` ツールで検索できます。スケジュールによる書き換えや整理はありません。これは簡潔で修正可能な案内情報であり、最終的な真実ではありません。より新しい conversation evidence が優先されます。変更可能な外部状態は、その回答の実行中に Live source または現在の API から確認する必要があります。利用できない場合、mikan は memory を現在の真実として扱わず、確認できないことを伝えます。
-
-<Aside type="tip" title="監査可能な記録を保持">
-  Private chat で `new` / `/new` を使うと直ちに新しく始められます。手動で削除しない限り、以前の
-  session files は確認用にディスク上へ残ります。
-</Aside>

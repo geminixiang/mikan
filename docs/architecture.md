@@ -22,6 +22,12 @@ OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
 3. The runtime sends output back to the original conversation or thread. Jobs
    and schedules resume from stored work rather than from the latest sender.
 
+## Conversation lifetime
+
+One office owns a main Pi conversation and one managed computer. A thread uses the same workspace and branches context at a registered, confirmed reply. An unverified root only imports the thread’s own chat. This is a context boundary, not filesystem isolation. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.
+
+`ChatHistorySync` only selects eligible messages, deduplicates, respects pre-existing reset markers and excludes the triggering message and later queued events. Pi Durable owns compaction. This replaces the age and message-count window in ADR 0035 without changing platform history acquisition limits.
+
 ## Isolation boundaries
 
 - A verified one-to-one DM has its own office. Channels are shared offices and

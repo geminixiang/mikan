@@ -1,10 +1,7 @@
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
-import { listenSlackReceipts } from "../../adapters/slack/live-receipts.js";
-import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
 import { connectPublicListener } from "../../adapters/public-occurrence.js";
 import type { PublicConnection } from "../../adapters/types.js";
-import { createIdentity } from "../../identity/index.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 import { storedOfficeRecords } from "../../office/scope.js";
 import { installSessionStorage } from "../../sessions/session-store.js";
@@ -18,7 +15,7 @@ import type {
   ConversationResponder,
 } from "../../runtime/types.js";
 
-export async function admittedResetRuntime(
+export async function admittedConversationRuntime(
   options: ConversationRuntimeOptions & {
     workspace: ReturnType<typeof import("../workspace-fixture.js").createWorkspace>;
   },
@@ -28,60 +25,17 @@ export async function admittedResetRuntime(
   const root = options.workspace.stateDir;
   const office = storedOfficeRecords(root, installSessionStorage, options.workspace);
   const journal = startTurnJournal(
-    join(root, "reset-journal.sqlite"),
+    join(root, "conversation-journal.sqlite"),
     office,
     undefined,
     undefined,
     { publicFileReceipt: (message) => publicFileReceipt(runtime, message) },
   );
   onTestFinished(() => journal.close());
-  let receive!: (event: SlackSocketEventArgs) => unknown;
-  const source = await listenSlackReceipts({
-    socket: {
-      on: (_, fn) => {
-        receive = fn;
-      },
-    },
-
-    web: {
-      auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
-      users: {
-        info: async () => ({
-          ok: true,
-          user: { id: "peer", team_id: "acme", is_bot: false, is_app_user: false },
-        }),
-      },
-      conversations: {
-        info: async ({ channel }: { channel: string }) => ({
-          ok: true,
-          channel: { id: channel, is_im: true, user: "peer" },
-        }),
-      },
-      chat: {
-        postMessage: async (message) => {
-          await bot.postMessage(message.channel, "text" in message ? (message.text ?? "") : "");
-          return { ok: true };
-        },
-      },
-    },
-  });
-  const identity = createIdentity({
-    evidence: source.evidence,
-    hostRecords: journal.facts,
-    clock: Date.now,
-  });
-  let commit!: () => Promise<void>;
   let connect!: PublicConnection;
   const runtime: ReturnType<typeof createConversationRuntime> = createConversationRuntime(
     { ...options, attachBytes: journal.attachBytes },
-    {
-      ...identity,
-      source,
-      journal,
-      queue(fn) {
-        commit = fn;
-      },
-    },
+    undefined,
     (install) => {
       connect = (listener) => install(listener.lookup, journal.claimPublic, office);
     },
@@ -91,7 +45,7 @@ export async function admittedResetRuntime(
   function channelCommit(
     conversation = "C123",
     thread?: string,
-    text = "/new",
+    text = "hello",
     type: "message" | "session_view" = "message",
   ) {
     const id = `2000.${++sequence}`;
@@ -115,26 +69,5 @@ export async function admittedResetRuntime(
       bot,
     });
   }
-  return {
-    runtime,
-    channelCommit,
-    async dmReset(conversation = "C123") {
-      await receive({
-        body: { team_id: "acme" },
-        event: {
-          type: "message",
-          channel_type: "im",
-          channel: conversation,
-          user: "peer",
-          ts: `1000.${++sequence}`,
-          text: "/new",
-        },
-        ack: async () => {},
-      });
-      await commit();
-    },
-    async channelReset(conversation = "C123") {
-      await channelCommit(conversation)();
-    },
-  };
+  return { runtime, channelCommit };
 }

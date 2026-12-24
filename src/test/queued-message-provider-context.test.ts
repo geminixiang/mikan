@@ -421,7 +421,6 @@ test("a personal reminder whose text is /new is sent to the model, not reset", a
       ...runtimeServices(stateDir),
       models,
       personalTools: admittedWorkTools(journal, personalToolInvocations()),
-      retireEngine: journal.retireEngine,
       runnerFactory: localRunnerFactory(workspace, models),
     },
     (install) => {
@@ -552,7 +551,6 @@ for (const platform of ["slack", "telegram"] as const) {
             ...runtimeServices(stateDir),
             models,
             personalTools: admittedWorkTools(journal, personalToolInvocations(), openJobs),
-            retireEngine: journal.retireEngine,
             runnerFactory,
           },
           (install) => {

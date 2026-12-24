@@ -909,30 +909,18 @@ interface RegisteredFork {
 const sessionFiles = new AsyncLocalStorage<{
   forkPoint?: () => RegisteredFork | undefined;
   handle: BoundSessionStorage;
-  existing: (
-    resetKey?: string,
-    key?: string,
-    work?: string,
-    initialize?: true,
-  ) => string | undefined;
-  resetClaimed: boolean;
+  existing: (key?: string, work?: string, initialize?: true) => string | undefined;
 }>();
 export function installSessionStorage<T>(
   handle: BoundSessionStorage,
-  existing: (
-    resetKey?: string,
-    key?: string,
-    work?: string,
-    initialize?: true,
-  ) => string | undefined,
+  existing: (key?: string, work?: string, initialize?: true) => string | undefined,
   execute: () => T,
   forkPoint?: () => RegisteredFork | undefined,
 ): T {
-  return sessionFiles.run({ handle, existing, resetClaimed: false, forkPoint }, execute);
+  return sessionFiles.run({ handle, existing, forkPoint }, execute);
 }
 function sessionDatabase(
   handle: BoundSessionStorage,
-  resetKey?: string,
   key?: string,
   work?: string,
   initialize?: true,
@@ -940,7 +928,7 @@ function sessionDatabase(
   const active = sessionFiles.getStore();
   if (!active || active.handle !== handle)
     throw new Error("Session storage is outside the admitted work");
-  return active.existing(resetKey, key, work, initialize);
+  return active.existing(key, work, initialize);
 }
 
 interface TranscriptPin {
@@ -1022,7 +1010,7 @@ export function interruptedTranscripts(lookup: (ref: object) => Office | undefin
           pin,
           resumed: () => resumedTranscripts.has(facts),
           current: async (handle: BoundSessionStorage) => {
-            const path = sessionDatabase(handle, undefined, sessionKey);
+            const path = sessionDatabase(handle, sessionKey);
             if (!path || path !== office.sessionsPath) return false;
             const active = await OfficeStorage.acquire(path, true);
             try {
@@ -1092,7 +1080,7 @@ export class SessionStore implements SessionInspection {
     if (!key || !point) throw new Error("Missing admitted fork");
     const { parentInstance, entryId } = point;
     function current() {
-      const path = sessionDatabase(handle, undefined, key);
+      const path = sessionDatabase(handle, key);
       const registered = sessionFiles.getStore()?.forkPoint?.();
       if (
         !registered ||
@@ -1192,7 +1180,7 @@ export class SessionStore implements SessionInspection {
 
   static async receiptSubmission(handle: BoundSessionStorage, key: string, request: string) {
     if (!key || !request) throw new Error("Missing Slack submission binding");
-    const path = sessionDatabase(handle, undefined, key);
+    const path = sessionDatabase(handle, key);
     if (!path) return undefined;
     const storage = await OfficeStorage.acquire(path, true);
     try {
@@ -1203,7 +1191,7 @@ export class SessionStore implements SessionInspection {
             admitted: await admitted(storage, row.conversationId as ConversationId, request),
           }
         : undefined;
-      sessionDatabase(handle, undefined, key);
+      sessionDatabase(handle, key);
       return result;
     } finally {
       await storage.release();
@@ -1211,12 +1199,12 @@ export class SessionStore implements SessionInspection {
   }
   static async historyExists(handle: BoundSessionStorage, key: string) {
     if (!key) throw new Error("Missing admitted session");
-    const path = sessionDatabase(handle, undefined, key);
+    const path = sessionDatabase(handle, key);
     if (!path) return false;
     const storage = await OfficeStorage.acquire(path, true);
     try {
       const index = await storage.index();
-      sessionDatabase(handle, undefined, key);
+      sessionDatabase(handle, key);
       return index[key] !== undefined;
     } finally {
       await storage.release();
@@ -1227,50 +1215,21 @@ export class SessionStore implements SessionInspection {
     key: string,
     entries: readonly ImportedSessionEntry[],
   ) {
-    const path = sessionDatabase(handle, undefined, key, undefined, true);
+    const path = sessionDatabase(handle, key, undefined, true);
     if (!path) throw new Error("Missing history bootstrap admission");
     let created = false;
     const session = await SessionStore.openOrCreate(path, key, (storage) => {
-      sessionDatabase(handle, undefined, key, undefined, true);
+      sessionDatabase(handle, key, undefined, true);
       created = true;
       return createSession(storage, key);
     });
     try {
-      sessionDatabase(handle, undefined, key);
+      sessionDatabase(handle, key);
       if (created) await session.appendEntries(entries);
     } finally {
       await session.close();
     }
   }
-  static bindReset(
-    handle: BoundSessionStorage,
-    key: string,
-    marker: { resetAt: string; lastMessageId?: string } = { resetAt: new Date().toISOString() },
-  ) {
-    if (typeof key !== "string" || !key) throw new Error("Reset requires the admitted session");
-    sessionDatabase(handle, key);
-    const binding = sessionFiles.getStore()!;
-    if (binding.resetClaimed) throw new Error("Reset already claimed");
-    binding.resetClaimed = true;
-    let used = false;
-    return async () => {
-      if (used) throw new Error("Reset already used");
-      used = true;
-      const path = sessionDatabase(handle, key);
-      if (!path) throw new Error("Missing reset admission");
-      const session = await SessionStore.openOrCreate(path, key, (storage) =>
-        createSession(storage, key),
-      );
-      try {
-        sessionDatabase(handle, key);
-        await session.reset();
-        await session.appendCustomEntry("mikan.chat_sync", marker);
-      } finally {
-        await session.close();
-      }
-    };
-  }
-
   static async whileCheckingInterruption(handle: BoundSessionStorage, run: () => Promise<void>) {
     const path = sessionDatabase(handle);
     if (!path) return;
@@ -1284,11 +1243,11 @@ export class SessionStore implements SessionInspection {
   }
 
   static async settledAnswer(handle: BoundSessionStorage, key: string, work: string) {
-    const path = sessionDatabase(handle, undefined, key, work);
+    const path = sessionDatabase(handle, key, work);
     if (!path) return undefined;
     const storage = await OfficeStorage.acquire(path, true);
     try {
-      sessionDatabase(handle, undefined, key, work);
+      sessionDatabase(handle, key, work);
       const pin = await storage.harness.commit(async (tx) => {
         const record = (await tx.doc(SessionIndexDoc)).sessions[key];
         if (!record) return undefined;
@@ -1301,7 +1260,7 @@ export class SessionStore implements SessionInspection {
           entryId: `${record.id}:${submitted.answer}`,
         };
       }, context);
-      sessionDatabase(handle, undefined, key, work);
+      sessionDatabase(handle, key, work);
       return pin;
     } finally {
       await storage.release();
@@ -1314,7 +1273,7 @@ export class SessionStore implements SessionInspection {
     interruptedWork?: string,
   ) {
     if (!key) throw new Error("Missing session key");
-    const path = sessionDatabase(handle, undefined, key, interruptedWork);
+    const path = sessionDatabase(handle, key, interruptedWork);
     if (!path) return undefined;
     const storage = await OfficeStorage.acquire(path, true);
     try {
@@ -1339,7 +1298,7 @@ export class SessionStore implements SessionInspection {
 
   static async admittedViewer(handle: BoundSessionStorage, key: string) {
     const engine = await SessionStore.engineRegistration(handle, key);
-    const path = sessionDatabase(handle, undefined, key);
+    const path = sessionDatabase(handle, key);
     return engine && path ? viewerOrigin(path, key, engine.instance) : undefined;
   }
   async captureSessionViewer() {

@@ -14,11 +14,10 @@ import { MikanModels } from "../harness/models.js";
 import { AdminCommandHandler } from "../adapters/commands/admin.js";
 import { AutoReplyCommandHandler } from "../adapters/commands/auto-reply.js";
 import { conversationSettingsPath, slackConversationAutoReplyMode } from "../settings/index.js";
-import { dispatchCommand } from "../adapters/commands/registry.js";
+import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
 import { COMMAND_MANIFEST } from "../adapters/commands/manifest.js";
 import { LoginCommandHandler } from "../adapters/commands/login.js";
 import { ModelCommandHandler } from "../adapters/commands/model.js";
-import { NewCommandHandler } from "../adapters/commands/new.js";
 import { SessionViewCommandHandler } from "../adapters/commands/session-view.js";
 import { DesktopCommandHandler } from "../adapters/commands/desktop.js";
 import { OfficeDesktop } from "../sandbox/desktop.js";
@@ -464,37 +463,11 @@ describe("SessionViewCommandHandler", () => {
   });
 });
 
-describe("NewCommandHandler", () => {
-  const handler = new NewCommandHandler();
-
-  test("declines unrelated commands and bare forms", async () => {
-    const ctx = buildContext({ commandText: "hello" });
-    expect(await handler.tryHandle(ctx)).toBe(false);
-
-    const bareCtx = buildContext({ commandText: "new", privateConversation: true });
-    expect(await handler.tryHandle(bareCtx)).toBe(false);
-  });
-
-  test("rejects shared conversations", async () => {
-    const ctx = buildContext({
-      commandText: "/new",
-      privateConversation: false,
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(ctx.responder.responses[0]).toContain("verified conversation occurrence");
-  });
-
-  test("rejects unadmitted private session resets", async () => {
-    const ctx = buildContext({
-      commandText: "/new",
-      privateConversation: true,
-      conversationId: "D123",
-    });
-
-    expect(await handler.tryHandle(ctx)).toBe(true);
-    expect(ctx.responder.responses[0]).toContain("verified conversation occurrence");
-  });
+test.each(["new", "/new", "/pi-new"])("no command handler accepts %s", async (commandText) => {
+  const handlers = defaultCommandHandlers(
+    MikanModels.create({ modelsJsonPath: "/nonexistent/models.json" }),
+  );
+  expect(await dispatchCommand(handlers, buildContext({ commandText }))).toBe(false);
 });
 
 describe("DesktopCommandHandler", () => {

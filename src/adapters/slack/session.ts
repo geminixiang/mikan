@@ -36,9 +36,7 @@ export function resolveSlackSessionKey(channelId: string, threadTs?: string): st
   const sessionKey = resolveChatSessionKey({
     conversationId: channelId,
     conversationKind: slackConversationKind(channelId),
-    messageId: channelId,
     threadTs,
-    persistentTopLevel: true,
     scopeDirectThreads: true,
   });
   return formatSlackSessionKey(parseSlackSessionKey(sessionKey));

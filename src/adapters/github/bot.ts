@@ -371,8 +371,6 @@ export class GithubMessagingBot implements MessagingBot {
     const sessionKey = resolveChatSessionKey({
       conversationId,
       conversationKind: "shared",
-      messageId: item.ts,
-      persistentTopLevel: true,
     });
 
     const identity = this.#identity;

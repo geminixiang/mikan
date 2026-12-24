@@ -44,9 +44,6 @@ export function publicOccurrenceFixture(
         snapshots
           ? {
               connect: snapshots.officeRecords,
-              run: async () => {
-                throw new Error("Unexpected reset");
-              },
             }
           : undefined,
         { githubCapabilities: new Set(["triage"] as const) },

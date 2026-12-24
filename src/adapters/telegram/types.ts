@@ -44,7 +44,6 @@ export interface TelegramClient {
 }
 
 export interface TelegramMessagingBotOptions {
-  linkedComputer?: (installation: string, channel: string) => boolean;
   installIntake?: InstallNativeChat;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
   connectPublic?: PublicConnection;

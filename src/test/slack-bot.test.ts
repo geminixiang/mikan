@@ -125,7 +125,6 @@ import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 interface SlackHarnessOptions {
   connectLive?: SlackMessagingBotOptions["connectLive"];
   connectPublic?: SlackMessagingBotOptions["connectPublic"];
-  reset?: (office: string, key: string) => void;
   installVisibility?: ReturnType<typeof publicOfficeSnapshots>["installSlack"];
   installReplyHistory?: SlackMessagingBotOptions["installReplyHistory"];
   ims?: SlackConversation[];
@@ -171,14 +170,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
     installReplyHistory: options.installReplyHistory,
     connectLive: options.connectLive,
     installPublicVisibility: options.installVisibility,
-    connectPublic:
-      options.connectPublic ??
-      publicTo(
-        options.handler,
-        options.reset
-          ? { root: options.workspace.root, workspace: options.workspace, observed: options.reset }
-          : undefined,
-      ),
+    connectPublic: options.connectPublic ?? publicTo(options.handler),
     appToken: "xapp-test",
     botToken: "xoxb-test",
     receiptJournal: slackReceiptJournal(options.workspace.stateDir),
@@ -536,20 +528,17 @@ describe("SlackMessagingBot slash commands", () => {
 
   const alice: SlackMember = { id: "U123", name: "alice", real_name: "Alice" };
 
-  test("channel /pi-new invokes the admitted public reset once", async () => {
-    const reset = vi.fn();
+  test("channel /pi-new is ignored", async () => {
     const handler = makeHandler();
     const { socket } = await startSlackHarness({
       handler,
       workspace,
-      reset,
       channels: [{ id: "C123", name: "general", is_member: true }],
     });
     await socket.deliver("slash_commands", {
       body: { command: "/pi-new", channel_id: "C123", user_id: "U123" },
       ack: makeAck(),
     });
-    expect(reset.mock.calls).toEqual([["C123", "C123"]]);
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
   test("/pi-login in a shared channel is refused without opening a DM", async () => {

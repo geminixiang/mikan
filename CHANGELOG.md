@@ -21,9 +21,12 @@ change in a minor release.
 
 ### Security
 
-- Recheck the original personal computer binding before sending queued DM text, multipart continuations and attachments. Relinking the same person no longer authorizes pending results from an old binding.
+- The unreleased cross-platform linking preview has been retired. Active links require unlinking on the previous build before upgrade. Old linked work is not resumed or delivered into an ordinary office.
 
 ### Changed
+
+- Keep one main session per conversation, including Telegram group top-level messages. Threads share the office computer and keep their own conversation context.
+- Retire `/new` and `/pi-new`. Pi Durable handles compaction; `/compact` remains available. Initial and incremental imports no longer drop eligible messages after 14 days or 200 messages. Previous reset boundaries still apply.
 
 - Reject the retired `mikan migrate` command instead of starting a daemon in the wrong directory. Use `./migrate` for a literal workspace name.
 

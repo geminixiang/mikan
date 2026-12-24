@@ -1083,6 +1083,26 @@ describe("DockerContainerManager", () => {
     expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u1")]]);
   });
 
+  test("a mount change cannot replace the active conversation computer while retained", async () => {
+    const engine = new FakeEngine();
+    const sandbox = manager(engine);
+    const mounts = [{ source: "/host/office", target: "/workspace/office" }];
+    await sandbox.provision("office", { mounts });
+    const release = sandbox.retain("office");
+    const changed = {
+      mounts: [
+        ...mounts,
+        { source: "/host/copy", target: "/workspace/public/copy", readOnly: true },
+      ],
+    };
+    await expect(sandbox.provision("office", changed)).rejects.toThrow(/in use/);
+    expect(engine.callsOf("rm")).toHaveLength(0);
+    expect(sandbox.isRunning("office")).toBe(true);
+    release();
+    await sandbox.provision("office", changed);
+    expect(engine.callsOf("run")).toHaveLength(2);
+  });
+
   test("concurrent provision calls for the same vaultId share one run", async () => {
     const engine = new FakeEngine();
     const run = createDeferred<void>();

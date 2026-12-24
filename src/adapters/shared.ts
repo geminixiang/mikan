@@ -56,8 +56,6 @@ export function persistentTopLevelSessionKey(event: NativeEvent): string {
     resolveChatSessionKey({
       conversationId: event.address.conversationId,
       conversationKind: event.conversationKind,
-      messageId: event.ts,
-      persistentTopLevel: true,
       threadTs: event.thread_ts,
     })
   );

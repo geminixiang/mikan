@@ -164,7 +164,16 @@ test.each(["exited", "session replaced", "restart unknown", "kill failed"])(
         const stopping = stop();
         try {
           await waiting;
-          f.journal.retireEngine(instance);
+          const db = new DatabaseSync(join(dir, "receipt.sqlite"));
+          try {
+            expect(
+              db
+                .prepare("UPDATE sessions SET instance='replacement' WHERE instance=?")
+                .run(run.sessionInstanceId).changes,
+            ).toBe(1);
+          } finally {
+            db.close();
+          }
         } finally {
           beforePeerReply = undefined;
           release();

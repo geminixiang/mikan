@@ -74,8 +74,6 @@ interface LiveSource<H> {
     | {
         text: string;
         hasAttachments?: boolean;
-        personalFiles?: readonly IncomingAttachment[];
-        nativeComputerControl?: true;
         materialize(): Promise<ReceiptInput["attachments"] | undefined>;
         thread: string | null;
         reply(text: string): Promise<void>;
@@ -113,8 +111,7 @@ export interface PrivateStream {
 }
 export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
 export interface ReceiptRun {
-  readonly personalContext?: string;
-  readonly personalSessionKey?: string;
+  readonly sessionKey: string;
   messagingInfo?: () => Promise<MessagingInfo | undefined>;
   diagnosticNotice?: () => string;
   displayThinking?: (text: string) => Promise<void>;
@@ -142,7 +139,6 @@ export interface ReceiptRun {
   slackBlockKitStore(): SlackBlockKitScope;
   readonly owner: Person;
   readonly recovered: boolean;
-  readonly resetKey?: string;
   unboundJobExitCode: Work["unboundJobExitCode"];
   readonly fileInputOnly?: true;
   issueButton?(text: string, actionId: string): Promise<void>;
@@ -163,7 +159,6 @@ export interface ReceiptRun {
   current(): boolean;
 }
 export interface LiveReceiptOptions<H, C> {
-  personalComputers?: true;
   source: LiveSource<H>;
   journal: Journal;
   attestDM(actual: H): C;
@@ -177,7 +172,7 @@ export interface LiveReceiptOptions<H, C> {
 }
 import type { CompactOutcome, PiTurnExecution, RunEvent } from "../harness/types.js";
 
-import type { OfficeAddress, IncomingAttachment } from "../office/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
 import type { ConversationKind, PublishedAttachment } from "../office/types.js";
@@ -264,7 +259,6 @@ export interface RunSessionOptions {
 }
 
 export interface SessionStateOptions {
-  personalContext?: string;
   address: OfficeAddress;
   sessionKey: string;
   trustModel: PlatformTrustModel;
@@ -317,7 +311,6 @@ export interface ConversationRuntimeOptions extends Omit<
     ): ReturnType<ConnectNotices>;
     install(connect: ConnectNotices): void;
   };
-  retireEngine?(instance: string): void;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: Journal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
@@ -529,9 +522,7 @@ export interface GlobalRunnerCacheControl {
 export interface ResolveSessionKeyOptions {
   conversationId: string;
   conversationKind: ConversationKind;
-  messageId: string;
   threadTs?: string;
-  persistentTopLevel?: boolean;
   scopeDirectThreads?: boolean;
 }
 
@@ -549,9 +540,6 @@ export interface ResolvedSessionScope {
 
 export interface ChatHistorySyncOptions {
   isCommandText: (text: string) => boolean;
-  recentDays?: number;
-  maxTopLevelMessages?: number;
-  now?: () => Date;
 }
 
 export interface ResolveChatSessionScopeOptions {
@@ -563,12 +551,6 @@ export interface ResolveChatSessionScopeOptions {
 
 export interface SyncChatSessionOptions extends Omit<ResolveChatSessionScopeOptions, "storage"> {
   sessionManager: Pick<SessionStore, "getEntries" | "appendEntries">;
-}
-
-export interface ResetChatSessionOptions {
-  chat?: Pick<ReceiptRun["chat"], "read">;
-  storage: BoundSessionStorage;
-  sessionKey: string;
 }
 
 export interface RegisterThreadSessionOptions {

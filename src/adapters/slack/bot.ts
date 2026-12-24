@@ -25,7 +25,7 @@ import type {
 import type { ConversationKind } from "../../office/types.js";
 import { createOfficeAddress } from "../../office/index.js";
 import { enrollmentCommandOf } from "../enrollment-commands.js";
-import { COMMAND_MANIFEST, isPersonalCommand } from "../commands/manifest.js";
+import { COMMAND_MANIFEST, isPersonalCommand, isRetiredNewCommand } from "../commands/manifest.js";
 import type { SlackSlashRoute } from "../commands/types.js";
 import { evaluateWithJev, JevNotConfiguredError } from "../../harness/jev.js";
 import type { EventScheduler } from "../../events/scheduler.js";
@@ -1347,10 +1347,7 @@ export class SlackMessagingBot implements MessagingBot {
 
   async #handleInput(input: SlackInput, claim: SlackReceiptClaim): Promise<void> {
     const receipts = this.receipts(input.channel);
-    if (
-      input.text.trim() === "/new" &&
-      (input.delivery !== "live" || input.authority !== "own_message")
-    ) {
+    if (isRetiredNewCommand(input.text)) {
       receipts.finish(input.id, "record");
       return;
     }
@@ -1490,11 +1487,7 @@ export class SlackMessagingBot implements MessagingBot {
     const entry = COMMAND_MANIFEST.find((candidate) => candidate.slackCommand === command);
     if (!entry) return;
 
-    if (
-      !entry.slackRoute ||
-      (isPersonalCommand(entry.name) && !(entry.name === "new" && /^[CG]/.test(channel_id)))
-    )
-      return;
+    if (!entry.slackRoute || isPersonalCommand(entry.name)) return;
     try {
       await this.#routeSlashCommand(entry.slackRoute, {
         trigger_id: payload.trigger_id,

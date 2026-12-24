@@ -17,7 +17,12 @@ import type {
 import type { CompactOutcome } from "../harness/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
 import type { PiTurnExecution, RunEvent } from "../harness/types.js";
-import { isCommandText, matchCommand, slashForms } from "../adapters/commands/manifest.js";
+import {
+  isCommandText,
+  isRetiredNewCommand,
+  matchCommand,
+  slashForms,
+} from "../adapters/commands/manifest.js";
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
 import type { CommandHandler, CommandServices } from "../adapters/commands/types.js";
 import { isPrivateConversation } from "../adapters/commands/utils.js";
@@ -36,7 +41,6 @@ import {
   assertSessionKeyBelongsToConversation,
   deriveSessionKey,
   threadSuffixOf,
-  makeThreadSessionKey,
 } from "../sessions/session-key.js";
 import {
   formatNothingRunning,
@@ -251,7 +255,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               },
               bindGithubIssue: options.bindGithubIssue,
               jobs: options.publicJobs,
-              run: (scope, key) => this.#resetAdmitted(scope, key),
             }
           : undefined,
         { githubCapabilities: options.githubCapabilities, failure },
@@ -333,9 +336,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return result;
   }
 
-  private liveCommandReply(text: string, actual: ReceiptRun, sessionKey: string) {
+  private liveCommandReply(text: string, actual: ReceiptRun) {
     if (actual.fileInputOnly || actual.recovered || !actual.current()) return undefined;
-    if (actual.resetKey === sessionKey) return this.#resetAdmitted(actual, sessionKey);
     if (matchCommand(text, slashForms("admin"), { stripMention: true })) {
       if (!this.options.portalBaseUrl) return "Admin portal is not configured.";
       return new AdminCommandReply(
@@ -351,11 +353,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const { thread, workId, userId } = actual;
     if (!actual.current() || this.isShuttingDown) return undefined;
     const { address } = actual.officeView();
-    const { conversationId } = address;
-    const sessionKey =
-      actual.personalSessionKey ??
-      (thread ? makeThreadSessionKey(conversationId, thread) : conversationId);
-    const commandReply = this.liveCommandReply(input.text, actual, sessionKey);
+    const { sessionKey } = actual;
+    const commandReply = this.liveCommandReply(input.text, actual);
     if (commandReply !== undefined) return commandReply;
     const storage = actual.sessionStorage();
     let response: string | undefined;
@@ -372,7 +371,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       }
       const point = actual.forkPoint();
       if (point) await SessionStore.forkRegistered(storage, sessionKey, point);
-      const lease = await this.acquireState(receiptSession(actual, sessionKey), actual);
+      const lease = await this.acquireState(
+        { address, sessionKey, trustModel: "membership", currentMessageId: actual.occurrence },
+        actual,
+      );
       try {
         if (!actual.current()) throw new Error("Private work is no longer current");
         const engine = await SessionStore.engineRegistration(
@@ -397,7 +399,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   instance: engine.instance,
                   resume: actual.recovered,
                   openOwnerMcp:
-                    actual.personalContext || actual.fileInputOnly || !this.options.openOwnerMcp
+                    actual.fileInputOnly || !this.options.openOwnerMcp
                       ? undefined
                       : () => this.options.openOwnerMcp!(actual),
                   personalTools: actual.fileInputOnly
@@ -605,24 +607,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
   }
 
-  async #resetAdmitted(scope: Pick<ReceiptRun, "officeView" | "sessionStorage">, key: string) {
-    const { address } = scope.officeView();
-    const storage = scope.sessionStorage();
-    const reset = SessionStore.bindReset(storage, key);
-    const previous = await SessionStore.engineRegistration(storage, key);
-    scope.sessionStorage();
-    const state = this.sessions.get(address, key);
-    if (state?.runSettlement) {
-      if (state.running) requestStop(state);
-      await state.runSettlement;
-    }
-    scope.sessionStorage();
-    if (previous) this.options.retireEngine?.(previous.instance);
-    await this.sessions.discardAndWait(address, key);
-    await reset();
-    return "Conversation reset. Send a new message to start fresh.";
-  }
-
   async handleCompactCommand(options: HandleCompactCommandOptions): Promise<CompactOutcome> {
     const { address, sessionKey, platform, instructions } = options;
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
@@ -654,8 +638,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const fileOnly = publicAdmission(options.context.message)?.fileOnly;
     if (
       !fileOnly &&
-      (matchCommand(event.text, slashForms("new"), { stripMention: true }) ||
-        matchCommand(options.context.message.text, slashForms("new"), { stripMention: true }))
+      (isRetiredNewCommand(event.text) || isRetiredNewCommand(options.context.message.text))
     )
       return;
     const conversationId = event.address.conversationId;
@@ -1107,7 +1090,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   ) {
     return this.options.runnerFactory({
       address: options.address,
-      ...(options.personalContext ? { personalContext: options.personalContext } : {}),
       sessionKey: options.sessionKey,
       trustModel: options.trustModel,
       signal,
@@ -1174,15 +1156,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 }
 
-function receiptSession(actual: ReceiptRun, sessionKey: string) {
-  return {
-    address: actual.officeView().address,
-    sessionKey,
-    trustModel: "membership" as const,
-    currentMessageId: actual.occurrence,
-    personalContext: actual.personalContext,
-  };
-}
 function admittedSurfaces(actual: ReceiptRun) {
   return {
     chat: { read: actual.chat.read },

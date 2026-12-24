@@ -28,11 +28,7 @@ import { isRecord } from "../unknown-values.js";
 
 export const OFFICE_LOG_FILENAME = "log.jsonl";
 const OFFICE_STATE_DIRNAME = "conversations";
-export function sessionFilename(personalContext?: string) {
-  if (personalContext === undefined) return "sessions.db";
-  if (!/^[a-f0-9]{64}$/.test(personalContext)) throw Error("Invalid personal session scope");
-  return `personal-${personalContext}.db`;
-}
+const OFFICE_SESSIONS_FILENAME = "sessions.db";
 const OFFICE_KEY_VERSION = "v1";
 const OFFICE_KEY_DOMAIN = "office-address-v1";
 const OFFICE_KEY_DIGEST_LENGTH = 16;
@@ -185,14 +181,6 @@ function bound(workspace: Workspace) {
   if (!files) throw new Error("Workspace storage is not bound");
   return files;
 }
-export function personalInbox(office: Office, computerId: string, check: () => void) {
-  return async (items: readonly IncomingAttachment[]) => {
-    check();
-    const destination = bound(office.workspace).officeChat(`personal-${computerId}`);
-    const result = await saveIncomingAttachments(office, items, check, destination);
-    return result.failed.length ? undefined : result.saved;
-  };
-}
 export function workspaceFiles(workspace: Workspace) {
   const { registry, globalSettings } = bound(workspace);
   return { registry, globalSettings };
@@ -228,12 +216,10 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
     memoryPath: join(root, "MEMORY.md"),
     skillsDir: join(root, "skills"),
     reservedNames: RESERVED_WORKSPACE_NAMES,
-    office(address: OfficeAddress, personalContext?: string): Office {
+    office(address: OfficeAddress): Office {
       const normalized = validateOfficeAddress(address);
       const key = officeKey(normalized);
-      const file = sessionFilename(personalContext);
-      const cacheKey = key + ":" + file;
-      const existing = offices.get(cacheKey);
+      const existing = offices.get(key);
       if (existing) return existing;
 
       const dir = join(root, key);
@@ -244,7 +230,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         dir,
         memoryPath: join(dir, "MEMORY.md"),
         skillsDir: join(dir, "skills"),
-        sessionsPath: join(conversationStateDir, file),
+        sessionsPath: join(conversationStateDir, OFFICE_SESSIONS_FILENAME),
         attachmentsDir: join(dir, "attachments"),
         logPath: join(dir, OFFICE_LOG_FILENAME),
         stateDir: conversationStateDir,
@@ -286,7 +272,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         chat: files.officeChat(key),
         slackBlockKit: files.slackBlockKit(key),
       });
-      offices.set(cacheKey, office);
+      offices.set(key, office);
       return office;
     },
   });

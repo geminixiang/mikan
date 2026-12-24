@@ -9,7 +9,6 @@ import { registerWorkspaceProjection } from "./projection.js";
 import { pinWorkspaceMounts } from "./mount-plan.js";
 import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
 
-import { personalInbox } from "./index.js";
 import { pinSessionRoot } from "./session-root.js";
 import { boundCommandSettings, type SettingsInstruction } from "./command-settings.js";
 import { bindChat, type BoundChat } from "./bound-chat.js";
@@ -18,17 +17,12 @@ import { openBlockKitStore } from "./blockkit-store.js";
 
 type InstallStorage = <T>(
   handle: BoundSessionStorage,
-  existingDatabase: (
-    resetKey?: string,
-    key?: string,
-    work?: string,
-    initialize?: true,
-  ) => string | undefined,
+  existingDatabase: (key?: string, work?: string, initialize?: true) => string | undefined,
   execute: () => T,
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined,
 ) => T;
 
-import type { WorkspaceProjection, PersonalInbox } from "./types.js";
+import type { WorkspaceProjection } from "./types.js";
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
 export interface SlackBlockKitScope {
   readonly installation: string;
@@ -37,7 +31,7 @@ export interface SlackBlockKitScope {
   confirmed(ts: string): void;
   owns(ts: string): boolean;
 }
-export interface OfficeScope extends PersonalInbox {
+export interface OfficeScope {
   commandSettings?(): ReturnType<typeof boundCommandSettings> | undefined;
   slackBlockKitStore(): SlackBlockKitScope;
   readonly chat: BoundChat;
@@ -47,8 +41,6 @@ export interface OfficeScope extends PersonalInbox {
 }
 
 interface OfficeFacts {
-  personalContext?: string;
-  personalComputer?: Readonly<{ id: string }>;
   instruction?: SettingsInstruction;
   occurrence?: string;
   threadId?: string;
@@ -56,7 +48,6 @@ interface OfficeFacts {
   installation?: string;
   office: OfficeAddress;
   kind?: ConversationKind;
-  resetKey?: string;
   sessionKey?: string;
   work?: string;
 }
@@ -115,24 +106,6 @@ function matchesRegistration(
     current.office.conversationId === registration.address.conversationId
   );
 }
-function admittedDatabase(
-  check: (n: number) => OfficeFacts,
-  initial: OfficeFacts,
-  root: ReturnType<typeof pinSessionRoot>,
-): Parameters<InstallStorage>[1] {
-  return (resetKey, key, work, initialize) => {
-    check(0);
-    if (
-      (initialize && !key) ||
-      (key !== undefined && key !== initial.sessionKey) ||
-      (work !== undefined && work !== initial.work)
-    )
-      throw new Error("Foreign session or work registration");
-    if (resetKey !== undefined && (!resetKey || initial.resetKey !== resetKey))
-      throw new Error("No reset admission for this session");
-    return root.existingDatabase(resetKey !== undefined || initialize === true);
-  };
-}
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
   storage?: StorageBinding,
@@ -145,9 +118,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
     if (!initial) throw new Error("No live office registration");
     const view = admittedOfficeView(initial);
     const { address } = view;
-    const grant = initial.personalComputer;
-    const context = initial.personalContext;
-    const registration = { address, kind: initial.kind, computerId: grant?.id };
+    const registration = { address, kind: initial.kind };
     const projection = Object.freeze({}) as WorkspaceProjection;
     const handle = Object.freeze({}) as BoundSessionStorage;
     const invocation = { active: true };
@@ -157,37 +128,32 @@ export function connectOfficeRecords<RecordHandle extends object>(
         argumentCount !== 0 ||
         !invocation.active ||
         execution.getStore() !== invocation ||
-        !matchesRegistration(current, registration) ||
-        current.personalContext !== context ||
-        current.personalComputer !== grant
+        !matchesRegistration(current, registration)
       )
         throw new Error("Office operation is outside the admitted work");
       return current;
     }
-    const root = storage && pinSessionRoot(storage.stateDir, address, initial.personalContext);
+    const root = storage && pinSessionRoot(storage.stateDir, address);
     let captured: Awaited<ReturnType<Snapshots["capture"]>> | undefined;
     let revoke: (() => void) | undefined;
     let mounts: ReturnType<typeof pinWorkspaceMounts> | undefined;
-    let inbox: OfficeScope["personalInbox"];
     let chatFile: ReturnType<typeof pinOfficeChat> | undefined;
     try {
       if (storage?.workspace) {
-        if (!grant && storage.snapshots && initial.installation)
+        if (storage.snapshots && initial.installation)
           captured = await storage.snapshots.capture(address, initial.installation);
-        const pinned = (mounts = pinWorkspaceMounts(storage.workspace, registration, captured));
+        const pinned = pinWorkspaceMounts(storage.workspace, registration, captured);
+        mounts = pinned;
         chatFile = pinOfficeChat(storage.workspace, address);
-        const read = () => {
+        revoke = registerWorkspaceProjection(projection, () => {
           check(0);
           return pinned.materialize();
-        };
-        revoke = registerWorkspaceProjection(projection, read);
-        if (grant) inbox = personalInbox(storage.workspace.office(address), grant.id, read);
+        });
       }
       const run = () =>
         execution.run(invocation, () =>
           consume(
             Object.freeze({
-              personalInbox: inbox,
               commandSettings: commandSettingsAccess(storage?.workspace, address, check),
               chat: bindChat(chatFile, () => check(0)),
               sessionStorage() {
@@ -211,8 +177,20 @@ export function connectOfficeRecords<RecordHandle extends object>(
           ),
         );
       return await (root && storage
-        ? storage.install(handle, admittedDatabase(check, initial, root), run, () =>
-            check(0).forkPoint?.(),
+        ? storage.install(
+            handle,
+            (key, work, initialize) => {
+              check(0);
+              if (
+                (initialize && !key) ||
+                (key !== undefined && key !== initial.sessionKey) ||
+                (work !== undefined && work !== initial.work)
+              )
+                throw new Error("Foreign session or work registration");
+              return root.existingDatabase(initialize === true);
+            },
+            run,
+            () => check(0).forkPoint?.(),
           )
         : run());
     } finally {

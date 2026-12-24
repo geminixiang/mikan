@@ -23,7 +23,7 @@ Channel permission overrides still apply. A successful installation does not gua
 The adapter handles:
 
 - `messageCreate` in DMs, guild channels, and Discord thread channels
-- slash commands: `login`, `session`, `new`, `stop`, `model`, `sandbox`, and `admin`
+- slash commands: `login`, `session`, `stop`, `model`, `sandbox`, and `admin`
 - message attachments
 
 DMs trigger directly. Guild messages normally require a mention or a reply/thread context that mikan handles. Stop commands are checked before the normal trigger gate.
@@ -42,9 +42,7 @@ failure surfaces at test time instead.
 
 ## Session rules
 
-mikan uses `resolveChatSessionKey()` to isolate shared conversations. Discord passes
-`persistentTopLevel: true`, so a channel's top-level conversation keeps one durable session instead
-of forking a new one per triggering message:
+Like other adapters, Discord uses `resolveChatSessionKey()` to keep one main session for top-level messages in each channel:
 
 | Scenario                 | Conversation id   | Session key                             |
 | ------------------------ | ----------------- | --------------------------------------- |

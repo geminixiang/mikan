@@ -10,7 +10,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
     `/login`: 在私信中查看个人账户服务。
   </Card>
   <Card title="会话" icon="open-book">
-    `session` 打开当前会话查看器；`/new` 重置当前 DM 会话，同时保留旧文件供检查。
+    `session` 打开当前会话查看器。
   </Card>
   <Card title="管理" icon="setting">
     `/admin`: 仅管理发出命令的私信。
@@ -24,7 +24,6 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/login` / `/pi-login`                             | 在私信中查看个人账户服务。                                                                                              |
 | `session` / `/session` / `/pi-session`             | 打开当前会话查看器。仅限 DM。                                                                                           |
 | `/desktop` / `/pi-desktop`                         | 私下获取这个对话桌面的 24 小时链接：查看或操作 sandbox 的桌面、打开终端。需要 `oci:*`。                                 |
-| `/new` / `/pi-new`                                 | 重置当前会话。仅限 DM。                                                                                                 |
 | `/compact [instructions]` / `/pi-compact`          | 总结较早的消息以腾出上下文；DM 和频道均可使用。instructions 指定摘要要保留的内容。较早的消息仍保留在会话历史中。        |
 | `/model` / `/pi-model [provider/model[:thinking]]` | 显示或切换当前对话模型。思考级别：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。                           |
 | `stop` / `/stop`                                   | 停止匹配的活动运行。在 Slack 上，优先使用文本形式，以保持话题本地路由准确。                                             |

@@ -57,7 +57,6 @@ import { containerEngine } from "./engine.js";
 export class DockerContainerManager {
   private readonly github?: GithubComputerProvisioning;
   private state = new Map<string, ContainerState>();
-  private inflight = new Map<string, Promise<string>>();
   private keyQueues = new Map<string, Promise<unknown>>();
   private readonly bridges: SandboxBridges;
   private static readonly MANAGED_LABEL = managedLabel;
@@ -165,18 +164,7 @@ export class DockerContainerManager {
   }
 
   async provision(containerKey: string, options: ProvisionOptions = {}): Promise<string> {
-    if (this.github)
-      return this.serialize(containerKey, () => this.provisionInner(containerKey, options));
-    const existing = this.inflight.get(containerKey);
-    if (existing) return existing;
-
-    const pending = this.serialize(containerKey, () =>
-      this.provisionInner(containerKey, options),
-    ).finally(() => {
-      this.inflight.delete(containerKey);
-    });
-    this.inflight.set(containerKey, pending);
-    return pending;
+    return this.serialize(containerKey, () => this.provisionInner(containerKey, options));
   }
 
   private async provisionInner(containerKey: string, options: ProvisionOptions): Promise<string> {
@@ -186,9 +174,12 @@ export class DockerContainerManager {
     const owner = this.github?.owner(containerKey, options);
     let created: string | undefined;
 
+    const drift = snapshot ? await this.runtimeDrift(containerKey, snapshot, mounts) : undefined;
+    const replace = snapshot && (drift || (await this.github?.changed(containerKey, owner)));
+    if (replace && this.retained.has(containerKey))
+      throw Error("Conversation computer in use; cannot change mounts or authorization");
     try {
-      const drift = snapshot ? await this.runtimeDrift(containerKey, snapshot, mounts) : undefined;
-      if (snapshot && (drift || (await this.github?.changed(containerKey, owner)))) {
+      if (snapshot && replace) {
         await this.github?.retire(containerKey);
         log.logInfo(`Container ${containerName} is out of date (${drift}); replacing container`);
         const leftBehind = await this.imageLeftBehind(snapshot);

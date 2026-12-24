@@ -131,10 +131,8 @@ describe("session-key grammar", () => {
       ).toBe("C1:5");
     });
 
-    test("thread-starting messages scope to their own ts", () => {
-      expect(deriveSessionKey({ address: createOfficeAddress("slack", "C1"), ts: "9" })).toBe(
-        "C1:9",
-      );
+    test("top-level messages keep the main conversation", () => {
+      expect(deriveSessionKey({ address: createOfficeAddress("slack", "C1"), ts: "9" })).toBe("C1");
     });
   });
 });

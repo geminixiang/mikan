@@ -332,7 +332,7 @@ test("chat methods follow the live Office invocation, not the holder of a retain
   });
 });
 
-test.each(["settlement", "reset", "epoch"] as const)(
+test.each(["settlement", "epoch"] as const)(
   "retained restore loses personal authority after %s",
   (reason) => {
     const journal = boot();
@@ -356,7 +356,6 @@ test.each(["settlement", "reset", "epoch"] as const)(
     const { restoreCause } = identity.recoveryFor(work.record);
     expect(identity.isPersonal(restoreCause())).toBe(true);
     if (reason === "settlement") expect(work.settle()).toBe(true);
-    else if (reason === "reset") expect(work.resetSession()).toBe(true);
     else {
       journal.close();
       expect(boot().recover()).toHaveLength(1);
@@ -1609,24 +1608,6 @@ test("start is durable before effects; each epoch claims once and fences earlier
   const last = boot();
   expect(last.recover()).toEqual([]);
   expect(last.start(receipt)).toBeUndefined();
-});
-
-test("reset invalidates the old generation; a fork retains its own current generation", () => {
-  const first = boot();
-  const previous = first.start(receipt)!;
-  const fork = first.start({ ...receipt, occurrenceId: "event-b", replyThreadId: "thread-b" })!;
-  expect(fork.anchor.sessionInstanceId).not.toBe(previous.anchor.sessionInstanceId);
-  expect(previous.resetSession()).toBe(true);
-  const current = first.start({ ...receipt, occurrenceId: "event-c" })!;
-  expect(current.anchor.sessionInstanceId).not.toBe(previous.anchor.sessionInstanceId);
-  expect(previous.claimMutation(0, "stale")).toBe("refused");
-  first.close();
-  expect(
-    boot()
-      .recover()
-      .map((work) => work.anchor.workId)
-      .toSorted(),
-  ).toEqual([fork.anchor.workId, current.anchor.workId].toSorted());
 });
 
 test.each(["work-only", "missing"])("%s interruption cannot dispatch personally", (fault) => {

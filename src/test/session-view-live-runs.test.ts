@@ -195,9 +195,6 @@ test("a message sent through a shared session link never runs as the link's issu
               installSessionStorage,
               office.workspace,
             ),
-            run: async () => {
-              throw new Error("Unexpected viewer reset");
-            },
           },
         ),
       botsByPlatform: { slack: bot },

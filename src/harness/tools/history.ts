@@ -348,7 +348,7 @@ export function createHistoryTool(scope: HistoryScope): ToolRegistration<typeof 
   return {
     name: HISTORY_TOOL,
     description:
-      "Look back through this conversation's history beyond your context: its sessions (the channel or DM session, earlier ones replaced by /new, and its threads), their messages, your tool calls and their output, and the chat log. Read an earlier result here instead of rerunning its command. Other conversations are not reachable.",
+      "Look back through this conversation's history beyond your context: its sessions (the channel or DM session, archived sessions, and its threads), their messages, your tool calls and their output, and the chat log. Read an earlier result here instead of rerunning its command. Other conversations are not reachable.",
     parameters: historySchema,
     execute: async ({ label: _label, ...args }, _api, { abortSignal: signal }) => {
       signal?.throwIfAborted();

@@ -10,8 +10,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
     `/login`: Show how to link a personal account in your DM.
   </Card>
   <Card title="Sessions" icon="open-book">
-    `session` opens the current session viewer; `/new` resets the current DM session while retaining
-    old files for inspection.
+    `session` opens the current session viewer.
   </Card>
   <Card title="Administration" icon="setting">
     `/admin`: Manage only the issuing DM.
@@ -25,7 +24,6 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | `/login` / `/pi-login`                             | Show how to link a personal account in your DM.                                                                                                           |
 | `session` / `/session` / `/pi-session`             | Open the current session viewer. DM only.                                                                                                                 |
 | `/desktop` / `/pi-desktop`                         | Open a 24-hour private link to this conversation's desktop: watch or use the sandbox's desktop and open a terminal. Needs `oci:*`.                        |
-| `/new` / `/pi-new`                                 | Reset the current session. DM only.                                                                                                                       |
 | `/compact [instructions]` / `/pi-compact`          | Summarize older messages to free up context; DMs and channels. The instructions say what the summary keeps. Earlier messages stay in the session history. |
 | `/model` / `/pi-model [provider/model[:thinking]]` | Show or switch the current conversation model. Thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.                                |
 | `stop` / `/stop`                                   | Stop the matching active run. On Slack, prefer text form so thread-local routing stays accurate.                                                          |
@@ -42,8 +40,8 @@ Public workspaces are shared as read-only snapshots at the start of work. Privat
   are derived from it at startup, and Slack's routing recognizes the manifest's `/pi-*` names.
   Because Discord rejects an option description longer than 100 characters, the manifest's argument
   descriptions are length-checked by the command tests. Slack commands (`/pi-login`, `/pi-session`,
-  `/pi-desktop`, `/pi-new`, `/pi-compact`, `/pi-model`, `/pi-auto-reply`, and `/pi-admin`) must also
-  be registered in the Slack App manifest.
+  `/pi-desktop`, `/pi-compact`, `/pi-model`, `/pi-auto-reply`, and `/pi-admin`) must also be
+  registered in the Slack App manifest.
 </Aside>
 
 ## Credential commands

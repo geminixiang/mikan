@@ -143,7 +143,6 @@ interface ConversationContext {
 | `handleEvent(event, bot, context)`                                        | 按办公室加派生的会话密钥串行化，然后分发一个命令或代理运行 |
 | `runSession(options)`                                                     | 执行一个已串行化的单元；用于受控的主机场景                 |
 | `handleStop(address, sessionKey, bot)` / `forceStop(address, sessionKey)` | 协作式/用户可见的 stop 与立即的内部 stop                   |
-| `handleNewCommand(...)`                                                   | 中止、重置持久化的会话状态并丢弃缓存的 runner              |
 
 ### 控制与检查
 
@@ -269,7 +268,7 @@ const office = workspace.office(createOfficeAddress("slack", "C0AAAAAA1"));
 
 会话密钥使用 `conversationId[:suffix]`，并保持为**原始平台值**——该语法从不接触 office key。只有 `src/sessions/session-key.ts` 拥有它；调用方必须使用 `deriveSessionKey`、`conversationIdOf` 和 `threadSuffixOf`，绝不能直接切分字符串。运行时状态按办公室加会话密钥寻址，这正是原始的、非全局唯一的密钥得以安全的原因。
 
-`ChatHistorySync` 解析顶层/话题范围，引导新会话，同步新的平台日志条目，重置会话，并协调一个等待活动父运行封存的话题。
+`ChatHistorySync` 解析顶层/话题范围，引导新会话，同步新的平台日志条目，并协调一个等待活动父运行封存的话题。
 
 ### 附件
 

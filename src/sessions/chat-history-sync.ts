@@ -9,14 +9,11 @@ import {
 } from "./history-line.js";
 import { extractSessionSuffix, isThreadSessionKey } from "./session-key.js";
 
-const DEFAULT_RECENT_DAYS = 14;
-const DEFAULT_MAX_TOP_LEVEL_MESSAGES = 200;
 const CHAT_SYNC_CUSTOM_TYPE = "mikan.chat_sync";
 
 import type {
   ChatHistorySyncOptions,
   RegisterThreadSessionOptions,
-  ResetChatSessionOptions,
   ResolveChatSessionScopeOptions,
   SyncChatSessionOptions,
   ThreadBootstrapWaitOptions,
@@ -77,16 +74,10 @@ export async function waitForThreadSessionBootstrap(
 }
 
 export class ChatHistorySync {
-  private readonly recentDays: number;
-  private readonly maxTopLevelMessages: number;
-  private readonly now: () => Date;
   private readonly isCommandText: (text: string) => boolean;
 
   constructor(options: ChatHistorySyncOptions) {
     this.isCommandText = options.isCommandText;
-    this.recentDays = options.recentDays ?? DEFAULT_RECENT_DAYS;
-    this.maxTopLevelMessages = options.maxTopLevelMessages ?? DEFAULT_MAX_TOP_LEVEL_MESSAGES;
-    this.now = options.now ?? (() => new Date());
   }
 
   async resolveSessionScope(
@@ -113,51 +104,24 @@ export class ChatHistorySync {
         isCommandText: this.isCommandText,
       },
     );
-    const window = {
-      recentDays: this.recentDays,
-      maxMessages: this.maxTopLevelMessages,
-      now: this.now(),
-    };
     let consumed = false;
     return async function apply(writer: SyncChatSessionOptions["sessionManager"]) {
       if (arguments.length !== 1 || consumed)
         throw new Error("Invalid or consumed chat history update");
       consumed = true;
-      await syncSessionManagerFromLog(writer, records, window);
+      await syncSessionManagerFromLog(writer, records);
     };
-  }
-
-  async resetSession(options: ResetChatSessionOptions): Promise<void> {
-    const records = await readConversationLog(options.chat, true);
-    const lastMessageId = latestSyncMessageId(records, {
-      sessionKey: isThreadSessionKey(options.sessionKey) ? options.sessionKey : null,
-      isCommandText: this.isCommandText,
-    });
-    await SessionStore.bindReset(options.storage, options.sessionKey, {
-      resetAt: this.now().toISOString(),
-      lastMessageId: lastMessageId || undefined,
-    })();
   }
 
   private async bootstrapTopLevelSession(options: ResolveChatSessionScopeOptions): Promise<void> {
     if (await SessionStore.historyExists(options.storage, options.sessionKey)) return;
     const records = await readConversationLog(options.chat, true);
-    const bootstrapRecords = selectRecentTopLevelMessages(records, {
-      recentDays: this.recentDays,
-      maxMessages: this.maxTopLevelMessages,
-      now: this.now(),
+    const bootstrapRecords = selectExistingSessionSyncMessages(records, {
+      sessionKey: null,
       excludeMessageId: options.currentMessageId,
       isCommandText: this.isCommandText,
     });
-    await bootstrapSessionFromLog(
-      options,
-      bootstrapRecords,
-      latestSyncMessageId(records, {
-        sessionKey: null,
-        excludeMessageId: options.currentMessageId,
-        isCommandText: this.isCommandText,
-      }),
-    );
+    await bootstrapSessionFromLog(options, bootstrapRecords);
   }
 
   private async resolveThreadSessionScope(
@@ -176,8 +140,7 @@ export class ChatHistorySync {
     };
     const imports = await readConversationLog(options.chat, true);
     const threadRecords = selectExistingSessionSyncMessages(imports, filter);
-    const lastMessageId = latestSyncMessageId(imports, filter);
-    await bootstrapSessionFromLog(options, threadRecords, lastMessageId);
+    await bootstrapSessionFromLog(options, threadRecords);
     return { threadRootMessage };
   }
 }
@@ -199,45 +162,6 @@ function findLogRecordById(records: LogRecord[], messageId: string): LogRecord |
   return undefined;
 }
 
-function selectRecentTopLevelMessages(
-  records: LogRecord[],
-  options: {
-    recentDays: number;
-    maxMessages: number;
-    now: Date;
-    excludeMessageId?: string;
-    isCommandText: (text: string) => boolean;
-  },
-): LogRecord[] {
-  return selectRecentMessages(
-    recordsBeforeCurrentMessage(records, options.excludeMessageId).filter((record) =>
-      isTopLevelHistoryMessage(record.message, options),
-    ),
-    options,
-  );
-}
-
-function selectRecentMessages(records: LogRecord[], options: HistoryWindow): LogRecord[] {
-  const sinceMs = options.now.getTime() - options.recentDays * 24 * 60 * 60 * 1000;
-  return records
-    .filter((record) => isRecentHistoryMessage(record.message, sinceMs))
-    .slice(-options.maxMessages);
-}
-
-function isTopLevelHistoryMessage(
-  message: HistoryMessage,
-  filter: RenderableMessageFilter,
-): boolean {
-  if (!isRenderableConversationMessage(message, filter)) return false;
-  return !message.threadTs;
-}
-
-function isRecentHistoryMessage(message: HistoryMessage, sinceMs: number): boolean {
-  if (!message.date) return true;
-  const dateMs = new Date(message.date).getTime();
-  return !Number.isFinite(dateMs) || dateMs >= sinceMs;
-}
-
 function selectExistingSessionSyncMessages(
   records: LogRecord[],
   options: RenderableMessageFilter & { sessionKey: string | null },
@@ -257,13 +181,6 @@ function recordsBeforeCurrentMessage(records: LogRecord[], currentMessageId?: st
   const currentRecord = findLogRecordById(records, currentMessageId);
   if (!currentRecord) return records;
   return records.filter((record) => record.index < currentRecord.index);
-}
-
-function latestSyncMessageId(
-  records: LogRecord[],
-  options: RenderableMessageFilter & { sessionKey: string | null },
-): string | undefined {
-  return selectExistingSessionSyncMessages(records, options).at(-1)?.message.ts;
 }
 
 interface RenderableMessageFilter {
@@ -313,16 +230,9 @@ async function bootstrapSessionFromLog(
   );
 }
 
-interface HistoryWindow {
-  recentDays: number;
-  maxMessages: number;
-  now: Date;
-}
-
 async function syncSessionManagerFromLog(
   sessionManager: SyncChatSessionOptions["sessionManager"],
   records: LogRecord[],
-  historyWindow: HistoryWindow,
 ): Promise<void> {
   if (records.length === 0) return;
 
@@ -333,10 +243,7 @@ async function syncSessionManagerFromLog(
   const lastSyncedIndex = lastSyncedMessageId
     ? eligibleRecords.findIndex((record) => record.message.ts === lastSyncedMessageId)
     : -1;
-  const syncCandidates = selectRecentMessages(
-    eligibleRecords.slice(lastSyncedIndex + 1),
-    historyWindow,
-  );
+  const syncCandidates = eligibleRecords.slice(lastSyncedIndex + 1);
   if (syncCandidates.length === 0) return;
 
   const representedIds = new Set(

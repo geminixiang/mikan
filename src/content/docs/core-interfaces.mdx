@@ -143,7 +143,6 @@ Source: `src/runtime/types.ts` and `src/runtime/conversation-runtime.ts`.
 | `handleEvent(event, bot, context)`                                        | Serialize by office plus derived session key, then dispatch a command or agent run |
 | `runSession(options)`                                                     | Execute one already-serialized unit; intended for controlled host use              |
 | `handleStop(address, sessionKey, bot)` / `forceStop(address, sessionKey)` | Cooperative/user-visible stop versus immediate internal stop                       |
-| `handleNewCommand(...)`                                                   | Abort, reset persisted session state, and discard the cached runner                |
 
 ### Control and inspection
 
@@ -269,7 +268,7 @@ Do not merge them. Chat history can rebuild a missing top-level agent session, w
 
 Session keys use `conversationId[:suffix]` and stay **raw platform values** — the grammar never sees an office key. Only `src/sessions/session-key.ts` owns it; callers must use `deriveSessionKey`, `conversationIdOf`, and `threadSuffixOf`, never split strings directly. Runtime state is addressed by office plus session key, which is what makes a raw, non-globally-unique key safe.
 
-`ChatHistorySync` resolves top-level/thread scope, bootstraps new sessions, synchronizes new platform log entries, resets sessions, and coordinates a thread waiting for an active parent run to seal.
+`ChatHistorySync` resolves top-level/thread scope, bootstraps new sessions, synchronizes new platform log entries, and coordinates a thread waiting for an active parent run to seal.
 
 ### Attachments
 

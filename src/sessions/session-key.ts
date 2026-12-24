@@ -70,7 +70,9 @@ export function deriveSessionKey(event: {
   if (event.sessionKey !== undefined) {
     return assertSessionKeyBelongsToConversation(event.sessionKey, conversationId);
   }
-  return makeThreadSessionKey(conversationId, event.thread_ts ?? event.ts);
+  return event.thread_ts
+    ? makeThreadSessionKey(conversationId, event.thread_ts)
+    : assertSessionConversationId(conversationId);
 }
 
 export function isThreadSessionKey(sessionKey: string): boolean {
@@ -88,21 +90,10 @@ export function threadSuffixOf(sessionKey: string): string | null {
 }
 
 export function resolveChatSessionKey(options: ResolveSessionKeyOptions): string {
-  const {
-    conversationId,
-    conversationKind,
-    messageId,
-    persistentTopLevel,
-    scopeDirectThreads,
-    threadTs,
-  } = options;
-  if (conversationKind === "direct" && (!threadTs || !scopeDirectThreads)) {
+  const { conversationId, conversationKind, threadTs, scopeDirectThreads } = options;
+  if (!threadTs || (conversationKind === "direct" && !scopeDirectThreads))
     return assertSessionConversationId(conversationId);
-  }
-  if (!threadTs && persistentTopLevel) {
-    return assertSessionConversationId(conversationId);
-  }
-  return makeThreadSessionKey(conversationId, threadTs || messageId);
+  return makeThreadSessionKey(conversationId, threadTs);
 }
 
 export function extractSessionSuffix(sessionKey: string): string {

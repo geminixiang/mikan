@@ -368,14 +368,14 @@ describe("ChatHistorySync", () => {
     expect(text).not.toContain("malformed stale message");
   });
 
-  test("bootstraps a top-level session from recent log history and excludes current message", async () => {
+  test("bootstraps a top-level session from the admitted log regardless of age and excludes current message", async () => {
     writeLog([
       {
         date: "2026-04-01T00:00:00.000Z",
         ts: "1000.0001",
         user: "U1",
         userName: "alice",
-        text: "too old",
+        text: "prior month",
         isMessagingBot: false,
       },
       {
@@ -405,8 +405,6 @@ describe("ChatHistorySync", () => {
 
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 20,
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     });
 
@@ -419,8 +417,31 @@ describe("ChatHistorySync", () => {
     const text = await readContextText(scope.key);
     expect(text).toContain("recent question");
     expect(text).toContain("recent answer");
-    expect(text).not.toContain("too old");
+    expect(text).toContain("prior month");
     expect(text).not.toContain("current message");
+  });
+
+  test("initial import and later sync keep more than 200 eligible messages without replay", async () => {
+    const history = Array.from({ length: 410 }, (_, i) => ({
+      date: "2026-01-01T00:00:00.000Z",
+      ts: String(i + 1),
+      user: "U1",
+      text: `message-${i}`,
+      isMessagingBot: false,
+    }));
+    const manager = new ChatHistorySync({
+      isCommandText,
+      now: () => new Date("2026-01-02T00:00:00Z"),
+    });
+    writeLog(history.slice(0, 205));
+    await resolveScope(manager, { office, sessionKey: "C123" });
+    const count = () => countJsonlEntries("C123", (entry) => entry.type === "message");
+    expect(await count()).toBe(205);
+    writeLog(history);
+    await syncViaRuntimePath(manager, office, "C123", "C123");
+    expect(await count()).toBe(410);
+    await syncViaRuntimePath(manager, office, "C123", "C123");
+    expect(await count()).toBe(410);
   });
 
   test("bootstraps only history before the current message when a later message is already queued", async () => {
@@ -538,7 +559,7 @@ describe("ChatHistorySync", () => {
     expect(text).not.toContain("queued future turn");
   });
 
-  test("coalesces streamed bot log chunks before applying top-level history limit", async () => {
+  test("coalesces streamed bot log chunks before importing history", async () => {
     writeLog([
       {
         date: "2026-05-01T00:00:00.000Z",
@@ -573,8 +594,6 @@ describe("ChatHistorySync", () => {
 
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 2,
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     });
 
@@ -908,7 +927,6 @@ describe("ChatHistorySync", () => {
     writeLog([trigger]);
     const manager = new ChatHistorySync({
       isCommandText,
-      maxTopLevelMessages: 1,
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     });
     await manager.resolveSessionScope({
@@ -1042,8 +1060,6 @@ describe("ChatHistorySync", () => {
 
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 20,
       now: () => new Date("2026-05-01T00:00:08.000Z"),
     });
     const firstScope = await resolveScope(manager, {
@@ -1108,7 +1124,7 @@ describe("ChatHistorySync", () => {
     expect((await sessionRaw(secondScope.key)).match(/\bk2\b/g)).toHaveLength(1);
   });
 
-  test("applies the same message cap when syncing an existing top-level session", async () => {
+  test("does not drop messages while syncing an existing top-level session", async () => {
     writeLog([
       {
         date: "2026-05-01T00:00:00.000Z",
@@ -1122,8 +1138,6 @@ describe("ChatHistorySync", () => {
 
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 2,
       now: () => new Date("2026-05-01T00:00:04.000Z"),
     });
     const firstScope = await resolveScope(manager, {
@@ -1175,7 +1189,7 @@ describe("ChatHistorySync", () => {
     expect(secondScope.key).toBe(firstScope.key);
     const text = await readContextText(secondScope.key);
     expect(text).toContain("seed");
-    expect(text).not.toContain("sync0");
+    expect(text).toContain("sync0");
     expect(text).toContain("sync1");
     expect(text).toContain("sync2");
   });
@@ -1226,8 +1240,6 @@ describe("ChatHistorySync", () => {
 
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 20,
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     });
     const firstScope = await resolveScope(manager, {
@@ -1308,8 +1320,6 @@ describe("ChatHistorySync", () => {
     writeLog(logEntries.slice(0, 1));
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 20,
       now: () => new Date("2026-05-01T00:00:04.000Z"),
     });
     const firstScope = await resolveScope(manager, {
@@ -1398,8 +1408,6 @@ describe("ChatHistorySync", () => {
 
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 20,
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     });
     const scope = await resolveScope(manager, {
@@ -1473,8 +1481,6 @@ describe("ChatHistorySync", () => {
 
     const manager = new ChatHistorySync({
       isCommandText,
-      recentDays: 7,
-      maxTopLevelMessages: 20,
       now: () => new Date("2026-05-01T00:00:03.000Z"),
     });
     const scope = await resolveScope(manager, {
@@ -1523,4 +1529,69 @@ describe("ChatHistorySync", () => {
     expect(await SessionStore.exists(office, "C123:2000.0001")).toBe(true);
     expect(await sessionRaw(scope.key)).not.toContain("channel history should not leak");
   });
+});
+
+import { fauxProvider, type MutableModels } from "@earendil-works/pi-ai";
+import { MikanAgentSession } from "../harness/session.js";
+import { MikanModels } from "../harness/models.js";
+test("Pi Durable compacts old imported history before generation and reopening does not replay it", async () => {
+  const key = "C123";
+  const manager = new ChatHistorySync({ isCommandText });
+  const history = Array.from({ length: 240 }, (_, i) => ({
+    date: "2020-01-01T00:00:00.000Z",
+    ts: `${100 + i}.1`,
+    user: "U1",
+    text: `old-entry-${i}-boundary ${"text ".repeat(20)}`,
+    isMessagingBot: false,
+  }));
+  writeLog(history);
+  await resolveScope(manager, { office, sessionKey: key });
+  const models = MikanModels.create({ modelsJsonPath: join(root, "models.json") });
+  const faux = fauxProvider({ models: [{ id: "small-window", contextWindow: 4096 }] });
+  (models.models as MutableModels).setProvider(faux.provider);
+  const store = await SessionStore.open(office, key);
+  const id = store.getSessionId();
+  const requests: string[] = [];
+  try {
+    const session = new MikanAgentSession({
+      model: faux.getModel(),
+      models,
+      sessionStore: store,
+      tools: [],
+      thinkingLevel: "off",
+      systemPrompt: "test",
+      settings: {
+        compaction: {
+          enabled: true,
+          reserveTokens: 512,
+          keepRecentTokens: 256,
+          backgroundTokens: 0,
+        },
+      },
+    });
+    faux.setResponses(
+      ["summary-of-old-entries", "final-answer"].map((text) => (ctx) => {
+        requests.push(JSON.stringify(ctx.messages));
+        return fauxAssistantMessage(text);
+      }),
+    );
+    await session.prompt("continue here");
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toContain("old-entry-0-boundary");
+    expect(requests[1]).toContain("summary-of-old-entries");
+    expect(requests[1]).not.toContain("old-entry-0-boundary");
+    expect(requests[1]).toContain("continue here");
+  } finally {
+    await store.close();
+  }
+  await syncViaRuntimePath(manager, office, key, key);
+  const again = await SessionStore.open(office, key);
+  try {
+    expect(again.getSessionId()).toBe(id);
+    const entries = await again.getEntries();
+    expect(entries.filter((e) => e.type === "compaction")).toHaveLength(1);
+    expect(entries.filter((e) => e.type === "message" && e.history)).toHaveLength(240);
+  } finally {
+    await again.close();
+  }
 });

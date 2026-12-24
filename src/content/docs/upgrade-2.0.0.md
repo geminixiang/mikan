@@ -6,6 +6,10 @@ description: Prepare 1.8.x state, retire old sandboxes and shared credentials, a
 
 Schedule downtime. This is a manual cutover, not a rolling upgrade. Do not install or start 2.0 until the steps below say to do so.
 
+## If you used the unreleased computer-linking preview
+
+Only preview deployments with active links need to unlink. Back up the state and workspace together, drain outstanding work, then use `!computer unlink` in the initiating DM **on the previous preview build**. Verify both endpoints are unlinked and preserve any files you need from the shared environment before upgrading. Remove the retired `personalComputers` setting. A journal with active links refuses startup. Unlinked preview data is not deleted or automatically merged into conversation offices. Old linked work is not replayed there. `/login` for external services is unaffected.
+
 ## 0. Finish state migrations on 1.8.x
 
 Confirm you are running 1.8.x. If you are on an older version, get to 1.8.x first. Version 2.0 has no legacy migration runner and refuses to start if the required migration records are missing.

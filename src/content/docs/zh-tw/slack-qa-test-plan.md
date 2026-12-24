@@ -73,7 +73,6 @@ npm run test:e2e:slack
 - one-shot event delivery，以及 event anchor 的 thread 會延續該 fork session。
 - 原生 streaming append 只會加上 delta。
 - Response source 連結的 Block Kit rendering，以及 `msg_too_long` 的續傳訊息會留在該 thread 中。
-- `/new` 會丟棄暫時性 context，但持久記憶會存活。
 - 針對這些等待回覆 helper 本身的 self-test。
 
 本機 E2E 只需要四個變數：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID` 與 `SLACK_BOT_TOKEN`。Working directory 預設在 repo 根目錄底下的 `.workspace/mikan-workspace`；可用 `SLACK_QA_WORKING_DIR` 覆寫。需要讀取某個對話歷史的 scenario 會自行解析它的 office key——daemon 寫入的位置是 `<workspace>/v1-slack-<channel>-<digest>/`，而不是原始 channel id 底下。
@@ -144,7 +143,6 @@ Workflow `.github/workflows/slack-e2e.yml` 會透過 **Actions → Slack E2E →
 | ----- | ---------------------------------------- | ------------------------------------- |
 | M-020 | 連續多輪 DM conversation                 | 保留 context                          |
 | M-021 | Thread A 使用主題 A，thread B 使用主題 B | Context 不會跨 threads 混用           |
-| M-022 | 使用 `/pi-new` 或 new-session command    | Session reset                         |
 | M-023 | 長任務期間送出 `stop`                    | 任務停止且 bot 回報已停止             |
 | M-024 | 無任務執行時送出 `stop`                  | Bot 回報目前沒有執行中的任務          |
 | M-025 | 若已啟用，要求 session view              | Bot 回傳 session view link 或清楚錯誤 |

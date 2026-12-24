@@ -213,6 +213,27 @@ test("the confirmed reply pins its own settled Pi submission, not the later tran
     const entries = JSON.stringify((await SessionStore.sessionEntries(office, key)) ?? []);
     expect(entries).toContain("registered answer");
     expect(entries).not.toContain("sibling answer");
+    const branch = await SessionStore.open(office, key);
+    try {
+      faux.setResponses([fauxAssistantMessage("branch-only answer")]);
+      await wrap(branch).prompt("branch-only question", { requestId: "branch-question" });
+      expect(JSON.stringify(await store.getEntries())).not.toContain("branch-only");
+    } finally {
+      await branch.close();
+    }
+    const next = journal.start({
+      ...receipt,
+      occurrenceId: "next",
+      replyThreadId: "platform-confirmed",
+    })!;
+    await next.withOffice(async (scope) => {
+      expect(
+        await SessionStore.forkRegistered(scope.sessionStorage(), key, next.forkPoint()!),
+      ).toBe(false);
+    });
+    const reopened = JSON.stringify(await SessionStore.sessionEntries(office, key));
+    expect(reopened).toContain("branch-only answer");
+    expect(reopened).not.toContain("sibling answer");
   } finally {
     await store.close();
     journal.close();

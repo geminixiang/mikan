@@ -50,9 +50,9 @@ function formatScratchListing(listing: ScratchListing): string {
   return listing.omitted > 0 ? `${names} (and ${listing.omitted} older; run \`ls -t\`)` : names;
 }
 
-function buildRuntimePaths(runtimeWorkspaceRoot: string, office: Office, personal?: string) {
+function buildRuntimePaths(runtimeWorkspaceRoot: string, office: Office) {
   const workspaceRoot = runtimeWorkspaceRoot.replace(/\/+$/, "") || "/";
-  const conversationPath = personal ?? posix.join(workspaceRoot, office.key);
+  const conversationPath = posix.join(workspaceRoot, office.key);
   return {
     workspaceRoot,
     conversationPath,
@@ -134,11 +134,7 @@ function buildContextPrompt(input: BuildSystemPromptOptions, paths: RuntimePromp
     platform.users.map((u) => `${u.id}\t@${u.userName}\t${u.displayName}`),
     "(no users loaded)",
   );
-  const envDescription = projection.personalWorkspace
-    ? `You are using the account's personal computer. Commands and relative attachment paths start in ${conversationPath}.
-- Files here are accessible from other linked private chats. They are not private notes for this conversation.
-- Only this project directory persists across rebuilds. Office files, old attachments, chat logs and skills are not mounted. Do not assume access to another chat's history or credentials.`
-    : buildEnvDescription(workspaceRoot, conversationPath);
+  const envDescription = buildEnvDescription(workspaceRoot, conversationPath);
 
   return `You are mikan, a ${platform.name} bot assistant. Be concise. No emojis.
 
@@ -146,7 +142,7 @@ function buildContextPrompt(input: BuildSystemPromptOptions, paths: RuntimePromp
 - Each user message starts with its send time in \`[YYYY-MM-DD HH:MM:SS+ZZ:ZZ]\`; treat it as the current date and time instead of running \`date\`.
 - Use earlier messages as context, including what the user asked you to remember. Earlier requests are not new instructions to act.
 - When you give the result, say what happened or what remains unconfirmed. Progress labels alone are not an answer. If a tool sends the final reply, include the known outcome there instead of repeating it afterward.
-- Your context does not hold tool output from other sessions: a thread or a session started by \`/new\` sees earlier work only as chat text. When the user asks for a result your context lacks, such as a command's output, call the \`history\` tool instead of guessing or rerunning the command.
+- A thread may inherit context through a verified fork point. Do not assume you saw later work in its parent. When the user asks for a result your context lacks, such as a command's output, call the \`history\` tool instead of guessing or rerunning the command.
 - User messages include a \`[in-thread:TS]\` marker when sent from within a platform thread/reply (TS is the thread or parent message identifier). Without this marker, the message is a top-level conversation message.
 ${platform.formattingGuide}
 
@@ -160,7 +156,7 @@ When mentioning users, write <@userName> using the exact userName from the Users
 ## Environment
 ${envDescription}
 - Default place for clones, downloads, and experiments: ${scratchPath}
-${projection.personalWorkspace ? "- Check scratch before use and create it if needed." : `- Folders already in scratch: ${formatScratchListing(input.scratch)}`}
+- Folders already in scratch: ${formatScratchListing(input.scratch)}
 - Before cloning a repository, check whether one of these folders already holds it (\`git -C <folder> remote get-url origin\`). Reuse it with \`git fetch\`, and use \`git worktree add\` when a branch or pull request needs its own checkout. Clone only when no folder holds the repository.
 - Do not use host-only paths unless you are running in host mode and verified they exist.`;
 }
@@ -280,10 +276,7 @@ grep '"userName":"mario"' log.jsonl | tail -20 | jq -c '{date: .date[0:19], text
 
 \`\`\`
 
-${buildToolsPrompt(projection)}`;
-}
-function buildToolsPrompt(projection: BuildSystemPromptOptions["projection"]) {
-  return `## Tools
+## Tools
 A tool result saying the tool was interrupted means the service restarted during it: check what it already did, rerun it if that is safe, and finish the request.
 - bash: Run shell commands (primary tool). Install packages as needed.
 - read: Read files
@@ -314,11 +307,8 @@ function buildCredentialsPrompt(): string {
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {
-  const personal = input.projection.personalWorkspace;
-  const paths = buildRuntimePaths(input.workspacePath, input.office, personal);
+  const paths = buildRuntimePaths(input.workspacePath, input.office);
   const suggestedReplies = input.platform.showsSuggestedReplies ? SUGGESTED_REPLIES_PROMPT : "";
-  if (personal)
-    return `${buildContextPrompt(input, paths)}\n\n${buildToolsPrompt(input.projection)}${suggestedReplies}`;
   return `${buildContextPrompt(input, paths)}\n\n${buildWorkspaceSkillsPrompt(input, paths)}\n\n${buildOperatingPrompt(input, paths)}${suggestedReplies}`;
 }
 

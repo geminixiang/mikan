@@ -7,7 +7,6 @@ describe("resolveChatSessionKey", () => {
       resolveChatSessionKey({
         conversationId: "DM1",
         conversationKind: "direct",
-        messageId: "M1",
       }),
     ).toBe("DM1");
   });
@@ -17,7 +16,6 @@ describe("resolveChatSessionKey", () => {
       resolveChatSessionKey({
         conversationId: "DM1",
         conversationKind: "direct",
-        messageId: "M2",
         threadTs: "M1",
       }),
     ).toBe("DM1");
@@ -28,32 +26,14 @@ describe("resolveChatSessionKey", () => {
       resolveChatSessionKey({
         conversationId: "DM1",
         conversationKind: "direct",
-        messageId: "M2",
         threadTs: "M1",
         scopeDirectThreads: true,
       }),
     ).toBe("DM1:M1");
   });
 
-  test("shared top-level messages use message-scoped sessions by default", () => {
-    expect(
-      resolveChatSessionKey({
-        conversationId: "C1",
-        conversationKind: "shared",
-        messageId: "M1",
-      }),
-    ).toBe("C1:M1");
-  });
-
-  test("shared top-level messages can use persistent conversation sessions", () => {
-    expect(
-      resolveChatSessionKey({
-        conversationId: "C1",
-        conversationKind: "shared",
-        messageId: "M1",
-        persistentTopLevel: true,
-      }),
-    ).toBe("C1");
+  test("shared top-level messages use the conversation, not the message id", () => {
+    expect(resolveChatSessionKey({ conversationId: "C1", conversationKind: "shared" })).toBe("C1");
   });
 
   test("an empty-string threadTs is treated as absent", () => {
@@ -61,7 +41,6 @@ describe("resolveChatSessionKey", () => {
       resolveChatSessionKey({
         conversationId: "DM1",
         conversationKind: "direct",
-        messageId: "M2",
         threadTs: "",
         scopeDirectThreads: true,
       }),
@@ -70,10 +49,9 @@ describe("resolveChatSessionKey", () => {
       resolveChatSessionKey({
         conversationId: "C1",
         conversationKind: "shared",
-        messageId: "M2",
         threadTs: "",
       }),
-    ).toBe("C1:M2");
+    ).toBe("C1");
   });
 
   test("shared thread replies use thread-scoped sessions", () => {
@@ -81,7 +59,6 @@ describe("resolveChatSessionKey", () => {
       resolveChatSessionKey({
         conversationId: "C1",
         conversationKind: "shared",
-        messageId: "M2",
         threadTs: "M1",
       }),
     ).toBe("C1:M1");
