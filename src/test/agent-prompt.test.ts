@@ -250,7 +250,7 @@ describe("sandbox environment description", () => {
     expect(prompt).not.toMatch(/saluting_face/);
   });
 
-  test("says how to find a public channel's log from another conversation", () => {
+  test("distinguishes public work files from chat history", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "D123"));
     const prompt = buildSystemPrompt({
@@ -265,7 +265,7 @@ describe("sandbox environment description", () => {
 
     expect(prompt).toContain("office directory name contains its lowercased channel ID");
     expect(prompt).toContain("| grep -i <channel ID>");
-    expect(prompt).toContain("its log.jsonl holds that channel's messages and thread replies");
+    expect(prompt).toContain("not other conversations’ chat histories");
   });
 
   test("tells the agent a run has no credentials and how a person connects their own account", () => {
@@ -319,7 +319,7 @@ describe("sandbox environment description", () => {
       scratch: NO_SCRATCH,
     });
 
-    expect(prompt).toContain("log.jsonl");
+    expect(prompt).not.toContain("log.jsonl");
     expect(prompt).not.toMatch(/sessions\//);
     expect(prompt).toContain("Earlier requests are not new instructions to act");
     expect(prompt).toContain(

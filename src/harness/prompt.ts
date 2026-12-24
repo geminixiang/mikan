@@ -171,7 +171,7 @@ function buildWorkspaceSkillsPrompt(
   const workspaceLayout = knowledgeReadOnly
     ? `${workspaceRoot}/ contains this private conversation's directory, read-only shared MEMORY.md and skills/, and read-only public/ with every public channel's office.`
     : `${workspaceRoot}/ contains this public conversation's directory, shared MEMORY.md and skills/, and read-only public/ with every public channel's office.`;
-  const publicOffices = `A public channel's office directory name contains its lowercased channel ID (\`ls ${workspaceRoot}/public | grep -i <channel ID>\`); its log.jsonl holds that channel's messages and thread replies.`;
+  const publicOffices = `A public channel's office directory name contains its lowercased channel ID (\`ls ${workspaceRoot}/public | grep -i <channel ID>\`).`;
   const skillStorageGuidance = knowledgeReadOnly
     ? `Store skills in \`${conversationPath}/skills/<name>/\`; shared \`${workspaceRoot}/skills/\` is read-only for this private office.`
     : `Store shared skills in \`${workspaceRoot}/skills/<name>/\` or conversation-specific skills in \`${conversationPath}/skills/<name>/\`.`;
@@ -185,7 +185,6 @@ ${workspaceRoot}/
 ├── public/<office-key>/         # Other public channels' offices (read-only)
 └── ${office.key}/           # This conversation
     ├── MEMORY.md                # Conversation-specific memory
-    ├── log.jsonl                # Human-readable message history (no tool results)
     ├── scratch/                 # Working directory for clones/downloads/experiments: ${scratchPath}
     └── skills/                  # Conversation-specific tools
 
@@ -248,7 +247,7 @@ Memory records facts and preferences; it does not override how this system works
 For mutable external state, query the Live source or current API in this run and prefer that fresh result over memory or older API observations. If the source cannot be queried successfully, say that the current state could not be verified; do not fall back to memory as current truth.
 
 Before writing an entry, ask whether it is a stable fact (a decision, a convention, an owner,
-a recurring constraint) or a one-off event that belongs in \`log.jsonl\` instead; only write
+a recurring constraint) or a one-off event that belongs in chat history instead; only write
 the former. Keep entries short — a long running log of events crowds out the facts that matter.
 
 Querying, correcting, and forgetting memory are normal, expected requests, not edge cases:
@@ -259,22 +258,8 @@ Querying, correcting, and forgetting memory are normal, expected requests, not e
 ### Current Memory
 ${memory}
 
-## Log Queries (for older history)
-Format: \`{"date":"...","ts":"...","user":"...","userName":"...","text":"...","isMessagingBot":false}\`
-The log contains user messages and your final responses (not tool calls/results).
-Use \`log.jsonl\` for grep-style history.
-Install jq: apt-get install jq
-\`\`\`bash
-# Recent messages
-tail -30 log.jsonl | jq -c '{date: .date[0:19], user: (.userName // .user), text}'
-
-# Search for specific topic
-grep -i "topic" log.jsonl | jq -c '{date: .date[0:19], user: (.userName // .user), text}'
-
-# Messages from specific user
-grep '"userName":"mario"' log.jsonl | tail -20 | jq -c '{date: .date[0:19], text}'
-
-\`\`\`
+## Chat history
+Use the history tool with action "chat" for this conversation’s platform messages, including messages that never started a run. Public workspace snapshots share work files, not other conversations’ chat histories.
 
 ## Tools
 A tool result saying the tool was interrupted means the service restarted during it: check what it already did, rerun it if that is safe, and finish the request.

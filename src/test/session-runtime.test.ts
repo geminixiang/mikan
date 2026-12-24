@@ -53,7 +53,8 @@ beforeEach(() => {
   mkdirSync(stateDir, { recursive: true });
   createGlobalSettingsFile(settingsStore(stateDir));
   office = createWorkspace({ root: workingDir, stateDir }).office(testAddress);
-  conversationDir = office.ensure();
+  office.ensure();
+  conversationDir = office.stateDir;
 });
 
 afterEach(() => {

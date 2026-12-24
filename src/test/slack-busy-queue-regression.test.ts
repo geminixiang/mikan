@@ -1,5 +1,5 @@
 import { historyReader } from "./fixtures/history-reader.js";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -20,7 +20,7 @@ test("the run after a busy tool receives and answers the queued token, not the p
   const office = createWorkspace({ root: dir, stateDir: join(dir, "state") }).office(
     createOfficeAddress("slack", "C1"),
   );
-  mkdirSync(office.dir, { recursive: true });
+  office.ensure();
   const store = await openSessionAt(join(dir, "session.jsonl"));
   try {
     const models = MikanModels.create({ modelsJsonPath: join(dir, "models.json") });

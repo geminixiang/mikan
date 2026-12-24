@@ -236,3 +236,14 @@ describe("history tool", () => {
     expect(text.length).toBeLessThan(31_000);
   });
 });
+test("chat is host state and ignores a guest copy of the legacy log", async () => {
+  const chat = historyReader(office);
+  expect(office.logPath).toBe(join(office.stateDir, "log.jsonl"));
+  const row = (text: string) =>
+    JSON.stringify({ ts: "1.1", date: "2026-05-01T00:00:00Z", userName: "bob", text }) + "\n";
+  writeFileSync(office.logPath, row("real message"));
+  writeFileSync(join(office.dir, "log.jsonl"), row("guest forgery"));
+  const text = await runHistory({ chat, office, sessionKey: "C1" }, { action: "chat" });
+  expect(text).toContain("real message");
+  expect(text).not.toContain("guest forgery");
+});

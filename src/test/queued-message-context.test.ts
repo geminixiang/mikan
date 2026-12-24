@@ -25,7 +25,8 @@ beforeEach(() => {
   office = createWorkspace({ root: join(root, "workspace"), stateDir: join(root, "state") }).office(
     createOfficeAddress("slack", "C123"),
   );
-  conversationDir = office.dir;
+  office.ensure();
+  conversationDir = office.stateDir;
   mkdirSync(conversationDir, { recursive: true });
 });
 

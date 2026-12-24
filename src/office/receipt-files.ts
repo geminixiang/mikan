@@ -68,12 +68,12 @@ export function publishReceiptFiles(office: Office, files: readonly NativeFile[]
   office.ensure();
   const captured = captureReceiptFiles(office, files);
   const names = new WeakMap<ScopedAttachment, string>();
-  const { chat } = officeFiles(office);
+  const { attachments } = officeFiles(office);
   const receipt = randomUUID();
   for (const [index, ref] of captured.refs.entries()) {
     const leaf = ref.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "file";
     const path = `${PUBLISHED_ATTACHMENT_PREFIX}${receipt}-${index}-${leaf}`;
-    chat.create(path, captured.bytes(ref));
+    attachments.create(path, captured.bytes(ref));
     names.set(ref, path);
   }
   return Object.freeze({

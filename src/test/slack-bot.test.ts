@@ -1245,7 +1245,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     setSlackConversationAutoReply(workspace.office(createOfficeAddress("slack", "C123")), "jev");
     mkdirSync(join(workingDir, C123_OFFICE), { recursive: true });
     writeFileSync(
-      join(workingDir, C123_OFFICE, "log.jsonl"),
+      join(workingDir, "conversations", C123_OFFICE, "log.jsonl"),
       [
         { ts: "1000.0001", user: "U123", displayName: "Ann", text: "<@B123> check the deploy" },
         {
@@ -2054,7 +2054,12 @@ describe("SlackMessagingBot backfill", () => {
 
     expect(entries).toHaveLength(1);
     const logContent = readFileSync(
-      join(workingDir, officeKey(createOfficeAddress("slack", "C123")), "log.jsonl"),
+      join(
+        workingDir,
+        "conversations",
+        officeKey(createOfficeAddress("slack", "C123")),
+        "log.jsonl",
+      ),
       "utf-8",
     );
     expect(logContent).toContain('"threadTs":"1000.0001"');
@@ -2095,7 +2100,12 @@ describe("SlackMessagingBot backfill", () => {
 
     expect(entries).toHaveLength(1);
     const logContent = readFileSync(
-      join(workingDir, officeKey(createOfficeAddress("slack", "C123")), "log.jsonl"),
+      join(
+        workingDir,
+        "conversations",
+        officeKey(createOfficeAddress("slack", "C123")),
+        "log.jsonl",
+      ),
       "utf-8",
     );
     expect(logContent).toContain('"userName":"Sentry"');
@@ -2127,7 +2137,12 @@ describe("SlackMessagingBot backfill", () => {
 
     expect(entries).toHaveLength(1);
     const logContent = readFileSync(
-      join(workingDir, officeKey(createOfficeAddress("slack", "C123")), "log.jsonl"),
+      join(
+        workingDir,
+        "conversations",
+        officeKey(createOfficeAddress("slack", "C123")),
+        "log.jsonl",
+      ),
       "utf-8",
     );
     expect(logContent).toContain('"text":"ask <@U999> about this"');

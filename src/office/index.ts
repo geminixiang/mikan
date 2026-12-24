@@ -7,6 +7,8 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -23,6 +25,7 @@ import type {
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
 import { JOB_JOURNAL_FILENAME, registeredJobJournals } from "./job-recovery.js";
 import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
+import { bindOwnedFiles } from "../infrastructure/owned-files.js";
 import type { OwnedFileAppend, OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
 import { isRecord } from "../unknown-values.js";
 
@@ -88,6 +91,35 @@ export function officeKey(address: OfficeAddress): OfficeKey {
   return `${OFFICE_KEY_VERSION}-${normalized.platform}-${readable}-${digest}` as OfficeKey;
 }
 
+export function assertWorkspaceChatMoved(stateDir: string, workspaceRoot: string) {
+  const ref = "host-chat-v1";
+  const binding = bindOwnedFiles(
+    realpathSync(stateDir),
+    [{ ref, modes: ["read", "create"], maxBytes: 1 }],
+    { readableByOthers: true },
+  );
+  try {
+    const record = binding.files.read(ref);
+    if (record) {
+      if (record[0] !== 1) throw Error("Invalid host chat cutover record");
+      return;
+    }
+
+    for (const name of readdirSync(workspaceRoot)) {
+      if (!isOfficeKey(name)) continue;
+      const path = join(workspaceRoot, name);
+      if (!lstatSync(path).isDirectory())
+        throw Error("Expected a regular office directory during history preflight");
+      if (lstatSync(join(path, OFFICE_LOG_FILENAME), { throwIfNoEntry: false }))
+        throw Error(
+          "Workspace chat log found. Stop the old daemon and sandboxes, back up state and workspace together, then follow the host history cutover in the 2.0 upgrade guide. Never overwrite a host log.",
+        );
+    }
+    binding.files.create(ref, Uint8Array.of(1));
+  } finally {
+    binding.close();
+  }
+}
 export function officeDir(workspaceRoot: string, address: OfficeAddress): string {
   return join(workspaceRoot, officeKey(address));
 }
@@ -155,15 +187,15 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
   new Set(["skills", "events", "agents", "MEMORY.md"]),
 );
 
-type OfficeStateFiles = OwnedFileRead & OwnedFileWrite;
-type OfficeChatFiles = OwnedFileRead & OwnedFileAppend & OwnedFileWrite;
+type OfficeStateFiles = OwnedFileRead & OwnedFileWrite & OwnedFileAppend;
+
 export interface WorkspaceFiles {
   redactHistory(line: string): string;
   readonly eventRecords: ReturnType<typeof pinEventRecordRoot>["bind"];
   readonly registry: OwnedFileRead & OwnedFileWrite;
   readonly globalSettings: OwnedFileRead & OwnedFileWrite;
   officeState(key: string): OfficeStateFiles;
-  officeChat(key: string): OfficeChatFiles;
+  officeAttachments(key: string): OwnedFileWrite;
   slackBlockKit(key: string): OfficeStateFiles;
 }
 interface CreateWorkspaceOptions {
@@ -174,7 +206,7 @@ interface CreateWorkspaceOptions {
 const boundFiles = new WeakMap<Workspace, WorkspaceFiles>();
 const officeStorage = new WeakMap<
   Office,
-  { state: OfficeStateFiles; chat: OfficeChatFiles; slackBlockKit: OfficeStateFiles }
+  { state: OfficeStateFiles; attachments: OwnedFileWrite; slackBlockKit: OfficeStateFiles }
 >();
 function bound(workspace: Workspace) {
   const files = boundFiles.get(workspace);
@@ -232,7 +264,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         skillsDir: join(dir, "skills"),
         sessionsPath: join(conversationStateDir, OFFICE_SESSIONS_FILENAME),
         attachmentsDir: join(dir, "attachments"),
-        logPath: join(dir, OFFICE_LOG_FILENAME),
+        logPath: join(conversationStateDir, OFFICE_LOG_FILENAME),
         stateDir: conversationStateDir,
         workspace,
         eventFiles: () => files.eventRecords(office),
@@ -264,12 +296,14 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
             recorded.add(key);
           }
           ensureRegularOfficeDirectory(dir);
+          ensureRegularOfficeDirectory(join(stateDir, OFFICE_STATE_DIRNAME));
+          ensureRegularOfficeDirectory(conversationStateDir);
           return dir;
         },
       });
       officeStorage.set(office, {
         state: files.officeState(key),
-        chat: files.officeChat(key),
+        attachments: files.officeAttachments(key),
         slackBlockKit: files.slackBlockKit(key),
       });
       offices.set(key, office);

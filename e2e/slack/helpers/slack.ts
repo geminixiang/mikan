@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createOfficeAddress, officeKey } from "../../../src/office/index.js";
+import { createOfficeAddress, officeStateDir } from "../../../src/office/index.js";
 import type { KnownBlock } from "@slack/types";
 import type {
   FilesCompleteUploadExternalResponse,
@@ -65,7 +65,7 @@ export const LOCAL_DELIVERY_TIMEOUT_MS = 15_000;
 export interface PostLocallyDeliveredMessageOptions {
   client: WebClient;
   channel: string;
-  workingDir: string;
+  stateDir: string;
   text: (deliveryMarker: string) => string;
   threadTs?: string;
   timeoutMs: number;
@@ -87,7 +87,7 @@ export async function postLocallyDeliveredMessage(
     );
     if (
       await waitForLocalLogMessage({
-        workingDir: options.workingDir,
+        stateDir: options.stateDir,
         channel: options.channel,
         ts,
         timeoutMs: options.timeoutMs,
@@ -103,7 +103,7 @@ export async function postLocallyDeliveredMessage(
 }
 
 export async function waitForLocalLogMessage(options: {
-  workingDir: string;
+  stateDir: string;
   channel: string;
   ts: string;
   timeoutMs: number;
@@ -111,8 +111,7 @@ export async function waitForLocalLogMessage(options: {
 }): Promise<boolean> {
   const deadline = Date.now() + options.timeoutMs;
   const logPath = join(
-    options.workingDir,
-    officeKey(createOfficeAddress("slack", options.channel)),
+    officeStateDir(options.stateDir, createOfficeAddress("slack", options.channel)),
     "log.jsonl",
   );
   while (Date.now() < deadline) {

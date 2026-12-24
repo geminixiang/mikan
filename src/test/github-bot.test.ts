@@ -546,7 +546,10 @@ describe("GithubMessagingBot", () => {
       } else {
         await context!.responder.respond("outbound-one").catch(() => {});
       }
-      const rows = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8")
+      const rows = readFileSync(
+        join(workingDir, "state", "conversations", CONVERSATION_OFFICE, "log.jsonl"),
+        "utf8",
+      )
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line))
@@ -614,7 +617,10 @@ describe("GithubMessagingBot", () => {
         commentDelivery("@acme-agent thoughts?", { issue: { body: "webhook body only" } }),
       );
       expect(client.getIssue).toHaveBeenCalledWith("octo", "widgets", 5);
-      const log = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8");
+      const log = readFileSync(
+        join(workingDir, "state", "conversations", CONVERSATION_OFFICE, "log.jsonl"),
+        "utf8",
+      );
       expect(log).toContain("thoughts?");
       expect(log).not.toContain("webhook body only");
       expect(log).not.toContain("other issue only");
@@ -636,7 +642,7 @@ describe("GithubMessagingBot", () => {
     const original = await startedBot();
     await deliver(original, commentDelivery("@acme-agent first"));
     await original.stop();
-    const path = join(workingDir, CONVERSATION_OFFICE, "log.jsonl");
+    const path = join(workingDir, "state", "conversations", CONVERSATION_OFFICE, "log.jsonl");
     const before = readFileSync(path, "utf8");
     vi.clearAllMocks();
     client.getAuthenticatedUser.mockResolvedValue({ login: "Acme-Agent", id: 1000 });
@@ -651,7 +657,10 @@ describe("GithubMessagingBot", () => {
     const bot = await startedBot();
     await deliver(bot, commentDelivery("@acme-agent thoughts?"));
 
-    const lines = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf-8")
+    const lines = readFileSync(
+      join(workingDir, "state", "conversations", CONVERSATION_OFFICE, "log.jsonl"),
+      "utf-8",
+    )
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
@@ -808,7 +817,9 @@ describe("GithubMessagingBot", () => {
   test("a first-contact 'stop' does not create participation state", async () => {
     const bot = await startedBot();
     await deliver(bot, commentDelivery("@acme-agent stop"));
-    expect(existsSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"))).toBe(false);
+    expect(
+      existsSync(join(workingDir, "state", "conversations", CONVERSATION_OFFICE, "log.jsonl")),
+    ).toBe(false);
 
     await deliver(bot, commentDelivery("unrelated follow-up", { id: 991 }));
     expect(handler.handleEvent).not.toHaveBeenCalled();
@@ -826,7 +837,10 @@ describe("GithubMessagingBot", () => {
     expect(event.text).toContain("[Assigned to you by @alice]");
     expect(event.text).toContain("# Widget breaks");
     expect(event.text).toContain("Please handle this.");
-    const history = readFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "utf8");
+    const history = readFileSync(
+      join(workingDir, "state", "conversations", CONVERSATION_OFFICE, "log.jsonl"),
+      "utf8",
+    );
     expect(history).toContain("It broke.");
     expect(history).not.toContain("Please handle this.");
   });

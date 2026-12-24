@@ -58,7 +58,7 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack multi-file upload", () =
     ).toBeDefined();
     expect(
       await waitForLocalLogMessage({
-        workingDir: env.workingDir,
+        stateDir: env.stateDir,
         channel: env.channel,
         ts: shareTs!,
         timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,

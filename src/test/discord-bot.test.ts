@@ -151,7 +151,13 @@ function requireFirstLine(lines: string[]): string {
 
 function readOfficeLog(workingDir: string, conversationId: string): string[] {
   return readFileSync(
-    join(workingDir, officeKey(createOfficeAddress("discord", conversationId)), "log.jsonl"),
+    join(
+      workingDir,
+      "state",
+      "conversations",
+      officeKey(createOfficeAddress("discord", conversationId)),
+      "log.jsonl",
+    ),
     "utf-8",
   )
     .trim()

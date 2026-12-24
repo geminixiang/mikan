@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
-import { officeKey } from "./index.js";
+import { dirname, join } from "node:path";
+import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
+import { officeStateDir } from "./index.js";
 import type { OfficeAddress } from "./types.js";
 
 function ensureSessionDirectory(path: string): void {
@@ -33,8 +34,8 @@ export function pinSessionRoot(stateDir: string, office: OfficeAddress) {
     }
   };
   try {
-    const family = join(stateDir, "conversations");
-    const root = join(family, officeKey(office));
+    const root = officeStateDir(stateDir, office);
+    const family = dirname(root);
     for (const path of [stateDir, family, root]) {
       if (path !== stateDir) ensureSessionDirectory(path);
       held.push({
@@ -43,9 +44,19 @@ export function pinSessionRoot(stateDir: string, office: OfficeAddress) {
       });
       check();
     }
+    const officeDir = held.at(-1);
+    if (!officeDir) throw Error("Missing office state directory");
     const database = join(root, "sessions.db");
     let expected = lstatSync(database, { throwIfNoEntry: false });
     return {
+      check,
+      identity: held
+        .map(({ fd }) => {
+          const { dev, ino } = fstatSync(fd, { bigint: true });
+          return `${dev}:${ino}`;
+        })
+        .join("/"),
+      directory: descriptorDirectory(officeDir.fd),
       existingDatabase(allowCreate: boolean) {
         check();
         let exists = false;

@@ -160,7 +160,6 @@ sequenceDiagram
 ├── events/                    # workspace のスケジューリングバス
 └── <officeKey>/               # 1 つの conversation office
     ├── MEMORY.md              # office レベルの記憶
-    ├── log.jsonl              # grep 可能な人間可読メッセージ履歴
     ├── attachments/           # プラットフォーム添付ファイルのダウンロード
     ├── scratch/               # 実行中の作業領域
     └── skills/                # office レベルの skills
@@ -171,6 +170,7 @@ sequenceDiagram
 ├── conversations/
 │   └── <officeKey>/
 │       ├── settings.json      # host-only conversation overrides
+│       ├── log.jsonl              # grep 可能な人間可読メッセージ履歴
 │       ├── sessions.db        # host-only agent history (pi-durable SQLite)
 │       └── events/            # host-only scheduled events
 └── vaults/<vaultId>/          # credentials

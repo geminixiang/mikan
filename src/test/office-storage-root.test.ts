@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import { assertWorkspaceChatMoved } from "../office/index.js";
 import { appendOfficeLog, readOfficeLog } from "../office/log.js";
 import { readPlatformChannelKind, recordPlatformChannelKind } from "../office/projection.js";
 import { createWorkspace } from "./workspace-fixture.js";
@@ -31,19 +32,19 @@ function offices() {
   return { base, workspace, victim, attacker };
 }
 
-test("a symlinked office directory does not reach another office's log", () => {
+test("a symlinked office state directory does not reach another office's log", () => {
   const { victim, attacker } = offices();
-  rmSync(attacker.dir, { recursive: true });
-  symlinkSync(victim.dir, attacker.dir);
+  rmSync(attacker.stateDir, { recursive: true });
+  symlinkSync(victim.stateDir, attacker.stateDir);
   expect(() => readOfficeLog(attacker)).toThrow();
   expect(() => appendOfficeLog(attacker, { text: "attacker" })).toThrow();
   expect(readOfficeLog(victim).map((entry) => entry.text)).toEqual(["victim"]);
 });
 
-test("a replaced workspace root does not retarget the bound log", () => {
+test("a replaced state root does not retarget the bound log", () => {
   const { base, workspace, victim } = offices();
-  renameSync(workspace.root, join(base, "moved"));
-  mkdirSync(join(workspace.root, victim.key), { recursive: true, mode: 0o700 });
+  renameSync(workspace.stateDir, join(base, "moved"));
+  mkdirSync(victim.stateDir, { recursive: true, mode: 0o700 });
   writeFileSync(join(victim.logPath), '{"text":"planted"}\n', { mode: 0o600 });
   expect(() => readOfficeLog(victim)).toThrow();
   expect(() => appendOfficeLog(victim, { text: "lost" })).toThrow();
@@ -58,11 +59,11 @@ test("an office key with a parent segment is refused", () => {
   expect(readOfficeLog(victim).map((entry) => entry.text)).toEqual(["victim"]);
 });
 
-test.each(["office directory", "workspace root"])(
+test.each(["office state directory", "state root"])(
   "a %s writable by other users is refused",
   (which) => {
     const { workspace, victim } = offices();
-    chmodSync(which === "workspace root" ? workspace.root : victim.dir, 0o777);
+    chmodSync(which === "state root" ? workspace.stateDir : victim.stateDir, 0o777);
     expect(() => readOfficeLog(victim)).toThrow();
     expect(() => appendOfficeLog(victim, { text: "more" })).toThrow();
   },
@@ -92,12 +93,40 @@ test("an office's storage refuses a sibling office's directory swapped into its 
   const { base, victim, attacker } = offices();
   appendOfficeLog(attacker, { text: "attacker" });
   recordPlatformChannelKind(attacker, "public_channel");
-  renameSync(victim.dir, join(base, "victim-dir"));
-  renameSync(attacker.dir, victim.dir);
+  renameSync(victim.stateDir, join(base, "victim-dir"));
+  renameSync(attacker.stateDir, victim.stateDir);
   expect(() => readOfficeLog(victim)).toThrow();
   expect(() => appendOfficeLog(victim, { text: "misrouted" })).toThrow();
-  renameSync(victim.stateDir, join(base, "victim-state"));
-  renameSync(attacker.stateDir, victim.stateDir);
+
   expect(() => recordPlatformChannelKind(victim, "private_channel")).toThrow();
   expect(readFileSync(join(victim.stateDir, "channel-kind"), "utf8")).toBe("public_channel\n");
+});
+
+test("history preflight refuses legacy, conflicting and linked sources without changing either copy", () => {
+  const { workspace, victim } = offices();
+  const source = join(victim.dir, "log.jsonl");
+  const original = readFileSync(victim.logPath);
+  writeFileSync(source, "old");
+  expect(() => assertWorkspaceChatMoved(workspace.stateDir, workspace.root)).toThrow(
+    /host history/,
+  );
+  expect(readFileSync(source, "utf8")).toBe("old");
+  expect(readFileSync(victim.logPath)).toEqual(original);
+  rmSync(victim.logPath);
+  expect(() => assertWorkspaceChatMoved(workspace.stateDir, workspace.root)).toThrow(
+    /host history/,
+  );
+  rmSync(source);
+  symlinkSync(victim.logPath, source);
+  expect(() => assertWorkspaceChatMoved(workspace.stateDir, workspace.root)).toThrow(
+    /host history/,
+  );
+});
+
+test("after cutover a guest cannot block restarts or override host chat with a legacy file", () => {
+  const { workspace, victim } = offices();
+  assertWorkspaceChatMoved(workspace.stateDir, workspace.root);
+  writeFileSync(join(victim.dir, "log.jsonl"), "guest");
+  assertWorkspaceChatMoved(workspace.stateDir, workspace.root);
+  expect(readOfficeLog(victim).map((v) => v.text)).toEqual(["victim"]);
 });

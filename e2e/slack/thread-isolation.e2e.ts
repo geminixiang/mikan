@@ -34,7 +34,7 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack thread session isolation
     const { ts: tellATs, deliveryMarker: tellAMarker } = await postLocallyDeliveredMessage({
       client,
       channel: env.channel,
-      workingDir: env.workingDir,
+      stateDir: env.stateDir,
       threadTs: rootA,
       text: (deliveryMarker) =>
         `<@${botUserId}> 請記住這個代號：${tokenA}。` +
@@ -59,7 +59,7 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack thread session isolation
     const { ts: tellBTs, deliveryMarker: tellBMarker } = await postLocallyDeliveredMessage({
       client,
       channel: env.channel,
-      workingDir: env.workingDir,
+      stateDir: env.stateDir,
       threadTs: rootB,
       text: (deliveryMarker) =>
         `<@${botUserId}> 請記住這個代號：${tokenB}。` +
@@ -84,7 +84,7 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack thread session isolation
     const { ts: askATs } = await postLocallyDeliveredMessage({
       client,
       channel: env.channel,
-      workingDir: env.workingDir,
+      stateDir: env.stateDir,
       threadTs: rootA,
       text: () =>
         `<@${botUserId}> 請只回覆我在這個 thread 要你記住、以 QA_ISOLATE_ 開頭的代號，不要加其他文字。`,

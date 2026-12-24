@@ -159,7 +159,6 @@ sequenceDiagram
 ├── skills/                    # workspace-level skills
 └── <officeKey>/               # one conversation office
     ├── MEMORY.md              # office-level memory
-    ├── log.jsonl              # grep-friendly platform message history
     ├── attachments/           # platform attachment downloads
     ├── scratch/               # in-progress working area
     └── skills/                # office-level skills
@@ -172,6 +171,7 @@ sequenceDiagram
 ├── conversations/
 │   └── <officeKey>/
 │       ├── settings.json      # host-only conversation overrides
+│       ├── log.jsonl              # host-only platform message history
 │       ├── sessions.db        # host-only agent history (pi-durable SQLite)
 │       └── events/            # host-only scheduled events
 └── vaults/<vaultId>/          # credentials

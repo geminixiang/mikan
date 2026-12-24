@@ -42,7 +42,7 @@ describe.skipIf(!ctx)("Slack channel join", () => {
           if (attempt > 1) await client.conversations.kick({ channel, user: botUserId });
           await client.conversations.invite({ channel, users: botUserId });
           recorded = await waitForLocalLogMessage({
-            workingDir: env.workingDir,
+            stateDir: env.stateDir,
             channel,
             ts: earlierTs,
             timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,
@@ -54,7 +54,7 @@ describe.skipIf(!ctx)("Slack channel join", () => {
           "the message posted before the invite is not in the office log after three invites; another Socket Mode client may have taken the join events",
         ).toBe(true);
         const recordedReply = await waitForLocalLogMessage({
-          workingDir: env.workingDir,
+          stateDir: env.stateDir,
           channel,
           ts: replyTs,
           timeoutMs: LOCAL_DELIVERY_TIMEOUT_MS,

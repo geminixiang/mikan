@@ -25,6 +25,8 @@ change in a minor release.
 
 ### Changed
 
+- Chat logs now live beside the host's session databases. Before first startup, follow the [host history cutover](src/content/docs/upgrade-2.0.0.md#host-history-cutover). Use `history` in the current conversation; other channels’ raw chat logs are no longer shared via public snapshots. Project files named `log.jsonl` below the office root are unaffected.
+
 - Keep one main session per conversation, including Telegram group top-level messages. Threads share the office computer and keep their own conversation context.
 - Retire `/new` and `/pi-new`. Pi Durable handles compaction; `/compact` remains available. Initial and incremental imports no longer drop eligible messages after 14 days or 200 messages. Previous reset boundaries still apply.
 

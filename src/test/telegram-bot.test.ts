@@ -253,7 +253,7 @@ function handledEvent(handler: MessagingEventHandler, index = 0): ConversationEv
 }
 
 function officeLogPath(workingDir: string, sessionKey: string): string {
-  return join(workingDir, officeKey(officeOf(sessionKey)), "log.jsonl");
+  return join(workingDir, "conversations", officeKey(officeOf(sessionKey)), "log.jsonl");
 }
 
 test.each(["confirmed", "blank tail", "wrong chat", "lost reply"] as const)(
@@ -462,7 +462,7 @@ describe("TelegramMessagingBot verified intake", () => {
         const final = context!.responder.replaceResponse("outbound text", { final: true });
         if (returnedChat === 123) await final;
         else await final.catch(() => {});
-        const rows = readFileSync(officeLogPath(workingDir, "123"), "utf8")
+        const rows = readFileSync(officeLogPath(workspace.stateDir, "123"), "utf8")
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line))
@@ -487,7 +487,7 @@ describe("TelegramMessagingBot verified intake", () => {
       await vi.waitFor(() =>
         expect(JSON.stringify(sendRichMessage.mock.calls)).toContain(bearerCanary),
       );
-      const history = readFileSync(officeLogPath(workingDir, "123"), "utf8");
+      const history = readFileSync(officeLogPath(workspace.stateDir, "123"), "utf8");
       expect(history).toContain("/" + command);
       expect(history).not.toContain(bearerCanary);
     } finally {
@@ -512,7 +512,7 @@ describe("TelegramMessagingBot verified intake", () => {
       await createTelegramResponder(event, bot).replaceResponse("unadmitted answer", {
         final: true,
       });
-      const path = officeLogPath(workingDir, "123");
+      const path = officeLogPath(workspace.stateDir, "123");
       expect(existsSync(path) ? readFileSync(path, "utf8") : "").not.toContain("unadmitted answer");
     } finally {
       await bot.stop();
@@ -1049,7 +1049,7 @@ describe("TelegramMessagingBot verified intake", () => {
         [-999, "Run /login in your DM with me.", { reply_parameters: { message_id: 100 } }],
       ]);
       expect(handler.handleEvent).not.toHaveBeenCalled();
-      expect(existsSync(officeLogPath(workingDir, "-999"))).toBe(false);
+      expect(existsSync(officeLogPath(workspace.stateDir, "-999"))).toBe(false);
     } finally {
       await bot.stop();
     }
@@ -1092,7 +1092,7 @@ describe("TelegramMessagingBot command routing", () => {
         await client.deliverMessage(msg);
         expect(send).toHaveBeenCalledWith(42, expect.stringMatching(/private.*\/login/i));
         expect(send).toHaveBeenCalledTimes(1);
-        expect(existsSync(officeLogPath(workingDir, "-123"))).toBe(false);
+        expect(existsSync(officeLogPath(workspace.stateDir, "-123"))).toBe(false);
         expect(handler.handleEvent).not.toHaveBeenCalled();
       } finally {
         await bot.stop();
@@ -1112,7 +1112,7 @@ describe("TelegramMessagingBot command routing", () => {
         sender_chat: source === "on behalf of a chat" ? groupChat(-456) : undefined,
       });
       await bot.stop();
-      expect(existsSync(officeLogPath(workingDir, String(chat.id)))).toBe(false);
+      expect(existsSync(officeLogPath(workspace.stateDir, String(chat.id)))).toBe(false);
       expect(handler.handleEvent).not.toHaveBeenCalled();
     },
   );
@@ -1179,7 +1179,7 @@ describe("TelegramMessagingBot message context", () => {
     await bot.stop();
 
     expect(handler.handleEvent).not.toHaveBeenCalled();
-    expect(existsSync(officeLogPath(workingDir, "123"))).toBe(false);
+    expect(existsSync(officeLogPath(workspace.stateDir, "123"))).toBe(false);
   });
 
   test("ignores messages sent before startup", async () => {
@@ -1190,7 +1190,7 @@ describe("TelegramMessagingBot message context", () => {
     await bot.stop();
 
     expect(handler.handleEvent).not.toHaveBeenCalled();
-    expect(existsSync(officeLogPath(workingDir, "123"))).toBe(false);
+    expect(existsSync(officeLogPath(workspace.stateDir, "123"))).toBe(false);
   });
 
   test("ignores bot messages", async () => {
@@ -1203,7 +1203,7 @@ describe("TelegramMessagingBot message context", () => {
     await bot.stop();
 
     expect(handler.handleEvent).not.toHaveBeenCalled();
-    expect(existsSync(officeLogPath(workingDir, "123"))).toBe(false);
+    expect(existsSync(officeLogPath(workspace.stateDir, "123"))).toBe(false);
   });
 
   test("private chat: sessionKey is just chatId (single session)", async () => {
@@ -1345,7 +1345,7 @@ describe("TelegramMessagingBot message logging", () => {
           }),
         );
       await bot.stop();
-      expect(existsSync(officeLogPath(workingDir, String(chat.id)))).toBe(false);
+      expect(existsSync(officeLogPath(workspace.stateDir, String(chat.id)))).toBe(false);
       expect(handler.handleEvent).not.toHaveBeenCalled();
     },
   );
@@ -1362,7 +1362,9 @@ describe("TelegramMessagingBot message logging", () => {
       }),
     );
 
-    const lines = readFileSync(officeLogPath(workingDir, "999"), "utf-8").trim().split("\n");
+    const lines = readFileSync(officeLogPath(workspace.stateDir, "999"), "utf-8")
+      .trim()
+      .split("\n");
     const entry = JSON.parse(requireFirstLine(lines));
     expect(entry.threadTs).toBe("50");
     expect(entry.text).toBe("hello");
@@ -1379,7 +1381,9 @@ describe("TelegramMessagingBot message logging", () => {
       }),
     );
 
-    const lines = readFileSync(officeLogPath(workingDir, "123"), "utf-8").trim().split("\n");
+    const lines = readFileSync(officeLogPath(workspace.stateDir, "123"), "utf-8")
+      .trim()
+      .split("\n");
     const entry = JSON.parse(requireFirstLine(lines));
     expect(entry.threadTs).toBeUndefined();
   });

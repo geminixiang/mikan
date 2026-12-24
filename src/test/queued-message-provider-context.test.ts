@@ -59,7 +59,9 @@ beforeEach(() => {
   const stateDir = join(workingDir, "state");
   mkdirSync(stateDir, { recursive: true });
   createGlobalSettingsFile(settingsStore(stateDir));
-  conversationDir = createWorkspace({ root: workingDir, stateDir }).office(testAddress).ensure();
+  const office = createWorkspace({ root: workingDir, stateDir }).office(testAddress);
+  office.ensure();
+  conversationDir = office.stateDir;
 });
 
 afterEach(() => {

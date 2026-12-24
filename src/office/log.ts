@@ -18,7 +18,7 @@ export interface BotResponseLogEntry {
 export function appendOfficeLog(office: Office, entry: ConversationLogMessage): void {
   office.ensure();
   writeHistoryLine(office.workspace, `${JSON.stringify(entry)}\n`, (safe) =>
-    officeFiles(office).chat.append(OFFICE_LOG_FILENAME, Buffer.from(safe)),
+    officeFiles(office).state.append(OFFICE_LOG_FILENAME, Buffer.from(safe)),
   );
 }
 
@@ -40,7 +40,7 @@ export function appendBotResponseLog(office: Office, response: BotResponseLogEnt
 }
 
 export function readOfficeLog(office: Office): ConversationLogMessage[] {
-  const bytes = officeFiles(office).chat.read(OFFICE_LOG_FILENAME);
+  const bytes = officeFiles(office).state.read(OFFICE_LOG_FILENAME);
   if (bytes === undefined) return [];
   const raw = Buffer.from(bytes).toString("utf8");
   const entries: ConversationLogMessage[] = [];

@@ -108,6 +108,7 @@ import { runOfficeCommand } from "./cli/office.js";
 import { runSlackCommand } from "./cli/slack.js";
 import {
   createOfficeAddress,
+  assertWorkspaceChatMoved,
   bindJobRecovery,
   OFFICE_LOG_FILENAME,
   officeStateRefPattern,
@@ -183,6 +184,11 @@ function pinOfficeStateFiles(stateDir: string) {
         maxBytes: SETTINGS_MAX_BYTES,
       },
       {
+        ref: officeStateRefPattern(OFFICE_LOG_FILENAME),
+        modes: ["read", "append"],
+        maxBytes: 1024 * 1024 * 1024,
+      },
+      {
         ref: officeStateRefPattern(CHANNEL_KIND_FILE),
         modes: ["read", "writeAtomic"],
         maxBytes: 64,
@@ -217,7 +223,7 @@ function pinWorkspaceFiles(
   globalSettings: ReturnType<typeof pinGlobalSettings>,
 ) {
   const offices = pinOfficeStateFiles(stateDir);
-  const chat = pinChatFiles(workingDir);
+  const attachments = pinAttachmentFiles(workingDir);
   const blockKit = bindOwnedFiles(
     realpathSync(stateDir),
     [
@@ -236,7 +242,7 @@ function pinWorkspaceFiles(
     registry: pinRegistryFiles(stateDir).files,
     globalSettings: globalSettings.files,
     officeState: (key: string) => offices.narrow(officeStateSubRoot(key)),
-    officeChat: (key: string) => chat.narrow(key),
+    officeAttachments: (key: string) => attachments.narrow(key),
     slackBlockKit: (key: string) => blockKit.narrow(slackBlockKitSubRoot(key)),
   };
 }
@@ -245,11 +251,10 @@ function publicationStaging(workingDir: string) {
   mkdirSync(staging, { recursive: true, mode: 0o700 });
   return staging;
 }
-function pinChatFiles(workingDir: string) {
+function pinAttachmentFiles(workingDir: string) {
   return bindOwnedFiles(
     realpathSync(workingDir),
     [
-      { ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 },
       {
         ref: ["*", `${PUBLISHED_ATTACHMENT_PREFIX}*`].join("/"),
         modes: ["create"],
@@ -421,6 +426,7 @@ ensureSecureStateDir(stateDir);
 let globalSettingsFiles: ReturnType<typeof pinGlobalSettings>;
 try {
   assertStateDirOutsideWorkspace(stateDir, workingDir);
+  assertWorkspaceChatMoved(stateDir, workingDir);
   globalSettingsFiles = pinGlobalSettings(stateDir);
 } catch (error) {
   handleStartupError(error);

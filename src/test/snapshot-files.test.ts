@@ -34,3 +34,12 @@ test.each(["symlink", "hardlink", "oversize"])(
     await expect(f.copy()).rejects.toThrow();
   },
 );
+test("exclude the reserved office log before charging the budget but keep project logs", async () => {
+  const f = await fixture();
+  await writeFile(join(f.source, "log.jsonl"), Buffer.alloc(9 * 1024 * 1024));
+  await mkdir(join(f.source, "project"));
+  await writeFile(join(f.source, "project", "log.jsonl"), "work");
+  await f.copy();
+  await expect(readFile(join(f.dest, "log.jsonl"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(f.dest, "project", "log.jsonl"), "utf8")).toBe("work");
+});

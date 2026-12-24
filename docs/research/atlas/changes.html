@@ -191,6 +191,30 @@
   <script>
     const data = [
       [
+        "privacy",
+        "Agent 改檔案，會改到聊天紀錄嗎？",
+        "聊天紀錄放在容器可寫的工作目錄，Agent 能直接讀寫。",
+        "聊天紀錄改由主機保存，和同一對話的 sessions.db 放在一起。Agent 用 history 查本對話。",
+        "主機與容器隔離",
+        "模型仍能讀到獲准的對話內容。工作目錄裡新建的同名檔案不會成為聊天紀錄。",
+      ],
+      [
+        "work",
+        "公開頻道聊得多，會擠掉共享檔案嗎？",
+        "頻道的 log.jsonl 也占用快照額度，可能讓整份快照失敗。",
+        "快照排除對話根目錄的聊天紀錄，專案子目錄的同名檔案仍會保留。",
+        "9 MiB 合成測試",
+        "不能再用 grep 查其他頻道的聊天紀錄。原本的工作檔案上限仍然適用。",
+      ],
+      [
+        "link",
+        "舊版的聊天紀錄怎麼辦？",
+        "聊天紀錄留在每個工作目錄。",
+        "首次啟動前，停機備份、核對每個對話、複製到主機狀態目錄，逐位元組驗證後封存舊檔。",
+        "升級前必做",
+        "舊檔還在時會拒絕首次啟動。不自動合併，也不覆蓋主機資料。",
+      ],
+      [
         "work",
         "隔了幾週再回來，還接得上嗎？",
         "初次匯入與同步只選最近 14 天、最多 200 則。",
@@ -259,7 +283,7 @@
     rows.innerHTML = data
       .map(
         ([k, t, b, a, s, n], i) =>
-          `<article data-k="${k}"><div class="meta"><span>0${i + 1}</span><span>${s}</span></div><h2>${t}</h2><div class="cols"><div><label>BEFORE · 原本</label>${b}</div><div><label>AFTER · 新主線</label>${a}</div></div><p class="note">${n}</p></article>`,
+          `<article data-k="${k}"><div class="meta"><span>${String(i + 1).padStart(2, "0")}</span><span>${s}</span></div><h2>${t}</h2><div class="cols"><div><label>BEFORE · 原本</label>${b}</div><div><label>AFTER · 新主線</label>${a}</div></div><p class="note">${n}</p></article>`,
       )
       .join("");
     const buttons = document.querySelectorAll("button");

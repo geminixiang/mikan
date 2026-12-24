@@ -8,59 +8,49 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { OFFICE_LOG_FILENAME, officeKey, writeHistoryLine } from "./index.js";
-import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
+import { OFFICE_LOG_FILENAME, writeHistoryLine } from "./index.js";
+import { pinSessionRoot } from "./session-root.js";
 import type { OfficeAddress, Workspace } from "./types.js";
 
 export function pinOfficeChat(workspace: Workspace, address: OfficeAddress) {
-  const { root } = workspace;
-  const held: number[] = [];
+  const root = pinSessionRoot(workspace.stateDir, address);
+  let fd: number | undefined;
   const close = () => {
-    for (const fd of held.splice(0)) closeSync(fd);
+    if (fd !== undefined) {
+      closeSync(fd);
+      fd = undefined;
+    }
+    root.close();
   };
-  function pin(path: string, flags: number) {
-    const fd = openSync(path, flags | C.O_NOFOLLOW | C.O_NONBLOCK, 0o600);
-    held.push(fd);
-    const st = fstatSync(fd);
-    if (st.uid !== process.getuid?.() || st.mode & 0o022)
-      throw new Error("Unsafe chat storage owner or permissions");
-    return fd;
-  }
   try {
-    const parent = pin(root, C.O_RDONLY | C.O_DIRECTORY);
-    const key = officeKey(address);
-    const dir = pin(join(descriptorDirectory(parent), key), C.O_RDONLY | C.O_DIRECTORY);
-    const leaf = join(descriptorDirectory(dir), OFFICE_LOG_FILENAME);
-    const log = pin(leaf, C.O_RDWR | C.O_APPEND | C.O_CREAT);
+    const leaf = join(root.directory, OFFICE_LOG_FILENAME);
+    const log = openSync(
+      leaf,
+      C.O_RDWR | C.O_APPEND | C.O_CREAT | C.O_NOFOLLOW | C.O_NONBLOCK,
+      0o600,
+    );
+    fd = log;
     const check = () => {
-      if (!held.length) throw new Error("Closed office chat");
-      for (const [path, fd] of [
-        [root, parent],
-        [join(root, key), dir],
-        [leaf, log],
-      ] as const) {
-        const stat = fstatSync(fd);
-        const actual = lstatSync(path);
-        if (
-          stat.uid !== process.getuid?.() ||
-          stat.mode & 0o022 ||
-          actual.dev !== stat.dev ||
-          actual.ino !== stat.ino ||
-          (fd === log && (!stat.isFile() || stat.nlink !== 1))
-        )
-          throw new Error("Unsafe office chat");
-      }
+      if (fd === undefined) throw new Error("Closed office chat");
+      root.check();
+      const stat = fstatSync(log);
+      const actual = lstatSync(leaf);
+      if (
+        stat.uid !== process.getuid?.() ||
+        stat.mode & 0o022 ||
+        actual.dev !== stat.dev ||
+        actual.ino !== stat.ino ||
+        !stat.isFile() ||
+        stat.nlink !== 1
+      )
+        throw new Error("Unsafe office chat");
     };
     check();
+    const { dev, ino } = fstatSync(log, { bigint: true });
     return {
       close,
       check,
-      identity: held
-        .map((fd) => {
-          const { dev, ino } = fstatSync(fd, { bigint: true });
-          return `${dev}:${ino}`;
-        })
-        .join("/"),
+      identity: `${root.identity}/${dev}:${ino}`,
       read() {
         check();
         const reader = openSync(leaf, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);

@@ -21,7 +21,7 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack one-shot event", () => {
     const { ts: requestTs } = await postLocallyDeliveredMessage({
       client,
       channel: env.channel,
-      workingDir: env.workingDir,
+      stateDir: env.stateDir,
       timeoutMs: env.timeoutMs,
       pollMs: env.pollMs,
       text: (marker) =>

@@ -259,7 +259,7 @@ Office key は**元に戻せません**。`OfficeRegistry`（`office-registry.js
 
 | 記録                                          | 目的                                                          |
 | --------------------------------------------- | ------------------------------------------------------------- |
-| `<office>/log.jsonl`                          | Platform の真実: user/bot の messages と attachments          |
+| `<state>/conversations/<officeKey>/log.jsonl` | Platform の真実: user/bot の messages と attachments          |
 | `~/.mikan/conversations/<office>/sessions.db` | Agent の真実: prompts、model/tool messages、forks、compaction |
 
 これらを統合しないでください。Chat history は欠けている top-level agent session を再構築できますが、agent sessions には platform に現れなかったデータが含まれます。
@@ -302,7 +302,7 @@ type EventFilePayload =
 | `~/.mikan/vaults/**`                               | vault/login           | Host-only の secrets と mount files            |
 | `<workspace>/MEMORY.md`                            | agent/user            | Sandbox から見える永続 memory                  |
 | `<workspace>/skills/**/SKILL.md`                   | skills                | Sandbox から見える prompt instructions         |
-| `<workspace>/<officeKey>/log.jsonl`                | platform adapters     | Append-only な platform history                |
+| `<state>/conversations/<officeKey>/log.jsonl`      | platform adapters     | Append-only な platform history                |
 | `~/.mikan/conversations/<officeKey>/sessions.db`   | session store         | host 専用の agent history（pi-durable SQLite） |
 | `~/.mikan/conversations/<officeKey>/events/*.json` | event store           | host 専用のスケジュール event                  |
 

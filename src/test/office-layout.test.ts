@@ -67,7 +67,7 @@ describe("workspace.office", () => {
     expect(office.skillsDir).toBe(join(dir, "skills"));
     expect(office.sessionsPath).toBe(join(fixture.stateDir, "conversations", key, "sessions.db"));
     expect(office.attachmentsDir).toBe(join(dir, "attachments"));
-    expect(office.logPath).toBe(join(dir, "log.jsonl"));
+    expect(office.logPath).toBe(join(office.stateDir, "log.jsonl"));
     expect(office.stateDir).toBe(join(fixture.stateDir, "conversations", key));
     expect(office.workspace).toBe(workspace);
     expect(Object.isFrozen(office)).toBe(true);

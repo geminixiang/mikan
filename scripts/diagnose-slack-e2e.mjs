@@ -3,15 +3,16 @@ import { join } from "node:path";
 import { OfficeRegistry, createWorkspace } from "../dist/office/index.js";
 import { SessionStore } from "../dist/sessions/session-store.js";
 const [root, stateDir] = process.argv.slice(2);
-if (!root || !existsSync(root)) process.exit(0);
+if (!root || !stateDir || !existsSync(root)) process.exit(0);
 const markers = (value) => [
   ...new Set(
     (typeof value === "string" ? value : (JSON.stringify(value) ?? "")).match(/QA_[A-Z0-9_]+/g) ??
       [],
   ),
 ];
-for (const office of readdirSync(root)) {
-  const log = join(root, office, "log.jsonl");
+const histories = join(stateDir, "conversations");
+for (const office of existsSync(histories) ? readdirSync(histories) : []) {
+  const log = join(histories, office, "log.jsonl");
   if (!existsSync(log)) continue;
   for (const line of readFileSync(log, "utf8").split("\n").filter(Boolean)) {
     try {

@@ -259,7 +259,7 @@ const office = workspace.office(createOfficeAddress("slack", "C0AAAAAA1"));
 
 | 记录                                          | 用途                                                |
 | --------------------------------------------- | --------------------------------------------------- |
-| `<office>/log.jsonl`                          | 平台真相：用户/bot 消息和附件                       |
+| `<state>/conversations/<officeKey>/log.jsonl` | 平台真相：用户/bot 消息和附件                       |
 | `~/.mikan/conversations/<office>/sessions.db` | 代理真相：提示词、模型/工具消息、fork 和 compaction |
 
 不要合并它们。聊天历史记录可以重建缺失的顶层代理会话，而代理会话包含从未在平台上出现过的数据。
@@ -302,7 +302,7 @@ type EventFilePayload =
 | `~/.mikan/vaults/**`                               | vault/login           | 仅主机的 secret 与 mount 文件         |
 | `<workspace>/MEMORY.md`                            | agent/user            | 沙箱可见的持久记忆                    |
 | `<workspace>/skills/**/SKILL.md`                   | skills                | 沙箱可见的提示词指令                  |
-| `<workspace>/<officeKey>/log.jsonl`                | platform adapters     | 仅追加的平台历史记录                  |
+| `<state>/conversations/<officeKey>/log.jsonl`      | platform adapters     | 仅追加的平台历史记录                  |
 | `~/.mikan/conversations/<officeKey>/sessions.db`   | session store         | 仅主机的代理历史（pi-durable SQLite） |
 | `~/.mikan/conversations/<officeKey>/events/*.json` | event store           | 仅主机的计划事件                      |
 

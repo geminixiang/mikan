@@ -259,7 +259,7 @@ Office key **不可逆**。`OfficeRegistry`（`office-registry.json`，僅限 ho
 
 | 紀錄                                          | 用途                                                        |
 | --------------------------------------------- | ----------------------------------------------------------- |
-| `<office>/log.jsonl`                          | 平台真實紀錄：user/bot 訊息與 attachment                    |
+| `<state>/conversations/<officeKey>/log.jsonl` | 平台真實紀錄：user/bot 訊息與 attachment                    |
 | `~/.mikan/conversations/<office>/sessions.db` | agent 真實紀錄：prompt、model/tool 訊息、fork 與 compaction |
 
 不要合併它們。聊天歷史可以重建遺失的 top-level agent session，而 agent session 則包含從未出現在平台上的資料。
@@ -302,7 +302,7 @@ type EventFilePayload =
 | `~/.mikan/vaults/**`                               | vault/login           | 僅限 host 的 secret 與 mount file            |
 | `<workspace>/MEMORY.md`                            | agent/user            | Sandbox 可見的持久記憶                       |
 | `<workspace>/skills/**/SKILL.md`                   | skills                | Sandbox 可見的 prompt 指示                   |
-| `<workspace>/<officeKey>/log.jsonl`                | platform adapter      | Append-only 的平台歷史                       |
+| `<state>/conversations/<officeKey>/log.jsonl`      | platform adapter      | Append-only 的平台歷史                       |
 | `~/.mikan/conversations/<officeKey>/sessions.db`   | session store         | 僅限 host 的 agent 歷史（pi-durable SQLite） |
 | `~/.mikan/conversations/<officeKey>/events/*.json` | event store           | 僅限 host 的排程 event                       |
 

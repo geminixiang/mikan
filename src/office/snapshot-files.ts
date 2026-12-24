@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, opendir, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { isOfficeKey } from "./index.js";
+import { isOfficeKey, OFFICE_LOG_FILENAME } from "./index.js";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_ENTRIES = 1024;
@@ -34,11 +34,17 @@ async function copyFileBytes(handle: FileHandle, target: string, size: number) {
   await writeFile(target, data, { mode: 0o400, flag: "wx" });
 }
 
-async function copyDirectory(parent: FileHandle, destination: string, budget: CaptureBudget) {
+async function copyDirectory(
+  parent: FileHandle,
+  destination: string,
+  budget: CaptureBudget,
+  reserved?: string,
+) {
   await mkdir(destination, { mode: 0o700 });
   const pinned = await pinnedDirectoryPath(parent);
   const directory = await opendir(pinned);
   for await (const entry of directory) {
+    if (entry.name === reserved) continue;
     if (++budget.entries > MAX_ENTRIES) throw new Error("Snapshot entry limit exceeded");
     const named = join(pinned, entry.name);
     const expected = await lstat(named);
@@ -84,7 +90,7 @@ export async function copySnapshotFiles(
       const before = await source.stat();
       const budget = { ...allowance, device: before.dev };
       try {
-        await copyDirectory(source, destination, budget);
+        await copyDirectory(source, destination, budget, OFFICE_LOG_FILENAME);
       } finally {
         allowance.entries = budget.entries;
         allowance.bytes = budget.bytes;

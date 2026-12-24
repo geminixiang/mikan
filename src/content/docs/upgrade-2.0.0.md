@@ -67,6 +67,17 @@ Version 2.0 mounts the packaged OCI helper from the host read-only, verifies its
 - Edit installation-wide settings, skills, models, and installation MCP configuration on the host. The web admin portal no longer edits those; `/admin` in a DM manages only that DM.
 - Review [installation MCP entries](/configuration/#mcp-servers). Never put credentials anywhere in an operator MCP entry. Structured credential fields and recognizable token shapes, including in arguments and URL paths, cause the entry to stay disconnected. Legacy per-conversation `mcpServers` entries also stay disconnected, even without credentials. Use OpenConnector for access to personal accounts.
 
+## Host history cutover
+
+Do this **once**, after stopping all writers and retiring old containers, before starting this build. This also applies to earlier 2.0 previews. Keep a verified, offline backup of both directories. The daemon never imports guest-writable files on startup.
+
+1. Inventory each `<workspace>/<officeKey>/log.jsonl` against the original installation's office registry. Check the platform and exact key. Review the provenance of old logs: the old guest could edit them. Resolve unknown offices, links, unexpected ownership or malformed records manually. Do not move nested project files of the same name.
+2. For each verified regular, single-link source, copy its exact bytes to `<state>/conversations/<officeKey>/log.jsonl` as the daemon user. Use private directories (0700), a new file (0600), **exclusive creation**, and no symbolic links in either path. Never overwrite, concatenate or deduplicate existing histories. If the destination exists, stop and reconcile using the backup.
+3. Compare source and destination byte for byte, verify owner, permissions and office counts, and flush the copies to disk. Only then archive the originals outside **all** mounted paths. If interrupted, inspect both locations before resuming. Do not start either version with mixed data.
+4. First startup refuses remaining office-root logs, then records the completed check in host state (`host-chat-v1`). Never create that record by hand. Subsequent guest-created files cannot replace host history. Verify an old message with the `history` tool's `chat` action and verify a new message appears only on the host. Public workspace snapshots no longer provide cross-channel chat search. Session databases and attachments do not move.
+
+For rollback, stop all writers, preserve the failed cutover separately, then restore the **matched pre-upgrade backup** and previous binary. Do not point an older daemon at upgraded data.
+
 ## 4. Start and re-link
 
 Install the approved 2.0 build and start with the reviewed service configuration. Chat, workspace files and local reminders work without OpenConnector. Leave both OpenConnector variables unset to run without personal accounts, or follow [Personal accounts](/sandbox/vault/) to enable them.

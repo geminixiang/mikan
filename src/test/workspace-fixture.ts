@@ -53,10 +53,9 @@ export function createWorkspace(options: {
   redactHistory?: (line: string) => string;
 }) {
   mkdirSync(options.root, { recursive: true, mode: 0o700 });
-  const chat = pin(
+  const attachments = pin(
     options.root,
     [
-      { ref: `*/${OFFICE_LOG_FILENAME}`, modes: ["read", "append"], maxBytes: 1024 * 1024 * 1024 },
       {
         ref: ["*", `${PUBLISHED_ATTACHMENT_PREFIX}*`].join("/"),
         modes: ["create"],
@@ -70,6 +69,11 @@ export function createWorkspace(options: {
       ref: officeStateRefPattern(SETTINGS_FILENAME),
       modes: ["read", "writeAtomic"],
       maxBytes: SETTINGS_MAX_BYTES,
+    },
+    {
+      ref: officeStateRefPattern(OFFICE_LOG_FILENAME),
+      modes: ["read", "append"],
+      maxBytes: 1024 * 1024 * 1024,
     },
     { ref: officeStateRefPattern(CHANNEL_KIND_FILE), modes: ["read", "writeAtomic"], maxBytes: 64 },
     {
@@ -111,7 +115,7 @@ export function createWorkspace(options: {
       registry: operator,
       globalSettings: operator,
       officeState: (key) => offices.narrow(officeStateSubRoot(key)),
-      officeChat: (key) => chat.narrow(key),
+      officeAttachments: (key) => attachments.narrow(key),
       slackBlockKit: (key) => blockKit.narrow(slackBlockKitSubRoot(key)),
     },
   });
@@ -137,7 +141,7 @@ export function layoutWorkspace(options: { root: string; stateDir: string }) {
       registry: files,
       globalSettings: files,
       officeState: () => files,
-      officeChat: () => files,
+      officeAttachments: () => files,
       slackBlockKit: () => files,
     },
   });

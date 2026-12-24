@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, vi, onTestFinished } from "vitest";
 import { createOfficeAddress, officeKey } from "../office/index.js";
+import { appendOfficeLog, readOfficeLog } from "../office/log.js";
 import { storedOfficeRecords, connectOfficeRecords } from "../office/scope.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -91,6 +92,8 @@ test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }
   "a thread shares the running parent container and its writable layer",
   async () => {
     const { enter, office, id, workspace } = fixture();
+    const officeFiles = workspace.office(office);
+    appendOfficeLog(officeFiles, { text: "host-only message" });
     const manager = new DockerContainerManager(image, {
       engine: "docker",
       workspaceRoot: workspace.root,
@@ -108,7 +111,7 @@ test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }
           const env = session.env()!;
           let out = "";
           const r = await env.exec(
-            `test -f /tmp/stamp || printf %s ${value} >/tmp/stamp; cat /tmp/stamp`,
+            `test ! -e /workspace/${key}/log.jsonl || exit 2; test -f /tmp/stamp || printf %s ${value} >/tmp/stamp; cat /tmp/stamp`,
             { timeout: 8, onOutput: (t) => (out += t) },
             TEST_CONTEXT,
           );
@@ -130,6 +133,7 @@ test.skipIf(spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }
       expect(await run(id + ":42", a)).toBe(first);
       expect(await run(id, a)).toBe(first);
       expect(keys.size).toBe(1);
+      expect(readOfficeLog(officeFiles).map((row) => row.text)).toEqual(["host-only message"]);
     } finally {
       for (const k of keys) await manager.remove(k);
     }

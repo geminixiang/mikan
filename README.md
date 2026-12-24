@@ -22,7 +22,7 @@ mikan keeps the chat record, agent session, and execution runtime separate:
 See the [architecture overview](docs/architecture.md) for data flow and isolation boundaries. The [standalone SVG diagram](docs/architecture.html) shows the main components.
 
 - **Conversation office** is the unit everything else hangs off: one conversation's working area plus its own sandbox runtime. An office is identified by its platform and raw conversation id, and its directory is named by an office key (`v1-<platform>-<readable-id>-<hash>`), so two platforms can never collide on the same raw id.
-- **Chat / conversation data** is the platform-facing record: `log.jsonl`, attachments, and conversation files.
+- **Chat history** is host-only: `conversations/<officeKey>/log.jsonl` next to `sessions.db` under the state directory. Attachments and work files stay in the sandbox. [Move legacy logs offline before upgrading](src/content/docs/upgrade-2.0.0.md#host-history-cutover).
 - **Session orchestration** turns platform events into agent runs, handles top-level/thread scopes, and persists agent sessions in one host-only SQLite `sessions.db` per office under the State dir.
 - **mikan agent harness** (`src/harness/`, built on pi-durable and pi-ai) owns run preparation, authorized prompts/tools, response presentation, and native Pi session integration. Pi handles the model/tool loop, persistence, compaction, retries, and cancellation.
 - **Sandbox runtime** runs tool commands in managed containers.
