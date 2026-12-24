@@ -16,9 +16,6 @@ export function materializeWorkspace(projection: WorkspaceProjection) {
   if (arguments.length !== 1 || !materialize) throw new Error("Unregistered workspace projection");
   return materialize();
 }
-export function hasSingleConversation(plan: ReturnType<typeof materializeWorkspace>) {
-  return plan.readableConversationIds.length === 1;
-}
 export function registerWorkspaceProjection(
   handle: WorkspaceProjection,
   open: ReturnType<typeof pinWorkspaceMounts>["materialize"],

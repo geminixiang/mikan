@@ -33,6 +33,8 @@ change in a minor release.
 
 ### Security
 
+- A failed or withdrawn Slack public workspace snapshot no longer makes a DM eligible for personal Git by silently dropping mounts. An inconclusive visibility check also withholds personal Git for that run. This is not a request to reconnect the account.
+
 - The unreleased cross-platform linking preview has been retired. Active links require unlinking on the previous build before upgrade. Old linked work is not resumed or delivered into an ordinary office.
 
 ### Changed

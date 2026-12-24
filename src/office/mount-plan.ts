@@ -46,6 +46,7 @@ export function pinWorkspaceMounts(
   workspace: Workspace,
   { address, kind }: { address: OfficeAddress; kind: ConversationKind | undefined },
   snapshots?: {
+    restrictPersonalGit: boolean;
     current(): boolean;
     mounts: readonly { source: string; target: string; readOnly: true; conversationId: string }[];
   },
@@ -102,6 +103,9 @@ export function pinWorkspaceMounts(
       key: office.key,
       roots,
       kind,
+      personalGitRestrictedBySnapshots:
+        kind === "direct" &&
+        (snapshots?.restrictPersonalGit === true || !!snapshots?.mounts.length),
       officeMounts: mounts,
       mounts: Object.freeze([
         ...mounts,

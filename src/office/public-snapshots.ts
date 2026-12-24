@@ -47,7 +47,7 @@ interface Visibility {
   capture(
     installation: string,
     channel: string,
-  ): Promise<{ publishable(): Promise<boolean>; current(): boolean } | undefined>;
+  ): Promise<{ publishable(): Promise<boolean>; current(): boolean } | "excluded" | undefined>;
 }
 interface PublicFacts {
   kind: "direct" | "shared";
@@ -324,6 +324,7 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
         : undefined;
     const mounts: { source: string; target: string; readOnly: true; conversationId: string }[] = [];
     const guards: (() => boolean)[] = [];
+    let restrictPersonalGit = viewer.platform === "slack" && !verifier;
     const allowance = { entries: 0, bytes: 0 };
     let staging: string | undefined;
     const close = () => {
@@ -346,6 +347,8 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
             loadOfficeVisibilityOverride(office) !== "private";
           if (!eligible()) continue;
           const proof = await verifier.capture(source.installation, source.office.conversationId);
+          if (proof === "excluded") continue;
+          restrictPersonalGit = true;
           if (!proof) continue;
           staging ??= mkdtempSync(join(registry, "snapshot-"));
           const dest = join(staging, other);
@@ -364,6 +367,9 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
         }
       return {
         mounts,
+        restrictPersonalGit:
+          restrictPersonalGit ||
+          (verifier !== undefined && verifiers.get(installation) !== verifier),
         close,
         current() {
           check();

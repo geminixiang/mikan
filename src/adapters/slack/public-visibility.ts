@@ -27,22 +27,24 @@ export async function slackPublicVisibility(
     }
   let generation = 0;
   let connected = true;
-  async function isPublic(channel: string) {
+  async function visibility(channel: string) {
     try {
       const result = await web.conversations.info({ channel });
       const actual = result.channel;
-      return (
-        result.ok === true &&
-        actual?.id === channel &&
-        actual.context_team_id === installation &&
-        actual.is_channel === true &&
-        actual.is_private === false &&
-        actual.is_member === true &&
-        !actual.is_archived &&
-        !actual.is_ext_shared
-      );
+      if (result.ok !== true || actual?.id !== channel || actual.context_team_id !== installation)
+        return "unknown";
+      if (
+        actual.is_private === true ||
+        actual.is_member === false ||
+        actual.is_archived ||
+        actual.is_ext_shared
+      )
+        return "excluded";
+      return actual.is_channel === true && actual.is_private === false && actual.is_member === true
+        ? "public"
+        : "unknown";
     } catch {
-      return false;
+      return "unknown";
     }
   }
   return Object.freeze({
@@ -59,18 +61,17 @@ export async function slackPublicVisibility(
     },
     async capture(expectedInstallation: string, channel: string) {
       const before = generation;
-      if (
-        !connected ||
-        expectedInstallation !== installation ||
-        !channel.trim() ||
-        !(await isPublic(channel)) ||
-        generation !== before
-      )
-        return undefined;
+      if (!connected || expectedInstallation !== installation || !channel.trim()) return undefined;
+      const status = await visibility(channel);
+      if (!connected || generation !== before || status === "unknown") return undefined;
+      if (status === "excluded") return "excluded" as const;
       return Object.freeze({
         current: () => connected && generation === before,
         publishable: async () =>
-          connected && generation === before && (await isPublic(channel)) && generation === before,
+          connected &&
+          generation === before &&
+          (await visibility(channel)) === "public" &&
+          generation === before,
       });
     },
   });

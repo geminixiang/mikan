@@ -10,12 +10,12 @@ import { installSessionStorage } from "../sessions/session-store.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 const notice =
-  "The workspace included public snapshots when this computer was selected. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction.";
+  "Public workspace access was possible or could not be verified. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction.";
 
 test.each([
   ["direct", true, true, true],
   ["direct", false, true, false],
-  ["direct", true, false, false],
+  ["direct", true, false, true],
   ["shared", true, true, false],
 ] as const)(
   "%s, captured=%s, current=%s: scoped Git notice=%s",
@@ -31,7 +31,12 @@ test.each([
       mkdirSync(source);
       const mounts = captured ? [publicSnapshotMount("shared", source, "C2")] : [];
       const withOffice = storedOfficeRecords(dir, installSessionStorage, workspace, {
-        capture: async () => ({ mounts, current: () => current, close() {} }),
+        capture: async () => ({
+          mounts,
+          restrictPersonalGit: captured,
+          current: () => current,
+          close() {},
+        }),
       })(() => ({ office: address, installation: "acme", kind }));
       await withOffice({}, async (scope) => {
         const decision = await new ActorExecutionResolver(undefined).resolve({

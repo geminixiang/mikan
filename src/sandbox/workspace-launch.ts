@@ -1,7 +1,7 @@
 import { ComputerProvisioningFailure } from "./provisioning-failure.js";
 import { logWarning } from "../log.js";
 import type { SandboxResourceController } from "./types.js";
-import { hasSingleConversation, materializeWorkspace } from "../office/projection.js";
+import { materializeWorkspace } from "../office/projection.js";
 import { createContainerExecutionEnv } from "./container.js";
 import { DockerContainerManager } from "./provisioner.js";
 
@@ -142,7 +142,7 @@ export class ActorExecutionResolver {
       source: "unknown" as const,
       readableConversationIds: [...plan.readableConversationIds],
       promptSources: {
-        personalGitRestrictedBySnapshots: plan.kind === "direct" && !hasSingleConversation(plan),
+        personalGitRestrictedBySnapshots: plan.personalGitRestrictedBySnapshots,
       },
     };
     return {

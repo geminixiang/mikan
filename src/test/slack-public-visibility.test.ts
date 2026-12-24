@@ -25,7 +25,8 @@ test("only a positive lookup of the installed Slack channel authorizes capture a
   expect(await verifier.capture("T2", "C1")).toBeUndefined();
   expect(info).not.toHaveBeenCalled();
   const capture = await verifier.capture("T1", "C1");
-  expect(await capture?.publishable()).toBe(true);
+  if (!capture || capture === "excluded") throw Error("Expected capture");
+  expect(await capture.publishable()).toBe(true);
   expect(info.mock.calls).toEqual([[{ channel: "C1" }], [{ channel: "C1" }]]);
 });
 
@@ -48,8 +49,11 @@ test("a membership change during capture invalidates even after the source is pu
   const verifier = await connect();
   const capture = await verifier.capture("T1", "C1");
   verifier.invalidate();
-  expect(await capture?.publishable()).toBe(false);
-  expect(await (await verifier.capture("T1", "C1"))?.publishable()).toBe(true);
+  if (!capture || capture === "excluded") throw Error("Expected capture");
+  expect(await capture.publishable()).toBe(false);
+  const next = await verifier.capture("T1", "C1");
+  if (!next || next === "excluded") throw Error("Expected fresh capture");
+  expect(await next.publishable()).toBe(true);
 });
 
 test("wrong channel, private channel, wrong team, absent membership and API errors deny publication", async () => {
@@ -63,7 +67,8 @@ test("wrong channel, private channel, wrong team, absent membership and API erro
   ]) {
     const capture = await verifier.capture("T1", "C1");
     info.mockResolvedValueOnce({ ok: true, channel: { ...channel, ...override } });
-    expect(await capture?.publishable()).toBe(false);
+    if (!capture || capture === "excluded") throw Error("Expected capture");
+    expect(await capture.publishable()).toBe(false);
   }
   info.mockRejectedValueOnce(new Error("unavailable"));
   expect(await verifier.capture("T1", "C1")).toBeUndefined();

@@ -1,3 +1,5 @@
+import { GithubComputerProvisioning } from "../sandbox/github-provisioning.js";
+import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { publicOccurrenceFixture } from "./fixtures/public-occurrence.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
@@ -191,3 +193,94 @@ describe("admitted workspace projection", () => {
     expect(projection.readableConversationIds).toEqual([own.address.conversationId]);
   });
 });
+
+test.each([
+  "private",
+  "read-error",
+  "oversize",
+  "revoked",
+  "public",
+  "no-verifier",
+  "changed",
+  "wrong-team",
+] as const)(
+  "DM snapshot %s: falling back to local files never grants new Git authority",
+  async (scenario) => {
+    const dm = office("D1", "im");
+    const source = office("C2", "public_channel");
+    const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
+    let calls = 0;
+    const verifier = await slackPublicVisibility({
+      auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+      conversations: {
+        info: async ({ channel }) => {
+          calls++;
+          if (scenario === "changed") verifier.invalidate();
+          if (scenario === "read-error") throw Error("transport unavailable");
+          return {
+            ok: true,
+            channel: {
+              id: channel,
+              context_team_id: scenario === "wrong-team" ? "other" : "acme",
+              is_channel: true,
+              is_member: true,
+              is_private: scenario === "private" || (scenario === "revoked" && calls > 1),
+            },
+          };
+        },
+      },
+    });
+    if (scenario !== "no-verifier") snapshots.installSlack(verifier);
+    await publicOccurrenceFixture(() => true, snapshots, "acme").receipt("C2", "1")();
+    if (scenario === "oversize")
+      writeFileSync(join(source.dir, "report"), Buffer.alloc(9 * 1024 * 1024));
+    const owner = {
+      signal: new AbortController().signal,
+      current: () => true,
+      grant: async () => undefined,
+    };
+    let lookups = 0;
+    const broker = new GithubComputerProvisioning(
+      {
+        ownerFor: () => {
+          lookups++;
+          return owner;
+        },
+        listen: async () => {},
+      },
+      async () => {
+        throw Error("unexpected lookup");
+      },
+    );
+    await withAdmittedProjection(
+      workspace,
+      dm.address,
+      async (projection) => {
+        const plan = materializeWorkspace(projection);
+        expect(plan.readableConversationIds).toEqual(scenario === "public" ? ["D1", "C2"] : ["D1"]);
+        const grant = broker.owner(dm.key, {
+          projection,
+          conversationId: "D1",
+          mounts: [...plan.mounts],
+        });
+        expect(grant).toBe(scenario === "private" ? owner : undefined);
+        expect(lookups).toBe(scenario === "private" ? 1 : 0);
+        const run = await new ActorExecutionResolver(undefined).resolve({
+          address: dm.address,
+          userId: "peer",
+          projection,
+        });
+        try {
+          expect(run.projection.promptSources.personalGitRestrictedBySnapshots).toBe(
+            scenario !== "private",
+          );
+        } finally {
+          run.release();
+        }
+      },
+      snapshots,
+    );
+    if (scenario === "no-verifier") expect(calls).toBe(0);
+    else expect(calls).toBeGreaterThan(0);
+  },
+);
