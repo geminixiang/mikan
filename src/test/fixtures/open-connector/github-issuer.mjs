@@ -31,15 +31,11 @@ const upstream = createServer(
         bearer === `Bearer fixture-${u}` ||
         bearer === "Basic " + Buffer.from(`x-access-token:fixture-${u}`).toString("base64"),
     );
-    if (parsed.pathname === "/redirect-fixture") {
+    if (parsed.pathname.startsWith("/storage/")) {
+      if (bearer) effects.push(["credential-sent-to-storage"]);
       res
-        .writeHead(307, { location: "https://api.github.com/redirect-destination" })
-        .end("private-redirect");
-      return;
-    }
-    if (parsed.pathname === "/redirect-destination") {
-      effects.push(["unexpected-redirect"]);
-      res.writeHead(200).end();
+        .writeHead(200, { "content-type": "application/octet-stream" })
+        .end(parsed.pathname.endsWith("asset") ? Buffer.alloc(6_000_000, 0xf1) : "job log line");
       return;
     }
     if (parsed.pathname === "/limit-fixture") {
@@ -48,6 +44,27 @@ const upstream = createServer(
     }
     if (parsed.pathname === "/expired-fixture" || !who) {
       res.writeHead(401).end();
+      return;
+    }
+    const respond = (status, body, headers = {}) =>
+      res
+        .writeHead(status, { "content-type": "application/json", ...headers })
+        .end(typeof body === "string" ? body : JSON.stringify(body));
+    if (parsed.pathname.startsWith("/fixture/")) {
+      const storage = "https://objects.githubusercontent.com/storage/";
+      if (parsed.pathname === "/fixture/list") {
+        const page = Number(parsed.searchParams.get("page") ?? 1);
+        const next = `<https://api.github.com/fixture/list?page=${page + 1}>; rel="next"`;
+        respond(200, [{ page }], page < 3 ? { link: next } : {});
+      } else if (parsed.pathname === "/fixture/diff")
+        respond(200, req.headers.accept?.includes("diff") ? "diff --git a b" : { id: 7 }, {
+          "content-type": req.headers.accept?.includes("diff") ? "text/plain" : "application/json",
+        });
+      else if (parsed.pathname === "/fixture/log" || parsed.pathname === "/fixture/asset")
+        res.writeHead(302, { location: storage + parsed.pathname.slice(9) + "?sig=private" }).end();
+      else if (parsed.pathname === "/fixture/invalid")
+        respond(422, { message: "Validation Failed" });
+      else respond(404, { message: "Not Found" });
       return;
     }
     if (parsed.pathname === "/graphql") {
@@ -95,6 +112,14 @@ const upstream = createServer(
         );
       return;
     }
+    if (parsed.pathname === `/acme/old-${who}.git/info/refs`) {
+      res
+        .writeHead(301, {
+          location: `https://github.com/acme/${who}.git/info/refs${parsed.search}`,
+        })
+        .end();
+      return;
+    }
     if (!parsed.pathname.startsWith(`/acme/${who}.git/`)) {
       res.writeHead(403).end();
       return;
@@ -112,6 +137,7 @@ const upstream = createServer(
         PATH_INFO: parsed.pathname,
         QUERY_STRING: parsed.search.slice(1),
         CONTENT_TYPE: req.headers["content-type"] ?? "",
+        GIT_PROTOCOL: req.headers["git-protocol"] ?? "",
         REMOTE_USER: who,
       },
     });
@@ -120,7 +146,10 @@ const upstream = createServer(
     let header = Buffer.alloc(0);
     child.stdout.on("data", (chunk) => {
       if (res.headersSent) {
-        res.write(chunk);
+        if (!res.write(chunk)) {
+          child.stdout.pause();
+          res.once("drain", () => child.stdout.resume());
+        }
         return;
       }
       header = Buffer.concat([header, chunk]);
@@ -141,7 +170,13 @@ upstream.listen(0, "127.0.0.1");
 await once(upstream, "listening");
 globalThis.fetch = (target, init) => {
   const url = new URL(target instanceof Request ? target.url : String(target));
-  if (!["https://api.github.com", "https://github.com"].includes(url.origin))
+  if (
+    ![
+      "https://api.github.com",
+      "https://github.com",
+      "https://objects.githubusercontent.com",
+    ].includes(url.origin)
+  )
     throw Error("non-fixture upstream");
   return tlsFetch(`https://127.0.0.1:${upstream.address().port}${url.pathname}${url.search}`, init);
 };

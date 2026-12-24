@@ -1,6 +1,6 @@
 import { execFile, execFileSync, fork } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync, copyFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -459,13 +459,107 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       expect(pr.stdout.trim()).toBe(`https://github.com/acme/${user}/pull/7`);
       const graph = await guest("gh", ["api", "graphql", "-f", "query={viewer{login}}"]);
       expect(JSON.parse(graph.stdout).data.viewer.login).toBe(user);
-      for (const [path, hint] of [
-        ["redirect-fixture", "Redirect refused"],
-        ["limit-fixture", "smaller"],
-      ])
-        await expect(guest("gh", ["api", path!])).rejects.toMatchObject({
-          stderr: expect.stringContaining(hint!),
-        });
+      await expect(guest("gh", ["api", "limit-fixture"])).rejects.toMatchObject({
+        stderr: expect.stringContaining("smaller"),
+      });
+      if (user === "alice") {
+        const sh = (command: string, cwd = "/tmp") => guest("sh", ["-ec", command], cwd);
+        await run("git", ["--git-dir", bare, "config", "uploadpack.allowFilter", "true"], options);
+        const url = `https://github.com/acme/${user}`;
+        for (const [name, command, expected] of [
+          [
+            "renamed",
+            `git clone -q https://github.com/acme/old-${user} moved && git -C moved rev-parse HEAD`,
+            "head",
+          ],
+          [
+            "renamed push",
+            "cd moved && git push -q origin HEAD:refs/heads/moved && git push -q origin --delete moved && echo ok",
+            "ok",
+          ],
+          [
+            "clone without .git",
+            `git clone -q ${url} plain && git -C plain rev-parse HEAD`,
+            "head",
+          ],
+          ["ls-remote", `git ls-remote ${url} refs/heads/main | cut -f1`, "head"],
+          [
+            "shallow",
+            `git clone -q --depth 1 ${url} thin && git -C thin rev-list --count HEAD`,
+            "1",
+          ],
+          ["unshallow", "git -C thin fetch -q --unshallow && git -C thin rev-parse HEAD", "head"],
+          [
+            "partial",
+            `git clone -q --filter=blob:none ${url} part && git -C part rev-parse HEAD`,
+            "head",
+          ],
+          [
+            "push a branch and a tag",
+            "cd plain && git checkout -q -b topic && git commit -q --allow-empty -m topic && git tag -a v1 -m v1 && git push -q origin topic v1 && git ls-remote origin | grep -c -E 'refs/(heads/topic|tags/v1)$'",
+            "2",
+          ],
+          [
+            "force push",
+            'cd plain && git commit -q --amend --allow-empty -m amended && ! git push -q origin topic 2>/dev/null && git push -q --force-with-lease origin topic && test "$(git ls-remote origin refs/heads/topic | cut -f1)" = "$(git rev-parse HEAD)" && echo ok',
+            "ok",
+          ],
+          ["pull", "cd thin && git pull -q origin topic && git log -1 --format=%s", "amended"],
+          [
+            "delete a branch",
+            "cd plain && git push -q origin --delete topic && git ls-remote origin refs/heads/topic | wc -l | tr -d ' '",
+            "0",
+          ],
+          [
+            "submodule",
+            `git init -q parent && cd parent && git submodule --quiet add ${url} child && git commit -q -m add && cd .. && git -c protocol.file.allow=always clone -q --recurse-submodules ./parent nested && git -C nested/child rev-parse HEAD`,
+            "head",
+          ],
+          [
+            "parallel",
+            `for i in 1 2 3 4; do git clone -q ${url} "many$i" & done; wait; ls -d many*/.git | wc -l | tr -d ' '`,
+            "4",
+          ],
+        ] as const) {
+          const head = (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout.trim();
+          expect.soft(await sh(command).catch((error) => error), name).toMatchObject({
+            stdout: `${expected === "head" ? head : expected}\n`,
+          });
+        }
+        for (const [name, command, expected] of [
+          ["pages", "gh api --paginate fixture/list --jq '.[].page' | tr '\\n' ' '", "1 2 3 "],
+          [
+            "diff",
+            "gh api -H 'Accept: application/vnd.github.v3.diff' fixture/diff",
+            "diff --git a b",
+          ],
+          [
+            "no storage address in headers",
+            "gh api -i fixture/log | grep -c -i -E 'location|sig=|private' || true",
+            "0\n",
+          ],
+          ["log after a redirect", "gh api fixture/log", "job log line"],
+          [
+            "binary download",
+            "gh api -H 'Accept: application/octet-stream' fixture/asset | sha256sum | cut -c1-64",
+            `${createHash("sha256").update(Buffer.alloc(6_000_000, 0xf1)).digest("hex")}\n`,
+          ],
+          ["missing", "gh api fixture/none 2>&1 >/dev/null || true", "gh: Not Found (HTTP 404)\n"],
+          [
+            "invalid",
+            "gh api fixture/invalid 2>&1 >/dev/null || true",
+            "gh: Validation Failed (HTTP 422)\n",
+          ],
+          [
+            "not JSON",
+            "printf plain | gh api fixture/diff --input - 2>&1 >/dev/null || true; gh api user --jq .login",
+            "gh: Only JSON request bodies are supported here. (HTTP 415)\nalice\n",
+          ],
+        ] as const)
+          expect.soft(await sh(command).catch((error) => error), name).toMatchObject({
+            stdout: expected,
+          });
+      }
       if (user === "alice")
         await expect(guest("gh", ["api", "expired-fixture"])).rejects.toMatchObject({
           stderr: expect.stringContaining("Reconnect GitHub in your DM."),
@@ -493,4 +587,4 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       `pr ${u} /graphql`,
     ]),
   );
-}, 30000);
+}, 120000);

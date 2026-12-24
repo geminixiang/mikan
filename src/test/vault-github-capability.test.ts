@@ -70,7 +70,8 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
   const reply = await dispatch();
   expect(reply.body.toString()).toBe('{"login":"alice"}');
   verified = false;
-  await expect(dispatch()).rejects.toThrow();
+  expect(await dispatch()).toEqual({ status: 401, body: Buffer.alloc(0) });
+  expect(calls).toBe(1);
   current = false;
   await expect(dispatch()).rejects.toThrow();
   expect(mints).toBe(2);

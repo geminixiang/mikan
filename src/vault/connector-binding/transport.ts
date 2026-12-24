@@ -627,60 +627,128 @@ interface ComputerGithubForward {
     path: string;
     body: Buffer;
     protocol?: string;
+    headers?: Record<string, string>;
     signal: AbortSignal;
     submitted?(): void;
     trackRevoke?(revoke: () => Promise<void>): () => void;
     beforeSend?(): Promise<boolean>;
   };
 }
+interface GithubReply {
+  status: number;
+  body: Buffer;
+  contentType?: string;
+  headers?: Record<string, string>;
+  stream?: AsyncIterable<Uint8Array>;
+  cancel?(): void;
+}
+const maxGithubReply = 16 * 1024 * 1024;
+function renamedRemote(location: string | null, connection: string) {
+  const prefix = `/v1/git/github/${connection}`;
+  const path = location?.startsWith(prefix) ? location.slice(prefix.length) : "";
+  return /^\/[a-zA-Z0-9][\w-]{0,38}\/[\w.-]{1,100}\.git\/info\/refs\?service=git-(?:upload|receive)-pack$/.test(
+    path,
+  )
+    ? `https://github.com${path}`
+    : undefined;
+}
+const forwardedReplyHeaders =
+  /^(?:content-type|link|retry-after|x-(?:accepted-)?oauth-scopes|x-github-(?:request-id|media-type)|x-ratelimit-[a-z]+)$/;
+function replyHeaders(value: unknown) {
+  const kept: Record<string, string> = {};
+  if (isRecord(value))
+    for (const [name, text] of Object.entries(value))
+      if (typeof text === "string" && forwardedReplyHeaders.test(name)) kept[name] = text;
+  return kept;
+}
+function isJsonObject(text: string) {
+  try {
+    return isRecord(JSON.parse(text));
+  } catch {
+    return false;
+  }
+}
+function githubFailure(status: number, message: string, headers?: unknown) {
+  return {
+    status,
+    body: Buffer.from(isJsonObject(message) ? message : JSON.stringify({ message })),
+    headers: { ...replyHeaders(headers), "content-type": "application/json" },
+  };
+}
+async function gitRequest(
+  endpoint: Endpoint,
+  headers: Headers,
+  { connection, request }: ComputerGithubForward,
+): Promise<GithubReply> {
+  const { path, method, body, signal: abort } = request;
+  const m =
+    /^\/[a-zA-Z0-9][\w-]{0,38}\/[\w.-]{1,100}\.git\/(?:info\/refs\?service=(git-(?:upload|receive)-pack)|(git-(?:upload|receive)-pack))$/.exec(
+      path,
+    );
+  if (
+    !m ||
+    method !== (m[1] ? "GET" : "POST") ||
+    /^(?:\.|\.\.)$/.test(connection.id) ||
+    !/^[\w-]+$/.test(connection.id)
+  )
+    throw Error("Unsupported Git request");
+  if (m[2]) headers.set("content-type", `application/x-${m[2]}-request`);
+  if (request.protocol) headers.set("git-protocol", request.protocol);
+  request.submitted?.();
+  const res = await endpoint.runtime(`/v1/git/github/${connection.id}${path}`, {
+    method,
+    headers,
+    body: m[2] ? new Uint8Array(body) : undefined,
+    signal: abort,
+  });
+  if (res.status !== 200) {
+    await res.body?.cancel();
+    const location = m[1] && renamedRemote(res.headers.get("location"), connection.id);
+    return {
+      status: res.status,
+      body: Buffer.alloc(0),
+      headers: location ? { location } : undefined,
+    };
+  }
+  const type = `application/x-${m[1] ?? m[2]}-${m[1] ? "advertisement" : "result"}`;
+  if (res.headers.get("content-type") !== type) {
+    await res.body?.cancel();
+    throw Error("Invalid Git response type");
+  }
+  if (m[2] === "git-upload-pack" && res.body)
+    return { status: 200, contentType: type, body: Buffer.alloc(0), stream: res.body };
+  return {
+    status: 200,
+    contentType: type,
+    body: await boundedBytes(res, m[1] ? 64 * 1024 * 1024 : MAX_REPLY_BYTES),
+  };
+}
 async function githubRequest(
   endpoint: Endpoint,
   token: string,
-  { connection, route, request }: ComputerGithubForward,
-) {
+  forward: ComputerGithubForward,
+): Promise<GithubReply> {
+  const { connection, route, request } = forward;
   const { path, method, body, signal } = request;
   const headers = new Headers({ authorization: `Bearer ${token}` });
-  const abort = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
-  if (route === "git") {
-    const m =
-      /^\/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}\.git\/(?:info\/refs\?service=(git-(?:upload|receive)-pack)|(git-(?:upload|receive)-pack))$/.exec(
-        path,
-      );
-    if (
-      !m ||
-      method !== (m[1] ? "GET" : "POST") ||
-      /^(?:\.|\.\.)$/.test(connection.id) ||
-      !/^[\w-]+$/.test(connection.id)
-    )
-      throw Error("Unsupported Git request");
-    if (m[2]) headers.set("content-type", `application/x-${m[2]}-request`);
-    if (request.protocol) headers.set("git-protocol", request.protocol);
-    request.submitted?.();
-    const res = await endpoint.runtime(`/v1/git/github/${connection.id}${path}`, {
-      method,
-      headers,
-      body: m[2] ? new Uint8Array(body) : undefined,
-      signal: abort,
-    });
-    if (res.status !== 200) {
-      await res.body?.cancel();
-      return { status: res.status, body: Buffer.alloc(0) };
-    }
-    const type = `application/x-${m[1] ?? m[2]}-${m[1] ? "advertisement" : "result"}`;
-    if (res.headers.get("content-type") !== type) {
-      await res.body?.cancel();
-      throw Error("Invalid Git response type");
-    }
-    return { status: 200, contentType: type, body: await boundedBytes(res, 256 * 1024 * 1024) };
-  }
+  const abort = signal;
+  if (route === "git") return gitRequest(endpoint, headers, forward);
   if (!path.startsWith("/") || path.startsWith("//") || /[\\#\s]/.test(path))
     throw Error("Unsupported API path");
   headers.set("x-oo-connector-app-id", connection.id);
   headers.set("content-type", "application/json");
+  let content: unknown;
+  if (body.length)
+    try {
+      content = JSON.parse(body.toString());
+    } catch {
+      return githubFailure(415, "Only JSON request bodies are supported here.");
+    }
   const payload = JSON.stringify({
     method,
     endpoint: path,
-    body: body.length ? JSON.parse(body.toString()) : undefined,
+    headers: request.headers,
+    body: content,
   });
   request.submitted?.();
   const response = await endpoint.runtime("/v1/proxy/github", {
@@ -690,20 +758,28 @@ async function githubRequest(
     signal: abort,
   });
   if (!response.ok) {
-    let status = response.status;
-    if (status >= 400 && response.headers.get("content-type")?.includes("application/json")) {
-      const envelope: unknown = JSON.parse(await boundedReply(response));
-      if (
-        isRecord(envelope) &&
-        envelope.success === false &&
-        isRecord(envelope.data) &&
-        envelope.data.status === 401
-      )
-        status = 401;
-    } else await response.body?.cancel();
-    return { status, body: Buffer.alloc(0) };
+    if (
+      response.status < 400 ||
+      !response.headers.get("content-type")?.includes("application/json")
+    ) {
+      await response.body?.cancel();
+      return { status: response.status, body: Buffer.alloc(0) };
+    }
+    const envelope: unknown = JSON.parse(await boundedReply(response));
+    const data = isRecord(envelope) && envelope.success === false ? envelope.data : undefined;
+    if (!isRecord(data) || typeof data.status !== "number" || !isRecord(envelope))
+      return { status: response.status, body: Buffer.alloc(0) };
+    return githubFailure(
+      data.status,
+      typeof envelope.message === "string" ? envelope.message : "GitHub refused the request.",
+      data.headers,
+    );
   }
-  const result = await json(response, "GitHub response");
+  if (Number(response.headers.get("content-length") ?? 0) > maxGithubReply) {
+    await response.body?.cancel();
+    return githubFailure(422, "GitHub's reply is too large to pass through here.");
+  }
+  const result = await json(response, "GitHub response", maxGithubReply);
   if (
     !isRecord(result) ||
     result.success !== true ||
@@ -711,40 +787,65 @@ async function githubRequest(
     typeof result.data.status !== "number"
   )
     throw Error("Invalid GitHub reply");
-  return { status: result.data.status, body: Buffer.from(JSON.stringify(result.data.data) ?? "") };
+  const { data, status, bodyEncoding } = result.data;
+  const kept = replyHeaders(result.data.headers);
+  const reply =
+    typeof data === "string" && bodyEncoding === "base64"
+      ? Buffer.from(data, "base64")
+      : typeof data === "string" && !/[/+]json\b/i.test(kept["content-type"] ?? "")
+        ? Buffer.from(data)
+        : Buffer.from(data === null ? "" : (JSON.stringify(data) ?? ""));
+  return { status, body: reply, headers: kept };
 }
-export async function forwardComputerGithub(options: ComputerGithubForward) {
+export async function forwardComputerGithub(options: ComputerGithubForward): Promise<GithubReply> {
   const { deployment, connection, current, request } = options;
   const runtime = deployments.get(deployment);
   const live = () => !request.signal.aborted && current();
   if (!runtime || !deployment.githubSmartHttp || connection.service !== "github" || !live())
     throw Error("No current GitHub computer");
   const mint = runtime.mintGithub(connection.id, connection.scope);
-  const lifetime = AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]);
+  const stop = new AbortController();
+  const lifetime = AbortSignal.any([request.signal, stop.signal]);
+  const idle = setTimeout(() => stop.abort(), 120_000);
   let deleting: Promise<void> | undefined;
   const revoke = () => (deleting ??= mint.then((token) => token.revoke()));
   const untrack = request.trackRevoke?.(revoke);
-  const retire = () => {
-    void revoke().catch(() => undefined);
+  const finish = async () => {
+    clearTimeout(idle);
+    lifetime.removeEventListener("abort", retire);
+    await revoke();
+    untrack?.();
   };
+  function retire() {
+    void finish().catch(() => undefined);
+  }
+  async function* transfer(stream: AsyncIterable<Uint8Array>) {
+    try {
+      for await (const chunk of stream) {
+        if (!live()) throw Error("GitHub computer grant changed");
+        idle.refresh();
+        yield chunk;
+      }
+    } finally {
+      await finish().catch(() => undefined);
+    }
+  }
+  let streaming = false;
   lifetime.addEventListener("abort", retire, { once: true });
   try {
     const token = await mint;
     lifetime.throwIfAborted();
-    if (
-      !(await options.verify()) ||
-      (request.beforeSend && !(await request.beforeSend())) ||
-      !live()
-    )
+    if (!(await options.verify())) return { status: 401, body: Buffer.alloc(0) };
+    if ((request.beforeSend && !(await request.beforeSend())) || !live())
       throw Error("GitHub computer changed before dispatch");
     lifetime.throwIfAborted();
     const reply = await token.github({ ...options, request: { ...request, signal: lifetime } });
     if (!live()) throw Error("GitHub computer grant changed");
-    return reply;
+    if (!reply.stream) return reply;
+    streaming = true;
+    return { ...reply, stream: transfer(reply.stream), cancel: () => stop.abort() };
   } finally {
-    lifetime.removeEventListener("abort", retire);
-    await revoke();
-    untrack?.();
+    if (!streaming) await finish();
   }
 }
 export async function prepareOpenConnector(

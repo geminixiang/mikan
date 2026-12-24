@@ -137,18 +137,55 @@ test("stock OC disables API too without looking up a grant", async () => {
   expect(reply.body.toString()).toContain("not supported on this installation");
   expect(owner.grant).not.toHaveBeenCalled();
 });
-test("a bridge exception becomes fixed local 401 guidance without replay or raw diagnostics", async () => {
+test("one failed request hides its cause, is not replayed and does not block the next", async () => {
   const { live, send } = rig();
   send.mockRejectedValueOnce(new Error("private-bridge-canary"));
-  const first = await live.dispatch(request);
-  expect(first).toEqual({
-    status: 401,
-    body: Buffer.from(
-      "GitHub access unavailable. Use /pi-login github in your own DM or contact the operator.",
-    ),
-  });
-  expect(await live.dispatch(request)).toEqual(first);
+  const first = await live.dispatch({ ...request, method: "GET", path: "/user" });
+  expect(first.status).toBe(502);
+  expect(first.body.toString()).not.toMatch(/canary|pi-login/);
   expect(send).toHaveBeenCalledOnce();
+  expect((await live.dispatch(request)).status).toBe(200);
+});
+test.each([
+  [
+    "/acme/demo/info/refs?service=git-upload-pack",
+    "/acme/demo.git/info/refs?service=git-upload-pack",
+  ],
+  [
+    "/user_corp/a.b/info/refs?service=git-upload-pack",
+    "/user_corp/a.b.git/info/refs?service=git-upload-pack",
+  ],
+  ["/../demo/info/refs?service=git-upload-pack", undefined],
+  ["/acme/../info/refs?service=git-upload-pack", undefined],
+  ["/acme/..git/info/refs?service=git-upload-pack", undefined],
+  ["/_bad/demo/info/refs?service=git-upload-pack", undefined],
+  ["/acme/demo/info/refs?service=git-upload-pack&x=1", undefined],
+  ["/acme/demo/info/lfs/objects/batch", undefined],
+])("git address %s is sent as %s", async (path, expected) => {
+  const { live, send, grant } = rig();
+  Object.assign(grant, { git: send });
+  const reply = await live.dispatch({
+    ...request,
+    connect: "github.com:443",
+    authority: "github.com",
+    sni: "github.com",
+    method: "GET",
+    path,
+  });
+  expect(reply.status).toBe(expected ? 200 : 422);
+  if (expected) expect(send).toHaveBeenCalledWith(expect.objectContaining({ path: expected }));
+  else expect(send).not.toHaveBeenCalled();
+  expect((await live.dispatch(request)).status).toBe(200);
+});
+test("an unused download is cancelled when access ends before it is delivered", async () => {
+  const { live, send, replace } = rig();
+  const cancel = vi.fn();
+  send.mockImplementationOnce(async () => {
+    replace();
+    return { status: 200, body: Buffer.alloc(0), cancel };
+  });
+  expect((await live.dispatch(request)).status).not.toBe(200);
+  expect(cancel).toHaveBeenCalledOnce();
 });
 test("git push without git capability gives installation guidance, never an API call", async () => {
   const { live, send } = rig();

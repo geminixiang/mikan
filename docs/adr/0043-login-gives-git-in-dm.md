@@ -33,7 +33,7 @@ An earlier 2.0 beta ignores the linked account for `git` and `gh`. No state conv
 
 ## Evidence
 
-`e2e/egress/owner-github.e2e.ts` runs two DM computers against a local OpenConnector and a GitHub stand-in that checks the account. It covers push, clone, a 9 MB push, fetch with a compressed request, an SSH-style remote, a pull request, author identity over a repository configured as `gliaclaw`, refusal for another person's repository, revocation, the same container throughout, and a search of files and process environments for secrets. `src/test/workspace-isolation.test.ts` covers a DM with older records and refuses a channel. `src/test/egress-provisioning.test.ts` checks that login, idling and restart keep the container. No request was made to the real GitHub.
+`e2e/egress/owner-github.e2e.ts` runs two DM computers against a local OpenConnector and a GitHub stand-in that checks the account. It covers push, clone with and without `.git`, shallow and partial clones, submodules, renamed repositories, tags, force push, four clones at once, a 9 MB push, fetch with a compressed request, an SSH-style remote, a pull request, `gh` paging, diffs, logs and binary downloads, author identity over a repository configured as `gliaclaw`, refusal for another person's repository, revocation, the same container throughout, and a search of files and process environments for secrets. `src/test/workspace-isolation.test.ts` covers a DM with older records and refuses a channel. `src/test/egress-provisioning.test.ts` checks that login, idling and restart keep the container. No request was made to the real GitHub.
 
 ## Removal condition
 

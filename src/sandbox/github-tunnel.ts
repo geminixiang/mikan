@@ -1,6 +1,8 @@
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import type { Socket } from "node:net";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { TLSSocket } from "node:tls";
 import {
@@ -17,15 +19,44 @@ interface Leaf {
 }
 const limit = 4 * 1024 * 1024;
 const gitLimit = 128 * 1024 * 1024;
+const maxActive = 6;
+const maxWaiting = 128;
 let buffered = 0;
+function requestGate() {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return {
+    async enter() {
+      if (active < maxActive) {
+        active++;
+        return true;
+      }
+      if (waiting.length >= maxWaiting) return false;
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return true;
+    },
+    leave() {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    },
+  };
+}
 async function receive(
   computer: Computer,
+  gate: ReturnType<typeof requestGate>,
   endpoint: string,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
+  if (!(await gate.enter())) {
+    sendGuidance(req, res, 503, "Too many GitHub requests at once. Try again shortly.");
+    return;
+  }
   let size = 0;
+  let cancel: (() => void) | undefined;
   try {
+    if (res.destroyed) return;
     const socket = req.socket;
     if (!(socket instanceof TLSSocket) || req.headersDistinct.host?.length !== 1) {
       sendGuidance(req, res, 400, githubRouteGuidance);
@@ -61,20 +92,32 @@ async function receive(
       method: req.method ?? "",
       body: Buffer.concat(chunks),
       protocol: gitProtocol(req),
+      headers: apiHeaders(req),
     });
-    if (reply.status >= 400) {
+    cancel = reply.cancel;
+    if (cancel) res.once("close", cancel);
+    if (res.destroyed) return;
+    if (reply.status >= 400 && !reply.headers) {
       sendGuidance(req, res, reply.status, reply.body.toString());
       return;
     }
+    for (const [name, value] of Object.entries(reply.headers ?? {})) res.setHeader(name, value);
     if (reply.contentType) res.setHeader("content-type", reply.contentType);
+    if (reply.stream) {
+      res.writeHead(reply.status, { "cache-control": "no-store" });
+      await pipeline(Readable.from(reply.stream), res);
+      return;
+    }
     res
       .writeHead(reply.status, { "cache-control": "no-store", "content-length": reply.body.length })
       .end(reply.body);
   } catch {
     if (!res.headersSent) sendGuidance(req, res, 502, githubRetryGuidance);
-    else res.end();
+    else res.destroy();
   } finally {
+    cancel?.();
     buffered -= size;
+    gate.leave();
   }
 }
 function sendGuidance(req: IncomingMessage, res: ServerResponse, status: number, message: string) {
@@ -89,6 +132,14 @@ function sendGuidance(req: IncomingMessage, res: ServerResponse, status: number,
     })
     .end(body);
 }
+function apiHeaders(req: IncomingMessage) {
+  const kept: Record<string, string> = {};
+  for (const name of ["accept", "content-type", "graphql-features"]) {
+    const value = req.headers[name];
+    if (typeof value === "string") kept[name] = value;
+  }
+  return kept;
+}
 function gitProtocol(req: IncomingMessage) {
   const value = req.headers["git-protocol"];
   return value === "version=1" || value === "version=2" ? value : undefined;
@@ -97,6 +148,7 @@ function computeSize(req: IncomingMessage) {
   return Number(req.headers["content-length"] ?? 0);
 }
 export function githubTunnel(computer: Computer, leaf: Leaf) {
+  const gate = requestGate();
   return (socket: Socket) => {
     const close = () => socket.destroy();
     if (computer.signal.aborted) {
@@ -123,7 +175,7 @@ export function githubTunnel(computer: Computer, leaf: Leaf) {
         return;
       }
       const tls = httpsServer({ ...leaf, minVersion: "TLSv1.2" }, (message, response) => {
-        void receive(computer, endpoint, message, response);
+        void receive(computer, gate, endpoint, message, response);
       });
       tls.on("clientError", close);
       tls.on("tlsClientError", close);

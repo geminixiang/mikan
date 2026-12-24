@@ -6,7 +6,7 @@ Use your own verified DM and a canonical HTTPS remote, e.g. `https://github.com/
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 401, reconnect, or git asks for a username | Reconnect and confirm GitHub in your verified DM. If it still fails, give the operator the status, not a token or a debug trace.                                 |
 | Git push isn't enabled here.               | No action is needed for normal chat. For personal pushes, ask the operator to enable GitHub egress with a git-capable OC installation. Don't switch credentials. |
-| Redirect, CONNECT or certificate failure   | Check the remote with `git remote get-url origin`. Use the canonical GitHub HTTPS URL, not SSH, LFS or a redirect. Don't disable TLS checks.                     |
+| Redirect, CONNECT or certificate failure   | Check the remote with `git remote get-url origin`. Use a GitHub HTTPS URL, not LFS. Don't disable TLS checks.                                                    |
 | Request too large (413)                    | Check the remote branch or PR before retrying. Reduce the size of the request; the sandbox accepts at most 4 MiB per API request and 128 MiB per push.           |
 | Timeout or other failed write              | Check the remote branch or PR first. A failed response does not prove the write failed.                                                                          |
 

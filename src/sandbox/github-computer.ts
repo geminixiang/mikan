@@ -5,6 +5,7 @@ export interface GithubEgressRequest {
   path: string;
   method: string;
   protocol?: string;
+  headers?: Record<string, string>;
   body: Buffer;
 }
 interface UpstreamRequest {
@@ -14,10 +15,14 @@ interface UpstreamRequest {
   path: string;
   method: string;
   protocol?: string;
+  headers?: Record<string, string>;
   body: Buffer;
   signal: AbortSignal;
 }
 interface UpstreamReply {
+  stream?: AsyncIterable<Uint8Array>;
+  cancel?(): void;
+  headers?: Record<string, string>;
   contentType?: string;
   status: number;
   body: Buffer;
@@ -78,14 +83,17 @@ function route(request: GithubEgressRequest) {
     !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method)
   )
     return;
-  if (sni === "api.github.com") return "api";
+  if (sni === "api.github.com") return { service: "api" as const, path };
   if (sni !== "github.com") return;
   const git =
-    /^\/[a-z0-9_.-]+\/[a-z0-9_.-]+\.git\/(?:info\/refs\?service=git-(upload|receive)-pack|git-(upload|receive)-pack)$/i.exec(
+    /^(\/[a-z0-9][a-z0-9_-]{0,38}\/(?!\.{1,2}(?:\.git)?\/)[a-z0-9_.-]{1,96}?)(?:\.git)?\/(info\/refs\?service=git-(?:upload|receive)-pack|git-(?:upload|receive)-pack)$/i.exec(
       path,
     );
-  return git && ((git[1] && method === "GET") || (git[2] && method === "POST")) ? "git" : undefined;
+  if (!git || method !== (git[2]!.startsWith("info/") ? "GET" : "POST")) return;
+  return { service: "git" as const, path: `${git[1]}.git/${git[2]}` };
 }
+const renamed =
+  /^https:\/\/github\.com\/[\w-]+\/[\w.-]+\.git\/info\/refs\?service=git-(?:upload|receive)-pack$/;
 function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
   const retired = new AbortController();
   const signal = AbortSignal.any([retired.signal, owner.signal]);
@@ -188,9 +196,13 @@ export function openGithubComputer(options: GithubComputerOptions) {
     },
     async dispatch(request: GithubEgressRequest): Promise<UpstreamReply> {
       let submittedWrite = false;
+      let forwarded = false;
+      let reply: UpstreamReply | undefined;
+      let delivered = false;
       try {
-        const service = route(request);
-        if (!service) return unsupported();
+        const target = route(request);
+        if (!target) return unsupported();
+        const { service, path } = target;
         if (!(await present())) return refused();
         if (lifetime.denial) return lifetime.denial();
         if (owner.gitSupported === false)
@@ -207,11 +219,13 @@ export function openGithubComputer(options: GithubComputerOptions) {
         if (!watch(grant) || !grant.current()) return fence(expired);
         const forward = grant[service];
         if (!forward) return gitDisabled();
-        const reply = await forward({
+        forwarded = true;
+        reply = await forward({
           method: request.method,
-          path: request.path,
+          path,
           body: request.body,
           protocol: request.protocol,
+          headers: request.headers,
           signal: upstreamSignal,
           trackRevoke(revoke) {
             revocations.add(revoke);
@@ -229,10 +243,16 @@ export function openGithubComputer(options: GithubComputerOptions) {
           return submittedWrite ? uncertain(request) : refused();
         if (upstreamSignal.aborted || !grant.current())
           return submittedWrite ? uncertain(request) : fence(expired);
+        const location = reply.headers?.location;
+        if (service === "git" && [301, 302, 307, 308].includes(reply.status) && location)
+          if (renamed.test(location))
+            return { status: reply.status, body: Buffer.alloc(0), headers: { location } };
         if (reply.status >= 300 && reply.status < 400)
           return failure(502, `Redirect refused. ${githubRouteGuidance} ${githubRetryGuidance}`);
         if (reply.status === 413) return failure(413, githubSizeGuidance);
         if (submittedWrite && reply.status >= 500) return uncertain(request);
+        if (service === "api" && reply.status >= 400 && reply.status < 500 && reply.body.length)
+          return { status: reply.status, body: reply.body, headers: reply.headers };
         if (reply.status < 200 || reply.status >= 300)
           return failure(502, `GitHub request failed. ${githubRetryGuidance}`);
         const contentType =
@@ -242,13 +262,18 @@ export function openGithubComputer(options: GithubComputerOptions) {
           )
             ? reply.contentType
             : undefined;
-        return { status: reply.status, body: reply.body, contentType };
+        delivered = true;
+        return { ...reply, contentType };
       } catch {
         return submittedWrite
           ? uncertain(request)
           : signal.aborted
             ? refused()
-            : fence(lifetime.denial ?? unavailable);
+            : forwarded && !upstreamSignal.aborted
+              ? failure(502, `GitHub request failed. ${githubRetryGuidance}`)
+              : fence(lifetime.denial ?? unavailable);
+      } finally {
+        if (!delivered) reply?.cancel?.();
       }
     },
   };
