@@ -1,7 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-interface PersonalGitAdmission {
-  permitsPersonalGit(address: OfficeAddress, installation: string): boolean;
-}
 import { registerWorkspaceProjection } from "./projection.js";
 import { pinWorkspaceMounts } from "./mount-plan.js";
 import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
@@ -58,17 +55,15 @@ export function storedOfficeRecords(
   stateDir: string,
   install: InstallStorage,
   workspace?: Workspace,
-  personalGit?: PersonalGitAdmission,
 ) {
   return <H extends object>(lookup: (record: H) => OfficeFacts | undefined) =>
-    connectOfficeRecords(lookup, { stateDir, install, workspace, personalGit });
+    connectOfficeRecords(lookup, { stateDir, install, workspace });
 }
 
 interface StorageBinding {
   stateDir: string;
   install: InstallStorage;
   workspace?: Workspace;
-  personalGit?: PersonalGitAdmission;
 }
 function commandSettingsAccess(
   workspace: Workspace | undefined,
@@ -136,13 +131,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
     let chatFile: ReturnType<typeof pinOfficeChat> | undefined;
     try {
       if (storage?.workspace) {
-        const { personalGit } = storage;
-        const pinned = pinWorkspaceMounts(
-          storage.workspace,
-          registration,
-          personalGit &&
-            (() => personalGit.permitsPersonalGit(address, initial.installation ?? "")),
-        );
+        const pinned = pinWorkspaceMounts(storage.workspace, registration);
         mounts = pinned;
         chatFile = pinOfficeChat(storage.workspace, address);
         revoke = registerWorkspaceProjection(projection, () => {

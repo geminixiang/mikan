@@ -85,7 +85,7 @@ import { REGISTRY_FILENAME, REGISTRY_MAX_BYTES } from "./office/registry-file.js
 import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
 import { PUBLISHED_ATTACHMENT_PREFIX, RECEIPT_STORE_DIRNAME } from "./office/receipt-files.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
-import { configuredGithubEgress } from "./sandbox/github-installation.js";
+import { githubEgressInstallation } from "./sandbox/github-installation.js";
 import {
   admittedOwnerWork,
   admittedWorkTools,
@@ -503,34 +503,9 @@ const sandboxLimits =
     ? { cpus: sandboxSettings?.cpus, memory: sandboxSettings?.memory }
     : undefined;
 
-function githubComputerLeaf(root: string) {
-  if (!existsSync(root)) return;
-  const owned = bindOwnedFiles(
-    root,
-    ["leaf.pem", "leaf-key.pem"].map((ref) => ({ ref, modes: ["read"], maxBytes: 65536 })),
-  );
-  try {
-    return {
-      cert: Buffer.from(owned.files.read("leaf.pem") ?? []),
-      key: Buffer.from(owned.files.read("leaf-key.pem") ?? []),
-    };
-  } finally {
-    owned.close();
-  }
-}
 function githubEgress() {
   if (!OPENCONNECTOR_ENDPOINT || !OPENCONNECTOR_ADMIN_TOKEN || !portalBaseUrl()) return;
-  try {
-    return configuredGithubEgress(
-      githubComputerLeaf(join(stateDir, "github-egress")),
-      (projection) => personalVault?.githubOwnerFor(projection),
-    );
-  } catch {
-    log.logWarning(
-      "GitHub sandbox access is unavailable. Check the certificate and key in github-egress.",
-    );
-    return undefined;
-  }
+  return githubEgressInstallation((projection) => personalVault?.githubOwnerFor(projection));
 }
 const provisioner = new DockerContainerManager(sandbox.image, {
   limits: sandboxLimits,
@@ -750,17 +725,7 @@ async function startPersonalVault(): Promise<void> {
     ]);
     personalVault = await mountPersonalVault({
       issuerIdentity: endpoint,
-      computerAdmission: (projection) => {
-        const admission = verifiedComputerAdmission(journal, projection);
-        if (!admission) return;
-        const { platform, installation } = admission.person;
-        const address = createOfficeAddress(platform, admission.office);
-        return {
-          ...admission,
-          verify: async () =>
-            (await admission.verify()) && installations.permitsPersonalGit(address, installation),
-        };
-      },
+      computerAdmission: (projection) => verifiedComputerAdmission(journal, projection),
       issueLinkToken: hostLinks.issue,
       endpoint,
       adminToken: OPENCONNECTOR_ADMIN_TOKEN,

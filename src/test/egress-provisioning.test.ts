@@ -17,7 +17,7 @@ const engine = containerEngine(),
   image = "docker.io/library/debian:trixie-slim";
 const available = spawnSync(engine, ["image", "inspect", image], { stdio: "ignore" }).status === 0;
 test.skipIf(!available)(
-  "only a verified projection attaches, idle destroys its generation before stop and restart never adopts its old listener",
+  "a login attaches to the running computer; idle, restart and login never replace it",
   async ({ onTestFinished }) => {
     const root = mkdtempSync(join(homedir(), ".mikan-egress-instance-"));
     const workspace = createWorkspace({ root: join(root, "work"), stateDir: join(root, "state") });
@@ -25,13 +25,19 @@ test.skipIf(!available)(
     const life = new AbortController();
     const api = vi.fn(async () => ({ status: 200, body: Buffer.from("ok") }));
     const grant = { signal: life.signal, current: () => true, api };
-    const owner = { signal: life.signal, current: () => true, grant: async () => grant };
+    const owner = {
+      signal: life.signal,
+      current: () => true,
+      linked: () => true,
+      grant: async () => grant,
+    };
     const listeners: { id: string; computer: ReturnType<typeof openGithubComputer> }[] = [];
     let key = "";
     const trusted = new WeakSet<object>();
     const options = {
       engine,
       githubEgress: {
+        cert: Buffer.from("fixture"),
         ownerFor: (p: object) => (trusted.has(p) ? owner : undefined),
         listen: async (id: string, computer: ReturnType<typeof openGithubComputer>) => {
           listeners.push({ id, computer });
@@ -55,6 +61,7 @@ test.skipIf(!available)(
       const open = () => new ActorExecutionResolver(manager).prepare({ address, projection });
       key = await open();
       expect(listeners).toHaveLength(0);
+      await manager.exec(key, ["sh", "-c", "echo kept > /root/tool"]);
       trusted.add(projection);
       await open();
       expect(listeners).toHaveLength(1);
@@ -64,10 +71,11 @@ test.skipIf(!available)(
       await manager.stopIdle(-1);
       expect(listeners[0]!.computer.signal.aborted).toBe(true);
       await open();
-      expect(listeners[1]!.id).not.toBe(listeners[0]!.id);
-      const old = listeners[1]!;
+      expect(listeners[1]!.id).toBe(listeners[0]!.id);
       manager = new DockerContainerManager(image, options);
       await open();
+      expect(listeners[2]!.id).toBe(listeners[0]!.id);
+      expect(await manager.exec(key, ["cat", "/root/tool"])).toMatchObject({ stdout: "kept\n" });
       const request = {
         connect: "api.github.com:443",
         sni: "api.github.com",
@@ -76,7 +84,6 @@ test.skipIf(!available)(
         path: "/user",
         body: Buffer.alloc(0),
       };
-      expect((await old.computer.dispatch(request)).status).toBe(403);
       expect((await listeners[2]!.computer.dispatch(request)).status).toBe(200);
       expect(api).toHaveBeenCalledTimes(1);
     });
@@ -89,6 +96,7 @@ test("an ambiguous engine observation never receives a credential listener", asy
   const owner = {
     signal: new AbortController().signal,
     current: () => true,
+    linked: () => true,
     grant: async () => undefined,
   };
   const listen = vi.fn(async () => {});
@@ -101,8 +109,9 @@ test("an ambiguous engine observation never receives a credential listener", asy
   ].join("\t");
   for (const suffix of ["=extra", "\textra", "another=endpoint;"]) {
     const broker = new GithubComputerProvisioning(
-      { ownerFor: () => owner, listen },
+      { ownerFor: () => owner, cert: Buffer.alloc(0), listen },
       async () => stamp + suffix,
+      async () => ({ stdout: "" }),
     );
     await expect(broker.attach("alice", id, owner)).rejects.toThrow("Unverified egress computer");
   }
@@ -119,13 +128,15 @@ test("the common guest path cannot act as a computer key for Git authorization",
   const owner = {
     signal: new AbortController().signal,
     current: () => true,
+    linked: () => true,
     grant: async () => undefined,
   };
   const broker = new GithubComputerProvisioning(
-    { ownerFor: () => owner, listen: async () => {} },
+    { ownerFor: () => owner, cert: Buffer.alloc(0), listen: async () => {} },
     async () => {
       throw Error("unexpected engine lookup");
     },
+    async () => ({ stdout: "" }),
   );
   await withAdmittedProjection(workspace, address, async (projection) => {
     const plan = materializeWorkspace(projection);

@@ -53,7 +53,7 @@ const response = await fetch(origin + "/api/oauth/configs/github", {
     clientId: GITHUB_CLIENT_ID,
     clientSecret: GITHUB_CLIENT_SECRET,
     redirectUri: origin + "/oauth/callback",
-    requestedScopes: ["read:user"],
+    requestedScopes: ["repo", "workflow", "read:org", "read:user"],
   }),
 });
 if (!response.ok) throw Error("GitHub client setup failed: HTTP " + response.status);
@@ -61,7 +61,7 @@ console.log("GitHub client saved");
 JS
 ```
 
-This requests profile access (`read:user`), not private repository access. Review the scopes before granting more. A bot token or personal access token cannot replace the OAuth client.
+These scopes let `git` and `gh` work on the private repositories each person can already access. Keep only `read:user` if you do not want that. A bot token or personal access token cannot replace the OAuth client.
 
 ### Check and link GitHub
 

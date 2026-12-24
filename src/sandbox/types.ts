@@ -2,6 +2,7 @@ import type { materializeWorkspace } from "../office/projection.js";
 import type { openGithubComputer, GithubComputerOwner } from "./github-computer.js";
 export interface GithubEgressInstallation {
   ownerFor(projection: Parameters<typeof materializeWorkspace>[0]): GithubComputerOwner | undefined;
+  cert: Buffer;
   listen(instance: string, computer: ReturnType<typeof openGithubComputer>): Promise<void>;
 }
 import type { Readable, Writable } from "node:stream";
@@ -15,6 +16,7 @@ interface SandboxEnvOptions {
   env?: Record<string, string>;
   ensureReady?: () => Promise<string>;
   markUsed?: () => void;
+  guestEnv?: () => Promise<Record<string, string> | undefined>;
 }
 
 export interface ContainerExecutionEnvOptions extends SandboxEnvOptions {

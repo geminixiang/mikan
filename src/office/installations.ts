@@ -51,8 +51,6 @@ interface DirectFacts {
   kind: string;
 }
 interface Binding {
-  publicSnapshotSeen?: true;
-  privateWorkspace?: string;
   login?: string;
   kind: "direct" | "shared";
   office: OfficeAddress;
@@ -87,8 +85,6 @@ function readBinding(path: string, key: string): Binding | undefined {
     )
       throw new Error("Unsafe Office installation record");
     const record: Binding = JSON.parse(readFileSync(fd, "utf8"));
-    if (record.publicSnapshotSeen !== undefined && record.publicSnapshotSeen !== true)
-      throw Error("Invalid snapshot history");
     if (officeKey(record.office) !== key || !record.installation.trim())
       throw new Error("Foreign Office installation record");
     return record;
@@ -96,35 +92,11 @@ function readBinding(path: string, key: string): Binding | undefined {
     closeSync(fd);
   }
 }
-function workspaceIdentity(dir: string) {
-  const stat = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
-  if (!stat?.isDirectory() || stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o022n)
-    return undefined;
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-}
-function initialBinding(workspace: Workspace, record: Binding) {
-  if (record.office.platform !== "slack" || record.kind !== "direct") return record;
-  const office = workspace.office(record.office);
-  if (
-    lstatSync(office.stateDir, { throwIfNoEntry: false }) ||
-    lstatSync(office.dir, { throwIfNoEntry: false })
-  )
-    return record;
-  if (!workspaceIdentity(workspace.root)) return record;
-  if (new OfficeRegistry(workspace.stateDir).getOffices().some((r) => officeKey(r) === office.key))
-    return record;
-  mkdirSync(office.dir, { mode: 0o700 });
-  return { ...record, privateWorkspace: workspaceIdentity(office.dir) };
-}
-function bindFirst(workspace: Workspace, path: string, key: string, record: Binding) {
+function bindFirst(path: string, key: string, record: Binding) {
   if (record.office.platform === "github") return false;
   if (!readBinding(path, key)) {
     try {
-      atomicWritePrivateFile(
-        join(path, key),
-        JSON.stringify(initialBinding(workspace, record)),
-        true,
-      );
+      atomicWritePrivateFile(join(path, key), JSON.stringify(record), true);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
@@ -236,7 +208,7 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
         if (joined) {
           check();
           if (
-            !bindFirst(workspace, registry, key, {
+            !bindFirst(registry, key, {
               office: address,
               installation: listing.installation,
               kind: channel.kind,
@@ -298,10 +270,7 @@ function intakeInstallation(workspace: Workspace, registry: string, check: () =>
   ) => {
     check();
     const key = officeKey(office);
-    if (
-      !installation ||
-      !bindFirst(workspace, registry, key, { office, installation, kind, login })
-    )
+    if (!installation || !bindFirst(registry, key, { office, installation, kind, login }))
       return undefined;
     return () => {
       check();
@@ -311,24 +280,6 @@ function intakeInstallation(workspace: Workspace, registry: string, check: () =>
   };
 }
 
-function personalGitAdmission(workspace: Workspace, registry: string, check: () => void) {
-  return function permitsPersonalGit(address: OfficeAddress, installation: string) {
-    if (address.platform !== "slack") return true;
-    try {
-      check();
-      const binding = readBinding(registry, officeKey(address));
-      return (
-        binding?.kind === "direct" &&
-        binding.installation === installation &&
-        binding.publicSnapshotSeen !== true &&
-        binding.privateWorkspace !== undefined &&
-        binding.privateWorkspace === workspaceIdentity(workspace.office(address).dir)
-      );
-    } catch {
-      return false;
-    }
-  };
-}
 import { slackReplyTransport } from "./slack-reply.js";
 export function officeInstallations(
   workspace: Workspace,
@@ -347,9 +298,7 @@ export function officeInstallations(
           String(r.installation) === installation,
       );
   const admit = intakeInstallation(workspace, registry, check);
-  const permitsPersonalGit = personalGitAdmission(workspace, registry, check);
   return {
-    permitsPersonalGit,
     conflictsWithScheduledInstallation(office: OfficeAddress, installation: string | undefined) {
       check();
       const saved = readBinding(registry, officeKey(office));
@@ -402,12 +351,10 @@ export function officeInstallations(
         }
         if (office.platform === "github")
           return githubBound(office, binding.installation) ? facts : undefined;
-        if (!bindFirst(workspace, registry, officeKey(office), binding)) return undefined;
+        if (!bindFirst(registry, officeKey(office), binding)) return undefined;
         return facts;
       };
     },
-    officeRecords: storedOfficeRecords(workspace.stateDir, install, workspace, {
-      permitsPersonalGit,
-    }),
+    officeRecords: storedOfficeRecords(workspace.stateDir, install, workspace),
   };
 }

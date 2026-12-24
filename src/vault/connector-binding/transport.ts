@@ -626,6 +626,7 @@ interface ComputerGithubForward {
     method: string;
     path: string;
     body: Buffer;
+    protocol?: string;
     signal: AbortSignal;
     submitted?(): void;
     trackRevoke?(revoke: () => Promise<void>): () => void;
@@ -653,6 +654,7 @@ async function githubRequest(
     )
       throw Error("Unsupported Git request");
     if (m[2]) headers.set("content-type", `application/x-${m[2]}-request`);
+    if (request.protocol) headers.set("git-protocol", request.protocol);
     request.submitted?.();
     const res = await endpoint.runtime(`/v1/git/github/${connection.id}${path}`, {
       method,

@@ -1,6 +1,7 @@
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import type { Socket } from "node:net";
+import { createGunzip } from "node:zlib";
 import { TLSSocket } from "node:tls";
 import {
   type openGithubComputer,
@@ -15,27 +16,38 @@ interface Leaf {
   cert: Buffer;
 }
 const limit = 4 * 1024 * 1024;
+const gitLimit = 128 * 1024 * 1024;
+let buffered = 0;
 async function receive(
   computer: Computer,
   endpoint: string,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
+  let size = 0;
   try {
     const socket = req.socket;
     if (!(socket instanceof TLSSocket) || req.headersDistinct.host?.length !== 1) {
       sendGuidance(req, res, 400, githubRouteGuidance);
       return;
     }
-    if (computeSize(req) > limit) {
+    const git = /^\/[^/]+\/[^/]+\/git-(?:upload|receive)-pack$/.test(req.url ?? "");
+    const maximum = git ? gitLimit : limit;
+    if (computeSize(req) > maximum) {
       sendGuidance(req, res, 413, githubSizeGuidance);
       return;
     }
+    const encoding = req.headers["content-encoding"];
+    if (encoding && encoding !== "gzip" && encoding !== "x-gzip") {
+      sendGuidance(req, res, 415, githubRouteGuidance);
+      return;
+    }
     const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req) {
+    const source = encoding ? req.pipe(createGunzip()) : req;
+    for await (const chunk of source) {
       size += chunk.length;
-      if (size > limit) {
+      buffered += chunk.length;
+      if (size > maximum || buffered > 2 * gitLimit) {
         sendGuidance(req, res, 413, githubSizeGuidance);
         return;
       }
@@ -48,6 +60,7 @@ async function receive(
       path: req.url ?? "",
       method: req.method ?? "",
       body: Buffer.concat(chunks),
+      protocol: gitProtocol(req),
     });
     if (reply.status >= 400) {
       sendGuidance(req, res, reply.status, reply.body.toString());
@@ -60,6 +73,8 @@ async function receive(
   } catch {
     if (!res.headersSent) sendGuidance(req, res, 502, githubRetryGuidance);
     else res.end();
+  } finally {
+    buffered -= size;
   }
 }
 function sendGuidance(req: IncomingMessage, res: ServerResponse, status: number, message: string) {
@@ -74,6 +89,10 @@ function sendGuidance(req: IncomingMessage, res: ServerResponse, status: number,
     })
     .end(body);
 }
+function gitProtocol(req: IncomingMessage) {
+  const value = req.headers["git-protocol"];
+  return value === "version=1" || value === "version=2" ? value : undefined;
+}
 function computeSize(req: IncomingMessage) {
   return Number(req.headers["content-length"] ?? 0);
 }
@@ -87,7 +106,7 @@ export function githubTunnel(computer: Computer, leaf: Leaf) {
     computer.signal.addEventListener("abort", close, { once: true });
     socket.once("close", () => computer.signal.removeEventListener("abort", close));
     socket.on("error", close);
-    socket.setTimeout(30_000, close);
+    socket.setTimeout(150_000, close);
     const proxy = httpServer((_req, res) => sendGuidance(_req, res, 403, githubRouteGuidance));
     proxy.on("connect", (req, client, head) => {
       const endpoint = req.url ?? "";

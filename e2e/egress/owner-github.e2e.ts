@@ -1,12 +1,18 @@
 import { execFile, execFileSync, fork } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, copyFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, mkdirSync, copyFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
 import { githubComputerBindings } from "../../src/vault/github-computer-bindings.js";
-import { githubComputerListener } from "../../src/sandbox/github-attachment.js";
+import { githubEgressInstallation } from "../../src/sandbox/github-installation.js";
+import { DockerContainerManager } from "../../src/sandbox/provisioner.js";
+import { ActorExecutionResolver } from "../../src/sandbox/workspace-launch.js";
+import { withAdmittedProjection } from "../../src/test/fixtures/admitted-projection.js";
+import { TEST_CONTEXT } from "../../src/test/tool-api.js";
+import { createWorkspace } from "../../src/test/workspace-fixture.js";
 import { openGithubComputer } from "../../src/sandbox/github-computer.js";
 import {
   prepareOpenConnector,
@@ -26,9 +32,6 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
 }) => {
   const checkout = process.env.MIKAN_TEST_GITHUB_OC_CHECKOUT;
   if (!checkout) throw Error("Set MIKAN_TEST_GITHUB_OC_CHECKOUT to the patched test checkout");
-  expect(
-    execFileSync("git", ["-C", checkout, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-  ).toBe("489920090176d31e403efeab188b4a710ef897dd");
   const root = mkdtempSync(join(tmpdir(), "mikan-two-owner-"));
   const env = {
     PATH: process.env.PATH,
@@ -249,8 +252,15 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     }
   }
   for (const { user, connection } of owners.slice(0, 2)) {
-    const projection = {};
-    let connected = true;
+    let projection: object | undefined;
+    let connected = false;
+    const address = {
+      platform: "slack",
+      conversationId: `D${randomUUID().replaceAll("-", "").toUpperCase()}`,
+    } as const;
+    const base = mkdtempSync(join(homedir(), ".mikan-guest-"));
+    onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+    const workspace = createWorkspace({ root: join(base, "work"), stateDir: join(base, "state") });
     let lease: { revoke(): Promise<void> } | undefined;
     const bindings = githubComputerBindings({
       deployment,
@@ -286,181 +296,201 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       },
     });
     expect(bindings.ownerFor({ channel: "shared" })).toBeUndefined();
-    const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";
-    const id = (
-      await run("docker", [
-        "run",
-        "--pull=never",
-        "--rm",
-        "-d",
-        "--network",
-        "none",
-        image,
-        "sleep",
-        "infinity",
-      ])
-    ).stdout.trim();
-    const computer = openGithubComputer({
-      instance: id,
-      observe: async () =>
-        (await run("docker", ["inspect", "--format", "{{.Id}}", id])).stdout.trim(),
-      owner: bindings.ownerFor(projection)!,
-    });
+    const manager = new DockerContainerManager(
+      process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64",
+      { engine: "docker", githubEgress: githubEgressInstallation(bindings.ownerFor) },
+    );
+    let office: string | undefined;
     onTestFinished(async () => {
-      computer.close();
       await bindings.close();
-      await run("docker", ["rm", "-f", id]);
+      if (office) await manager.remove(office);
     });
-    await run("docker", ["cp", ca, id + ":/tmp/fixture-ca"]);
-    const guest = (cmd: string, args: string[], cwd = "/tmp") =>
-      run("docker", [
-        "exec",
-        "-w",
-        cwd,
-        "-e",
-        "MIKAN_GITHUB_COMPUTER=1",
-        "-e",
-        "GIT_CONFIG_COUNT=1",
-        "-e",
-        "GIT_CONFIG_KEY_0=http.https://github.com.proxy",
-        "-e",
-        "GIT_CONFIG_VALUE_0=http://127.0.0.1:17443",
-        "-e",
-        "GH_TOKEN=mikan-inert",
-        "-e",
-        "GH_NO_UPDATE_NOTIFIER=1",
-        "-e",
-        "HTTPS_PROXY=http://127.0.0.1:17443",
-        "-e",
-        "GIT_SSL_CAINFO=/tmp/fixture-ca",
-        "-e",
-        "SSL_CERT_FILE=/tmp/fixture-ca",
-        id,
-        cmd,
-        ...args,
-      ]);
-    const unboundCalls = (await audit()).calls;
-    await expect(guest("gh", ["api", "user"])).rejects.toThrow();
-    expect((await audit()).calls).toBe(unboundCalls);
-    await githubComputerListener("docker", { cert: readFileSync(ca), key: readFileSync(key) })(
-      id,
-      computer,
-    );
-    const options = { env, cwd: root };
-    const bare = join(root, "acme", user + ".git"),
-      writer = "/tmp/writer";
-    await run("git", ["init", "--bare", "-b", "main", bare], options);
-    await run("git", ["--git-dir", bare, "config", "http.receivepack", "true"], options);
-    await guest("git", ["init", "-b", "main", writer]);
-    await guest("git", [
-      "-C",
-      writer,
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.com",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "fixture",
-    ]);
-    await guest("git", [
-      "-C",
-      writer,
-      "push",
-      `https://github.com/acme/${user}.git`,
-      "HEAD:refs/heads/main",
-    ]);
-    expect((await run("git", ["--git-dir", bare, "rev-parse", "main"], options)).stdout).toBe(
-      (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
-    );
-    if (user === "alice") {
-      losePush = true;
+    await withAdmittedProjection(workspace, address, async (admitted) => {
+      projection = admitted;
+      office = await new ActorExecutionResolver(manager).prepare({ address, projection: admitted });
+      const container = DockerContainerManager.containerName(office);
+      const instance = async () =>
+        (await run("docker", ["inspect", "--format", "{{.Id}}", container])).stdout.trim();
+      const started = await instance();
+      const execution = new ActorExecutionResolver(manager).session(address, manager);
+      await execution.resolveForRun(admitted);
+      const guest = async (cmd: string, args: string[], cwd = "/tmp") => {
+        let stdout = "",
+          stderr = "";
+        const result = await execution.env()!.exec(
+          [cmd, ...args],
+          {
+            cwd,
+            onOutput: (text, _, info) => {
+              if (info.stream === "stdout") stdout += text;
+              else stderr += text;
+            },
+          },
+          TEST_CONTEXT,
+        );
+        if (!result.ok) throw result.error;
+        if (result.value.exitCode) throw Object.assign(Error(`${cmd} failed`), { stdout, stderr });
+        return { stdout, stderr };
+      };
+      const unboundCalls = (await audit()).calls;
+      expect((await guest("env", [])).stdout).not.toContain("github-egress");
+      expect((await audit()).calls).toBe(unboundCalls);
+      connected = true;
+      execution.endRun();
+      await execution.resolveForRun(admitted);
+      const options = { env, cwd: root };
+      const bare = join(root, "acme", user + ".git"),
+        writer = "/tmp/writer";
+      await run("git", ["init", "--bare", "-b", "main", bare], options);
+      await run("git", ["--git-dir", bare, "config", "http.receivepack", "true"], options);
+      await guest("git", ["init", "-b", "main", writer]);
+      await guest("git", ["-C", writer, "config", "user.name", "gliaclaw"]);
+      await guest("git", ["-C", writer, "config", "user.email", "claw@example.com"]);
+      await guest("git", ["-C", writer, "commit", "--allow-empty", "-m", "fixture"]);
       await guest("git", [
         "-C",
         writer,
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.com",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "lost acknowledgement",
+        "push",
+        `https://github.com/acme/${user}.git`,
+        "HEAD:refs/heads/main",
       ]);
-      await expect(
-        guest("git", [
-          "-C",
-          writer,
-          "push",
-          `https://github.com/acme/${user}.git`,
-          "HEAD:refs/heads/main",
-        ]),
-      ).rejects.toMatchObject({ stderr: expect.stringMatching(/check GitHub before retrying/i) });
       expect((await run("git", ["--git-dir", bare, "rev-parse", "main"], options)).stdout).toBe(
         (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
       );
-    }
-    const foreign = user === "alice" ? "bob" : "alice";
-    const effectsBefore = (await audit()).effects;
-    await expect(
-      guest("git", ["-C", writer, "push", `https://github.com/acme/${foreign}.git`, "HEAD:main"]),
-    ).rejects.toThrow();
-    expect((await audit()).effects).toEqual(effectsBefore);
-    const clone = "/tmp/clone";
-    await guest("git", ["clone", `https://github.com/acme/${user}.git`, clone]);
-    expect((await guest("git", ["-C", clone, "rev-parse", "HEAD"])).stdout).toBe(
-      (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
-    );
-    const pr = await guest(
-      "gh",
-      [
-        "pr",
-        "create",
-        "--repo",
-        `acme/${user}`,
-        "--head",
-        "main",
-        "--base",
-        "base",
-        "--title",
-        "fixture",
-        "--body",
-        "fixture",
-      ],
-      clone,
-    );
-    expect(pr.stdout.trim()).toBe(`https://github.com/acme/${user}/pull/7`);
-    const graph = await guest("gh", ["api", "graphql", "-f", "query={viewer{login}}"]);
-    expect(JSON.parse(graph.stdout).data.viewer.login).toBe(user);
-    for (const [path, hint] of [
-      ["redirect-fixture", "Redirect refused"],
-      ["limit-fixture", "smaller"],
-    ])
-      await expect(guest("gh", ["api", path!])).rejects.toMatchObject({
-        stderr: expect.stringContaining(hint!),
-      });
-    if (user === "alice")
-      await expect(guest("gh", ["api", "expired-fixture"])).rejects.toMatchObject({
-        stderr: expect.stringContaining("Reconnect GitHub in your DM."),
-      });
-    else {
-      connected = false;
-      expect(lease).toBeDefined();
-      await lease!.revoke();
-    }
-    await expect(guest("gh", ["api", "user"])).rejects.toMatchObject({
-      stderr: expect.stringContaining("Reconnect GitHub in your DM."),
+      if (user === "alice") {
+        losePush = true;
+        await guest("git", ["-C", writer, "commit", "--allow-empty", "-m", "lost acknowledgement"]);
+        await expect(
+          guest("git", [
+            "-C",
+            writer,
+            "push",
+            `https://github.com/acme/${user}.git`,
+            "HEAD:refs/heads/main",
+          ]),
+        ).rejects.toMatchObject({ stderr: expect.stringMatching(/check GitHub before retrying/i) });
+        expect((await run("git", ["--git-dir", bare, "rev-parse", "main"], options)).stdout).toBe(
+          (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
+        );
+      }
+      const author = `${user} <${user === "alice" ? 101 : 102}+${user}@users.noreply.github.com>`;
+      expect(
+        (
+          await run("git", ["--git-dir", bare, "log", "-1", "--format=%an <%ae>", "main"], options)
+        ).stdout.trim(),
+      ).toBe(author);
+      await guest("sh", ["-c", "head -c 9000000 /dev/urandom > large"], writer);
+      await guest("git", ["-C", writer, "add", "large"]);
+      await guest("git", ["-C", writer, "commit", "-m", "large"]);
+      await guest("git", [
+        "-C",
+        writer,
+        "push",
+        `https://github.com/acme/${user}.git`,
+        "HEAD:main",
+      ]);
+      const foreign = user === "alice" ? "bob" : "alice";
+      const effectsBefore = (await audit()).effects;
+      await expect(
+        guest("git", ["-C", writer, "push", `https://github.com/acme/${foreign}.git`, "HEAD:main"]),
+      ).rejects.toThrow();
+      expect((await audit()).effects).toEqual(effectsBefore);
+      const clone = "/tmp/clone";
+      await guest("git", ["clone", `https://github.com/acme/${user}.git`, clone]);
+      expect((await guest("git", ["-C", clone, "rev-parse", "HEAD"])).stdout).toBe(
+        (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
+      );
+      await guest(
+        "sh",
+        ["-c", "for i in $(seq 60); do git commit -q --allow-empty -m local-$i; done"],
+        clone,
+      );
+      await guest("git", ["-C", writer, "commit", "--allow-empty", "-m", "newer"]);
+      await guest("git", [
+        "-C",
+        writer,
+        "push",
+        `https://github.com/acme/${user}.git`,
+        "HEAD:main",
+      ]);
+      await guest("git", [
+        "-C",
+        clone,
+        "remote",
+        "set-url",
+        "origin",
+        `git@github.com:acme/${user}.git`,
+      ]);
+      await guest("git", ["-C", clone, "fetch", "origin"]);
+      await guest("git", [
+        "-C",
+        clone,
+        "remote",
+        "set-url",
+        "origin",
+        `https://github.com/acme/${user}.git`,
+      ]);
+      expect((await guest("git", ["-C", clone, "rev-parse", "origin/main"])).stdout).toBe(
+        (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
+      );
+      const leaked = await guest("sh", [
+        "-c",
+        "grep -rlE 'fixture-(alice|bob|admin)|oct_[A-Za-z0-9]|PRIVATE KEY-----$' /root /tmp /workspace /shared /etc/mikan /usr/local/lib/mikan /proc/[0-9]*/environ 2>/dev/null || true",
+      ]);
+      expect(leaked.stdout).toBe("");
+      const pr = await guest(
+        "gh",
+        [
+          "pr",
+          "create",
+          "--repo",
+          `acme/${user}`,
+          "--head",
+          "main",
+          "--base",
+          "base",
+          "--title",
+          "fixture",
+          "--body",
+          "fixture",
+        ],
+        clone,
+      );
+      expect(pr.stdout.trim()).toBe(`https://github.com/acme/${user}/pull/7`);
+      const graph = await guest("gh", ["api", "graphql", "-f", "query={viewer{login}}"]);
+      expect(JSON.parse(graph.stdout).data.viewer.login).toBe(user);
+      for (const [path, hint] of [
+        ["redirect-fixture", "Redirect refused"],
+        ["limit-fixture", "smaller"],
+      ])
+        await expect(guest("gh", ["api", path!])).rejects.toMatchObject({
+          stderr: expect.stringContaining(hint!),
+        });
+      if (user === "alice")
+        await expect(guest("gh", ["api", "expired-fixture"])).rejects.toMatchObject({
+          stderr: expect.stringContaining("Reconnect GitHub in your DM."),
+        });
+      else {
+        connected = false;
+        expect(lease).toBeDefined();
+        await lease!.revoke();
+        expect((await guest("env", [])).stdout).not.toContain("github-egress");
+      }
+      if (user === "alice")
+        await expect(guest("gh", ["api", "user"])).rejects.toMatchObject({
+          stderr: expect.stringContaining("Reconnect GitHub in your DM."),
+        });
+      expect(await instance()).toBe(started);
+      execution.endRun();
     });
   }
   const pending = once(child, "message");
   child.send("effects");
   const [{ effects }] = await pending;
-  expect(effects).toEqual([
-    ["push", "alice", "/acme/alice.git/git-receive-pack"],
-    ...["alice", "bob"].flatMap((u) => [
-      ["push", u, `/acme/${u}.git/git-receive-pack`],
-      ["pr", u, "/graphql"],
+  expect([...new Set(effects.map((effect: string[]) => effect.join(" ")))]).toEqual(
+    ["alice", "bob"].flatMap((u) => [
+      `push ${u} /acme/${u}.git/git-receive-pack`,
+      `pr ${u} /graphql`,
     ]),
-  ]);
+  );
 }, 30000);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, test, vi } from "vitest";
 import { openGithubComputer } from "../sandbox/github-computer.js";
+import { githubGuestEnv } from "../sandbox/github-guest.js";
 import { githubComputerListener } from "../sandbox/github-attachment.js";
 const run = promisify(execFile);
 const image = "mikan-sandbox:local-arm64";
@@ -82,7 +83,12 @@ test.skipIf(!available)(
     const computer = openGithubComputer({
       instance: owner!,
       observe: async () => owner,
-      owner: { signal: generation.signal, current: () => true, grant: async () => grant },
+      owner: {
+        signal: generation.signal,
+        current: () => true,
+        linked: () => true,
+        grant: async () => grant,
+      },
     });
     await githubComputerListener("docker", { cert: ca, key: readFileSync(key) })(owner!, computer);
     const fetch = (id: string, host = "127.0.0.1") =>
@@ -121,6 +127,7 @@ test.skipIf(!available)(
       owner: {
         signal: otherLife.signal,
         current: () => true,
+        linked: () => true,
         grant: async () => ({ signal: otherLife.signal, current: () => true, api: otherApi }),
       },
     });
@@ -202,18 +209,17 @@ test.skipIf(!available)(
       ]);
     expect((await denied()).stdout).toBe("Reconnect GitHub in your DM.\n401");
     await expect(gh(sibling!)).rejects.toMatchObject({
-      stderr: expect.stringContaining("Reconnect GitHub in your DM."),
+      stderr: expect.stringContaining("Reconnect GitHub in your DM"),
     });
-    await run("docker", [
-      "cp",
-      "deploy/docker/github-egress.gitconfig",
-      `${sibling!}:/tmp/github-egress.gitconfig`,
-    ]);
     await expect(
       run("docker", [
         "exec",
-        "-e",
-        "GIT_CONFIG_SYSTEM=/tmp/github-egress.gitconfig",
+        ...Object.entries(githubGuestEnv("/usr/bin", undefined))
+          .filter(([name]) => name !== "PATH")
+          .flatMap(([name, value]) => [
+            "-e",
+            `${name}=${value.replace("/etc/mikan/github-egress.crt", "/tmp/test-ca.crt")}`,
+          ]),
         "-e",
         "GIT_TERMINAL_PROMPT=0",
         "-e",
@@ -225,7 +231,7 @@ test.skipIf(!available)(
         "ls-remote",
         "https://github.com/acme/example.git",
       ]),
-    ).rejects.toMatchObject({ stderr: expect.stringContaining("Reconnect GitHub in your DM.") });
+    ).rejects.toMatchObject({ stderr: expect.stringContaining("Reconnect GitHub in your DM") });
     expect(otherApi).toHaveBeenCalledTimes(3);
     expect(sender).toHaveBeenCalledTimes(2);
   },

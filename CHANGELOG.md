@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Added
 
+- After `/login github`, `git` and `gh` work in that person's DM, including DMs from earlier versions. The token stays on the host. Commits use the person's GitHub identity. This needs an OpenConnector build with Git over HTTPS. See [ADR 0043](docs/adr/0043-login-gives-git-in-dm.md).
+
 - Protect the 2.x office, host history and guest path conventions with regression tests and a recorded migration and rollback requirement for changes to the baseline. No installation changes are required.
 
 - `mikan office preflight <workspace>` reports 1.8 chat and sandbox path hazards offline, including linked Git checkouts. It does not run Git, change files or certify an upgrade.
@@ -34,8 +36,6 @@ change in a minor release.
 - When reopening beta.5 work, do not continue a personal action whose old receipt is still claimed or whose result is explicitly unknown. Ask the original DM to check the service instead, including for file requests.
 
 ### Security
-
-- A Slack DM with an old or missing installation binding cannot regain sandbox Git just by re-registering an existing workspace. Restoring to a new directory can also withhold personal Git. A new login is not a migration procedure.
 
 - The unreleased cross-platform linking preview has been retired. Active links require unlinking on the previous build before upgrade. Old linked work is not resumed or delivered into an ordinary office.
 

@@ -62,6 +62,7 @@ function computer(
       signal,
       current,
       gitSupported: options.deployment.githubSmartHttp,
+      linked: () => current() && !isStopping() && options.read(admission) !== undefined,
       async grant() {
         if (isStopping()) return;
         const verified = current() && (await admission.verify());

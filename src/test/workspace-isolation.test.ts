@@ -5,8 +5,6 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { officeInstallations } from "../office/installations.js";
 import { materializeWorkspace } from "../office/projection.js";
 import type { Office, WorkspaceProjection } from "../office/types.js";
-import { verifiedComputerAdmission } from "../runtime/live-receipts.js";
-import { startTurnJournal } from "../runtime/turn-journal.js";
 import { GithubComputerProvisioning } from "../sandbox/github-provisioning.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
@@ -68,71 +66,60 @@ test.each(["direct", "shared"] as const)(
   },
 );
 
-test.each([
-  ["a new DM", undefined, true],
-  ["a DM that was once offered another channel's files", "exposed", false],
-] as const)(
-  "%s in an installation with public channels: personal Git across a restart",
-  async (_, history, allowed) => {
-    const { boot, paths } = installation();
-    const address = { platform: "slack", conversationId: "D1" } as const;
-    async function turn(ts: string) {
-      const { workspace, installations } = boot();
-      await publicOccurrenceFixture(() => true, installations, "acme").receipt("C2", ts)();
-      markLegacyPublic(workspace.office({ platform: "slack", conversationId: "C2" }));
-      const journal = startTurnJournal(
-        join(paths.stateDir, "turns.sqlite"),
-        installations.officeRecords,
-      );
-      const owner = {
-        signal: new AbortController().signal,
-        current: () => true,
-        grant: async () => undefined,
-      };
-      const ownerFor = vi.fn((projection: object) =>
-        verifiedComputerAdmission(journal, projection) ? owner : undefined,
-      );
-      const broker = new GithubComputerProvisioning(
-        { ownerFor, listen: async () => {} },
-        async () => {
-          throw Error("unexpected engine lookup");
-        },
-      );
-      try {
-        return await withAdmittedProjection(
-          workspace,
-          address,
-          async (projection) => {
-            const plan = materializeWorkspace(projection);
-            const granted = broker.owner(plan.key, {
-              projection,
-              conversationId: "D1",
-              mounts: [...plan.mounts],
-            });
-            expect(ownerFor).toHaveBeenCalledTimes(granted ? 1 : 0);
-            return [granted === owner, installations.permitsPersonalGit(address, "acme")];
-          },
-          installations,
-          "peer",
-          { journal, ts },
-        );
-      } finally {
-        journal.close();
-      }
-    }
-    expect(await turn("101.1")).toEqual([true, true]);
-    if (history) {
-      const key = boot().workspace.office(address).key;
-      const binding = join(paths.stateDir, "office-installations", key);
-      const record = JSON.parse(readFileSync(binding, "utf8"));
-      writeFileSync(binding, JSON.stringify({ ...record, publicSnapshotSeen: true }));
-    }
-    expect(await turn("102.1")).toEqual([allowed, allowed]);
-    const { installations } = boot();
-    expect(installations.permitsPersonalGit(address, "other")).toBe(false);
-    expect(installations.permitsPersonalGit(address, "")).toBe(false);
-    expect(
-      installations.permitsPersonalGit({ platform: "slack", conversationId: "D9" }, "acme"),
-    ).toBe(false);
-  },
-);
+test("a DM with files and records from an earlier version can use its owner's GitHub; a channel cannot", async () => {
+  const { boot, paths } = installation();
+  const { workspace, installations } = boot();
+  const dm = workspace.office({ platform: "slack", conversationId: "D1" });
+  dm.ensure();
+  writeFileSync(join(dm.dir, "draft"), "earlier work");
+  const registry = join(paths.stateDir, "office-installations");
+  writeFileSync(
+    join(registry, dm.key),
+    JSON.stringify({
+      office: dm.address,
+      kind: "direct",
+      installation: "acme",
+      publicSnapshotSeen: true,
+      privateWorkspace: "1:2:3",
+    }),
+    { mode: 0o600 },
+  );
+  const owner = {
+    signal: new AbortController().signal,
+    current: () => true,
+    linked: () => true,
+    grant: async () => undefined,
+  };
+  const broker = new GithubComputerProvisioning(
+    { ownerFor: () => owner, cert: Buffer.alloc(0), listen: async () => {} },
+    async () => {
+      throw Error("unexpected engine lookup");
+    },
+    async () => ({ stdout: "" }),
+  );
+  const ask = (projection: WorkspaceProjection) => {
+    const plan = materializeWorkspace(projection);
+    return broker.owner(plan.key, {
+      projection,
+      conversationId: plan.address.conversationId,
+      mounts: [...plan.mounts],
+    });
+  };
+  await withAdmittedProjection(
+    workspace,
+    dm.address,
+    async (projection) => expect(ask(projection)).toBe(owner),
+    installations,
+  );
+  const channel = vi.fn(async (projection: WorkspaceProjection) => {
+    expect(ask(projection)).toBeUndefined();
+  });
+  await publicOccurrenceFixture(
+    () => true,
+    installations,
+    "acme",
+    (turn) => channel(turn.context.message.projection!),
+  ).receipt("C1", "2")();
+  expect(channel).toHaveBeenCalledOnce();
+  expect(readFileSync(join(dm.dir, "draft"), "utf8")).toBe("earlier work");
+});

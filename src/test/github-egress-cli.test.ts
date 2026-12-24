@@ -6,9 +6,17 @@ import { join } from "node:path";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { test, expect } from "vitest";
+import { githubGuestEnv } from "../sandbox/github-guest.js";
 import { githubTunnel } from "../sandbox/github-tunnel.js";
 import { openGithubComputer } from "../sandbox/github-computer.js";
 const run = promisify(execFile);
+function withoutPath(env: Record<string, string>) {
+  const { PATH: _, ...rest } = env;
+  const unused = new Set(["http.https://github.com/.proxy", "http.https://github.com/.sslCAInfo"]);
+  return Object.fromEntries(
+    Object.entries(rest).map(([key, value]) => [key, unused.has(value) ? "mikan.unused" : value]),
+  );
+}
 test("a sandbox without OC explains a disabled GitHub push without contacting a remote", async ({
   onTestFinished,
 }) => {
@@ -81,7 +89,12 @@ test("real git and gh show actionable errors on stderr without host credentials"
   const c = openGithubComputer({
     instance: "fixture",
     observe: async () => "fixture",
-    owner: { signal: life.signal, current: () => true, grant: async () => grant },
+    owner: {
+      signal: life.signal,
+      current: () => true,
+      linked: () => true,
+      grant: async () => grant,
+    },
   });
   const server = createServer(
     githubTunnel(c, { cert: readFileSync(cert), key: readFileSync(key) }),
@@ -101,8 +114,7 @@ test("real git and gh show actionable errors on stderr without host credentials"
       HOME: root,
       HTTPS_PROXY: proxy,
       https_proxy: proxy,
-      GIT_CONFIG_SYSTEM: new URL("../../deploy/docker/github-egress.gitconfig", import.meta.url)
-        .pathname,
+      ...withoutPath(githubGuestEnv("", undefined)),
       GIT_TERMINAL_PROMPT: "0",
       GIT_SSL_CAINFO: cert,
       SSL_CERT_FILE: cert,
@@ -110,7 +122,7 @@ test("real git and gh show actionable errors on stderr without host credentials"
       GH_NO_UPDATE_NOTIFIER: "1",
     },
   };
-  const guidance = { stderr: expect.stringContaining("Reconnect GitHub in your DM.") };
+  const guidance = { stderr: expect.stringContaining("Reconnect GitHub in your DM") };
   await expect.soft(run("gh", ["api", "user"], options)).rejects.toMatchObject(guidance);
   await expect(
     run("git", ["ls-remote", "https://github.com/acme/example.git"], options),

@@ -24,6 +24,7 @@ function rig() {
   const owner = {
     signal: generation.signal,
     current: vi.fn(() => true),
+    linked: () => true,
     grant: vi.fn(async () => grant),
   };
   const live = openGithubComputer({
@@ -34,6 +35,7 @@ function rig() {
   return {
     live,
     send,
+    linked: () => true,
     grant,
     grantLife,
     generation,

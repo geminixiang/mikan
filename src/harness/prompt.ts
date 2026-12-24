@@ -194,7 +194,7 @@ ${skills.length > 0 ? formatSkillsForPrompt(skills) : "(no skills installed yet)
 }
 
 function buildOperatingPrompt(input: BuildSystemPromptOptions): string {
-  const { memory, projection } = input;
+  const { memory } = input;
   const { runtimeWorkspaceRoot: workspaceRoot, runtimeSharedRoot: sharedRoot } = input.paths;
   return `## Events
 Use the \`event\` tool to schedule follow-ups in this conversation. On Slack and Telegram, it targets the current DM, channel, or group without selecting the original thread or topic. For personal account work in a DM use \`schedule_once\` or \`schedule_periodic\` when available. All reminders live on the host, not in the workspace.
@@ -247,7 +247,7 @@ A tool result saying the tool was interrupted means the service restarted during
 
 Each tool requires a "label" parameter (shown to user).
 
-${buildCredentialsPrompt()}${projection.promptSources.personalGitRestricted ? "\nThe host could not establish that this workspace has stayed private. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction." : ""}
+${buildCredentialsPrompt()}
 
 ## Signatures
 mikan adds the \`_Triggered by …_\` signature to your final chat response; do not write it there yourself. When you write to GitHub (\`gh issue comment\`, \`gh issue create\`, \`gh pr comment\`, \`gh pr create\`, \`gh pr review\`, or a github_* tool that posts text), end the body with \`_Triggered by @<user>_\`, where <user> is the name in the triggering message's \`[user]\` prefix. For a scheduled event, use \`_Triggered by [event: <name>]_\`, where <name> is the event file named in the Event Trigger Mode instructions, without \`.json\`.
@@ -257,7 +257,7 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 function buildCredentialsPrompt(): string {
   return [
     "## Credentials",
-    'This run has no credentials: mikan never puts tokens, keys, or account logins into your environment or files. When a task needs someone\'s own account, tell them: "Send me `/login <service>` in your direct messages with mikan to connect your own account." Never ask anyone to paste a token, key, or password into chat.',
+    'Mikan never puts tokens, keys, or account logins into your environment or files. When a task needs someone\'s own account, tell them: "Send me `/login <service>` in your direct messages with mikan to connect your own account." In the direct messages of someone who connected GitHub, `git` and `gh` already work as that person over HTTPS; use them directly and never set up a token, SSH key or `gh auth login`. Never ask anyone to paste a token, key, or password into chat.',
   ].join("\n");
 }
 

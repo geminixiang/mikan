@@ -24,9 +24,9 @@ description: 在 DM 重新連結帳號、搬移排程，以及遇到錯誤時可
 
 ## 在 DM push 到 GitHub
 
-這需要管理員已啟用並驗證這個部署的 GitHub egress。只執行 `/pi-login github` 不代表 sandbox 裡的 `git` 或 `gh` 已可用；尚未開通時，請先請 mikan 在 workspace 準備 commit 或 diff，從你自己已登入的電腦推送。
+在你的一對一 DM 執行 `/pi-login github` 並確認帳號。從下一則訊息開始，`git` 和 `gh` 就能直接使用，不需要其他設定，也不要把 PAT 加到 remote URL、貼到對話，或執行 `gh auth login`。
 
-已開通時，在你的一對一 DM 連結 GitHub，確認是有權限寫入該 repo 的帳號，再請 mikan 用 **HTTPS** remote 推送指定的分支，例如 `https://github.com/acme/demo.git` 的 `fix/example`。若要開 PR，也說清楚來源 branch 和目標 branch。先看 diff 並跑測試。不要把 PAT 加到 remote URL、貼到對話，或用 `gh auth login` 繞過連線；SSH remote 不走這條路。
+請 mikan 推送時，說清楚 repo 和 branch；若要開 PR，也說清楚目標 branch。先看 diff 並跑測試。如果登入後仍不能用，請管理員確認 OpenConnector 是否支援 Git over HTTPS。
 
 連線是綁在這個 DM 的 sandbox，不等於每條 `git` 或 `gh` 指令都會另跳確認。因此只在你的 DM 執行你信任、也確定要改動的 repo。碰到 push 或開 PR 的結果不明時，先去 GitHub 檢查分支或 PR 是否已經存在，再決定要不要重試。
 

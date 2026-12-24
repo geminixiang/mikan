@@ -12,7 +12,6 @@ import type { ConversationResponder, MessagingInfo } from "../runtime/types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
 interface WorkspaceProjection {
   readableConversationIds: readonly string[];
-  promptSources: { personalGitRestricted?: boolean };
 }
 import type { Office } from "../office/types.js";
 

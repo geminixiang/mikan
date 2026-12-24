@@ -4,6 +4,7 @@ export interface GithubEgressRequest {
   authority: string;
   path: string;
   method: string;
+  protocol?: string;
   body: Buffer;
 }
 interface UpstreamRequest {
@@ -12,6 +13,7 @@ interface UpstreamRequest {
   beforeSend(): Promise<boolean>;
   path: string;
   method: string;
+  protocol?: string;
   body: Buffer;
   signal: AbortSignal;
 }
@@ -28,6 +30,7 @@ interface GithubComputerGrant {
 }
 export interface GithubComputerOwner {
   gitSupported?: boolean;
+  linked(): boolean;
   signal: AbortSignal;
   current(): boolean;
   grant(): Promise<GithubComputerGrant | undefined>;
@@ -208,6 +211,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
           method: request.method,
           path: request.path,
           body: request.body,
+          protocol: request.protocol,
           signal: upstreamSignal,
           trackRevoke(revoke) {
             revocations.add(revoke);

@@ -5,15 +5,28 @@ import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import type { ContainerExecutionEnvOptions } from "./types.js";
 import { execSimple } from "./utils.js";
 import { containerEngine } from "./engine.js";
-import { errorMessage } from "../unknown-values.js";
+import { errorMessage, isRecord } from "../unknown-values.js";
 import * as log from "../log.js";
 
 const PATH_ONLY = new Set<PropertyKey>(["absolutePath", "joinPath"]);
+
+async function withGuestEnv(
+  options: unknown,
+  guestEnv: () => Promise<Record<string, string> | undefined>,
+) {
+  const given = isRecord(options) ? options : {};
+  if (given.inheritEnv === false) return options;
+  const added = await guestEnv().catch(() => undefined);
+  return added
+    ? { ...given, env: { ...added, ...(isRecord(given.env) ? given.env : {}) } }
+    : options;
+}
 
 function readiedEnv(
   env: RemoteExecutionEnv,
   ensureReady: () => Promise<string>,
   markUsed: () => void,
+  guestEnv?: () => Promise<Record<string, string> | undefined>,
 ): ExecutionEnv {
   const before = async () => {
     await ensureReady();
@@ -36,6 +49,7 @@ function readiedEnv(
               : new FileError("unknown", message),
           );
         }
+        if (property === "exec" && guestEnv) args[1] = await withGuestEnv(args[1], guestEnv);
         return Reflect.apply(value, target, args);
       };
     },
@@ -114,10 +128,15 @@ export function createContainerExecutionEnv(options: ContainerExecutionEnvOption
     cwd: options.cwd,
     shellEnv: options.env,
   });
-  return readiedEnv(env, ensureReady, () => {
-    options.lease?.throwIfAborted();
-    options.markUsed?.();
-  });
+  return readiedEnv(
+    env,
+    ensureReady,
+    () => {
+      options.lease?.throwIfAborted();
+      options.markUsed?.();
+    },
+    options.guestEnv,
+  );
 }
 
 async function ensureContainerRunning(container: string, engine: string): Promise<string> {

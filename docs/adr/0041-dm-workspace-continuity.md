@@ -4,6 +4,8 @@ status: accepted
 
 # Missing history is not a private Slack workspace
 
+_Superseded by [ADR 0043](0043-login-gives-git-in-dm.md)._
+
 2026-12-24. [ADR 0040](0040-snapshot-history.md) remembers exposure once a snapshot is offered. Its absence cannot establish that an older DM was never exposed. Reconnecting the same user does not establish file provenance either.
 
 ## Decision

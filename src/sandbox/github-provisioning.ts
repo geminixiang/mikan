@@ -1,12 +1,15 @@
 import { SandboxBridges } from "./bridges.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { openGithubComputer } from "./github-computer.js";
+import { githubGuestAccount, githubGuestEnv, githubGuestInstall } from "./github-guest.js";
 import type { ProvisionOptions, GithubEgressInstallation } from "./types.js";
 type GithubComputerOwner = NonNullable<ReturnType<GithubEgressInstallation["ownerFor"]>>;
 interface Registration {
   owner: GithubComputerOwner;
   stamp: string;
   computer: ReturnType<typeof openGithubComputer>;
+  path: string;
+  account?: Promise<ReturnType<typeof githubGuestAccount>>;
 }
 export const engineEgressFormat =
   "{{.Id}}\t{{.State.Running}}\t{{.State.StartedAt}}\t{{range $name,$net := .NetworkSettings.Networks}}{{$name}}={{$net.NetworkID}}/{{$net.EndpointID}};{{end}}";
@@ -15,13 +18,14 @@ export class GithubComputerProvisioning {
   constructor(
     private installation: GithubEgressInstallation,
     private inspect: (key: string) => Promise<string>,
+    private run: (args: string[]) => Promise<{ stdout: string }>,
   ) {}
   owner(key: string, options: ProvisionOptions) {
     if (!options.projection) return;
     const plan = materializeWorkspace(options.projection);
-    if (plan.kind !== "direct" || plan.personalGitRestricted) return;
+    if (plan.kind !== "direct") return;
     const owner = this.installation.ownerFor(options.projection);
-    if (!owner) return;
+    if (!owner || owner.gitSupported === false || !owner.linked()) return;
     const mounts = options.mounts ?? [];
     if (
       plan.address.conversationId !== options.conversationId ||
@@ -37,14 +41,34 @@ export class GithubComputerProvisioning {
       throw new Error("Foreign computer projection");
     return owner.current() && !owner.signal.aborted ? owner : undefined;
   }
-  async changed(key: string, owner: GithubComputerOwner | undefined) {
+  async ensure(key: string, id: string, owner: GithubComputerOwner | undefined) {
     const prior = this.registrations.get(key);
-    if (!prior) return !!owner;
-    return (
-      prior.owner !== owner ||
-      prior.computer.needsReattachment ||
-      (await this.inspect(key)) !== prior.stamp
-    );
+    if (
+      prior &&
+      prior.owner === owner &&
+      !prior.computer.needsReattachment &&
+      (await this.inspect(key)) === prior.stamp
+    )
+      return;
+    await this.retire(key);
+    if (owner) await this.attach(key, id, owner);
+  }
+  async guestEnv(key: string) {
+    const entry = this.registrations.get(key);
+    if (!entry || entry.computer.signal.aborted || !entry.owner.linked()) return undefined;
+    entry.account ??= entry.computer
+      .dispatch({
+        connect: "api.github.com:443",
+        sni: "api.github.com",
+        authority: "api.github.com",
+        method: "GET",
+        path: "/user",
+        body: Buffer.alloc(0),
+      })
+      .then((reply) => githubGuestAccount(reply.status, reply.body));
+    const account = await entry.account.catch(() => undefined);
+    if (!account) entry.account = undefined;
+    return githubGuestEnv(entry.path, account);
   }
   async retire(key: string) {
     await this.registrations.get(key)?.computer.retire();
@@ -74,13 +98,15 @@ export class GithubComputerProvisioning {
       observe: () => this.inspect(key),
       owner,
     });
-    this.registrations.set(key, { computer, owner, stamp });
     try {
+      const { stdout } = await this.run(githubGuestInstall(id, this.installation.cert));
+      this.registrations.set(key, { computer, owner, stamp, path: stdout });
       await this.installation.listen(id, computer);
       if (computer.signal.aborted || !owner.current() || (await this.inspect(key)) !== stamp)
         throw new Error("Computer replaced during attachment");
     } catch (error) {
-      await this.retire(key);
+      await computer.retire();
+      this.registrations.delete(key);
       throw error;
     }
   }

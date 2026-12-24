@@ -109,7 +109,9 @@ Review scripts, skills, scheduled instructions, symlinks and configuration that 
 
 ## Personal Git and existing workspaces
 
-A Slack DM created by an earlier version could read other channels' files. Older installation records cannot establish that the workspace was isolated. Personal Git is withheld from those Slack DMs, including when their old binding is lost. Copying or replacing a workspace directory can also change its filesystem identity and withhold Git even when the files are identical. Keep personal Git egress disabled on upgrades pending a verified cutover; do not delete records, scripts or working files to bypass the check. A denied operation is not proof of account expiry.
+Existing DMs keep their files. After the person runs `/pi-login github` and confirms the account, `git` and `gh` work in that DM as they did in 1.8, but the token no longer enters the sandbox. Commits use that person's GitHub identity even if an old repository is configured with a shared author. Remove tokens left in remote URLs or files; mikan does not search for them.
+
+Scripts already in a DM can act on GitHub as its owner while the account is linked, as in 1.8. `/pi-login forget github` stops it.
 
 ## 4. Start and re-link
 
@@ -119,7 +121,7 @@ Use `/pi-login` in your Slack DM or `/login` on Discord and Telegram. A channel 
 
 Old personal logins and ad-hoc environment keys are not imported into the personal vault. Everyone who needs linked access must run `/login` again **in their DM**. Login links are short-lived, single-use, and personal. Never open someone else's link. After connecting, check the DM confirmation for the provider account if the provider reported it.
 
-Use supported OpenConnector actions for linked services, including GitHub. Linked tokens are not passed to the sandbox in environment variables or files. **Git and `gh` credentials inside the sandbox are not available in 2.0.0.** The GitHub egress broker is pending. Linking a GitHub account enables supported OpenConnector actions, not authenticated sandbox clones, pushes, or `gh` calls. Verify with a harmless supported action in a DM that the linked account works, and that the same sender in a channel cannot use it. Recreate needed schedules in the correct DM. A verified owner button can start work only in its existing DM: it must match the issuing message and action, be clicked by the owner, and be unexpired and unused.
+Use supported OpenConnector actions for linked services, including GitHub. Linked tokens are not passed to the sandbox in environment variables or files. `git` and `gh` in the DM reach GitHub through the host, which adds the credential; this needs an OpenConnector build with [Git over HTTPS](https://github.com/geminixiang/mikan/blob/main/docs/testing/github-computer.md). Verify with a harmless supported action in a DM that the linked account works, and that the same sender in a channel cannot use it. Recreate needed schedules in the correct DM. A verified owner button can start work only in its existing DM: it must match the issuing message and action, be clicked by the owner, and be unexpired and unused.
 
 When the personal vault first starts, it generates a signing key in `~/.mikan/personal-vault/`. Include it in subsequent restricted backups of that directory. Restore the key together with the matching vault data. If the key is lost, mikan quarantines old personal grants and creates a new key; users can restore access by running `/login` again in their DMs.
 

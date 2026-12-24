@@ -24,7 +24,7 @@ A person can still bring untrusted content into a DM by cloning, browsing or att
 
 ## Migration
 
-Search saved scripts, skills and schedules for `/workspace/public/` and copy what is needed into the conversation that uses it. No files are moved or deleted. A DM with a recorded snapshot exposure, or without proof of a new private workspace, still cannot use personal Git ([ADR 0041](0041-dm-workspace-continuity.md)).
+Search saved scripts, skills and schedules for `/workspace/public/` and copy what is needed into the conversation that uses it. No files are moved or deleted. Personal Git in older DMs follows [ADR 0043](0043-login-gives-git-in-dm.md).
 
 ## Rollback
 
@@ -32,7 +32,7 @@ An older build shares public channel files again and restarts the computer repla
 
 ## Evidence
 
-`src/test/workspace-isolation.test.ts` checks the mounts for a DM and a channel beside active public channels, and personal Git eligibility for a new DM across a restart. `e2e/computer-continuity.e2e.ts` runs two DM turns in a real container: on `44ef5f37` the second turn had a different container and the installed file was gone; now both survive. Slack and GitHub are simulated.
+`src/test/workspace-isolation.test.ts` checks the mounts for a DM and a channel beside active public channels. `e2e/computer-continuity.e2e.ts` runs two DM turns in a real container: on `44ef5f37` the second turn had a different container and the installed file was gone; now both survive. Slack and GitHub are simulated.
 
 ## Removal condition
 

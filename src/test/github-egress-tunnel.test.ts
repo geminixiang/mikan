@@ -42,7 +42,12 @@ test("a live TLS tunnel rejects changed inner authority, never passes guest auth
   const computer = openGithubComputer({
     instance: "engine",
     observe: async () => "engine",
-    owner: { signal: controller.signal, current: () => true, grant: async () => grant },
+    owner: {
+      signal: controller.signal,
+      current: () => true,
+      linked: () => true,
+      grant: async () => grant,
+    },
   });
   const tls = { key: readFileSync(key), cert: readFileSync(cert) };
   const server = createServer(githubTunnel(computer, tls));

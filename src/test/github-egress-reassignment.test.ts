@@ -61,6 +61,7 @@ test.skipIf(!available)(
     const owner = (send: typeof a) => ({
       signal: signals.signal,
       current: () => true,
+      linked: () => true,
       grant: async () => ({ signal: signals.signal, current: () => true, api: send }),
     });
     const owners = { A: owner(a), B: owner(b) };
@@ -71,7 +72,7 @@ test.skipIf(!available)(
     });
     const manager = new DockerContainerManager(image, {
       engine: "docker",
-      githubEgress: { ownerFor, listen },
+      githubEgress: { ownerFor, listen, cert: readFileSync(cert) },
     });
     const keys: string[] = [];
     onTestFinished(async () => {

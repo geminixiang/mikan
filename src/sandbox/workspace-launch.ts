@@ -16,7 +16,7 @@ export class ActorExecutionResolver {
   constructor(
     private provisioner:
       | (Pick<DockerContainerManager, "provision" | "markUsed"> &
-          Partial<Pick<DockerContainerManager, "engine" | "retain">>)
+          Partial<Pick<DockerContainerManager, "engine" | "retain" | "githubEnv">>)
       | undefined,
     private readonly recordReadiness?: (
       platform: string,
@@ -129,7 +129,7 @@ export class ActorExecutionResolver {
         engine: this.provisioner?.engine,
         container,
         cwd: plan.roots.runtimeWorkspaceRoot,
-        env: undefined,
+        guestEnv: this.provisioner?.githubEnv?.bind(this.provisioner, key),
         ensureReady: provision,
         markUsed: () => {
           read();
@@ -139,9 +139,6 @@ export class ActorExecutionResolver {
     };
     const projection = {
       readableConversationIds: [...plan.readableConversationIds],
-      promptSources: {
-        personalGitRestricted: plan.personalGitRestricted,
-      },
     };
     return {
       pathContext: plan.roots,

@@ -279,7 +279,7 @@ describe("sandbox environment description", () => {
       scratch: NO_SCRATCH,
     });
 
-    expect(prompt).toContain("This run has no credentials");
+    expect(prompt).toContain("Mikan never puts tokens");
     expect(prompt).toContain("Send me `/login <service>` in your direct messages");
     expect(prompt).toContain("Never ask anyone to paste a token");
     expect(prompt).not.toContain("/run/mikan/credentials/");

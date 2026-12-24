@@ -36,7 +36,6 @@ function checkPinnedSources(held: readonly { path: string; fd: number }[]) {
 export function pinWorkspaceMounts(
   workspace: Workspace,
   { address, kind }: { address: OfficeAddress; kind: ConversationKind | undefined },
-  permitsPersonalGit: () => boolean = () => true,
 ) {
   const held: { path: string; fd: number }[] = [];
   function pin(path: string, directory: boolean) {
@@ -88,7 +87,6 @@ export function pinWorkspaceMounts(
       key: office.key,
       roots,
       kind,
-      personalGitRestricted: kind === "direct" && !permitsPersonalGit(),
       mounts,
       readableConversationIds: Object.freeze([address.conversationId]),
     });
@@ -96,8 +94,6 @@ export function pinWorkspaceMounts(
       close,
       materialize() {
         checkPinnedSources(held);
-        if (kind === "direct" && !plan.personalGitRestricted && !permitsPersonalGit())
-          throw new Error("Stale workspace projection");
         return plan;
       },
     };

@@ -87,15 +87,18 @@ export class DockerContainerManager {
     this.limits = options.limits;
     this.github =
       options.githubEgress &&
-      new GithubComputerProvisioning(options.githubEgress, async (key) =>
-        (
-          await this.run([
-            "inspect",
-            "-f",
-            engineEgressFormat,
-            DockerContainerManager.containerName(key),
-          ])
-        ).stdout.trim(),
+      new GithubComputerProvisioning(
+        options.githubEgress,
+        async (key) =>
+          (
+            await this.run([
+              "inspect",
+              "-f",
+              engineEgressFormat,
+              DockerContainerManager.containerName(key),
+            ])
+          ).stdout.trim(),
+        (args) => this.run(args),
       );
     this.execFileImpl = options.execFileImpl ?? execFileAsync;
     this.configuredEngine = options.engine;
@@ -171,15 +174,13 @@ export class DockerContainerManager {
     const containerName = DockerContainerManager.containerName(containerKey);
     const mounts = options.mounts ?? [];
     const snapshot = await this.inspectContainer(containerKey);
-    const owner = this.github?.owner(containerKey, options);
     let created: string | undefined;
 
     const drift = snapshot ? await this.runtimeDrift(containerKey, snapshot, mounts) : undefined;
-    const replace = snapshot && (drift || (await this.github?.changed(containerKey, owner)));
-    if (replace && this.retained.has(containerKey))
-      throw Error("Conversation computer in use; cannot change mounts or authorization");
+    if (drift && this.retained.has(containerKey))
+      throw Error("Conversation computer in use; cannot change mounts");
     try {
-      if (snapshot && replace) {
+      if (snapshot && drift) {
         await this.github?.retire(containerKey);
         log.logInfo(`Container ${containerName} is out of date (${drift}); replacing container`);
         const leftBehind = await this.imageLeftBehind(snapshot);
@@ -205,16 +206,29 @@ export class DockerContainerManager {
       throw err;
     }
 
-    if (created && owner && this.github) {
-      if (this.github.owner(containerKey, options) !== owner)
-        throw new Error("DM owner changed during provisioning");
-      await this.github.attach(containerKey, created, owner);
-    }
     this.setState(containerKey, "running");
     await this.applyResourceLimits(containerKey);
     const id = created ?? snapshot?.id;
     if (!id || !/^[a-f0-9]{64}$/.test(id)) throw Error("Missing provisioned container ID");
+    await this.attachGithub(containerKey, id, options);
     return id;
+  }
+
+  private async attachGithub(containerKey: string, id: string, options: ProvisionOptions) {
+    if (!this.github) return;
+    const owner = this.github.owner(containerKey, options);
+    try {
+      await this.github.ensure(containerKey, id, owner);
+    } catch (error) {
+      log.logWarning(
+        `Personal git and gh are unavailable in ${containerKey}; other work continues`,
+        errorMessage(error),
+      );
+    }
+  }
+
+  githubEnv(containerKey: string): Promise<Record<string, string> | undefined> {
+    return this.github?.guestEnv(containerKey) ?? Promise.resolve(undefined);
   }
 
   async setLimits(containerKey: string, limits: ResourceLimits): Promise<SandboxLimitStatus> {
@@ -411,18 +425,6 @@ export class DockerContainerManager {
       ...isolationArgs,
       "--env",
       `TZ=${this.timeZone}`,
-      ...(this.github?.owner(containerKey, options)
-        ? [
-            "--env",
-            "MIKAN_GITHUB_COMPUTER=1",
-            "--env",
-            "GIT_CONFIG_COUNT=1",
-            "--env",
-            "GIT_CONFIG_KEY_0=http.https://github.com.proxy",
-            "--env",
-            "GIT_CONFIG_VALUE_0=http://127.0.0.1:17443",
-          ]
-        : []),
       ...labels,
       ...this.resourceLimitArgs(this.effectiveLimits(containerKey)),
       ...this.mountArgs([...mounts, helperMount]),
