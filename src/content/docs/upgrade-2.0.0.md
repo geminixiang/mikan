@@ -107,6 +107,10 @@ Review scripts, skills, scheduled instructions, symlinks and configuration that 
 
 **The old shared memory and skill paths now refer to local, writable files.** Do not assume that an existing path is still the shared version. Use relative paths for local work. No compatibility links or automatic edits are made. Attachments must be sent from the conversation's own workspace, not directly from shared mounts.
 
+## Personal Git and existing workspaces
+
+A Slack DM that receives a public workspace snapshot retains a host-side restriction on personal Git even if the source becomes private. Reconnecting is not a remedy. Older installation records cannot establish that the workspace was isolated. Keep personal Git egress disabled on upgrades pending a verified cutover; do not delete records, scripts or working files to bypass the check. A denied operation is not proof of account expiry.
+
 ## 4. Start and re-link
 
 Install the approved 2.0 build and start with the reviewed service configuration. Chat, workspace files and local reminders work without OpenConnector. Leave both OpenConnector variables unset to run without personal accounts, or follow [Personal accounts](/sandbox/vault/) to enable them.

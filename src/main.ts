@@ -756,7 +756,17 @@ async function startPersonalVault(): Promise<void> {
     ]);
     personalVault = await mountPersonalVault({
       issuerIdentity: endpoint,
-      computerAdmission: (projection) => verifiedComputerAdmission(journal, projection),
+      computerAdmission: (projection) => {
+        const admission = verifiedComputerAdmission(journal, projection);
+        if (!admission) return;
+        const { platform, installation } = admission.person;
+        const address = createOfficeAddress(platform, admission.office);
+        return {
+          ...admission,
+          verify: async () =>
+            (await admission.verify()) && snapshots.permitsPersonalGit(address, installation),
+        };
+      },
       issueLinkToken: hostLinks.issue,
       endpoint,
       adminToken: OPENCONNECTOR_ADMIN_TOKEN,

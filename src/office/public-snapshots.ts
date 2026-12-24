@@ -67,6 +67,7 @@ interface DirectFacts {
   kind: string;
 }
 interface Binding {
+  publicSnapshotSeen?: true;
   login?: string;
   kind: "direct" | "shared";
   office: OfficeAddress;
@@ -101,6 +102,8 @@ function readBinding(path: string, key: string): Binding | undefined {
     )
       throw new Error("Unsafe Office installation record");
     const record: Binding = JSON.parse(readFileSync(fd, "utf8"));
+    if (record.publicSnapshotSeen !== undefined && record.publicSnapshotSeen !== true)
+      throw Error("Invalid snapshot history");
     if (officeKey(record.office) !== key || !record.installation.trim())
       throw new Error("Foreign Office installation record");
     return record;
@@ -313,6 +316,26 @@ interface SnapshotSource {
   check: () => void;
   verifiers: Map<string, Visibility>;
 }
+function snapshotHistory(registry: string, key: string, installation: string, check: () => void) {
+  function current() {
+    check();
+    const binding = readBinding(registry, key);
+    if (!binding || binding.kind !== "direct" || binding.installation !== installation)
+      throw Error("Changed DM snapshot binding");
+    return binding;
+  }
+  return {
+    seen: () => current().publicSnapshotSeen === true,
+    remember() {
+      const binding = current();
+      if (!binding.publicSnapshotSeen)
+        atomicWritePrivateFile(
+          join(registry, key),
+          JSON.stringify({ ...binding, publicSnapshotSeen: true }),
+        );
+    },
+  };
+}
 function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSource) {
   return async function capture(viewer: OfficeAddress, installation: string) {
     check();
@@ -325,6 +348,10 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
     const mounts: { source: string; target: string; readOnly: true; conversationId: string }[] = [];
     const guards: (() => boolean)[] = [];
     let restrictPersonalGit = viewer.platform === "slack" && !verifier;
+    const history =
+      viewer.platform === "slack" && owner?.kind === "direct" && owner.installation === installation
+        ? snapshotHistory(registry, key, installation, check)
+        : undefined;
     const allowance = { entries: 0, bytes: 0 };
     let staging: string | undefined;
     const close = () => {
@@ -365,14 +392,18 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
           guards.push(() => proof.current() && eligible());
           mounts.push(publicSnapshotMount(other, dest, source.office.conversationId));
         }
+      if (mounts.length) history?.remember();
+      const restricted =
+        restrictPersonalGit ||
+        history?.seen() === true ||
+        (verifier !== undefined && verifiers.get(installation) !== verifier);
       return {
         mounts,
-        restrictPersonalGit:
-          restrictPersonalGit ||
-          (verifier !== undefined && verifiers.get(installation) !== verifier),
+        restrictPersonalGit: restricted,
         close,
         current() {
           check();
+          if (!restricted && history?.seen()) throw Error("DM snapshot history changed");
           return guards.every((test) => test());
         },
       };
@@ -402,6 +433,14 @@ export function publicOfficeSnapshots(
   const verifiers = new Map<string, Visibility>();
   const capture = snapshotCapture({ workspace, registry, check, verifiers });
   return {
+    permitsPersonalGit(address: OfficeAddress, installation: string) {
+      if (address.platform !== "slack") return true;
+      try {
+        return !snapshotHistory(registry, officeKey(address), installation, check).seen();
+      } catch {
+        return false;
+      }
+    },
     conflictsWithScheduledInstallation(office: OfficeAddress, installation: string | undefined) {
       check();
       const saved = readBinding(registry, officeKey(office));

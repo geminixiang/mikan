@@ -20,13 +20,16 @@ export async function withAdmittedProjection<T>(
   ) => Promise<T>,
   snapshots?: ReturnType<typeof publicOfficeSnapshots>,
   peer = "peer",
+  turn?: { journal: ReturnType<typeof startTurnJournal>; ts: string },
 ) {
   mkdirSync(workspace.stateDir, { recursive: true });
-  const journal = startTurnJournal(
-    join(workspace.stateDir, `${randomUUID()}.sqlite`),
-    snapshots?.officeRecords ??
-      storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
-  );
+  const journal =
+    turn?.journal ??
+    startTurnJournal(
+      join(workspace.stateDir, `${randomUUID()}.sqlite`),
+      snapshots?.officeRecords ??
+        storedOfficeRecords(workspace.stateDir, installSessionStorage, workspace),
+    );
   let listener!: (args: SlackSocketEventArgs) => unknown;
   let commit!: () => Promise<void>;
   let result!: T;
@@ -83,13 +86,13 @@ export async function withAdmittedProjection<T>(
         type: "message",
         channel: address.conversationId,
         user: peer,
-        ts: "100.1",
+        ts: turn?.ts ?? "100.1",
         text: "hello",
       },
     });
     await commit();
     return result;
   } finally {
-    journal.close();
+    if (!turn) journal.close();
   }
 }
