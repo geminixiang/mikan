@@ -68,6 +68,7 @@ interface DirectFacts {
 }
 interface Binding {
   publicSnapshotSeen?: true;
+  privateWorkspace?: string;
   login?: string;
   kind: "direct" | "shared";
   office: OfficeAddress;
@@ -111,11 +112,35 @@ function readBinding(path: string, key: string): Binding | undefined {
     closeSync(fd);
   }
 }
-function bindFirst(path: string, key: string, record: Binding) {
+function workspaceIdentity(dir: string) {
+  const stat = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isDirectory() || stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o022n)
+    return undefined;
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+function initialBinding(workspace: Workspace, record: Binding) {
+  if (record.office.platform !== "slack" || record.kind !== "direct") return record;
+  const office = workspace.office(record.office);
+  if (
+    lstatSync(office.stateDir, { throwIfNoEntry: false }) ||
+    lstatSync(office.dir, { throwIfNoEntry: false })
+  )
+    return record;
+  if (!workspaceIdentity(workspace.root)) return record;
+  if (new OfficeRegistry(workspace.stateDir).getOffices().some((r) => officeKey(r) === office.key))
+    return record;
+  mkdirSync(office.dir, { mode: 0o700 });
+  return { ...record, privateWorkspace: workspaceIdentity(office.dir) };
+}
+function bindFirst(workspace: Workspace, path: string, key: string, record: Binding) {
   if (record.office.platform === "github") return false;
   if (!readBinding(path, key)) {
     try {
-      atomicWritePrivateFile(join(path, key), JSON.stringify(record), true);
+      atomicWritePrivateFile(
+        join(path, key),
+        JSON.stringify(initialBinding(workspace, record)),
+        true,
+      );
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
@@ -238,7 +263,7 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
         if (joined) {
           check();
           if (
-            !bindFirst(registry, key, {
+            !bindFirst(workspace, registry, key, {
               office: address,
               installation: listing.installation,
               kind: channel.kind,
@@ -291,7 +316,7 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
   };
 }
 
-function intakeInstallation(registry: string, check: () => void) {
+function intakeInstallation(workspace: Workspace, registry: string, check: () => void) {
   return (
     office: OfficeAddress,
     installation: string,
@@ -300,7 +325,10 @@ function intakeInstallation(registry: string, check: () => void) {
   ) => {
     check();
     const key = officeKey(office);
-    if (!installation || !bindFirst(registry, key, { office, installation, kind, login }))
+    if (
+      !installation ||
+      !bindFirst(workspace, registry, key, { office, installation, kind, login })
+    )
       return undefined;
     return () => {
       check();
@@ -316,7 +344,11 @@ interface SnapshotSource {
   check: () => void;
   verifiers: Map<string, Visibility>;
 }
-function snapshotHistory(registry: string, key: string, installation: string, check: () => void) {
+function snapshotHistory(
+  { workspace, registry, check }: Pick<SnapshotSource, "workspace" | "registry" | "check">,
+  key: string,
+  installation: string,
+) {
   function current() {
     check();
     const binding = readBinding(registry, key);
@@ -325,7 +357,14 @@ function snapshotHistory(registry: string, key: string, installation: string, ch
     return binding;
   }
   return {
-    seen: () => current().publicSnapshotSeen === true,
+    restricted() {
+      const binding = current();
+      return (
+        binding.publicSnapshotSeen === true ||
+        !binding.privateWorkspace ||
+        binding.privateWorkspace !== workspaceIdentity(workspace.office(binding.office).dir)
+      );
+    },
     remember() {
       const binding = current();
       if (!binding.publicSnapshotSeen)
@@ -347,10 +386,11 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
         : undefined;
     const mounts: { source: string; target: string; readOnly: true; conversationId: string }[] = [];
     const guards: (() => boolean)[] = [];
-    let restrictPersonalGit = viewer.platform === "slack" && !verifier;
+    let restrictPersonalGit =
+      viewer.platform === "slack" && (!verifier || owner?.kind !== "direct");
     const history =
       viewer.platform === "slack" && owner?.kind === "direct" && owner.installation === installation
-        ? snapshotHistory(registry, key, installation, check)
+        ? snapshotHistory({ workspace, registry, check }, key, installation)
         : undefined;
     const allowance = { entries: 0, bytes: 0 };
     let staging: string | undefined;
@@ -395,7 +435,7 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
       if (mounts.length) history?.remember();
       const restricted =
         restrictPersonalGit ||
-        history?.seen() === true ||
+        history?.restricted() === true ||
         (verifier !== undefined && verifiers.get(installation) !== verifier);
       return {
         mounts,
@@ -403,7 +443,7 @@ function snapshotCapture({ workspace, registry, check, verifiers }: SnapshotSour
         close,
         current() {
           check();
-          if (!restricted && history?.seen()) throw Error("DM snapshot history changed");
+          if (!restricted && history?.restricted()) throw Error("DM snapshot history changed");
           return guards.every((test) => test());
         },
       };
@@ -431,12 +471,14 @@ export function publicOfficeSnapshots(
           String(r.installation) === installation,
       );
   const verifiers = new Map<string, Visibility>();
-  const capture = snapshotCapture({ workspace, registry, check, verifiers });
+  const admit = intakeInstallation(workspace, registry, check);
+  const source = { workspace, registry, check, verifiers };
+  const capture = snapshotCapture(source);
   return {
     permitsPersonalGit(address: OfficeAddress, installation: string) {
       if (address.platform !== "slack") return true;
       try {
-        return !snapshotHistory(registry, officeKey(address), installation, check).seen();
+        return !snapshotHistory(source, officeKey(address), installation).restricted();
       } catch {
         return false;
       }
@@ -464,16 +506,12 @@ export function publicOfficeSnapshots(
     installSlackReply: slackReplyTransport(workspace),
     installSlackIntake: slackIntakeChat(
       workspace,
-      intakeInstallation(registry, check),
+      admit,
       storedOfficeRecords(workspace.stateDir, install),
     ),
-    installTelegramIntake: nativeIntake("telegram", workspace, intakeInstallation(registry, check)),
-    installDiscordIntake: nativeIntake("discord", workspace, intakeInstallation(registry, check)),
-    installDiscordOffice: nativeReceiptOffice(
-      "discord",
-      workspace,
-      intakeInstallation(registry, check),
-    ),
+    installTelegramIntake: nativeIntake("telegram", workspace, admit),
+    installDiscordIntake: nativeIntake("discord", workspace, admit),
+    installDiscordOffice: nativeReceiptOffice("discord", workspace, admit),
     installGithubIntake: githubIntake(workspace, (office, installation) => () => {
       check();
       return githubBound(office, installation);
@@ -506,7 +544,7 @@ export function publicOfficeSnapshots(
         }
         if (office.platform === "github")
           return githubBound(office, binding.installation) ? facts : undefined;
-        if (!bindFirst(registry, officeKey(office), binding)) return undefined;
+        if (!bindFirst(workspace, registry, officeKey(office), binding)) return undefined;
         refreshListedKind(workspace, binding, verifiers.get(binding.installation));
         return facts;
       };

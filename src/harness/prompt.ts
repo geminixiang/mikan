@@ -247,7 +247,7 @@ A tool result saying the tool was interrupted means the service restarted during
 
 Each tool requires a "label" parameter (shown to user).
 
-${buildCredentialsPrompt()}${projection.promptSources.personalGitRestrictedBySnapshots ? "\nThis workspace has received public snapshots or public access could not be ruled out. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction." : ""}
+${buildCredentialsPrompt()}${projection.promptSources.personalGitRestrictedBySnapshots ? "\nThe host could not establish private workspace continuity or rule out public snapshots. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction." : ""}
 
 ## Signatures
 mikan adds the \`_Triggered by …_\` signature to your final chat response; do not write it there yourself. When you write to GitHub (\`gh issue comment\`, \`gh issue create\`, \`gh pr comment\`, \`gh pr create\`, \`gh pr review\`, or a github_* tool that posts text), end the body with \`_Triggered by @<user>_\`, where <user> is the name in the triggering message's \`[user]\` prefix. For a scheduled event, use \`_Triggered by [event: <name>]_\`, where <name> is the event file named in the Event Trigger Mode instructions, without \`.json\`.

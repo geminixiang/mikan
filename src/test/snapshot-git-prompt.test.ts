@@ -10,7 +10,7 @@ import { installSessionStorage } from "../sessions/session-store.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 const notice =
-  "This workspace has received public snapshots or public access could not be ruled out. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction.";
+  "The host could not establish private workspace continuity or rule out public snapshots. This computer does not provide personal Git/gh authorization for this run. Do not infer account status or remote request outcomes from this restriction.";
 
 test.each([
   ["direct", true, true, true],

@@ -206,7 +206,7 @@ test.each([
 ] as const)(
   "DM snapshot %s: falling back to local files never grants new Git authority",
   async (scenario) => {
-    const dm = office("D1", "im");
+    const dm = workspace.office(createOfficeAddress("slack", "D1"));
     const source = office("C2", "public_channel");
     const snapshots = publicOfficeSnapshots(workspace, installSessionStorage);
     let calls = 0;

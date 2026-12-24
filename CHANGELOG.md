@@ -33,6 +33,8 @@ change in a minor release.
 
 ### Security
 
+- A Slack DM with an old or missing installation binding cannot regain sandbox Git just by re-registering an existing workspace. Restoring to a new directory can also withhold personal Git. A new login is not a migration procedure.
+
 - Slack DMs that receive public workspace snapshots retain the personal Git restriction when a later turn no longer sees those files. Restarting or reconnecting an account does not clear the restriction. This change cannot reconstruct exposure on older versions.
 
 - A failed or withdrawn Slack public workspace snapshot no longer makes a DM eligible for personal Git by silently dropping mounts. An inconclusive visibility check also withholds personal Git for that run. This is not a request to reconnect the account.
