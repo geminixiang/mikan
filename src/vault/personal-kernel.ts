@@ -384,6 +384,16 @@ async function usage(kernel: Kernel, platform: string) {
 function enrollmentCurrent(kernel: Kernel) {
   return !kernel.signal.aborted && kernel.store.current();
 }
+async function githubOAuthReady(kernel: Kernel) {
+  try {
+    const auth = await kernel.deployment.enrollment("github");
+    return (
+      auth.includes("oauth2") && (await kernel.deployment.localOAuthServices()).includes("github")
+    );
+  } catch {
+    return false;
+  }
+}
 function githubOffer(kernel: Kernel, scope: string, receipt: Receipt) {
   const { store, options } = kernel;
   const generation = () =>
@@ -396,8 +406,7 @@ function githubOffer(kernel: Kernel, scope: string, receipt: Receipt) {
     expiresAt,
     isCurrent,
     async redeem() {
-      const auth = await kernel.deployment.enrollment("github");
-      if (!auth.includes("oauth2")) return enrollmentResponse(503);
+      if (!(await githubOAuthReady(kernel))) return enrollmentResponse(503);
       if (!isCurrent() || options.clock() >= expiresAt) return enrollmentResponse(410);
       const result = await replaceEnrollment(
         kernel,
@@ -447,14 +456,7 @@ async function requestGitHubLogin(kernel: Kernel, work: object) {
     family: "github",
     command: "enroll",
   });
-  const configured = await kernel.deployment
-    .enrollment("github")
-    .then(
-      async (auth) =>
-        auth.includes("oauth2") &&
-        (await kernel.deployment.localOAuthServices()).includes("github"),
-    )
-    .catch(() => false);
+  const configured = await githubOAuthReady(kernel);
   if (!admission.current() || !page.isCurrent())
     throw Error("GitHub login request is no longer current");
   if (!configured)

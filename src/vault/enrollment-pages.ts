@@ -112,8 +112,9 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       else pages.delete(url.pathname);
       try {
         const data = await form(req);
-        if (!data || p.expiresAt <= clock() || !p.isCurrent()) return enrollmentResponse(410);
-        if (data.size) {
+        if (p.expiresAt <= clock() || !p.isCurrent()) return enrollmentResponse(410);
+        if (!data && !p.offer) return enrollmentResponse(410);
+        if (!data || data.size) {
           if (p.offer) p.offer.state = "ready";
           return enrollmentResponse(400);
         }

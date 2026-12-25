@@ -1165,3 +1165,29 @@ test("disconnect while checking GitHub OAuth settings suppresses the stale invit
   expect(f.prompts).toHaveLength(0);
   expect(f.starts()).toBe(0);
 });
+
+test("an oversized GitHub offer form does not start login or consume the owner's invitation", async () => {
+  const { f, url, submit } = await githubPrompt();
+  const result = await f.page(
+    new Request(url, {
+      method: "POST",
+      headers: {
+        origin: "https://mikan.example.com",
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: "x".repeat(16385),
+    }),
+  );
+  expect(result.status).toBe(400);
+  expect(f.starts()).toBe(0);
+  expect((await submit()).status).toBe(303);
+});
+test.each(["provider", "client"] as const)(
+  "disabling the %s after GitHub prompt delivery stops OAuth before creating a request",
+  async (mode) => {
+    const { f, submit } = await githubPrompt();
+    f.disable(mode);
+    expect((await submit()).status).toBe(503);
+    expect(f.starts()).toBe(0);
+  },
+);
