@@ -9,7 +9,7 @@ const headers = {
   "Cache-Control": "no-store",
   "Referrer-Policy": "no-referrer",
   "Content-Security-Policy":
-    "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; form-action 'self' https:; base-uri 'none'; frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
 };
 export function enrollmentResponse(status: number, location?: string) {
@@ -100,7 +100,13 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       if (req.method === "GET")
         return new Response(
           `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p><form method="post"><button>Connect my account</button></form>`,
-          { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } },
+          {
+            headers: {
+              ...headers,
+              "Referrer-Policy": "strict-origin",
+              "Content-Type": "text/html; charset=utf-8",
+            },
+          },
         );
       if (
         req.method !== "POST" ||

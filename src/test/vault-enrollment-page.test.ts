@@ -805,6 +805,18 @@ test.each([
   ]);
   expect(f.notices).toHaveLength(1);
 });
+test("browser form retains its POST origin and permits the provider redirect without sending the private path", async () => {
+  const f = await setup("github", "fixture-login");
+  const url = await f.link();
+  const page = await f.page(url);
+  expect(page.headers.get("referrer-policy")).toBe("strict-origin");
+  expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https:;");
+  expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
+  const redirect = await f.page(url, "");
+  expect(redirect.status).toBe(303);
+  expect(redirect.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(new URL(redirect.headers.get("location")!).protocol).toBe("https:");
+});
 test("only a confirmed OAuth page redirects; completion notifies the original DM using the verified actor", async () => {
   const f = await setup("github", "fixture-login");
   const url = await f.link();
