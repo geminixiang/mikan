@@ -53,6 +53,7 @@ import { DockerContainerManager } from "./sandbox/provisioner.js";
 import {
   findUnusedSettings,
   loadGithubPolicy,
+  slackGitHubBinding,
   loadGlobalSettings,
   MissingGlobalSettingsError,
 } from "./settings/index.js";
@@ -129,6 +130,7 @@ import {
 import type { PlatformName } from "./office/types.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
+import { teamGitHubTool } from "./runtime/team-github.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
@@ -810,6 +812,17 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       },
     },
     attachBytes: journal.attachBytes,
+    teamGitHub: teamGitHubTool({
+      engine: personalToolInvocations(),
+      policy: (team, channel) =>
+        personalVault ? slackGitHubBinding(settingsStore, team, channel) : undefined,
+      verify: async (team, channel, user) =>
+        slackMessagingBot?.verifyTeamChannel(team, channel, user) ?? false,
+      async read(request) {
+        if (!personalVault) throw Error("OpenConnector unavailable");
+        return personalVault.readTeamGitHub(request);
+      },
+    }),
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),

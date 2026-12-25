@@ -1755,6 +1755,70 @@ describe("Slack team isolation", () => {
     cleanup(() => rmSync(root, { recursive: true, force: true }));
   });
 
+  test("Slack team reads recheck channel sharing, membership and human identity on every invocation", async () => {
+    const { bot, web } = await startSlackHarness({ handler: makeHandler(), workspace });
+    cleanup(() => bot.stop());
+    const channel = {
+      id: "C101",
+      context_team_id: TEAM_ID,
+      is_channel: true,
+      is_member: true,
+      is_archived: false,
+      is_shared: false,
+      is_ext_shared: false,
+      is_org_shared: false,
+      is_pending_ext_shared: false,
+    };
+    const user = {
+      id: "U101",
+      team_id: TEAM_ID,
+      is_bot: false,
+      is_app_user: false,
+      deleted: false,
+      is_restricted: false,
+      is_ultra_restricted: false,
+    };
+    const verify = () => bot.verifyTeamChannel(TEAM_ID, "C101", "U101");
+    vi.mocked(web.conversations.info).mockResolvedValue({ ok: true, channel });
+    vi.mocked(web.users.info!).mockResolvedValue({ ok: true, user });
+    expect(await verify()).toBe(true);
+    vi.mocked(web.conversations.info).mockResolvedValueOnce({
+      ok: true,
+      channel: { ...channel, id: "G101", is_channel: false, is_private: true, is_group: true },
+    });
+    expect(await bot.verifyTeamChannel(TEAM_ID, "G101", "U101")).toBe(true);
+    for (const change of [
+      { id: "C102" },
+      { is_member: false },
+      { context_team_id: "other" },
+      { is_ext_shared: true },
+      { is_shared: true },
+      { is_pending_ext_shared: true },
+      { is_org_shared: true },
+      { is_archived: true },
+      { is_mpim: true },
+    ]) {
+      vi.mocked(web.conversations.info).mockResolvedValueOnce({
+        ok: true,
+        channel: { ...channel, ...change },
+      });
+      expect(await verify()).toBe(false);
+    }
+    for (const change of [
+      { id: "U102" },
+      { team_id: "other" },
+      { deleted: true },
+      { is_restricted: true },
+      { is_ultra_restricted: true },
+      { is_stranger: true },
+      { is_bot: true },
+      { is_app_user: true },
+    ]) {
+      vi.mocked(web.users.info!).mockResolvedValueOnce({ ok: true, user: { ...user, ...change } });
+      expect(await verify()).toBe(false);
+    }
+    expect(await verify()).toBe(true);
+  });
   async function startTeam(handler: MessagingEventHandler) {
     const people = ["U101", "U102", "U103", "U104"];
     const rooms = [

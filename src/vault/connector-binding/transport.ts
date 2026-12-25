@@ -1,3 +1,5 @@
+import type { TeamGitHubRead } from "./types.js";
+import { teamAction } from "./team-github.js";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
 import { isHttpsOrLoopbackUrl } from "../private-database.js";
@@ -22,6 +24,7 @@ export type ConnectorDeployment = Readonly<{
   enrollment(service: string): Promise<unknown[]>;
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
+  readTeamGitHub(request: TeamGitHubRead): Promise<string>;
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const authProbe = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -339,10 +342,22 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
 }
 
 type MintAction =
+  | { teamConnection: string; action: string }
   | { githubConnection: string }
   | { discover: true }
   | { ownerConnections: readonly string[] };
 function mintPolicy(action: MintAction, ownerScope: string, name: string) {
+  if ("teamConnection" in action)
+    return {
+      name,
+      scope: ownerScope,
+      allowConnect: false,
+      allowedConnections: [action.teamConnection],
+      allowedActions: [action.action],
+      blockedActions: [],
+      allowedProxies: [],
+      allowedTriggers: [],
+    };
   if ("ownerConnections" in action || "discover" in action) {
     if (
       !/^p2:[a-f0-9]{64}$/.test(ownerScope) ||
@@ -436,7 +451,7 @@ async function mintScopedToken(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const name = `mikan-dm:${randomUUID()}`;
+  const name = `mikan-${"teamConnection" in action ? "public" : "dm"}:${randomUUID()}`;
   const policy = mintPolicy(action, ownerScope, name);
   journal.record(name, null);
   let knownId: string | undefined;
@@ -528,14 +543,55 @@ async function prepareJournals(options: PrepareOpenConnectorOptions, endpoint: E
     throw new MintJournalFailure("reconcile", "OpenConnector has an unresolved mint intent");
   }
   await endpoint.checkAuthentication();
-  return journal;
+  return { journal, publicJournal };
+}
+async function readTeamGitHub(
+  endpoint: Endpoint,
+  journal: Journal | undefined,
+  request: TeamGitHubRead,
+) {
+  if (!journal || !request.current() || !isTokenId(request.connection))
+    throw Error("Team GitHub is unavailable");
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30000)]);
+  const lookup = async () => {
+    const detail = await readInventory(
+      endpoint,
+      `/v1/connections/by-id/${request.connection}`,
+      "GitHub App lookup",
+      signal,
+    );
+    if (schemaField(detail, "success") !== true) throw Error("GitHub App lookup failed");
+    return teamAction(request, schemaField(detail, "data"));
+  };
+  const plan = await lookup();
+  if (!request.current()) throw Error("Channel access retired");
+  const token = await mintScopedToken(
+    endpoint,
+    journal,
+    { teamConnection: request.connection, action: plan.action },
+    plan.scope,
+    signal,
+  );
+  try {
+    if (!request.current()) throw Error("Channel access retired");
+    const reply = await token.ownerPost(plan.body, signal);
+    const result = rpcResult(await json(reply, "team GitHub", MAX_REPLY_BYTES, signal));
+    if (result.isError || !request.current()) throw Error("GitHub read unavailable");
+    const output = plan.read(result.structuredContent);
+    if ((await lookup()).body !== plan.body || !request.current())
+      throw Error("GitHub App changed");
+    return output;
+  } finally {
+    await token.revoke();
+  }
 }
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
-  const journal = await prepareJournals(options, endpoint);
+  const { journal, publicJournal } = await prepareJournals(options, endpoint);
   const githubSmartHttp = await detectGithubGit(endpoint);
   return {
     githubSmartHttp,
+    readTeamGitHub: (request: TeamGitHubRead) => readTeamGitHub(endpoint, publicJournal, request),
     async localOAuthServices() {
       const signal = AbortSignal.timeout(10000);
       const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
@@ -890,6 +946,7 @@ export async function prepareOpenConnector(
     localOAuthServices: runtime.localOAuthServices,
     enrollment: runtime.enrollment,
     githubSmartHttp: runtime.githubSmartHttp,
+    readTeamGitHub: runtime.readTeamGitHub,
   });
   deployments.set(deployment, runtime);
   return deployment;

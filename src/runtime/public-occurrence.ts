@@ -1,3 +1,4 @@
+import { SessionStore } from "../sessions/session-store.js";
 import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { sharedReplyPeer } from "./file-outbox.js";
@@ -56,6 +57,7 @@ interface PublicOffice {
   instruction?(facts: NonNullable<ReturnType<PublicLookup<unknown>>>): Instruction | undefined;
   bindGithubIssue?: ConversationRuntimeOptions["bindGithubIssue"];
   jobs?: ConversationRuntimeOptions["publicJobs"];
+  teamGitHub?: ConversationRuntimeOptions["teamGitHub"];
   connect: ConnectPublicOffice;
 }
 interface PublicDelivery {
@@ -85,6 +87,7 @@ interface PublicAdmission {
   githubIssue?: object;
   blockKit?: Message["blockKit"];
   job?: Message["publicJob"];
+  teamGitHub?: Message["teamGitHub"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
 interface SettingsOccurrence {
@@ -208,6 +211,29 @@ function slackDelivery(facts: DispatchAdmission["facts"]) {
     ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
     : undefined;
 }
+function admitTeamGitHub(
+  { facts, officeAccess, requestId, sessionKey }: DispatchAdmission,
+  scope: Scope,
+  current: () => boolean,
+) {
+  if (
+    facts.platform !== "slack" ||
+    facts.kind !== "shared" ||
+    facts.nativeHumanInput !== true ||
+    !facts.actor ||
+    facts.nativeId !== facts.occurrence ||
+    !(facts.type === "message" || facts.type === "mention")
+  )
+    return;
+  return officeAccess?.teamGitHub?.({
+    installation: facts.installation,
+    channel: facts.conversation,
+    actor: facts.actor,
+    requestId,
+    current,
+    session: () => SessionStore.engineRegistration(scope.sessionStorage(), sessionKey),
+  });
+}
 async function dispatchAdmitted(admission: DispatchAdmission) {
   const { actual, facts, sessionKey, officeAccess, turn, dispatch, requestId, stagedAttachments } =
     admission;
@@ -285,6 +311,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
         githubIssue: message.githubIssue,
         blockKit: message.blockKit,
         job: jobs,
+        teamGitHub: admitTeamGitHub(admission, scope, () => live),
         viewer: admittedViewer(facts, address, sessionKey),
       });
       try {

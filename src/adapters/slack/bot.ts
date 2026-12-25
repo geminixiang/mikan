@@ -1663,6 +1663,41 @@ export class SlackMessagingBot implements MessagingBot {
     );
   }
 
+  async verifyTeamChannel(team: string, channel: string, actor: string) {
+    const web = this.singleAttemptClient ? this.statusClient : this.webClient;
+    if (this.stopped || team !== this.teamId || !web.users.info) return false;
+    const [room, person] = await Promise.all([
+      web.conversations.info({ channel }),
+      web.users.info({ user: actor }),
+    ]);
+    const c = room.channel,
+      u = person.user;
+    return Boolean(
+      !this.stopped &&
+      this.teamId === team &&
+      room.ok &&
+      c?.id === channel &&
+      c.context_team_id === team &&
+      (c.is_channel === true || (c.is_group === true && c.is_private === true)) &&
+      c.is_member === true &&
+      c.is_archived === false &&
+      c.is_shared === false &&
+      c.is_ext_shared === false &&
+      c.is_org_shared === false &&
+      c.is_pending_ext_shared === false &&
+      !c.is_im &&
+      !c.is_mpim &&
+      person.ok &&
+      u?.id === actor &&
+      u.team_id === team &&
+      u.is_bot === false &&
+      u.deleted === false &&
+      !u.is_stranger &&
+      u.is_restricted === false &&
+      u.is_ultra_restricted === false &&
+      u.is_app_user === false,
+    );
+  }
   private async verifyJoinedHistory(channel: string, latest: string, installation: string) {
     const response = await this.webClient.conversations.info({ channel });
     if (

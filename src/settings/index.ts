@@ -78,6 +78,19 @@ const SettingsFileSchema = Type.Object({
     Type.Object({
       replyMode: Type.Optional(Type.Union([Type.Literal("top-level"), Type.Literal("thread")])),
       autoReply: Type.Optional(Type.Enum(STORED_AUTO_REPLY_MODES)),
+      githubApp: Type.Optional(
+        Type.Array(
+          Type.Object(
+            {
+              team: Type.String({ pattern: "^T[A-Z0-9]+$" }),
+              channel: Type.String({ pattern: "^[CG][A-Z0-9]+$" }),
+              connection: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$" }),
+              repos: Type.Array(Type.String(), { minItems: 1 }),
+            },
+            { additionalProperties: false },
+          ),
+        ),
+      ),
     }),
   ),
   sandbox: Type.Optional(
@@ -192,6 +205,8 @@ function unusedSettingsKeys(file: SettingsFile, scope: "global" | "conversation"
   }
   const used = Value.Clean(SettingsFileSchema, structuredClone(settings));
   if (scope === "global" && isRecord(used) && isRecord(used.slack)) delete used.slack.autoReply;
+  if (scope === "conversation" && isRecord(used) && isRecord(used.slack))
+    delete used.slack.githubApp;
   return unusedKeys(settings, used, "");
 }
 
@@ -264,6 +279,12 @@ export function loadGlobalSettings(store: SettingsStore): AgentConfig {
   return toAgentConfig(loadRawGlobalSettings(globalFile(store)));
 }
 
+export function slackGitHubBinding(store: SettingsStore, team: string, channel: string) {
+  const matches = requireGlobalSettings(globalFile(store)).slack?.githubApp?.filter(
+    (entry) => entry.team === team && entry.channel === channel,
+  );
+  return matches?.length === 1 ? matches[0] : undefined;
+}
 export function loadGithubPolicy(store: SettingsStore) {
   return parseGithubPolicy(requireGlobalSettings(globalFile(store)).github);
 }

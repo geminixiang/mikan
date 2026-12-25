@@ -22,6 +22,7 @@ export interface FileTransport {
 import type { SlackBlockKitScope } from "../office/scope.js";
 import type { AdminCommandReply } from "./admin-command-reply.js";
 export type PrivateReply = string | AdminCommandReply | undefined;
+import type { teamGitHubTool } from "./team-github.js";
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -330,6 +331,7 @@ export interface ConversationRuntimeOptions extends Omit<
     ): ReturnType<ConnectNotices>;
     install(connect: ConnectNotices): void;
   };
+  teamGitHub?: ReturnType<typeof teamGitHubTool>;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: Journal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
@@ -408,6 +410,7 @@ export interface ConversationMessage {
   chat?: Pick<ReceiptRun["chat"], "read">;
   githubIssue?: object;
   publicJob?: ToolRegistration;
+  teamGitHub?: ToolRegistration;
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;
   id: string;

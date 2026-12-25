@@ -452,7 +452,11 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
             });
             const registrations = message.taskFence
               ? params.registrations
-              : [...params.registrations, ...(message.publicJob ? [message.publicJob] : [])];
+              : [
+                  ...params.registrations,
+                  ...(message.publicJob ? [message.publicJob] : []),
+                  ...(message.teamGitHub ? [message.teamGitHub] : []),
+                ];
             const history = withSecretRedaction(
               createHistoryTool({ office, sessionKey: params.sessionKey, chat: message.chat }),
             );

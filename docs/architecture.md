@@ -37,6 +37,8 @@ One office owns a main Pi conversation and one managed computer. A thread uses t
   The host selects the mounts; guest files cannot grant host access.
 - Linked account credentials stay on the host, outside the sandbox, model
   context, logs, and chat. Host-side tool calls and GitHub egress use the
-  admitted owner's connection, not a shared fallback.
+  admitted owner's connection, not a shared fallback. An explicitly approved
+  internal Slack channel can use [three fixed GitHub App reads](adr/0045-team-github-app.md)
+  through OC, never the personal credential or a general-purpose proxy.
 - Boundary tests in [`src/test`](../src/test) check workspace visibility, owner
   admission, credential isolation, and delivery to the original route.

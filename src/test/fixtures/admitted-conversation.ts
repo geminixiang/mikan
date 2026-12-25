@@ -21,6 +21,7 @@ export async function admittedConversationRuntime(
   },
   bot: MessagingBot,
   responder: ConversationResponder,
+  installation = "acme",
 ) {
   const root = options.workspace.stateDir;
   const office = storedOfficeRecords(root, installSessionStorage, options.workspace);
@@ -40,7 +41,7 @@ export async function admittedConversationRuntime(
       connect = (listener) => install(listener.lookup, journal.claimPublic, office);
     },
   );
-  const channel = connectPublicListener("slack", connect, () => "acme");
+  const channel = connectPublicListener("slack", connect, () => installation);
   let sequence = 0;
   function channelCommit(
     conversation = "C123",

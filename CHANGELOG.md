@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Added
 
+- Optionally authorize a Slack channel to read README files and open PR and issue summaries from exact repositories using a read-only GitHub App through OpenConnector. See [setup and limitations](docs/testing/team-github.md).
+
 - Slack DM owners can confirm or cancel a proactive GitHub login. A login-only turn can continue the original request once without asking the user to repeat it. See [ADR 0044](docs/adr/0044-github-login-continuation.md).
 
 - After `/login github`, `git` and `gh` work in that person's DM, including DMs from earlier versions. The token stays on the host. Commits use the person's GitHub identity. This needs an OpenConnector build with Git over HTTPS. See [ADR 0043](docs/adr/0043-login-gives-git-in-dm.md).

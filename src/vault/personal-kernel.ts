@@ -920,6 +920,27 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
     },
   });
 }
+function teamReads({ deployment, signal }: Kernel) {
+  const pending = new Set<Promise<string>>();
+  return {
+    async read(request: Parameters<typeof deployment.readTeamGitHub>[0]) {
+      signal.throwIfAborted();
+      const task = deployment.readTeamGitHub({
+        ...request,
+        signal: AbortSignal.any([signal, request.signal]),
+      });
+      pending.add(task);
+      try {
+        return await task;
+      } finally {
+        pending.delete(task);
+      }
+    },
+    async drain() {
+      await Promise.allSettled(pending);
+    },
+  };
+}
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const controller = new AbortController();
@@ -931,20 +952,20 @@ export async function mountPersonalVault(options: Options) {
   });
   const leases: Kernel["leases"] = new Map();
   const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
-  const notices: Kernel["notices"] = new Map();
   const outbox = options.connectNotices(store.notices.delivery);
-  const kernel = {
+  const kernel: Kernel = {
     options,
     store,
     intents,
     deployment,
     leases,
     pages,
-    notices,
+    notices: new Map(),
     outbox,
     signal: controller.signal,
   };
   const computers = mountComputerBindings(kernel);
+  const team = teamReads(kernel);
   try {
     await recoverConsents(kernel, true);
     await outbox.retry();
@@ -973,6 +994,7 @@ export async function mountPersonalVault(options: Options) {
     githubCurrent: (installation: string, user: string, office: string, version: string) =>
       kernel.store.github.valid(JSON.stringify(["slack", installation, user, office]), version),
     requestGitHubLogin: (work: object) => requestGitHubLogin(kernel, work),
+    readTeamGitHub: team.read,
     openOwnerMcp: mountOwnerMcp(kernel),
     githubOwnerFor: computers.ownerFor,
     handlePage: pages.handle,
@@ -980,8 +1002,9 @@ export async function mountPersonalVault(options: Options) {
     async close() {
       controller.abort();
       pages.clear();
-      notices.clear();
+      kernel.notices.clear();
       kernel.outbox.close();
+      await team.drain();
       const batch = [...leases.values()].flatMap((set) =>
         [...set].filter((lease) => lease.kind === "owner-mcp"),
       );
