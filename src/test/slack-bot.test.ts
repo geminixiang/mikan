@@ -40,13 +40,17 @@ import type {
   SlackSocketEventArgs,
   SlackWebApi,
 } from "../adapters/slack/types.js";
-import { createGlobalSettingsFile, setSlackConversationAutoReply } from "../settings/index.js";
+import {
+  createGlobalSettingsFile,
+  setSlackConversationAutoReply,
+  updateGlobalSettings,
+} from "../settings/index.js";
 import { SessionStore, installSessionStorage } from "../sessions/session-store.js";
 import { slackTestIntake } from "./fixtures/slack-intake.js";
 import { officeInstallations } from "../office/installations.js";
 import type { SlackMessagingBotOptions } from "../adapters/slack/types.js";
 import { isRecord } from "../unknown-values.js";
-import { MAX_ATTACHMENT_BYTES } from "../adapters/shared.js";
+import { MAX_ATTACHMENT_BYTES, MessagingQueueMap } from "../adapters/shared.js";
 
 type SlackMember = NonNullable<UsersListResponse["members"]>[number];
 type SlackConversation = NonNullable<ConversationsListResponse["channels"]>[number];
@@ -183,7 +187,10 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
 }
 
 async function startSlackHarness(options: SlackHarnessOptions): Promise<SlackHarness> {
-  const harness = createSlackHarness(options);
+  return startHarness(createSlackHarness(options));
+}
+
+async function startHarness(harness: SlackHarness) {
   const now = vi.spyOn(Date, "now").mockReturnValue(0);
   try {
     await harness.bot.start();
@@ -1589,165 +1596,6 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
   });
 
-  async function startTeam(handler: MessagingEventHandler) {
-    const people = ["U101", "U102", "U103", "U104"];
-    const rooms = [
-      { id: "C101", name: "general", users: people, is_private: false },
-      { id: "C102", name: "engineering", users: people.slice(0, 3), is_private: false },
-      { id: "C103", name: "finance", users: people.slice(1, 3), is_private: true },
-      { id: "C104", name: "hiring", users: ["U103", "U104"], is_private: true },
-    ];
-    const ims = people.map((user) => ({ id: user.replace("U", "D"), user, is_im: true }));
-    const conversations = [...rooms, ...ims.map((im) => ({ id: im.id, users: [im.user] }))];
-    const { web, socket, bot } = createSlackHarness({
-      handler,
-      workspace,
-      ims,
-      members: people.map((id) => ({
-        id,
-        name: id,
-        real_name: "Alex",
-        is_bot: false,
-        team_id: TEAM_ID,
-      })),
-      channels: rooms.map((room) => ({ ...room, is_member: true })),
-    });
-    vi.mocked(web.conversations.info).mockImplementation(async ({ channel }) => ({
-      ok: true,
-      channel: [...rooms, ...ims].find((x) => x.id === channel),
-    }));
-    web.users.info = vi.fn(async ({ user }: { user: string }) => ({
-      ok: true,
-      user: { id: user, team_id: TEAM_ID, is_bot: false, is_app_user: false },
-    }));
-    await bot.start();
-    cleanup(() => bot.stop());
-    return { web, socket, conversations };
-  }
-
-  test("a refused private login hint never falls back to the channel or affects a second speaker", async () => {
-    const handler = makeHandler();
-    const { web, socket } = await startTeam(handler);
-    vi.mocked(web.chat.postEphemeral).mockImplementation(async ({ user }) => ({
-      ok: user === "U103",
-    }));
-    const start = Math.floor(Date.now() / 1000) + 1;
-    const thread_ts = `${start}.000001`;
-    const send = async (user: string, ts: string) => {
-      const ack = makeAck();
-      await socket.deliver("message", {
-        event: {
-          type: "message",
-          channel: "C103",
-          channel_type: "group",
-          user,
-          thread_ts,
-          ts,
-          text: "<@B123> /login github",
-        },
-        ack,
-      });
-      expect(ack).toHaveBeenCalledOnce();
-    };
-    await send("U102", `${start + 1}.000001`);
-    await send("U103", `${start + 2}.000001`);
-    expect(web.chat.postEphemeral).toHaveBeenCalledTimes(2);
-    for (const user of ["U102", "U103"])
-      expect(web.chat.postEphemeral).toHaveBeenCalledWith(
-        expect.objectContaining({
-          channel: "C103",
-          user,
-          thread_ts,
-          text: "Run /pi-login in your DM with me.",
-        }),
-      );
-    expect(web.chat.postMessage).not.toHaveBeenCalled();
-    expect(web.conversations.open).not.toHaveBeenCalled();
-    expect(handler.handleEvent).not.toHaveBeenCalled();
-  });
-
-  test("overlapping Slack groups keep simultaneous root and thread replies in their own conversations", async () => {
-    const gates = new Map<string, ReturnType<typeof deferred<void>>>();
-    const handler = makeHandler();
-    handler.handleEvent = vi.fn(async (event, _bot, context) => {
-      await gates.get(event.address.conversationId)?.promise;
-      await context.responder.respond(`answer-${event.text}`);
-    });
-    const { web, socket, conversations } = await startTeam(handler);
-    const root = `${Math.floor(Date.now() / 1000) + 1}.000001`;
-    const expected: Array<{
-      channel: string;
-      user: string;
-      text: string;
-      ts: string;
-      thread_ts: string | undefined;
-    }> = [];
-    for (let round = 0; round < 4; round++) {
-      const ts = `${Number(root.split(".")[0]) + round}.000001`;
-      const batch = conversations.map(({ id, users }) => {
-        const user = users[round % users.length]!;
-        const text = `marker-${id}-${round}-${user}`;
-        const direct = id.startsWith("D");
-        return {
-          channel: id,
-          user,
-          ts,
-          text: direct ? text : `<@B123> ${text}`,
-          thread_ts: round ? root : undefined,
-        };
-      });
-      for (const { channel } of batch) gates.set(channel, deferred());
-      expected.push(...batch);
-      await Promise.all(
-        batch.map(async (event) => {
-          const ack = makeAck();
-          await socket.deliver("message", { event, ack });
-          expect(ack).toHaveBeenCalledTimes(1);
-        }),
-      );
-      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(expected.length));
-      for (const { channel } of batch.toReversed()) {
-        gates.get(channel)?.resolve();
-        await vi.waitFor(
-          () =>
-            expect(
-              vi.mocked(web.chat.postMessage).mock.calls.filter(([m]) => m.channel === channel),
-            ).toHaveLength(round + 1),
-          { interval: 5 },
-        );
-      }
-    }
-    for (const event of expected.toReversed()) {
-      const ack = makeAck();
-      await socket.deliver("message", { event: { ...event }, ack });
-      expect(ack).toHaveBeenCalledTimes(1);
-    }
-    await vi.waitFor(() => expect(web.chat.postMessage).toHaveBeenCalledTimes(expected.length));
-    expect(handler.handleEvent).toHaveBeenCalledTimes(expected.length);
-    for (const event of expected) {
-      const marker = event.text.replace("<@B123> ", "");
-      const direct = event.channel.startsWith("D");
-      const calls = vi
-        .mocked(handler.handleEvent)
-        .mock.calls.filter(([e]) => e.text.includes(marker));
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.[0]).toMatchObject({
-        user: event.user,
-        conversationKind: direct ? "direct" : "shared",
-        address: { conversationId: event.channel },
-      });
-      const replies = vi
-        .mocked(web.chat.postMessage)
-        .mock.calls.filter(([m]) => "text" in m && m.text?.includes(marker));
-      expect(replies).toHaveLength(1);
-      expect(replies[0]?.[0].channel).toBe(event.channel);
-      if (event.thread_ts) expect(replies[0]?.[0].thread_ts).toBe(root);
-      for (const { id } of conversations)
-        expect(JSON.stringify(readLogEntries(workspace, id)).includes(marker)).toBe(
-          id === event.channel,
-        );
-    }
-  });
   test("DM message without channel_type still routes as a direct message", async () => {
     const handler = makeHandler();
     const { socket } = await startSlackHarness({ handler, workspace });
@@ -1896,6 +1744,238 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
     releaseTopLevel();
   });
+});
+
+describe("Slack team isolation", () => {
+  let workspace: Workspace;
+  beforeEach(() => {
+    const root = mkdtempSync(join(tmpdir(), "mikan-slack-team-"));
+    createGlobalSettingsFile(settingsStore(root));
+    workspace = createWorkspace({ root, stateDir: root });
+    cleanup(() => rmSync(root, { recursive: true, force: true }));
+  });
+
+  async function startTeam(handler: MessagingEventHandler) {
+    const people = ["U101", "U102", "U103", "U104"];
+    const rooms = [
+      { id: "C101", name: "general", users: people, is_private: false },
+      { id: "C102", name: "engineering", users: people.slice(0, 3), is_private: false },
+      { id: "C103", name: "finance", users: people.slice(1, 3), is_private: true },
+      { id: "C104", name: "hiring", users: ["U103", "U104"], is_private: true },
+    ];
+    const ims = people.map((user) => ({ id: user.replace("U", "D"), user, is_im: true }));
+    const conversations = [
+      ...rooms.map((room) => ({
+        id: room.id,
+        users: room.users,
+        type: room.is_private ? "group" : "channel",
+      })),
+      ...ims.map((im) => ({ id: im.id, users: [im.user], type: "im" })),
+    ];
+    const { web, socket, bot } = createSlackHarness({
+      handler,
+      workspace,
+      ims,
+      members: people.map((id) => ({
+        id,
+        name: id,
+        real_name: "Alex",
+        profile: { display_name: "Alex" },
+        is_bot: false,
+        team_id: TEAM_ID,
+      })),
+      channels: rooms.map((room) => ({ ...room, is_member: true })),
+    });
+    vi.mocked(web.conversations.info).mockImplementation(async ({ channel }) => ({
+      ok: true,
+      channel: [...rooms, ...ims].find((x) => x.id === channel),
+    }));
+    web.users.info = vi.fn(async ({ user }: { user: string }) => ({
+      ok: true,
+      user: { id: user, team_id: TEAM_ID, is_bot: false, is_app_user: false },
+    }));
+    let seq = 0;
+    vi.mocked(web.chat.postMessage).mockImplementation(async ({ channel }) => ({
+      ok: true,
+      channel,
+      ts: `3000.${String(++seq).padStart(6, "0")}`,
+    }));
+    await startHarness({ bot, socket, web });
+    for (const id of people) expect(bot.getUser(id)?.displayName).toBe("Alex");
+    cleanup(() => bot.stop());
+    return { web, socket, conversations };
+  }
+
+  function trackQueues() {
+    const queues = vi.spyOn(MessagingQueueMap.prototype, "get");
+    cleanup(() => queues.mockRestore());
+    return async (minimum: number) => {
+      const active = new Set(
+        queues.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
+      );
+      expect(active.size).toBeGreaterThanOrEqual(minimum);
+      await Promise.all(
+        [...active].map(
+          (queue) =>
+            new Promise<void>((resolve) => {
+              expect(queue.enqueue(async () => resolve())).toBe(true);
+            }),
+        ),
+      );
+    };
+  }
+
+  test.each(["refused", "rejected"])(
+    "a %s private login hint never falls back to the channel or affects a second speaker",
+    async (failure) => {
+      const handler = makeHandler();
+      const drain = trackQueues();
+      const { web, socket } = await startTeam(handler);
+      vi.mocked(web.chat.postEphemeral).mockImplementation(async ({ user }) => {
+        if (user === "U102" && failure === "rejected") throw new Error("user_not_in_channel");
+        return { ok: user === "U103" };
+      });
+      const start = 1000;
+      const thread_ts = `${start}.000001`;
+      const send = async (user: string, ts: string) => {
+        const ack = makeAck();
+        await socket.deliver("message", {
+          event: {
+            type: "message",
+            channel: "C103",
+            channel_type: "group",
+            user,
+            thread_ts,
+            ts,
+            text: "<@B123> /login github",
+          },
+          ack,
+        });
+        expect(ack).toHaveBeenCalledOnce();
+      };
+      await send("U102", `${start + 1}.000001`);
+      await send("U103", `${start + 2}.000001`);
+      await drain(0);
+      expect(web.chat.postEphemeral).toHaveBeenCalledTimes(2);
+      for (const user of ["U102", "U103"])
+        expect(web.chat.postEphemeral).toHaveBeenCalledWith(
+          expect.objectContaining({
+            channel: "C103",
+            user,
+            thread_ts,
+            text: "Run /pi-login in your DM with me.",
+          }),
+        );
+      expect(web.chat.postMessage).not.toHaveBeenCalled();
+      expect(web.conversations.open).not.toHaveBeenCalled();
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(["top-level", "thread"] as const)(
+    "overlapping Slack groups isolate roots, threads and retries in %s mode",
+    async (replyMode) => {
+      updateGlobalSettings(settingsStore(workspace.stateDir), { slack: { replyMode } });
+      const drain = trackQueues();
+      const gate = () => ({ start: deferred(), release: deferred(), done: deferred() });
+      const gates = new Map<string, ReturnType<typeof gate>>();
+      cleanup(() => {
+        for (const entry of gates.values()) entry.release.resolve();
+      });
+      const handler = makeHandler();
+      handler.handleEvent = vi.fn(async (event, _bot, context) => {
+        const entry = gates.get(event.address.conversationId)!;
+        entry.start.resolve();
+        await entry.release.promise;
+        try {
+          await context.responder.respond(`answer-${event.text}`);
+        } finally {
+          entry.done.resolve();
+        }
+      });
+      const { web, socket, conversations } = await startTeam(handler);
+
+      const expected: Array<{
+        channel: string;
+        user: string;
+        channel_type: string;
+        text: string;
+        ts: string;
+        thread_ts: string | undefined;
+      }> = [];
+      const deliver = async (event: (typeof expected)[number]) => {
+        const ack = makeAck();
+        await socket.deliver("message", { event: { ...event }, ack });
+        expect(ack).toHaveBeenCalledOnce();
+      };
+      for (let round = 0; round < 4; round++) {
+        const batch = conversations.map(({ id, users, type }, index) => {
+          const roots = ["1000.000001", `1001.00000${index}`];
+          const ts = roots[round] ?? `${1000 + round}.000001`;
+          const user = users[round % users.length]!;
+          const text = `marker-${id}-${round}-${user}`;
+          const direct = type === "im";
+          return {
+            channel: id,
+            channel_type: type,
+            user,
+            ts,
+            text: direct ? text : `<@B123> ${text}`,
+            thread_ts: roots[round - 2],
+          };
+        });
+        for (const { channel } of batch) gates.set(channel, gate());
+        expected.push(...batch);
+        await Promise.all(batch.map(deliver));
+        await Promise.all([...gates.values()].map((entry) => entry.start.promise));
+        await Promise.all(batch.toReversed().map(deliver));
+        for (const entry of [...gates.values()].toReversed()) {
+          entry.release.resolve();
+          await entry.done.promise;
+        }
+      }
+      await drain(conversations.length);
+      for (const event of expected.toReversed()) await deliver(event);
+      await drain(conversations.length);
+      const logs = conversations.map(({ id }) => ({
+        id,
+        history: readLogEntries(workspace, id),
+      }));
+      expect(web.chat.postMessage).toHaveBeenCalledTimes(expected.length);
+      expect(handler.handleEvent).toHaveBeenCalledTimes(expected.length);
+      for (const event of expected) {
+        const marker = event.text.replace("<@B123> ", "");
+        const direct = event.channel_type === "im";
+        const calls = vi
+          .mocked(handler.handleEvent)
+          .mock.calls.filter(([e]) => e.text.includes(marker));
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.[0]).toMatchObject({
+          user: event.user,
+          conversationKind: direct ? "direct" : "shared",
+          address: { conversationId: event.channel },
+        });
+        const replies = vi
+          .mocked(web.chat.postMessage)
+          .mock.calls.filter(([m]) => "text" in m && m.text?.includes(marker));
+        expect(replies).toHaveLength(1);
+        expect(replies[0]?.[0].channel).toBe(event.channel);
+        expect(replies[0]?.[0].thread_ts).toBe(
+          event.thread_ts ?? (replyMode === "thread" ? event.ts : undefined),
+        );
+        for (const { id, history } of logs) {
+          const found = history.filter(
+            (row) => typeof row.text === "string" && row.text.includes(marker),
+          );
+          if (id !== event.channel) expect(found).toHaveLength(0);
+          else
+            expect(found.filter((row) => row.user !== "bot")).toMatchObject([
+              { user: event.user, ts: event.ts },
+            ]);
+        }
+      }
+    },
+  );
 });
 
 describe("SlackMessagingBot backfill", () => {

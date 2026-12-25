@@ -27,7 +27,7 @@ async function pendingProposal() {
           ok: true,
           channel: {
             id: channel,
-            is_im: channel.startsWith("D"),
+            is_im: channel === "D1" || channel === "D2",
             user: channel === "D2" ? "other" : "owner",
           },
         }),
@@ -73,15 +73,16 @@ async function pendingProposal() {
 
 test("a forwarded proposal cannot be approved in a second verified DM, channel or workspace", async () => {
   const { ack, click, ephemeral, ordinaryAction, post, probe, tap } = await pendingProposal();
-  for (const [channel, user] of [
-    ["D2", "other"],
-    ["C1", "owner"],
+  for (const [channel, user, action_ts] of [
+    ["D2", "other", "298.000001"],
+    ["C1", "owner", "299.000001"],
   ] as const) {
     const forwardedAck = vi.fn(async () => {});
     await click({
       ack: forwardedAck,
       body: {
         ...tap,
+        actions: [{ ...tap.actions[0], action_ts }],
         user: { id: user },
         channel: { id: channel },
         container: { ...tap.container, channel_id: channel },
@@ -90,7 +91,14 @@ test("a forwarded proposal cannot be approved in a second verified DM, channel o
     expect(forwardedAck).toHaveBeenCalledOnce();
     expect(probe.commits).toHaveLength(0);
   }
-  await click({ ack, body: { ...tap, team: { id: "another-workspace" } } });
+  await click({
+    ack,
+    body: {
+      ...tap,
+      team: { id: "another-workspace" },
+      actions: [{ ...tap.actions[0], action_ts: "300.000001" }],
+    },
+  });
   expect(post).toHaveBeenCalledOnce();
   expect(probe.commits).toHaveLength(0);
   expect(ephemeral).not.toHaveBeenCalled();

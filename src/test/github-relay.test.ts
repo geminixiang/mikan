@@ -165,13 +165,35 @@ test("frames split at any byte are reassembled; malformed frames are refused", a
 });
 
 test("a new relay waits for the previous one to release the port", async () => {
-  const path = await host((socket) => socket.pipe(socket));
   const held = await freePort();
-  const { ready, child } = start(path, held.port);
-  const other = await freePort();
-  await other.close();
-  await start(path, other.port).ready;
-  expect(child.exitCode).toBeNull();
-  await held.close();
-  expect(((await ready)[0] as Buffer).toString()).toBe("mikan-relay-ready");
+  let released = false;
+  onTestFinished(async () => {
+    if (!released) await held.close();
+  });
+  const observe = `require("node:diagnostics_channel").subscribe("tracing:net.server.listen:error", ({error})=>{if(error.code==="EADDRINUSE")process.stdout.write("!")});`;
+  const child = spawn(process.execPath, ["-e", observe + relay(64, held.port)]);
+  onTestFinished(() => {
+    child.kill();
+  });
+  const closed = once(child, "close");
+  const notices: Buffer[] = [];
+  child.stderr.on("data", (bytes: Buffer) => notices.push(bytes));
+  const expectData = async (stream: typeof child.stdout) => {
+    const first = await Promise.race([
+      once(stream, "data").then(() => "data"),
+      closed.then(([code]) => `relay closed: ${code}`),
+    ]);
+    expect(first).toBe("data");
+  };
+  await expectData(child.stdout);
+  expect(notices).toHaveLength(0);
+  await Promise.all([
+    expectData(child.stderr),
+    held.close().then(() => {
+      released = true;
+    }),
+  ]);
+  child.stdin.end();
+  expect((await closed)[0]).toBe(0);
+  expect(Buffer.concat(notices).toString()).toBe("mikan-relay-ready");
 });

@@ -36,7 +36,8 @@ if(c&&type===${resume}){slow.delete(c);if(!full.has(c))c.resume()}
 if(c&&type===${closed}){clients.delete(id);c.end()}
 held=held.subarray(${headerSize}+size)}});
 process.stdin.on("end",()=>process.exit(0));
-const listen=()=>server.listen({host:"127.0.0.1",port:${listenPort}},()=>process.stderr.write("${readyMarker}"));
+server.once("listening",()=>process.stderr.write("${readyMarker}"));
+const listen=()=>server.listen({host:"127.0.0.1",port:${listenPort}});
 server.on("error",(e)=>{if(e.code!=="EADDRINUSE"||++tries>60)process.exit(1);setTimeout(listen,100)});
 listen();`;
 }
