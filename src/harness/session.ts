@@ -133,6 +133,13 @@ function ownerCallIdentity(name: string, args: unknown) {
   );
 }
 
+const ownerDiscoveryTools = new Set([
+  "mcp__owner__list_apps",
+  "mcp__owner__list_connections",
+  "mcp__owner__search_actions",
+  "mcp__owner__get_action_guide",
+]);
+
 function ownerDispatchConfirmed(
   tool: string,
   result: Awaited<ReturnType<ToolRegistration["execute"]>>,
@@ -324,7 +331,7 @@ export class MikanAgentSession {
             !current()
           )
             throw new Error("Tool invocation is not owned by current work");
-          if (!ownerMcp) {
+          if (!ownerMcp || ownerDiscoveryTools.has(tool.name)) {
             const result = await tool.execute(...args);
             if (!claim.current() || !current())
               throw new Error("Work retired during tool dispatch");

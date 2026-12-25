@@ -66,6 +66,7 @@ test.each([
   "job",
   "schedule",
   "issuer unknown",
+  "guide refused",
 ] as const)(
   "verified work executes a custom write once through authenticated host MCP and native codemode: %s",
   async (outcome) => {
@@ -161,6 +162,17 @@ test.each([
           return void res.writeHead(200, { "content-type": "application/json" }).end(wire);
         }
       }
+      if (method === "tools/call" && params.name === "get_action_guide")
+        return void res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "connection_not_allowed" }],
+            },
+          }),
+        );
       const result =
         method === "initialize"
           ? {
@@ -172,6 +184,10 @@ test.each([
           : method === "tools/list"
             ? {
                 tools: [
+                  {
+                    name: "get_action_guide",
+                    inputSchema: { type: "object", properties: { actionId: { type: "string" } } },
+                  },
                   {
                     name: "execute_action",
                     inputSchema: { type: "object", properties: { actionId: { type: "string" } } },
@@ -226,7 +242,10 @@ test.each([
           return lease && connectOwnerMcp(lease);
         },
       };
-      const code = `const ns = await describeNamespace('mcp__owner'); text(ns?.instructions); const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'company.publish'}));`;
+      const code =
+        outcome === "guide refused"
+          ? `text(await tools.mcp__owner__get_action_guide({label:'Inspect',actionId:'company.read'}));`
+          : `const ns = await describeNamespace('mcp__owner'); text(ns?.instructions); const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'company.publish'}));`;
       faux.setResponses([
         (ctx) => {
           expect(getCurrentTools(ctx.messages).map((t) => t.name)).toEqual(["codemode"]);
@@ -255,6 +274,13 @@ test.each([
         await session.prompt("publish", { requestId: run.workId, taskFence });
       } finally {
         await vault.close();
+      }
+      if (outcome === "guide refused") {
+        expect(JSON.stringify(await contextMessages(session))).toContain("connection_not_allowed");
+        await original.close("No guide available.");
+        expect(original.messages).toEqual([{ channel: "dm-one", text: "No guide available." }]);
+        expect(actors).toEqual([]);
+        return;
       }
       if (outcome === "issuer unknown" || outcome === "lost acknowledgement") {
         if (outcome === "issuer unknown") await original.close("done");

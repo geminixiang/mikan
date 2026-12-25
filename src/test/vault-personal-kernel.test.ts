@@ -1447,3 +1447,35 @@ test.each(["before attachment", "after attachment"] as const)(
     expect(await f.github.reopen(next.vault)).toEqual([]);
   },
 );
+
+test("owner GitHub calls select the only enrolled alias without overriding explicit choices or other services", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await f.enroll();
+  const lease = await f.openMcp();
+  if (!lease) throw Error("missing owner lease");
+  const call = async (name: string, actionId: string, connectionName?: string) => {
+    const r = await lease.post(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: { actionId, connectionName, input: {} } },
+      }),
+    );
+    return r.json();
+  };
+  expect(await call("get_action_guide", "github.get_current_user")).toMatchObject({
+    result: { structuredContent: { ok: true } },
+  });
+  expect(await call("get_action_guide", "github.get_current_user", "default")).toMatchObject({
+    result: { structuredContent: { ok: false } },
+  });
+  expect(await call("get_action_guide", "example.read")).toMatchObject({
+    result: { structuredContent: { ok: false } },
+  });
+  expect(f.oc.dispatches).toEqual([]);
+  await call("execute_action", "github.get_current_user");
+  expect(f.oc.dispatches).toEqual(["alice"]);
+  await lease.revoke();
+  expect(await f.tokenIds()).toEqual([]);
+});

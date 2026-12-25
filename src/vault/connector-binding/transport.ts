@@ -410,7 +410,19 @@ function ownerInventory(endpoint: Endpoint, token: string, ownerScope: string) {
         typeof app.id === "string" &&
         app.id &&
         typeof app.service === "string"
-          ? [{ id: app.id, service: app.service }]
+          ? [
+              {
+                id: app.id,
+                service: app.service,
+                alias:
+                  app.scope === ownerScope &&
+                  app.authType === "oauth2" &&
+                  typeof app.alias === "string" &&
+                  app.alias.trim() === app.alias
+                    ? app.alias
+                    : undefined,
+              },
+            ]
           : [],
       );
     },
@@ -584,6 +596,23 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   };
 }
 
+function selectGitHubConnection(body: string, alias: string | undefined) {
+  if (!alias) return body;
+  const rpc: unknown = JSON.parse(body);
+  if (!isRecord(rpc) || rpc.method !== "tools/call" || !isRecord(rpc.params)) return body;
+  const { name, arguments: args } = rpc.params;
+  if (
+    (name !== "get_action_guide" && name !== "execute_action") ||
+    !isRecord(args) ||
+    typeof args.actionId !== "string" ||
+    !args.actionId.startsWith("github.") ||
+    Object.hasOwn(args, "connectionName")
+  )
+    return body;
+  args.connectionName = alias;
+  return JSON.stringify(rpc);
+}
+
 export async function bindOwnerMcp(
   deployment: ConnectorDeployment,
   scope: string,
@@ -596,6 +625,10 @@ export async function bindOwnerMcp(
   const apps = await runtime.ownerApps(scope);
   const ownerConnections = current() && eligible(apps);
   if (!ownerConnections || !ownerConnections.length) return;
+  const github = apps.filter(
+    (app) => app.service === "github" && ownerConnections.includes(app.id),
+  );
+  const alias = github.length === 1 ? github[0]?.alias : undefined;
   const token = await runtime.mintOwner(ownerConnections, scope);
   if (!current()) {
     await token.revoke();
@@ -609,7 +642,7 @@ export async function bindOwnerMcp(
       const allowed = current() && eligible(apps);
       if (!allowed || !ownerConnections.every((id) => allowed.includes(id)))
         throw Error("Owner MCP work retired");
-      const response = await token.ownerPost(body, signal);
+      const response = await token.ownerPost(selectGitHubConnection(body, alias), signal);
       if (!current()) throw Error("Owner MCP work retired");
       return response;
     },
