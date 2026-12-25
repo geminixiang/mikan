@@ -1,4 +1,5 @@
-import { admittedOwnerWork } from "../runtime/live-receipts.js";
+import { runTestTool } from "./tool-api.js";
+import { admittedWorkTools, admittedOwnerWork } from "../runtime/live-receipts.js";
 import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,6 +91,7 @@ async function fixture(
   const writes: string[] = [];
   let loseAck = false;
   let present = true;
+  let disabled: "provider" | "client" | undefined;
   let request = 0,
     failTokenDelete = false,
     loseMintReply = false;
@@ -114,6 +116,17 @@ async function fixture(
       heldIssuer.entered.resolve();
       await heldIssuer.release.promise;
     }
+    if (disabled === "provider" && path === "/v1/providers/github/setup")
+      return new Response(null, { status: 404 });
+    if (path === "/api/oauth/configs")
+      return Response.json([
+        {
+          service: "github",
+          configured: disabled !== "client",
+          missingFields: [],
+          oauthSource: { mode: "local" },
+        },
+      ]);
     if (path === "/openapi.json") return Response.json({ paths: githubGitSpec });
     if (init?.method === "DELETE" && !path.startsWith("/api/runtime-tokens/"))
       nonTokenDeletes.push(path);
@@ -323,6 +336,37 @@ async function fixture(
     computer: () => k.githubOwnerFor(actual),
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
+    prompts: receipt.prompts,
+    disable: (mode: "provider" | "client") => {
+      disabled = mode;
+    },
+    requestLogin: (candidate: object = work) => k.requestGitHubLogin(candidate),
+    loginTool: () => {
+      const occurrence = {};
+      if (!work.attachEngine("engine", 1)) throw Error("unadmitted");
+      const tools = admittedWorkTools(
+        receipt.journal,
+        {
+          currentTask: () => 1,
+          currentOccurrence: () => occurrence,
+          proof: async () => ({
+            occurrence,
+            workId: work.workId,
+            instance: "engine",
+            conversation: 1,
+          }),
+          onInvocationEnd() {},
+          wrap: (t) => t,
+        },
+        undefined,
+        k.requestGitHubLogin,
+      )(work);
+      const tool = tools.find((t) => t.name === "request_github_login");
+      if (!tool) throw Error("no GitHub login tool");
+      return tool;
+    },
+    page: k.handlePage,
+    poll: k.poll,
     messages: receipt.messages,
     loseAck: () => {
       loseAck = true;
@@ -991,4 +1035,133 @@ test("vault close revokes owner MCP while a displaced computer is still retiring
     parked.release();
     await parked.result;
   }
+});
+
+async function githubPrompt() {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  const tool = f.loginTool();
+  await expect(runTestTool(tool, { url: "https://wrong.example" })).rejects.toThrow(
+    "Invalid arguments",
+  );
+  const result = await runTestTool(tool, {});
+  expect(JSON.stringify(result)).not.toContain("/enroll/");
+  expect(f.starts()).toBe(0);
+  expect(f.prompts).toMatchObject([
+    {
+      channel: "dm-one",
+      unfurl_links: false,
+      unfurl_media: false,
+      blocks: [
+        { type: "section" },
+        {
+          type: "actions",
+          elements: [
+            {
+              action_id: "mikan.github.signin",
+              type: "button",
+              url: expect.stringMatching(/^https:\/\/mikan\.example\.com\/enroll\//),
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+  const url = JSON.stringify(f.prompts).match(/https:\/\/mikan\.example\.com\/enroll\/\w+/)?.[0];
+  if (!url) throw Error("missing button");
+  const submit = () =>
+    f.page(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          origin: "https://mikan.example.com",
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: "",
+      }),
+    );
+  return { f, url, submit };
+}
+test("a DM tool offers GitHub without exposing the link or starting OAuth until the owner uses the form", async () => {
+  const { f, url, submit } = await githubPrompt();
+  expect((await f.page(new Request(url))).status).toBe(200);
+  expect(f.starts()).toBe(0);
+  expect((await submit()).status).toBe(303);
+  expect((await submit()).status).toBe(404);
+  expect(f.starts()).toBe(1);
+  f.advance(2000);
+  await f.poll();
+  expect(await f.computer()?.grant()).toBeUndefined();
+  expect(await f.requestLogin()).toContain("in progress");
+  await f.confirm();
+  expect((await f.computer()?.grant())?.current()).toBe(true);
+  expect(await f.requestLogin()).toContain("already connected");
+  expect(f.prompts).toHaveLength(1);
+});
+test.each(["forget", "expire", "replace"])(
+  "GitHub offer cannot override a newer decision: %s",
+  async (mode) => {
+    const { f, submit } = await githubPrompt();
+    if (mode === "forget") await f.forget();
+    if (mode === "expire") f.advance(600001);
+    if (mode === "replace") await f.enroll();
+    const prior = f.starts();
+    expect([404, 410]).toContain((await submit()).status);
+    expect(f.starts()).toBe(prior);
+    expect(Boolean(await f.computer()?.grant())).toBe(mode === "replace");
+  },
+);
+test("invented and retired Slack turns cannot prompt the owner for GitHub", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await expect(f.requestLogin({})).rejects.toThrow();
+  await f.closeWork();
+  await expect(f.requestLogin()).rejects.toThrow();
+  expect(f.prompts).toHaveLength(0);
+});
+
+test("GitHub prompts coalesce before the first Slack acknowledgement and ignore cross-origin forms", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  const results = await Promise.all([f.requestLogin(), f.requestLogin(), f.requestLogin()]);
+  expect(f.prompts).toHaveLength(1);
+  expect(results.filter((r) => r.includes("already"))).toHaveLength(2);
+  const url = JSON.stringify(f.prompts).match(/https:\/\/mikan\.example\.com\/enroll\/\w+/)?.[0];
+  if (!url) throw Error("missing button");
+  const submit = (origin: string, body = "") =>
+    f.page(
+      new Request(url, {
+        method: "POST",
+        headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+        body,
+      }),
+    );
+  expect((await submit("https://wrong.example")).status).toBe(403);
+  expect((await submit("https://mikan.example.com", "x=1")).status).toBe(400);
+  expect(f.starts()).toBe(0);
+  const first = submit("https://mikan.example.com");
+  expect((await submit("https://mikan.example.com")).status).toBe(410);
+  expect((await first).status).toBe(303);
+  expect(f.starts()).toBe(1);
+});
+test.each(["provider", "client"] as const)(
+  "missing GitHub %s does not send an unusable prompt",
+  async (mode) => {
+    const f = await fixture(undefined, undefined, undefined, "github");
+    f.disable(mode);
+    expect(await f.requestLogin()).toContain("setup could not be verified");
+    expect(f.prompts).toHaveLength(0);
+    expect(f.starts()).toBe(0);
+  },
+);
+test("disconnect while checking GitHub OAuth settings suppresses the stale invitation", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  const hold = f.holdIssuer("/api/oauth/configs");
+  const pending = f.requestLogin();
+  await hold.entered;
+  try {
+    await f.forget();
+  } finally {
+    hold.release();
+  }
+  await expect(pending).rejects.toThrow("no longer current");
+  expect(f.prompts).toHaveLength(0);
+  expect(f.starts()).toBe(0);
 });

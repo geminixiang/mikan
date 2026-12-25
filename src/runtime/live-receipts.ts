@@ -22,7 +22,9 @@ const ownerButtonSchema = Type.Object(
 type Journal = ReturnType<typeof startTurnJournal>;
 type Work = NonNullable<ReturnType<Journal["start"]>>;
 
+type RequestGitHubLogin = (work: object) => Promise<string>;
 interface ActiveReceipt {
+  offerGitHubLogin?: (url: string) => Promise<void>;
   work: Work;
   journal: Journal;
   cleanup: Set<() => Promise<void>>;
@@ -111,7 +113,9 @@ async function verifyWorkInvocation(engine: PersonalInvocation, caller: object) 
     engine.currentOccurrence() === proof.occurrence &&
     receipt.work.engineMatches(proof.instance, proof.conversation);
 }
-const privateJobDescriptions: Partial<Record<string, string>> = {
+const privateToolDescriptions: Partial<Record<string, string>> = {
+  request_github_login:
+    "When a request needs personal GitHub access and it is not connected, ask the owner to connect with a private button. Never ask for credentials. Wait for account confirmation before doing the work.",
   start_job: [
     "Start a detached command in this DM. The handle is for control, not for reading output.",
     "For later inspection, prefer an existing per-run report. Otherwise have the command write a minimal report to a unique workspace-relative path.",
@@ -121,12 +125,16 @@ const privateJobDescriptions: Partial<Record<string, string>> = {
   stop_job: "Request a stop for this DM job. Acceptance does not confirm exit.",
 };
 
+interface WorkToolOptions {
+  openJobs?: OpenJobs;
+  requestLogin?: RequestGitHubLogin;
+}
 function registeredWorkTools(
   run: ReceiptRun,
   work: Work,
   engine: PersonalInvocation,
   handles: Map<string, RunningJob>,
-  openJobs?: OpenJobs,
+  { openJobs, requestLogin }: WorkToolOptions,
 ): ToolRegistration[] {
   async function currentWork() {
     return (await verifyWorkInvocation(engine, run))?.() ? run : undefined;
@@ -142,7 +150,7 @@ function registeredWorkTools(
     );
     return engine.wrap({
       name,
-      description: privateJobDescriptions[name] ?? name.replaceAll("_", " "),
+      description: privateToolDescriptions[name] ?? name.replaceAll("_", " "),
       parameters: schema,
       execute: async (args) => {
         const task = engine.currentTask();
@@ -177,6 +185,7 @@ function registeredWorkTools(
       return "Scheduled";
     }),
   ];
+  if (requestLogin) tools.push(tool("request_github_login", [], () => requestLogin(run)));
   if (openJobs)
     tools.push(
       tool("start_job", ["command"], async ({ command }) => {
@@ -222,6 +231,14 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
   if (!receipt || receipt.journal !== journal || !receipt.work.current()) return;
   const { anchor } = receipt.work;
   return {
+    githubPrompt: receipt.offerGitHubLogin
+      ? {
+          send: receipt.offerGitHubLogin,
+          office: anchor.privateOfficeId,
+          thread: anchor.replyThreadId,
+          occurrence: anchor.occurrenceId,
+        }
+      : undefined,
     person: {
       platform: anchor.platform,
       installation: anchor.installation,
@@ -244,17 +261,22 @@ export function admittedWorkTools(
   journal: Journal,
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
+  requestLogin?: RequestGitHubLogin,
 ) {
   const handles = new Map<string, RunningJob>();
   return (run: ReceiptRun) => {
     const admission = issued.get(run);
     if (!admission || admission.journal !== journal || !run.current()) return [];
     return ownerButtonTool(run, engine).concat(
-      registeredWorkTools(run, admission.work, engine, handles, openJobs),
+      registeredWorkTools(run, admission.work, engine, handles, {
+        openJobs,
+        requestLogin: admission.offerGitHubLogin ? requestLogin : undefined,
+      }),
     );
   };
 }
 interface AdmittedReceipt {
+  offerGitHubLogin?: ActiveReceipt["offerGitHubLogin"];
   nativeOccurrence: string;
   outbox: ConnectedOutbox;
   native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
@@ -576,7 +598,14 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
     });
     const cleanup = new Set<() => Promise<void>>();
     if (!work.anchor.fileInputOnly)
-      issued.set(run, { journal, work, cleanup, computer: admission, retired: retirement.signal });
+      issued.set(run, {
+        journal,
+        work,
+        cleanup,
+        computer: admission,
+        retired: retirement.signal,
+        offerGitHubLogin: receipt.offerGitHubLogin,
+      });
     try {
       return await consume(input, run);
     } finally {
@@ -796,6 +825,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
         ...batch,
         nativeOccurrence: receipt.occurrence,
         owner,
+        offerGitHubLogin: delivery.offerGitHubLogin,
         sendButton: delivery.replyWithButton,
         reply,
       });

@@ -287,6 +287,54 @@ function slackRecovery(
 }
 
 type Delivery = NativeDelivery;
+const githubLoginAction = "mikan.github.signin";
+function githubLoginSender(
+  { web, installation, current }: Pick<MessageListenerOptions, "web" | "installation" | "current">,
+  channel: string,
+  thread: string | null,
+  peer: string,
+) {
+  return async (url: string) => {
+    if (
+      !current?.(installation) ||
+      (await verifiedPeer({ web, installation, channel })) !== peer ||
+      !current(installation)
+    )
+      throw Error("GitHub login destination changed");
+    const text =
+      "Connect GitHub to work on this request. Use only your account, then confirm it in this DM. This link expires in 10 minutes. Ignore it to decline.";
+    const sent = await web.chat.postMessage({
+      channel,
+      thread_ts: thread ?? undefined,
+      text,
+      unfurl_links: false,
+      unfurl_media: false,
+      blocks: [
+        { type: "section", text: { type: "plain_text", text } },
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Connect GitHub" },
+              action_id: githubLoginAction,
+              url,
+            },
+          ],
+        },
+      ],
+    });
+    if (
+      !current(installation) ||
+      !sent.ok ||
+      sent.channel !== channel ||
+      !sent.ts ||
+      (sent.message?.thread_ts ?? null) !== thread
+    )
+      throw Error("Slack did not confirm GitHub login prompt");
+  };
+}
+
 function slackButtonSender(
   web: SlackReceiptTransport["web"],
   channel: string,
@@ -326,6 +374,12 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
   return async (args: SlackSocketEventArgs) => {
     const body = args.body;
     if (!isRecord(body) || !Array.isArray(body.actions)) return ordinary(args);
+    if (
+      body.actions.length === 1 &&
+      isRecord(body.actions[0]) &&
+      body.actions[0].action_id === githubLoginAction
+    )
+      return args.ack();
     const marked = body.actions.filter(
       (a: unknown) =>
         isRecord(a) &&
@@ -583,6 +637,10 @@ function messageListener(options: MessageListenerOptions) {
       {
         thread,
         text,
+        offerGitHubLogin:
+          origin === "own_message"
+            ? githubLoginSender(options, channel, thread, privatePeer)
+            : undefined,
         replyWithButton:
           origin === "own_message" ? slackButtonSender(web, channel, thread) : undefined,
         hasAttachments: files === undefined || files.length > 0,

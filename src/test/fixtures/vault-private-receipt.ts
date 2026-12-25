@@ -41,6 +41,7 @@ export async function privateReceiptFixture(
       connectSchedules: registeredScheduleFiles(dir, installation, [office ?? "dm-one"]),
     });
   const postedButtons: string[] = [];
+  const prompts: unknown[] = [];
   const messages: { channel: string; text: string | undefined }[] = [];
   let slash!: (args: SlackSocketEventArgs) => unknown;
   let deliver!: (args: SlackSocketEventArgs) => unknown;
@@ -90,7 +91,10 @@ export async function privateReceiptFixture(
             channel: message.channel,
             text: "text" in message ? message.text : undefined,
           });
-          if ("blocks" in message && message.blocks) postedButtons.push(message.channel);
+          if ("blocks" in message && message.blocks) {
+            postedButtons.push(message.channel);
+            prompts.push(message);
+          }
           return { ok: true, channel: message.channel, ts: "500.000001" };
         },
       },
@@ -285,6 +289,7 @@ export async function privateReceiptFixture(
     restart,
     registered,
     postedButtons,
+    prompts,
     messages,
     enrollment,
     loginSlash,

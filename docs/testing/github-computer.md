@@ -1,6 +1,6 @@
 # GitHub from a DM computer (beta)
 
-Use your own verified DM and a canonical HTTPS remote, e.g. `https://github.com/acme/example.git`. Confirm the GitHub account in that DM after `/login github`. A channel gets no personal identity, even when you sent the message there. Don't enter a token at a git prompt or run `gh auth login` in a shared computer.
+Use your own verified DM and a canonical HTTPS remote, e.g. `https://github.com/acme/example.git`. In Slack, Mikan can offer **Connect GitHub** when the task needs it. Open your own button within ten minutes and submit the browser form to start OAuth. Verify the account back in the same DM using the confirmation command. Ignore the button to decline. If the link expires, the daemon restarts or no button appears, use `/pi-login github` in the DM (`/login github` on other platforms). Automatic continuation is not yet implemented. A channel gets no personal identity, even when you sent the message there. Don't enter a token at a git prompt or run `gh auth login` in a shared computer.
 
 | What you see                               | What to do                                                                                                                                                       |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -12,9 +12,9 @@ Use your own verified DM and a canonical HTTPS remote, e.g. `https://github.com/
 
 No certificate or image setup is needed. At startup mikan creates a certificate for GitHub hosts only; its key exists only in the daemon's memory. When a linked owner's DM runs, mikan installs the public certificate and a small `gh` launcher in that container. Only `git` and `gh` traffic to GitHub uses them.
 
-OpenConnector needs a Git over HTTPS route that upstream does not have. The change is a single commit on top of v1.13.0 and has not been released; mikan detects it from `/openapi.json`. Without it, personal `git` and `gh` stay unavailable.
+OpenConnector needs a Git over HTTPS route that upstream does not have. The local prototype is based on v1.13.0 and has not been released; mikan detects it from `/openapi.json`. Without it, personal `git` and `gh` stay unavailable.
 
-The patched OpenConnector has no expiration field on stored runtime tokens. The host starts deletion after 120 seconds at the latest while it is running. Forget, idle and replacement wait for OC to confirm the exact token is absent; a failed delete is not successful cleanup. After a daemon crash, the token can remain in OC until reconciliation. Restart the same pinned deployment with its private mint journal intact before resuming work. If recovery cannot confirm deletion, stop and have the operator reconcile the issuer inventory; do not delete the journal or switch credentials.
+The patched OpenConnector has no expiration field on stored runtime tokens. The host starts deletion on completion or cancellation. The 120-second timer is an idle timeout, not a maximum token lifetime: each streamed response chunk resets it. Forget, idle and replacement wait for OC to confirm the exact token is absent; a failed delete is not successful cleanup. After a daemon crash, the token can remain in OC until reconciliation. Restart the same pinned deployment with its private mint journal intact before resuming work. If recovery cannot confirm deletion, stop and have the operator reconcile the issuer inventory; do not delete the journal or switch credentials.
 
 The loopback test needs Docker, a cached sandbox image containing git, gh and Node (`MIKAN_TEST_SANDBOX_IMAGE`), host git and openssl, and the patched OC checkout with dependencies installed. It runs `git clone`, `git push`, and `gh pr create` in two real DM computers against a local TLS mock using synthetic credentials:
 

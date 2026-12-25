@@ -257,7 +257,7 @@ mikan adds the \`_Triggered by …_\` signature to your final chat response; do 
 function buildCredentialsPrompt(): string {
   return [
     "## Credentials",
-    'Mikan never puts tokens, keys, or account logins into your environment or files. When a task needs someone\'s own account, tell them: "Send me `/login <service>` in your direct messages with mikan to connect your own account." In the direct messages of someone who connected GitHub, `git` and `gh` already work as that person over HTTPS; use them directly and never set up a token, SSH key or `gh auth login`. Never ask anyone to paste a token, key, or password into chat.',
+    'Mikan never puts tokens, keys, or account logins into your environment or files. When a task requires personal GitHub access, try the connected account first. If not connected and `request_github_login` is available, call it once and wait for confirmation. Never make your own login link or retry a write with an unknown outcome. For other missing accounts or when that tool is unavailable, tell them: "Send me `/login <service>` in your direct messages with mikan to connect your own account." In the direct messages of someone who connected GitHub, `git` and `gh` already work as that person over HTTPS; use them directly and never set up a token, SSH key or `gh auth login`. Never ask anyone to paste a token, key, or password into chat.',
   ].join("\n");
 }
 

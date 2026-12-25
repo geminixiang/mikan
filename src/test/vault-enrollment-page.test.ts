@@ -819,3 +819,45 @@ test("only a confirmed OAuth page redirects; completion notifies the original DM
   await f.poll();
   expect(f.notices.at(-1)).toBe("owner: Connected to github as fixture-login.");
 });
+
+test("unconfirmed and failed prompt deliveries cannot start OAuth even when the URL was observed", async () => {
+  const origin = "https://mikan.example.com";
+  const { enrollmentPages } = await import("../vault/enrollment-pages.js");
+  const pages = enrollmentPages(origin, () => 1, issueTestLink);
+  let link = "";
+  let starts = 0;
+  const page = {
+    expiresAt: 100,
+    isCurrent: () => true,
+    redeem: async () => {
+      starts++;
+      return new Response();
+    },
+  };
+  const submit = () =>
+    pages.handle(
+      new Request(link, {
+        method: "POST",
+        headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+        body: "",
+      }),
+    );
+  let during = 0;
+  await expect(
+    pages.offer("owner", page, async (url) => {
+      link = url;
+      during = (await submit()).status;
+      throw Error(url);
+    }),
+  ).rejects.toThrow(/^Login prompt delivery not confirmed$/);
+  expect(during).toBe(503);
+  expect((await submit()).status).toBe(404);
+  expect(starts).toBe(0);
+  expect(
+    await pages.offer("owner", page, async (url) => {
+      link = url;
+    }),
+  ).toBe(true);
+  expect((await submit()).status).toBe(200);
+  expect(starts).toBe(1);
+});

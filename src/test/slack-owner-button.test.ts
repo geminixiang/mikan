@@ -135,3 +135,76 @@ test("Slack owner action uses the confirmed message and never falls through to p
   expect(probe.commits).toHaveLength(0);
   expect(ordinaryAction).not.toHaveBeenCalled();
 });
+
+test("GitHub sign-in stays in the verified Slack DM thread and never routes clicks into chat", async () => {
+  const listeners = new Map<string, (args: SlackSocketEventArgs) => unknown>();
+  const ordinaryAction = vi.fn(async () => {});
+  let peer = "owner";
+  let direct = true;
+  let current = true;
+  const post = vi
+    .fn()
+    .mockResolvedValue({ ok: true, channel: "D1", ts: "102.1", message: { thread_ts: "100.1" } });
+  const slack = await listenSlackReceipts({
+    ordinaryAction,
+    current: () => current,
+    socket: { on: (key, cb) => listeners.set(key, cb) },
+    web: {
+      auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
+      conversations: {
+        info: async () => ({ ok: true, channel: { id: "D1", is_im: direct, user: peer } }),
+      },
+      users: {
+        info: async () => ({
+          ok: true,
+          user: { id: peer, team_id: "acme", is_bot: false, is_app_user: false },
+        }),
+      },
+      chat: { postMessage: post },
+    },
+  });
+  let offer: ((url: string) => Promise<void>) | undefined;
+  const intake = vi.fn(async (handle: Parameters<typeof slack.delivery>[0]) => {
+    offer = slack.delivery(handle)?.offerGitHubLogin;
+  });
+  slack.install(intake);
+  const message = listeners.get("message")!;
+  const event = {
+    type: "message",
+    channel: "D1",
+    channel_type: "im",
+    thread_ts: "100.1",
+    ts: "101.1",
+    user: "owner",
+    text: "Review my PRs",
+  };
+  const args = { ack: async () => {}, body: { team_id: "acme" }, event };
+  await message({ ...args, event: { ...event, user: "other" } });
+  expect(intake).not.toHaveBeenCalled();
+  await message(args);
+  if (!offer) throw Error("missing GitHub offer");
+  const url = "https://example.invalid/enroll/test";
+  peer = "other";
+  await expect(offer(url)).rejects.toThrow();
+  peer = "owner";
+  direct = false;
+  await expect(offer(url)).rejects.toThrow();
+  current = false;
+  direct = true;
+  await expect(offer(url)).rejects.toThrow();
+  expect(post).not.toHaveBeenCalled();
+  current = true;
+  await offer(url);
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ channel: "D1", thread_ts: "100.1" }),
+  );
+  const action = post.mock.calls[0]![0].blocks[1].elements[0];
+  const ack = vi.fn(async () => {});
+  await listeners.get("block_actions")!({
+    ack,
+    body: { type: "block_actions", actions: [action] },
+  });
+  expect(ack).toHaveBeenCalledOnce();
+  expect(ordinaryAction).not.toHaveBeenCalled();
+  expect(intake).toHaveBeenCalledOnce();
+});

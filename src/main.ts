@@ -680,6 +680,9 @@ const localWorkTools = admittedWorkTools(
   journal,
   personalToolInvocations(),
   provisioner.projectedJobs.bind(provisioner),
+  async (work) =>
+    personalVault?.requestGitHubLogin(work) ??
+    "Personal accounts are unavailable. Ask the operator to check OpenConnector before using /pi-login github.",
 );
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;

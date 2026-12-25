@@ -78,6 +78,7 @@ interface LiveSource<H> {
         thread: string | null;
         reply(text: string): Promise<void>;
         ephemeral?(text: string): Promise<void>;
+        offerGitHubLogin?(url: string): Promise<void>;
         replyWithButton?(
           text: string,
           button: Readonly<{ actionId: string; value: string }>,

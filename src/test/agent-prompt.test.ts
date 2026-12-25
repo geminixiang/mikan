@@ -280,6 +280,7 @@ describe("sandbox environment description", () => {
     });
 
     expect(prompt).toContain("Mikan never puts tokens");
+    expect(prompt).toContain("`request_github_login` is available, call it once");
     expect(prompt).toContain("Send me `/login <service>` in your direct messages");
     expect(prompt).toContain("Never ask anyone to paste a token");
     expect(prompt).not.toContain("/run/mikan/credentials/");

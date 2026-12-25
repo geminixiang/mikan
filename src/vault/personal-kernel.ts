@@ -56,6 +56,12 @@ interface Options extends ParametersOfJournal {
   ownerAdmission?(work: object):
     | {
         person: Owner;
+        githubPrompt?: {
+          office: string;
+          thread: string | null;
+          occurrence: string;
+          send(url: string): Promise<void>;
+        };
         current(): boolean;
         onClose(close: () => Promise<void>): void;
       }
@@ -321,7 +327,7 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
   await kernel.outbox.retry();
   return undefined;
 }
-async function issuePage(
+async function preparePage(
   kernel: Kernel,
   body: string,
   scope: string,
@@ -352,7 +358,7 @@ async function issuePage(
           : (family.label ?? family.service);
     return `${service} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`;
   }
-  return kernel.pages.issue({
+  return {
     expiresAt,
     isCurrent,
     async redeem() {
@@ -363,7 +369,7 @@ async function issuePage(
       kernel.store.consents.record(scope, { intent: parsed, destination, redeemed: true });
       return enrollmentResponse(303, link);
     },
-  });
+  };
 }
 async function usage(kernel: Kernel, platform: string) {
   const services = await kernel.deployment.localOAuthServices().catch(() => undefined);
@@ -377,6 +383,85 @@ async function usage(kernel: Kernel, platform: string) {
 }
 function enrollmentCurrent(kernel: Kernel) {
   return !kernel.signal.aborted && kernel.store.current();
+}
+function githubOffer(kernel: Kernel, scope: string, receipt: Receipt) {
+  const { store, options } = kernel;
+  const generation = () =>
+    store.db.prepare("SELECT version FROM generations WHERE scope=? AND family='github'").get(scope)
+      ?.version;
+  const prior = generation();
+  const expiresAt = options.clock() + 600000;
+  const isCurrent = () => enrollmentCurrent(kernel) && generation() === prior;
+  return {
+    expiresAt,
+    isCurrent,
+    async redeem() {
+      const auth = await kernel.deployment.enrollment("github");
+      if (!auth.includes("oauth2")) return enrollmentResponse(503);
+      if (!isCurrent() || options.clock() >= expiresAt) return enrollmentResponse(410);
+      const result = await replaceEnrollment(
+        kernel,
+        scope,
+        { family: "github", service: "github" },
+        receipt,
+      );
+      if (!result || typeof result === "string") return enrollmentResponse(503);
+      if (!result.isCurrent() || options.clock() >= result.expiresAt)
+        return enrollmentResponse(410);
+      return result.redeem();
+    },
+  };
+}
+async function requestGitHubLogin(kernel: Kernel, work: object) {
+  const admission = kernel.options.ownerAdmission?.(work);
+  const prompt = admission?.githubPrompt;
+  if (
+    !admission ||
+    !prompt ||
+    admission.person.platform !== "slack" ||
+    !admission.current() ||
+    !enrollmentCurrent(kernel)
+  )
+    throw Error("No verified Slack login request");
+  const { office, thread, occurrence } = prompt;
+  const person = admission.person;
+  const owner = { office, person, peer: person.user };
+  const scope = officeKey(owner);
+  if (!scope || !occurrence) throw Error("Missing GitHub login destination");
+  if (kernel.store.row(scope, "github", "confirmed"))
+    return "GitHub is already connected. Do not request another login.";
+  if (
+    kernel.store.db
+      .prepare(
+        "SELECT 1 FROM generations JOIN families USING(version) WHERE scope=? AND family='github'",
+      )
+      .get(scope)
+  )
+    return "A GitHub login is already in progress. Finish it in this DM, or use /pi-login github to start over.";
+  const page = githubOffer(kernel, scope, {
+    ...owner,
+    thread,
+    occurrence,
+    kind: "direct",
+    origin: "own_message",
+    family: "github",
+    command: "enroll",
+  });
+  const configured = await kernel.deployment
+    .enrollment("github")
+    .then(
+      async (auth) =>
+        auth.includes("oauth2") &&
+        (await kernel.deployment.localOAuthServices()).includes("github"),
+    )
+    .catch(() => false);
+  if (!admission.current() || !page.isCurrent())
+    throw Error("GitHub login request is no longer current");
+  if (!configured)
+    return "GitHub OAuth setup could not be verified. Check /pi-login github or ask the operator to check OpenConnector.";
+  if (!(await kernel.pages.offer(scope, page, prompt.send)))
+    return "GitHub login was already requested in this DM. Do not send another prompt.";
+  return "Private GitHub sign-in button sent. Wait for the owner to confirm the account in this DM.";
 }
 function mountReceipts(kernel: Kernel) {
   const {
@@ -411,7 +496,8 @@ function mountReceipts(kernel: Kernel) {
             : "This issuer does not support OAuth login for that service. Check the service name and its setup.";
         if (!enrollmentCurrent(kernel)) return;
       }
-      return await replaceEnrollment(kernel, scope, family, receipt);
+      const result = await replaceEnrollment(kernel, scope, family, receipt);
+      return typeof result === "object" ? kernel.pages.issue(result) : result;
     } catch {
       return "Account setup or disconnect could not be confirmed. Do not retry a write. Ask the installation operator to reconcile the connection.";
     }
@@ -491,7 +577,7 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
   if (kernel.signal.aborted) return issuerInterrupted;
   if (!enroll) return unlinkReply(family.service, !!pending);
   if (row(scope, family.family, "pending")?.version !== version) return;
-  return issuePage(kernel, body, scope, family, {
+  return preparePage(kernel, body, scope, family, {
     platform: receipt.person.platform,
     installation: receipt.person.installation,
     office: receipt.office,
@@ -785,6 +871,7 @@ export async function mountPersonalVault(options: Options) {
   }
   mountReceipts(kernel);
   return Object.freeze({
+    requestGitHubLogin: (work: object) => requestGitHubLogin(kernel, work),
     openOwnerMcp: mountOwnerMcp(kernel),
     githubOwnerFor: computers.ownerFor,
     handlePage: pages.handle,

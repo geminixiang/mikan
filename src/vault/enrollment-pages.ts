@@ -52,14 +52,38 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
   const base = new URL(origin);
   if (base.origin !== origin || !isHttpsOrLoopbackUrl(base))
     throw new Error("Invalid enrollment origin");
-  const pages = new Map<string, Page>();
+  interface Offer {
+    scope: string;
+    state: "sending" | "ready" | "redeeming";
+  }
+  const pages = new Map<string, Page & { offer?: Offer }>();
+  function prune() {
+    for (const [id, item] of pages)
+      if (item.expiresAt <= clock() || !item.isCurrent()) pages.delete(id);
+  }
   return {
     issue(page: Page) {
-      for (const [id, item] of pages)
-        if (item.expiresAt <= clock() || !item.isCurrent()) pages.delete(id);
+      prune();
       const path = `/enroll/${issueLinkToken()}`;
       pages.set(path, page);
       return origin + path;
+    },
+    async offer(scope: string, page: Page, send: (url: string) => Promise<void>) {
+      prune();
+      for (const active of pages.values()) if (active.offer?.scope === scope) return false;
+      const path = `/enroll/${issueLinkToken()}`;
+      const offer: Offer = { scope, state: "sending" };
+      pages.set(path, { ...page, offer });
+      try {
+        await send(origin + path);
+        if (!pages.has(path) || page.expiresAt <= clock() || !page.isCurrent())
+          throw Error("Offer retired");
+        offer.state = "ready";
+        return true;
+      } catch {
+        pages.delete(path);
+        throw Error("Login prompt delivery not confirmed");
+      }
     },
     clear: () => pages.clear(),
     async handle(req: Request) {
@@ -71,6 +95,8 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
         pages.delete(url.pathname);
         return enrollmentResponse(410);
       }
+      if (p.offer?.state === "sending") return enrollmentResponse(503);
+      if (p.offer?.state === "redeeming") return enrollmentResponse(410);
       if (req.method === "GET")
         return new Response(
           `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p><form method="post"><button>Connect my account</button></form>`,
@@ -82,13 +108,20 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
         req.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded"
       )
         return enrollmentResponse(403);
-      pages.delete(url.pathname);
+      if (p.offer) p.offer.state = "redeeming";
+      else pages.delete(url.pathname);
       try {
         const data = await form(req);
         if (!data || p.expiresAt <= clock() || !p.isCurrent()) return enrollmentResponse(410);
-        return data.size ? enrollmentResponse(400) : await p.redeem();
+        if (data.size) {
+          if (p.offer) p.offer.state = "ready";
+          return enrollmentResponse(400);
+        }
+        return await p.redeem();
       } catch {
         return enrollmentResponse(503);
+      } finally {
+        if (p.offer?.state === "redeeming") pages.delete(url.pathname);
       }
     },
   };
