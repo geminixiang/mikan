@@ -1,9 +1,11 @@
+import type { githubContinuations } from "./github-continuations.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { NoticeDestination } from "./types.js";
 export function enrollmentNotices(
   db: DatabaseSync,
   current: () => boolean,
-  generation: (version: string, phase: "pending" | "confirmed") => boolean,
+  generation: (version: string, phase: "pending" | "confirmed" | "confirmation") => boolean,
+  approval: ReturnType<typeof githubContinuations>["approval"],
 ) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS enrollment_notices(id TEXT PRIMARY KEY,platform TEXT NOT NULL,installation TEXT NOT NULL,office TEXT NOT NULL,peer TEXT NOT NULL,thread TEXT,occurrence TEXT NOT NULL,text TEXT NOT NULL)`,
@@ -45,15 +47,31 @@ export function enrollmentNotices(
       )
         throw new Error("Invalid stored enrollment notice");
       position = cursor;
+      const destination = Object.freeze({
+        platform,
+        installation,
+        office,
+        peer,
+        thread,
+        occurrence,
+      });
+      const version = id.startsWith("github:") ? id.slice(7) : undefined;
+      const github = version ? approval(version, destination) : undefined;
       return Object.freeze({
+        github,
         id,
         text,
         current: () =>
           current() &&
+          (!version ||
+            Boolean(
+              github && generation(version, "confirmation") && approval(version, destination),
+            )) &&
+          (!id.startsWith("unsafe:") || generation(id.slice(7), "confirmed")) &&
           (!id.startsWith("ended:") || generation(id.slice(6), "pending")) &&
           (!text.startsWith("Connected to ") ||
             (id.startsWith("ready:") && generation(id.slice(6), "confirmed"))),
-        destination: Object.freeze({ platform, installation, office, peer, thread, occurrence }),
+        destination,
       });
     },
     ack(id: string) {

@@ -5,13 +5,19 @@ import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
 import {
   divertEnrollmentCommands,
   enrollmentCommandOf,
+  githubDecisionOf,
 } from "../../adapters/enrollment-commands.js";
 import { enrollmentRouting } from "../../runtime/enrollment-routing.js";
 import type { VerifiedInteraction, Cause } from "../../identity/types.js";
 import { createIdentity } from "../../identity/index.js";
+import type { mountPersonalVault } from "../../vault/personal-kernel.js";
 import type { ReceiptRun } from "../../runtime/types.js";
 import { runTestTool } from "../tool-api.js";
-import { admittedWorkTools, mountLiveReceipts } from "../../runtime/live-receipts.js";
+import {
+  admittedWorkTools,
+  mountLiveReceipts,
+  InterruptedReceiptExecution,
+} from "../../runtime/live-receipts.js";
 import { connectOfficeRecords } from "../../office/scope.js";
 import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
@@ -45,6 +51,14 @@ export async function privateReceiptFixture(
   const messages: { channel: string; text: string | undefined }[] = [];
   let slash!: (args: SlackSocketEventArgs) => unknown;
   let deliver!: (args: SlackSocketEventArgs) => unknown;
+  let action!: (args: SlackSocketEventArgs) => unknown;
+  let vault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
+  let githubTick!: () => void;
+  const resumed: string[] = [];
+  let interrupt: "before attachment" | "after attachment" | undefined;
+  let loseConfirmation = false;
+  const jobs: (() => Promise<void>)[] = [];
+  let ticking = false;
   let commit!: () => Promise<void>;
   let actual!: ReceiptRun;
   type Answer = string | ((text: string, run: ReceiptRun) => Promise<string>);
@@ -56,11 +70,15 @@ export async function privateReceiptFixture(
     socket: {
       on(event, listener) {
         if (event === "slash_commands") slash = listener;
-        else deliver = listener;
+        else if (event === "block_actions") action = listener;
+        else if (event === "message") deliver = listener;
       },
     },
 
     current: () => true,
+    ordinaryAction: async () => {
+      throw Error("Unexpected public action");
+    },
     slash: { claim: () => true, ordinary: async () => {} },
     web: {
       auth: { test: async () => ({ ok: true, team_id: installation, user_id: "bot" }) },
@@ -86,6 +104,7 @@ export async function privateReceiptFixture(
         }),
       },
       chat: {
+        postEphemeral: async () => ({ ok: true }),
         postMessage: async (message) => {
           messages.push({
             channel: message.channel,
@@ -94,15 +113,20 @@ export async function privateReceiptFixture(
           if ("blocks" in message && message.blocks) {
             postedButtons.push(message.channel);
             prompts.push(message);
+            if (loseConfirmation) throw Error("Slack acknowledgement lost");
           }
-          return { ok: true, channel: message.channel, ts: "500.000001" };
+          return {
+            ok: true,
+            channel: message.channel,
+            ts: `500.${String(messages.length).padStart(6, "0")}`,
+          };
         },
       },
     },
   });
   const identity = createIdentity({
     evidence: source.evidence,
-    hostRecords: () => undefined,
+    hostRecords: journal.facts,
     clock: Date.now,
   });
   const enrollment = enrollmentRouting<VerifiedInteraction, Cause>({
@@ -118,12 +142,33 @@ export async function privateReceiptFixture(
   });
   await mountLiveReceipts({
     ...identity,
-    source: divertEnrollmentCommands(source, enrollment.route),
+    source: divertEnrollmentCommands(source, enrollment.route, async (handle) =>
+      vault?.githubDecision(handle),
+    ),
+    pendingGitHub: (team) => vault?.pendingGitHub(team) ?? [],
+    githubCurrent: (team, user, dm, version) =>
+      vault?.githubCurrent(team, user, dm, version) ?? false,
+    installRegisteredTick(fn) {
+      githubTick = fn;
+    },
     journal,
     queue(c) {
+      if (ticking) {
+        jobs.push(c);
+        return;
+      }
       commit = c;
     },
     consume: async (input, run) => {
+      if (run.occurrence.startsWith("github-resume:")) {
+        if (interrupt) {
+          if (interrupt === "after attachment" && !run.attachEngine("test-engine", 1))
+            throw Error("attach failed");
+          throw new InterruptedReceiptExecution();
+        }
+        resumed.push(input.text);
+        return "resumed";
+      }
       actual = run;
       const answer = await hold;
       return typeof answer === "function" ? answer(input.text, run) : answer;
@@ -288,6 +333,72 @@ export async function privateReceiptFixture(
     close,
     restart,
     registered,
+    github: {
+      connect: (v: Awaited<ReturnType<typeof mountPersonalVault>>) => {
+        vault = v;
+      },
+      read: (handle: VerifiedInteraction) => githubDecisionOf(source, handle),
+      recovery: source.recovery,
+      interrupt(stage: "before attachment" | "after attachment") {
+        interrupt = stage;
+      },
+      loseConfirmation() {
+        loseConfirmation = true;
+      },
+      async reopen(next: Awaited<ReturnType<typeof mountPersonalVault>>) {
+        journal.close();
+        const reopened = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
+        const queued: (() => Promise<void>)[] = [];
+        const inputs: string[] = [];
+        let poll!: () => void;
+        try {
+          await mountLiveReceipts({
+            ...createIdentity({
+              evidence: source.evidence,
+              hostRecords: reopened.facts,
+              clock: Date.now,
+            }),
+            source: { ...source, install() {} },
+            journal: reopened,
+            pendingGitHub: next.pendingGitHub,
+            githubCurrent: next.githubCurrent,
+            installRegisteredTick(fn) {
+              poll = fn;
+            },
+            queue(fn) {
+              queued.push(fn);
+            },
+            consume: async (input, run) => {
+              if (!run.current()) throw Error("not current");
+              inputs.push(input.text);
+              return "finished";
+            },
+          });
+          poll();
+          poll();
+          for (const job of queued) await job();
+          return inputs;
+        } finally {
+          reopened.close();
+        }
+      },
+      tick() {
+        ticking = true;
+        try {
+          githubTick();
+        } finally {
+          ticking = false;
+        }
+      },
+      async drain() {
+        for (const job of jobs.splice(0)) await job();
+      },
+      resumed,
+      another,
+      async click(body: Record<string, unknown>) {
+        await action({ ack: async () => {}, body });
+      },
+    },
     postedButtons,
     prompts,
     messages,

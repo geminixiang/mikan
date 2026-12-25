@@ -314,6 +314,7 @@ export class MikanAgentSession {
         execute: async (...args: Parameters<typeof tool.execute>) => {
           const current = () => acceptingTools && !this.runAborted;
           if (!current()) throw new Error("Turn tool registration retired");
+          if (claim || tool.name !== "request_github_login") fence?.otherTool?.();
           if (!claim) return tool.execute(...args);
           const [, api, callContext] = args;
           if (

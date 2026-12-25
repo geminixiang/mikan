@@ -1,6 +1,6 @@
 import { makeThreadSessionKey } from "../sessions/session-key.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
-import type { PrivateReply, DeliveryAuthority } from "./types.js";
+import type { GitHubContinuation, PrivateReply, DeliveryAuthority } from "./types.js";
 import type { NoticeRegistration, Notice, QueueOutcome, ReceiptRun } from "./types.js";
 import { registeredFileDestination } from "./conversation-runtime.js";
 import { incompleteAttachmentNotice } from "./turn-start-error.js";
@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS blocked_computers(platform TEXT NOT NULL,conversation
   CREATE TABLE IF NOT EXISTS personal_jobs(id TEXT PRIMARY KEY, work TEXT NOT NULL, command TEXT NOT NULL, outcome TEXT, child TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS schedule_bindings(id TEXT PRIMARY KEY,work TEXT NOT NULL,due TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS schedule_fires(id TEXT PRIMARY KEY, schedule TEXT NOT NULL, due TEXT NOT NULL, phase TEXT NOT NULL, child TEXT UNIQUE,label TEXT NOT NULL, UNIQUE(schedule,due));
+  CREATE TABLE IF NOT EXISTS github_waiting(work TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS owner_buttons(digest TEXT PRIMARY KEY, work TEXT NOT NULL, message TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL, consumed TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS public_jobs(id TEXT PRIMARY KEY,target TEXT NOT NULL,command TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
@@ -419,6 +420,21 @@ function streamProgress(
     },
   };
 }
+function loginTurn() {
+  let eligibility: "new" | "offered" | "blocked" | "ready" = "new";
+  return {
+    githubOffered() {
+      if (eligibility === "new") eligibility = "offered";
+    },
+    otherTool() {
+      eligibility = "blocked";
+    },
+    completedLoginTurn() {
+      if (eligibility === "offered") eligibility = "ready";
+    },
+    canContinue: () => eligibility === "ready",
+  };
+}
 function boundReply(
   context: JournalContext & Pick<JournalBindings, "disclosePrivateReply" | "planPrivateReply">,
   anchor: Anchor,
@@ -429,7 +445,9 @@ function boundReply(
   const { db, epoch, isClosed, transaction } = context;
   const work = anchor.workId;
   let presentation: { answer: string; buttons: string[] } | undefined;
+  const login = loginTurn();
   return {
+    ...login,
     finalSuggestions(answer: string, values: readonly string[]) {
       if (!current() || !context.disclosePrivateReply) return;
       presentation = {
@@ -475,6 +493,8 @@ function boundReply(
               .run(Date.now(), work, epoch, fence).changes !== 1
           )
             return false;
+          if (login.canContinue() && !fence)
+            db.prepare("INSERT INTO github_waiting VALUES(?)").run(work);
           db.prepare(
             "UPDATE schedule_fires SET phase='settled' WHERE child=? AND phase='started'",
           ).run(work);
@@ -558,6 +578,8 @@ function bindTurn(
       anchor: Object.freeze(anchor),
       ...stagedBatch(db, anchor, current),
       attachBytes: receiptFileSender(db, anchor, current, file),
+      hasEngine: () =>
+        current() && !!db.prepare("SELECT 1 FROM pi_sessions WHERE work=?").get(work),
       registeredInput: () => (current() ? registeredInput(db, anchor) : undefined),
       current,
       attachEngine(instance: string, conversation: number) {
@@ -947,6 +969,72 @@ type FireContext = Pick<JournalContext, "db" | "isClosed" | "transaction"> & {
 };
 type Installation = Readonly<{ platform: string; installation: string }>;
 const matchesInstallation = `(? IS NULL OR (json_extract(r.original,'$.platform')=? AND json_extract(r.original,'$.installation')=?))`;
+function githubContinuations(context: FireContext) {
+  const { db, isClosed, transaction } = context;
+  return {
+    acceptGitHub(d: GitHubContinuation) {
+      if (isClosed()) return;
+      return transaction(() => {
+        const r = db
+          .prepare(
+            `SELECT r.original,t.settled,i.content FROM receipts r JOIN turns t ON r.work=t.work AND r.original=t.anchor JOIN inputs i ON i.work=r.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance WHERE r.work=?`,
+          )
+          .get(d.work);
+        const a = parseAnchor(r?.original);
+        if (
+          !a ||
+          !r ||
+          a.platform !== "slack" ||
+          a.installation !== d.installation ||
+          a.workId !== d.work ||
+          a.ownerUserId !== d.peer ||
+          a.privatePeerId !== d.peer ||
+          a.privateOfficeId !== d.office ||
+          a.replyThreadId !== d.thread ||
+          a.occurrenceId !== d.occurrence ||
+          a.fileInputOnly ||
+          typeof r.content !== "string"
+        )
+          return "unsafe" as const;
+        if (r.settled === null) return "waiting" as const;
+        const id = `github-resume:${d.version}`;
+        if (
+          db
+            .prepare("SELECT 1 FROM receipts WHERE occurrence=?")
+            .get(JSON.stringify([a.platform, a.installation, a.privateOfficeId, id]))
+        )
+          return "accepted" as const;
+        const superseded = db
+          .prepare(
+            `SELECT 1 FROM receipts prior JOIN receipts newer ON newer.route=prior.route AND newer.instance=prior.instance AND newer.rowid>prior.rowid WHERE prior.work=? AND NOT EXISTS(SELECT 1 FROM registered_origins WHERE child=newer.work) LIMIT 1`,
+          )
+          .get(d.work);
+        const input = JSON.parse(r.content);
+        const effects = db.prepare("SELECT digest,outcome FROM effects WHERE work=?").all(d.work);
+        const eligible = db.prepare("DELETE FROM github_waiting WHERE work=?").run(d.work).changes;
+        if (
+          !eligible ||
+          superseded ||
+          typeof input.text !== "string" ||
+          !input.text.trim() ||
+          input.attachments?.length !== 0 ||
+          effects.length !== 1 ||
+          effects[0]?.digest !== JSON.stringify(["request_github_login", {}]) ||
+          effects[0].outcome !== "acknowledged"
+        )
+          return "unsafe" as const;
+        const child = insertChild(
+          context,
+          a,
+          id,
+          `GitHub account confirmed. Continue only this original request. Check current state first; never repeat a completed or uncertain write. Original request:\n${input.text}`,
+        );
+        if (!child) return "accepted" as const;
+        return child;
+      });
+    },
+  };
+}
 function completedJobs({ db, isClosed, transaction, insert }: FireContext) {
   return {
     acceptCompletedJobs(source?: Installation) {
@@ -1340,6 +1428,7 @@ function journalOperations<H>({
     },
     facts,
     ...completedJobs(fireContext),
+    ...githubContinuations(fireContext),
     ...dueFires(fireContext),
     ...buttonClaims({ ...fireContext, readNativeClick }),
     ...noticeAdmissions({ db, transaction, isClosed }),

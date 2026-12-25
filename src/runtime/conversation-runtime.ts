@@ -76,7 +76,24 @@ import { SessionStore } from "../sessions/session-store.js";
 import type { SubmitSessionTurn } from "./types.js";
 type RunResult = Awaited<ReturnType<SubmitSessionTurn>>;
 
-function interruptedJobAnalysis(exitCode: number | undefined) {
+function bindReceiptEngine(
+  actual: ReceiptRun,
+  engine: Awaited<ReturnType<typeof SessionStore.engineRegistration>>,
+) {
+  const registered =
+    engine &&
+    (actual.recovered ? actual.engineMatches : actual.attachEngine)(
+      engine.instance,
+      engine.conversation,
+    );
+  if (!registered && actual.occurrence.startsWith("github-resume:"))
+    throw Error("GitHub continuation has no registered session");
+  return registered;
+}
+function interruptedFollowUp(actual: ReceiptRun) {
+  if (actual.occurrence.startsWith("github-resume:"))
+    return "GitHub is connected, but I could not verify the interrupted follow-up. Check the original request and any changes before retrying.";
+  const exitCode = actual.unboundJobExitCode();
   if (exitCode === undefined) return undefined;
   return `A background job exited with code ${exitCode}. I couldn't confirm delivery of the follow-up analysis. Check the original conversation and results before running it again.`;
 }
@@ -364,7 +381,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       if (actual.recovered) {
         const engine = await SessionStore.engineRegistration(storage, sessionKey, workId);
         if (!engine) {
-          response = interruptedJobAnalysis(actual.unboundJobExitCode());
+          response = interruptedFollowUp(actual);
           return;
         }
         if (!actual.engineMatches(engine.instance, engine.conversation)) return;
@@ -382,12 +399,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           sessionKey,
           actual.recovered ? workId : undefined,
         );
-        const registered =
-          engine &&
-          (actual.recovered ? actual.engineMatches : actual.attachEngine)(
-            engine.instance,
-            engine.conversation,
-          );
+        const registered = bindReceiptEngine(actual, engine);
         if (actual.recovered && !registered) return;
         const message: ConversationMessage = {
           ...admittedSurfaces(actual),
@@ -396,6 +408,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             registered && engine
               ? {
                   workId,
+                  otherTool: actual.otherTool,
                   instance: engine.instance,
                   resume: actual.recovered,
                   openOwnerMcp:

@@ -25,15 +25,55 @@ export function enrollmentCommandOf(text: string): EnrollmentCommand | undefined
   return first && !second ? { command: "enroll", family: first } : USAGE;
 }
 
+export function githubDecisionOf(source: NativeSource | undefined, actual: VerifiedInteraction) {
+  const facts = source?.evidence(actual),
+    delivery = source?.delivery(actual);
+  if (
+    !facts ||
+    !delivery ||
+    facts.origin !== "owner_action" ||
+    facts.office.platform !== "slack" ||
+    facts.kind !== "direct" ||
+    !facts.peer ||
+    facts.peer !== facts.user ||
+    !facts.click ||
+    facts.click.channel !== facts.office.conversationId
+  )
+    return;
+  const { actionId, message, value } = facts.click;
+  const decision =
+    actionId === "mikan.github.confirm"
+      ? "confirm"
+      : actionId === "mikan.github.cancel"
+        ? "cancel"
+        : undefined;
+  if (!decision || !message || !value || !facts.occurrence) return;
+  return Object.freeze({
+    decision,
+    version: value,
+    message,
+    installation: facts.installation,
+    user: facts.user,
+    office: facts.office.conversationId,
+    thread: delivery.thread,
+    occurrence: facts.occurrence,
+  });
+}
 export function divertEnrollmentCommands(
   source: NativeSource,
   route: (actual: VerifiedInteraction) => Promise<void>,
+  decide?: (actual: VerifiedInteraction) => Promise<string | undefined>,
 ): NativeSource {
   return {
     ...source,
     install(receive) {
       source.install(async (actual) => {
         const delivery = source.delivery(actual);
+        if (decide && delivery && githubDecisionOf(source, actual)) {
+          const response = await decide(actual);
+          if (response) await delivery.ephemeral?.(response);
+          return;
+        }
         if (!delivery || enrollmentCommandOf(delivery.text) === undefined) return receive(actual);
         return route(actual);
       });

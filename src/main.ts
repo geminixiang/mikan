@@ -79,7 +79,11 @@ import {
   platformIsActive,
   retiredEnvWarnings,
 } from "./env-manifest.js";
-import { divertEnrollmentCommands, enrollmentCommandOf } from "./adapters/enrollment-commands.js";
+import {
+  divertEnrollmentCommands,
+  enrollmentCommandOf,
+  githubDecisionOf,
+} from "./adapters/enrollment-commands.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
 import { REGISTRY_FILENAME, REGISTRY_MAX_BYTES } from "./office/registry-file.js";
 import { JOB_JOURNAL_FILENAME } from "./office/job-recovery.js";
@@ -742,6 +746,7 @@ async function startPersonalVault(): Promise<void> {
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
+      readGitHubDecision: (actual) => githubDecisionOf(nativeSourceOf(actual), actual),
     });
     personalVaultPoll = setInterval(() => {
       void personalVault
@@ -852,7 +857,12 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
           replyPlanners.set(JSON.stringify([platform, installation]), planFinalParts);
       }
       return install({
-        source: divertEnrollmentCommands(source, enrollment.route),
+        source: divertEnrollmentCommands(source, enrollment.route, async (actual) =>
+          personalVault?.githubDecision(actual),
+        ),
+        pendingGitHub: (installation) => personalVault?.pendingGitHub(installation) ?? [],
+        githubCurrent: (installation, user, office, version) =>
+          personalVault?.githubCurrent(installation, user, office, version),
         journal,
         attestDM: identity.attestDM,
         bindAdmission: identity.bindAdmission,

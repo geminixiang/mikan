@@ -140,6 +140,7 @@ export interface ReceiptRun {
   slackBlockKitStore(): SlackBlockKitScope;
   readonly owner: Person;
   readonly recovered: boolean;
+  otherTool?(): void;
   unboundJobExitCode: Work["unboundJobExitCode"];
   readonly fileInputOnly?: true;
   issueButton?(text: string, actionId: string): Promise<void>;
@@ -159,7 +160,24 @@ export interface ReceiptRun {
   forkPoint(): Readonly<{ parentInstance: string; entryId: string }> | undefined;
   current(): boolean;
 }
+export interface GitHubContinuation {
+  version: string;
+  installation: string;
+  peer: string;
+  office: string;
+  thread: string | null;
+  occurrence: string;
+  work: string;
+  done(outcome: "accepted" | "unsafe"): void;
+}
 export interface LiveReceiptOptions<H, C> {
+  pendingGitHub?(installation: string): GitHubContinuation[];
+  githubCurrent?(
+    installation: string,
+    user: string,
+    office: string,
+    version: string,
+  ): boolean | undefined;
   source: LiveSource<H>;
   journal: Journal;
   attestDM(actual: H): C;

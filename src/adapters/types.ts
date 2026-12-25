@@ -108,7 +108,12 @@ export interface NativeRecovery {
     thread: string | null,
     occurrence: string,
   ): Promise<
-    (PrivateReplyPresentation & { peer: string; reply: NativeDelivery["reply"] }) | undefined
+    | (PrivateReplyPresentation & {
+        peer: string;
+        reply: NativeDelivery["reply"];
+        confirmGitHub?(account: string, version: string, fallback: string): Promise<string>;
+      })
+    | undefined
   >;
 }
 export interface NativeSource {

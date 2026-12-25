@@ -1,4 +1,5 @@
 export interface NoticeDestination {
+  githubWork?: string;
   platform: string;
   installation: string;
   office: string;

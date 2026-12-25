@@ -256,6 +256,7 @@ function slackRecovery(
       const diagnosticThread = thread ?? (/^\d+\.\d+$/.test(incoming) ? incoming : null);
       return {
         peer,
+        confirmGitHub: githubConfirmationSender({ web, current, installation }, channel, thread),
         stream: thread ? stream?.(channel, thread, peer, installation) : undefined,
         signal: workSignal
           ? (kind: WorkSignal, active: () => boolean) =>
@@ -288,6 +289,61 @@ function slackRecovery(
 
 type Delivery = NativeDelivery;
 const githubLoginAction = "mikan.github.signin";
+const confirmAction = "mikan.github.confirm";
+const cancelAction = "mikan.github.cancel";
+function githubConfirmationSender(
+  { web, current, installation }: Pick<MessageListenerOptions, "web" | "installation" | "current">,
+  channel: string,
+  thread: string | null,
+) {
+  return async (account: string, version: string, fallback: string) => {
+    if (!current?.(installation)) throw Error("Slack installation retired");
+    const sent = await (web.postOnce ?? web.chat.postMessage.bind(web.chat))({
+      channel,
+      thread_ts: thread ?? undefined,
+      text: fallback,
+      unfurl_links: false,
+      unfurl_media: false,
+      blocks: [
+        {
+          type: "section",
+          text: {
+            type: "plain_text",
+            text: `Is ${account} your GitHub account? Confirm only if you signed in. Mikan will continue the original request if safe.`,
+          },
+        },
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              style: "primary",
+              text: { type: "plain_text", text: "Confirm and continue" },
+              action_id: confirmAction,
+              value: version,
+            },
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Cancel" },
+              action_id: cancelAction,
+              value: version,
+            },
+          ],
+        },
+      ],
+    });
+    if (
+      !current(installation) ||
+      !sent.ok ||
+      sent.channel !== channel ||
+      !sent.ts ||
+      (sent.message?.thread_ts ?? null) !== thread
+    )
+      throw Error("Unconfirmed GitHub account prompt");
+    return sent.ts;
+  };
+}
+
 function githubLoginSender(
   { web, installation, current }: Pick<MessageListenerOptions, "web" | "installation" | "current">,
   channel: string,
@@ -384,7 +440,9 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
       (a: unknown) =>
         isRecord(a) &&
         typeof a.action_id === "string" &&
-        a.action_id.startsWith(OWNER_BUTTON_PREFIX),
+        (a.action_id.startsWith(OWNER_BUTTON_PREFIX) ||
+          a.action_id === confirmAction ||
+          a.action_id === cancelAction),
     );
     if (!marked.length) return ordinary(args);
     await args.ack();
@@ -413,7 +471,19 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
         : typeof body.trigger_id === "string"
           ? body.trigger_id.trim()
           : "";
-    const button = nativeOwnerButton(`${a.action_id}:${a.value}`);
+    const github = a.action_id === confirmAction || a.action_id === cancelAction;
+    if (
+      github &&
+      (!/^[0-9a-f-]{36}$/.test(a.value) ||
+        !channel ||
+        typeof channel !== "string" ||
+        !channel.startsWith("D") ||
+        (body.message.thread_ts ?? null) !== thread)
+    )
+      return;
+    const button = github
+      ? { actionId: a.action_id, value: a.value }
+      : nativeOwnerButton(`${a.action_id}:${a.value}`);
     if (
       !occurrence ||
       !button ||

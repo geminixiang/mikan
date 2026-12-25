@@ -24,6 +24,7 @@ type Work = NonNullable<ReturnType<Journal["start"]>>;
 
 type RequestGitHubLogin = (work: object) => Promise<string>;
 interface ActiveReceipt {
+  current(): boolean;
   offerGitHubLogin?: (url: string) => Promise<void>;
   work: Work;
   journal: Journal;
@@ -109,6 +110,7 @@ async function verifyWorkInvocation(engine: PersonalInvocation, caller: object) 
   if (!proof || proof.workId !== receipt.work.anchor.workId) return;
   return () =>
     issued.get(caller) === receipt &&
+    receipt.current() &&
     engine.currentTask() === task &&
     engine.currentOccurrence() === proof.occurrence &&
     receipt.work.engineMatches(proof.instance, proof.conversation);
@@ -125,6 +127,17 @@ const privateToolDescriptions: Partial<Record<string, string>> = {
   stop_job: "Request a stop for this DM job. Acceptance does not confirm exit.",
 };
 
+async function registerOnce(
+  run: ReceiptRun,
+  task: number,
+  digest: string,
+  execute: () => Promise<string>,
+) {
+  if (run.claim(task, digest) !== "claimed") throw new Error("Prior registration not repeated");
+  const result = await execute();
+  if (!run.acknowledge(task, digest)) throw new Error("Registration outcome unknown");
+  return result;
+}
 interface WorkToolOptions {
   openJobs?: OpenJobs;
   requestLogin?: RequestGitHubLogin;
@@ -139,6 +152,7 @@ function registeredWorkTools(
   async function currentWork() {
     return (await verifyWorkInvocation(engine, run))?.() ? run : undefined;
   }
+  let login: Promise<string> | undefined;
   function tool(
     name: string,
     fields: readonly string[],
@@ -163,11 +177,9 @@ function registeredWorkTools(
           if (typeof value !== "string" || !value.trim()) throw new Error("Invalid argument");
           values[field] = value;
         }
-        const digest = JSON.stringify([name, values]);
-        if (run.claim(task, digest) !== "claimed")
-          throw new Error("Prior registration not repeated");
-        const text = await execute(values);
-        if (!run.acknowledge(task, digest)) throw new Error("Registration outcome unknown");
+        const dispatch = () =>
+          registerOnce(run, task, JSON.stringify([name, values]), () => execute(values));
+        const text = await (name === "request_github_login" ? (login ??= dispatch()) : dispatch());
         return { output: [{ type: "text", text }], details: undefined };
       },
     });
@@ -228,12 +240,18 @@ function registeredWorkTools(
 }
 export function admittedOwnerWork(journal: Journal, candidate: object) {
   const receipt = issued.get(candidate);
-  if (!receipt || receipt.journal !== journal || !receipt.work.current()) return;
+  if (!receipt || receipt.journal !== journal || !receipt.current()) return;
   const { anchor } = receipt.work;
   return {
     githubPrompt: receipt.offerGitHubLogin
       ? {
-          send: receipt.offerGitHubLogin,
+          send: async (url: string) => {
+            if (!receipt.current() || !receipt.offerGitHubLogin)
+              throw Error("Login request retired");
+            await receipt.offerGitHubLogin(url);
+            receipt.work.githubOffered();
+          },
+          work: anchor.workId,
           office: anchor.privateOfficeId,
           thread: anchor.replyThreadId,
           occurrence: anchor.occurrenceId,
@@ -244,7 +262,7 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
       installation: anchor.installation,
       user: anchor.ownerUserId,
     },
-    current: () => issued.get(candidate) === receipt && receipt.work.current(),
+    current: () => issued.get(candidate) === receipt && receipt.current(),
     onClose(close: () => Promise<void>) {
       receipt.cleanup.add(close);
       receipt.retired.addEventListener(
@@ -276,6 +294,7 @@ export function admittedWorkTools(
   };
 }
 interface AdmittedReceipt {
+  authorized?: () => boolean;
   offerGitHubLogin?: ActiveReceipt["offerGitHubLogin"];
   nativeOccurrence: string;
   outbox: ConnectedOutbox;
@@ -503,7 +522,8 @@ function privateComputerAdmission({
   native,
   owner,
   work,
-}: Pick<AdmittedReceipt, "native" | "owner" | "work">) {
+  authorized,
+}: Pick<AdmittedReceipt, "native" | "owner" | "work" | "authorized">) {
   return native && native.platform === owner.platform && native.installation === owner.installation
     ? Object.freeze({
         person: owner,
@@ -515,7 +535,8 @@ function privateComputerAdmission({
               work.anchor.replyThreadId,
               work.anchor.occurrenceId,
             )
-          )?.peer === owner.user,
+          )?.peer === owner.user &&
+          (authorized?.() ?? true),
       })
     : undefined;
 }
@@ -523,9 +544,9 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
   const { native, journal, work, owner, recovered, sendButton, input, consume } = receipt;
   return work.withOffice(async (scope) => {
     let projection: Projection | undefined;
-    const admission = privateComputerAdmission({ native, owner, work });
+    const admission = privateComputerAdmission(receipt);
     let consuming = true;
-    const current = () => consuming && work.current();
+    const current = () => consuming && work.current() && (receipt.authorized?.() ?? true);
     const { drain, ...liveOutput } = livePresentation(receipt, () => consuming);
     const retirement = new AbortController();
     const run: ReceiptRun = Object.freeze({
@@ -549,7 +570,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
       officeView: scope.officeView,
       workspaceProjection() {
         const handle = scope.workspaceProjection();
-        if (admission && issued.has(run) && work.current()) {
+        if (admission && issued.has(run) && current()) {
           projection = handle;
           computerAdmissions.set(handle, { journal, admission });
         }
@@ -565,7 +586,8 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
       workId: work.anchor.workId,
       sessionInstanceId: work.anchor.sessionInstanceId,
       sessionKey: work.sessionKey,
-      current: work.current,
+      current,
+      otherTool: receipt.offerGitHubLogin ? work.otherTool : undefined,
       forkPoint() {
         if (arguments.length || !consuming || !work.current()) return undefined;
         scope.officeView();
@@ -599,6 +621,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
     const cleanup = new Set<() => Promise<void>>();
     if (!work.anchor.fileInputOnly)
       issued.set(run, {
+        current,
         journal,
         work,
         cleanup,
@@ -643,6 +666,7 @@ async function finishExecution({
   let result: PrivateReply;
   try {
     result = await execute();
+    if (!work.hasUnconfirmedDispatch()) work.completedLoginTurn();
   } catch (error) {
     if (
       !(error instanceof InterruptedReceiptExecution) &&
@@ -844,6 +868,8 @@ function mountRegisteredWork<H, C>(
     consume,
     queue,
     installRegisteredTick,
+    pendingGitHub,
+    githubCurrent,
   }: LiveReceiptOptions<H, C>,
   outbox: ConnectedOutbox,
 ) {
@@ -852,7 +878,7 @@ function mountRegisteredWork<H, C>(
     native && recoveryFor ? journal.recover(native.platform, native.installation) : [];
   void outbox.retry();
   if (!native || !recoveryFor) return Promise.resolve();
-  const lookupRetries = new Set<Work>();
+  const lookupRetries = new Map<Work, boolean>();
   const order = deliveryOrder();
   const dispatch = (work: Work, recovered: boolean) => {
     return order.run(work.replyId, privateDeliveryRoute(work.anchor), async () => {
@@ -860,14 +886,17 @@ function mountRegisteredWork<H, C>(
       const outcome = await dispatchRegistered({
         work,
         recovered,
-        retryLookup: recovered && !!installRegisteredTick,
+        githubCurrent,
+        retryLookup:
+          (recovered || work.anchor.occurrenceId.startsWith("github-resume:")) &&
+          !!installRegisteredTick,
         native,
         restore: () => causeOwner(recoveryFor(work.record).restoreCause()),
         journal,
         consume,
         outbox,
       });
-      if (outcome === "lookup-failed" && work.current()) lookupRetries.add(work);
+      if (outcome === "lookup-failed" && work.current()) lookupRetries.set(work, recovered);
     });
   };
   function enqueue(work: Work, recovered: boolean) {
@@ -880,9 +909,17 @@ function mountRegisteredWork<H, C>(
   }
   for (const work of claimed) enqueue(work, true);
   installRegisteredTick?.(() => {
-    for (const work of lookupRetries) {
+    for (const [work, recovered] of lookupRetries) {
       lookupRetries.delete(work);
-      if (work.current()) enqueue(work, true);
+      if (work.current()) enqueue(work, recovered);
+    }
+    if (native.platform === "slack" && pendingGitHub && githubCurrent) {
+      for (const d of pendingGitHub(native.installation)) {
+        const accepted = journal.acceptGitHub(d);
+        if (!accepted || accepted === "waiting") continue;
+        d.done(accepted === "unsafe" ? "unsafe" : "accepted");
+        if (typeof accepted === "object") enqueue(accepted, false);
+      }
     }
     for (const job of journal.acceptCompletedJobs(native)) enqueue(job, false);
     for (const fire of journal.acceptDueFires(native))
@@ -900,6 +937,7 @@ interface RegisteredDispatch extends Pick<
   "work" | "recovered" | "journal" | "consume"
 > {
   native: NonNullable<LiveReceiptOptions<unknown, unknown>["source"]["recovery"]>;
+  githubCurrent?: LiveReceiptOptions<unknown, unknown>["githubCurrent"];
   retryLookup: boolean;
   restore(): Person | undefined;
   outbox: ConnectedOutbox;
@@ -908,6 +946,7 @@ async function dispatchRegistered({
   work,
   recovered,
   retryLookup,
+  githubCurrent,
   native,
   restore,
   journal,
@@ -915,6 +954,15 @@ async function dispatchRegistered({
   outbox,
 }: RegisteredDispatch) {
   const { anchor } = work;
+  const github = anchor.occurrenceId.startsWith("github-resume:");
+  const authorized = () =>
+    !github ||
+    githubCurrent?.(
+      anchor.installation,
+      anchor.ownerUserId,
+      anchor.privateOfficeId,
+      anchor.occurrenceId.slice("github-resume:".length),
+    );
   const registered = work.registeredInput();
   if (!recovered && !registered) throw new Error("Missing registered child input");
   const owner = restore();
@@ -944,10 +992,13 @@ async function dispatchRegistered({
     if (retryLookup) return "lookup-failed";
     throw error;
   }
-  if (!work.current() || !bound || bound.peer !== anchor.privatePeerId) {
+  const permission = authorized();
+  if (permission === undefined && retryLookup) return "lookup-failed";
+  if (!work.current() || !permission || !bound || bound.peer !== anchor.privatePeerId) {
     if (work.settle(unconfirmed) && unconfirmed) await outbox.send(work.replyId);
     return;
   }
+  if (github && registered && recovered && !work.hasEngine()) recovered = false;
   return finishExecution({
     work,
     execute: () =>
@@ -959,6 +1010,7 @@ async function dispatchRegistered({
         work,
         owner,
         recovered,
+        authorized: () => authorized() === true,
         input: { text: recovered ? "" : registered!.text, attachments: [] },
         consume,
       }),

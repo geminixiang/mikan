@@ -62,6 +62,7 @@ async function fixture(
   at?: { stateDir: string; signingKey: Uint8Array; accounts?: Map<string, FixtureAccount> },
   family = "sentry",
   question?: string,
+  mode?: "interactive",
 ) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const {
@@ -231,11 +232,12 @@ async function fixture(
   const receipt = await privateReceiptFixture(
     at ? mkdtempSync(join(stateDir, "receipt-")) : stateDir,
     question,
+    mode ? { office: "DM-one" } : undefined,
   );
   const person = { platform: "slack", installation: "acme", user: "one" };
   const actual = {};
   const work = receipt.actual;
-  let office = "dm-one";
+  let office = mode ? "DM-one" : "dm-one";
   let kind = "direct";
   let origin = "own_message";
   let command = "enroll";
@@ -264,6 +266,7 @@ async function fixture(
   let ownerAdmission = (candidate: object) => admittedOwnerWork(receipt.journal, candidate);
   const k = await mountPersonalVault({
     ownerAdmission: (candidate) => ownerAdmission?.(candidate),
+    readGitHubDecision: receipt.github.read,
     issuerIdentity: "fixture-issuer",
     computerAdmission: (projection) =>
       projection === actual
@@ -271,19 +274,23 @@ async function fixture(
         : undefined,
     issueLinkToken: issueTestLink,
     ...config,
-    connectNotices: enrollmentNoticeDelivery([
-      {
-        platform: "slack",
-        installation: "acme",
-        locate: async (dm) => ({
-          peer: dm.slice(3),
-          reply: async (text) => {
-            notices.push(text);
-            confirmation = text.match(/confirm (?:sentry|github) ([0-9a-f-]{36})/)?.[1];
-          },
-        }),
-      },
-    ]),
+    connectNotices: enrollmentNoticeDelivery(
+      mode
+        ? [receipt.github.recovery]
+        : [
+            {
+              platform: "slack",
+              installation: "acme",
+              locate: async (dm) => ({
+                peer: dm.slice(3),
+                reply: async (text) => {
+                  notices.push(text);
+                  confirmation = text.match(/confirm (?:sentry|github) ([0-9a-f-]{36})/)?.[1];
+                },
+              }),
+            },
+          ],
+    ),
     pageOrigin: "https://mikan.example.com",
     clock: () => now,
     signingKey: at?.signingKey ?? Buffer.alloc(32, 7),
@@ -298,6 +305,7 @@ async function fixture(
     },
     readReceipt: (handle) => native.readReceipt(handle) ?? readReceipt(handle),
   });
+  receipt.github.connect(k);
   let closed = false;
   const close = async () => {
     if (closed) return;
@@ -312,6 +320,9 @@ async function fixture(
   };
   return {
     close,
+    github: receipt.github,
+    vault: k,
+    pendingGitHub: k.pendingGitHub,
     openMcp: (candidate: object = work) => k.openOwnerMcp(candidate),
     anotherOwner: () => receipt.another("two"),
     async registeredJob() {
@@ -337,8 +348,8 @@ async function fixture(
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
     prompts: receipt.prompts,
-    disable: (mode: "provider" | "client") => {
-      disabled = mode;
+    disable: (setting: "provider" | "client") => {
+      disabled = setting;
     },
     requestLogin: (candidate: object = work) => k.requestGitHubLogin(candidate),
     loginTool: () => {
@@ -1037,8 +1048,15 @@ test("vault close revokes owner MCP while a displaced computer is still retiring
   }
 });
 
-async function githubPrompt() {
-  const f = await fixture(undefined, undefined, undefined, "github");
+async function githubPrompt(mode?: "interactive") {
+  const f = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    "github",
+    "List my review requests",
+    mode,
+  );
   const tool = f.loginTool();
   await expect(runTestTool(tool, { url: "https://wrong.example" })).rejects.toThrow(
     "Invalid arguments",
@@ -1048,7 +1066,7 @@ async function githubPrompt() {
   expect(f.starts()).toBe(0);
   expect(f.prompts).toMatchObject([
     {
-      channel: "dm-one",
+      channel: mode ? "DM-one" : "dm-one",
       unfurl_links: false,
       unfurl_media: false,
       blocks: [
@@ -1189,5 +1207,243 @@ test.each(["provider", "client"] as const)(
     f.disable(mode);
     expect((await submit()).status).toBe(503);
     expect(f.starts()).toBe(0);
+  },
+);
+
+async function approvalFixture() {
+  const { f, submit } = await githubPrompt("interactive");
+  expect((await submit()).status).toBe(303);
+  f.advance(2000);
+  await f.poll();
+  expect(f.prompts).toHaveLength(2);
+  const confirm = f.messages.at(-1)?.text?.match(/confirm github ([0-9a-f-]{36})/)?.[1];
+  if (!confirm) throw Error("missing confirmation");
+  expect(f.prompts[1]).toMatchObject({
+    channel: "DM-one",
+    blocks: [
+      { text: { text: expect.stringContaining("alice") } },
+      {
+        elements: [
+          { action_id: "mikan.github.confirm", value: confirm },
+          { action_id: "mikan.github.cancel", value: confirm },
+        ],
+      },
+    ],
+  });
+  let sequence = 0;
+  const click = (
+    decision = "confirm",
+    options: {
+      channel?: string;
+      user?: string;
+      message?: string;
+      team?: string;
+      thread?: string;
+      value?: string;
+    } = {},
+    receiver = f.github,
+  ) => {
+    const channel = options.channel ?? "DM-one",
+      ts = options.message ?? "500.000002";
+    return receiver.click({
+      type: "block_actions",
+      team: { id: options.team ?? "acme" },
+      channel: { id: channel },
+      user: { id: options.user ?? "one" },
+      container: { channel_id: channel, message_ts: ts, thread_ts: options.thread },
+      message: { ts, thread_ts: options.thread },
+      actions: [
+        {
+          type: "button",
+          action_id: `mikan.github.${decision}`,
+          value: options.value ?? confirm,
+          action_ts: `600.${++sequence}`,
+        },
+      ],
+    });
+  };
+  return { f, click };
+}
+test("GitHub approval waits for the original turn, then starts one child even with concurrent clicks and ticks", async () => {
+  const { f, click } = await approvalFixture();
+  await Promise.all([click(), click()]);
+  expect(f.pendingGitHub("acme")).toHaveLength(1);
+  f.github.tick();
+  await f.github.drain();
+  expect(f.github.resumed).toEqual([]);
+  await f.closeWork("waiting for sign-in");
+  f.github.tick();
+  f.github.tick();
+  await f.github.drain();
+  expect(f.github.resumed).toEqual([expect.stringContaining("List my review requests")]);
+  expect(f.pendingGitHub("acme")).toHaveLength(0);
+  await click("cancel");
+  expect((await f.computer()?.grant())?.current()).toBe(true);
+});
+
+test("GitHub approval rejects forwarded buttons before accepting the original owner", async () => {
+  const { f, click } = await approvalFixture();
+  for (const wrong of [
+    { channel: "DM-two", user: "two" },
+    { user: "two" },
+    { channel: "C1" },
+    { thread: "100.123456" },
+    { message: "500.000001" },
+    { team: "other" },
+    { value: "0".repeat(36) },
+  ]) {
+    await click("confirm", wrong);
+    await click("cancel", wrong);
+    expect(f.pendingGitHub("acme")).toHaveLength(0);
+    expect(await f.computer()?.grant()).toBeUndefined();
+  }
+  await click();
+  expect(f.pendingGitHub("acme")).toHaveLength(1);
+});
+test.each(["cancel", "expiry", "forget", "substitution", "replaced"])(
+  "GitHub approval rejects %s without continuing",
+  async (mode) => {
+    const { f, click } = await approvalFixture();
+    if (mode === "cancel") await click("cancel");
+    if (mode === "expiry") f.advance(600001);
+    if (mode === "forget") await f.forget();
+    if (mode === "substitution") [...f.accounts.values()][0]!.providerAccountId = "somebody-else";
+    if (mode === "replaced") await f.requestEnrollment();
+    await f.closeWork("waiting");
+    await click();
+    expect(await f.computer()?.grant()).toBeUndefined();
+    f.github.tick();
+    await f.github.drain();
+    expect(f.github.resumed).toHaveLength(0);
+    expect(f.pendingGitHub("acme")).toHaveLength(0);
+  },
+);
+test.each(["prior tool", "uncertain effect", "disconnected before dispatch"])(
+  "GitHub approval will not replay work after %s",
+  async (mode) => {
+    const { f, click } = await approvalFixture();
+    if (mode === "prior tool") f.work.otherTool!();
+    if (mode === "uncertain effect") expect(f.work.claim(12, "uncertain")).toBe("claimed");
+    await f.closeWork("waiting");
+    await click();
+    expect(f.pendingGitHub("acme")).toHaveLength(1);
+    f.github.tick();
+    if (mode === "disconnected before dispatch") await f.forget();
+    await f.github.drain();
+    expect(f.github.resumed).toEqual([]);
+    if (mode !== "disconnected before dispatch")
+      await vi.waitFor(() => expect(f.messages.at(-1)?.text).toContain("did not repeat"));
+  },
+);
+
+async function reopenGithub(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.close();
+  return fixture(
+    undefined,
+    undefined,
+    { stateDir: f.stateDir, signingKey: Buffer.alloc(32, 7), accounts: f.accounts },
+    "github",
+    "other message",
+    "interactive",
+  );
+}
+test.each(["before click", "before handoff", "before dispatch", "after completion"])(
+  "GitHub approval survives restart %s without duplicating work",
+  async (stage) => {
+    const { f, click } = await approvalFixture();
+    await f.closeWork("Waiting for GitHub");
+    if (stage !== "before click") await click();
+    if (stage === "before dispatch" || stage === "after completion") f.github.tick();
+    if (stage === "after completion") await f.github.drain();
+    const next = await reopenGithub(f);
+    await click("confirm", {}, next.github);
+    const resumed = await f.github.reopen(next.vault);
+    expect([...f.github.resumed, ...resumed]).toEqual([
+      expect.stringContaining("List my review requests"),
+    ]);
+    expect(next.pendingGitHub("acme")).toHaveLength(0);
+    expect(await f.github.reopen(next.vault)).toEqual([]);
+  },
+);
+test("GitHub approval never reposts a card after a lost acknowledgement; typed fallback resumes once", async () => {
+  const { f, submit } = await githubPrompt("interactive");
+  await submit();
+  f.github.loseConfirmation();
+  f.advance(2000);
+  await f.poll();
+  expect(f.prompts).toHaveLength(2);
+  await f.closeWork("waiting");
+  const next = await reopenGithub(f);
+  expect(next.prompts).toHaveLength(0);
+  const version = next.messages.at(-1)?.text?.match(/confirm github ([0-9a-f-]{36})/)?.[1];
+  expect(version).toBeDefined();
+  await next.confirm(version);
+  expect(await f.github.reopen(next.vault)).toEqual([
+    expect.stringContaining("List my review requests"),
+  ]);
+});
+
+test("GitHub approval does not resume an older request after the owner sent another message", async () => {
+  const { f, click } = await approvalFixture();
+  await f.closeWork("waiting");
+  await f.github.another();
+  await click();
+  f.github.tick();
+  await f.github.drain();
+  expect(f.github.resumed).toEqual([]);
+  await vi.waitFor(() =>
+    expect(f.messages.some((m) => m.text?.includes("did not repeat"))).toBe(true),
+  );
+});
+
+test("GitHub approval cannot race a cancellation during account revalidation", async () => {
+  const { f, click } = await approvalFixture();
+  const hold = f.holdIssuer(`/v1/connections/by-id/${[...f.accounts.keys()][0]}`);
+  const pending = click();
+  try {
+    await hold.entered;
+    await click("cancel");
+  } finally {
+    hold.release();
+  }
+  await pending;
+  expect(f.accounts.size).toBe(1);
+  expect(await f.openMcp()).toBeUndefined();
+  expect(f.pendingGitHub("acme")).toEqual([]);
+  expect(await f.computer()?.grant()).toBeUndefined();
+});
+test("GitHub approval refuses altered durable continuation destinations", async () => {
+  const { f, click } = await approvalFixture();
+  await f.closeWork("waiting");
+  await click();
+  const db = new DatabaseSync(join(f.stateDir, "personal-vault.sqlite"));
+  try {
+    expect(
+      db.prepare("UPDATE github_resumes SET body=json_set(body,'$.office','DM-two')").run().changes,
+    ).toBe(1);
+  } finally {
+    db.close();
+  }
+  expect(f.pendingGitHub("acme")).toEqual([]);
+  f.github.tick();
+  await f.github.drain();
+  expect(f.github.resumed).toEqual([]);
+});
+
+test.each(["before attachment", "after attachment"] as const)(
+  "GitHub approval interruption %s only re-submits input before Pi owns the work",
+  async (stage) => {
+    const { f, click } = await approvalFixture();
+    await f.closeWork("waiting");
+    await click();
+    f.github.interrupt(stage);
+    f.github.tick();
+    await expect(f.github.drain()).rejects.toThrow();
+    const next = await reopenGithub(f);
+    const input = await f.github.reopen(next.vault);
+    expect(input).toEqual([
+      stage === "before attachment" ? expect.stringContaining("List my review requests") : "",
+    ]);
+    expect(await f.github.reopen(next.vault)).toEqual([]);
   },
 );

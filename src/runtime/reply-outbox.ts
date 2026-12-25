@@ -32,6 +32,7 @@ interface DestinationLookup extends FileTransport {
   ): Promise<
     | {
         peer: string;
+        confirmGitHub?(account: string, version: string, fallback: string): Promise<string>;
         reply: Reply;
         stream?: Pick<PrivateStream, "stop">;
         editPreview?: (
@@ -64,7 +65,20 @@ export function enqueueReply(db: DatabaseSync, id: string, target: OutboundReply
   );
 }
 interface NoticePort {
-  next(): { id: string; text: string; destination: OutboundReply; current(): boolean } | undefined;
+  next():
+    | {
+        id: string;
+        text: string;
+        destination: OutboundReply;
+        current(): boolean;
+        github?: {
+          account: string;
+          version: string;
+          claim(): boolean;
+          posted(message: string): void;
+        };
+      }
+    | undefined;
   ack(id: string): void;
 }
 async function originalReply(
@@ -86,6 +100,13 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
     let timer: NodeJS.Timeout | undefined,
       closed = false,
       busy = false;
+    function ifStillCurrent(
+      notice: { current(): boolean },
+      posted: (message: string) => void,
+      message: string,
+    ) {
+      if (!closed && notice.current()) posted(message);
+    }
     function retryLater() {
       if (closed || timer) return;
       timer = setTimeout(() => {
@@ -105,18 +126,22 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
           const { platform, installation, office, thread, occurrence, peer } = notice.destination;
           try {
             const native = route(platform, installation);
-            const reply = native && (await originalReply(native, office, thread, occurrence, peer));
+            const target = native && (await native.locate(office, thread, occurrence));
             if (closed) return;
             if (!notice.current()) {
               port.ack(notice.id);
               continue;
             }
-            if (!reply) {
+            if (!target || target.peer !== peer || native?.retired?.()) {
               retryLater();
               continue;
             }
             if (closed) return;
-            await reply(notice.text);
+            if (notice.github && target.confirmGitHub && notice.github.claim()) {
+              const { account, version, posted } = notice.github;
+              const message = await target.confirmGitHub(account, version, notice.text);
+              ifStillCurrent(notice, posted, message);
+            } else await target.reply(notice.text);
             if (!closed) port.ack(notice.id);
           } catch {
             retryLater();

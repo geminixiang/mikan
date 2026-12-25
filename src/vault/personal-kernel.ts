@@ -1,3 +1,4 @@
+import type { VerifiedInteraction } from "../identity/types.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
 import { bindOwnerMcp, prepareOpenConnector } from "./connector-binding/transport.js";
@@ -24,6 +25,7 @@ import { openConnectionIntents } from "./connection-intents.js";
 import { enrollmentNotices } from "./enrollment-notices.js";
 import type { NoticeDestination } from "./types.js";
 import { consentJournal } from "./consent-journal.js";
+import { githubContinuations } from "./github-continuations.js";
 import { ownerScopes } from "./owner-scopes.js";
 import { privateDatabase, withImmediateTransaction } from "./private-database.js";
 
@@ -38,6 +40,7 @@ interface Scope {
   peer: string;
 }
 interface Receipt extends Scope {
+  githubWork?: string;
   thread: string | null;
   kind: string;
   origin: string;
@@ -57,6 +60,7 @@ interface Options extends ParametersOfJournal {
     | {
         person: Owner;
         githubPrompt?: {
+          work: string;
           office: string;
           thread: string | null;
           occurrence: string;
@@ -79,6 +83,18 @@ interface Options extends ParametersOfJournal {
   };
   installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
   readReceipt(actual: object): Receipt | undefined;
+  readGitHubDecision?(actual: VerifiedInteraction):
+    | {
+        installation: string;
+        user: string;
+        office: string;
+        thread: string | null;
+        occurrence: string;
+        message: string;
+        version: string;
+        decision: "confirm" | "cancel";
+      }
+    | undefined;
 }
 type ParametersOfJournal = Parameters<typeof openConnectionIntents>[0];
 function officeKey(scope: Scope | undefined) {
@@ -147,7 +163,15 @@ function grantStore(options: Options) {
     if (a.length === b.length && timingSafeEqual(a, b)) return { version: r.version, body: r.body };
     return undefined;
   }
+  const github = githubContinuations({
+    db,
+    marker,
+    row,
+    clock: options.clock,
+    current: () => !closed && current(),
+  });
   return {
+    github,
     consents: consentJournal(db, marker),
     db,
     scopes,
@@ -164,6 +188,7 @@ function grantStore(options: Options) {
           row(g.scope, g.family, phase)?.version === version
         );
       },
+      github.approval,
     ),
     current: () => !closed && current(),
     close() {
@@ -258,7 +283,12 @@ async function requestOwnerConfirmation(
       db.exec("ROLLBACK");
       return false;
     }
-    kernel.store.notices.enqueue(randomUUID(), target.destination, message);
+    const interactive = target.destination.githubWork && family.family === "github" && identity;
+    kernel.store.notices.enqueue(
+      interactive ? `github:${version}` : randomUUID(),
+      target.destination,
+      interactive ? `${message} Confirming will continue the original request if safe.` : message,
+    );
     kernel.store.consents.forget(version);
     return true;
   });
@@ -266,6 +296,56 @@ async function requestOwnerConfirmation(
   kernel.notices.delete(version);
   await kernel.outbox.retry();
   return !kernel.signal.aborted;
+}
+async function githubDecision(kernel: Kernel, actual: VerifiedInteraction) {
+  const d = kernel.options.readGitHubDecision?.(actual);
+  const unavailable =
+    "This GitHub confirmation is no longer available. Check the latest message in this DM.";
+  if (!d || !enrollmentCurrent(kernel)) return unavailable;
+  const person = { platform: "slack", installation: d.installation, user: d.user };
+  const owner = { person, office: d.office, peer: d.user };
+  const scope = officeKey(owner);
+  if (!scope) return unavailable;
+  const { store } = kernel;
+  const prior = store.row(scope, "github", "confirmation");
+  if (!prior || prior.version !== d.version) return unavailable;
+  const { destination, until, message, identity } = JSON.parse(prior.body);
+  if (
+    !identity ||
+    !message ||
+    message !== d.message ||
+    !destination.githubWork ||
+    destination.thread !== d.thread ||
+    destination.office !== d.office ||
+    destination.peer !== d.user ||
+    destination.installation !== d.installation ||
+    kernel.options.clock() >= until
+  )
+    return unavailable;
+  if (d.decision === "cancel") {
+    const removed = store.db
+      .prepare("DELETE FROM families WHERE version=? AND phase='confirmation'")
+      .run(d.version);
+    return removed.changes
+      ? "Cancelled. GitHub was not activated and the request will not continue."
+      : unavailable;
+  }
+  if (d.decision !== "confirm") return unavailable;
+  return confirmAccount(
+    kernel,
+    scope,
+    { family: "github", service: "github" },
+    {
+      ...owner,
+      kind: "direct",
+      origin: "owner_action",
+      occurrence: d.occurrence,
+      thread: d.thread,
+      command: "confirm",
+      family: "github",
+      confirmation: d.version,
+    },
+  );
 }
 async function confirmAccount(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
   const { store } = kernel;
@@ -316,6 +396,8 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
       store.db.exec("ROLLBACK");
       return false;
     }
+    if (destination.githubWork && identity && family.family === "github")
+      store.github.stage(scope, prior.version, destination);
     store.notices.enqueue(
       `ready:${prior.version}`,
       destination,
@@ -449,6 +531,7 @@ async function requestGitHubLogin(kernel: Kernel, work: object) {
     return "A GitHub login is already in progress. Finish it in this DM, or use /pi-login github to start over.";
   const page = githubOffer(kernel, scope, {
     ...owner,
+    githubWork: prompt.work,
     thread,
     occurrence,
     kind: "direct",
@@ -585,6 +668,7 @@ async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, 
     office: receipt.office,
     peer: receipt.peer,
     thread: receipt.thread,
+    githubWork: receipt.githubWork,
     occurrence: receipt.occurrence,
   });
 }
@@ -873,6 +957,21 @@ export async function mountPersonalVault(options: Options) {
   }
   mountReceipts(kernel);
   return Object.freeze({
+    githubDecision: (actual: VerifiedInteraction) => githubDecision(kernel, actual),
+    pendingGitHub: (installation: string) =>
+      kernel.store.github.pending(
+        installation,
+        (version, d) => {
+          kernel.store.notices.enqueue(
+            `unsafe:${version}`,
+            d,
+            "GitHub is connected. I did not repeat the original request because the conversation changed or I could not rule out prior work. Check what happened before asking me to continue.",
+          );
+        },
+        () => void kernel.outbox.retry(),
+      ),
+    githubCurrent: (installation: string, user: string, office: string, version: string) =>
+      kernel.store.github.valid(JSON.stringify(["slack", installation, user, office]), version),
     requestGitHubLogin: (work: object) => requestGitHubLogin(kernel, work),
     openOwnerMcp: mountOwnerMcp(kernel),
     githubOwnerFor: computers.ownerFor,
