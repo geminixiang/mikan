@@ -1625,6 +1625,47 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     return { web, socket, conversations };
   }
 
+  test("a refused private login hint never falls back to the channel or affects a second speaker", async () => {
+    const handler = makeHandler();
+    const { web, socket } = await startTeam(handler);
+    vi.mocked(web.chat.postEphemeral).mockImplementation(async ({ user }) => ({
+      ok: user === "U103",
+    }));
+    const start = Math.floor(Date.now() / 1000) + 1;
+    const thread_ts = `${start}.000001`;
+    const send = async (user: string, ts: string) => {
+      const ack = makeAck();
+      await socket.deliver("message", {
+        event: {
+          type: "message",
+          channel: "C103",
+          channel_type: "group",
+          user,
+          thread_ts,
+          ts,
+          text: "<@B123> /login github",
+        },
+        ack,
+      });
+      expect(ack).toHaveBeenCalledOnce();
+    };
+    await send("U102", `${start + 1}.000001`);
+    await send("U103", `${start + 2}.000001`);
+    expect(web.chat.postEphemeral).toHaveBeenCalledTimes(2);
+    for (const user of ["U102", "U103"])
+      expect(web.chat.postEphemeral).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "C103",
+          user,
+          thread_ts,
+          text: "Run /pi-login in your DM with me.",
+        }),
+      );
+    expect(web.chat.postMessage).not.toHaveBeenCalled();
+    expect(web.conversations.open).not.toHaveBeenCalled();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+
   test("overlapping Slack groups keep simultaneous root and thread replies in their own conversations", async () => {
     const gates = new Map<string, ReturnType<typeof deferred<void>>>();
     const handler = makeHandler();

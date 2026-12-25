@@ -1,13 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { test, expect, vi } from "vitest";
+import { test, expect, vi, onTestFinished } from "vitest";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { receiptProbe } from "./native-receipt-probe.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
-test("Slack owner action uses the confirmed message and never falls through to public action logging", async ({
-  onTestFinished,
-}) => {
+
+async function pendingProposal() {
   const root = mkdtempSync(join(tmpdir(), "mikan-owner-"));
   onTestFinished(() => rmSync(root, { force: true, recursive: true }));
   const probe = receiptProbe(root, true),
@@ -26,13 +25,17 @@ test("Slack owner action uses the confirmed message and never falls through to p
       conversations: {
         info: async ({ channel }: { channel: string }) => ({
           ok: true,
-          channel: { id: channel, is_im: true, user: "owner" },
+          channel: {
+            id: channel,
+            is_im: channel.startsWith("D"),
+            user: channel === "D2" ? "other" : "owner",
+          },
         }),
       },
       users: {
-        info: async () => ({
+        info: async ({ user }: { user: string }) => ({
           ok: true,
-          user: { id: "owner", team_id: "acme", is_bot: false, is_app_user: false },
+          user: { id: user, team_id: "acme", is_bot: false, is_app_user: false },
         }),
       },
       chat: { postMessage: post, postEphemeral: ephemeral },
@@ -65,6 +68,41 @@ test("Slack owner action uses the confirmed message and never falls through to p
     actions: [{ ...button, action_ts: "301.000001" }],
   };
   const click = listeners.get("block_actions")!;
+  return { ack, button, click, ephemeral, ordinaryAction, post, probe, tap };
+}
+
+test("a forwarded proposal cannot be approved in a second verified DM, channel or workspace", async () => {
+  const { ack, click, ephemeral, ordinaryAction, post, probe, tap } = await pendingProposal();
+  for (const [channel, user] of [
+    ["D2", "other"],
+    ["C1", "owner"],
+  ] as const) {
+    const forwardedAck = vi.fn(async () => {});
+    await click({
+      ack: forwardedAck,
+      body: {
+        ...tap,
+        user: { id: user },
+        channel: { id: channel },
+        container: { ...tap.container, channel_id: channel },
+      },
+    });
+    expect(forwardedAck).toHaveBeenCalledOnce();
+    expect(probe.commits).toHaveLength(0);
+  }
+  await click({ ack, body: { ...tap, team: { id: "another-workspace" } } });
+  expect(post).toHaveBeenCalledOnce();
+  expect(probe.commits).toHaveLength(0);
+  expect(ephemeral).not.toHaveBeenCalled();
+  expect(ordinaryAction).not.toHaveBeenCalled();
+  await click({ ack, body: tap });
+  expect(probe.commits).toHaveLength(1);
+  await probe.commits.shift()!();
+  expect(probe.runs).toEqual(["issue", "approve"]);
+});
+
+test("Slack owner action uses the confirmed message and never falls through to public action logging", async () => {
+  const { ack, button, click, ephemeral, ordinaryAction, probe, tap } = await pendingProposal();
   await click({ ack, body: { ...tap, user: { id: "other" } } });
   await click({
     ack,
