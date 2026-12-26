@@ -1,3 +1,5 @@
+import { MIMEType } from "node:util";
+import { createParser } from "eventsource-parser";
 import { githubGitRoute, gitRename } from "../../github-smart-http.js";
 import type { TeamGitHubRead } from "./types.js";
 import { teamAction } from "./team-github.js";
@@ -222,6 +224,26 @@ async function boundedBytes(response: Response, limit: number, signal?: AbortSig
 async function boundedReply(response: Response) {
   return (await boundedBytes(response, MAX_REPLY_BYTES)).toString();
 }
+function mediaType(value: string | null | undefined) {
+  if (!value) return;
+  try {
+    return new MIMEType(value);
+  } catch {
+    return;
+  }
+}
+function singleEvent(text: string) {
+  let payload: string | undefined;
+  const parser = createParser({
+    onEvent({ data }) {
+      if (payload !== undefined) throw Error("Multiple OpenConnector events");
+      payload = data;
+    },
+  });
+  parser.feed(text + "\n\n");
+  if (payload === undefined) throw Error("Missing OpenConnector event");
+  return payload;
+}
 async function json(
   response: Response,
   operation: string,
@@ -235,14 +257,8 @@ async function json(
   }
   try {
     const text = (await boundedBytes(response, limit, signal)).toString();
-    if (!response.headers.get("content-type")?.startsWith("text/event-stream")) return parse(text);
-    const frames = text.split(/\r?\n\r?\n/);
-    const data = frames.flatMap((frame) => {
-      const lines = frame.split(/\r?\n/).filter((line) => line.startsWith("data:"));
-      return lines.length ? [lines.map((line) => line.slice(5).replace(/^ /, "")).join("\n")] : [];
-    });
-    if (data.length !== 1) throw new Error();
-    return parse(data[0]!);
+    const sse = mediaType(response.headers.get("content-type"))?.essence === "text/event-stream";
+    return parse(sse ? singleEvent(text) : text);
   } catch {
     throw new Error(`OpenConnector ${operation} failed`);
   }
@@ -430,7 +446,7 @@ function ownerPost(endpoint: Endpoint, token: string) {
     }
     const bytes = await boundedBytes(response, MAX_REPLY_BYTES, signal);
     if (!endpoint.safeOwnerReply(bytes, token)) throw Error("Unsafe issuer reply");
-    const sse = response.headers.get("content-type")?.startsWith("text/event-stream");
+    const sse = mediaType(response.headers.get("content-type"))?.essence === "text/event-stream";
     return new Response(bytes.byteLength ? new Uint8Array(bytes) : null, {
       status: response.status,
       headers: { "content-type": sse ? "text/event-stream" : "application/json" },
@@ -907,7 +923,7 @@ async function githubRequest(
   if (!response.ok) {
     if (
       response.status < 400 ||
-      !response.headers.get("content-type")?.includes("application/json")
+      mediaType(response.headers.get("content-type"))?.essence !== "application/json"
     ) {
       await response.body?.cancel();
       return { status: response.status, body: Buffer.alloc(0) };
@@ -936,10 +952,11 @@ async function githubRequest(
     throw Error("Invalid GitHub reply");
   const { data, status, bodyEncoding } = result.data;
   const kept = replyHeaders(result.data.headers);
+  const subtype = mediaType(kept["content-type"])?.subtype;
   const reply =
     typeof data === "string" && bodyEncoding === "base64"
       ? Buffer.from(data, "base64")
-      : typeof data === "string" && !/[/+]json\b/i.test(kept["content-type"] ?? "")
+      : typeof data === "string" && subtype !== "json" && !subtype?.endsWith("+json")
         ? Buffer.from(data)
         : Buffer.from(data === null ? "" : (JSON.stringify(data) ?? ""));
   return { status, body: reply, headers: kept };
