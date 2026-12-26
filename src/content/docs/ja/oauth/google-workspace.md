@@ -2,8 +2,6 @@
 title: Google Workspace
 ---
 
-DM で OpenConnector に個人アカウントを連携します。`/login` で使えるサービスを確認してください。
-
-対応する Gmail、Calendar、Drive の操作には OpenConnector を使います。連携しても `gws` は認証されず、sandbox に認証ファイルは作られません。
+Google Workspace を連携するには、Slack の DM で `/pi-login`（その他のプラットフォームの DM では `/login`）を送信し、OAuth 手順に従って承認を確定してください。デフォルトイメージには `gws` が含まれないため、CLI ではなく対応する OpenConnector アクション経由で利用します。
 
 [個人アカウント](/ja/sandbox/vault/)と[2.0 アップグレード](/upgrade-2.0.0/)を参照してください。

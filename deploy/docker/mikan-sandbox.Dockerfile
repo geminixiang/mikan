@@ -58,7 +58,6 @@ RUN mkdir -p /etc/apt/keyrings \
   && rm -rf /var/lib/apt/lists/*
 
 ARG AGENT_BROWSER_VERSION=0.38.1
-ARG GWS_VERSION=0.22.5
 
 COPY --from=node /usr/local/bin/ /usr/local/bin/
 COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
@@ -75,24 +74,6 @@ RUN curl -fsSL -o /etc/apt/keyrings/cloud.google.asc https://packages.cloud.goog
   && apt-get install -y --no-install-recommends google-cloud-cli \
   && find /usr/lib/google-cloud-sdk -name __pycache__ -type d -prune -exec rm -rf {} + \
   && rm -rf /var/lib/apt/lists/*
-
-# The gws npm postinstall downloads its native binary with Node fetch, which can
-# terminate on slow GitHub release streams. Install the pinned, checksummed
-# native release directly so multi-architecture image builds can retry safely.
-RUN case "$(dpkg --print-architecture)" in \
-    amd64) GWS_ARCH=x86_64 ;; \
-    arm64) GWS_ARCH=aarch64 ;; \
-    *) echo "Unsupported gws architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
-  esac \
-  && GWS_ARTIFACT="google-workspace-cli-${GWS_ARCH}-unknown-linux-gnu.tar.gz" \
-  && GWS_URL="https://github.com/googleworkspace/cli/releases/download/v${GWS_VERSION}/${GWS_ARTIFACT}" \
-  && GWS_TMP="$(mktemp -d)" \
-  && wget -q --no-hsts --timeout=30 --tries=10 --retry-connrefused -O "$GWS_TMP/$GWS_ARTIFACT" "$GWS_URL" \
-  && wget -q --no-hsts --timeout=30 --tries=10 --retry-connrefused -O "$GWS_TMP/$GWS_ARTIFACT.sha256" "$GWS_URL.sha256" \
-  && (cd "$GWS_TMP" && sha256sum -c "$GWS_ARTIFACT.sha256") \
-  && tar -xzf "$GWS_TMP/$GWS_ARTIFACT" -C "$GWS_TMP" \
-  && install -m 0755 "$GWS_TMP/gws" /usr/local/bin/gws \
-  && rm -rf "$GWS_TMP"
 
 RUN npm install -g --prefix /usr/local --cache /tmp/npm-cache "agent-browser@$AGENT_BROWSER_VERSION" \
   && test "$(agent-browser --version)" = "agent-browser $AGENT_BROWSER_VERSION" \

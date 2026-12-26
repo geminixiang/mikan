@@ -49,6 +49,8 @@ change in a minor release.
 
 ### Changed
 
+- The managed image no longer includes `gws`. [Google Workspace and Sentry](docs/adr/0047-personal-workspace-and-sentry.md) require personal OpenConnector sign-in and confirmation in a DM. `gcloud` and host Sentry telemetry are unchanged.
+
 - Conversations no longer read other public channels' working files, and the admin switch that hid them is gone. Attach a file to share it. Before upgrading, look for `/workspace/public/` in saved scripts, skills and schedules. See [ADR 0042](docs/adr/0042-no-cross-office-files.md).
 
 - Every managed conversation now starts in its own `/workspace`. Shared memory and skills move to read-only mounts under `/shared`. [Check saved sandbox paths](src/content/docs/upgrade-2.0.0.md#check-saved-sandbox-paths): `/workspace/skills/` and `/workspace/MEMORY.md` now refer to local files. Host directories have not moved.

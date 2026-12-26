@@ -800,7 +800,22 @@ function pollEnrollments(kernel: Kernel) {
     }
   };
 }
-function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
+
+const requiresPersonalLogin = new Set([
+  "gmail",
+  "googlecalendar",
+  "googlechat",
+  "googledocs",
+  "googledrive",
+  "googleforms",
+  "googlemeet",
+  "googlesheets",
+  "googleslides",
+  "googletasks",
+  "sentry",
+]);
+
+function mountOwnerMcp({ options, intents, store, deployment, leases, signal }: Kernel) {
   return async (work: object) => {
     const admission = options.ownerAdmission?.(work);
     if (!admission?.current() || signal.aborted) return;
@@ -821,10 +836,13 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
       admission.current() &&
       store.current() &&
       store.scopes.existing(owner) === scope;
-    const confirmed = (apps: readonly { id: string; service: string }[]) => {
+    const confirmed = async (
+      apps: readonly { id: string; service: string }[],
+      checkSignal: AbortSignal,
+    ) => {
       if (store.consents.pendingFor(owner)) return;
-      const ids = new Set<string>();
-      const managed = new Set<string>();
+      const ids = new Map<string, string>();
+      const managed = new Set(requiresPersonalLogin);
       for (const r of ownerRows()) {
         if (typeof r.family !== "string") return;
         managed.add(r.family);
@@ -834,10 +852,15 @@ function mountOwnerMcp({ options, store, deployment, leases, signal }: Kernel) {
         const record = store.row(r.scope, r.family, "confirmed");
         const c: unknown = record && JSON.parse(record.body);
         if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
-        ids.add(c[0]);
+        if (requiresPersonalLogin.has(r.family)) {
+          const detail = await intents.connection(c[0], r.family, scope, checkSignal);
+          if (!detail || detail.alias !== c[1] || detail.principal !== c[3]) continue;
+          if (store.row(r.scope, r.family, "confirmed")?.version !== record?.version) return;
+        }
+        ids.set(c[0], r.family);
       }
       return apps
-        .filter((app) => !managed.has(app.service) || ids.has(app.id))
+        .filter((app) => !managed.has(app.service) || ids.get(app.id) === app.service)
         .map((app) => app.id);
     };
     if (!current()) return;

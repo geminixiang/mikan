@@ -2,8 +2,6 @@
 title: Google Workspace
 ---
 
-在 DM 透過 OpenConnector 連結帳號。執行 `/login` 查看可用服務。
-
-透過 OpenConnector 使用支援的 Gmail、Calendar 與 Drive 操作。連結帳號不會替 `gws` 登入，也不會在 sandbox 建立憑證檔。
+若要連結 Google Workspace，請在 Slack 私訊輸入 `/pi-login`（其他平台私訊輸入 `/login`），依指示完成 OAuth 授權並確認。預設映像檔不包含 `gws`，請透過支援的 OpenConnector 操作而非 CLI 使用相關功能。
 
 參考[個人帳號](/zh-tw/sandbox/vault/)和 [2.0 升級指南](/upgrade-2.0.0/)。

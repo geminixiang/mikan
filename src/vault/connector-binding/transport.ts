@@ -674,13 +674,16 @@ export async function bindOwnerMcp(
   scope: string,
   current: () => boolean,
   stop: AbortSignal,
-  eligible: (apps: readonly { id: string; service: string }[]) => readonly string[] | undefined,
+  eligible: (
+    apps: readonly { id: string; service: string }[],
+    signal: AbortSignal,
+  ) => readonly string[] | undefined | Promise<readonly string[] | undefined>,
 ) {
   const runtime = deployments.get(deployment);
   if (!runtime || !current()) return;
   const apps = await runtime.ownerApps(scope);
-  const ownerConnections = current() && eligible(apps);
-  if (!ownerConnections || !ownerConnections.length) return;
+  const ownerConnections = current() && (await eligible(apps, stop));
+  if (!ownerConnections || !ownerConnections.length || !current()) return;
   const github = apps.filter(
     (app) => app.service === "github" && ownerConnections.includes(app.id),
   );
@@ -695,8 +698,8 @@ export async function bindOwnerMcp(
     async post(body: string, caller?: AbortSignal) {
       const signal = AbortSignal.any([stop, ...(caller ? [caller] : [])]);
       signal.throwIfAborted();
-      const allowed = current() && eligible(apps);
-      if (!allowed || !ownerConnections.every((id) => allowed.includes(id)))
+      const allowed = current() && (await eligible(apps, signal));
+      if (!current() || !allowed || !ownerConnections.every((id) => allowed.includes(id)))
         throw Error("Owner MCP work retired");
       const response = await token.ownerPost(selectGitHubConnection(body, alias), signal);
       if (!current()) throw Error("Owner MCP work retired");

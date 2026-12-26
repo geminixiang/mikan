@@ -12,8 +12,14 @@ trap cleanup EXIT
 run_tools() {
   docker run --rm --tmpfs /root "$@" "$image" sh -c '
     set -e
-    for tool in node npm npx corepack bun bunx uv uvx gh gws gcloud gsutil bq keyring yt-dlp agent-browser chromium git rg fd ffmpeg jq; do
+    for tool in node npm npx corepack bun bunx uv uvx gh gcloud gsutil bq keyring yt-dlp agent-browser chromium git rg fd ffmpeg jq; do
       command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 1; }
+    done
+    for tool in gws sentry-cli sentry; do
+      if command -v "$tool" >/dev/null; then
+        echo "unexpected bundled CLI: $tool" >&2
+        exit 1
+      fi
     done
     node --version
     bun --version

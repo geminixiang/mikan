@@ -119,21 +119,11 @@ export const ENV_MANIFEST: readonly EnvGroup[] = [
       },
       { name: "GITHUB_OAUTH_CLIENT_ID", doc: "GitHub OAuth app for /login linking" },
       { name: "GITHUB_OAUTH_CLIENT_SECRET", secret: true, doc: "GitHub OAuth app secret" },
-      { name: "GOOGLE_WORKSPACE_CLI_CLIENT_ID", doc: "Google Workspace OAuth client for /login" },
-      {
-        name: "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET",
-        secret: true,
-        doc: "Google Workspace OAuth secret",
-      },
       { name: "GOOGLE_CLOUD_SDK_CLIENT_ID", doc: "Google Cloud SDK OAuth client for /login" },
       {
         name: "GOOGLE_CLOUD_SDK_CLIENT_SECRET",
         secret: true,
         doc: "Google Cloud SDK OAuth secret",
-      },
-      {
-        name: "GOOGLE_WORKSPACE_CLI_OAUTH_SCOPES",
-        doc: "Scopes /login requests for Google Workspace (space-separated)",
       },
       {
         name: "GOOGLE_CLOUD_SDK_OAUTH_SCOPES",
@@ -235,7 +225,12 @@ function movedToSettings(key: string): string {
 
 const NO_GITHUB_APP = "removed; GitHub runs as the account of GITHUB_AGENT_TOKEN";
 
+const WORKSPACE_OAUTH = "retired; configure Google Workspace OAuth in OpenConnector";
+
 const RETIRED_ENV: readonly { name: string; note: string }[] = [
+  { name: "GOOGLE_WORKSPACE_CLI_CLIENT_ID", note: WORKSPACE_OAUTH },
+  { name: "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET", note: WORKSPACE_OAUTH },
+  { name: "GOOGLE_WORKSPACE_CLI_OAUTH_SCOPES", note: WORKSPACE_OAUTH },
   { name: "GITHUB_REPOS", note: movedToSettings("github.repos") },
   { name: "GITHUB_PUBLIC_REPOS", note: movedToSettings("github.publicRepos") },
   { name: "GITHUB_USERS", note: movedToSettings("github.users") },

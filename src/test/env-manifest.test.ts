@@ -49,6 +49,19 @@ describe("retired variables", () => {
     ]);
   });
 
+  test("points obsolete Workspace settings to OpenConnector without showing values", () => {
+    const names = [
+      "GOOGLE_WORKSPACE_CLI_CLIENT_ID",
+      "MIKAN_GOOGLE_WORKSPACE_CLI_CLIENT_SECRET",
+      "GOOGLE_WORKSPACE_CLI_OAUTH_SCOPES",
+    ];
+    expect(
+      retiredEnvWarnings((name) => (names.includes(name) ? "fixture-value" : undefined)),
+    ).toEqual(
+      names.map((name) => `${name}: retired; configure Google Workspace OAuth in OpenConnector`),
+    );
+  });
+
   test("report removed variables without a replacement", () => {
     expect(
       retiredEnvWarnings(lookup({ HTTP_IDLE_TIMEOUT: "60000", SENTRY_ENABLED: "false" })),

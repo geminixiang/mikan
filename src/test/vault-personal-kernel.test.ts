@@ -285,7 +285,7 @@ async function fixture(
                 peer: dm.slice(3),
                 reply: async (text) => {
                   notices.push(text);
-                  confirmation = text.match(/confirm (?:sentry|github) ([0-9a-f-]{36})/)?.[1];
+                  confirmation = text.match(/confirm [a-zA-Z0-9_-]+ ([0-9a-f-]{36})/)?.[1];
                 },
               }),
             },
@@ -519,56 +519,138 @@ test.each([
   },
 );
 
-test("owner MCP resolves an overlapping alias independently inside each enrolled scope", async () => {
+test.each([
+  "sentry",
+  "gmail",
+  "googledrive",
+  "googlecalendar",
+  "googlechat",
+  "googledocs",
+  "googleforms",
+  "googlemeet",
+  "googlesheets",
+  "googleslides",
+  "googletasks",
+])("%s needs a confirmed DM login even if OC already has an active account", async (service) => {
   const f = await fixture();
+  f.oc.settings.apps = (scope) => [
+    {
+      id: "account-a",
+      scope,
+      alias: "alice",
+      providerAccountId: "alice@example.com",
+      service,
+      status: "active",
+      authType: "oauth2",
+    },
+  ];
   expect(await f.openMcp()).toBeUndefined();
-  f.overlapAliases();
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test.each([
+  { authType: "custom_credential" },
+  { providerAccountId: "other@example.com" },
+  { alias: "different" },
+  { service: "sentry" },
+])("confirmed Workspace access rejects a changed OC binding %j", async (change) => {
+  const f = await fixture(undefined, undefined, undefined, "gmail");
   await f.enroll();
-  f.asOwner("two");
-  f.setReceipt({ office: "DM-two" });
+  const account = f.accounts.get("account-a")!;
+  f.accounts.set(account.id, { ...account, ...change });
+  expect(await f.openMcp()).toBeUndefined();
+});
+
+test.each(["sentry", "gmail", "googledrive", "googlecalendar", "googledocs", "googlesheets"])(
+  "%s owner MCP isolates identical aliases and retires forgotten access",
+  async (service) => {
+    const f = await fixture(undefined, undefined, undefined, service);
+    expect(await f.openMcp()).toBeUndefined();
+    f.overlapAliases();
+    await f.enroll(false);
+    expect(await f.openMcp()).toBeUndefined();
+    await f.confirm();
+    expect(await f.openMcp(await f.anotherOwner())).toBeUndefined();
+    f.asOwner("two");
+    f.setReceipt({ office: "DM-two" });
+    await f.enroll();
+    const a = await f.openMcp(),
+      b = await f.openMcp(await f.anotherOwner());
+    if (!a || !b) throw Error("Both confirmed owners must receive a client");
+    const call = (h: typeof a, alias: string, scope?: string) =>
+      h.post(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "execute_action",
+            arguments: {
+              actionId: "example.write",
+              connectionName: alias,
+              scope,
+              input: { scope },
+            },
+          },
+        }),
+      );
+    const foreign = f.accounts.get("account-b")!.scope;
+    await call(a, "shared", foreign);
+    await call(b, "shared");
+    await call(a, "account-b", foreign);
+    await call(b, "account-a");
+    expect(f.oc.dispatches).toEqual(["alice", "bob"]);
+    expect(await f.nativeForget()).toBe(
+      `Mikan can no longer use ${service} for you. The account connection still exists in your team’s OpenConnector. Ask the operator if you want it removed.`,
+    );
+    expect(f.accounts.size).toBe(2);
+    await expect(call(b, "shared")).rejects.toThrow();
+    expect(f.nonTokenDeletes).toEqual([]);
+    await call(a, "shared");
+    expect(f.oc.dispatches).toEqual(["alice", "bob", "alice"]);
+    await f.close();
+    const next = await fixture(
+      undefined,
+      undefined,
+      {
+        stateDir: f.stateDir,
+        signingKey: Buffer.alloc(32, 7),
+        accounts: f.accounts,
+      },
+      service,
+    );
+    next.overlapAliases();
+    const reopened = await next.openMcp();
+    expect(reopened).toBeDefined();
+    await call(reopened!, "shared");
+    expect(next.oc.dispatches).toEqual(["alice"]);
+    expect(await next.openMcp(await next.anotherOwner())).toBeUndefined();
+    expect(next.retirements).toEqual([]);
+  },
+);
+
+test("an open personal client stops before dispatch when the issuer changes the account", async () => {
+  const f = await fixture();
   await f.enroll();
-  const a = await f.openMcp(),
-    b = await f.openMcp(await f.anotherOwner());
-  if (!a || !b) throw Error("Both confirmed owners must receive a client");
-  const call = (h: typeof a, alias: string, scope?: string) =>
-    h.post(
+  const client = await f.openMcp();
+  if (!client) throw Error("Missing confirmed client");
+  const account = f.accounts.get("account-a")!;
+  f.accounts.set(account.id, { ...account, providerAccountId: "other@example.com" });
+  await expect(
+    client.post(
       JSON.stringify({
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
         params: {
           name: "execute_action",
-          arguments: { actionId: "example.write", connectionName: alias, scope, input: { scope } },
+          arguments: { actionId: "example.write", connectionName: "alice", input: {} },
         },
       }),
-    );
-  const foreign = f.accounts.get("account-b")!.scope;
-  await call(a, "shared", foreign);
-  await call(b, "shared");
-  await call(a, "account-b", foreign);
-  await call(b, "account-a");
-  expect(f.oc.dispatches).toEqual(["alice", "bob"]);
-  expect(await f.nativeForget()).toMatch(
-    /Mikan can no longer use sentry for you.*connection still exists.*team.s OpenConnector.*operator if you want it removed/i,
-  );
-  expect(f.accounts.size).toBe(2);
-  await expect(call(b, "shared")).rejects.toThrow();
-  expect(f.nonTokenDeletes).toEqual([]);
-  await call(a, "shared");
-  expect(f.oc.dispatches).toEqual(["alice", "bob", "alice"]);
-  await f.close();
-  const next = await fixture(undefined, undefined, {
-    stateDir: f.stateDir,
-    signingKey: Buffer.alloc(32, 7),
-    accounts: f.accounts,
-  });
-  next.overlapAliases();
-  const reopened = await next.openMcp();
-  expect(reopened).toBeDefined();
-  await call(reopened!, "shared");
-  expect(next.oc.dispatches).toEqual(["alice"]);
-  expect(await next.openMcp(await next.anotherOwner())).toBeUndefined();
-  expect(next.retirements).toEqual([]);
+    ),
+  ).rejects.toThrow();
+  expect(f.oc.dispatches).toEqual([]);
+  expect(await f.tokenIds()).toEqual([]);
 });
 
 test("forget of an issuer-managed service does not claim it was absent or delete remotely", async () => {
