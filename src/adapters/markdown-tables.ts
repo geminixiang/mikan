@@ -5,15 +5,27 @@ import type { MarkdownTable } from "./types.js";
 const markdown = new MarkdownIt({ html: false });
 
 export function normalizeMarkdownTables(source: string): string {
-  return source
-    .split("\n")
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) return line;
-      if (!/^[|+\-:\s]+$/.test(trimmed) || !trimmed.includes("+")) return line;
-      return line.replaceAll("+", "|");
-    })
-    .join("\n");
+  if (!source.includes("+") || !source.includes("|")) return source;
+  const lines = source.split("\n");
+  const candidates = lines.map((line) => {
+    const trimmed = line.trim();
+    if (
+      !trimmed.startsWith("|") ||
+      !trimmed.endsWith("|") ||
+      !trimmed.includes("-") ||
+      !/^[-|+:\s]+$/.test(trimmed)
+    )
+      return line;
+    return line.replaceAll("+", "|");
+  });
+  const preview = candidates.join("\n");
+  if (preview === source) return source;
+  for (const token of markdown.parse(preview, {})) {
+    if (token.type !== "table_open" || !token.map) continue;
+    const separator = token.map[0] + 1;
+    lines[separator] = candidates[separator]!;
+  }
+  return lines.join("\n");
 }
 
 export function inlinePlainText(tokens: Token[] | null | undefined): string {
@@ -81,7 +93,7 @@ export function mapMarkdownTables<Cell>(
   source: string,
   cell: (token: Token) => Cell,
 ): MarkdownTable<Cell>[] {
-  const tokens = markdown.parse(normalizeMarkdownTables(source), {});
+  const tokens = markdown.parse(source, {});
   const tables: MarkdownTable<Cell>[] = [];
   for (let index = 0; index < tokens.length; index++) {
     const found = parseOne(tokens, index, cell);

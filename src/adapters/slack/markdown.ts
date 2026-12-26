@@ -1,15 +1,21 @@
 import MarkdownIt from "markdown-it";
+import type Token from "markdown-it/lib/token.mjs";
 
-interface CurrencyBoundary {
-  inline: string;
-  offset: number;
+interface Edit {
+  start: number;
+  end: number;
+  text: string;
 }
 interface NormalizeEnv {
-  boundaries: CurrencyBoundary[];
+  mode: "currency" | "all";
+  edits: WeakMap<Token[], Edit[]>;
 }
-
-const parser = new MarkdownIt({ html: false });
-parser.inline.ruler.before("emphasis", "slack_currency_boundary", (state) => {
+const parser = new MarkdownIt({ html: false }).disable("table");
+const legacyLink = /<(https?:\/\/[^<>|\s]+)\|([^<>\n]+)>/y;
+parser.inline.ruler.before("emphasis", "slack_inline", (state, silent) => {
+  if (silent) return false;
+  const env: NormalizeEnv = state.env;
+  const edits = env.edits.get(state.tokens) ?? [];
   if (
     state.src.startsWith("**$", state.pos) &&
     /[0-9]/.test(state.src[state.pos + 3] ?? "") &&
@@ -17,34 +23,49 @@ parser.inline.ruler.before("emphasis", "slack_currency_boundary", (state) => {
       state.src[state.pos - 1] ?? "",
     )
   ) {
-    const env = state.env as NormalizeEnv;
-    env.boundaries.push({ inline: state.src, offset: state.pos });
+    edits.push({ start: state.pos, end: state.pos, text: " " });
+    env.edits.set(state.tokens, edits);
   }
-  return false;
+  if (env.mode !== "all" || state.level !== 0 || state.src[state.pos] !== "<") return false;
+  legacyLink.lastIndex = state.pos;
+  const match = legacyLink.exec(state.src);
+  if (!match || legacyLink.lastIndex > state.posMax) return false;
+  const label = match[2]!
+    .replaceAll("\\", "\\\\")
+    .replaceAll("[", "\\[")
+    .replaceAll("]", "\\]")
+    .replaceAll("|", "\\|");
+  const href = match[1]!;
+  const destination = href.includes("(") || href.includes(")") ? `<${href}>` : href;
+  edits.push({ start: state.pos, end: legacyLink.lastIndex, text: `[${label}](${destination})` });
+  env.edits.set(state.tokens, edits);
+  state.pos = legacyLink.lastIndex;
+  return true;
 });
 
-export function normalizeSlackCurrencyBold(source: string): string {
-  if (!source.includes("**$")) return source;
-  const env: NormalizeEnv = { boundaries: [] };
-  const tokens = parser.parse(source, env);
-  if (env.boundaries.length === 0) return source;
+export function normalizeSlackCurrencyBold(source: string) {
+  return normalizeSlackMarkdown(source, "currency");
+}
+export function normalizeSlackMarkdown(source: string, mode: NormalizeEnv["mode"] = "all") {
+  if (!source.includes("**$") && (mode === "currency" || !source.includes("<http"))) return source;
+  const env: NormalizeEnv = { mode, edits: new WeakMap() };
   const lines = source.split("\n");
-  const lineOffsets = [0];
-  for (const line of lines) lineOffsets.push(lineOffsets.at(-1)! + line.length + 1);
-  const insertions = new Set<number>();
-  for (const token of tokens) {
-    if (token.type !== "inline" || !token.map) continue;
-    const start = lineOffsets[token.map[0]]!;
-    const end = lineOffsets[token.map[1]]!;
-    const index = source.indexOf(token.content, start);
-    if (index < start || index + token.content.length > end) continue;
-    for (const boundary of env.boundaries) {
-      if (boundary.inline === token.content) insertions.add(index + boundary.offset);
+  for (const token of parser.parse(source, env)) {
+    if (!token.map || !token.children) continue;
+    const edits = env.edits.get(token.children);
+    if (!edits) continue;
+    let result = "";
+    let offset = 0;
+    for (const edit of edits) {
+      result += token.content.slice(offset, edit.start) + edit.text;
+      offset = edit.end;
+    }
+    const changed = (result + token.content.slice(offset)).split("\n");
+    for (const [index, original] of token.content.split("\n").entries()) {
+      const n = token.map[0] + index;
+      if (n >= token.map[1] || original === changed[index]) continue;
+      lines[n] = lines[n]!.replace(original.trimStart(), () => changed[index]!.trimStart());
     }
   }
-  let result = source;
-  for (const index of [...insertions].toSorted((a, b) => b - a)) {
-    result = `${result.slice(0, index)} ${result.slice(index)}`;
-  }
-  return result;
+  return lines.join("\n");
 }

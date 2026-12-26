@@ -1,6 +1,10 @@
 import type { KnownBlock, MarkdownBlock } from "@slack/types";
 import { describe, expect, test } from "vitest";
-import { renderSlackBlocks, resolveSlackMentions } from "../adapters/slack/blocks.js";
+import {
+  hasRoomForSlackBlock,
+  renderSlackBlocks,
+  resolveSlackMentions,
+} from "../adapters/slack/blocks.js";
 
 function isMarkdownBlock(block: KnownBlock): block is MarkdownBlock {
   return block.type === "markdown";
@@ -443,4 +447,79 @@ test("an unbroken Slack markdown block never cuts a supplementary code point", (
   const chunks = markdownTexts(renderSlackBlocks(source).blocks);
   expect(chunks.length).toBeGreaterThan(1);
   expect(chunks.map((chunk) => Buffer.from(chunk).toString()).join("")).toBe(source);
+});
+
+test("only actual table delimiters are repaired, not literal code", () => {
+  const example = "```text\n| A | B |\n|---+---|\n| + | + |\n```";
+  const rendered = renderSlackBlocks(example + "\n\n| A | B |\n|---+---|\n| ok | ok |");
+  expect(markdownTexts(rendered.blocks)).toEqual([example]);
+  expect(rendered.blocks.at(-1)?.type).toBe("table");
+});
+
+test("plus signs in table data remain visible in notifications and cells", () => {
+  const rendered = renderSlackBlocks("| A | B |\n|---|---|\n|+|+|\n|---+---|");
+  expect(rendered.text).toContain("+ | +");
+  expect(rendered.text).toContain("---+---");
+  expect(rendered.blocks[0]).toMatchObject({
+    type: "table",
+    rows: [
+      expect.anything(),
+      [{ text: "1" }, { text: "+" }, { text: "+" }],
+      [{ text: "2" }, { text: "---+---" }, { text: " " }],
+    ],
+  });
+});
+
+test("heading overflow removes complete Setext headings and leaves nested containers alone", () => {
+  const source = "Report\nsummary\n===\n\n".repeat(51) + "> # Nested\n\n- ## Also nested";
+  const { blocks } = renderSlackBlocks(source);
+  expect(hasRoomForSlackBlock(blocks)).toBe(true);
+  expect(markdownTexts(blocks)).toEqual([
+    "**Report\nsummary**\n\n".repeat(51) + "> # Nested\n\n- ## Also nested",
+  ]);
+});
+
+test("legacy Slack links in code stay literal alongside matching prose", () => {
+  const link = "<https://example.org|docs>";
+  const fence = "```text\n" + link + "\n```";
+  const source = `Use \`${link}\` or ${link}\n\n${fence}`;
+  const rendered = renderSlackBlocks(source);
+  expect(markdownTexts(rendered.blocks)).toEqual([
+    `Use \`${link}\` or [docs](https://example.org)\n\n${fence}`,
+  ]);
+  expect(rendered.text).toBe(`Use ${link} or docs\n${link}`);
+});
+
+test("legacy links in block quotes and tables still convert without treating the label as a column", () => {
+  const link = "<https://example.org|See docs>";
+  const { blocks, text } = renderSlackBlocks(
+    `> Introduction\n> ${link}\n\n| Link |\n|---|\n| ${link} |`,
+  );
+  expect(markdownTexts(blocks)).toEqual(["> Introduction\n> [See docs](https://example.org)"]);
+  expect(blocks.at(-1)?.type).toBe("table");
+  expect(text).toContain("Link\nSee docs");
+});
+
+test("only separators change when a table heading contains punctuation", () => {
+  expect(renderSlackBlocks("|A-B+C|B|\n|---+---|\n| 1 | 2 |").text).toContain("A-B+C | B");
+});
+
+test("legacy link labels and URL punctuation cannot replace the intended destination", () => {
+  const { blocks } = renderSlackBlocks("<https://example.org/a)b|one](https://example.net)>");
+  expect(markdownTexts(blocks)).toEqual([
+    "[one\\](https://example.net)](<https://example.org/a)b>)",
+  ]);
+});
+
+test("legacy link labels containing pipes remain one complete table cell", () => {
+  const { text } = renderSlackBlocks(
+    "| Link | Status |\n|---|---|\n| <https://example.org|a|b> | ok |",
+  );
+  expect(text).toContain("a|b | ok");
+});
+test("legacy links still work in emphasis and currency survives tab-indented continuations", () => {
+  const source = "**<https://example.org|docs>**\n\n- report\n\t總額**$123**";
+  expect(markdownTexts(renderSlackBlocks(source).blocks)).toEqual([
+    "**[docs](https://example.org)**\n\n- report\n\t總額 **$123**",
+  ]);
 });

@@ -1,6 +1,6 @@
 import MarkdownIt from "markdown-it";
 import { codePointEnd } from "../shared.js";
-import { normalizeSlackCurrencyBold } from "./markdown.js";
+import { normalizeSlackMarkdown } from "./markdown.js";
 import type Token from "markdown-it/lib/token.mjs";
 import type { KnownBlock, TableBlock, RichTextElement } from "@slack/types";
 import { mapMarkdownTables, inlinePlainText, normalizeMarkdownTables } from "../markdown-tables.js";
@@ -14,8 +14,6 @@ const FIELD_TEXT_LIMIT = 2000;
 const NOTIFICATION_TEXT_BYTE_LIMIT = 4000;
 const ELLIPSIS = "…";
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-const LEGACY_MRKDWN_LINK_PATTERN = /<(https?:\/\/[^<>|\s]+)\|([^<>\n]+)>/g;
 
 const SLACK_USER_ID_PATTERN = /^[UW][A-Z0-9]{2,}$/;
 const MENTION_PATTERN = /<@([^<>\n]+)>/g;
@@ -162,16 +160,14 @@ function slackExpandedBlockCount(text: string): number {
 
 function headingsAsBoldLines(text: string): string {
   const lines = text.split("\n");
-  for (const token of markdown.parse(text, {})) {
-    if (token.type !== "heading_open" || !token.map) continue;
-    const [start] = token.map;
-    const heading = lines[start];
-    if (heading === undefined) continue;
-    const content = heading
-      .replace(/^\s*#{1,6}\s+/, "")
-      .replace(/\s+#+\s*$/, "")
-      .trim();
-    lines[start] = content ? `**${content}**` : "";
+  const tokens = markdown.parse(text, {});
+  for (let index = tokens.length - 1; index >= 0; index--) {
+    const token = tokens[index]!;
+    if (token.type !== "heading_open" || token.level !== 0 || !token.map) continue;
+    const [start, end] = token.map;
+    const inline = tokens[index + 1];
+    if (inline?.type !== "inline") continue;
+    lines.splice(start, end - start, inline.content ? `**${inline.content}**` : "");
   }
   return lines.join("\n");
 }
@@ -216,9 +212,7 @@ function capNotificationText(text: string): string {
 }
 
 export function renderSlackBlocks(source: string): { text: string; blocks: KnownBlock[] } {
-  const normalized = normalizeMarkdownTables(
-    normalizeSlackCurrencyBold(source.replace(LEGACY_MRKDWN_LINK_PATTERN, "[$2]($1)")),
-  );
+  const normalized = normalizeMarkdownTables(normalizeSlackMarkdown(source));
   const lines = normalized.split("\n");
 
   const tables = mapMarkdownTables(normalized, slackCell);

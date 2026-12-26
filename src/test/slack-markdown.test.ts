@@ -35,3 +35,9 @@ describe("Slack currency bold boundaries", () => {
     ]);
   });
 });
+
+test("currency is normalized on later lines of a blockquote but not inside code", () => {
+  expect(normalizeSlackCurrencyBold("> Quote\n> 總額**$123** 和 `總額**$123**`")).toBe(
+    "> Quote\n> 總額 **$123** 和 `總額**$123**`",
+  );
+});
