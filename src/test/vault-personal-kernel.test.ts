@@ -629,29 +629,38 @@ test.each(["sentry", "gmail", "googledrive", "googlecalendar", "googledocs", "go
   },
 );
 
-test("an open personal client stops before dispatch when the issuer changes the account", async () => {
-  const f = await fixture();
-  await f.enroll();
-  const client = await f.openMcp();
-  if (!client) throw Error("Missing confirmed client");
-  const account = f.accounts.get("account-a")!;
-  f.accounts.set(account.id, { ...account, providerAccountId: "other@example.com" });
-  await expect(
-    client.post(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/call",
-        params: {
-          name: "execute_action",
-          arguments: { actionId: "example.write", connectionName: "alice", input: {} },
-        },
-      }),
-    ),
-  ).rejects.toThrow();
-  expect(f.oc.dispatches).toEqual([]);
-  expect(await f.tokenIds()).toEqual([]);
-});
+test.each([
+  ["custom_oauth", { status: "reauth_required" }],
+  ["sentry", { providerAccountId: "other@example.com" }],
+  ["github", { status: "reauth_required" }],
+] as const)(
+  "a stale active listing cannot grant or retain %s access after a status or account change",
+  async (service, change) => {
+    const f = await fixture(undefined, undefined, undefined, service);
+    await f.enroll();
+    const active = f.accounts.get("account-a")!;
+    f.oc.settings.apps = (scope) => (active.scope === scope ? [active] : []);
+    const client = await f.openMcp();
+    if (!client) throw Error("Missing confirmed client");
+    f.accounts.set(active.id, { ...active, ...change });
+    expect(await f.openMcp()).toBeUndefined();
+    await expect(
+      client.post(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "execute_action",
+            arguments: { actionId: "example.write", connectionName: active.alias, input: {} },
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(f.oc.dispatches).toEqual([]);
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
 
 test("forget of an issuer-managed service does not claim it was absent or delete remotely", async () => {
   const f = await fixture();

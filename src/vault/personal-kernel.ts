@@ -843,6 +843,7 @@ function mountOwnerMcp({ options, intents, store, deployment, leases, signal }: 
       if (store.consents.pendingFor(owner)) return;
       const ids = new Map<string, string>();
       const managed = new Set(requiresPersonalLogin);
+      const deadline = AbortSignal.any([checkSignal, AbortSignal.timeout(10_000)]);
       for (const r of ownerRows()) {
         if (typeof r.family !== "string") return;
         managed.add(r.family);
@@ -852,11 +853,10 @@ function mountOwnerMcp({ options, intents, store, deployment, leases, signal }: 
         const record = store.row(r.scope, r.family, "confirmed");
         const c: unknown = record && JSON.parse(record.body);
         if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
-        if (requiresPersonalLogin.has(r.family)) {
-          const detail = await intents.connection(c[0], r.family, scope, checkSignal);
-          if (!detail || detail.alias !== c[1] || detail.principal !== c[3]) continue;
-          if (store.row(r.scope, r.family, "confirmed")?.version !== record?.version) return;
-        }
+        if (!apps.some((app) => app.id === c[0] && app.service === r.family)) continue;
+        const detail = await intents.connection(c[0], r.family, scope, deadline);
+        if (!detail || detail.alias !== c[1] || detail.principal !== c[3]) continue;
+        if (store.row(r.scope, r.family, "confirmed")?.version !== record?.version) return;
         ids.set(c[0], r.family);
       }
       return apps

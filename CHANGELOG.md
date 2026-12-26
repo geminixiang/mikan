@@ -45,6 +45,8 @@ change in a minor release.
 
 ### Security
 
+- Revalidate DM-confirmed personal OAuth bindings by ID, scope, status, alias, and principal before issuing or using owner MCP grants.
+
 - The unreleased cross-platform linking preview has been retired. Active links require unlinking on the previous build before upgrade. Old linked work is not resumed or delivered into an ordinary office.
 
 ### Changed
