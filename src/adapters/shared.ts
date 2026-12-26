@@ -232,6 +232,10 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions): Pr
   throw lastError;
 }
 
+export function codePointEnd(text: string, end: number) {
+  return text.codePointAt(end - 1)! > 0xffff || text.startsWith("\r\n", end - 1) ? end - 1 : end;
+}
+
 export function splitText(
   text: string,
   limit: number,

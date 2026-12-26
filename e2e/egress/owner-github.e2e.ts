@@ -379,7 +379,13 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
           await run("git", ["--git-dir", bare, "log", "-1", "--format=%an <%ae>", "main"], options)
         ).stdout.trim(),
       ).toBe(author);
-      await guest("sh", ["-c", "head -c 9000000 /dev/urandom > large"], writer);
+      await guest(
+        "sh",
+        ["-ec", "printf 'oct_x\\n' > large; head -c 8999994 /dev/urandom >> large"],
+        writer,
+      );
+      const digest = (await guest("sha256sum", ["large"], writer)).stdout;
+      expect(digest).toMatch(/^[a-f0-9]{64}  large/);
       await guest("git", ["-C", writer, "add", "large"]);
       await guest("git", ["-C", writer, "commit", "-m", "large"]);
       await guest("git", [
@@ -433,9 +439,23 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       expect((await guest("git", ["-C", clone, "rev-parse", "origin/main"])).stdout).toBe(
         (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout,
       );
+      expect((await guest("sha256sum", ["large"], clone)).stdout).toBe(digest);
+      const pattern =
+        "fixture-(alice|bob|admin)|oct_[A-Za-z0-9_-]{8,}|PRIVATE KEY-----([[:space:]]|$)";
       const leaked = await guest("sh", [
-        "-c",
-        "grep -rlE 'fixture-(alice|bob|admin)|oct_[A-Za-z0-9]|PRIVATE KEY-----$' /root /tmp /workspace /shared /etc/mikan /usr/local/lib/mikan /proc/[0-9]*/environ 2>/dev/null || true",
+        "-ec",
+        `export LC_ALL=C
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+printf 'x\\000oct_-${"A".repeat(42)}\\000' > "$probe/hyphen"
+printf 'x\\000oct__${"B".repeat(42)}\\000' > "$probe/underscore"
+printf 'x\\000PRIVATE KEY-----\\000y' > "$probe/key"
+for sample in "$probe"/*; do grep -azqE '${pattern}' "$sample"; done
+rm -rf "$probe"
+for path in /root /tmp /workspace /shared /etc/mikan /usr/local/lib/mikan /proc/[0-9]*/environ; do
+  test -e "$path" || continue
+  grep -azrlE '${pattern}' "$path" 2>/dev/null || test "$?" = 1 || ! test -e "$path" || exit 2
+done`,
       ]);
       expect(leaked.stdout).toBe("");
       const pr = await guest(

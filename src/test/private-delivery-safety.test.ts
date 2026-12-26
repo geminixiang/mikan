@@ -465,3 +465,22 @@ test.each([
     expect(edits.at(-1)?.text).not.toBe("Thinking…");
   }
 });
+
+test("Slack DM continuations prefer a nearby line break over splitting a word", () => {
+  const source =
+    "SlackTestFixture BEGIN\n" + "Regression fixture.\n".repeat(1800) + "SlackTestFixture END";
+  const parts = privateResponseParts("slack", source);
+  expect(parts).toHaveLength(2);
+  expect(parts[0]).toMatch(/fixture\.\n\n_\(continued 1\)_$/);
+  expect(parts[1]).toMatch(/^Regression fixture\./);
+  expect(parts[0]?.replace("\n_(continued 1)_", "") + String(parts[1])).toBe(source);
+});
+
+test("Slack long unbroken output round-trips without cutting an emoji in half", () => {
+  const source = "A".repeat(34977) + "🍊".repeat(20000);
+  const parts = privateResponseParts("slack", source);
+  expect(parts.every((part) => part.length <= 35000 && Buffer.from(part).toString() === part)).toBe(
+    true,
+  );
+  expect(parts.map((p) => p.replace(/\n_\(continued \d+\)_$/, "")).join("")).toBe(source);
+});

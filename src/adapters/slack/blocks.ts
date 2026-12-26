@@ -1,4 +1,5 @@
 import MarkdownIt from "markdown-it";
+import { codePointEnd } from "../shared.js";
 import { normalizeSlackCurrencyBold } from "./markdown.js";
 import type Token from "markdown-it/lib/token.mjs";
 import type { KnownBlock, TableBlock, RichTextElement } from "@slack/types";
@@ -115,7 +116,7 @@ function splitProse(text: string): string[] {
     const window = rest.slice(0, MARKDOWN_TEXT_LIMIT);
     let cut = window.lastIndexOf("\n\n");
     if (cut <= 0) cut = window.lastIndexOf("\n");
-    if (cut <= 0) cut = MARKDOWN_TEXT_LIMIT;
+    if (cut <= 0) cut = codePointEnd(rest, MARKDOWN_TEXT_LIMIT);
     chunks.push(rest.slice(0, cut));
     rest = rest.slice(cut);
   }

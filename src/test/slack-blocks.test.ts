@@ -437,3 +437,10 @@ test("empty link labels cannot erase valid links in the same Slack table cell", 
     },
   ]);
 });
+
+test("an unbroken Slack markdown block never cuts a supplementary code point", () => {
+  const source = "x".repeat(11_999) + "🍊".repeat(8_000);
+  const chunks = markdownTexts(renderSlackBlocks(source).blocks);
+  expect(chunks.length).toBeGreaterThan(1);
+  expect(chunks.map((chunk) => Buffer.from(chunk).toString()).join("")).toBe(source);
+});

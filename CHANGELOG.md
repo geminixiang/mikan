@@ -29,6 +29,8 @@ change in a minor release.
 
 ### Fixed
 
+- Slack DM long replies now split near newlines and preserve UTF-16 surrogate pairs across message parts and Markdown blocks.
+
 - Finish a Slack DM reply when Slack reports that the stream has already ended. Update the original message and keep long continuations in the same thread.
 
 - Recognize both OpenConnector Git route formats in personal DMs. Request the separate Git push grant only for push discovery and transfer on the provider route. Accept repository names up to 100 characters.

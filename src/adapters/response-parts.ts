@@ -1,5 +1,5 @@
 import { DISCORD_V2_TEXT_LIMIT } from "./discord/components.js";
-import { splitText } from "./shared.js";
+import { codePointEnd, splitText } from "./shared.js";
 
 export const discordTypingRefreshMs = 8000;
 export const telegramTypingRefreshMs = 4000;
@@ -13,13 +13,9 @@ export const responseParts = {
 };
 export const telegramPlainLimit = 4096;
 
-function telegramPartEnd(text: string, end: number) {
-  return text.codePointAt(end - 1)! > 0xffff || text.startsWith("\r\n", end - 1) ? end - 1 : end;
-}
-
 export function telegramNoticeParts(text: string): string[] {
   const { maxLength, formatContinuation } = responseParts.telegram;
-  const parts = splitText(text, maxLength, formatContinuation, telegramPartEnd);
+  const parts = splitText(text, maxLength, formatContinuation, codePointEnd);
   const last = parts.length - 1;
   if (last > 0 && !parts[last]!.trim()) parts[last] = `(last ${parts.length})\n${parts[last]}`;
   return parts;
@@ -31,7 +27,7 @@ export function telegramPlainParts(text: string): string[] {
   let offset = 0;
   while (offset < text.length) {
     const prefix = `(part ${parts.length + 1})\n`;
-    const end = telegramPartEnd(
+    const end = codePointEnd(
       text,
       Math.min(text.length, offset + telegramPlainLimit - prefix.length),
     );
@@ -42,9 +38,20 @@ export function telegramPlainParts(text: string): string[] {
   return parts;
 }
 
+function slackPartEnd(text: string, end: number) {
+  if (end === text.length) return end;
+  const line = text.lastIndexOf("\n", end - 1);
+  return line >= end / 2 ? line + 1 : codePointEnd(text, end);
+}
+
 export function privateResponseParts(platform: string, text: string) {
   if (platform !== "slack" && platform !== "telegram" && platform !== "discord")
     throw Error("No private reply renderer");
   const { maxLength, formatContinuation } = responseParts[platform];
-  return splitText(text, maxLength, formatContinuation);
+  return splitText(
+    text,
+    maxLength,
+    formatContinuation,
+    platform === "slack" ? slackPartEnd : undefined,
+  );
 }
