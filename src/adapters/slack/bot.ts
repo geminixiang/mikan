@@ -1,5 +1,5 @@
 import { nativeDisplay } from "../native-receipts.js";
-import { privateSlackStream } from "./private-stream.js";
+import { privateSlackStream, stopSlackStream } from "./private-stream.js";
 import type { WorkSignal } from "../types.js";
 import { connectPublicListener } from "../public-occurrence.js";
 import type { NativeEvent } from "../types.js";
@@ -13,7 +13,7 @@ import { SlackReplyHistory } from "./reply-history.js";
 type ReplyHistory = ReturnType<SlackReplyHistory["forTarget"]>;
 import { SocketModeClient } from "@slack/socket-mode";
 import type { KnownBlock } from "@slack/types";
-import { WebAPIPlatformError, WebAPIRateLimitedError, WebClient } from "@slack/web-api";
+import { WebAPIRateLimitedError, WebClient } from "@slack/web-api";
 import { createReadStream } from "node:fs";
 import { basename } from "node:path";
 import type {
@@ -604,19 +604,7 @@ export class SlackMessagingBot implements MessagingBot {
   ) {
     const team = this.teamId,
       bot = this.botUserId;
-    try {
-      const result = await client.apiCall("chat.stopStream", {
-        channel,
-        ts,
-      });
-      if (!result.ok) throw Error("Slack did not confirm stream closure");
-    } catch (error) {
-      if (
-        !(error instanceof WebAPIPlatformError) ||
-        error.data.error !== "message_not_in_streaming_state"
-      )
-        throw error;
-    }
+    await stopSlackStream(client, channel, ts);
     if (team && bot && team === this.teamId && bot === this.botUserId && !this.stopped)
       this.channelStreams?.closed(team, bot, channel, ts);
   }

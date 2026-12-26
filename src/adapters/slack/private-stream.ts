@@ -1,3 +1,4 @@
+import { WebAPIPlatformError } from "@slack/web-api";
 import type { PrivateStream } from "../types.js";
 import type { SlackWebApi } from "./types.js";
 
@@ -11,6 +12,26 @@ interface StreamRoute {
   reserve(): boolean;
   chunks(text: string): string[];
 }
+export async function stopSlackStream(
+  client: Pick<SlackWebApi, "apiCall">,
+  channel: string,
+  ts: string,
+) {
+  try {
+    const result = await client.apiCall("chat.stopStream", {
+      channel,
+      ts,
+    });
+    if (!result.ok) throw Error("Slack did not confirm stream closure");
+  } catch (error) {
+    if (
+      !(error instanceof WebAPIPlatformError) ||
+      error.data.error !== "message_not_in_streaming_state"
+    )
+      throw error;
+  }
+}
+
 export function privateSlackStream(route: StreamRoute): PrivateStream {
   const { channel, thread, peer, installation } = route;
   const check = (active: () => boolean) => {
@@ -54,8 +75,7 @@ export function privateSlackStream(route: StreamRoute): PrivateStream {
     },
     async stop(id) {
       if (!route.current()) throw Error("Private Slack stream retired");
-      const result = await route.apiCall("chat.stopStream", { channel, ts: id });
-      if (!result.ok) throw Error("Unconfirmed Slack stream close");
+      await stopSlackStream(route, channel, id);
     },
   };
 }

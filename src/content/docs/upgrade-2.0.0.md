@@ -69,6 +69,8 @@ Version 2.0 mounts the packaged OCI helper from the host read-only, verifies its
 
 ## Read-only path preflight
 
+**Upgrading from 2.0.0-beta.5?** Run the new binary's `office preflight` against a copy of the paired state and workspace before starting the new daemon. A successful `doctor` or zero bytes in `office storage` does not rule out old chat logs. For `legacy-chat`, follow [Host history cutover](#host-history-cutover), then repeat preflight. Do not run `mikan migrate` on 2.0.
+
 After the 1.8 migrations, while all writers are stopped, run the **new** binary as the installation owner against the verified pair, preferably on a private rehearsal copy. Pass the workspace root, not one conversation directory. No daemon, Git command, repair or chat import runs.
 
 ```bash

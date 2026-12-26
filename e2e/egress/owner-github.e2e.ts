@@ -515,17 +515,28 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
             `git init -q parent && cd parent && git submodule --quiet add ${url} child && git commit -q -m add && cd .. && git -c protocol.file.allow=always clone -q --recurse-submodules ./parent nested && git -C nested/child rev-parse HEAD`,
             "head",
           ],
-          [
-            "parallel",
-            `for i in 1 2 3 4; do git clone -q ${url} "many$i" & done; wait; ls -d many*/.git | wc -l | tr -d ' '`,
-            "4",
-          ],
         ] as const) {
           const head = (await guest("git", ["-C", writer, "rev-parse", "HEAD"])).stdout.trim();
           expect.soft(await sh(command).catch((error) => error), name).toMatchObject({
             stdout: `${expected === "head" ? head : expected}\n`,
           });
         }
+        const parallel = await sh(`pids=""
+for i in 1 2 3 4; do
+  git clone -q ${url} "many$i" &
+  pids="$pids $!"
+done
+i=0
+for pid in $pids; do
+  i=$((i+1))
+  if wait "$pid"; then git -C "many$i" rev-parse HEAD; else echo "clone $i failed: $?"; fi
+done`);
+        const expectedHead = (
+          await guest("git", ["-C", writer, "rev-parse", "HEAD"])
+        ).stdout.trim();
+        expect(parallel.stdout.trim().split("\n"), "parallel clone exit status and HEAD").toEqual(
+          Array(4).fill(expectedHead),
+        );
         for (const [name, command, expected] of [
           ["pages", "gh api --paginate fixture/list --jq '.[].page' | tr '\\n' ' '", "1 2 3 "],
           [

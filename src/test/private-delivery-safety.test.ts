@@ -2,10 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test, expect, onTestFinished } from "vitest";
+import { test, expect, vi, onTestFinished } from "vitest";
 import { connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
+import { piFileCalls } from "./fixtures/pi-file-calls.js";
+import { WebAPIPlatformError } from "@slack/web-api";
+import { privateSlackStream, stopSlackStream } from "../adapters/slack/private-stream.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { privateResponseParts } from "../adapters/response-parts.js";
 import { disclosePrivateReply } from "../harness/tools/secret-redaction.js";
@@ -14,6 +17,21 @@ import { createIdentity } from "../identity/index.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 
 test.each([
+  Error("message_not_in_streaming_state"),
+  new WebAPIPlatformError({ ok: false, error: "channel_not_found" }),
+])("does not treat an unconfirmed Slack closure as expiration #%#", async (error) => {
+  const apiCall = vi.fn(async () => {
+    throw error;
+  });
+  await expect(stopSlackStream({ apiCall }, "D", "confirmed")).rejects.toBe(error);
+  expect(apiCall).toHaveBeenCalledExactlyOnceWith("chat.stopStream", {
+    channel: "D",
+    ts: "confirmed",
+  });
+});
+
+test.each([
+  "expired stream",
   "lost append",
   "embedded bearer",
   "atomic stream confirmation",
@@ -32,6 +50,18 @@ test.each([
   "ambiguous first post",
   "model link",
 ])("admitted private delivery: %s", async (mode) => {
+  const uploads = vi.fn(async (_file: unknown) => ({
+    ok: true,
+    files: [{ ok: true, files: [{ id: "F1" }] }],
+  }));
+  const calls: string[] = [];
+  if (mode === "expired stream") {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+  }
+  let expires = 0;
   const chunks: string[] = [];
   const rendered: string[] = [],
     stopped: string[] = [];
@@ -96,7 +126,32 @@ test.each([
               if (mode === "lost settlement close") throw Error("response lost after submission");
             },
           })
-        : undefined,
+        : mode === "expired stream"
+          ? (channel, thread, peer, installation) =>
+              privateSlackStream({
+                channel,
+                thread,
+                peer,
+                installation,
+                current: () => installed,
+                reserve: () => true,
+                chunks: (text) => [text],
+                apiCall: async (method, args) => {
+                  calls.push(method);
+                  if (method === "chat.startStream") {
+                    expires = Date.now() + 5 * 60_000;
+                    return { ok: true, channel, ts: "confirmed" };
+                  }
+                  if (args?.ts !== "confirmed" || args.channel !== channel)
+                    throw Error("Unexpected stream target");
+                  if (Date.now() < expires) return { ok: true };
+                  throw new WebAPIPlatformError({
+                    ok: false,
+                    error: "message_not_in_streaming_state",
+                  });
+                },
+              })
+          : undefined,
       current: () => installed,
       socket: {
         on: (_event, fn) => {
@@ -105,6 +160,7 @@ test.each([
       },
 
       web: {
+        files: { uploadV2: uploads },
         auth: { test: async () => ({ ok: true, team_id: "T", user_id: "bot" }) },
         users: {
           info: async () => {
@@ -233,7 +289,20 @@ test.each([
                 await run.progress?.(draft);
               return "Public: oct_SYNTHETIC_ONLY";
             }
-            if (mode === "no preview continuation")
+            if (mode === "expired stream") {
+              await run.progress?.("Draft");
+              vi.advanceTimersByTime(300_001);
+              await run.progress?.("Draft extended");
+              await piFileCalls(root, run.workId, {
+                "report.txt": async (task) => {
+                  uploads.mockRejectedValueOnce(Error("accepted; acknowledgment lost"));
+                  await expect(
+                    run.attachBytes(Buffer.from("report"), "report.txt", undefined, task),
+                  ).rejects.toThrow(/outcome unknown/);
+                },
+              });
+            }
+            if (mode === "no preview continuation" || mode === "expired stream")
               return "Report paragraph.\n".repeat(2800) + "Report ends here";
             await run.progress?.("Thinking…");
             if (mode === "stale preview") {
@@ -301,6 +370,22 @@ test.each([
     expect(edits.map((edit) => edit.text)).toEqual([
       disclosePrivateReply("late progress", true),
       "result",
+    ]);
+  }
+  if (mode === "expired stream") {
+    expect(edits).toHaveLength(1);
+    first.journal.close();
+    const recovery = await boot(true);
+    await recovery.ready;
+    expect(uploads).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel_id: "D", thread_ts: "1", filename: "report.txt" }),
+    );
+    expect(calls).toEqual(["chat.startStream", "chat.appendStream", "chat.stopStream"]);
+    expect(edits).toEqual([
+      { channel: "D", ts: "confirmed", text: expect.stringContaining("Report paragraph.") },
+    ]);
+    expect(sent).toEqual([
+      { channel: "D", thread_ts: "1", text: expect.stringContaining("Report ends here") },
     ]);
   }
   if (mode === "no preview continuation") {
