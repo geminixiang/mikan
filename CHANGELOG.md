@@ -29,6 +29,8 @@ change in a minor release.
 
 ### Fixed
 
+- Recognize both OpenConnector Git route formats in personal DMs. Request the separate Git push grant only for push discovery and transfer on the provider route. Accept repository names up to 100 characters.
+
 - Slack no longer sends a second generic restart response for interrupted DMs already managed by the private turn journal.
 
 - Slack startup reconciles acknowledged channel streams left open by an interrupted daemon. This does not replay the interrupted command.

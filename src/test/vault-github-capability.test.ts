@@ -12,6 +12,10 @@ import {
 } from "./fixtures/open-connector/dispatch.js";
 
 const root = "/v1/git/github/{connection}/{owner}/{repo}/";
+const providerRoot = root.replace("/github/", "/{service}/");
+const providerSpec = Object.fromEntries(
+  Object.entries(githubGitSpec).map(([path, spec]) => [path.replace(root, providerRoot), spec]),
+);
 test("computer proxy derives one scoped, proxy-only OC token and revokes it after the upstream call", async () => {
   const oc = openConnectorFixture();
   const scope = "p2:" + "a".repeat(64);
@@ -39,7 +43,7 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
           allowedActions: [],
           blockedActions: ["*"],
           allowedTriggers: [],
-          allowedProxies: ["github", "github-git"],
+          allowedProxies: ["github"],
         });
       }
       if (path === "/v1/proxy/github") {
@@ -80,6 +84,16 @@ test("computer proxy derives one scoped, proxy-only OC token and revokes it afte
 });
 test.each([
   ["patched", githubGitSpec, true],
+  ["provider", providerSpec, true],
+  [
+    "split across contracts",
+    {
+      ...providerSpec,
+      [providerRoot + "git-receive-pack"]: {},
+      [root + "git-receive-pack"]: githubGitSpec[root + "git-receive-pack"],
+    },
+    false,
+  ],
   ["stock", {}, false],
   ["incomplete", { ...githubGitSpec, [root + "git-receive-pack"]: {} }, false],
 ] as const)(
@@ -104,5 +118,81 @@ test.each([
     expect(observed[0]!.headers.get("authorization")).toBe(`Bearer ${adminToken}`);
     expect(observed[0]!.redirect).toBe("error");
     expect(deployment.githubSmartHttp).toBe(expected);
+  },
+);
+
+test.each([
+  ["legacy", githubGitSpec],
+  ["provider", providerSpec],
+  ["both", { ...githubGitSpec, ...providerSpec }],
+] as const)(
+  "%s grants push only for receive-pack and never retries a denied operation",
+  async (contract, paths) => {
+    const oc = openConnectorFixture();
+    const grants: unknown[] = [];
+    const calls: string[] = [];
+    const scope = "p2:" + "a".repeat(64);
+    const deployment = await prepareOpenConnector({
+      endpoint,
+      adminToken,
+      issuerIdentity: "test-issuer",
+      journalFiles: fixtureJournalFiles(),
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        const { pathname, search } = new URL(req.url);
+        if (pathname === "/openapi.json") return Response.json({ paths });
+        if (pathname === "/api/runtime-tokens" && req.method === "POST")
+          grants.push(await req.clone().json());
+        if (
+          pathname.startsWith("/v1/git/") &&
+          req.headers.get("authorization")?.startsWith("Bearer oct_")
+        ) {
+          calls.push(`${req.method} ${pathname}${search}`);
+          return new Response(null, { status: 403 });
+        }
+        return oc.fetch(req);
+      },
+    });
+    for (const operation of ["git-upload-pack", "git-receive-pack"]) {
+      for (const method of ["GET", "POST"]) {
+        const path =
+          "/owner/repo.git/" + (method === "GET" ? "info/refs?service=" : "") + operation;
+        const reply = await forwardComputerGithub({
+          deployment,
+          route: "git",
+          connection: {
+            service: "github",
+            scope,
+            id: "account-a",
+            alias: "personal",
+            principal: "123",
+          },
+          current: () => true,
+          verify: async () => true,
+          request: { method, path, body: Buffer.alloc(0), signal: new AbortController().signal },
+        });
+        expect(reply.status).toBe(403);
+        expect(calls.splice(0)).toEqual([`${method} /v1/git/github/account-a${path}`]);
+        const expected = ["github", "github-git"];
+        if (contract !== "legacy" && operation === "git-receive-pack")
+          expected.push("github-git-push");
+        expect(grants.splice(0)).toEqual([
+          expect.objectContaining({
+            allowedProxies: expected,
+            scope,
+            allowedConnections: ["account-a"],
+            blockedActions: ["*"],
+            allowConnect: false,
+          }),
+        ]);
+        expect(
+          await (
+            await oc.fetch(new URL("/api/runtime-tokens", endpoint), {
+              headers: { authorization: `Bearer ${adminToken}` },
+            })
+          ).json(),
+        ).toEqual([]);
+      }
+    }
   },
 );

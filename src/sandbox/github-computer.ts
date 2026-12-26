@@ -86,7 +86,7 @@ function route(request: GithubEgressRequest) {
   if (sni === "api.github.com") return { service: "api" as const, path };
   if (sni !== "github.com") return;
   const git =
-    /^(\/[a-z0-9][a-z0-9_-]{0,38}\/(?!\.{1,2}(?:\.git)?\/)[a-z0-9_.-]{1,96}?)(?:\.git)?\/(info\/refs\?service=git-(?:upload|receive)-pack|git-(?:upload|receive)-pack)$/i.exec(
+    /^(\/[a-z0-9][a-z0-9_-]{0,38}\/(?!\.{1,2}(?:\.git)?\/)[a-z0-9_.-]{1,100}?)(?:\.git)?\/(info\/refs\?service=git-(?:upload|receive)-pack|git-(?:upload|receive)-pack)$/i.exec(
       path,
     );
   if (!git || method !== (git[2]!.startsWith("info/") ? "GET" : "POST")) return;

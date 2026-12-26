@@ -155,6 +155,11 @@ test.each([
     "/user_corp/a.b/info/refs?service=git-upload-pack",
     "/user_corp/a.b.git/info/refs?service=git-upload-pack",
   ],
+  [
+    `/acme/${"a".repeat(100)}/info/refs?service=git-upload-pack`,
+    `/acme/${"a".repeat(100)}.git/info/refs?service=git-upload-pack`,
+  ],
+  [`/acme/${"a".repeat(101)}.git/info/refs?service=git-upload-pack`, undefined],
   ["/../demo/info/refs?service=git-upload-pack", undefined],
   ["/acme/../info/refs?service=git-upload-pack", undefined],
   ["/acme/..git/info/refs?service=git-upload-pack", undefined],

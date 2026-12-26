@@ -145,18 +145,19 @@ async function detectGithubGit(endpoint: Endpoint) {
     const res = await endpoint.admin("GET", "/openapi.json");
     if (!res.ok) {
       await res.body?.cancel();
-      return false;
+      return;
     }
-    return advertisesGithubGit(JSON.parse(await boundedReply(res)));
+    const paths = schemaField(JSON.parse(await boundedReply(res)), "paths");
+    if (advertisesGithubGit(paths, "{service}")) return "provider";
+    return advertisesGithubGit(paths, "github") ? "legacy" : undefined;
   } catch {
-    return false;
+    return;
   }
 }
-function advertisesGithubGit(document: unknown) {
-  const paths = schemaField(document, "paths");
+function advertisesGithubGit(paths: unknown, servicePath: "{service}" | "github") {
   return ["git-upload-pack", "git-receive-pack"].every((service) =>
     [true, false].every((discovery) => {
-      const path = `/v1/git/github/{connection}/{owner}/{repo}/${discovery ? "info/refs" : service}`;
+      const path = `/v1/git/${servicePath}/{connection}/{owner}/{repo}/${discovery ? "info/refs" : service}`;
       const type = `application/x-${service}-${discovery ? "advertisement" : "result"}`;
       return (
         [
@@ -343,7 +344,7 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
 
 type MintAction =
   | { teamConnection: string; action: string }
-  | { githubConnection: string }
+  | { githubConnection: string; access: "api" | "git" | "git-push" }
   | { discover: true }
   | { ownerConnections: readonly string[] };
 function mintPolicy(action: MintAction, ownerScope: string, name: string) {
@@ -382,7 +383,12 @@ function mintPolicy(action: MintAction, ownerScope: string, name: string) {
     allowedConnections: [action.githubConnection],
     allowedActions: [],
     blockedActions: ["*"],
-    allowedProxies: ["github", "github-git"],
+    allowedProxies:
+      action.access === "api"
+        ? ["github"]
+        : action.access === "git-push"
+          ? ["github", "github-git", "github-git-push"]
+          : ["github", "github-git"],
     allowedTriggers: [],
   };
 }
@@ -588,9 +594,9 @@ async function readTeamGitHub(
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
   const { journal, publicJournal } = await prepareJournals(options, endpoint);
-  const githubSmartHttp = await detectGithubGit(endpoint);
+  const gitContract = await detectGithubGit(endpoint);
   return {
-    githubSmartHttp,
+    githubSmartHttp: gitContract !== undefined,
     readTeamGitHub: (request: TeamGitHubRead) => readTeamGitHub(endpoint, publicJournal, request),
     async localOAuthServices(signal = AbortSignal.timeout(10000)) {
       const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
@@ -644,8 +650,18 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         await reader.revoke();
       }
     },
-    mintGithub: (id: string, scope: string) =>
-      mintScopedToken(endpoint, journal, { githubConnection: id }, scope),
+    mintGithub(forward: ComputerGithubForward) {
+      const { connection, route } = forward;
+      const operation = route === "git" ? gitOperation(forward) : undefined;
+      const push = gitContract === "provider" && operation?.service === "git-receive-pack";
+      const access = operation ? (push ? "git-push" : "git") : "api";
+      return mintScopedToken(
+        endpoint,
+        journal,
+        { githubConnection: connection.id, access },
+        connection.scope,
+      );
+    },
     mintOwner: (ids: readonly string[], scope: string) =>
       mintScopedToken(endpoint, journal, { ownerConnections: ids }, scope),
   };
@@ -766,12 +782,8 @@ function githubFailure(status: number, message: string, headers?: unknown) {
     headers: { ...replyHeaders(headers), "content-type": "application/json" },
   };
 }
-async function gitRequest(
-  endpoint: Endpoint,
-  headers: Headers,
-  { connection, request }: ComputerGithubForward,
-): Promise<GithubReply> {
-  const { path, method, body, signal: abort } = request;
+function gitOperation({ connection, request }: ComputerGithubForward) {
+  const { path, method } = request;
   const m =
     /^\/[a-zA-Z0-9][\w-]{0,38}\/[\w.-]{1,100}\.git\/(?:info\/refs\?service=(git-(?:upload|receive)-pack)|(git-(?:upload|receive)-pack))$/.exec(
       path,
@@ -783,35 +795,45 @@ async function gitRequest(
     !/^[\w-]+$/.test(connection.id)
   )
     throw Error("Unsupported Git request");
-  if (m[2]) headers.set("content-type", `application/x-${m[2]}-request`);
+  return { service: m[1] ?? m[2], discovery: method === "GET" };
+}
+async function gitRequest(
+  endpoint: Endpoint,
+  headers: Headers,
+  forward: ComputerGithubForward,
+): Promise<GithubReply> {
+  const { connection, request } = forward;
+  const { path, method, body, signal: abort } = request;
+  const { service, discovery } = gitOperation(forward);
+  if (!discovery) headers.set("content-type", `application/x-${service}-request`);
   if (request.protocol) headers.set("git-protocol", request.protocol);
   request.submitted?.();
   const res = await endpoint.runtime(`/v1/git/github/${connection.id}${path}`, {
     method,
     headers,
-    body: m[2] ? new Uint8Array(body) : undefined,
+    body: !discovery ? new Uint8Array(body) : undefined,
     signal: abort,
   });
   if (res.status !== 200) {
     await res.body?.cancel();
-    const location = m[1] && renamedRemote(res.headers.get("location"), connection.id);
+    const location = discovery && renamedRemote(res.headers.get("location"), connection.id);
     return {
       status: res.status,
       body: Buffer.alloc(0),
       headers: location ? { location } : undefined,
     };
   }
-  const type = `application/x-${m[1] ?? m[2]}-${m[1] ? "advertisement" : "result"}`;
+  const type = `application/x-${service}-${discovery ? "advertisement" : "result"}`;
   if (res.headers.get("content-type") !== type) {
     await res.body?.cancel();
     throw Error("Invalid Git response type");
   }
-  if (m[2] === "git-upload-pack" && res.body)
+  if (!discovery && service === "git-upload-pack" && res.body)
     return { status: 200, contentType: type, body: Buffer.alloc(0), stream: res.body };
   return {
     status: 200,
     contentType: type,
-    body: await boundedBytes(res, m[1] ? 64 * 1024 * 1024 : MAX_REPLY_BYTES),
+    body: await boundedBytes(res, discovery ? 64 * 1024 * 1024 : MAX_REPLY_BYTES),
   };
 }
 async function githubRequest(
@@ -894,7 +916,7 @@ export async function forwardComputerGithub(options: ComputerGithubForward): Pro
   const live = () => !request.signal.aborted && current();
   if (!runtime || !deployment.githubSmartHttp || connection.service !== "github" || !live())
     throw Error("No current GitHub computer");
-  const mint = runtime.mintGithub(connection.id, connection.scope);
+  const mint = runtime.mintGithub(options);
   const stop = new AbortController();
   const lifetime = AbortSignal.any([request.signal, stop.signal]);
   const idle = setTimeout(() => stop.abort(), 120_000);
