@@ -13,7 +13,7 @@ mikan は Slack app を作成し、設定を最新に保てます。新しいリ
 
 mikan は起動のたびに token をローテーションし、最新のものを `~/.mikan/slack-config-token.json`（0600）に保存します。ローテーションすると以前の token は無効になるため、1 つの token は 1 つの mikan だけで使ってください。リリースで scope が増えると、mikan は token を作成した人に再インストールのリンクを DM で送り、それまで bot は今の権限のまま動き続けます。token は作成した人に属するため、その人がワークスペースを離れたら別のコラボレーターの token を保存してください。mikan が適用するのは下記の通常の app manifest なので、agent manifest で作った app には token を保存しないでください。
 
-`deploy/examples/slack-app-manifest.json` のサンプル manifest を使って app を作成することもできます。
+トークンはローカル CLI にのみ入力し、チャットには決して貼り付けないでください。以下の手順は構成トークンを使わない手動セットアップ用です。
 
 ## 1. Slack app を作成
 
@@ -81,7 +81,7 @@ Socket Mode だけでローカル開発する場合、公開 request URL は不�
 
 ## 7. 任意の slash commands
 
-サンプル manifest には、よく使う制御用 slash commands が含まれています。
+mikan が設定するコマンドの例：
 
 - `/pi-login` → DM でサービスを確認し、`/pi-login <service>` で接続、`/pi-login forget <service>` で解除します。チャンネルでは本人にだけ DM を使うよう案内します。
 - `/pi-compact` → 古いメッセージを要約して context を空ける

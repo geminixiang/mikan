@@ -28,9 +28,7 @@ token to one mikan install. When a release adds a scope, mikan DMs the person wh
 token a reinstall link; the bot keeps running with the scopes it has until then. The token
 belongs to that person: if they leave the workspace, store a token from another collaborator.
 
-You can also create the app from the example manifest, `deploy/examples/slack-app-manifest.json`,
-which equals the manifest mikan applies. People talk to mikan by @mentioning it in channels and by
-DM.
+Enter tokens only in the local CLI, never in chat. The steps below are for manual setup without a configuration token.
 
 ## 1. Create a Slack app
 
@@ -103,7 +101,7 @@ If you only use Socket Mode for local development, you do not need a public requ
 
 ## 7. Optional slash commands
 
-The example manifest includes common control slash commands:
+Examples of commands mikan configures:
 
 - `/pi-login` → in a DM, list or connect personal services (`/pi-login <service>`), or disconnect with `/pi-login forget <service>`. In a channel, only you see a reminder to use your DM.
 - `/pi-compact` → summarize older messages to free up context

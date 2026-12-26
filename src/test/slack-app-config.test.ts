@@ -82,14 +82,17 @@ describe("the built-in Slack app manifest", () => {
     expect(slackAppManifest().features?.app_home?.home_tab_enabled).toBe(false);
   });
 
-  test("is the example operators copy by hand", () => {
-    const example = JSON.parse(
-      readFileSync(
-        join(import.meta.dirname, "../../deploy/examples/slack-app-manifest.json"),
-        "utf8",
-      ),
+  test("uses Socket Mode and bot scopes without requesting QA user permissions", () => {
+    const manifest = slackAppManifest();
+    expect(manifest.settings).toMatchObject({
+      socket_mode_enabled: true,
+      interactivity: { is_enabled: true },
+      event_subscriptions: { bot_events: expect.arrayContaining(["app_mention", "message.im"]) },
+    });
+    expect(manifest.oauth_config?.scopes?.bot).toEqual(
+      expect.arrayContaining(["app_mentions:read", "im:history", "chat:write", "commands"]),
     );
-    expect(example).toEqual(slackAppManifest());
+    expect(manifest.oauth_config?.scopes).not.toHaveProperty("user");
   });
 
   test("customization replaces the display information it names and the bot's name", () => {

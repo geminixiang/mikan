@@ -8,7 +8,7 @@ Each mikan release carries the Slack app manifest it needs, and the daemon appli
 
 ## Context
 
-Until now an operator copied `deploy/examples/slack-app-manifest.json` into Slack's settings page by hand, and repeated that on every release that changed it; `/pi-desktop` does not exist in an app nobody edited. Live apps also drift: one test app differed from every repository manifest by scopes, events, and features added by hand.
+Previously an operator copied the example JSON manifest into Slack's settings page by hand, and repeated that on every release that changed it; `/pi-desktop` does not exist in an app nobody edited. Live apps also drift: one test app differed from every repository manifest by scopes, events, and features added by hand.
 
 Slack's App Manifest API was tested on a test app:
 
@@ -24,7 +24,7 @@ A configuration token belongs to the person who created it and to one workspace,
 
 ## Decision
 
-- **The desired manifest is code.** `src/adapters/slack/app-config.ts` owns one manifest per release for a classic Slack app (mentions and DMs, not the Agents & AI apps surface). Slash commands come from the command manifest, and `deploy/examples/slack-app-manifest.json` is tested to equal it.
+- **The desired manifest is code.** `src/adapters/slack/app-config.ts` owns one manifest per release for a classic Slack app (mentions and DMs, not the Agents & AI apps surface). Slash commands come from the command manifest. As of 2026-12-26 the duplicate operator JSON is retired. The separate QA manifest requests user scopes for testing.
 - **Operator customization lives in `~/.mikan/slack.json`**, written by `mikan slack set`. It holds only Slack's `display_information` fields (name, description, long description, background color), validated with Slack's length limits. The applied manifest is the built-in one with those fields replaced, and the name also becomes the bot user's display name when Slack accepts it there (letters, digits, spaces, `.`, `_`, `-`, up to 80; Slack derives the bot's username from it). Other names, such as Chinese ones, leave the bot named `mikan`, and the CLI says so.
 - **The daemon syncs at startup** when `slack-config-token.json` exists: rotate the token and save the new pair first, find the app ID from the bot token, export the live manifest, and update when it differs from the desired one, ignoring key order and the fields Slack manages itself. The live app then matches mikan; settings added by hand in Slack are removed.
 - **New scopes need a person.** When an update reports `permissions_updated` and the bot token lacks a desired scope, mikan DMs the token's owner a reinstall link once, and keeps running with the scopes it has.

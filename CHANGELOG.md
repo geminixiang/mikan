@@ -49,6 +49,8 @@ change in a minor release.
 
 ### Changed
 
+- Removed the duplicate Slack app manifest example. Use `mikan onboard` to create an app. Existing installations need no changes.
+
 - The managed image no longer includes `gws`. [Google Workspace and Sentry](docs/adr/0047-personal-workspace-and-sentry.md) require personal OpenConnector sign-in and confirmation in a DM. `gcloud` and host Sentry telemetry are unchanged.
 
 - Conversations no longer read other public channels' working files, and the admin switch that hid them is gone. Attach a file to share it. Before upgrading, look for `/workspace/public/` in saved scripts, skills and schedules. See [ADR 0042](docs/adr/0042-no-cross-office-files.md).

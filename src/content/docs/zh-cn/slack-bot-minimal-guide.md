@@ -13,7 +13,7 @@ mikan 可以替你创建 Slack app 并保持配置最新：新版本加了 slash
 
 mikan 每次启动都会轮换 token，并把最新的一组保存在 `~/.mikan/slack-config-token.json`（0600）。每次轮换都会让上一组失效，所以一个 token 只给一个 mikan 使用。新版本加了 scope 时，mikan 会私信生成 token 的人重新安装的链接，在此之前 bot 以现有权限照常运行。token 属于生成它的人；此人离开 workspace 后，请改存另一位协作者的 token。mikan 应用的是下方的普通 app manifest，如果你的 app 是用 agent manifest 创建的，请不要保存 token。
 
-你也可以使用 `deploy/examples/slack-app-manifest.json` 中的示例 manifest 创建 app。
+请仅在本地 CLI 输入令牌，切勿贴在对话中。以下步骤适用于没有配置令牌的手动设置。
 
 ## 1. 创建 Slack app
 
@@ -81,7 +81,7 @@ Token 以 `xoxb-` 开头。
 
 ## 7. 可选的 slash commands
 
-示例 manifest 包含常用控制 slash commands：
+mikan 配置的命令示例：
 
 - `/pi-login` → 在私信中查看服务，用 `/pi-login <service>` 连接，或用 `/pi-login forget <service>` 断开。在频道里，只有你能看到使用私信的提示。
 - `/pi-compact` → 总结较早的消息以腾出上下文
