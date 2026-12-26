@@ -331,3 +331,109 @@ describe("resolveSlackMentions", () => {
     );
   });
 });
+
+test("native Slack tables preserve link labels and destinations in mixed cells without notifying on mentions", () => {
+  const url = "https://github.com/acme/demo/pull/17";
+  const rendered = renderSlackBlocks(
+    `| Repository | Reviews |\n|---|---|\n| demo | See [**#17**](${url}) and [#18](${url}8) <@U123> |`,
+  );
+  expect(rendered.text).toContain("See #17 and #18 <@U123>");
+  expect(rendered.blocks).toMatchObject([
+    {
+      type: "table",
+      rows: [
+        expect.any(Array),
+        [
+          expect.anything(),
+          { type: "raw_text", text: "demo" },
+          {
+            type: "rich_text",
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "See " },
+                  { type: "link", text: "#17", url },
+                  { type: "text", text: " and " },
+                  { type: "link", text: "#18", url: url + "8" },
+                  { type: "text", text: " <@U123>" },
+                ],
+              },
+            ],
+          },
+        ],
+      ],
+    },
+  ]);
+});
+test("Slack table code, relative links and credential-bearing links do not create actionable elements", () => {
+  const result = renderSlackBlocks(
+    "| Value |\n|---|\n| `[no](https://example.com)` |\n| [relative](/example) |\n| [user](https://user@example.com) |",
+  );
+  expect(result.blocks).toMatchObject([
+    {
+      type: "table",
+      rows: [
+        expect.any(Array),
+        ...["[no](https://example.com)", "relative", "user"].map((text) => [
+          expect.anything(),
+          { type: "raw_text", text },
+        ]),
+      ],
+    },
+  ]);
+});
+
+test("a relative link before a valid PR does not hide or redirect the PR", () => {
+  const url = "https://github.com/acme/demo/pull/11";
+  expect(
+    renderSlackBlocks(`| PR |\n|---|\n| [**local**](/relative) then [#11](${url}) |`).blocks,
+  ).toMatchObject([
+    {
+      rows: [
+        expect.any(Array),
+        [
+          expect.anything(),
+          {
+            elements: [
+              {
+                elements: [
+                  { type: "text", text: "local then " },
+                  { type: "link", url, text: "#11" },
+                ],
+              },
+            ],
+          },
+        ],
+      ],
+    },
+  ]);
+});
+
+test("empty link labels cannot erase valid links in the same Slack table cell", () => {
+  const url = "https://github.com/acme/demo/pull/11";
+  const blocks = renderSlackBlocks(
+    `| PR |\n|---|\n| [](https://example.com) [#11](${url}) [local](/x) tail |`,
+  ).blocks;
+  expect(blocks).toMatchObject([
+    {
+      rows: [
+        expect.any(Array),
+        [
+          expect.anything(),
+          {
+            elements: [
+              {
+                elements: [
+                  { type: "text", text: " " },
+                  { type: "link", url, text: "#11" },
+                  { type: "text", text: " local tail" },
+                ],
+              },
+            ],
+          },
+        ],
+      ],
+    },
+  ]);
+});

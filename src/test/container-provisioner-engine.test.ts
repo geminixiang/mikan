@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -59,6 +59,12 @@ function inspectBridge(name: string) {
 }
 
 describe.runIf(available)(`DockerContainerManager on ${ENGINE}`, () => {
+  test("startup actually launches the verified Pi helper and round-trips a file", async () => {
+    const folder = mkdtempSync(join(root, "preflight-"));
+    const sandbox = new DockerContainerManager(IMAGE, { engine: ENGINE });
+    await sandbox.checkWorkspace(folder);
+    expect(readdirSync(folder)).toEqual([]);
+  }, 60000);
   test.skipIf(ENGINE === "nerdctl")(
     "a second live bridge fences execution until detached",
     async () => {

@@ -1314,3 +1314,56 @@ describe("DockerContainerManager", () => {
     expect(engine.containers.has("mikan-sandbox-slack-u123")).toBe(true);
   });
 });
+
+test("startup refuses a missing helper even when the workspace is writable, and removes only the probe", async () => {
+  const root = mkdtempSync(join(tmpdir(), "helper-check-"));
+  const id = "a".repeat(64);
+  const cli = join(root, "nerdctl");
+  const meta = {
+    Id: id,
+    Image: "fixture",
+    HostConfig: { Privileged: false, CapDrop: ["ALL"] },
+    Mounts: [
+      { Type: "bind", Source: helperMount.source, Destination: helperMount.target, RW: false },
+    ],
+  };
+  writeFileSync(
+    cli,
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      `inspect) echo '${JSON.stringify(meta)}';;`,
+      "image) echo amd64;;",
+      'cp) echo "missing Pi helper" >&2; exit 1;;',
+      "*) exit 2;; esac",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  const run = vi.fn<DockerExecFile>(async (_engine, args) => {
+    if (args[0] === "run") {
+      const mount = args.find((x) => x.endsWith(":/workspace"));
+      if (!mount) throw Error("missing workspace");
+      writeFileSync(join(mount.slice(0, -":/workspace".length), "check"), "ok");
+      return { stdout: args.includes("-d") ? id : "ok" };
+    }
+    return { stdout: "" };
+  });
+  try {
+    const probeManager = new DockerContainerManager(IMAGE, {
+      engine: cli,
+      execFileImpl: run,
+    });
+    await expect(probeManager.checkWorkspace(root)).rejects.toMatchObject({
+      message: expect.stringMatching(/pi-env.*read-only/i),
+      cause: expect.objectContaining({ message: expect.stringContaining("missing Pi helper") }),
+    });
+    expect(run.mock.calls[0]?.[1]).not.toContain("--rm");
+    expect(run.mock.calls[0]?.[1]).toEqual(
+      expect.arrayContaining(["--network", "none", "--cap-drop", "ALL", helperSpec]),
+    );
+    expect(run).toHaveBeenLastCalledWith(cli, ["rm", "-f", id]);
+    expect(readdirSync(root)).toEqual(["nerdctl"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

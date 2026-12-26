@@ -256,9 +256,9 @@ export interface MessageIntakeOptions<TEvent extends NativeEvent> {
   deferAttachmentsUntilRun?: boolean;
 }
 
-export interface MarkdownTable {
-  headers: string[];
-  rows: string[][];
+export interface MarkdownTable<Cell = string> {
+  headers: Cell[];
+  rows: Cell[][];
   startLine: number;
   endLine: number;
 }

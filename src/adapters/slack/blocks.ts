@@ -1,12 +1,8 @@
 import MarkdownIt from "markdown-it";
 import { normalizeSlackCurrencyBold } from "./markdown.js";
 import type Token from "markdown-it/lib/token.mjs";
-import type { KnownBlock } from "@slack/types";
-import {
-  extractMarkdownTables,
-  inlinePlainText,
-  normalizeMarkdownTables,
-} from "../markdown-tables.js";
+import type { KnownBlock, TableBlock, RichTextElement } from "@slack/types";
+import { mapMarkdownTables, inlinePlainText, normalizeMarkdownTables } from "../markdown-tables.js";
 
 const markdown = new MarkdownIt({ html: false });
 
@@ -51,19 +47,64 @@ function tableCellText(cell: string): string {
   return cell.slice(0, graphemes.segment(cell).containing(end)!.index) + ELLIPSIS;
 }
 
-function buildTableBlock(headers: string[], rows: string[][]): KnownBlock {
-  const addIndex = headers[0] !== "#" && headers.length < MAX_TABLE_COLUMNS;
-  const tableHeaders = addIndex ? ["#", ...headers] : headers;
+interface Cell {
+  text: string;
+  block: TableBlock["rows"][number][number];
+}
+function rawCell(text: string): Cell {
+  return { text, block: { type: "raw_text", text: tableCellText(text) } };
+}
+function slackCell(token: Token): Cell {
+  const tokens = token.children ?? [];
+  const text = inlinePlainText(tokens) || token.content;
+  if (text.length > FIELD_TEXT_LIMIT || !tokens.some((t) => t.type === "link_open"))
+    return rawCell(text);
+  const elements: RichTextElement[] = [];
+  let start = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const open = tokens[i]!;
+    if (open.type !== "link_open") continue;
+    const opening = i;
+    const labelStart = ++i;
+    while (i < tokens.length && tokens[i]?.type !== "link_close") i++;
+    if (i === tokens.length) return rawCell(text);
+    const label = inlinePlainText(tokens.slice(labelStart, i));
+    const href = open.attrGet("href");
+    const url = href && URL.parse(href);
+    if (
+      !label ||
+      !url ||
+      !href ||
+      href.length > 3000 ||
+      !["https:", "http:"].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      continue;
+    const before = inlinePlainText(tokens.slice(start, opening));
+    if (before) elements.push({ type: "text", text: before });
+    elements.push({ type: "link", text: label, url: href });
+    start = i + 1;
+  }
+  if (!elements.length) return rawCell(text);
+  const after = inlinePlainText(tokens.slice(start));
+  if (after) elements.push({ type: "text", text: after });
+  return {
+    text,
+    block: { type: "rich_text", elements: [{ type: "rich_text_section", elements }] },
+  };
+}
+function buildTableBlock(headers: Cell[], rows: Cell[][]): TableBlock {
+  const addIndex = headers[0]?.text !== "#" && headers.length < MAX_TABLE_COLUMNS;
+  const tableHeaders = addIndex ? [rawCell("#"), ...headers] : headers;
   const tableRows = addIndex
-    ? rows.map((row, rowNumber) => [String(rowNumber + 1)].concat(row))
+    ? rows.map((row, rowNumber) => [rawCell(String(rowNumber + 1)), ...row])
     : rows;
   return {
     type: "table",
-    rows: [tableHeaders, ...tableRows].map((row) =>
-      row.map((cell) => ({ type: "raw_text", text: tableCellText(cell) })),
-    ),
+    rows: [tableHeaders, ...tableRows].map((row) => row.map((cell) => cell.block)),
     column_settings: tableHeaders.map(() => ({ is_wrapped: true })),
-  } as KnownBlock;
+  };
 }
 
 function splitProse(text: string): string[] {
@@ -179,7 +220,7 @@ export function renderSlackBlocks(source: string): { text: string; blocks: Known
   );
   const lines = normalized.split("\n");
 
-  const tables = extractMarkdownTables(normalized);
+  const tables = mapMarkdownTables(normalized, slackCell);
 
   const blocks: KnownBlock[] = [];
   const fallback: string[] = [];
@@ -191,7 +232,9 @@ export function renderSlackBlocks(source: string): { text: string; blocks: Known
     if (blocks.length < MAX_BLOCKS) {
       blocks.push(buildTableBlock(table.headers, table.rows));
       fallback.push(
-        [table.headers.join(" | "), ...table.rows.map((row) => row.join(" | "))].join("\n"),
+        [table.headers, ...table.rows]
+          .map((row) => row.map((cell) => cell.text).join(" | "))
+          .join("\n"),
       );
     }
     cursor = table.endLine;

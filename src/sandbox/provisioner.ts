@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import * as log from "../log.js";
 import { isPublishedSandboxImage } from "./published-image.js";
@@ -50,6 +50,8 @@ import type { DockerExecFile } from "./types.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { GithubComputerProvisioning, engineEgressFormat } from "./github-provisioning.js";
 import { jobLease } from "./job-lease.js";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { createContainerExecutionEnv } from "./container.js";
 import { helperMount } from "./helper.js";
 import { SandboxBridges, managedLabel, imageLabel, keyLabel, workspaceLabel } from "./bridges.js";
 import { containerEngine } from "./engine.js";
@@ -565,28 +567,70 @@ export class DockerContainerManager {
     }
   }
 
+  private async probeWorkspace(id: string, dir: string) {
+    const controller = new AbortController();
+    const lease = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+    try {
+      const env = createContainerExecutionEnv({
+        container: id,
+        engine: this.engine,
+        cwd: "/workspace",
+        lease,
+        ensureReady: async () => id,
+      });
+      let output = "";
+      const result = await env.exec(
+        ["sh", "-c", "printf ok > /workspace/check && cat /workspace/check"],
+        {
+          cwd: "/workspace",
+          onOutput: (text) => {
+            output = (output + text).slice(0, 3);
+          },
+        },
+        withAbortSignal(lease, BACKGROUND_CONTEXT),
+      );
+      if (!result.ok) throw result.error;
+      if (result.value.exitCode !== 0 || output !== "ok" || !lstatSync(join(dir, "check")).isFile())
+        throw Error("Workspace bind failed");
+    } finally {
+      controller.abort();
+    }
+  }
+
   async checkWorkspace(root: string): Promise<void> {
     let dir: string | undefined;
     try {
       dir = mkdtempSync(join(root, ".mikan-check-"));
+      const name = `mikan-probe-${randomUUID()}`;
       const { stdout } = await this.run([
         "run",
-        "--rm",
+        ...(basename(this.engine) === "nerdctl" ? [] : ["--rm"]),
+        "-d",
+        "--name",
+        name,
         "--network",
         "none",
         ...isolationArgs,
-        ...this.mountArgs([{ source: dir, target: "/workspace" }]),
+        ...this.mountArgs([{ source: dir, target: "/workspace" }, helperMount]),
         "--entrypoint",
-        "sh",
+        "sleep",
         this.image,
-        "-c",
-        "printf ok > /workspace/check && cat /workspace/check",
+        "60",
       ]);
-      if (stdout !== "ok" || !lstatSync(join(dir, "check")).isFile())
-        throw Error("Workspace bind failed");
-    } catch {
+      const id = stdout.trim();
+      const valid = /^[a-f0-9]{64}$/.test(id);
+      try {
+        if (!valid) throw Error("Invalid probe container ID");
+        await this.probeWorkspace(id, dir);
+      } finally {
+        await this.run(["rm", "-f", valid ? id : name]).catch(() =>
+          log.logWarning("Could not confirm startup probe removal", name),
+        );
+      }
+    } catch (error) {
       throw Error(
-        `${this.engine} could not write and read a file in the workspace (${root}). Check that mikan can write here and the engine can mount the directory and run ${this.image}. On Linux, container root must map to mikan's UID (${process.getuid?.()}); use a rootless engine such as Podman.`,
+        `${this.engine} failed the pi-env and workspace startup check (${root}). Verify the engine can mount ${helperMount.source} read-only and execute its Linux helper, write the workspace and run ${this.image}. On Linux, container root must map to mikan's UID (${process.getuid?.()}); use a rootless engine such as Podman.`,
+        { cause: error },
       );
     } finally {
       if (dir) rmSync(dir, { recursive: true, force: true });

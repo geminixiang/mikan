@@ -27,13 +27,17 @@ export function inlinePlainText(tokens: Token[] | null | undefined): string {
   return text;
 }
 
-function parseOne(tokens: Token[], index: number): { table: MarkdownTable; next: number } | null {
+function parseOne<Cell>(
+  tokens: Token[],
+  index: number,
+  cell: (token: Token) => Cell,
+): { table: MarkdownTable<Cell>; next: number } | null {
   const open = tokens[index];
   if (open?.type !== "table_open" || !open.map) return null;
 
-  const headers: string[] = [];
-  const rows: string[][] = [];
-  let currentRow: string[] | null = null;
+  const headers: Cell[] = [];
+  const rows: Cell[][] = [];
+  let currentRow: Cell[] | null = null;
   let inHead = false;
   let i = index + 1;
 
@@ -57,7 +61,7 @@ function parseOne(tokens: Token[], index: number): { table: MarkdownTable; next:
         currentRow = null;
         break;
       case "inline":
-        currentRow?.push(inlinePlainText(token.children) || token.content);
+        currentRow?.push(cell(token));
         break;
     }
   }
@@ -71,10 +75,16 @@ function parseOne(tokens: Token[], index: number): { table: MarkdownTable; next:
 }
 
 export function extractMarkdownTables(source: string): MarkdownTable[] {
+  return mapMarkdownTables(source, (token) => inlinePlainText(token.children) || token.content);
+}
+export function mapMarkdownTables<Cell>(
+  source: string,
+  cell: (token: Token) => Cell,
+): MarkdownTable<Cell>[] {
   const tokens = markdown.parse(normalizeMarkdownTables(source), {});
-  const tables: MarkdownTable[] = [];
+  const tables: MarkdownTable<Cell>[] = [];
   for (let index = 0; index < tokens.length; index++) {
-    const found = parseOne(tokens, index);
+    const found = parseOne(tokens, index, cell);
     if (!found) continue;
     tables.push(found.table);
     index = found.next;
