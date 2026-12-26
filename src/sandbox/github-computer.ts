@@ -1,3 +1,4 @@
+import { githubGitRoute, gitRename } from "../github-smart-http.js";
 export interface GithubEgressRequest {
   connect: string;
   sni: string;
@@ -85,15 +86,10 @@ function route(request: GithubEgressRequest) {
     return;
   if (sni === "api.github.com") return { service: "api" as const, path };
   if (sni !== "github.com") return;
-  const git =
-    /^(\/[a-z0-9][a-z0-9_-]{0,38}\/(?!\.{1,2}(?:\.git)?\/)[a-z0-9_.-]{1,100}?)(?:\.git)?\/(info\/refs\?service=git-(?:upload|receive)-pack|git-(?:upload|receive)-pack)$/i.exec(
-      path,
-    );
-  if (!git || method !== (git[2]!.startsWith("info/") ? "GET" : "POST")) return;
-  return { service: "git" as const, path: `${git[1]}.git/${git[2]}` };
+  const git = githubGitRoute(method, path);
+  if (!git) return;
+  return { service: "git" as const, path: git.path, git };
 }
-const renamed =
-  /^https:\/\/github\.com\/[\w-]+\/[\w.-]+\.git\/info\/refs\?service=git-(?:upload|receive)-pack$/;
 function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
   const retired = new AbortController();
   const signal = AbortSignal.any([retired.signal, owner.signal]);
@@ -194,7 +190,8 @@ export function openGithubComputer(options: GithubComputerOptions) {
     get needsReattachment() {
       return upstreamSignal.aborted;
     },
-    async dispatch(request: GithubEgressRequest): Promise<UpstreamReply> {
+    async dispatch(input: GithubEgressRequest): Promise<UpstreamReply> {
+      const request = { ...input };
       let submittedWrite = false;
       let forwarded = false;
       let reply: UpstreamReply | undefined;
@@ -245,7 +242,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
           return submittedWrite ? uncertain(request) : fence(expired);
         const location = reply.headers?.location;
         if (service === "git" && [301, 302, 307, 308].includes(reply.status) && location)
-          if (renamed.test(location))
+          if (gitRename(location, "https://github.com", target.git))
             return { status: reply.status, body: Buffer.alloc(0), headers: { location } };
         if (reply.status >= 300 && reply.status < 400)
           return failure(502, `Redirect refused. ${githubRouteGuidance} ${githubRetryGuidance}`);

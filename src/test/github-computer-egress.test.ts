@@ -165,6 +165,19 @@ test.each([
   ["/acme/..git/info/refs?service=git-upload-pack", undefined],
   ["/_bad/demo/info/refs?service=git-upload-pack", undefined],
   ["/acme/demo/info/refs?service=git-upload-pack&x=1", undefined],
+  ["/acme/demo/info/refs?service=git-UPLOAD-pack", undefined],
+  ["/acme/demo/info/refs?service=git-upload-pack&service=git-upload-pack", undefined],
+  ["/acme/demo/info/refs?service=git-%75pload-pack", undefined],
+  ["/acme/demo.git/%2e%2e/demo/info/refs?service=git-upload-pack", undefined],
+  [
+    "/acme/.git/info/refs?service=git-upload-pack",
+    "/acme/.git.git/info/refs?service=git-upload-pack",
+  ],
+  ["/acme/demo.GIT/git-upload-pack", undefined],
+  [
+    "/acme/demo.GIT/info/refs?service=git-upload-pack",
+    "/acme/demo.git/info/refs?service=git-upload-pack",
+  ],
   ["/acme/demo/info/lfs/objects/batch", undefined],
 ])("git address %s is sent as %s", async (path, expected) => {
   const { live, send, grant } = rig();
@@ -247,4 +260,23 @@ test.each([
   expect((await live.dispatch({ ...request, ...change })).status).not.toBe(200);
   expect(owner.grant).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
+});
+
+test("Git RPC forwards the original method and canonical .git path after grant selection", async () => {
+  const { live, grant, send } = rig();
+  Object.assign(grant, { git: send });
+  const input = {
+    ...request,
+    connect: "github.com:443",
+    sni: "github.com",
+    authority: "github.com",
+    path: "/acme/demo.GIT/git-upload-pack",
+  };
+  const reply = live.dispatch(input);
+  input.method = "GET";
+  input.path = "/acme/demo.git/git-receive-pack";
+  expect((await reply).status).toBe(200);
+  expect(send).toHaveBeenCalledWith(
+    expect.objectContaining({ method: "POST", path: "/acme/demo.git/git-upload-pack" }),
+  );
 });

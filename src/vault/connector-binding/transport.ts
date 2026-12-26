@@ -1,3 +1,4 @@
+import { githubGitRoute, gitRename } from "../../github-smart-http.js";
 import type { TeamGitHubRead } from "./types.js";
 import { teamAction } from "./team-github.js";
 import { randomUUID } from "node:crypto";
@@ -544,7 +545,7 @@ async function mintScopedToken(
           signal: requestSignal,
           headers: { Authorization: `Bearer ${token}`, "Accept-Encoding": "identity" },
         }),
-      github: (options: ComputerGithubForward) => githubRequest(endpoint, token, options),
+      github: (options: GithubSnapshot) => githubRequest(endpoint, token, options),
     };
   } catch (error) {
     const cleanup = knownId
@@ -685,9 +686,8 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         await reader.revoke();
       }
     },
-    mintGithub(forward: ComputerGithubForward) {
-      const { connection, route } = forward;
-      const operation = route === "git" ? gitOperation(forward) : undefined;
+    mintGithub(forward: GithubSnapshot) {
+      const { connection, operation } = forward;
       const push = gitContract === "provider" && operation?.service === "git-receive-pack";
       const access = operation ? (push ? "git-push" : "git") : "api";
       return mintScopedToken(
@@ -788,15 +788,6 @@ interface GithubReply {
   cancel?(): void;
 }
 const maxGithubReply = 16 * 1024 * 1024;
-function renamedRemote(location: string | null, connection: string) {
-  const prefix = `/v1/git/github/${connection}`;
-  const path = location?.startsWith(prefix) ? location.slice(prefix.length) : "";
-  return /^\/[a-zA-Z0-9][\w-]{0,38}\/[\w.-]{1,100}\.git\/info\/refs\?service=git-(?:upload|receive)-pack$/.test(
-    path,
-  )
-    ? `https://github.com${path}`
-    : undefined;
-}
 const forwardedReplyHeaders =
   /^(?:content-type|link|retry-after|x-(?:accepted-)?oauth-scopes|x-github-(?:request-id|media-type)|x-ratelimit-[a-z]+)$/;
 function replyHeaders(value: unknown) {
@@ -820,29 +811,30 @@ function githubFailure(status: number, message: string, headers?: unknown) {
     headers: { ...replyHeaders(headers), "content-type": "application/json" },
   };
 }
-function gitOperation({ connection, request }: ComputerGithubForward) {
-  const { path, method } = request;
-  const m =
-    /^\/[a-zA-Z0-9][\w-]{0,38}\/[\w.-]{1,100}\.git\/(?:info\/refs\?service=(git-(?:upload|receive)-pack)|(git-(?:upload|receive)-pack))$/.exec(
-      path,
-    );
+function githubSnapshot(input: ComputerGithubForward) {
+  const snapshot = { ...input };
+  const request = { ...snapshot.request };
+  const connection = { ...snapshot.connection };
+  const operation =
+    snapshot.route === "git" ? githubGitRoute(request.method, request.path) : undefined;
   if (
-    !m ||
-    method !== (m[1] ? "GET" : "POST") ||
-    /^(?:\.|\.\.)$/.test(connection.id) ||
-    !/^[\w-]+$/.test(connection.id)
+    snapshot.route === "git" &&
+    (!operation || operation.path !== request.path || !/^[\w-]+$/.test(connection.id))
   )
     throw Error("Unsupported Git request");
-  return { service: m[1] ?? m[2], discovery: method === "GET" };
+  return { ...snapshot, connection, request, operation };
 }
+type GithubSnapshot = ReturnType<typeof githubSnapshot>;
 async function gitRequest(
   endpoint: Endpoint,
   headers: Headers,
-  forward: ComputerGithubForward,
+  forward: GithubSnapshot,
 ): Promise<GithubReply> {
   const { connection, request } = forward;
   const { path, method, body, signal: abort } = request;
-  const { service, discovery } = gitOperation(forward);
+  const operation = forward.operation;
+  if (!operation) throw Error("Unsupported Git request");
+  const { service, discovery } = operation;
   if (!discovery) headers.set("content-type", `application/x-${service}-request`);
   if (request.protocol) headers.set("git-protocol", request.protocol);
   request.submitted?.();
@@ -854,7 +846,11 @@ async function gitRequest(
   });
   if (res.status !== 200) {
     await res.body?.cancel();
-    const location = discovery && renamedRemote(res.headers.get("location"), connection.id);
+    const location = gitRename(
+      res.headers.get("location") ?? "",
+      `/v1/git/github/${connection.id}`,
+      operation,
+    );
     return {
       status: res.status,
       body: Buffer.alloc(0),
@@ -877,7 +873,7 @@ async function gitRequest(
 async function githubRequest(
   endpoint: Endpoint,
   token: string,
-  forward: ComputerGithubForward,
+  forward: GithubSnapshot,
 ): Promise<GithubReply> {
   const { connection, route, request } = forward;
   const { path, method, body, signal } = request;
@@ -948,7 +944,8 @@ async function githubRequest(
         : Buffer.from(data === null ? "" : (JSON.stringify(data) ?? ""));
   return { status, body: reply, headers: kept };
 }
-export async function forwardComputerGithub(options: ComputerGithubForward): Promise<GithubReply> {
+export async function forwardComputerGithub(input: ComputerGithubForward): Promise<GithubReply> {
+  const options = githubSnapshot(input);
   const { deployment, connection, current, request } = options;
   const runtime = deployments.get(deployment);
   const live = () => !request.signal.aborted && current();

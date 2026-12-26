@@ -196,3 +196,78 @@ test.each([
     }
   },
 );
+
+const discoveryPath = "/owner/repo.git/info/refs?service=git-upload-pack";
+async function gitFixture(location?: string) {
+  const oc = openConnectorFixture();
+  const calls: string[] = [];
+  const deployment = await prepareOpenConnector({
+    endpoint,
+    adminToken,
+    issuerIdentity: "test-issuer",
+    journalFiles: fixtureJournalFiles(),
+    fetch: async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (url.pathname === "/openapi.json") return Response.json({ paths: providerSpec });
+      if (url.pathname === "/api/runtime-tokens" && req.method === "POST") calls.push("mint");
+      if (url.pathname.startsWith("/v1/git/")) {
+        calls.push(url.pathname + url.search);
+        return location
+          ? new Response(null, { status: 301, headers: { location } })
+          : new Response(null, { status: 403 });
+      }
+      return oc.fetch(req);
+    },
+  });
+  const request = {
+    method: "GET",
+    path: discoveryPath,
+    body: Buffer.alloc(0),
+    signal: new AbortController().signal,
+  };
+  const dispatch = () =>
+    forwardComputerGithub({
+      deployment,
+      route: "git",
+      connection: {
+        service: "github",
+        scope: "p2:" + "a".repeat(64),
+        id: "account-a",
+        alias: "personal",
+        principal: "123",
+      },
+      current: () => true,
+      verify: async () => true,
+      request,
+    });
+  return { request, dispatch, calls };
+}
+test.each(["..git", "...git", "r%2Fs.git", "repo.git/%2e%2e/repo.git"])(
+  "refuses invalid repository %s before mint",
+  async (repo) => {
+    const { dispatch, request, calls } = await gitFixture();
+    request.path = discoveryPath.replace("repo.git", repo);
+    await expect(dispatch()).rejects.toThrow("Unsupported Git request");
+    expect(calls).toEqual([]);
+  },
+);
+const gitRoot = "/v1/git/github/account-a";
+test.each([
+  gitRoot + discoveryPath.replace("upload", "receive"),
+  gitRoot + discoveryPath.replace("repo.git", "..git"),
+  gitRoot + "/owner/repo.git/git-upload-pack",
+  gitRoot + "-other" + discoveryPath,
+])("refuses mismatched discovery redirect %s", async (location) => {
+  const { dispatch } = await gitFixture(location);
+  const r = await dispatch();
+  expect(r.status).toBe(301);
+  expect(r.headers?.location).toBeUndefined();
+});
+test("Git dispatch keeps the discovery operation used for the grant", async () => {
+  const { dispatch, request, calls } = await gitFixture(gitRoot + discoveryPath);
+  const result = dispatch();
+  request.path = discoveryPath.replace("upload", "receive");
+  expect((await result).headers?.location).toBe("https://github.com" + discoveryPath);
+  expect(calls).toEqual(["mint", gitRoot + discoveryPath]);
+});
