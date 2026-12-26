@@ -730,9 +730,9 @@ describe("platform info", () => {
     expect(platform.name).toBe("slack");
   });
 
-  test("opts in to usage summary diagnostics", () => {
+  test("does not send usage summary diagnostics to Slack", () => {
     const platform = makeSlackMessagingBot().getMessagingInfo();
-    expect(platform.diagnostics?.showUsageSummary).toBe(true);
+    expect(platform.diagnostics?.showUsageSummary).toBe(false);
   });
 
   test("channels and users come from SlackMessagingBot", () => {

@@ -711,7 +711,7 @@ export class SlackMessagingBot implements MessagingBot {
         displayName: u.displayName,
       })),
       diagnostics: {
-        showUsageSummary: true,
+        showUsageSummary: false,
       },
     };
   }
