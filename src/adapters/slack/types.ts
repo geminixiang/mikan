@@ -70,6 +70,11 @@ interface LiveIntakeMessage {
 }
 import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
+  channelStreams?: {
+    opened(team: string, bot: string, channel: string, ts: string): void;
+    closed(team: string, bot: string, channel: string, ts: string): void;
+    pending(team: string, bot: string): { channel: string; ts: string }[];
+  };
   claimPersonalSlash?(installation: string, occurrence: string): boolean;
   receiptJournal: ReturnType<typeof bindSlackReceiptJournal>;
   installReplyHistory?: (

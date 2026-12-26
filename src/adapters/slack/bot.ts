@@ -13,7 +13,7 @@ import { SlackReplyHistory } from "./reply-history.js";
 type ReplyHistory = ReturnType<SlackReplyHistory["forTarget"]>;
 import { SocketModeClient } from "@slack/socket-mode";
 import type { KnownBlock } from "@slack/types";
-import { WebAPIRateLimitedError, WebClient } from "@slack/web-api";
+import { WebAPIPlatformError, WebAPIRateLimitedError, WebClient } from "@slack/web-api";
 import { createReadStream } from "node:fs";
 import { basename } from "node:path";
 import type {
@@ -275,6 +275,7 @@ export class SlackMessagingBot implements MessagingBot {
   private stopped = false;
   private readonly queues = new MessagingQueueMap("Slack", () => this.stopped);
   private intake = new MessagingIntakeTracker("Slack");
+  private readonly channelStreams: SlackMessagingBotOptions["channelStreams"];
   private readonly receiptsByChannel = new Map<string, SlackReceipts>();
   private readonly joinReads = new Map<string, Promise<void>>();
   private eventScheduler: EventScheduler | null = null;
@@ -306,6 +307,7 @@ export class SlackMessagingBot implements MessagingBot {
       ? connectPublicListener("slack", config.connectPublic, () => this.teamId)
       : undefined;
     this.#receiptJournal = config.receiptJournal;
+    this.channelStreams = config.channelStreams;
     this.#claimPersonalSlash = config.claimPersonalSlash;
     this.handler = handler;
     this.#connectLive = config.connectLive;
@@ -371,6 +373,8 @@ export class SlackMessagingBot implements MessagingBot {
     if (this.stopped) return;
     log.logInfo(`Loaded ${this.channels.size} channels, ${this.users.size} users`);
 
+    await this.closeInterruptedStreams();
+    if (this.stopped) return;
     await this.setupEventHandlers();
 
     try {
@@ -571,6 +575,51 @@ export class SlackMessagingBot implements MessagingBot {
     return this.streamStarts.tryReserve();
   }
 
+  private async closeInterruptedStreams() {
+    const team = this.teamId,
+      bot = this.botUserId;
+    if (!team || !bot || !this.channelStreams) return;
+    const budget = AbortSignal.timeout(10000);
+    for (const { channel, ts } of this.channelStreams.pending(team, bot)) {
+      if (budget.aborted) {
+        log.logWarning("Slack stream reconciliation deferred until next startup");
+        return;
+      }
+      if (this.stopped || this.teamId !== team || this.botUserId !== bot) return;
+      try {
+        await this.finishChannelStream(
+          channel,
+          ts,
+          this.singleAttemptClient ? this.statusClient : this.webClient,
+        );
+      } catch {
+        log.logWarning("Could not confirm interrupted Slack stream closure");
+      }
+    }
+  }
+  private async finishChannelStream(
+    channel: string,
+    ts: string,
+    client: Pick<SlackWebApi, "apiCall">,
+  ) {
+    const team = this.teamId,
+      bot = this.botUserId;
+    try {
+      const result = await client.apiCall("chat.stopStream", {
+        channel,
+        ts,
+      });
+      if (!result.ok) throw Error("Slack did not confirm stream closure");
+    } catch (error) {
+      if (
+        !(error instanceof WebAPIPlatformError) ||
+        error.data.error !== "message_not_in_streaming_state"
+      )
+        throw error;
+    }
+    if (team && bot && team === this.teamId && bot === this.botUserId && !this.stopped)
+      this.channelStreams?.closed(team, bot, channel, ts);
+  }
   async startMessageStream(
     channel: string,
     text: string,
@@ -586,10 +635,19 @@ export class SlackMessagingBot implements MessagingBot {
         recipient_team_id: this.teamId || undefined,
         recipient_user_id: recipientUserId || undefined,
       });
-      const streamTs = (result as { ts?: string }).ts;
-      if (!streamTs) throw new Error("Slack chat.startStream did not return ts");
-      if (result.ok && "channel" in result && result.channel === channel)
-        this.#replyHistory.posted(channel, streamTs, threadTs);
+      if (
+        !result.ok ||
+        !("channel" in result) ||
+        result.channel !== channel ||
+        !("ts" in result) ||
+        typeof result.ts !== "string" ||
+        !result.ts
+      )
+        throw Error("Slack did not confirm the stream");
+      const streamTs = result.ts;
+      if (this.teamId && this.botUserId && /^[CG]/.test(channel))
+        this.channelStreams?.opened(this.teamId, this.botUserId, channel, streamTs);
+      this.#replyHistory.posted(channel, streamTs, threadTs);
       return streamTs;
     });
     for (const part of tail) await this.appendStreamChunk(channel, ts, part);
@@ -613,9 +671,9 @@ export class SlackMessagingBot implements MessagingBot {
   }
 
   async stopMessageStream(channel: string, ts: string): Promise<void> {
-    return slackRetry(async () => {
-      await this.webClient.apiCall("chat.stopStream", { channel, ts });
-    });
+    return slackRetry(() =>
+      this.finishChannelStream(channel, ts, this.singleAttemptClient ?? this.webClient),
+    );
   }
 
   async deleteMessage(channel: string, ts: string): Promise<void> {

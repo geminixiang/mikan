@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ReceiptRun } from "./types.js";
 
-export const slackReceiptSchema =
-  "CREATE TABLE IF NOT EXISTS slack_receipt_bindings (delivery TEXT PRIMARY KEY, route TEXT NOT NULL, instance TEXT, reply TEXT)";
+export const slackReceiptSchema = `CREATE TABLE IF NOT EXISTS slack_receipt_bindings (delivery TEXT PRIMARY KEY, route TEXT NOT NULL, instance TEXT, reply TEXT);
+   CREATE TABLE IF NOT EXISTS slack_channel_streams (team TEXT NOT NULL,bot TEXT NOT NULL,channel TEXT NOT NULL,ts TEXT NOT NULL,PRIMARY KEY(team,bot,channel,ts))`;
 interface Source {
   readonly channel: string;
   readonly installation: string;
@@ -46,12 +46,43 @@ function receiptIdentity(source: Source) {
   const request = `slack:${channel}:${ts}`;
   return { installation, channel, ts, thread, user, action, key, delivery, route, request };
 }
+function channelStreams(db: DatabaseSync) {
+  return {
+    opened(team: string, bot: string, channel: string, ts: string) {
+      db.prepare("INSERT OR IGNORE INTO slack_channel_streams VALUES(?,?,?,?)").run(
+        team,
+        bot,
+        channel,
+        ts,
+      );
+    },
+    closed(team: string, bot: string, channel: string, ts: string) {
+      db.prepare(
+        "DELETE FROM slack_channel_streams WHERE team=? AND bot=? AND channel=? AND ts=?",
+      ).run(team, bot, channel, ts);
+    },
+    pending(team: string, bot: string) {
+      return db
+        .prepare("SELECT channel,ts FROM slack_channel_streams WHERE team=? AND bot=?")
+        .all(team, bot)
+        .flatMap(({ channel, ts }) =>
+          typeof channel === "string" &&
+          typeof ts === "string" &&
+          /^[CG][A-Z0-9]+$/.test(channel) &&
+          /^\d+\.\d+$/.test(ts)
+            ? [{ channel, ts }]
+            : [],
+        );
+    },
+  };
+}
 export function slackReceiptJournal(db: DatabaseSync) {
   const get = db.prepare(
     "SELECT route,instance,reply FROM slack_receipt_bindings WHERE delivery=?",
   );
   const claimed = db.prepare("SELECT 1 FROM public_occurrences WHERE id=?");
   return {
+    channelStreams: channelStreams(db),
     registerSlackSubmission(delivery: string, key: string, instance: string) {
       const row = get.get(delivery);
       if (!row) return;

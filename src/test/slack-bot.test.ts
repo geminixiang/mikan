@@ -1,3 +1,6 @@
+import { WebAPIPlatformError } from "@slack/web-api";
+import { startTurnJournal } from "../runtime/turn-journal.js";
+import { connectOfficeRecords } from "../office/scope.js";
 import { replayProbe } from "./native-replay-probe.js";
 import { publicTo } from "./public-fixture.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -284,6 +287,71 @@ describe("Slack workspace ID", () => {
 });
 
 describe("Slack startup", () => {
+  test("restart stops only unfinished streams for this workspace and bot, retaining unknown outcomes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "slack-stream-restart-"));
+    cleanup(() => rmSync(root, { recursive: true, force: true }));
+    const path = join(root, "run.sqlite");
+    const open = () => startTurnJournal(path, connectOfficeRecords);
+    const first = open();
+    const make = (journal: typeof first) => {
+      const web = createFakeWebApi();
+      vi.mocked(web.auth.test).mockResolvedValue({ ok: true, user_id: "B123", team_id: TEAM_ID });
+      const bot = new SlackMessagingBot(makeHandler(), {
+        appToken: "test",
+        botToken: "test",
+        webApi: web,
+        socket: new FakeSlackSocket(),
+        receiptJournal: slackReceiptJournal(root),
+        channelStreams: journal.channelStreams,
+      });
+      return { bot, web };
+    };
+    try {
+      const { bot, web } = make(first);
+      await bot.start();
+      vi.mocked(web.apiCall)
+        .mockImplementationOnce(async () => ({ ok: true, channel: "C123", ts: "100.1" }))
+        .mockImplementationOnce(async () => ({ ok: true, channel: "C123", ts: "100.2" }));
+      await bot.startMessageStream("C123", "test", "100.0", "U123");
+      await bot.startMessageStream("C123", "test", "100.0", "U123");
+      vi.mocked(web.apiCall).mockRejectedValueOnce(
+        new WebAPIPlatformError({ ok: false, error: "message_not_in_streaming_state" }),
+      );
+      await bot.stopMessageStream("C123", "100.2");
+      first.channelStreams.opened("another", "B123", "C123", "100.3");
+      first.channelStreams.opened(TEAM_ID, "other", "C123", "100.4");
+      await bot.stop();
+    } finally {
+      first.close();
+    }
+    const journal = open();
+    cleanup(() => journal.close());
+    const { bot, web } = make(journal);
+    vi.mocked(web.apiCall).mockRejectedValueOnce(Error("network"));
+    await bot.start();
+    await bot.stop();
+    expect(journal.channelStreams.pending(TEAM_ID, "B123")).toEqual([
+      { channel: "C123", ts: "100.1" },
+    ]);
+    const next = make(journal);
+    await next.bot.start();
+    await next.bot.stop();
+    expect(next.web.apiCall).toHaveBeenCalledExactlyOnceWith("chat.stopStream", {
+      channel: "C123",
+      ts: "100.1",
+    });
+    expect(journal.channelStreams.pending(TEAM_ID, "B123")).toEqual([]);
+    journal.channelStreams.opened(TEAM_ID, "B123", "C123", "100.5");
+    const lostAck = make(journal);
+    vi.mocked(lostAck.web.apiCall).mockRejectedValueOnce(
+      new WebAPIPlatformError({ ok: false, error: "message_not_in_streaming_state" }),
+    );
+    await lostAck.bot.start();
+    await lostAck.bot.stop();
+    expect(journal.channelStreams.pending(TEAM_ID, "B123")).toEqual([]);
+    expect(journal.channelStreams.pending("another", "B123")).toHaveLength(1);
+    expect(journal.channelStreams.pending(TEAM_ID, "other")).toHaveLength(1);
+  });
   test("stopping while the socket is still connecting ends start without an error", async () => {
     const dir = mkdtempSync(join(tmpdir(), "slack-stop-connecting-"));
     try {

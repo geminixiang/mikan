@@ -29,6 +29,8 @@ change in a minor release.
 
 ### Fixed
 
+- Slack startup reconciles acknowledged channel streams left open by an interrupted daemon. This does not replay the interrupted command.
+
 - A Slack conversation keeps its computer and installed software between turns when the workspace has active public channels. Before, every turn replaced it.
 
 - Office commands now read registries up to the same 16 MiB limit the daemon writes, and finish writing large reports before exiting when output is piped.

@@ -945,6 +945,7 @@ if (hasSlack) {
   });
   process.once("exit", () => receiptFiles.close());
   const slackMessagingBot = new SlackMessagingBotClass(handler, {
+    channelStreams: journal.channelStreams,
     claimPersonalSlash: (installation: string, occurrence: string) =>
       journal.claimPublic(JSON.stringify(["slack-personal-command", installation, occurrence])),
     receiptJournal: bindSlackReceiptJournal(receiptFiles.files),
