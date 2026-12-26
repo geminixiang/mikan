@@ -564,6 +564,8 @@ function reconnectSender(
     sent.add(service);
     await dm.reply(
       `Reconnect in this DM with \`/pi-login ${service}\` and confirm your account. Check the previous result before retrying.`,
+      undefined,
+      () => undefined,
     );
   };
 }

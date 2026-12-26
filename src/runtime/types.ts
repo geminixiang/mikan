@@ -19,6 +19,7 @@ export interface FileTransport {
     ((content: Uint8Array, filename: string, title?: string) => Promise<void>) | undefined
   >;
 }
+import type { NativeDelivery } from "../adapters/types.js";
 import type { SlackBlockKitScope } from "../office/scope.js";
 import type { AdminCommandReply } from "./admin-command-reply.js";
 export type PrivateReply = string | AdminCommandReply | undefined;
@@ -55,7 +56,7 @@ interface LiveSource<H> {
       thread: string | null,
       occurrence: string,
     ): Promise<
-      (PrivateReplyPresentation & { peer: string; reply(text: string): Promise<void> }) | undefined
+      (PrivateReplyPresentation & { peer: string; reply: NativeDelivery["reply"] }) | undefined
     >;
   };
   install(receive: (actual: H) => Promise<void>): void;

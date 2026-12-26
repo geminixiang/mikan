@@ -234,10 +234,15 @@ async function connectServer(
             (args.connectionName === undefined || typeof args.connectionName === "string")
           ) {
             const service = /^([a-zA-Z0-9_-]{1,256})\..+$/.exec(args.actionId)?.[1];
-            if (service)
-              await reauth(service, args.connectionName, context.abortSignal).catch(
+            if (service && !context.abortSignal?.aborted) {
+              const timeout = AbortSignal.timeout(5000);
+              const deadline = context.abortSignal
+                ? AbortSignal.any([context.abortSignal, timeout])
+                : timeout;
+              await untilAborted(reauth(service, args.connectionName, deadline), deadline).catch(
                 () => undefined,
               );
+            }
           }
           return guardMcpToolResult(result, api.env, context);
         },

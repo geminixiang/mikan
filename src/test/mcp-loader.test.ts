@@ -498,6 +498,8 @@ describe("loadMcpTools", () => {
 });
 
 it("only structured owner action reauth failures trigger a hint and never replay the call", async () => {
+  const controller = new AbortController();
+  const release = new AbortController();
   const hints: string[] = [];
   let calls = 0;
   let code = "oauth_token_refresh_failed";
@@ -505,6 +507,12 @@ it("only structured owner action reauth failures trigger a hint and never replay
     async revoke() {},
     async reauth(service, alias) {
       hints.push(`${service}:${alias}`);
+      if (alias === "stalled") {
+        queueMicrotask(() => controller.abort());
+        return new Promise<void>((resolve) =>
+          release.signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      }
       throw Error("delivery unavailable");
     },
     async post(body) {
@@ -549,7 +557,24 @@ it("only structured owner action reauth failures trigger a hint and never replay
     });
     expect(hints).toEqual(["example:private"]);
     expect(calls).toBe(4);
+    const pending = runTestTool(
+      action,
+      { ...args, connectionName: "stalled" },
+      { signal: controller.signal },
+    );
+
+    const completed = await Promise.race([
+      pending,
+      new Promise<undefined>((resolve) =>
+        controller.signal.addEventListener("abort", () => setImmediate(() => resolve(undefined)), {
+          once: true,
+        }),
+      ),
+    ]);
+    expect(completed?.isError).toBe(true);
+    expect(calls).toBe(5);
   } finally {
+    release.abort();
     await client.close();
   }
 });
