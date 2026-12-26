@@ -967,6 +967,7 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
 
 test.each([
   "matching",
+  "refused-resume",
   "wrong-work",
   "wrong-instance",
   "retired",
@@ -1262,7 +1263,7 @@ test.each([
     await (await open.mock.results.at(-1)!.value).close();
     await first.close();
     expect(original.taskFence?.current()).toBe(false);
-    if (fault !== "matching" && !file) {
+    if (fault !== "matching" && fault !== "refused-resume" && !file) {
       const db = new DatabaseSync(path);
       try {
         if (fault === "wrong-instance")
@@ -1282,6 +1283,8 @@ test.each([
       fauxAssistantMessage(fauxToolCall("after_resume", {}), { stopReason: "toolUse" }),
       fauxAssistantMessage("recovered result"),
     ]);
+    if (fault === "refused-resume")
+      vi.spyOn(SessionStore.prototype, "continueInterruptedRun").mockResolvedValueOnce(false);
     const second = await start();
     try {
       if (file) {
@@ -1291,6 +1294,16 @@ test.each([
       if (fault === "file-accepted-outage") {
         expect(second.messages).toHaveLength(0);
         await second.retryLookup();
+      }
+      if (fault === "refused-resume") {
+        expect(second.reply).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            channel: "D123",
+            text: expect.stringContaining("could not safely resume"),
+          }),
+        );
+        expect(invocations).toEqual(["first"]);
+        return;
       }
       if (fault !== "matching" && !file) {
         expect(second.messages).toHaveLength(0);

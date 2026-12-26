@@ -366,7 +366,7 @@ export class MikanAgentSession {
         if (call.kind === "value") await this.followView(call.value);
       });
       status = options?.continueInterrupted
-        ? await this.continueRun(options.transcriptPin)
+        ? await this.continueRun(options.transcriptPin, options.taskFence)
         : await this.drive(attached, text, options);
     } catch (error) {
       runFailure = { error };
@@ -403,8 +403,12 @@ export class MikanAgentSession {
     return owner;
   }
 
-  private async continueRun(pin?: object): Promise<SessionRunStatus> {
+  private async continueRun(
+    pin?: object,
+    fence?: RunOptions["taskFence"],
+  ): Promise<SessionRunStatus> {
     const continued = await this.sessionStore.continueInterruptedRun(pin);
+    if (!continued && fence?.resume) fence.onRecoveryRefused?.();
     if (continued && this.attached) await this.followRunToEnd(this.attached.conversation);
     return this.runAborted ? "aborted" : "completed";
   }

@@ -73,17 +73,23 @@ function setup(conversation = "C123") {
   return { faux, office, toolStarted, wrap, models };
 }
 
-async function interrupt(env: ReturnType<typeof setup>, keys: readonly string[]): Promise<void> {
+async function interrupt(
+  env: ReturnType<typeof setup>,
+  keys: readonly string[],
+  requestId?: string | ((key: string) => string),
+): Promise<void> {
   const { faux, office, toolStarted } = env;
   const stores = await Promise.all(keys.map((key) => SessionStore.open(office, key)));
   faux.setResponses(
     keys.map(() => fauxAssistantMessage(fauxToolCall("slow", {}), { stopReason: "toolUse" })),
   );
-  const runs = stores.map(async (store) => {
+  const runs = stores.map(async (store, index) => {
     const running = toolStarted();
     const run = env
       .wrap(store)
-      .prompt("long work")
+      .prompt("long work", {
+        requestId: typeof requestId === "function" ? requestId(keys[index]!) : requestId,
+      })
       .catch(() => undefined);
     await running;
     return { run };
@@ -614,4 +620,188 @@ test("an office idle longer than the continuation window is not continued", asyn
   utimesSync(env.office.sessionsPath, old, old);
 
   expect(await SessionStore.continueInterrupted(env.office)).toEqual([]);
+});
+
+test.each(["D1", "D1:1"])(
+  "the Slack startup scanner leaves a journal-owned interrupted DM %s to private recovery",
+  async (key) => {
+    const env = setup("D1");
+    env.office.ensure();
+    const open = () => startTurnJournal(join(dir, "owner.sqlite"), connectOfficeRecords);
+    const initial = open();
+    await slackFileSource().admit(initial);
+    initial.close();
+    const db = open();
+    try {
+      const work = db.recover()[0];
+      if (!work) throw Error("missing receipt");
+      await interrupt(env, [key], work.anchor.workId);
+      const workspace = env.office.workspace;
+      const enumerate = registeredSlackAddresses(
+        workspace,
+        (lookup) => interruptedTranscripts(lookup, db.ownsPrivateWork),
+        scopes(workspace),
+      );
+      expect(await collect(enumerate())).toHaveLength(0);
+      expect(await SessionStore.continueInterrupted(env.office)).toEqual([key]);
+      const store = await SessionStore.open(env.office, key);
+      try {
+        env.faux.setResponses([fauxAssistantMessage("recovered")]);
+        await env.wrap(store).continueInterrupted();
+      } finally {
+        await store.close();
+      }
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test("mixed Slack recovery waits for both bindings but only publishes the legacy pin", async () => {
+  const env = setup("D1");
+  env.office.ensure();
+  await interrupt(env, ["D1", "D1:2"], (key) => (key === "D1" ? "private-work" : "legacy-work"));
+  const workspace = env.office.workspace;
+  const enumerate = registeredSlackAddresses(
+    workspace,
+    (lookup) => interruptedTranscripts(lookup, (work) => work === "private-work"),
+    scopes(workspace),
+  );
+  const pins = await collect(enumerate());
+  expect(pins.map((p) => p.sessionKey)).toEqual(["D1:2"]);
+  const legacy = await SessionStore.open(env.office, "D1:2"),
+    personal = await SessionStore.open(env.office, "D1");
+  try {
+    const before = env.faux.state.callCount;
+    env.faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+    const a = env.wrap(legacy).continueInterrupted({ transcriptPin: pins[0]!.pin });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(env.faux.state.callCount).toBe(before);
+    expect((await SessionStore.inspectExecution(env.office, "D1")).open).toBe(true);
+    await Promise.all([a, env.wrap(personal).continueInterrupted()]);
+    expect(pins[0]!.resumed()).toBe(true);
+    expect(env.faux.state.callCount - before).toBe(2);
+    for (const key of ["D1", "D1:2"])
+      expect((await SessionStore.inspectExecution(env.office, key)).open).toBe(false);
+  } finally {
+    await legacy.close();
+    await personal.close();
+  }
+});
+
+test("a missing private binding times out mixed recovery without waking unbound work", async () => {
+  const env = setup("D1");
+  env.office.ensure();
+  await interrupt(env, ["D1", "D1:2"], (key) => (key === "D1" ? "private-work" : "legacy-work"));
+  const workspace = env.office.workspace;
+  const enumerate = registeredSlackAddresses(
+    workspace,
+    (lookup) => interruptedTranscripts(lookup, (work) => work === "private-work"),
+    scopes(workspace),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const pins = await collect(enumerate());
+    expect(pins.map((p) => p.sessionKey)).toEqual(["D1:2"]);
+    const legacy = await SessionStore.open(env.office, "D1:2");
+    try {
+      const { harness } = await legacy.bindHarness({ models: env.models.models });
+      const resume = vi.spyOn(harness, "resume");
+      const result = legacy.continueInterruptedRun(pins[0]!.pin);
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(await result).toBe(false);
+      expect(resume).not.toHaveBeenCalled();
+      expect(pins[0]!.resumed()).toBe(false);
+      expect((await SessionStore.inspectExecution(env.office, "D1")).open).toBe(true);
+    } finally {
+      await legacy.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("two journal-owned Slack sessions resume together without generic delivery or an unbound provider call", async () => {
+  const env = setup("D1");
+  env.office.ensure();
+  const keys = ["D1", "D1:2"];
+  await interrupt(env, keys, (key) => "work-" + key);
+  const workspace = env.office.workspace;
+  const enumerate = registeredSlackAddresses(
+    workspace,
+    (lookup) => interruptedTranscripts(lookup, (work) => work.startsWith("work-")),
+    scopes(workspace),
+  );
+  expect(await collect(enumerate())).toEqual([]);
+  const first = await SessionStore.open(env.office, keys[0]!),
+    second = await SessionStore.open(env.office, keys[1]!);
+  try {
+    const before = env.faux.state.callCount;
+    env.faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+    const original = await first.bindHarness({ models: env.models.models });
+    const resume = vi.spyOn(original.harness, "resume");
+    const a = first.continueInterruptedRun();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(resume).not.toHaveBeenCalled();
+    await second.bindHarness({ models: env.models.models });
+    expect(await Promise.all([a, second.continueInterruptedRun()])).toEqual([true, true]);
+    expect(resume).toHaveBeenCalledOnce();
+    expect(env.faux.state.callCount - before).toBe(2);
+  } finally {
+    await first.close();
+    await second.close();
+  }
+});
+
+test("a timed out second DM binding signals recovery refusal to the first receipt without dispatch", async () => {
+  const env = setup("D1");
+  env.office.ensure();
+  await interrupt(env, ["D1", "D1:2"], (key) => "work-" + key);
+  const workspace = env.office.workspace;
+  const enumerate = registeredSlackAddresses(
+    workspace,
+    (lookup) => interruptedTranscripts(lookup, (work) => work.startsWith("work-")),
+    scopes(workspace),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    expect(await collect(enumerate())).toEqual([]);
+    const first = await SessionStore.open(env.office, "D1");
+    try {
+      const before = env.faux.state.callCount;
+      const refused = vi.fn();
+      let arrived!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        arrived = resolve;
+      });
+      const original = first.continueInterruptedRun.bind(first);
+      vi.spyOn(first, "continueInterruptedRun").mockImplementation(async () => {
+        arrived();
+        return original();
+      });
+      const run = env.wrap(first).continueInterrupted({
+        taskFence: {
+          instance: first.getSessionId(),
+          workId: "work-D1",
+          conversation: 1,
+          current: () => true,
+          claim: () => "refused",
+          acknowledge: () => false,
+          resume: true,
+          onRecoveryRefused: refused,
+        },
+      });
+      await entered;
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(61000);
+      await run;
+      expect(refused).toHaveBeenCalledOnce();
+      expect(env.faux.state.callCount).toBe(before);
+    } finally {
+      await first.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

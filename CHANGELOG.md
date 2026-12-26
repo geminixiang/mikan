@@ -29,6 +29,8 @@ change in a minor release.
 
 ### Fixed
 
+- Slack no longer sends a second generic restart response for interrupted DMs already managed by the private turn journal.
+
 - Slack startup reconciles acknowledged channel streams left open by an interrupted daemon. This does not replay the interrupted command.
 
 - A Slack conversation keeps its computer and installed software between turns when the workspace has active public channels. Before, every turn replaced it.

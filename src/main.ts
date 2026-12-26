@@ -792,7 +792,11 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       ? (issue, current) =>
           githubIssues.bind(requireGithubBot("GitHub issue tools").ops, issue, current)
       : undefined,
-    startupTranscripts: registeredSlackAddresses(workspace, interruptedTranscripts, officeRecords),
+    startupTranscripts: registeredSlackAddresses(
+      workspace,
+      (lookup) => interruptedTranscripts(lookup, journal.ownsPrivateWork),
+      officeRecords,
+    ),
     slackStartup: hasSlack
       ? {
           bind: (inspect) => {
@@ -859,7 +863,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
     portalBaseUrl: portalBaseUrl(),
   },
   (install) => {
-    connectLive = (native) => {
+    connectLive = async (native) => {
       const source = { ...native, evidence: installations.nativeIngress(native.evidence) };
       evidenceLookups.push(source.evidence);
       nativeSources.push(source);
@@ -869,6 +873,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
         if (planFinalParts)
           replyPlanners.set(JSON.stringify([platform, installation]), planFinalParts);
       }
+      if (source.recovery?.platform === "slack") await slackStartupReady?.();
       return install({
         source: divertEnrollmentCommands(source, enrollment.route, async (actual) =>
           personalVault?.githubDecision(actual),
@@ -1199,7 +1204,6 @@ await Promise.all(
   Object.entries(botsByPlatform).map(([platform, bot]) =>
     bot
       .start()
-      .then(() => (platform === "slack" ? slackStartupReady?.() : undefined))
       .then(() => noticeTransports.ready(assertPlatformName(platform), connectNotices))
       .catch((err) => {
         log.logWarning("Failed to start bot", errorMessage(err));

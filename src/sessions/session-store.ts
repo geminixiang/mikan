@@ -931,7 +931,10 @@ async function matchesTranscriptPin(tx: Tx, pin: TranscriptPin) {
 function currentPin(pin: TranscriptPin) {
   return pin.storage.harness.commit((tx) => matchesTranscriptPin(tx, pin), context);
 }
-export function interruptedTranscripts(lookup: (ref: object) => Office | undefined) {
+export function interruptedTranscripts(
+  lookup: (ref: object) => Office | undefined,
+  ownsPrivateWork?: (requestId: string) => boolean,
+) {
   return async function* read(ref: object) {
     if (arguments.length !== 1) return;
     const office = lookup(ref);
@@ -943,29 +946,37 @@ export function interruptedTranscripts(lookup: (ref: object) => Office | undefin
       return;
     const storage = await OfficeStorage.acquire(office.sessionsPath, true);
     try {
-      const pins = await storage.harness.commit(async (tx) => {
+      const { pins, privateRuns: preserved } = await storage.harness.commit(async (tx) => {
+        const privateRuns = new Set<ConversationId>();
         const snapshot: TranscriptPin[] = [];
         for (const [sessionKey, record] of Object.entries(
           (await tx.doc(SessionIndexDoc)).sessions,
         )) {
           const conversation = record.conversationId as ConversationId,
             task = await pinnedTask(tx, conversation);
-          if (task)
-            snapshot.push({
-              storage,
-              sessionKey,
-              instance: record.instanceId ?? record.id,
-              conversation,
-              task,
-            });
+          if (!task) continue;
+          if (ownsPrivateWork) {
+            const { run } = await tx.doc(LiveDoc, conversation);
+            for (const input of run?.inputs ?? []) {
+              const request = (await tx.submission(input))?.requestId;
+              if (request && ownsPrivateWork(request)) privateRuns.add(conversation);
+            }
+          }
+          snapshot.push({
+            storage,
+            sessionKey,
+            instance: record.instanceId ?? record.id,
+            conversation,
+            task,
+          });
         }
-        return snapshot;
+        return { pins: snapshot, privateRuns };
       }, context);
-      if (!pins.length) return;
+      if (!pins.length || (pins.length === 1 && preserved.size === 1)) return;
       const ids = new Set(pins.map((p) => p.conversation));
       const planned = await storage.planContinuation((id) => ids.has(id), pins);
       for (const facts of pins) {
-        if (!planned.includes(facts.conversation)) continue;
+        if (preserved.has(facts.conversation) || !planned.includes(facts.conversation)) continue;
         const pin = Object.freeze({});
         transcriptPins.set(pin, facts);
         const { sessionKey, instance, conversation, task } = facts;

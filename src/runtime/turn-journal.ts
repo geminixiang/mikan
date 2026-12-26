@@ -1433,6 +1433,9 @@ function journalOperations<H>({
     ...buttonClaims({ ...fireContext, readNativeClick }),
     ...noticeAdmissions({ db, transaction, isClosed }),
     ...slackReceiptJournal(db),
+    ownsPrivateWork(work: string) {
+      return !isClosed() && !!db.prepare("SELECT 1 FROM receipts WHERE work=?").get(work);
+    },
     recordComputerReadiness(
       platform: string,
       conversation: string,

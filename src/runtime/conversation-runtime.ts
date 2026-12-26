@@ -90,6 +90,8 @@ function bindReceiptEngine(
     throw Error("GitHub continuation has no registered session");
   return registered;
 }
+const recoveryRefused =
+  "I could not safely resume the interrupted request. Check for earlier changes before trying again.";
 function interruptedFollowUp(actual: ReceiptRun) {
   if (actual.occurrence.startsWith("github-resume:"))
     return "GitHub is connected, but I could not verify the interrupted follow-up. Check the original request and any changes before retrying.";
@@ -400,6 +402,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           sessionKey,
           actual.recovered ? workId : undefined,
         );
+        let refused = false;
         const registered = bindReceiptEngine(actual, engine);
         if (actual.recovered && !registered) return;
         const message: ConversationMessage = {
@@ -412,6 +415,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                   otherTool: actual.otherTool,
                   instance: engine.instance,
                   resume: actual.recovered,
+                  onRecoveryRefused: () => {
+                    refused = true;
+                  },
                   openOwnerMcp:
                     actual.fileInputOnly || !this.options.openOwnerMcp
                       ? undefined
@@ -438,6 +444,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
           response = await this.runReceiptReply(lease.state, message, actual);
+          if (refused) response = recoveryRefused;
         });
       } finally {
         lease.state.retireActiveWork = undefined;
