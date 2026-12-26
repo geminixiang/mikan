@@ -1,7 +1,11 @@
 import type { VerifiedInteraction } from "../identity/types.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
-import { bindOwnerMcp, prepareOpenConnector } from "./connector-binding/transport.js";
+import {
+  bindOwnerMcp,
+  googleCloudService,
+  prepareOpenConnector,
+} from "./connector-binding/transport.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -915,6 +919,7 @@ function mountOwnerMcp(kernel: Kernel) {
         const record = store.row(r.scope, r.family, "confirmed");
         const c: unknown = record && JSON.parse(record.body);
         if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
+        if (r.family === googleCloudService) continue;
         if (!apps.some((app) => app.id === c[0] && app.service === r.family)) continue;
         const detail = await intents.connection(c[0], r.family, scope, deadline);
         if (!detail || detail.alias !== c[1] || detail.principal !== c[3]) continue;
@@ -922,7 +927,11 @@ function mountOwnerMcp(kernel: Kernel) {
         ids.set(c[0], r.family);
       }
       return apps
-        .filter((app) => !managed.has(app.service) || ids.get(app.id) === app.service)
+        .filter(
+          (app) =>
+            app.service !== googleCloudService &&
+            (!managed.has(app.service) || ids.get(app.id) === app.service),
+        )
         .map((app) => app.id);
     };
     if (!current()) return;

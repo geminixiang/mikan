@@ -18,6 +18,7 @@ interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
   publicJournalFiles?: Parameters<typeof mintJournal>[0];
 }
 
+export const googleCloudService = "google_cloud";
 const deploymentBrand = Symbol("OpenConnector deployment");
 export type ConnectorDeployment = Readonly<{
   localOAuthServices(signal?: AbortSignal): Promise<string[]>;
@@ -371,7 +372,7 @@ function mintPolicy(action: MintAction, ownerScope: string, name: string) {
       allowConnect: false,
       allowedConnections: "discover" in action ? [] : action.ownerConnections,
       allowedActions: [],
-      blockedActions: "discover" in action ? ["*"] : [],
+      blockedActions: "discover" in action ? ["*"] : [`${googleCloudService}.*`],
       allowedProxies: [],
       allowedTriggers: [],
     };

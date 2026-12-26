@@ -520,6 +520,64 @@ test.each([
   },
 );
 
+test("Google Cloud stays out of owner MCP before and after DM confirmation", async () => {
+  const f = await fixture(undefined, undefined, undefined, "google_cloud");
+  f.oc.settings.apps = (scope) => [
+    {
+      id: "account-a",
+      service: "google_cloud",
+      alias: "alice",
+      providerAccountId: "alice@example.com",
+      scope,
+      status: "active",
+      authType: "oauth2",
+    },
+  ];
+  expect(await f.openMcp()).toBeUndefined();
+  await f.enroll();
+  expect(await f.openMcp()).toBeUndefined();
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test("Cloud consent pauses owner MCP; stale confirmed Cloud access does not block Sentry", async () => {
+  const f = await fixture(undefined, undefined, undefined, "google_cloud");
+  await f.enroll();
+  f.useFamily("sentry");
+  await f.enroll();
+  f.useFamily("google_cloud");
+  const client = await f.openMcp();
+  if (!client) throw Error("missing Sentry client");
+  const action = (actionId: string, connectionName: string) =>
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "execute_action", arguments: { actionId, connectionName, input: {} } },
+    });
+  for (const connection of ["account-a", "sentry-account-a"]) {
+    const reply = await client.post(action("google_cloud.future_write", connection));
+    expect(await reply.json()).toMatchObject({
+      result: { structuredContent: { ok: false, error: { code: "action_blocked" } } },
+    });
+  }
+  await client.post(action("example.write", "account-a"));
+  expect(f.oc.dispatches).toEqual([]);
+  const cloud = f.accounts.get("account-a")!;
+  f.accounts.set(cloud.id, { ...cloud, status: "reauth_required" });
+  const read = action("sentry.list_organization_integrations", "sentry-account-a");
+  await client.post(read);
+  await f.enroll(false);
+  expect(await f.openMcp()).toBeUndefined();
+  await expect(client.post(read)).rejects.toThrow();
+  await f.forget();
+  const reopened = await f.openMcp();
+  if (!reopened) throw Error("missing Sentry client after Cloud disconnect");
+  await reopened.post(read);
+  expect(f.oc.dispatches).toEqual(["alice", "alice"]);
+  await reopened.revoke();
+  expect(await f.tokenIds()).toEqual([]);
+});
+
 test.each([
   "sentry",
   "gmail",

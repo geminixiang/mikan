@@ -256,6 +256,7 @@ export function openConnectorFixture(
       ![
         "example.read",
         "example.write",
+        "google_cloud.future_write",
         "github.get_current_user",
         "sentry.list_organization_integrations",
       ].includes(actionId)

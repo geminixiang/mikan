@@ -47,6 +47,8 @@ change in a minor release.
 
 ### Security
 
+- Reserve `google_cloud` for future scoped access: exclude it from owner MCP grants and block `google_cloud.*` execution-token actions without affecting other services.
+
 - Show a private reconnect command when a personal MCP action in a Slack DM confirms that the account needs a new login.
 
 - Show targeted reconnect commands in verified DM login listings only for the owner's confirmed, locally configured OpenConnector connections marked `reauth_required`.

@@ -116,7 +116,7 @@ test.each([
         if (
           policy.scope !== scope ||
           policy.allowConnect !== false ||
-          (policy.blockedActions.length === 0 &&
+          (!policy.blockedActions.includes("*") &&
             JSON.stringify(policy.allowedConnections) !== '["account-a"]')
         )
           return void res.writeHead(403).end();
