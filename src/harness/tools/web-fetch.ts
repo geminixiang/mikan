@@ -5,6 +5,7 @@ import { withMinimalPreset } from "@mdream/js/preset/minimal";
 import { Agent, buildConnector, fetch } from "undici";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
+import { mediaType } from "../../media-type.js";
 import { guardMcpToolResult } from "../mcp-result.js";
 import { errorMessage, isRecord } from "../../unknown-values.js";
 import { LABEL_PARAMETER } from "./host-fn-tool.js";
@@ -15,7 +16,7 @@ export const WEB_FETCH_TOOL = "web_fetch";
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; mikan-web-fetch)";
-const TEXT_CONTENT_TYPE = /^text\/|[/+](json|xml|javascript)\b/;
+const textFormats = ["json", "xml", "javascript"];
 
 function nonPublicAddresses(): BlockList {
   const list = new BlockList();
@@ -121,15 +122,23 @@ export function createWebFetchTool(options: WebFetchToolOptions = {}): ToolRegis
       });
       const finalUrl = response.url || url.href;
       if (!response.ok) throw new Error(`web_fetch got HTTP ${response.status} for ${finalUrl}`);
-      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-      if (contentType && !TEXT_CONTENT_TYPE.test(contentType)) {
+      const header = response.headers.get("content-type");
+      const type = mediaType(header);
+      if (
+        header &&
+        type?.type !== "text" &&
+        !textFormats.some(
+          (format) => type?.subtype === format || type?.subtype.endsWith(`+${format}`),
+        )
+      ) {
         await response.body?.cancel();
-        throw new Error(`Unsupported content type ${contentType.split(";")[0]} for ${finalUrl}`);
+        throw new Error(`Unsupported content type ${type?.essence ?? "invalid"} for ${finalUrl}`);
       }
       const body = await response.text();
-      const text = contentType.includes("html")
-        ? htmlToMarkdown(body, withMinimalPreset({ origin: new URL(finalUrl).origin }))
-        : body;
+      const text =
+        type?.essence === "text/html" || type?.essence === "application/xhtml+xml"
+          ? htmlToMarkdown(body, withMinimalPreset({ origin: new URL(finalUrl).origin }))
+          : body;
       return guardMcpToolResult(
         {
           content: [

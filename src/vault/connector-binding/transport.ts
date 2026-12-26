@@ -1,4 +1,4 @@
-import { MIMEType } from "node:util";
+import { mediaType } from "../../media-type.js";
 import { createParser } from "eventsource-parser";
 import { githubGitRoute, gitRename } from "../../github-smart-http.js";
 import type { TeamGitHubRead } from "./types.js";
@@ -223,14 +223,6 @@ async function boundedBytes(response: Response, limit: number, signal?: AbortSig
 
 async function boundedReply(response: Response) {
   return (await boundedBytes(response, MAX_REPLY_BYTES)).toString();
-}
-function mediaType(value: string | null | undefined) {
-  if (!value) return;
-  try {
-    return new MIMEType(value);
-  } catch {
-    return;
-  }
 }
 function singleEvent(text: string) {
   let payload: string | undefined;

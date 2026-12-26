@@ -44,6 +44,11 @@ beforeAll(async () => {
   }, "::1");
   privateBase = `http://[::1]:${port(privateServer)}`;
   publicServer = await listen((req, res) => {
+    if (req.url?.startsWith("/media/")) {
+      const type = decodeURIComponent(req.url.slice("/media/".length));
+      if (type) res.setHeader("content-type", type);
+      return res.end(PAGE);
+    }
     if (req.url === "/page") {
       res.setHeader("content-type", "text/html; charset=utf-8");
       return res.end(PAGE);
@@ -180,6 +185,30 @@ describe("web_fetch tool", () => {
     );
   });
 
+  test.each([
+    'application/octet-stream; note="application/json"',
+    "application/json-seq",
+    "text/bad type",
+    'application/octet-stream; note="foo+xml"',
+  ])("refuses nontext or malformed media type %s", async (type) => {
+    await expect(fetchText(`${publicBase}/media/${encodeURIComponent(type)}`)).rejects.toThrow(
+      "Unsupported content type",
+    );
+  });
+  test.each([
+    "text/plain; name=html",
+    "application/problem+json",
+    "Application/Atom+XML",
+    "application/javascript",
+    "",
+  ])("preserves source text for %s", async (type) => {
+    expect(await fetchText(`${publicBase}/media/${encodeURIComponent(type)}`)).toBe(PAGE);
+  });
+  test("still renders XHTML as markdown", async () => {
+    expect(await fetchText(`${publicBase}/media/application%2Fxhtml%2Bxml`)).toContain(
+      `[v2.4.0](${publicBase}/v2.4.0)`,
+    );
+  });
   test("refuses binary content types", async () => {
     await expect(fetchText(`${publicBase}/file.zip`)).rejects.toThrow(
       "Unsupported content type application/zip",
