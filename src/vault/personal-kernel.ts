@@ -54,22 +54,22 @@ interface Family {
   family: string;
   service: string;
 }
+interface OwnerAdmission {
+  person: Owner;
+  reconnect?: { office: string; send(service: string, valid: () => boolean): Promise<void> };
+  githubPrompt?: {
+    work: string;
+    office: string;
+    thread: string | null;
+    occurrence: string;
+    send(url: string): Promise<void>;
+  };
+  current(): boolean;
+  onClose(close: () => Promise<void>): void;
+}
 interface Options extends ParametersOfJournal {
   issuerIdentity: string;
-  ownerAdmission?(work: object):
-    | {
-        person: Owner;
-        githubPrompt?: {
-          work: string;
-          office: string;
-          thread: string | null;
-          occurrence: string;
-          send(url: string): Promise<void>;
-        };
-        current(): boolean;
-        onClose(close: () => Promise<void>): void;
-      }
-    | undefined;
+  ownerAdmission?(work: object): OwnerAdmission | undefined;
   computerAdmission?(projection: object): ComputerAdmission | undefined;
   pageOrigin: string;
   issueLinkToken: () => string;
@@ -847,7 +847,37 @@ const requiresPersonalLogin = new Set([
   "sentry",
 ]);
 
-function mountOwnerMcp({ options, intents, store, deployment, leases, signal }: Kernel) {
+function actionReconnect(
+  kernel: Kernel,
+  admission: OwnerAdmission,
+  current: () => boolean,
+  stop: AbortSignal,
+) {
+  const { reconnect, person } = admission;
+  if (!reconnect || person.platform !== "slack") return;
+  const key = officeKey({ person, peer: person.user, office: reconnect.office });
+  if (!key) return;
+  const { store, intents } = kernel;
+  return async (service: string, alias?: string, caller?: AbortSignal) => {
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(5000), ...(caller ? [caller] : [])]);
+    if (signal.aborted || !current() || !/^[a-zA-Z0-9_-]{1,256}$/.test(service)) return;
+    const record = store.row(key, service, "confirmed");
+    if (!record) return;
+    const binding: unknown = JSON.parse(record.body);
+    if (!Value.Check(connectionSchema, binding) || (alias !== undefined && alias !== binding[1]))
+      return;
+    const valid = () =>
+      !signal.aborted &&
+      current() &&
+      store.scopes.existing(person) === binding[2] &&
+      store.row(key, service, "confirmed")?.version === record.version;
+    if (!valid() || !(await intents.needsReauth(service, binding, signal)) || !valid()) return;
+    if ((await kernel.deployment.localOAuthServices(signal)).includes(service) && valid())
+      await reconnect.send(service, valid);
+  };
+}
+function mountOwnerMcp(kernel: Kernel) {
+  const { options, intents, store, deployment, leases, signal } = kernel;
   return async (work: object) => {
     const admission = options.ownerAdmission?.(work);
     if (!admission?.current() || signal.aborted) return;
@@ -919,6 +949,7 @@ function mountOwnerMcp({ options, intents, store, deployment, leases, signal }: 
       return;
     }
     return {
+      reauth: actionReconnect(kernel, admission, current, stop),
       async post(body: string, caller?: AbortSignal) {
         try {
           return await handle.post(body, caller);

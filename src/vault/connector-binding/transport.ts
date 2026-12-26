@@ -20,7 +20,7 @@ interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
 
 const deploymentBrand = Symbol("OpenConnector deployment");
 export type ConnectorDeployment = Readonly<{
-  localOAuthServices(): Promise<string[]>;
+  localOAuthServices(signal?: AbortSignal): Promise<string[]>;
   enrollment(service: string): Promise<unknown[]>;
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
@@ -592,8 +592,7 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   return {
     githubSmartHttp,
     readTeamGitHub: (request: TeamGitHubRead) => readTeamGitHub(endpoint, publicJournal, request),
-    async localOAuthServices() {
-      const signal = AbortSignal.timeout(10000);
+    async localOAuthServices(signal = AbortSignal.timeout(10000)) {
       const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
       const configs = await json(reply, "OAuth services", MAX_REPLY_BYTES, signal);
       if (!Array.isArray(configs)) throw Error("Invalid OAuth services");

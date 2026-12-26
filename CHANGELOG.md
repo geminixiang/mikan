@@ -45,6 +45,8 @@ change in a minor release.
 
 ### Security
 
+- Show a private reconnect command when a personal MCP action in a Slack DM confirms that the account needs a new login.
+
 - Show targeted reconnect commands in verified DM login listings only for the owner's confirmed, locally configured OpenConnector connections marked `reauth_required`.
 
 - Revalidate DM-confirmed personal OAuth bindings by ID, scope, status, alias, and principal before issuing or using owner MCP grants.

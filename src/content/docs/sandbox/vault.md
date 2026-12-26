@@ -75,4 +75,6 @@ In your DM, use `/pi-login` on Slack or `/login` on Discord and Telegram. Add `<
 
 Run `/pi-login` (Slack) or `/login` (Discord and Telegram) without arguments to check for accounts that need attention. If OpenConnector says your confirmed account needs a new login, follow the reconnect command shown in your DM and confirm your account again. Mikan does not replay the original request. Check the previous result before retrying.
 
+If a personal MCP action requires a new login while Mikan is handling your Slack DM, Mikan can send the reconnect command directly in that conversation. Temporary refresh failures and scheduled tasks do not trigger this notice. If access was already unavailable before the action, check `/pi-login` yourself.
+
 Your accounts are for your own DM work, not channels or other people's DMs. The host keeps linked tokens out of sandbox files and environment variables. Include `~/.mikan/personal-vault/` and its signing key in restricted backups. See the [upgrade guide](/upgrade-2.0.0/) before moving from 1.8.

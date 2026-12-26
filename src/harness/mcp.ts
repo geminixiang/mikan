@@ -188,10 +188,11 @@ function buildTransport(name: string, config: McpServerConfig): McpTransport {
   throw new Error(`server "${name}" sets neither command nor url`);
 }
 
+type Reconnect = (service: string, alias?: string, signal?: AbortSignal) => Promise<void>;
 async function connectServer(
   name: string,
   transport: McpTransport,
-  signal?: AbortSignal,
+  { signal, reauth }: { signal?: AbortSignal; reauth?: Reconnect } = {},
 ): Promise<{ client: McpClient; tools: ToolRegistration[]; instructions?: string }> {
   const client = new McpClient({
     name: "mikan",
@@ -215,11 +216,29 @@ async function connectServer(
             ),
         structuredOutputSchema: mcpResultSchema(mcpTool.outputSchema),
         execute: async (params, api, context) => {
-          const result = await client.callTool(
-            mcpTool.name,
-            ownsLabel ? (params as Record<string, unknown>) : withoutLabel(params),
-            { timeoutMs: CALL_TIMEOUT_MS, signal: context.abortSignal },
-          );
+          const args = ownsLabel ? (params as Record<string, unknown>) : withoutLabel(params);
+          const result = await client.callTool(mcpTool.name, args, {
+            timeoutMs: CALL_TIMEOUT_MS,
+            signal: context.abortSignal,
+          });
+          const data = result.structuredContent;
+          if (
+            reauth &&
+            mcpTool.name === "execute_action" &&
+            result.isError === true &&
+            isRecord(data) &&
+            data.ok === false &&
+            isRecord(data.error) &&
+            data.error.code === "oauth_reauth_required" &&
+            typeof args.actionId === "string" &&
+            (args.connectionName === undefined || typeof args.connectionName === "string")
+          ) {
+            const service = /^([a-zA-Z0-9_-]{1,256})\..+$/.exec(args.actionId)?.[1];
+            if (service)
+              await reauth(service, args.connectionName, context.abortSignal).catch(
+                () => undefined,
+              );
+          }
           return guardMcpToolResult(result, api.env, context);
         },
       });
@@ -237,6 +256,7 @@ async function connectServer(
 }
 
 export async function connectOwnerMcp(lease: {
+  reauth?: Reconnect;
   post(body: string, signal?: AbortSignal): Promise<Response>;
   revoke(): Promise<void>;
 }) {
@@ -253,6 +273,7 @@ export async function connectOwnerMcp(lease: {
           return lease.post(init.body, init.signal ?? undefined);
         },
       }),
+      { reauth: lease.reauth },
     );
     return {
       tools: server.tools,
@@ -319,7 +340,7 @@ export async function loadMcpTools(
           `server name "${name}" is invalid: use letters, digits, "_" or "-", starting with a letter`,
         );
       }
-      return { name, ...(await connectServer(name, buildTransport(name, config), signal)) };
+      return { name, ...(await connectServer(name, buildTransport(name, config), { signal })) };
     }),
   );
   for (const [index, result] of results.entries()) {

@@ -7,7 +7,7 @@ import { createReadTool } from "@earendil-works/pi-durable/tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { runTestTool } from "./tool-api.js";
 import { afterAll, describe, expect, it } from "vitest";
-import { loadMcpTools, mcpServerNamespace } from "../harness/mcp.js";
+import { connectOwnerMcp, loadMcpTools, mcpServerNamespace } from "../harness/mcp.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 const SERVER_SCRIPT = `
@@ -495,4 +495,61 @@ describe("loadMcpTools", () => {
     ]);
     await invalid.dispose();
   }, 30_000);
+});
+
+it("only structured owner action reauth failures trigger a hint and never replay the call", async () => {
+  const hints: string[] = [];
+  let calls = 0;
+  let code = "oauth_token_refresh_failed";
+  const client = await connectOwnerMcp({
+    async revoke() {},
+    async reauth(service, alias) {
+      hints.push(`${service}:${alias}`);
+      throw Error("delivery unavailable");
+    },
+    async post(body) {
+      const { id, method } = JSON.parse(body);
+      const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+      if (method === "initialize")
+        return reply({
+          protocolVersion: "2025-03-26",
+          capabilities: { tools: {} },
+          serverInfo: { name: "owner", version: "1" },
+        });
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (method === "tools/list")
+        return reply({
+          tools: ["execute_action", "get_action_guide"].map((name) => ({
+            name,
+            inputSchema: { type: "object" },
+          })),
+        });
+      if (method !== "tools/call") throw Error("unexpected call");
+      calls++;
+      return reply({
+        content: [{ type: "text", text: "oauth_reauth_required" }],
+        isError: true,
+        structuredContent: { ok: false, error: { code } },
+      });
+    },
+  });
+  try {
+    const [action, guide] = client.tools;
+    if (!action || !guide) throw Error("missing tools");
+    const args = { actionId: "example.read", connectionName: "private", label: "Read" };
+    await runTestTool(action, args);
+    code = "oauth_reauth_required";
+    await runTestTool(guide, args);
+    await runTestTool(action, { ...args, actionId: "bad service.read" });
+    expect(hints).toEqual([]);
+    const result = await runTestTool(action, args);
+    expect(result.isError).toBe(true);
+    expect(result.structuredOutput).toMatchObject({
+      structuredContent: { ok: false, error: { code } },
+    });
+    expect(hints).toEqual(["example:private"]);
+    expect(calls).toBe(4);
+  } finally {
+    await client.close();
+  }
 });

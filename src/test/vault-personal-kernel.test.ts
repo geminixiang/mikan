@@ -716,6 +716,47 @@ test("forgetting a binding while Slack checks its status suppresses the stale re
   expect(await pending).not.toContain("`/pi-login github`");
 });
 
+test("an owner action can request one private reconnect hint only after a matching status change", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await f.enroll();
+  const lease = await f.openMcp();
+  if (!lease) throw Error("missing owner lease");
+  const active = f.accounts.get("account-a")!;
+  const hint = (alias = active.alias) => lease.reauth?.("github", alias);
+  const hints = () => f.messages.filter((m) => m.text?.includes("/pi-login github"));
+  await hint();
+  const expired = { ...active, status: "reauth_required" };
+  f.accounts.set(active.id, { ...expired, providerAccountId: "other" });
+  await hint();
+  f.accounts.set(active.id, expired);
+  await hint("different");
+  expect(hints()).toHaveLength(0);
+  await Promise.all([hint(), hint()]);
+  expect(hints()).toHaveLength(1);
+  expect(hints()[0]?.channel).toBe("dm-one");
+  expect(hints()[0]?.text).not.toMatch(/alice|account-a|p2:|https:/);
+  expect(f.oc.dispatches).toEqual([]);
+  expect(f.starts()).toBe(1);
+});
+
+test("an in-flight reconnect hint is dropped if the owner forgets the account", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  await f.enroll();
+  const lease = await f.openMcp();
+  const active = f.accounts.get("account-a")!;
+  f.accounts.set(active.id, { ...active, status: "reauth_required" });
+  const hold = f.holdIssuer(`/v1/connections/by-id/${active.id}`);
+  const pending = lease?.reauth?.("github");
+  await hold.entered;
+  try {
+    await f.forget();
+  } finally {
+    hold.release();
+  }
+  await pending;
+  expect(f.messages.some((m) => m.text?.includes("/pi-login github"))).toBe(false);
+});
+
 test("forget of an issuer-managed service does not claim it was absent or delete remotely", async () => {
   const f = await fixture();
   await f.enroll();
@@ -809,6 +850,7 @@ test("an admitted job and fresh work after restart can use only the sibling unti
   const job = await f.registeredJob();
   const stale = await f.openMcp(job);
   expect(stale).toBeDefined();
+  expect(stale?.reauth).toBeUndefined();
   const call = (alias: string) =>
     JSON.stringify({
       jsonrpc: "2.0",

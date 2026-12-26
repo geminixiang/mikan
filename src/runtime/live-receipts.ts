@@ -24,6 +24,7 @@ type Work = NonNullable<ReturnType<Journal["start"]>>;
 
 type RequestGitHubLogin = (work: object) => Promise<string>;
 interface ActiveReceipt {
+  reconnect?: (service: string, valid: () => boolean) => Promise<void>;
   current(): boolean;
   offerGitHubLogin?: (url: string) => Promise<void>;
   work: Work;
@@ -243,6 +244,7 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
   if (!receipt || receipt.journal !== journal || !receipt.current()) return;
   const { anchor } = receipt.work;
   return {
+    reconnect: receipt.reconnect && { office: anchor.privateOfficeId, send: receipt.reconnect },
     githubPrompt: receipt.offerGitHubLogin
       ? {
           send: async (url: string) => {
@@ -294,6 +296,7 @@ export function admittedWorkTools(
   };
 }
 interface AdmittedReceipt {
+  directMessage?: boolean;
   authorized?: () => boolean;
   offerGitHubLogin?: ActiveReceipt["offerGitHubLogin"];
   nativeOccurrence: string;
@@ -540,6 +543,30 @@ function privateComputerAdmission({
       })
     : undefined;
 }
+function liveLoginPrompts(receipt: AdmittedReceipt, current: () => boolean) {
+  return {
+    reconnect: reconnectSender(receipt, current),
+    offerGitHubLogin: receipt.offerGitHubLogin,
+  };
+}
+function reconnectSender(
+  { native, work, owner, directMessage }: AdmittedReceipt,
+  current: () => boolean,
+) {
+  if (!directMessage || owner.platform !== "slack" || !native) return;
+  const sent = new Set<string>();
+  const a = work.anchor;
+  return async (service: string, valid: () => boolean) => {
+    const eligible = () => !sent.has(service) && current() && valid() && !native.retired?.();
+    if (!eligible()) return;
+    const dm = await native.locate(a.privateOfficeId, a.replyThreadId, a.occurrenceId);
+    if (!dm || dm.peer !== owner.user || !eligible()) return;
+    sent.add(service);
+    await dm.reply(
+      `Reconnect in this DM with \`/pi-login ${service}\` and confirm your account. Check the previous result before retrying.`,
+    );
+  };
+}
 async function consumeReceipt(receipt: AdmittedReceipt) {
   const { native, journal, work, owner, recovered, sendButton, input, consume } = receipt;
   return work.withOffice(async (scope) => {
@@ -627,7 +654,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
         cleanup,
         computer: admission,
         retired: retirement.signal,
-        offerGitHubLogin: receipt.offerGitHubLogin,
+        ...liveLoginPrompts(receipt, current),
       });
     try {
       return await consume(input, run);
@@ -847,6 +874,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
       enqueueReceipt({
         ...admission,
         ...batch,
+        directMessage: receipt.origin === "own_message" && receipt.kind === "direct",
         nativeOccurrence: receipt.occurrence,
         owner,
         offerGitHubLogin: delivery.offerGitHubLogin,
