@@ -45,6 +45,8 @@ change in a minor release.
 
 ### Security
 
+- Show targeted reconnect commands in verified DM login listings only for the owner's confirmed, locally configured OpenConnector connections marked `reauth_required`.
+
 - Revalidate DM-confirmed personal OAuth bindings by ID, scope, status, alias, and principal before issuing or using owner MCP grants.
 
 - The unreleased cross-platform linking preview has been retired. Active links require unlinking on the previous build before upgrade. Old linked work is not resumed or delivered into an ordinary office.

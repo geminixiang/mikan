@@ -487,6 +487,7 @@ async function fixture(
       command = "confirm";
       return receive(actual);
     },
+    usage: (user = "one") => receipt.loginSlash(user, ""),
     nativeForget: () => receipt.loginSlash(person.user, `forget ${family}`),
     forget: async () => {
       seq++;
@@ -661,6 +662,59 @@ test.each([
     expect(await f.tokenIds()).toEqual([]);
   },
 );
+
+test("Slack login shows a reconnect command only for the confirmed owner and exact expired account", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  f.setReceipt({ office: "DM-one" });
+  await f.enroll();
+  const active = f.accounts.get("account-a")!;
+  const expired = { ...active, status: "reauth_required" };
+  const command = "`/pi-login github`";
+  expect(await f.usage()).not.toContain(command);
+  f.accounts.set(active.id, expired);
+  const notice = await f.usage();
+  expect(notice).toContain(command);
+  expect(notice).toContain("Reconnect");
+  expect(notice).not.toMatch(/alice|account-a|p2:|https:/);
+  expect(await f.usage("two")).not.toContain(command);
+  expect(await f.openMcp()).toBeUndefined();
+  expect(f.starts()).toBe(1);
+  expect(f.oc.dispatches).toEqual([]);
+  for (const mismatch of [
+    { alias: "different" },
+    { providerAccountId: "another" },
+    { scope: "other" },
+    { authType: "api_key" },
+    { service: "other" },
+    { status: "disconnected" },
+    { status: "oauth_token_refresh_failed" },
+  ]) {
+    f.accounts.set(active.id, { ...expired, ...mismatch });
+    expect(await f.usage()).not.toContain(command);
+  }
+  f.accounts.delete(active.id);
+  expect(await f.usage()).not.toContain(command);
+  f.accounts.set(active.id, expired);
+  await f.nativeForget();
+  expect(await f.usage()).not.toContain(command);
+});
+
+test("forgetting a binding while Slack checks its status suppresses the stale reconnect hint", async () => {
+  const f = await fixture(undefined, undefined, undefined, "github");
+  f.setReceipt({ office: "DM-one" });
+  await f.enroll();
+  const active = f.accounts.get("account-a")!;
+  f.accounts.set(active.id, { ...active, status: "reauth_required" });
+  const hold = f.holdIssuer(`/v1/connections/by-id/${active.id}`);
+  const pending = f.usage();
+  await hold.entered;
+  try {
+    await f.forget();
+  } finally {
+    hold.release();
+  }
+  expect(await pending).not.toContain("`/pi-login github`");
+});
 
 test("forget of an issuer-managed service does not claim it was absent or delete remotely", async () => {
   const f = await fixture();

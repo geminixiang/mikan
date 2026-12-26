@@ -453,15 +453,47 @@ async function preparePage(
     },
   };
 }
-async function usage(kernel: Kernel, platform: string) {
+async function reconnectHint(
+  kernel: Kernel,
+  receipt: Receipt,
+  scope: string,
+  services: string[],
+  login: string,
+) {
+  if (!enrollmentCurrent(kernel)) return "";
+  const { store, intents } = kernel;
+  const ownerScope = store.scopes.existing(receipt.person);
+  if (!ownerScope) return "";
+  const signal = AbortSignal.any([kernel.signal, AbortSignal.timeout(5000)]);
+  const matches = new Map<string, string>();
+  for (const service of new Set(services)) {
+    if (signal.aborted || !enrollmentCurrent(kernel)) break;
+    const record = store.row(scope, service, "confirmed");
+    if (!record) continue;
+    const binding: unknown = JSON.parse(record.body);
+    if (!Value.Check(connectionSchema, binding) || binding[2] !== ownerScope) continue;
+    if (await intents.needsReauth(service, binding, signal)) matches.set(service, record.version);
+  }
+  if (!enrollmentCurrent(kernel) || store.scopes.existing(receipt.person) !== ownerScope) return "";
+  const commands = [...matches].flatMap(([service, version]) =>
+    store.row(scope, service, "confirmed")?.version === version ? [`\`${login} ${service}\``] : [],
+  );
+  return commands.length
+    ? `\nReconnect in this DM: ${commands.join(", ")}. Confirm your account, then check the previous result before retrying.`
+    : "";
+}
+async function usage(kernel: Kernel, receipt: Receipt, scope: string) {
   const services = await kernel.deployment.localOAuthServices().catch(() => undefined);
   const status = !services
     ? "Could not check local OAuth services. Ask the operator to check OpenConnector."
     : services.length
       ? "Configured local OAuth services: " + services.join(", ")
       : "No local OAuth services are configured.";
-  const login = platform === "slack" ? "/pi-login" : "/login";
-  return `${status}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
+  const login = receipt.person.platform === "slack" ? "/pi-login" : "/login";
+  const hint = services?.length
+    ? await reconnectHint(kernel, receipt, scope, services, login).catch(() => "")
+    : "";
+  return `${status}${hint}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
 }
 function enrollmentCurrent(kernel: Kernel) {
   return !kernel.signal.aborted && kernel.store.current();
@@ -567,7 +599,7 @@ function mountReceipts(kernel: Kernel) {
     )
       return;
     if (kernel.signal.aborted) return issuerInterrupted;
-    if (receipt.command === "usage") return usage(kernel, receipt.person.platform);
+    if (receipt.command === "usage") return usage(kernel, receipt, scope);
     const service = receipt.family;
     if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) return "Invalid personal service name.";
     const family = { family: service, service };

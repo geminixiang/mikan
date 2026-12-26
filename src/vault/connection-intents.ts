@@ -33,7 +33,12 @@ const email = (v: unknown): v is string =>
   typeof v === "string" &&
   v.length <= 254 &&
   /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v);
-function verifiedConnection(data: unknown, service: string, ownerScope: string) {
+function verifiedConnection(
+  data: unknown,
+  service: string,
+  ownerScope: string,
+  expectedStatus: "active" | "reauth_required",
+) {
   if (
     !isRecord(data) ||
     !safeId(data.id) ||
@@ -41,7 +46,7 @@ function verifiedConnection(data: unknown, service: string, ownerScope: string) 
     data.scope !== ownerScope ||
     typeof data.providerAccountId !== "string" ||
     !data.providerAccountId.trim() ||
-    data.status !== "active" ||
+    data.status !== expectedStatus ||
     data.authType !== "oauth2" ||
     data.marketplace !== undefined ||
     typeof data.alias !== "string" ||
@@ -94,13 +99,19 @@ function issuer(options: Options, fence?: AbortSignal) {
   return {
     origin: url.origin,
     admin,
-    async connection(id: string, service: string, ownerScope: string, signal?: AbortSignal) {
+    async connection(
+      id: string,
+      service: string,
+      ownerScope: string,
+      status: "active" | "reauth_required",
+      signal?: AbortSignal,
+    ) {
       if (!safeId(id)) return;
       try {
         const d = await envelope(
           await admin(`/v1/connections/by-id/${id}`, "GET", undefined, signal),
         );
-        return d?.id === id ? verifiedConnection(d, service, ownerScope) : undefined;
+        return d?.id === id ? verifiedConnection(d, service, ownerScope, status) : undefined;
       } catch {
         return;
       }
@@ -302,7 +313,17 @@ export function openConnectionIntents(options: Options, fence?: AbortSignal) {
       key.fill(0);
     },
     connection: (id: string, service: string, ownerScope: string, signal?: AbortSignal) =>
-      current() ? server.connection(id, service, ownerScope, signal) : undefined,
+      current() ? server.connection(id, service, ownerScope, "active", signal) : undefined,
+    async needsReauth(
+      service: string,
+      binding: readonly [string, string, string, string],
+      signal: AbortSignal,
+    ) {
+      const [id, alias, ownerScope, principal] = binding;
+      if (!current() || !id || !ownerScope) return false;
+      const detail = await server.connection(id, service, ownerScope, "reauth_required", signal);
+      return !!detail && detail.alias === alias && detail.principal === principal;
+    },
     bind(input: Intent) {
       const { nonce, service, expiresAt, ownerScope } = input;
       if (!/^p2:[0-9a-f]{64}$/.test(ownerScope))

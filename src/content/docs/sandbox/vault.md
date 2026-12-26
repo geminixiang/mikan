@@ -73,4 +73,6 @@ These scopes let `git` and `gh` work on the private repositories each person can
 
 In your DM, use `/pi-login` on Slack or `/login` on Discord and Telegram. Add `<service>` to connect. Use `/pi-login forget <service>` on Slack or `/login forget <service>` on Discord and Telegram to stop Mikan using that service for you. The connection stays in your team’s OpenConnector; ask the operator if you want it removed. The enrollment link is personal, short-lived, and single-use. Never open someone else’s link. Never paste credentials or login links into chat.
 
+Run `/pi-login` (Slack) or `/login` (Discord and Telegram) without arguments to check for accounts that need attention. If OpenConnector says your confirmed account needs a new login, follow the reconnect command shown in your DM and confirm your account again. Mikan does not replay the original request. Check the previous result before retrying.
+
 Your accounts are for your own DM work, not channels or other people's DMs. The host keeps linked tokens out of sandbox files and environment variables. Include `~/.mikan/personal-vault/` and its signing key in restricted backups. See the [upgrade guide](/upgrade-2.0.0/) before moving from 1.8.
