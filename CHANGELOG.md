@@ -29,6 +29,14 @@ change in a minor release.
 
 ### Fixed
 
+- Git requests keep their original method and path while awaiting authorization. Repository renames cannot switch Git operations.
+
+- Slack preserves legacy link examples in code and table data containing plus signs. Long replies with underlined headings now use the same fallback as other headings.
+
+- Improve Discord table alignment for combined characters and emoji. Avoid broken characters in Slack previews and continuations, and keep joined emoji intact in truncated Telegram button labels.
+
+- `web_fetch` chooses HTML conversion by media type, not parameter text. OpenConnector reads single-event replies with standard SSE line endings.
+
 - Slack DM long replies now split near newlines and preserve UTF-16 surrogate pairs across message parts and Markdown blocks.
 
 - Finish a Slack DM reply when Slack reports that the stream has already ended. Update the original message and keep long continuations in the same thread.
