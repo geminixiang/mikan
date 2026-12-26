@@ -1,3 +1,4 @@
+import { tappedKeyboard } from "../adapters/telegram/suggested-replies.js";
 import type { ConnectNativeSource, NativeSource } from "../adapters/types.js";
 import type { VerifiedInteraction } from "../identity/types.js";
 import { createIdentity } from "../identity/index.js";
@@ -2109,4 +2110,11 @@ describe("Telegram suggested replies", () => {
     expect(answerCallbackQuery).toHaveBeenCalledWith("cb-2");
     expect(handler.handleEvent).not.toHaveBeenCalled();
   });
+});
+
+test("tapped reply truncation keeps a joined emoji whole", () => {
+  const prefix = "x".repeat(123);
+  expect(tappedKeyboard("A", prefix + "👩‍💻!").inline_keyboard[0]?.[0]?.text).toBe(
+    "A: " + prefix + "…",
+  );
 });

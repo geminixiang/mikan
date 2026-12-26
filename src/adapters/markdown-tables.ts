@@ -1,3 +1,4 @@
+import displayWidth from "fast-string-width";
 import MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
 import type { MarkdownTable } from "./types.js";
@@ -104,16 +105,7 @@ export function mapMarkdownTables<Cell>(
   return tables;
 }
 
-const WIDE_CHARACTER =
-  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u2705\u270a-\u270b\u2728\u274c\u274e\u2753-\u2755\u2757\u2795-\u2797\u27b0\u27bf]/u;
-
-export function displayWidth(text: string): number {
-  let width = 0;
-  for (const char of text) {
-    width += WIDE_CHARACTER.test(char) ? 2 : 1;
-  }
-  return width;
-}
+export { displayWidth };
 
 function pad(text: string, width: number): string {
   return text + " ".repeat(Math.max(0, width - displayWidth(text)));

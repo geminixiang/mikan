@@ -390,3 +390,11 @@ describe("office files the agent can replace", () => {
     },
   );
 });
+
+test("splitText keeps supplementary characters and CRLF intact at hard cuts", () => {
+  const source = "a".repeat(15) + "🍊" + "x".repeat(13) + "\r\n" + "y".repeat(45);
+  const parts = splitText(source, 16 + marker(1).length + 8, marker);
+  expect(parts.every((part) => Buffer.from(part).toString() === part)).toBe(true);
+  expect(parts[0]).toBe("a".repeat(15) + "\n" + marker(1));
+  expect(parts[1]).toBe("🍊" + "x".repeat(13) + "\n" + marker(2));
+});

@@ -148,32 +148,18 @@ describe("constructs Discord cannot render", () => {
 });
 
 describe("monospace alignment", () => {
-  test("preserves fixed wide-range boundaries and supplementary code points", () => {
-    const ranges = [
-      [0x1100, 0x115f],
-      [0x2e80, 0xa4cf],
-      [0xac00, 0xd7a3],
-      [0xf900, 0xfaff],
-      [0xfe30, 0xfe6f],
-      [0xff00, 0xff60],
-      [0xffe0, 0xffe6],
-      [0x1f300, 0x1faff],
-      [0x2705, 0x2705],
-      [0x270a, 0x270b],
-      [0x2728, 0x2728],
-      [0x274c, 0x274c],
-      [0x274e, 0x274e],
-      [0x2753, 0x2755],
-      [0x2757, 0x2757],
-      [0x2795, 0x2797],
-      [0x27b0, 0x27b0],
-      [0x27bf, 0x27bf],
-    ];
-    for (const [start, end] of ranges) {
-      expect(displayWidth(String.fromCodePoint(start!, end!))).toBe(4);
-      expect(displayWidth(String.fromCodePoint(start! - 1, end! + 1))).toBe(2);
-    }
-    expect(displayWidth("\u{20000}\ud800\u0301")).toBe(3);
+  test("aligns mixed emoji, combining text and supplementary ideographs", () => {
+    const rendered = renderMonospaceTable({
+      headers: ["A", "B"],
+      rows: [
+        ["e\u0301", "a"],
+        ["👩‍💻", "b"],
+        ["𠀀", "c"],
+      ],
+      startLine: 0,
+      endLine: 0,
+    });
+    expect(rendered.split("\n").slice(2)).toEqual(["e\u0301   a", "👩‍💻  b", "𠀀  c"]);
   });
 
   test("counts CJK as two cells", () => {
@@ -213,4 +199,14 @@ describe("monospace alignment", () => {
     expect(rendered.split("\n")).toHaveLength(3);
     expect(rendered).toContain("1");
   });
+});
+
+test.each([
+  ["e\u0301", 1],
+  ["👩‍💻", 2],
+  ["👍🏽", 2],
+  ["𠀀", 2],
+  ["1️⃣", 2],
+] as const)("display width of %s is based on glyphs rather than code points", (text, width) => {
+  expect(displayWidth(text)).toBe(width);
 });

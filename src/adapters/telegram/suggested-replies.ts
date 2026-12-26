@@ -6,6 +6,7 @@ const TAPPED_DATA = "tapped_suggested_reply";
 const BUTTON_LABEL_LIMIT = 128;
 const CALLBACK_DATA_BYTE_LIMIT = 64;
 const ELLIPSIS = "…";
+const graphemes = new Intl.Segmenter();
 
 export const TELEGRAM_TAP_TS_PREFIX = "tap:";
 
@@ -55,6 +56,6 @@ export function tappedKeyboard(userName: string, text: string): InlineKeyboardMa
   const label =
     line.length <= BUTTON_LABEL_LIMIT
       ? line
-      : `${line.slice(0, BUTTON_LABEL_LIMIT - ELLIPSIS.length)}${ELLIPSIS}`;
+      : `${line.slice(0, graphemes.segment(line).containing(BUTTON_LABEL_LIMIT - ELLIPSIS.length)!.index)}${ELLIPSIS}`;
   return { inline_keyboard: [[{ text: label, callback_data: TAPPED_DATA }]] };
 }

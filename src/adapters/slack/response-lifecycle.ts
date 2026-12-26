@@ -2,7 +2,7 @@ import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
-import { splitText } from "../shared.js";
+import { codePointEnd, splitText } from "../shared.js";
 import type { HandleTooLongInput } from "../types.js";
 import { buildMrkdwnContextBlock, italicizeLines } from "./bot.js";
 import type {
@@ -38,7 +38,7 @@ function isSlackMsgTooLong(err: unknown): boolean {
 function truncationCut(text: string, limit: number): number {
   if (text.length <= limit) return text.length;
   const lastBreak = text.lastIndexOf("\n", limit);
-  return lastBreak > limit * 0.75 ? lastBreak : limit;
+  return codePointEnd(text, lastBreak > limit * 0.75 ? lastBreak : limit);
 }
 
 function fallbackLongSlackText(
@@ -273,7 +273,7 @@ function prepareSlackSource(text: string, working: boolean): string {
   text = normalizeSlackCurrencyBold(text);
   const limit = working ? MAX_MAIN_LENGTH - WORKING_INDICATOR.length : MAX_MAIN_LENGTH;
   if (text.length <= limit) return text;
-  return `${text.slice(0, Math.max(0, limit - TRUNCATION_NOTE_INCREMENTAL.length))}${TRUNCATION_NOTE_INCREMENTAL}`;
+  return `${text.slice(0, codePointEnd(text, limit - TRUNCATION_NOTE_INCREMENTAL.length))}${TRUNCATION_NOTE_INCREMENTAL}`;
 }
 
 export function createSlackResponseContext({

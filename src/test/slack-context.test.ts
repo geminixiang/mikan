@@ -518,6 +518,26 @@ describe("text accumulation", () => {
     expect(updateCall?.[2]).toContain("replacement");
   });
 
+  test("Slack preview truncation keeps valid Unicode", async () => {
+    const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG") });
+    const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot);
+    await responder.respond("x".repeat(34932) + "🍊🍊🍊🍊" + "x".repeat(1600));
+    const posted = vi.mocked(bot.postMessage).mock.calls[0]![1];
+    expect(Buffer.from(posted).toString()).toBe(posted);
+  });
+  test("Slack overflow does not split an emoji between the main response and thread", async () => {
+    const bot = makeSlackMessagingBot({
+      postMessage: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("msg_too_long"))
+        .mockResolvedValueOnce("MSG"),
+    });
+    const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot);
+    await responder.replaceResponse("x".repeat(2999) + "🍊" + "x".repeat(3000), { final: true });
+    const posted = vi.mocked(bot.postMessage).mock.calls[1]![1];
+    expect(Buffer.from(posted).toString()).toBe(posted);
+    expect(vi.mocked(bot.postInThread).mock.calls[0]?.[2]).toContain("\n\n🍊" + "x".repeat(3000));
+  });
   test("text is truncated at 35K chars with truncation note", async () => {
     const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG") });
     const event = makeEvent({ thread_ts: undefined });

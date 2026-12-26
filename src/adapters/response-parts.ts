@@ -15,7 +15,7 @@ export const telegramPlainLimit = 4096;
 
 export function telegramNoticeParts(text: string): string[] {
   const { maxLength, formatContinuation } = responseParts.telegram;
-  const parts = splitText(text, maxLength, formatContinuation, codePointEnd);
+  const parts = splitText(text, maxLength, formatContinuation);
   const last = parts.length - 1;
   if (last > 0 && !parts[last]!.trim()) parts[last] = `(last ${parts.length})\n${parts[last]}`;
   return parts;

@@ -233,6 +233,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions): Pr
 }
 
 export function codePointEnd(text: string, end: number) {
+  if (end === 0) return 0;
   return text.codePointAt(end - 1)! > 0xffff || text.startsWith("\r\n", end - 1) ? end - 1 : end;
 }
 
@@ -240,7 +241,7 @@ export function splitText(
   text: string,
   limit: number,
   formatContinuation: (partNum: number) => string,
-  partEnd?: (text: string, end: number) => number,
+  partEnd = codePointEnd,
 ): string[] {
   if (text.length <= limit) return [text];
   const parts: string[] = [];
@@ -248,8 +249,8 @@ export function splitText(
   let partNum = 1;
   while (remaining.length > 0) {
     const suffixReserve = formatContinuation(partNum).length + 8;
-    const chunkLimit = Math.max(1, limit - suffixReserve);
-    const end = partEnd?.(remaining, Math.min(chunkLimit, remaining.length)) ?? chunkLimit;
+    const chunkLimit = Math.max(2, limit - suffixReserve);
+    const end = partEnd(remaining, Math.min(chunkLimit, remaining.length));
     const chunk = remaining.slice(0, end);
     remaining = remaining.slice(end);
     const suffix = remaining.length > 0 ? `\n${formatContinuation(partNum)}` : "";
