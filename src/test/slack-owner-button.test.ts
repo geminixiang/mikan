@@ -6,7 +6,7 @@ import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { receiptProbe } from "./native-receipt-probe.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 
-async function pendingProposal() {
+async function pendingProposal(thread?: string) {
   const root = mkdtempSync(join(tmpdir(), "mikan-owner-"));
   onTestFinished(() => rmSync(root, { force: true, recursive: true }));
   const probe = receiptProbe(root, true),
@@ -52,6 +52,7 @@ async function pendingProposal() {
       channel_type: "im",
       user: "owner",
       ts: "100.000001",
+      thread_ts: thread,
       text: "issue",
     },
   });
@@ -63,13 +64,42 @@ async function pendingProposal() {
     team: { id: "acme" },
     user: { id: "owner" },
     channel: { id: "D1" },
-    container: { channel_id: "D1", message_ts: "200.000001" },
-    message: { ts: "200.000001" },
+    container: { channel_id: "D1", message_ts: "200.000001", thread_ts: thread },
+    message: { ts: "200.000001", thread_ts: thread },
     actions: [{ ...button, action_ts: "301.000001" }],
   };
   const click = listeners.get("block_actions")!;
   return { ack, button, click, ephemeral, ordinaryAction, post, probe, tap };
 }
+
+test.each([
+  [undefined, "90.001", "90.001"],
+  ["90.001", undefined, undefined],
+  ["90.001", "91.001", "91.001"],
+  ["90.001", "90.001", "91.001"],
+  ["90.001", "91.001", "90.001"],
+  [undefined, undefined, "91.001"],
+] as const)(
+  "Slack owner button rejects thread substitution #%# without consuming the original approval",
+  async (original, containerThread, messageThread) => {
+    const { ack, click, probe, ordinaryAction, tap } = await pendingProposal(original);
+    await click({
+      ack,
+      body: {
+        ...tap,
+        container: { ...tap.container, thread_ts: containerThread },
+        message: { ...tap.message, thread_ts: messageThread },
+        actions: [{ ...tap.actions[0], action_ts: "300.000001" }],
+      },
+    });
+    expect(probe.commits).toHaveLength(0);
+    expect(ordinaryAction).not.toHaveBeenCalled();
+    await click({ ack, body: tap });
+    expect(probe.commits).toHaveLength(1);
+    await probe.commits.shift()!();
+    expect(probe.runs).toEqual(["issue", "approve"]);
+  },
+);
 
 test("a forwarded proposal cannot be approved in a second verified DM, channel or workspace", async () => {
   const { ack, click, ephemeral, ordinaryAction, post, probe, tap } = await pendingProposal();

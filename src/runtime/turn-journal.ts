@@ -1188,6 +1188,7 @@ function buttonClaims<H>({
         if (
           !a ||
           a.platform !== actual.platform ||
+          (a.platform === "slack" && a.replyThreadId !== callbackThread) ||
           (a.platform === "telegram" &&
             (a.replyThreadId?.startsWith("topic-") ? a.replyThreadId : null) !== callbackThread) ||
           a.installation !== actual.installation ||

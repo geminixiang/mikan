@@ -472,13 +472,13 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
           ? body.trigger_id.trim()
           : "";
     const github = a.action_id === confirmAction || a.action_id === cancelAction;
+    if ((body.message.thread_ts ?? null) !== thread) return;
     if (
       github &&
       (!/^[0-9a-f-]{36}$/.test(a.value) ||
         !channel ||
         typeof channel !== "string" ||
-        !channel.startsWith("D") ||
-        (body.message.thread_ts ?? null) !== thread)
+        !channel.startsWith("D"))
     )
       return;
     const button = github

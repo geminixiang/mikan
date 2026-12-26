@@ -49,6 +49,8 @@ change in a minor release.
 
 ### Security
 
+- Reject Slack DM owner-button clicks whose thread differs from the original proposal, without consuming the valid approval.
+
 - Require an issuer-verified email and stable subject for `google_cloud` confirmation. Older Cloud bindings cannot authorize downloads. No guest integration is enabled.
 
 - Reserve `google_cloud` for future scoped access: exclude it from owner MCP grants and block `google_cloud.*` execution-token actions without affecting other services.
