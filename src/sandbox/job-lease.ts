@@ -18,6 +18,15 @@ function exitOutcome(output: string): Outcome {
     ? { status: "exited", exitCode: Number(text) }
     : { status: "unknown" };
 }
+async function drain(tasks: Promise<unknown>[]) {
+  const outcomes = await Promise.allSettled(tasks);
+  for (const result of outcomes) if (result.status === "rejected") throw result.reason;
+}
+async function createJob(create: Options["createFromProjection"], command: string) {
+  const id = (await create(command)).stdout.trim();
+  if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Engine did not confirm a job container ID");
+  return id;
+}
 export function jobLease({
   engine,
   createFromProjection,
@@ -34,7 +43,8 @@ export function jobLease({
       arguments.length !== 1 ||
       typeof command !== "string" ||
       !command.trim() ||
-      !(await authorized())
+      !(await authorized()) ||
+      closed
     )
       throw new Error("No job launch admission");
     const record = register(command);
@@ -43,34 +53,44 @@ export function jobLease({
     const finished = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    let id: string | undefined,
-      settled = false;
+    let id: string | undefined;
+    let settled = false;
+    let mutation: Promise<void> = Promise.resolve();
+    let removal: Promise<void> | undefined;
+    const remove = async () => {
+      await mutation.catch(() => undefined);
+      if (id) await engine(["rm", "-f", id]);
+      running.delete(retire);
+    };
+    const report = async (outcome: Outcome) => {
+      await record.complete(outcome);
+    };
     const settle = async (outcome: Outcome) => {
-      if (settled) return;
+      removal ??= remove().catch((error: unknown) => {
+        removal = undefined;
+        throw error;
+      });
+      if (settled) return removal;
       settled = true;
       finish();
-      running.delete(retire);
-      try {
-        await record.complete(outcome);
-      } finally {
-        if (id) await engine(["rm", "-f", id]);
-      }
+      await drain([removal, report(outcome)]);
     };
     const retire = () => settle({ status: "unknown" });
     running.add(retire);
     try {
-      const created = (await createFromProjection(command)).stdout.trim();
-      if (!/^[0-9a-f]{64}$/.test(created))
-        throw new Error("Engine did not confirm a job container ID");
-      id = created;
-      if (settled) {
-        await engine(["rm", "-f", id]);
-        throw new Error("Job lease retired during launch");
-      }
+      if (closed) throw new Error("Job lease retired during registration");
+      mutation = Promise.resolve().then(async () => {
+        if (!settled) id = await createJob(createFromProjection, command);
+      });
+      await mutation;
+      if (!id || settled) throw new Error("Job lease retired during launch");
       if (!(await authorized()) || settled) throw new Error("Job lease is no longer current");
-      await engine(["start", id]);
-      if (settled) throw new Error("Job lease retired during start");
       const instance = id;
+      mutation = Promise.resolve().then(async () => {
+        if (!settled) await engine(["start", instance]);
+      });
+      await mutation;
+      if (settled) throw new Error("Job lease retired during start");
       void engine(["wait", instance])
         .then((r) => settle(exitOutcome(r.stdout)), retire)
         .catch(() => undefined);
@@ -101,7 +121,7 @@ export function jobLease({
     lease: Object.freeze({ startJob }),
     async close() {
       closed = true;
-      await Promise.all([...running].map((retire) => retire()));
+      await drain([...running].map((retire) => retire()));
     },
   });
 }
