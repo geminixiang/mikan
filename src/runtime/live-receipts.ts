@@ -24,6 +24,7 @@ type Work = NonNullable<ReturnType<Journal["start"]>>;
 
 type RequestGitHubLogin = (work: object) => Promise<string>;
 interface ActiveReceipt {
+  liveOffice?: string;
   reconnect?: (service: string, valid: () => boolean) => Promise<void>;
   current(): boolean;
   offerGitHubLogin?: (url: string) => Promise<void>;
@@ -244,6 +245,7 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
   if (!receipt || receipt.journal !== journal || !receipt.current()) return;
   const { anchor } = receipt.work;
   return {
+    liveOffice: receipt.liveOffice,
     reconnect: receipt.reconnect && { office: anchor.privateOfficeId, send: receipt.reconnect },
     githubPrompt: receipt.offerGitHubLogin
       ? {
@@ -267,13 +269,14 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
     current: () => issued.get(candidate) === receipt && receipt.current(),
     onClose(close: () => Promise<void>) {
       receipt.cleanup.add(close);
-      receipt.retired.addEventListener(
-        "abort",
-        () => {
-          void close().catch(() => undefined);
-        },
-        { once: true },
-      );
+      const retire = () => {
+        void close().catch(() => undefined);
+      };
+      receipt.retired.addEventListener("abort", retire, { once: true });
+      return () => {
+        receipt.retired.removeEventListener("abort", retire);
+        receipt.cleanup.delete(close);
+      };
     },
   };
 }
@@ -545,6 +548,7 @@ function privateComputerAdmission({
 }
 function liveLoginPrompts(receipt: AdmittedReceipt, current: () => boolean) {
   return {
+    liveOffice: receipt.directMessage ? receipt.work.anchor.privateOfficeId : undefined,
     reconnect: reconnectSender(receipt, current),
     offerGitHubLogin: receipt.offerGitHubLogin,
   };

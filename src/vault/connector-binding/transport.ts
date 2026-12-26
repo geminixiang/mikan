@@ -141,7 +141,7 @@ function connectorEndpoint(options: ConnectorEndpoint) {
 }
 
 const schemaField = (value: unknown, key: string) => (isRecord(value) ? value[key] : undefined);
-async function detectGithubGit(endpoint: Endpoint) {
+async function detectContracts(endpoint: Endpoint) {
   try {
     const res = await endpoint.admin("GET", "/openapi.json");
     if (!res.ok) {
@@ -149,8 +149,23 @@ async function detectGithubGit(endpoint: Endpoint) {
       return;
     }
     const paths = schemaField(JSON.parse(await boundedReply(res)), "paths");
-    if (advertisesGithubGit(paths, "{service}")) return "provider";
-    return advertisesGithubGit(paths, "github") ? "legacy" : undefined;
+    const git = advertisesGithubGit(paths, "{service}")
+      ? "provider"
+      : advertisesGithubGit(paths, "github")
+        ? "legacy"
+        : undefined;
+    const downloads =
+      [
+        "/v1/download/{service}/{connection}/{path}",
+        "get",
+        "responses",
+        "200",
+        "content",
+        "application/octet-stream",
+        "schema",
+        "format",
+      ].reduce<unknown>(schemaField, paths) === "binary";
+    return { git, downloads };
   } catch {
     return;
   }
@@ -344,11 +359,23 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
 }
 
 type MintAction =
+  | { downloadConnection: string }
   | { teamConnection: string; action: string }
   | { githubConnection: string; access: "api" | "git" | "git-push" }
   | { discover: true }
   | { ownerConnections: readonly string[] };
 function mintPolicy(action: MintAction, ownerScope: string, name: string) {
+  if ("downloadConnection" in action)
+    return {
+      name,
+      scope: ownerScope,
+      allowConnect: false,
+      allowedConnections: [action.downloadConnection],
+      allowedActions: [],
+      blockedActions: ["*"],
+      allowedProxies: [`download:${googleCloudService}`],
+      allowedTriggers: [],
+    };
   if ("teamConnection" in action)
     return {
       name,
@@ -511,6 +538,12 @@ async function mintScopedToken(
       ownerPost: ownerPost(endpoint, token),
       ...ownerInventory(endpoint, token, ownerScope),
       revoke: () => revoke(id, token),
+      download: (path: string, requestSignal: AbortSignal) =>
+        endpoint.runtime(path, {
+          method: "GET",
+          signal: requestSignal,
+          headers: { Authorization: `Bearer ${token}`, "Accept-Encoding": "identity" },
+        }),
       github: (options: ComputerGithubForward) => githubRequest(endpoint, token, options),
     };
   } catch (error) {
@@ -595,7 +628,8 @@ async function readTeamGitHub(
 async function startDeployment(options: PrepareOpenConnectorOptions) {
   const endpoint = connectorEndpoint(options);
   const { journal, publicJournal } = await prepareJournals(options, endpoint);
-  const gitContract = await detectGithubGit(endpoint);
+  const contracts = await detectContracts(endpoint);
+  const gitContract = contracts?.git;
   return {
     githubSmartHttp: gitContract !== undefined,
     readTeamGitHub: (request: TeamGitHubRead) => readTeamGitHub(endpoint, publicJournal, request),
@@ -663,6 +697,9 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
         connection.scope,
       );
     },
+    downloads: contracts?.downloads === true,
+    mintDownload: (id: string, scope: string) =>
+      mintScopedToken(endpoint, journal, { downloadConnection: id }, scope),
     mintOwner: (ids: readonly string[], scope: string) =>
       mintScopedToken(endpoint, journal, { ownerConnections: ids }, scope),
   };
@@ -975,4 +1012,134 @@ export async function prepareOpenConnector(
   });
   deployments.set(deployment, runtime);
   return deployment;
+}
+
+interface CloudDownload {
+  maxBytes: number;
+  deployment: ConnectorDeployment;
+  connection: { service: typeof googleCloudService; id: string; scope: string };
+  segments: readonly string[];
+  verify(scope: string, id: string): Promise<boolean>;
+  current(): boolean;
+  signal: AbortSignal;
+  trackRevoke(revoke: () => Promise<void>): () => void;
+  write(chunk: Uint8Array, signal: AbortSignal): Promise<void>;
+}
+function validDownloadPart(part: string, i: number, parts: string[]): boolean {
+  if (typeof part !== "string") return false;
+  if (/^[a-zA-Z0-9._@+-]+$/.test(part)) return part !== "." && part !== "..";
+  if (i !== parts.length - 1) return false;
+  if (/^@[a-z0-9][a-z0-9._-]*%2[fF][a-z0-9][a-z0-9._-]*$/.test(part)) return true;
+  return (
+    part === "" &&
+    parts[i - 2] === "simple" &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(parts[i - 1] ?? "")
+  );
+}
+export async function forwardCloudDownload(options: CloudDownload): Promise<void> {
+  const runtime = deployments.get(options.deployment);
+  const { id, scope, service } = options.connection;
+  const { maxBytes } = options;
+  const parts = [...options.segments];
+  if (
+    !runtime?.downloads ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    service !== googleCloudService ||
+    !/^p2:[a-f0-9]{64}$/.test(scope) ||
+    !isTokenId(id) ||
+    !parts.length ||
+    !parts.every(validDownloadPart)
+  )
+    throw Error("Unavailable download");
+  const path = `/v1/download/${googleCloudService}/${id}/${parts.join("/")}`;
+  const stop = new AbortController();
+  const signal = AbortSignal.any([options.signal, stop.signal]);
+  const idle = setTimeout(() => stop.abort(), 120_000);
+  function check() {
+    signal.throwIfAborted();
+    if (!options.current()) throw Error("Download retired");
+  }
+  async function verify() {
+    check();
+    if (!(await waitForInspection(options.verify(scope, id), signal)))
+      throw Error("Unverified download");
+    check();
+  }
+  try {
+    await verify();
+  } catch (error) {
+    clearTimeout(idle);
+    throw error;
+  }
+  const mint = Promise.resolve().then(() => {
+    if (signal.aborted || !options.current()) return undefined;
+    return runtime.mintDownload(id, scope);
+  });
+  let retiring: Promise<void> | undefined;
+  const revoke = () => {
+    stop.abort();
+    return (retiring ??= mint.then((grant) => grant?.revoke()));
+  };
+  let untrack: (() => void) | undefined;
+  try {
+    untrack = options.trackRevoke(revoke);
+    const grant = await mint;
+    if (!grant) throw Error("Download retired");
+    await verify();
+    check();
+    const reply = await grant.download(path, signal);
+    await deliver(reply);
+  } finally {
+    clearTimeout(idle);
+    try {
+      await revoke();
+    } finally {
+      untrack?.();
+    }
+  }
+  async function deliver(reply: Response) {
+    const { reader, expected, limit } = openDownload(reply, maxBytes);
+    let bytes = 0;
+
+    try {
+      for (;;) {
+        check();
+        const chunk = await waitForInspection(reader.read(), signal);
+        check();
+        if (chunk.done) {
+          if (expected !== undefined && bytes !== expected) throw Error("Incomplete download");
+          return;
+        }
+        if (!chunk.value.byteLength) continue;
+        bytes += chunk.value.byteLength;
+        if (bytes > limit) throw Error("Oversized download");
+        idle.refresh();
+        await waitForInspection(options.write(chunk.value, signal), signal);
+        check();
+        idle.refresh();
+      }
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+}
+function openDownload(reply: Response, maxBytes: number) {
+  const header = reply.headers.get("content-length");
+  const expected = header === null ? undefined : Number(header);
+  const limit = expected ?? maxBytes;
+
+  if (
+    reply.status !== 200 ||
+    !reply.body ||
+    reply.headers.get("content-type") !== "application/octet-stream" ||
+    reply.headers.has("content-encoding") ||
+    (header !== null &&
+      (!/^\d+$/.test(header) || !Number.isSafeInteger(expected) || limit > maxBytes))
+  ) {
+    void reply.body?.cancel().catch(() => undefined);
+    throw Error("Download rejected");
+  }
+  return { reader: reply.body.getReader(), expected, limit };
 }

@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { googleCloudService } from "./connector-binding/transport.js";
 import { isRecord } from "../unknown-values.js";
 import { equalHexDigest, isHttpsOrLoopbackUrl, privateDatabase } from "./private-database.js";
 
@@ -60,7 +61,15 @@ function verifiedConnection(
     typeof account === "string" &&
     /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(account) &&
     !/^\d+$/.test(account);
-  const identity = email(account) || login ? String(account) : undefined;
+  const identity =
+    service === googleCloudService
+      ? email(data.verifiedEmail)
+        ? data.verifiedEmail
+        : undefined
+      : email(account) || login
+        ? String(account)
+        : undefined;
+  if (service === googleCloudService && (!identity || !/^[!-~]{1,255}$/.test(account))) return;
   return {
     id: data.id,
     alias: data.alias,

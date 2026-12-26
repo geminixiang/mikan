@@ -57,6 +57,8 @@ interface DeliveryFixture {
   startTime?: number;
   dir?: string;
   displayName?: string;
+  verifiedEmail?: unknown;
+  subject?: string;
   rejectScopedBearer?: boolean;
   selfReadUnavailable?: boolean;
   discovery?:
@@ -241,7 +243,8 @@ async function setup(service: string, identity?: string, delivery: DeliveryFixtu
         : "oauth2",
       service,
       status: "active",
-      providerAccountId: identity ?? "fixture-principal",
+      providerAccountId: delivery.subject ?? identity ?? "fixture-principal",
+      verifiedEmail: delivery.verifiedEmail,
       displayName: delivery.displayName ?? identity ?? "OpenAI API Key",
     };
     if (path === `/v1/connections/${service}/connect/api-key`) {
@@ -518,6 +521,52 @@ test.each(["opaque-principal-1", "opaque-principal-2"])(
     expect(f.notices.join(" ")).not.toContain(principal);
   },
 );
+test.each([undefined, null, true, "not an email", "name@example.org\n", "a@example.org <link>"])(
+  "Cloud confirmation refuses unusable private account evidence #%#",
+  async (verifiedEmail) => {
+    const f = await setup("google_cloud", "synthetic-subject", {
+      displayName: "spoof@example.org",
+      verifiedEmail,
+    });
+    await completedOAuth(f);
+    expect(f.notices.join(" ")).toContain("could not verify");
+    expect(f.notices.join(" ")).not.toMatch(/spoof|synthetic-subject|confirm google_cloud/);
+    expect(f.linked()).toBe(0);
+  },
+);
+
+test.each(["   subject", "invalid subject", "x".repeat(256)])(
+  "Cloud confirmation rejects a malformed subject #%#",
+  async (subject) => {
+    const f = await setup("google_cloud", subject, { verifiedEmail: "owner@example.org" });
+    await completedOAuth(f);
+    expect(f.notices.join(" ")).not.toContain("confirm google_cloud");
+    expect(f.linked()).toBe(0);
+  },
+);
+
+test("Cloud confirmation pins the verified email and opaque account ID independently", async () => {
+  const delivery = {
+    subject: "account-one",
+    verifiedEmail: "owner@example.org",
+    displayName: "spoof@example.org",
+  };
+  const f = await setup("google_cloud", undefined, delivery);
+  await completedOAuth(f);
+  expect(f.notices[0]).toContain(delivery.verifiedEmail);
+  expect(f.notices[0]).not.toMatch(/spoof|account-one/);
+  delivery.subject = "account-two";
+  await confirmLatest(f);
+  expect(f.linked()).toBe(0);
+  delivery.subject = "account-one";
+  delivery.verifiedEmail = "different@example.org";
+  await confirmLatest(f);
+  expect(f.linked()).toBe(0);
+  delivery.verifiedEmail = "owner@example.org";
+  await confirmLatest(f);
+  expect(f.linked()).toBe(1);
+});
+
 test("a service supplied only by issuer discovery can enroll and confirm in its own DM", async () => {
   const f = await setup("company_fixture", "owner@example.com");
   await completedOAuth(f);

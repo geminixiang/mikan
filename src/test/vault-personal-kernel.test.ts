@@ -28,6 +28,27 @@ function barrier() {
   return { resolve, promise };
 }
 
+const downloadSpec = {
+  "/v1/download/{service}/{connection}/{path}": {
+    get: {
+      responses: {
+        200: { content: { "application/octet-stream": { schema: { format: "binary" } } } },
+      },
+    },
+  },
+};
+
+function cloudReply() {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(1));
+      controller.enqueue(Uint8Array.of(2));
+      controller.close();
+    },
+  });
+  return new Response(body, { headers: { "content-type": "application/octet-stream" } });
+}
+
 function parkComputer(grant: ComputerGrant) {
   const sent = barrier();
   const finish = barrier();
@@ -51,6 +72,7 @@ interface FixtureAccount {
   id: string;
   alias: string;
   scope: string;
+  verifiedEmail?: string;
   providerAccountId: string;
   service: string;
   status: string;
@@ -77,6 +99,7 @@ async function fixture(
   const stateDir = at?.stateDir ?? mkdtempSync(join(realpathSync(tmpdir()), "mikan-kernel-"));
   if (!at) onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   const oc = openConnectorFixture();
+  const download = vi.fn(cloudReply);
   const submitted = barrier();
   const release = barrier();
   const retirements: string[] = [];
@@ -128,7 +151,10 @@ async function fixture(
           oauthSource: { mode: "local" },
         },
       ]);
-    if (path === "/openapi.json") return Response.json({ paths: githubGitSpec });
+    if (path === "/openapi.json")
+      return Response.json({ paths: { ...githubGitSpec, ...downloadSpec } });
+    if (path === `/v1/download/google_cloud/${ownerA.id}/files/a.tgz` && init?.method === "GET")
+      return download();
     if (init?.method === "DELETE" && !path.startsWith("/api/runtime-tokens/"))
       nonTokenDeletes.push(path);
     if (holdSelection && ["/v1/connections", "/v1/apps"].includes(path) && init?.method === "GET") {
@@ -167,8 +193,11 @@ async function fixture(
           id: appId,
           alias: target.alias,
           scope: JSON.parse(String(init?.body)).scope,
+          verifiedEmail: family === "google_cloud" ? target.principal + "@example.com" : undefined,
           providerAccountId:
-            family === "github" ? target.principal : target.principal + "@example.com",
+            family === "github" || family === "google_cloud"
+              ? target.principal
+              : target.principal + "@example.com",
           service: family,
           status: "active",
           authType: "oauth2",
@@ -384,6 +413,7 @@ async function fixture(
     },
     writes,
     oc,
+    download,
     retirements,
     nonTokenDeletes,
     tokenDeletes,
@@ -519,6 +549,165 @@ test.each([
     expect(await f.openMcp()).toBeUndefined();
   },
 );
+
+async function cloudFixture() {
+  const f = await fixture(undefined, undefined, undefined, "google_cloud");
+  const bytes: number[] = [];
+  const read = (work: object = f.work, afterWrite?: () => Promise<void>) =>
+    f.vault.downloadCloud(work, {
+      segments: ["files", "a.tgz"],
+      signal: new AbortController().signal,
+      maxBytes: 2,
+      async write(chunk) {
+        bytes.push(...chunk);
+        await afterWrite?.();
+      },
+    });
+  function account() {
+    const active = f.accounts.get("account-a");
+    if (!active) throw Error("missing Cloud account");
+    return active;
+  }
+  async function parkWriter() {
+    const first = barrier(),
+      resume = barrier();
+    const done = expect(
+      read(f.work, () => {
+        first.resolve();
+        return resume.promise;
+      }),
+    ).rejects.toThrow();
+    await first.promise;
+    return { done, release: resume.resolve };
+  }
+  return { ...f, bytes, read, account, parkWriter };
+}
+
+test("Cloud download requires DM confirmation and the original owner's live work", async () => {
+  const f = await cloudFixture();
+  await f.enroll(false);
+  await expect(f.read()).rejects.toThrow();
+  await f.confirm();
+  await expect(f.read({ ...f.work })).rejects.toThrow();
+  await expect(f.read(await f.anotherOwner())).rejects.toThrow();
+  expect(f.download).not.toHaveBeenCalled();
+  expect(f.tokenDeletes).toHaveLength(0);
+  await f.read();
+  expect(f.bytes).toEqual([1, 2]);
+  expect(f.download).toHaveBeenCalledTimes(1);
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test("Cloud download rejects a registered job even after the owner confirms", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  await expect(f.read(await f.registeredJob())).rejects.toThrow();
+  expect(f.download).not.toHaveBeenCalled();
+  expect(f.tokenDeletes).toHaveLength(0);
+});
+
+test.each([
+  { verifiedEmail: "renamed@example.com" },
+  { verifiedEmail: undefined },
+  { verifiedEmail: "bad address" },
+  { alias: "other" },
+  { providerAccountId: "another-subject" },
+  { status: "reauth_required" },
+  { scope: "p2:" + "0".repeat(64) },
+])("Cloud download rejects stale or missing evidence #%# before mint", async (change) => {
+  const f = await cloudFixture();
+  await f.enroll();
+  Object.assign(f.account(), change);
+  await expect(f.read()).rejects.toThrow();
+  expect(f.download).not.toHaveBeenCalled();
+  expect(f.tokenDeletes).toHaveLength(0);
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test.each(["forget", "principal change", "verified email change"])(
+  "Cloud %s during mint prevents dispatch",
+  async (change) => {
+    const f = await cloudFixture();
+    await f.enroll();
+    const hold = f.holdMint(false);
+    const done = expect(f.read()).rejects.toThrow();
+    await hold.entered;
+    let forget: ReturnType<typeof f.forget> | undefined;
+    try {
+      expect(await f.tokenIds()).toHaveLength(1);
+      if (change === "forget") forget = f.forget();
+      else if (change === "principal change") f.account().providerAccountId = "replacement";
+      else f.account().verifiedEmail = "renamed@example.com";
+    } finally {
+      hold.release();
+    }
+    await done;
+    if (forget) expect(await forget).toContain("can no longer use");
+    expect(f.download).not.toHaveBeenCalled();
+    expect(f.bytes).toEqual([]);
+    expect(f.tokenDeletes).toHaveLength(1);
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
+
+test.each(["forget", "relogin"])(
+  "Cloud %s retires a stream before the next chunk",
+  async (change) => {
+    const f = await cloudFixture();
+    await f.enroll();
+    const parked = await f.parkWriter();
+    try {
+      if (change === "forget") expect(await f.forget()).toContain("can no longer use");
+      else await f.enroll();
+      expect(await f.tokenIds()).toEqual([]);
+    } finally {
+      parked.release();
+      await parked.done;
+    }
+    expect(f.bytes).toEqual([1]);
+    if (change === "forget") await expect(f.read()).rejects.toThrow();
+    else {
+      await f.read();
+      expect(f.bytes).toEqual([1, 1, 2]);
+    }
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
+
+test("vault close reports a failed Cloud revoke even while a GitHub revoke is pending", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  f.useFamily("github");
+  await f.enroll();
+  const grant = await f.computer()?.grant();
+  if (!grant) throw Error("missing GitHub grant");
+  const github = parkComputer(grant);
+  await github.dispatched;
+  const [id] = await f.tokenIds();
+  const deletion = f.holdIssuer(`/api/runtime-tokens/${id}`);
+  const cloud = await f.parkWriter();
+  f.rejectRevoke();
+  const closing = f.close().catch((error: unknown) => error);
+  try {
+    await deletion.entered;
+    await cloud.done;
+  } finally {
+    deletion.release();
+    cloud.release();
+    github.release();
+    await github.result;
+  }
+  const failure = await closing;
+  expect(f.bytes).toEqual([1]);
+  const remaining = await f.tokenIds();
+  expect(remaining).toHaveLength(1);
+  expect(remaining).not.toContain(id);
+  await f.reopenIssuer();
+  expect(await f.tokenIds()).toEqual([]);
+  expect(failure).toBeInstanceOf(AggregateError);
+  if (failure instanceof AggregateError)
+    expect(failure.errors).toContainEqual(Error("Personal vault download lease revocation failed"));
+});
 
 test("Google Cloud stays out of owner MCP before and after DM confirmation", async () => {
   const f = await fixture(undefined, undefined, undefined, "google_cloud");

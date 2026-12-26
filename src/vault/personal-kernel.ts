@@ -3,6 +3,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
 import {
   bindOwnerMcp,
+  forwardCloudDownload,
   googleCloudService,
   prepareOpenConnector,
 } from "./connector-binding/transport.js";
@@ -23,7 +24,10 @@ const intentSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-const connectionSchema = Type.Tuple([Type.String(), Type.String(), Type.String(), Type.String()]);
+const bindingFields = [Type.String(), Type.String(), Type.String(), Type.String()] as const;
+const connectionSchema = Type.Tuple([...bindingFields]);
+const cloudBinding = Type.Tuple([...bindingFields, Type.String()]);
+const confirmedSchema = Type.Union([connectionSchema, cloudBinding]);
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
 import { openConnectionIntents } from "./connection-intents.js";
 import { enrollmentNotices } from "./enrollment-notices.js";
@@ -59,6 +63,7 @@ interface Family {
   service: string;
 }
 interface OwnerAdmission {
+  liveOffice?: string;
   person: Owner;
   reconnect?: { office: string; send(service: string, valid: () => boolean): Promise<void> };
   githubPrompt?: {
@@ -69,7 +74,7 @@ interface OwnerAdmission {
     send(url: string): Promise<void>;
   };
   current(): boolean;
-  onClose(close: () => Promise<void>): void;
+  onClose(close: () => Promise<void>): void | (() => void);
 }
 interface Options extends ParametersOfJournal {
   issuerIdentity: string;
@@ -203,7 +208,7 @@ function grantStore(options: Options) {
   };
 }
 interface VaultLease {
-  kind: "computer" | "owner-mcp";
+  kind: "computer" | "owner-mcp" | "download";
   revoke(waitForSiblings?: true): Promise<void>;
 }
 interface Kernel {
@@ -377,7 +382,15 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     kernel.options.clock() >= until
   )
     return unavailable;
-  const body = JSON.stringify(binding);
+  if (family.family === googleCloudService && !detail.identity) return unavailable;
+  const body = JSON.stringify(
+    family.family === googleCloudService && detail.identity
+      ? [
+          ...binding,
+          store.marker(scope, googleCloudService, prior.version, "verified-email", detail.identity),
+        ]
+      : binding,
+  );
   const confirmed = withImmediateTransaction(store.db, () => {
     if (
       !store.db
@@ -475,8 +488,10 @@ async function reconnectHint(
     const record = store.row(scope, service, "confirmed");
     if (!record) continue;
     const binding: unknown = JSON.parse(record.body);
-    if (!Value.Check(connectionSchema, binding) || binding[2] !== ownerScope) continue;
-    if (await intents.needsReauth(service, binding, signal)) matches.set(service, record.version);
+    if (!Value.Check(confirmedSchema, binding) || binding[2] !== ownerScope) continue;
+    const [id, alias, tenant, principal] = binding;
+    if (await intents.needsReauth(service, [id, alias, tenant, principal], signal))
+      matches.set(service, record.version);
   }
   if (!enrollmentCurrent(kernel) || store.scopes.existing(receipt.person) !== ownerScope) return "";
   const commands = [...matches].flatMap(([service, version]) =>
@@ -918,8 +933,9 @@ function mountOwnerMcp(kernel: Kernel) {
           return;
         const record = store.row(r.scope, r.family, "confirmed");
         const c: unknown = record && JSON.parse(record.body);
-        if (!Value.Check(connectionSchema, c) || c[2] !== scope) return;
+        if (!Value.Check(confirmedSchema, c) || c[2] !== scope) return;
         if (r.family === googleCloudService) continue;
+        if (c.length !== 4) return;
         if (!apps.some((app) => app.id === c[0] && app.service === r.family)) continue;
         const detail = await intents.connection(c[0], r.family, scope, deadline);
         if (!detail || detail.alias !== c[1] || detail.principal !== c[3]) continue;
@@ -969,6 +985,92 @@ function mountOwnerMcp(kernel: Kernel) {
       },
       revoke,
     };
+  };
+}
+type DownloadRequest = Pick<
+  Parameters<typeof forwardCloudDownload>[0],
+  "segments" | "signal" | "write" | "maxBytes"
+>;
+function mountCloudDownload({ options, store, intents, leases, signal, deployment }: Kernel) {
+  return async (work: object, request: DownloadRequest) => {
+    const admission = options.ownerAdmission?.(work);
+    if (
+      !admission?.liveOffice ||
+      admission.person.platform !== "slack" ||
+      !admission.current() ||
+      signal.aborted
+    )
+      throw Error("No live DM");
+    const { person, liveOffice } = admission;
+    const scope = officeKey({ person, peer: person.user, office: liveOffice });
+    if (!scope) throw Error("No live DM");
+    const record = () => store.row(scope, googleCloudService, "confirmed");
+    const active = record();
+    const binding: unknown = active && JSON.parse(active.body);
+    if (
+      !active ||
+      !Value.Check(cloudBinding, binding) ||
+      binding[2] !== store.scopes.existing(person)
+    )
+      throw Error("Missing Cloud binding");
+    const [id, alias, ownerScope, principal, proof] = binding;
+    const key = JSON.stringify([scope, googleCloudService]);
+    const controller = new AbortController();
+    const lifetime = AbortSignal.any([controller.signal, request.signal, signal]);
+    const current = () =>
+      !lifetime.aborted &&
+      admission.current() &&
+      store.current() &&
+      !store.consents.pendingFor(person) &&
+      store.scopes.existing(person) === ownerScope &&
+      record()?.version === active.version;
+    let revoke: (() => Promise<void>) | undefined;
+    const detach = admission.onClose(async () => {
+      controller.abort();
+      await revoke?.();
+    });
+    try {
+      await forwardCloudDownload({
+        deployment,
+        connection: { service: googleCloudService, id, scope: ownerScope },
+        segments: request.segments,
+        maxBytes: request.maxBytes,
+        write: request.write,
+        signal: lifetime,
+        current,
+        async verify() {
+          if (!current()) return false;
+          const detail = await intents.connection(id, googleCloudService, ownerScope, lifetime);
+          return (
+            current() &&
+            detail?.principal === principal &&
+            detail.alias === alias &&
+            !!detail.identity &&
+            store.marker(
+              scope,
+              googleCloudService,
+              active.version,
+              "verified-email",
+              detail.identity,
+            ) === proof
+          );
+        },
+        trackRevoke(remove) {
+          revoke = remove;
+          const set = leases.get(key) ?? new Set<VaultLease>();
+          const lease: VaultLease = { kind: "download", revoke: remove };
+          set.add(lease);
+          leases.set(key, set);
+          return () => {
+            revoke = undefined;
+            set.delete(lease);
+            if (!set.size && leases.get(key) === set) leases.delete(key);
+          };
+        },
+      });
+    } finally {
+      detach?.();
+    }
   };
 }
 function mountComputerBindings({ options, intents, store, deployment, leases }: Kernel) {
@@ -1036,6 +1138,26 @@ function teamReads({ deployment, signal }: Kernel) {
     },
   };
 }
+function githubLoginHandlers(kernel: Kernel) {
+  return {
+    githubDecision: (actual: VerifiedInteraction) => githubDecision(kernel, actual),
+    pendingGitHub: (installation: string) =>
+      kernel.store.github.pending(
+        installation,
+        (version, d) => {
+          kernel.store.notices.enqueue(
+            `unsafe:${version}`,
+            d,
+            "GitHub is connected. I did not repeat the original request because the conversation changed or I could not rule out prior work. Check what happened before asking me to continue.",
+          );
+        },
+        () => void kernel.outbox.retry(),
+      ),
+    githubCurrent: (installation: string, user: string, office: string, version: string) =>
+      kernel.store.github.valid(JSON.stringify(["slack", installation, user, office]), version),
+    requestGitHubLogin: (work: object) => requestGitHubLogin(kernel, work),
+  };
+}
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
   const controller = new AbortController();
@@ -1073,24 +1195,10 @@ export async function mountPersonalVault(options: Options) {
   }
   mountReceipts(kernel);
   return Object.freeze({
-    githubDecision: (actual: VerifiedInteraction) => githubDecision(kernel, actual),
-    pendingGitHub: (installation: string) =>
-      kernel.store.github.pending(
-        installation,
-        (version, d) => {
-          kernel.store.notices.enqueue(
-            `unsafe:${version}`,
-            d,
-            "GitHub is connected. I did not repeat the original request because the conversation changed or I could not rule out prior work. Check what happened before asking me to continue.",
-          );
-        },
-        () => void kernel.outbox.retry(),
-      ),
-    githubCurrent: (installation: string, user: string, office: string, version: string) =>
-      kernel.store.github.valid(JSON.stringify(["slack", installation, user, office]), version),
-    requestGitHubLogin: (work: object) => requestGitHubLogin(kernel, work),
+    ...githubLoginHandlers(kernel),
     readTeamGitHub: team.read,
     openOwnerMcp: mountOwnerMcp(kernel),
+    downloadCloud: mountCloudDownload(kernel),
     githubOwnerFor: computers.ownerFor,
     handlePage: pages.handle,
     poll: pollEnrollments(kernel),
@@ -1099,10 +1207,10 @@ export async function mountPersonalVault(options: Options) {
       pages.clear();
       kernel.notices.clear();
       kernel.outbox.close();
-      await team.drain();
       const batch = [...leases.values()].flatMap((set) =>
-        [...set].filter((lease) => lease.kind === "owner-mcp"),
+        [...set].filter((lease) => lease.kind !== "computer"),
       );
+      await team.drain();
       const failedKinds = new Set<VaultLease["kind"]>();
       try {
         await computers.close();
@@ -1117,7 +1225,7 @@ export async function mountPersonalVault(options: Options) {
         if (results[index]?.status === "rejected") failedKinds.add(lease.kind);
       }
       const failures: Error[] = [];
-      for (const kind of ["computer", "owner-mcp"] as const) {
+      for (const kind of ["computer", "owner-mcp", "download"] as const) {
         if (failedKinds.has(kind))
           failures.push(new Error(`Personal vault ${kind} lease revocation failed`));
       }
