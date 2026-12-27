@@ -13,6 +13,8 @@ import {
 } from "./fixtures/history-session.js";
 import { ChatHistorySync as AdmittedHistory } from "../sessions/chat-history-sync.js";
 import { isCommandText } from "../adapters/commands/manifest.js";
+import { bindChat } from "../office/bound-chat.js";
+import { pinOfficeChat } from "../office/chat-file.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import type { ThreadRootMessage } from "../runtime/types.js";
@@ -880,7 +882,7 @@ describe("ChatHistorySync", () => {
     expect(text.match(/a later thread remark/g)).toHaveLength(1);
   });
 
-  test("a thread session that already exists is not seeded again when its root answer is recorded later", async () => {
+  test("a thread session that already exists is not seeded again; a root answer recorded later arrives with the next sync, once", async () => {
     writeLog([
       {
         date: "2026-05-01T00:00:03.000Z",
@@ -892,11 +894,18 @@ describe("ChatHistorySync", () => {
       },
     ]);
     await startThread();
-    answeredChannel("Build finished: 3 warnings");
+    appendFileSync(
+      office.logPath,
+      `${JSON.stringify({ date: "2026-05-01T00:00:05.000Z", ts: "1000.0002", user: "bot", text: "Build finished: 3 warnings", isMessagingBot: true, replyTo: "1000.0001", sessionKey: "C123" })}\n`,
+    );
 
     await startThread("1000.0006");
-
     expect(await readContextText(THREAD)).not.toContain("Build finished");
+
+    const manager = new ChatHistorySync({ isCommandText });
+    await syncViaRuntimePath(manager, office, THREAD, THREAD, "1000.0006");
+    await syncViaRuntimePath(manager, office, THREAD, THREAD, "1000.0006");
+    expect((await readContextText(THREAD)).match(/Build finished/g)).toHaveLength(1);
   });
 
   test("a person's root message is seeded once, and a root that is a command stays out", async () => {
@@ -927,6 +936,422 @@ describe("ChatHistorySync", () => {
       currentMessageId: "1000.0011",
     });
     expect(await readContextText("C123:1000.0010")).toBe("");
+  });
+
+  const REPLY_THREAD = "C123:2000.0001";
+  const logged = (line: Record<string, unknown>) =>
+    appendFileSync(office.logPath, `${JSON.stringify(line)}\n`);
+  const fromBot = (sessionKey: string) => ({ user: "bot", isMessagingBot: true, sessionKey });
+  const at = (second: number) => ({
+    date: `2026-05-01T00:00:${String(second).padStart(2, "0")}.000Z`,
+  });
+  function threadReplyModeChannel() {
+    writeLog([
+      { ...at(1), ts: "2000.0001", user: "U1", userName: "alice", text: "root question" },
+      {
+        ...at(2),
+        ts: "2000.0003",
+        threadTs: "1999.0001",
+        ...fromBot("C123"),
+        text: "OTHER THREAD ANSWER",
+      },
+      { ...at(3), ts: "2000.0004", ...fromBot("C123"), text: "TOP LEVEL ANSWER" },
+    ]);
+  }
+  const mainAnswerInThread = (second: number, ts: string, text: string) =>
+    logged({
+      ...at(second),
+      ts,
+      threadTs: "2000.0001",
+      ...fromBot("C123"),
+      replyTo: "2000.0001",
+      text,
+    });
+  const startReplyThread = (currentMessageId: string) =>
+    new ChatHistorySync({ isCommandText }).resolveSessionScope({
+      office,
+      chat: historyReader(office),
+      sessionKey: REPLY_THREAD,
+      currentMessageId,
+    });
+  const syncReplyThread = (currentMessageId?: string) =>
+    syncViaRuntimePath(
+      new ChatHistorySync({ isCommandText }),
+      office,
+      REPLY_THREAD,
+      REPLY_THREAD,
+      currentMessageId,
+    );
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  test("a thread starts with the answers other sessions recorded inside it, and with none of its own or of other threads", async () => {
+    threadReplyModeChannel();
+    mainAnswerInThread(
+      4,
+      "2000.0002",
+      `MAIN ANSWER ${"long ".repeat(1000)}TAIL\n\n_Triggered by @alice_ · session: https://mikan.example.com/session?t=mikan_link_c3d4`,
+    );
+    logged({
+      ...at(5),
+      ts: "2000.0005",
+      threadTs: "2000.0001",
+      ...fromBot(REPLY_THREAD),
+      text: "OWN THREAD ANSWER",
+    });
+    logged({
+      ...at(6),
+      ts: "2000.0006",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "follow-up",
+    });
+
+    await startReplyThread("2000.0007");
+
+    const text = await readContextText(REPLY_THREAD);
+    expect(text.indexOf("[alice]: root question")).toBeLessThan(text.indexOf("[bot]: MAIN ANSWER"));
+    expect(text.indexOf("[bot]: MAIN ANSWER")).toBeLessThan(text.indexOf("[alice]: follow-up"));
+    expect(text).toContain("more characters; read the whole answer with the history tool");
+    for (const absent of [
+      "TAIL",
+      "Triggered by",
+      "mikan_link_c3d4",
+      "OWN THREAD ANSWER",
+      "OTHER THREAD ANSWER",
+      "TOP LEVEL ANSWER",
+    ])
+      expect(text).not.toContain(absent);
+    expect(await sessionRaw(REPLY_THREAD)).not.toContain('"role":"assistant"');
+  });
+
+  test("an answer the main session records in the thread after the thread session started arrives with the next sync, once", async () => {
+    threadReplyModeChannel();
+    logged({
+      ...at(4),
+      ts: "2000.0006",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "follow-up",
+    });
+    await startReplyThread("2000.0006");
+    expect(await readContextText(REPLY_THREAD)).not.toContain("MAIN ANSWER");
+
+    mainAnswerInThread(9, "2000.0002", "MAIN ANSWER arrived late");
+    logged({
+      ...at(9),
+      ts: "2000.0007",
+      threadTs: "2000.0001",
+      ...fromBot(REPLY_THREAD),
+      text: "OWN THREAD ANSWER",
+    });
+    logged({
+      ...at(10),
+      ts: "2000.0008",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "second follow-up",
+    });
+    await syncReplyThread("2000.0008");
+    await syncReplyThread("2000.0008");
+    await syncReplyThread();
+
+    const text = await readContextText(REPLY_THREAD);
+    expect(count(text, "[bot]: MAIN ANSWER arrived late")).toBe(1);
+    expect(count(text, "root question")).toBe(1);
+    expect(count(text, "second follow-up")).toBe(1);
+    expect(text).not.toContain("TOP LEVEL ANSWER");
+    expect(text).not.toContain("OWN THREAD ANSWER");
+  });
+
+  test("an answer that lands during a thread run is not lost when its recorded time is earlier than a message already synced", async () => {
+    threadReplyModeChannel();
+    logged({
+      ...at(20),
+      ts: "2000.0006",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "follow-up",
+    });
+    await startReplyThread("2000.0006");
+    logged({
+      ...at(30),
+      ts: "2000.0008",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "second follow-up",
+    });
+    logged({
+      ...at(31),
+      ts: "2000.0009",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "third follow-up",
+    });
+    await syncReplyThread("2000.0009");
+
+    mainAnswerInThread(25, "2000.0002", "MAIN ANSWER with a slow clock");
+    logged({
+      ...at(40),
+      ts: "2000.0010",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "fourth follow-up",
+    });
+    await syncReplyThread("2000.0010");
+    await syncReplyThread();
+
+    const text = await readContextText(REPLY_THREAD);
+    expect(count(text, "[bot]: MAIN ANSWER with a slow clock")).toBe(1);
+    expect(count(text, "second follow-up")).toBe(1);
+    expect(count(text, "third follow-up")).toBe(1);
+  });
+
+  test("a late answer that is the only new record does not move the sync mark back and re-add messages already synced", async () => {
+    threadReplyModeChannel();
+    const inThread = (second: number, text: string, ts?: string) =>
+      logged({ ...at(second), ts, threadTs: "2000.0001", user: "U1", userName: "alice", text });
+    inThread(20, "follow-up", "2000.0006");
+    await startReplyThread("2000.0006");
+    inThread(27, "REMARK WITHOUT AN ID");
+    logged({
+      ...at(28),
+      threadTs: "2000.0001",
+      ...fromBot("C123"),
+      text: `EARLIER ANSWER ${"long ".repeat(1000)}`,
+    });
+    inThread(30, "second follow-up", "2000.0008");
+    inThread(31, "third follow-up", "2000.0009");
+    await syncReplyThread();
+
+    mainAnswerInThread(25, "2000.0002", `LATE ANSWER ${"long ".repeat(1000)}`);
+    await syncReplyThread();
+    await syncReplyThread();
+    await syncReplyThread();
+    inThread(40, "fourth follow-up", "2000.0010");
+    await syncReplyThread("2000.0010");
+    await syncReplyThread();
+    await syncReplyThread();
+
+    const text = await readContextText(REPLY_THREAD);
+    for (const once of [
+      "[bot]: LATE ANSWER",
+      "[bot]: EARLIER ANSWER",
+      "REMARK WITHOUT AN ID",
+      "second follow-up",
+      "third follow-up",
+      "fourth follow-up",
+    ])
+      expect(count(text, once), once).toBe(1);
+  });
+
+  test.each([
+    ["a thread", REPLY_THREAD, "2000.0001"],
+    ["the main session", "C123", undefined],
+  ])(
+    "in %s a trailing message without an ID is added once and does not reset the sync mark",
+    async (_label, sessionKey, threadTs) => {
+      writeLog([
+        { ...at(1), ts: "2000.0001", user: "U1", userName: "alice", text: "root question" },
+      ]);
+      const say = (second: number, text: string, ts?: string) =>
+        logged({ ...at(second), ts, threadTs, user: "U1", userName: "alice", text });
+      const manager = new ChatHistorySync({ isCommandText });
+      const sync = (currentMessageId?: string) =>
+        syncViaRuntimePath(manager, office, sessionKey, sessionKey, currentMessageId);
+      say(20, "numbered follow-up", "2000.0006");
+      await manager.resolveSessionScope({
+        office,
+        chat: historyReader(office),
+        sessionKey,
+        currentMessageId: "2000.0006",
+      });
+      say(27, "REMARK WITHOUT AN ID");
+      await sync();
+      await sync();
+      await sync();
+      say(30, "SAME WORDS TWICE");
+      say(31, "SAME WORDS TWICE");
+      await sync();
+      await sync();
+      say(40, "later numbered follow-up", "2000.0010");
+      await sync("2000.0010");
+      await sync();
+      await sync();
+
+      const text = await readContextText(sessionKey);
+      expect(count(text, "REMARK WITHOUT AN ID")).toBe(1);
+      expect(count(text, "SAME WORDS TWICE")).toBe(2);
+      expect(count(text, "numbered follow-up")).toBe(2);
+      expect(count(text, "root question")).toBe(1);
+    },
+  );
+
+  test.each([
+    ["in separate syncs", true],
+    ["in one sync", false],
+  ])(
+    "a repeated message without an ID that follows a newer numbered message is kept: %s",
+    async (_label, syncBetween) => {
+      writeLog([
+        { ...at(1), ts: "2000.0001", user: "U1", userName: "alice", text: "root question" },
+      ]);
+      const say = (second: number, text: string, ts?: string) =>
+        logged({ ...at(second), ts, user: "U1", userName: "alice", text });
+      const manager = new ChatHistorySync({ isCommandText });
+      const sync = () => syncViaRuntimePath(manager, office, "C123", "C123");
+      await manager.resolveSessionScope({
+        office,
+        chat: historyReader(office),
+        sessionKey: "C123",
+        currentMessageId: "2000.0099",
+      });
+      say(10, "yes");
+      if (syncBetween) await sync();
+      say(20, "a numbered message", "2000.0002");
+      if (syncBetween) await sync();
+      say(30, "yes");
+      await sync();
+      await sync();
+      say(40, "yes");
+      await sync();
+      await sync();
+
+      const text = await readContextText("C123");
+      expect(count(text, "[alice]: yes")).toBe(3);
+      expect(count(text, "a numbered message")).toBe(1);
+    },
+  );
+
+  test("a long answer recorded without a message ID is added once however often chat syncs", async () => {
+    threadReplyModeChannel();
+    logged({
+      ...at(4),
+      ts: "2000.0006",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "follow-up",
+    });
+    await startReplyThread("2000.0006");
+    logged({
+      ...at(9),
+      threadTs: "2000.0001",
+      ...fromBot("C123"),
+      text: `UNNUMBERED ANSWER ${"long ".repeat(1000)}`,
+    });
+
+    await syncReplyThread();
+    await syncReplyThread();
+    logged({
+      ...at(12),
+      ts: "2000.0008",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "second follow-up",
+    });
+    await syncReplyThread("2000.0008");
+    await syncReplyThread();
+
+    const text = await readContextText(REPLY_THREAD);
+    expect(count(text, "[bot]: UNNUMBERED ANSWER")).toBe(1);
+    expect(count(text, "second follow-up")).toBe(1);
+  });
+
+  test("a thread forked from a long answer does not get that answer again as a chat line", async () => {
+    const answer = `FORKED ANSWER ${"long ".repeat(1000)}END`;
+    const parent = await SessionStore.open(office, "C123");
+    await parent.appendMessage({
+      role: "user",
+      content: [{ type: "text", text: "[alice]: root question" }],
+      timestamp: 1,
+    });
+    await parent.appendMessage(fauxAssistantMessage(answer));
+    const answerEntry = (await parent.getEntries()).at(-1)!.id;
+    await parent.close();
+    const key = "C123:2000.0002";
+    expect(await SessionStore.forkRun(office, key, "C123", answerEntry, [])).toBe(true);
+    writeLog([
+      {
+        date: "2026-05-01T00:00:01.000Z",
+        ts: "2000.0001",
+        user: "U1",
+        userName: "alice",
+        text: "root question",
+      },
+      {
+        date: "2026-05-01T00:00:02.000Z",
+        ts: "2000.0002",
+        ...fromBot("C123"),
+        replyTo: "2000.0001",
+        text: `${answer}\n\n_Triggered by @alice_`,
+      },
+      {
+        date: "2026-05-01T00:00:03.000Z",
+        ts: "2000.0003",
+        threadTs: "2000.0002",
+        user: "U1",
+        userName: "alice",
+        text: "thread follow-up",
+      },
+    ]);
+    const manager = new ChatHistorySync({ isCommandText });
+
+    await syncViaRuntimePath(manager, office, key, key);
+    await syncViaRuntimePath(manager, office, key, key);
+
+    const text = await readContextText(key);
+    expect(count(text, "FORKED ANSWER")).toBe(1);
+    expect(text).not.toContain("[bot]:");
+    expect(count(text, "thread follow-up")).toBe(1);
+  });
+
+  test("the main session's own sync still leaves every recorded answer out", async () => {
+    threadReplyModeChannel();
+    mainAnswerInThread(4, "2000.0002", "MAIN ANSWER in thread");
+    const manager = new ChatHistorySync({ isCommandText });
+    await manager.resolveSessionScope({
+      office,
+      chat: historyReader(office),
+      sessionKey: "C123",
+      currentMessageId: "2000.0099",
+    });
+    await syncViaRuntimePath(manager, office, "C123", "C123");
+
+    const text = await readContextText("C123");
+    expect(text).toContain("[alice]: root question");
+    for (const absent of ["MAIN ANSWER", "TOP LEVEL ANSWER", "OTHER THREAD ANSWER"])
+      expect(text).not.toContain(absent);
+  });
+
+  test("a session may only leave out its own answers, and gets other sessions' answers from its own thread alone", async () => {
+    threadReplyModeChannel();
+    mainAnswerInThread(4, "2000.0002", "MAIN ANSWER in thread");
+    const range = { offset: 0, limit: 100 };
+    const file = pinOfficeChat(office.workspace, office.address);
+    try {
+      const admitted = bindChat(file, () => ({ sessionKey: REPLY_THREAD }));
+      const lines = await admitted.read({ ...range, omitAnswersOf: REPLY_THREAD });
+      expect(lines.map((line) => line.text)).toEqual(["root question", "MAIN ANSWER in thread"]);
+      expect(lines.map((line) => line.sessionAnswer)).toEqual([false, true]);
+      await expect(admitted.read({ ...range, omitAnswersOf: "C123:1999.0001" })).rejects.toThrow();
+      await expect(admitted.read({ ...range, omitAnswersOf: "C999:2000.0001" })).rejects.toThrow();
+      await expect(
+        admitted.read({ ...range, omitAnswersOf: REPLY_THREAD, omitSessionAnswers: true }),
+      ).rejects.toThrow();
+      expect(
+        (await admitted.read({ ...range, omitSessionAnswers: true })).map((line) => line.text),
+      ).toEqual(["root question"]);
+    } finally {
+      file.close();
+    }
   });
 
   test("a thread no run caused starts from its root and its own replies alone", async () => {

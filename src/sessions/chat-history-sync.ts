@@ -29,11 +29,12 @@ interface LogRecord {
   message: HistoryMessage;
 }
 function historyRecord(line: HistoryMessage, index: number): LogRecord {
-  const { text, ts, threadTs, date, user, displayName, isMessagingBot } = line;
+  const { text, sessionAnswer, ts, threadTs, date, user, displayName, isMessagingBot } = line;
   return {
     index,
     message: {
       text,
+      sessionAnswer,
       ts,
       threadTs: threadTs === ts ? undefined : threadTs,
       date,
@@ -114,10 +115,11 @@ export class ChatHistorySync {
   }
 
   async readSessionUpdate(options: Omit<SyncChatSessionOptions, "sessionManager">) {
+    const thread = isThreadSessionKey(options.sessionKey) ? options.sessionKey : null;
     const records = selectExistingSessionSyncMessages(
-      await readConversationLog(options.chat, true),
+      await readConversationLog(options.chat, thread ?? true),
       {
-        sessionKey: isThreadSessionKey(options.sessionKey) ? options.sessionKey : null,
+        sessionKey: thread,
         excludeMessageId: options.currentMessageId,
         isCommandText: this.isCommandText,
       },
@@ -156,45 +158,34 @@ export class ChatHistorySync {
       excludeMessageId: options.currentMessageId,
       isCommandText: this.isCommandText,
     };
-    const imports = await readConversationLog(options.chat, true);
-    const threadRecords = selectExistingSessionSyncMessages(imports, filter);
-    const rootAnswer = recordedRootAnswer(records, threadRecords, threadId);
-    await bootstrapSessionFromLog(
-      options,
-      rootAnswer ? [rootAnswer, ...threadRecords] : threadRecords,
-      threadRecords.at(-1)?.message.ts,
-    );
+    const imports = await readConversationLog(options.chat, options.sessionKey);
+    await bootstrapSessionFromLog(options, selectExistingSessionSyncMessages(imports, filter));
     return { threadRootMessage };
   }
 }
 
-const THREAD_ROOT_ANSWER_MAX_CHARS = 4000;
+const SESSION_ANSWER_MAX_CHARS = 4000;
 
-function recordedRootAnswer(
-  records: LogRecord[],
-  seeded: LogRecord[],
-  threadId: string,
-): LogRecord | undefined {
-  if (seeded.some((record) => record.message.ts === threadId)) return undefined;
-  const root = findLogRecordById(records, threadId);
-  if (!root?.message.isMessagingBot || root.message.threadTs) return undefined;
-  const visible = Array.from(historyMessageText(root.message));
-  if (visible.length === 0) return undefined;
-  const cut = visible.length - THREAD_ROOT_ANSWER_MAX_CHARS;
-  const text =
-    cut > 0
-      ? `${visible.slice(0, THREAD_ROOT_ANSWER_MAX_CHARS).join("")}\n(${cut} more characters; read the whole answer with the history tool)`
-      : visible.join("");
-  return { index: root.index, message: { ...root.message, text } };
+function quotedSessionAnswer(visible: string): string {
+  const characters = Array.from(visible);
+  const cut = characters.length - SESSION_ANSWER_MAX_CHARS;
+  if (cut <= 0) return visible;
+  return `${characters.slice(0, SESSION_ANSWER_MAX_CHARS).join("")}\n(${cut} more characters; read the whole answer with the history tool)`;
 }
 
 export async function readConversationLog(
   chat?: ResolveChatSessionScopeOptions["chat"],
-  omitSessionAnswers?: true,
+  omitAnswers?: true | string,
 ): Promise<LogRecord[]> {
   if (!chat) return [];
   const range = { offset: 0, limit: Number.MAX_SAFE_INTEGER };
-  const lines = await chat.read(omitSessionAnswers ? { ...range, omitSessionAnswers } : range);
+  const lines = await chat.read(
+    omitAnswers === true
+      ? { ...range, omitSessionAnswers: true }
+      : omitAnswers
+        ? { ...range, omitAnswersOf: omitAnswers }
+        : range,
+  );
   return coalesceMessagingBotLogChunks(lines.map(historyRecord));
 }
 
@@ -258,10 +249,28 @@ function sortTime(record: LogRecord): number {
   return parseMessageTimestamp(record.message) ?? record.index;
 }
 
+interface ChatSyncMark {
+  lastMessageId: string | undefined;
+  unnumberedAfter: number;
+}
+
+function unnumberedFromPeople(records: LogRecord[]): LogRecord[] {
+  return records
+    .filter(({ message }) => !message.ts && !message.isMessagingBot)
+    .toSorted((a, b) => a.index - b.index);
+}
+
+function markAfter(unsynced: LogRecord[], previousMessageId?: string): ChatSyncMark {
+  const lastNumbered = unsynced.findLastIndex((record) => record.message.ts);
+  return {
+    lastMessageId: unsynced[lastNumbered]?.message.ts ?? previousMessageId,
+    unnumberedAfter: unnumberedFromPeople(unsynced.slice(lastNumbered + 1)).length,
+  };
+}
+
 async function bootstrapSessionFromLog(
   session: ResolveChatSessionScopeOptions,
   records: LogRecord[],
-  lastMessageId = records.at(-1)?.message.ts,
 ): Promise<void> {
   await appendLogRecordsToSession(
     {
@@ -269,7 +278,7 @@ async function bootstrapSessionFromLog(
         SessionStore.bootstrapHistory(session.storage, session.sessionKey, entries),
     },
     records,
-    lastMessageId,
+    markAfter(records),
   );
 }
 
@@ -282,11 +291,20 @@ async function syncSessionManagerFromLog(
   const existingEntries = await sessionManager.getEntries();
   const resetAt = getLatestChatSyncResetAt(existingEntries);
   const eligibleRecords = records.filter((record) => !resetAt || isAfterReset(record, resetAt));
-  const lastSyncedMessageId = getLatestChatSyncMessageId(existingEntries);
+  const { lastMessageId: lastSyncedMessageId, unnumberedAfter } =
+    latestChatSyncMark(existingEntries);
   const lastSyncedIndex = lastSyncedMessageId
     ? eligibleRecords.findIndex((record) => record.message.ts === lastSyncedMessageId)
     : -1;
-  const syncCandidates = eligibleRecords.slice(lastSyncedIndex + 1);
+  const lastSynced = eligibleRecords[lastSyncedIndex];
+  const unsynced = eligibleRecords.slice(lastSyncedIndex + 1);
+  const recordedLate = eligibleRecords
+    .slice(0, lastSyncedIndex + 1)
+    .filter(
+      ({ index, message }) =>
+        message.sessionAnswer && !!message.ts && !!lastSynced && index > lastSynced.index,
+    );
+  const syncCandidates = [...recordedLate, ...unsynced];
   if (syncCandidates.length === 0) return;
 
   const representedIds = new Set(
@@ -306,21 +324,29 @@ async function syncSessionManagerFromLog(
     }),
   );
   const represented = buildRepresentedMessageCounts(existingEntries);
-  const newRecords = syncCandidates.filter(
-    (record) =>
-      !representedIds.has(record.message.ts ?? "") &&
-      (!record.message.isMessagingBot || !consumeRepresentedLogMessage(record, represented)),
+  const markFound = !lastSyncedMessageId || !!lastSynced;
+  const alreadyAdded = new Set(
+    unnumberedFromPeople(unsynced).slice(0, markFound ? unnumberedAfter : 0),
   );
+  const newRecords = syncCandidates.filter((record) => {
+    const { message } = record;
+    if (representedIds.has(message.ts ?? "")) return false;
+    if (message.isMessagingBot) return !consumeRepresentedLogMessage(message, represented);
+    return !alreadyAdded.has(record);
+  });
   if (newRecords.length === 0) return;
 
-  const lastMessageId = syncCandidates.at(-1)?.message.ts;
-  await appendLogRecordsToSession(sessionManager, newRecords, lastMessageId);
+  await appendLogRecordsToSession(
+    sessionManager,
+    newRecords,
+    markAfter(unsynced, lastSyncedMessageId),
+  );
 }
 
 async function appendLogRecordsToSession(
   sessionManager: Pick<SessionStore, "appendEntries">,
   records: LogRecord[],
-  lastMessageId: string | undefined,
+  mark: ChatSyncMark,
 ): Promise<void> {
   await sessionManager.appendEntries([
     ...records.flatMap((record): ImportedSessionEntry[] => {
@@ -330,7 +356,7 @@ async function appendLogRecordsToSession(
     {
       type: "custom",
       customType: CHAT_SYNC_CUSTOM_TYPE,
-      data: { lastMessageId },
+      data: mark,
       timestamp: Date.now(),
     },
   ]);
@@ -361,10 +387,13 @@ function isAfterReset(record: LogRecord, resetAt: number): boolean {
   return Number.isFinite(messageTime) && messageTime >= resetAt;
 }
 
-function getLatestChatSyncMessageId(entries: SessionEntry[]): string | undefined {
+function latestChatSyncMark(entries: SessionEntry[]): ChatSyncMark {
   const marker = entries.toReversed().find(isChatSyncMarker);
-  const lastMessageId = isRecord(marker?.data) ? marker.data.lastMessageId : undefined;
-  return typeof lastMessageId === "string" ? lastMessageId : undefined;
+  const data = isRecord(marker?.data) ? marker.data : {};
+  return {
+    lastMessageId: typeof data.lastMessageId === "string" ? data.lastMessageId : undefined,
+    unnumberedAfter: Number.isSafeInteger(data.unnumberedAfter) ? Number(data.unnumberedAfter) : 0,
+  };
 }
 
 function buildRepresentedMessageCounts(entries: SessionEntry[]): Map<string, number> {
@@ -377,11 +406,14 @@ function buildRepresentedMessageCounts(entries: SessionEntry[]): Map<string, num
   return counts;
 }
 
-function consumeRepresentedLogMessage(record: LogRecord, counts: Map<string, number>): boolean {
-  const comparable = comparableLogMessage(record.message);
+function consumeRepresentedLogMessage(
+  message: HistoryMessage,
+  counts: Map<string, number>,
+): boolean {
+  const comparable = comparableLogMessage(message);
   if (!comparable) return false;
 
-  const asChatLine = `user:${comparable.slice(comparable.indexOf(":") + 1)}`;
+  const asChatLine = `user:${normalizeComparableText(chatLineText(message))}`;
   const key = counts.get(comparable)
     ? comparable
     : (presentedAnswerKey(comparable, counts) ?? (counts.get(asChatLine) ? asChatLine : undefined));
@@ -432,8 +464,13 @@ function getSessionMessageText(entry: SessionEntry): string {
 
 const normalizeComparableText = stripHistoryLinePrefix;
 
+function chatLineText(message: HistoryMessage): string {
+  const visible = historyMessageText(message);
+  return message.sessionAnswer ? quotedSessionAnswer(visible) : visible;
+}
+
 function buildHistorySessionEntry(message: HistoryMessage): ImportedSessionEntry | null {
-  const text = historyMessageText(message);
+  const text = chatLineText(message);
   if (!text) return null;
   return {
     type: "message",

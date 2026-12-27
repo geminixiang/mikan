@@ -1,7 +1,12 @@
 import type { pinOfficeChat } from "./chat-file.js";
 
 type ChatLine = Readonly<{ text: string; ts?: string }>;
-type Bounds = Readonly<{ offset: number; limit: number; omitSessionAnswers?: true }>;
+type Bounds = Readonly<{
+  offset: number;
+  limit: number;
+  omitSessionAnswers?: true;
+  omitAnswersOf?: string;
+}>;
 export interface BoundChat {
   append(entry: ChatLine): Promise<void>;
   read(range: Bounds): Promise<readonly ReturnType<typeof historyLine>[]>;
@@ -15,10 +20,32 @@ function stringField(row: unknown, key: string): string | undefined {
   const value: unknown = field(row, key);
   return typeof value === "string" ? value : undefined;
 }
-function historyLine(row: unknown, text: string) {
+function answeringSession(row: unknown): string | undefined {
+  return field(row, "isMessagingBot") === true
+    ? stringField(row, "sessionKey") || undefined
+    : undefined;
+}
+function threadOf(sessionKey: string): string | undefined {
+  const separator = sessionKey.indexOf(":");
+  return separator === -1 ? undefined : sessionKey.slice(separator + 1);
+}
+function keepsLine(row: unknown, omitAll: boolean, own: string | undefined): boolean {
+  const session = answeringSession(row);
+  if (session === undefined) return true;
+  if (omitAll) return false;
+  if (own === undefined) return true;
+  if (session === own) return false;
+  const thread = threadOf(own);
+  return (
+    thread !== undefined &&
+    (stringField(row, "ts") === thread || stringField(row, "threadTs") === thread)
+  );
+}
+function historyLine(row: unknown, text: string, marksSessionAnswers: boolean) {
   const bot: unknown = field(row, "isMessagingBot");
   return Object.freeze({
     text,
+    ...(marksSessionAnswers ? { sessionAnswer: answeringSession(row) !== undefined } : {}),
     ts: stringField(row, "ts"),
     threadTs: stringField(row, "threadTs"),
     date: stringField(row, "date"),
@@ -52,31 +79,33 @@ export function bindChat(
       const offset = field(range, "offset"),
         limit = field(range, "limit");
       const omitSessionAnswers = field(range, "omitSessionAnswers") === true;
+      const named: unknown = field(range, "omitAnswersOf");
+      const own = typeof named === "string" && named ? named : undefined;
+      const filtered = omitSessionAnswers || named !== undefined;
       if (
         arguments.length !== 1 ||
         !Number.isSafeInteger(offset) ||
         offset < 0 ||
         !Number.isSafeInteger(limit) ||
         limit < 0 ||
-        Reflect.ownKeys(range).length !== (omitSessionAnswers ? 3 : 2) ||
+        (named !== undefined && (own === undefined || omitSessionAnswers)) ||
+        Reflect.ownKeys(range).length !== (filtered ? 3 : 2) ||
         !file
       )
         throw new Error("Invalid chat range");
-      current();
+      const admitted = current().sessionKey;
+      if (own !== undefined && admitted !== undefined && admitted !== own)
+        throw new Error("Foreign session answers");
       const lines: ReturnType<typeof historyLine>[] = [];
       let skipped = 0;
       for (const line of file.read().split("\n")) {
         if (lines.length >= limit) break;
         try {
           const row: unknown = JSON.parse(line);
-          if (
-            omitSessionAnswers &&
-            field(row, "isMessagingBot") === true &&
-            stringField(row, "sessionKey")
-          )
-            continue;
+          if (!keepsLine(row, omitSessionAnswers, own)) continue;
           const text = stringField(row, "text");
-          if (text !== undefined && skipped++ >= offset) lines.push(historyLine(row, text));
+          if (text !== undefined && skipped++ >= offset)
+            lines.push(historyLine(row, text, own !== undefined));
         } catch {
           continue;
         }

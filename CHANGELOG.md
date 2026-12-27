@@ -13,6 +13,10 @@ change in a minor release.
 
 ### Fixed
 
+- A chat message recorded without a message ID enters a session once. Before, it could be added again at every later message, and it reset the point chat sync continues from.
+
+- With Slack's thread reply mode, a follow-up in the thread now sees the answer the bot posted there. The answer reaches the thread's context when the thread starts or, if it is recorded later, with the next message, once.
+
 - A Slack thread runs on its own queue from its first message. Before, the first turn of a new thread waited behind the channel's turn, and a long first turn held up unrelated top-level messages.
 
 - A new thread no longer waits silently for the channel's current run when its root message is already in the chat log. It waits only for a root the run has not recorded yet or is still answering, shows the working status while it does, and `stop` in that thread cancels it instead of stopping the channel's run.

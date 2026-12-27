@@ -30,7 +30,11 @@ const QUESTIONS = [
   "Q-LATE",
   "Q-EARLY",
   "Q-AGAIN",
+  "Q-LONG",
+  "Q-FOLLOW-ONE",
+  "Q-FOLLOW-TWO",
 ];
+const LONG_ANSWER = `LONG-ANSWER ${"word ".repeat(1200)}END-OF-LONG`;
 
 async function directMessages() {
   const dir = mkdtempSync(join(tmpdir(), "mikan-dm-thread-"));
@@ -90,7 +94,7 @@ async function directMessages() {
       const question = QUESTIONS.findLast((candidate) => messages.includes(candidate)) ?? "none";
       seen.set(question, messages);
       if (question === "Q-HELD") await held;
-      return fauxAssistantMessage(`ANSWER to ${question}`);
+      return fauxAssistantMessage(question === "Q-LONG" ? LONG_ANSWER : `ANSWER to ${question}`);
     }),
   );
   let serial = 0;
@@ -203,4 +207,33 @@ test("a DM thread opened on a reply that is not confirmed yet starts from its ow
   expect(
     sessions.find((session) => session.key === `D1:${unconfirmed}`)?.parentSessionId,
   ).toBeUndefined();
+});
+
+test("a DM thread forked from a long answer keeps that answer once: later turns do not add it again as a chat line", async () => {
+  const { say, seen, workspace } = await directMessages();
+  await (
+    await say("Q-LONG")
+  ).done;
+  appendFileSync(
+    workspace.office(office).logPath,
+    `${JSON.stringify({ date: new Date().toISOString(), ts: "reply-1", user: "bot", isMessagingBot: true, sessionKey: "D1", replyTo: "1", text: `${LONG_ANSWER}\n\n_Triggered by @U1_` })}\n`,
+  );
+
+  await (
+    await say("Q-FOLLOW-ONE", "reply-1")
+  ).done;
+  await (
+    await say("Q-FOLLOW-TWO", "reply-1")
+  ).done;
+
+  for (const question of ["Q-FOLLOW-ONE", "Q-FOLLOW-TWO"]) {
+    const context = seen.get(question) ?? "";
+    expect(context.split("LONG-ANSWER").length - 1, question).toBe(1);
+    expect(context).toContain("END-OF-LONG");
+    expect(context).not.toContain("[bot]:");
+  }
+  const sessions = await SessionStore.list(workspace.office(office));
+  expect(sessions.find((session) => session.key === "D1:reply-1")?.parentSessionId).toBe(
+    sessions.find((session) => session.root)?.id,
+  );
 });

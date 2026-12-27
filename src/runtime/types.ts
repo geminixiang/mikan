@@ -132,9 +132,17 @@ export interface ReceiptRun {
   attachBytes: Work["attachBytes"];
   readonly chat: Readonly<{
     append(entry: Readonly<{ text: string }>): Promise<void>;
-    read(range: Readonly<{ offset: number; limit: number; omitSessionAnswers?: true }>): Promise<
+    read(
+      range: Readonly<{
+        offset: number;
+        limit: number;
+        omitSessionAnswers?: true;
+        omitAnswersOf?: string;
+      }>,
+    ): Promise<
       readonly Readonly<{
         text: string;
+        sessionAnswer?: boolean;
         ts: string | undefined;
         threadTs: string | undefined;
         date: string | undefined;
