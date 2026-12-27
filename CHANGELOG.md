@@ -15,6 +15,10 @@ change in a minor release.
 
 - Parallel `git clone` and large fetches in a personal DM no longer end early with `expected 'packfile'` when Node collects memory while a reply is starting.
 
+- Refuse migrated 1.8 state when the workspace exists but holds none of its registered conversation directories. Before, an empty or unrelated directory was accepted, recorded the chat cutover as done and ran due reminders there.
+
+- A recurring reminder no longer queues one run for every tick while its chat platform is not connected. One run waits and starts when the platform connects.
+
 ## [2.0.0-beta.6]
 
 Prerelease for testing only. Do not deploy to production.

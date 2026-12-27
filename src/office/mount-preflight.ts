@@ -70,7 +70,7 @@ function worktree(scratch: PinnedDirectory, folder: string, key: string, raw: st
 export function mountPreflight(stateDir: string, workspace: string, keys: ReadonlySet<string>) {
   const root = resolve(workspace);
   assertStateDirOutsideWorkspace(stateDir, root);
-  const fence = assertStateMigrated(stateDir, root);
+  const fence = assertStateMigrated(stateDir, root, () => [...keys]);
   const { issues, note, instructions, inspect, scratchFolders } = checks();
   try {
     inside(root, (dir) => {

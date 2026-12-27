@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -13,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { assertStateMigrated, beginOnboarding } from "../env-manifest.js";
+import { listRegisteredOffices, officeKey } from "../office/index.js";
+import { createWorkspace } from "./workspace-fixture.js";
 
 const RELEASED = [
   "0001-office-layout",
@@ -73,7 +76,16 @@ function freshInstallAt(install: Install): Install {
   return install;
 }
 
-const admit = ({ stateDir, workspace }: Install) => assertStateMigrated(stateDir, workspace);
+const admit = ({ stateDir, workspace }: Install) =>
+  assertStateMigrated(stateDir, workspace, () => listRegisteredOffices(stateDir).map(officeKey));
+
+function legacyInstallWithConversation(conversationId: string): Install {
+  const install = legacyInstall();
+  createWorkspace({ root: install.workspace, stateDir: install.stateDir })
+    .office({ platform: "slack", conversationId })
+    .ensure();
+  return install;
+}
 
 describe("startup admits only state it can prove was migrated", () => {
   test("no state directory: points to mikan onboard", () => {
@@ -196,6 +208,38 @@ describe("a state and workspace pair must belong to one installation", () => {
     rmSync(install.workspace, { recursive: true });
     expect(() => admit(install)).toThrow(/directory/);
     expect(existsSync(install.workspace)).toBe(false);
+  });
+
+  test("a migrated 1.8 state refuses an existing empty directory in place of its workspace", () => {
+    const install = legacyInstallWithConversation("C123");
+    const empty = join(tempRoot(), "workspace");
+    mkdirSync(empty, { mode: 0o700 });
+
+    expect(() => admit({ ...install, workspace: empty })).toThrow(/does not belong/);
+    expect(readdirSync(empty)).toEqual([]);
+    expect(() => admit(install)).not.toThrow();
+  });
+
+  test("a migrated 1.8 state refuses another 1.8 installation's unmarked workspace", () => {
+    const install = legacyInstallWithConversation("C123");
+    const other = legacyInstallWithConversation("C999");
+
+    expect(() => admit({ ...install, workspace: other.workspace })).toThrow(/does not belong/);
+    expect(() => admit(other)).not.toThrow();
+  });
+
+  test("a migrated 1.8 workspace is admitted while any registered conversation directory remains", () => {
+    const install = legacyInstallWithConversation("C123");
+    const removed = createWorkspace({ root: install.workspace, stateDir: install.stateDir }).office(
+      {
+        platform: "slack",
+        conversationId: "C456",
+      },
+    );
+    removed.ensure();
+    rmSync(removed.dir, { recursive: true });
+
+    expect(() => admit(install)).not.toThrow();
   });
 
   test("a legacy workspace swapped after admission stops intake", () => {

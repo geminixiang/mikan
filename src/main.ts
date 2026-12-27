@@ -123,6 +123,7 @@ import {
   bindScheduleRecovery,
   createWorkspace,
   listRegisteredOffices,
+  officeKey,
   registeredSlackAddresses,
   officesNotOwnedBy,
   assertPlatformName,
@@ -413,7 +414,9 @@ const stateDir = plan.stateDir;
 const workingDir = plan.workingDir;
 let stateFence: ReturnType<typeof assertStateMigrated> | undefined;
 try {
-  stateFence = assertStateMigrated(stateDir, workingDir);
+  stateFence = assertStateMigrated(stateDir, workingDir, () =>
+    listRegisteredOffices(stateDir).map(officeKey),
+  );
 } catch (error) {
   handleStartupError(error);
 }

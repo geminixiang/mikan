@@ -20,6 +20,7 @@ interface Scheduled {
   event: MikanEvent;
   timer?: NodeJS.Timeout;
   cron?: Cron;
+  tickAwaitingDelivery?: boolean;
 }
 
 function retireRejectedStoredSchedule(file: Scheduled["file"], reason: string): false {
@@ -215,6 +216,8 @@ export class EventScheduler implements EventScheduleSink {
       this.cancelKey(key);
       return;
     }
+    if (tick && entry.tickAwaitingDelivery) return;
+    entry.tickAwaitingDelivery = tick !== undefined;
     this.scheduled.set(key, entry);
     const deliver = this.#register({
       address,
@@ -242,7 +245,10 @@ export class EventScheduler implements EventScheduleSink {
         },
         () => log.logWarning("Scheduled event queue admission unconfirmed"),
       )
-      .catch(() => log.logWarning("Scheduled event queue outcome handling failed"));
+      .catch(() => log.logWarning("Scheduled event queue outcome handling failed"))
+      .finally(() => {
+        entry.tickAwaitingDelivery = false;
+      });
   }
   private reportQueueFailure(entry: Scheduled, deleteAfter: boolean, outcome: QueueOutcome): void {
     reportUserFacingError(new Error(`Scheduled event delivery failed: queue ${outcome}`), {

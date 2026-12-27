@@ -628,7 +628,17 @@ interface StateFence {
   assertUnchanged(): void;
 }
 
-export function assertStateMigrated(stateDir: string, workspaceDir: string): StateFence {
+function holdsAnyDirectory(dir: PinnedDir, names: readonly string[]): boolean {
+  return names.some((name) =>
+    lstatSync(pinnedPath(dir, name), { throwIfNoEntry: false })?.isDirectory(),
+  );
+}
+
+export function assertStateMigrated(
+  stateDir: string,
+  workspaceDir: string,
+  legacyOfficeKeys: () => readonly string[],
+): StateFence {
   try {
     lstatSync(stateDir);
   } catch (error) {
@@ -658,7 +668,11 @@ export function assertStateMigrated(stateDir: string, workspaceDir: string): Sta
     }
     const workspace = pinDir(workspaceDir);
     pinned.push(workspace);
-    if (workspaceInstallation(workspace) !== record.installation) {
+    const registered = record.installation === undefined ? legacyOfficeKeys() : [];
+    if (
+      workspaceInstallation(workspace) !== record.installation ||
+      (registered.length > 0 && !holdsAnyDirectory(workspace, registered))
+    ) {
       throw new Error(
         `Workspace ${workspaceDir} does not belong to the installation at ${stateDir}: use the original state and workspace pair`,
       );
