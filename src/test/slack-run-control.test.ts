@@ -252,7 +252,7 @@ beforeEach(async () => {
     connectPublic: publicTo(runtime),
     appToken: "test",
     botToken: "test",
-    installIntake: slackTestIntake(workspace, runtime),
+    installIntake: slackTestIntake(workspace),
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: fakeSlackWebApi(),
     socket,
@@ -353,7 +353,7 @@ test.each([undefined, "100.1"])(
       connectLive: (source) => source.install(privateReceipt),
       appToken: "fixture",
       botToken: "fixture",
-      installIntake: slackTestIntake(workspace, run),
+      installIntake: slackTestIntake(workspace),
       receiptJournal: slackReceiptJournal(workspace.stateDir),
       webApi: web,
       socket: transport,
@@ -619,7 +619,7 @@ test.for(sseDeliveries)(
     const listener = new SlackMessagingBot(actual, {
       connectLive,
       connectPublic: publicTo(actual),
-      installIntake: slackTestIntake(workspace, actual),
+      installIntake: slackTestIntake(workspace),
       receiptJournal: slackReceiptJournal(workspace.stateDir),
       webApi: web,
       socket: transport,
@@ -737,7 +737,7 @@ test("only a Slack DM waiting behind another turn gets a queued hourglass on its
   const listener = new SlackMessagingBot(actual, {
     connectLive,
     connectPublic: publicTo(actual),
-    installIntake: slackTestIntake(workspace, actual),
+    installIntake: slackTestIntake(workspace),
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     socket: transport,
     webApi: web,
@@ -919,7 +919,7 @@ test("admin link issuance distinguishes an actual human DM from app-attributed D
   const transport = new FakeSlackSocket();
   const listener = new SlackMessagingBot(secure, {
     connectPublic: publicTo(secure),
-    installIntake: slackTestIntake(workspace, runtime),
+    installIntake: slackTestIntake(workspace),
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     connectLive,
     socket: transport,
@@ -1107,7 +1107,7 @@ test.each([
         .mockImplementation(async ({ channel }) => ({ ok: true, channel, ts: eventTs() }));
       const listener = new SlackMessagingBot(run, {
         connectPublic: publicTo(run),
-        installIntake: slackTestIntake(workspace, runtime),
+        installIntake: slackTestIntake(workspace),
         receiptJournal: slackReceiptJournal(workspace.stateDir),
         connectLive,
         socket: transport,
@@ -1704,7 +1704,7 @@ async function restartSlack(): Promise<SlackMessagingBot> {
     connectPublic: publicTo(runtime),
     appToken: "test",
     botToken: "test",
-    installIntake: slackTestIntake(workspace, runtime),
+    installIntake: slackTestIntake(workspace),
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: api,
     socket: new FakeSlackSocket(),

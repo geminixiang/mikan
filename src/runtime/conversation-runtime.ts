@@ -37,7 +37,11 @@ import {
   reportUserFacingError,
   withRunSpan,
 } from "../observability/index.js";
-import { ChatHistorySync, waitForThreadSessionBootstrap } from "../sessions/chat-history-sync.js";
+import {
+  ChatHistorySync,
+  threadRootRecorded,
+  waitForThreadSessionBootstrap,
+} from "../sessions/chat-history-sync.js";
 import {
   assertSessionKeyBelongsToConversation,
   deriveSessionKey,
@@ -101,6 +105,10 @@ function interruptedFollowUp(actual: ReceiptRun) {
   const exitCode = actual.unboundJobExitCode();
   if (exitCode === undefined) return undefined;
   return `A background job exited with code ${exitCode}. I couldn't confirm delivery of the follow-up analysis. Check the original conversation and results before running it again.`;
+}
+
+function awaitedTurnId(address: OfficeAddress, sessionKey: string): string {
+  return JSON.stringify([address.platform, address.conversationId, sessionKey]);
 }
 
 function requestStop(state: ConversationRuntimeState): void {
@@ -209,6 +217,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   private readonly stagedInstances = new WeakMap<RunSessionOptions["context"]["message"], string>();
   private readonly submissions = new WeakMap<ConversationState, SubmitSessionTurn>();
   private readonly sessions = new SessionLifecycle();
+  private readonly turnsAwaitingParent = new Map<string, AbortController>();
   private readonly chatSessionManager = new ChatHistorySync({ isCommandText });
   private readonly commandServices: CommandServices;
   private readonly commandHandlers: readonly CommandHandler[];
@@ -581,7 +590,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 
   isRunning(address: OfficeAddress, sessionKey: string): boolean {
-    return this.sessions.get(address, sessionKey)?.running === true;
+    return (
+      this.sessions.get(address, sessionKey)?.running === true ||
+      this.turnsAwaitingParent.has(awaitedTurnId(address, sessionKey))
+    );
   }
 
   getRunningSessions(): RunningSession[] {
@@ -613,6 +625,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             replyTarget && bot.postInThread
               ? bot.postInThread(address.conversationId, replyTarget, text)
               : bot.postMessage(address.conversationId, text);
+    const awaitingParent = this.turnsAwaitingParent.get(awaitedTurnId(address, sessionKey));
+    if (awaitingParent) {
+      awaitingParent.abort();
+      await post(formatStopped(bot));
+      return;
+    }
     const states = this.stoppableStates(address, sessionKey);
     if (states.length === 0) {
       await post(formatNothingRunning(bot));
@@ -703,15 +721,18 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     if (activeSettlement) await activeSettlement;
 
     const history = admittedSessionHistory(options.context.message, event.address, sessionKey);
-    await this.waitForParentSession(event.address, sessionKey, history);
+    if ((await this.waitForParentSession(options, sessionKey, history)) === "cancelled") return;
 
     const lease = await this.acquireRunLease(options, sessionKey);
     const { state } = lease;
     state.detachOnShutdown = options.context.platform.continuesInterruptedRuns === true;
     log.logInfo(`[${conversationId}] Starting run: ${event.text.substring(0, 50)}`);
-    const runPromise = this.sessions.settle(state, () =>
-      this.executeRun(options, sessionKey, state),
-    );
+    state.runTrigger = event.ts;
+    const runPromise = this.sessions
+      .settle(state, () => this.executeRun(options, sessionKey, state))
+      .finally(() => {
+        state.runTrigger = undefined;
+      });
     lease.release();
     recordGauge("agent.sessions.active", this.sessions.settlementCount());
     await runPromise;
@@ -846,25 +867,44 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 
   private async waitForParentSession(
-    address: OfficeAddress,
+    { event, context }: RunSessionOptions,
     sessionKey: string,
     history: ReturnType<typeof admittedSessionHistory>,
-  ): Promise<void> {
+  ): Promise<"ready" | "cancelled"> {
+    const { address } = event;
     const conversationId = address.conversationId;
-    const waited = await waitForThreadSessionBootstrap({
-      parentSessionKey: conversationId,
-      sessionKey,
-      hasThreadSession: () =>
-        history
-          ? SessionStore.historyExists(history.sessionStorage(), sessionKey)
-          : Promise.resolve(false),
-      isParentRunning: () => this.sessions.get(address, conversationId)?.running === true,
-    });
-    if (waited) {
-      log.logInfo(
-        `[${conversationId}] Delayed thread bootstrap until parent session sealed: ${sessionKey}`,
-      );
+    const id = awaitedTurnId(address, sessionKey);
+    const cancellation = new AbortController();
+    try {
+      const waited = await waitForThreadSessionBootstrap({
+        parentSessionKey: conversationId,
+        sessionKey,
+        signal: cancellation.signal,
+        hasThreadSession: async () =>
+          !!history && SessionStore.historyExists(history.sessionStorage(), sessionKey),
+        rootReady: async () =>
+          !!history &&
+          this.sessions.get(address, conversationId)?.runTrigger !== platformThreadOf(sessionKey) &&
+          threadRootRecorded(history.chat, sessionKey),
+        parentRun: () => {
+          const parent = this.sessions.get(address, conversationId);
+          return parent?.running ? parent.runSettlement : undefined;
+        },
+        onWait: async () => {
+          this.turnsAwaitingParent.set(id, cancellation);
+          await context.responder.setTyping(true);
+        },
+      });
+      if (waited)
+        log.logInfo(
+          `[${conversationId}] Thread waited for its root message or the main run: ${sessionKey}`,
+        );
+    } finally {
+      this.turnsAwaitingParent.delete(id);
     }
+    if (!cancellation.signal.aborted) return "ready";
+    await context.responder.setWorking(false);
+    return "cancelled";
   }
 
   private async dispatchSessionCommand(

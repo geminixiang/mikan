@@ -416,8 +416,6 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         onPost: posts,
         onUpdate: updates,
         receiptReads: journal.slackReceiptReads({
-          active: runtime.isRunning.bind(runtime),
-          historyExists: SessionStore.historyExists,
           receiptSubmission: SessionStore.receiptSubmission,
         }),
       },

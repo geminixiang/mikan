@@ -1400,10 +1400,7 @@ export class SlackMessagingBot implements MessagingBot {
       return {
         decision: outcome,
         state: runState,
-        queueKey:
-          outcome !== "record" && input.thread && (await scope.threadExists())
-            ? event.sessionKey
-            : input.channel,
+        queueKey: input.thread ? event.sessionKey : input.channel,
         replyMode: scope.routing.replyMode,
         history: this.#replyHistory.forTarget(scope),
       };
@@ -1589,7 +1586,7 @@ export class SlackMessagingBot implements MessagingBot {
         if (result === "new") receipt.append();
         return {
           state: result === "resumed" ? await receipt.requestState() : "unseen",
-          queueKey: threadTs && (await receipt.threadExists()) ? sessionKey : channelId,
+          queueKey: threadTs ? sessionKey : channelId,
           replyMode: receipt.routing.replyMode,
           history,
         };

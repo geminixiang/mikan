@@ -80,7 +80,6 @@ function verifiedPeer(r: SlackReceipt) {
 }
 const intake = new AsyncLocalStorage<object>();
 interface ReceiptReads {
-  threadExists(): Promise<boolean>;
   requestState(): Promise<"unseen" | "admitted" | "answered">;
   confirmed(reply: string): void;
 }
@@ -168,7 +167,6 @@ export function slackIntakeChat(
       decide: (operations: {
         routing: ReturnType<typeof slackRoutingSnapshot>;
         stageFiles(): Promise<SavedAttachments>;
-        threadExists(): Promise<boolean>;
         requestState(): Promise<"unseen" | "admitted" | "answered">;
         append(): void;
         readRecent(): readonly Line[];
@@ -207,7 +205,6 @@ export function slackIntakeChat(
             registerSlackReplyTarget(
               Object.freeze({
                 stageFiles: receiptStaging(office, receipt, check, file.check),
-                threadExists: reads?.threadExists ?? unavailable,
                 requestState: reads?.requestState ?? unavailable,
                 routing: slackRoutingSnapshot(office),
                 append() {

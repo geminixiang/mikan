@@ -17,13 +17,7 @@ interface Binding {
   check(): void;
   storage<T>(run: (handle: ReturnType<ReceiptRun["sessionStorage"]>) => Promise<T>): Promise<T>;
 }
-type Active = (address: { platform: "slack"; conversationId: string }, key: string) => boolean;
 interface SessionReads {
-  active: Active;
-  historyExists: (
-    handle: ReturnType<ReceiptRun["sessionStorage"]>,
-    key: string,
-  ) => Promise<boolean>;
   receiptSubmission: (
     handle: ReturnType<ReceiptRun["sessionStorage"]>,
     key: string,
@@ -94,7 +88,7 @@ export function slackReceiptJournal(db: DatabaseSync) {
         "UPDATE slack_receipt_bindings SET instance=? WHERE delivery=? AND instance IS NULL",
       ).run(instance, delivery);
     },
-    slackReceiptReads({ active, historyExists, receiptSubmission }: SessionReads) {
+    slackReceiptReads({ receiptSubmission }: SessionReads) {
       return ({ source, storage, check }: Binding) => {
         const { installation, channel, ts, thread, user, action, key, delivery, route, request } =
           receiptIdentity(source);
@@ -112,16 +106,6 @@ export function slackReceiptJournal(db: DatabaseSync) {
           return row;
         }
         return {
-          async threadExists() {
-            if (arguments.length) throw new Error("Receipt takes no selectors");
-            current();
-            if (!thread) return false;
-            const result =
-              active({ platform: "slack", conversationId: channel }, key) ||
-              (await storage((handle) => historyExists(handle, key)));
-            current();
-            return result;
-          },
           async requestState(): Promise<"unseen" | "admitted" | "answered"> {
             if (arguments.length) throw new Error("Receipt takes no selectors");
             current();

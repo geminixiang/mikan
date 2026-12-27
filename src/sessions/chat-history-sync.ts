@@ -7,7 +7,7 @@ import {
   stripHistoryLinePrefix,
   stripTriggerSignature,
 } from "./history-line.js";
-import { extractSessionSuffix, isThreadSessionKey } from "./session-key.js";
+import { extractSessionSuffix, isThreadSessionKey, platformThreadOf } from "./session-key.js";
 
 const CHAT_SYNC_CUSTOM_TYPE = "mikan.chat_sync";
 
@@ -48,6 +48,16 @@ export async function registerThreadSession(options: RegisterThreadSessionOption
   await SessionStore.bootstrapHistory(options.storage, options.sessionKey, []);
 }
 
+export async function threadRootRecorded(
+  chat: ResolveChatSessionScopeOptions["chat"],
+  sessionKey: string,
+): Promise<boolean> {
+  const root = platformThreadOf(sessionKey);
+  if (!root) return false;
+  const records = await readConversationLog(chat);
+  return records.some(({ message }) => message.ts === root && !!message.text?.trim());
+}
+
 export async function waitForThreadSessionBootstrap(
   options: ThreadBootstrapWaitOptions,
 ): Promise<boolean> {
@@ -55,22 +65,30 @@ export async function waitForThreadSessionBootstrap(
     parentSessionKey,
     sessionKey,
     hasThreadSession,
-    isParentRunning,
+    rootReady,
+    parentRun,
+    onWait,
+    signal,
     sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     pollMs = 100,
   } = options;
 
   if (!isThreadSessionKey(sessionKey)) return false;
   if (sessionKey === parentSessionKey) return false;
-  if (await hasThreadSession()) return false;
 
+  let rootCheckedDuring: object | undefined;
   let waited = false;
-  while (isParentRunning() && !(await hasThreadSession())) {
+  for (;;) {
+    const run = parentRun();
+    if (!run || signal?.aborted || (await hasThreadSession())) return waited;
+    if (run !== rootCheckedDuring) {
+      rootCheckedDuring = run;
+      if (await rootReady()) return waited;
+    }
+    if (!waited) await onWait?.();
     waited = true;
     await sleep(pollMs);
   }
-
-  return waited;
 }
 
 export class ChatHistorySync {
@@ -140,9 +158,34 @@ export class ChatHistorySync {
     };
     const imports = await readConversationLog(options.chat, true);
     const threadRecords = selectExistingSessionSyncMessages(imports, filter);
-    await bootstrapSessionFromLog(options, threadRecords);
+    const rootAnswer = recordedRootAnswer(records, threadRecords, threadId);
+    await bootstrapSessionFromLog(
+      options,
+      rootAnswer ? [rootAnswer, ...threadRecords] : threadRecords,
+      threadRecords.at(-1)?.message.ts,
+    );
     return { threadRootMessage };
   }
+}
+
+const THREAD_ROOT_ANSWER_MAX_CHARS = 4000;
+
+function recordedRootAnswer(
+  records: LogRecord[],
+  seeded: LogRecord[],
+  threadId: string,
+): LogRecord | undefined {
+  if (seeded.some((record) => record.message.ts === threadId)) return undefined;
+  const root = findLogRecordById(records, threadId);
+  if (!root?.message.isMessagingBot || root.message.threadTs) return undefined;
+  const visible = Array.from(historyMessageText(root.message));
+  if (visible.length === 0) return undefined;
+  const cut = visible.length - THREAD_ROOT_ANSWER_MAX_CHARS;
+  const text =
+    cut > 0
+      ? `${visible.slice(0, THREAD_ROOT_ANSWER_MAX_CHARS).join("")}\n(${cut} more characters; read the whole answer with the history tool)`
+      : visible.join("");
+  return { index: root.index, message: { ...root.message, text } };
 }
 
 export async function readConversationLog(

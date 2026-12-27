@@ -97,7 +97,6 @@ export interface SlackMessagingBotOptions {
     decide: (scope: {
       routing: SlackRouting;
       stageFiles(): Promise<SavedAttachments>;
-      threadExists(): Promise<boolean>;
       requestState(): Promise<"unseen" | "admitted" | "answered">;
       append(): void;
       readRecent(): readonly RecentLine[];

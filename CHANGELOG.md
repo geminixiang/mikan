@@ -13,6 +13,12 @@ change in a minor release.
 
 ### Fixed
 
+- A Slack thread runs on its own queue from its first message. Before, the first turn of a new thread waited behind the channel's turn, and a long first turn held up unrelated top-level messages.
+
+- A new thread no longer waits silently for the channel's current run when its root message is already in the chat log. It waits only for a root the run has not recorded yet or is still answering, shows the working status while it does, and `stop` in that thread cancels it instead of stopping the channel's run.
+
+- A thread opened on one of mikan's own answers in a channel, including a recurring reminder's answer, now starts with that answer's text in context. Before, the model saw only the thread's replies.
+
 - `stop` now ends with "Stopped." when the recurring reminder it interrupts fails as its command is killed. Before, the message stayed at "Stopping…". A reminder stopped by a person is no longer logged as failed work, and a top-level `stop` waits for every run it stopped.
 
 - A reply to a reminder no longer shows two signatures when the model ends its last line with its own `_Triggered by [event: …]_` under a shorter event name.

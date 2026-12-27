@@ -33,7 +33,6 @@ function fixture() {
     bot: false,
   };
   const actual = {};
-  const active = vi.fn(() => false);
   const install = (
     facts: Omit<typeof native, "thread"> & {
       thread?: string;
@@ -43,15 +42,13 @@ function fixture() {
     snapshots.installSlackIntake(
       (x) => (x === actual ? Object.freeze(facts) : undefined),
       journal.slackReceiptReads({
-        active: active,
-        historyExists: SessionStore.historyExists,
         receiptSubmission: SessionStore.receiptSubmission,
       }),
     );
   const enter = install(native);
-  return { office, snapshots, journal, actual, native, active, enter, install };
+  return { office, snapshots, journal, actual, native, enter, install };
 }
-test("routing reads only the authenticated native thread; metadata, selectors and an expired receipt prove nothing", async () => {
+test("a receipt reads only its own request state; metadata, selectors and an expired receipt prove nothing", async () => {
   const { office, actual, enter } = fixture();
   await (await SessionStore.open(office, "C1:foreign")).close();
   writeFileSync(
@@ -66,15 +63,11 @@ test("routing reads only the authenticated native thread; metadata, selectors an
       text: "done",
     }) + "\n",
   );
-  let stale!: () => Promise<boolean>;
+  let stale!: () => Promise<string>;
   await enter(actual, async (receipt) => {
-    stale = receipt.threadExists;
-    expect(await receipt.threadExists()).toBe(false);
+    stale = receipt.requestState;
     expect(await receipt.requestState()).toBe("unseen");
-    await expect(Reflect.apply(receipt.threadExists, undefined, ["foreign"])).rejects.toThrow();
     await expect(Reflect.apply(receipt.requestState, undefined, ["answer"])).rejects.toThrow();
-    await (await SessionStore.open(office, "C1:100.01")).close();
-    expect(await receipt.threadExists()).toBe(true);
   });
   await expect(stale()).rejects.toThrow();
 });
@@ -119,17 +112,6 @@ test("expired intake cannot publish a file whose download is still in flight", a
   resumeDownload();
   await expect(result).rejects.toThrow();
   expect(readdirSync(office.dir).filter((name) => name.startsWith("attachment-"))).toEqual([]);
-});
-test("a native thread can match an active session without transcript creation; no native thread is always false", async () => {
-  const { office, install, actual, native, active } = fixture();
-  active.mockReturnValue(true);
-  await install(native)(actual, async (r) => expect(await r.threadExists()).toBe(true));
-  expect(active).toHaveBeenCalledExactlyOnceWith(office.address, "C1:100.01");
-  expect(await SessionStore.exists(office, "C1:100.01")).toBe(false);
-  await install({ ...native, ts: "200", thread: undefined })(actual, async (r) =>
-    expect(await r.threadExists()).toBe(false),
-  );
-  expect(active).toHaveBeenCalledOnce();
 });
 test("only a confirmed reply to the original submitted occurrence is answered on replay", async () => {
   const { office, snapshots, journal, actual, native, enter, install } = fixture();

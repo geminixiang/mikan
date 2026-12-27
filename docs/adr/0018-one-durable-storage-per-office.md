@@ -20,6 +20,16 @@ Measured on a copy of real data, a thread forked at the end of the run that caus
 8. **`mikan migrate` imports v4 sessions straight into the office storage.** The current main session becomes the root; earlier main sessions and threads become ownerless conversations; each keeps its visible context and bookkeeping entries, as ADR 0017 decision 5 describes. The per-session JSONL format never shipped in a release and is removed without a migration.
 9. **mikan requires Node 24.15 or later**, where `node:sqlite` is a release candidate.
 
+### Note, 2026-12-27: where decision 4 stands in 2.0
+
+Decision 4 no longer describes how a thread starts. Since 2026-12-12 a chat log line is correlation data, not permission to read a parent transcript:
+
+- A thread forks only in a verified DM, under a reply the platform confirmed, at the entry the host registered for that reply. It forks at once, also while the DM's main turn is running, and copies only the entries up to that one.
+- Every other thread starts from its own chat: a channel thread, a thread under a person's message, and a DM thread opened on a reply that is not confirmed yet. Such a thread is never forked later, and an existing thread session is never seeded again.
+- When the root of a new thread is an answer mikan recorded for another session (a channel answer or a recurring reminder's answer), its visible text is the first line of the thread's seed, as an attributed chat line like any other: at most 4,000 characters with a note of what was cut, without the host's `Triggered by` line and the session link on it. Nothing else of the parent is copied: no transcript, no tool output, no other answer. Later chat syncs still leave answers recorded for other sessions out, so an answer the main session posts inside a thread (Slack's thread reply mode) is not in that thread's context; the model reads it with the `history` tool.
+- Every Slack thread has its own queue from its first message, as on Discord and Telegram, so a thread turn and the channel's main turn do not hold each other up.
+- A new thread starts immediately when the chat log holds its root message and the channel's main run was not triggered by that root. An answer is written to the log once, with its final text, so a recorded root is a complete one. Otherwise the thread waits while the main run is going, checks again when that run ends, shows the platform's working status meanwhile, and `stop` in the thread cancels the waiting turn. A root that is never recorded, such as a Telegram topic, still waits for the main run to end.
+
 ## Considered Options
 
 - **Keep one storage per session and copy the fork's context into the thread**: no layout change, but every thread stores its own copy of the channel's context, about 5.6 GB a month at production volume, more than all session data today.

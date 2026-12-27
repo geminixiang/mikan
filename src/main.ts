@@ -1014,8 +1014,6 @@ if (hasSlack) {
       installations.installSlackIntake(
         lookup,
         journal.slackReceiptReads({
-          active: handler.isRunning.bind(handler),
-          historyExists: SessionStore.historyExists,
           receiptSubmission: SessionStore.receiptSubmission,
         }),
       ),

@@ -771,6 +771,164 @@ describe("ChatHistorySync", () => {
     expect(await readContextText(key)).toBe(text);
   });
 
+  function answeredChannel(answerText: string, answerSession = "C123") {
+    writeLog([
+      {
+        date: "2026-05-01T00:00:00.000Z",
+        ts: "1000.0001",
+        user: "U1",
+        userName: "alice",
+        text: "run the build",
+      },
+      {
+        date: "2026-05-01T00:00:01.000Z",
+        ts: "1000.0002",
+        user: "bot",
+        text: answerText,
+        isMessagingBot: true,
+        replyTo: "1000.0001",
+        sessionKey: answerSession,
+      },
+      {
+        date: "2026-05-01T00:00:02.000Z",
+        ts: "1000.0003",
+        user: "bot",
+        text: "an unrelated later answer",
+        isMessagingBot: true,
+        replyTo: "1000.0000",
+        sessionKey: "C123",
+      },
+      {
+        date: "2026-05-01T00:00:03.000Z",
+        ts: "1000.0004",
+        threadTs: "1000.0002",
+        user: "U1",
+        userName: "alice",
+        text: "what were the warnings?",
+      },
+    ]);
+  }
+  const THREAD = "C123:1000.0002";
+  const startThread = (currentMessageId = "1000.0005") =>
+    new ChatHistorySync({ isCommandText }).resolveSessionScope({
+      office,
+      chat: historyReader(office),
+      sessionKey: THREAD,
+      currentMessageId,
+    });
+
+  test.each([
+    ["a channel answer", "C123"],
+    ["a recurring reminder's answer", "C123:event-run-1798344000000-hourly-report"],
+  ])(
+    "a thread under %s starts with that answer as an attributed chat line, without host signature, session link or the parent's work",
+    async (_label, answerSession) => {
+      await channelWithRuns();
+      answeredChannel(
+        "Build finished: 3 warnings\n\n_Triggered by @alice_ · session: https://mikan.example.com/session?t=mikan_link_a1b2",
+        answerSession,
+      );
+
+      await startThread();
+
+      const text = await readContextText(THREAD);
+      expect(text.indexOf("[bot]: Build finished: 3 warnings")).toBeGreaterThan(-1);
+      expect(text.indexOf("[bot]: Build finished: 3 warnings")).toBeLessThan(
+        text.indexOf("[alice]: what were the warnings?"),
+      );
+      for (const absent of [
+        "Triggered by",
+        "session:",
+        "mikan_link_a1b2",
+        "build hash 4f2a9c",
+        "unrelated later answer",
+      ])
+        expect(text).not.toContain(absent);
+      const raw = await sessionRaw(THREAD);
+      expect(raw).not.toContain('"role":"assistant"');
+      expect(raw).not.toContain('"role":"system"');
+    },
+  );
+
+  test("a long root answer is cut at the seed limit and says so", async () => {
+    answeredChannel(`START ${"long answer ".repeat(1000)}END-OF-ANSWER`);
+
+    await startThread();
+
+    const text = await readContextText(THREAD);
+    expect(text).toContain("[bot]: START long answer");
+    expect(text).not.toContain("END-OF-ANSWER");
+    expect(text).toContain("more characters; read the whole answer with the history tool");
+    expect(text.length).toBeLessThan(4600);
+  });
+
+  test("the seeded root answer is neither repeated nor does it hide later thread messages when chat syncs again", async () => {
+    answeredChannel("Build finished: 3 warnings");
+    await startThread();
+    appendFileSync(
+      office.logPath,
+      `${JSON.stringify({ date: "2026-05-01T00:00:09.000Z", ts: "1000.0009", threadTs: "1000.0002", user: "U2", userName: "bob", text: "a later thread remark" })}\n`,
+    );
+    const manager = new ChatHistorySync({ isCommandText });
+
+    await syncViaRuntimePath(manager, office, THREAD, THREAD);
+    await syncViaRuntimePath(manager, office, THREAD, THREAD);
+
+    const text = await readContextText(THREAD);
+    expect(text.match(/Build finished: 3 warnings/g)).toHaveLength(1);
+    expect(text.match(/what were the warnings\?/g)).toHaveLength(1);
+    expect(text.match(/a later thread remark/g)).toHaveLength(1);
+  });
+
+  test("a thread session that already exists is not seeded again when its root answer is recorded later", async () => {
+    writeLog([
+      {
+        date: "2026-05-01T00:00:03.000Z",
+        ts: "1000.0004",
+        threadTs: "1000.0002",
+        user: "U1",
+        userName: "alice",
+        text: "what were the warnings?",
+      },
+    ]);
+    await startThread();
+    answeredChannel("Build finished: 3 warnings");
+
+    await startThread("1000.0006");
+
+    expect(await readContextText(THREAD)).not.toContain("Build finished");
+  });
+
+  test("a person's root message is seeded once, and a root that is a command stays out", async () => {
+    writeLog([
+      {
+        date: "2026-05-01T00:00:00.000Z",
+        ts: "1000.0002",
+        user: "U1",
+        userName: "alice",
+        text: "plain root question",
+      },
+      {
+        date: "2026-05-01T00:00:00.000Z",
+        ts: "1000.0010",
+        user: "bot",
+        text: "/model",
+        isMessagingBot: false,
+      },
+    ]);
+    await startThread();
+    expect((await readContextText(THREAD)).match(/plain root question/g)).toHaveLength(1);
+
+    const manager = new ChatHistorySync({ isCommandText });
+    await manager.resolveSessionScope({
+      office,
+      chat: historyReader(office),
+      sessionKey: "C123:1000.0010",
+      currentMessageId: "1000.0011",
+    });
+    expect(await readContextText("C123:1000.0010")).toBe("");
+  });
+
   test("a thread no run caused starts from its root and its own replies alone", async () => {
     writeLog([
       {

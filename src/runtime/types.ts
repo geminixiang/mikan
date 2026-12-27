@@ -271,6 +271,7 @@ export interface ConversationRuntimeState {
   sessionKey: string;
   running: boolean;
   runSettlement?: Promise<void>;
+  runTrigger?: string;
   controls: Readonly<SessionControls>;
   stopRequested: boolean;
   shutdownAborted?: boolean;
@@ -595,7 +596,10 @@ export interface ThreadBootstrapWaitOptions {
   parentSessionKey: string;
   sessionKey: string;
   hasThreadSession: () => Promise<boolean>;
-  isParentRunning: () => boolean;
+  rootReady: () => Promise<boolean>;
+  parentRun: () => object | undefined;
+  onWait?: () => Promise<void>;
+  signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
   pollMs?: number;
 }

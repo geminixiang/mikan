@@ -176,7 +176,7 @@ function createSlackHarness(options: SlackHarnessOptions): SlackHarness {
     appToken: "xapp-test",
     botToken: "xoxb-test",
     receiptJournal: slackReceiptJournal(options.workspace.stateDir),
-    installIntake: options.installIntake ?? slackTestIntake(options.workspace, options.handler),
+    installIntake: options.installIntake ?? slackTestIntake(options.workspace),
     installJoinedHistory: officeInstallations(options.workspace, installSessionStorage)
       .installJoinedHistory,
     installHistory:
@@ -1230,7 +1230,6 @@ describe("SlackMessagingBot queues follow-up messages", () => {
               "requestState",
               "routing",
               "stageFiles",
-              "threadExists",
             ]);
             expect(() => Reflect.apply(handle.readRecent, null, [foreign.address])).toThrow();
             expect(() => Reflect.apply(handle.append, null, [{ text: "replacement" }])).toThrow();
@@ -1430,7 +1429,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
   });
 
-  test("first shared-channel thread reply waits behind the channel queue until the thread session exists", async () => {
+  test("first shared-channel thread reply starts on its own queue while the channel queue is busy", async () => {
     const handler = makeHandler();
     const harness = await startSlackHarness({ handler, workspace });
     const release = await occupyQueue(harness, handler, {
@@ -1451,14 +1450,12 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
 
     expect(ack).toHaveBeenCalled();
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
-
-    release();
     await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(2));
     expect(vi.mocked(handler.handleEvent).mock.calls[1]?.[0]).toMatchObject({
       sessionKey: "C123:1000.0001",
       text: "thread request",
     });
+    release();
   });
 
   test("shared-channel bare thread replies do not trigger after the thread session exists", async () => {
@@ -1626,7 +1623,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
   });
 
-  test("first DM thread reply waits behind the top-level DM queue until the thread session exists", async () => {
+  test("first DM thread reply starts on its own queue while the top-level DM queue is busy", async () => {
     const handler = makeHandler();
     const harness = await startSlackHarness({ handler, workspace });
     const release = await occupyQueue(harness, handler, {
@@ -1654,14 +1651,12 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     });
 
     expect(ack).toHaveBeenCalled();
-    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
-
-    release();
     await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(2));
     expect(vi.mocked(handler.handleEvent).mock.calls[1]?.[0]).toMatchObject({
       sessionKey: "D123:2000.0001",
       text: "thread request",
     });
+    release();
   });
 
   test("DM message without channel_type still routes as a direct message", async () => {
@@ -1747,6 +1742,54 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     await bot.stop();
     expect(readLogEntries(workspace, "D999")).toEqual([]);
     expect(handler.handleEvent).not.toHaveBeenCalled();
+  });
+
+  test("a new channel thread runs on its own queue: its first turn and the channel's main turn do not block each other", async () => {
+    const handler = makeHandler();
+    const harness = await startSlackHarness({ handler, workspace });
+    const mention = (text: string, ts: string, thread?: string) => ({
+      eventName: "message" as const,
+      event: {
+        text: `<@B123> ${text}`,
+        channel: "C123",
+        user: "U123",
+        ts,
+        ...(thread ? { thread_ts: thread } : {}),
+      },
+    });
+    const releaseMain = await occupyQueue(harness, handler, mention("long main", "3000.0001"));
+    const releaseThread = await occupyQueue(
+      harness,
+      handler,
+      mention("first in a new thread", "3000.0002", "2999.0001"),
+    );
+    expect(vi.mocked(handler.handleEvent).mock.calls[1]?.[0]).toMatchObject({
+      sessionKey: "C123:2999.0001",
+      text: "first in a new thread",
+    });
+
+    await harness.socket.deliver("message", {
+      ...mention("second in the same thread", "3000.0003", "2999.0001"),
+      ack: makeAck(),
+    });
+    expect(handler.handleEvent).toHaveBeenCalledTimes(2);
+    releaseMain();
+    await harness.socket.deliver("message", {
+      ...mention("next top-level", "3000.0004"),
+      ack: makeAck(),
+    });
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(handler.handleEvent).mock.calls[2]?.[0]).toMatchObject({
+      sessionKey: "C123",
+      text: "next top-level",
+    });
+
+    releaseThread();
+    await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(handler.handleEvent).mock.calls[3]?.[0]).toMatchObject({
+      sessionKey: "C123:2999.0001",
+      text: "second in the same thread",
+    });
   });
 
   test("DM thread follow-up messages are queued on the thread session key once the thread session exists", async () => {
