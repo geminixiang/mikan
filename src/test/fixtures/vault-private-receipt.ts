@@ -22,7 +22,12 @@ import { connectOfficeRecords } from "../../office/scope.js";
 import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
+type GitHubPort = Pick<
+  Awaited<ReturnType<typeof mountPersonalVault>>,
+  "pendingGitHub" | "githubCurrent" | "githubDecision"
+>;
 interface ReceiptFixtureOptions {
+  onResume?(run: ReceiptRun, journal: ReturnType<typeof startTurnJournal>): Promise<void>;
   handoffs?: Parameters<typeof listenSlackReceipts>[0]["handoffs"];
   installHost?: Parameters<typeof listenSlackReceipts>[0]["installHost"];
   thread?: string;
@@ -38,6 +43,7 @@ export async function privateReceiptFixture(
   text = "probe",
   {
     handoffs,
+    onResume,
     installHost,
     thread,
     firstSequence = 0,
@@ -58,7 +64,7 @@ export async function privateReceiptFixture(
   let slash!: (args: SlackSocketEventArgs) => unknown;
   let deliver!: (args: SlackSocketEventArgs) => unknown;
   let action!: (args: SlackSocketEventArgs) => unknown;
-  let vault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
+  let vault: GitHubPort | undefined;
   let githubTick!: () => void;
   const resumed: string[] = [];
   let interrupt: "before attachment" | "after attachment" | undefined;
@@ -175,6 +181,7 @@ export async function privateReceiptFixture(
             throw Error("attach failed");
           throw new InterruptedReceiptExecution();
         }
+        await onResume?.(run, journal);
         resumed.push(input.text);
         return "resumed";
       }
@@ -351,7 +358,7 @@ export async function privateReceiptFixture(
     restart,
     registered,
     github: {
-      connect: (v: Awaited<ReturnType<typeof mountPersonalVault>>) => {
+      connect: (v: GitHubPort) => {
         vault = v;
       },
       read: (handle: VerifiedInteraction) => githubDecisionOf(source, handle),
@@ -362,7 +369,7 @@ export async function privateReceiptFixture(
       loseConfirmation() {
         loseConfirmation = true;
       },
-      async reopen(next: Awaited<ReturnType<typeof mountPersonalVault>>) {
+      async reopen(next: GitHubPort) {
         journal.close();
         const reopened = startTurnJournal(join(dir, "receipt.sqlite"), connectOfficeRecords);
         const queued: (() => Promise<void>)[] = [];
@@ -387,6 +394,7 @@ export async function privateReceiptFixture(
             },
             consume: async (input, run) => {
               if (!run.current()) throw Error("not current");
+              await onResume?.(run, reopened);
               inputs.push(input.text);
               return "finished";
             },

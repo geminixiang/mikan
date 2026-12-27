@@ -448,7 +448,7 @@ function hostedTap(options: ActionListenerOptions, tap: Tap, card: Record<string
   const { installation, channel, owner, action, value } = tap;
   const message = String(card.ts);
   if (action === installAction) return void options.approvals?.confirm(tap, card, value);
-  return options.handoffs?.click(tap, message, action, value, (text) =>
+  return options.handoffs?.click(tap, message, action, value, (text, occurrence) =>
     capture(
       {
         office: { platform: "slack", conversationId: channel },
@@ -456,7 +456,7 @@ function hostedTap(options: ActionListenerOptions, tap: Tap, card: Record<string
         user: owner,
         peer: owner,
         kind: "direct",
-        occurrence: `slack:${channel}:${message}`,
+        occurrence,
         origin: "own_message",
       },
       {

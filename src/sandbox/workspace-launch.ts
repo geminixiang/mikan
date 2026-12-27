@@ -16,7 +16,7 @@ export class ActorExecutionResolver {
   constructor(
     private provisioner:
       | (Pick<DockerContainerManager, "provision" | "markUsed"> &
-          Partial<Pick<DockerContainerManager, "engine" | "retain" | "githubEnv">>)
+          Partial<Pick<DockerContainerManager, "engine" | "retain" | "bindGithubEnv">>)
       | undefined,
     private readonly recordReadiness?: (
       platform: string,
@@ -110,10 +110,12 @@ export class ActorExecutionResolver {
     const { key, container, plan, ensureReady, read } = this.launch(context, "run");
     const lease = new AbortController();
     let ready: Promise<string> | undefined;
+    let guestEnv: ReturnType<DockerContainerManager["bindGithubEnv"]>;
     const provision = () =>
       (ready ??= ensureReady()
         .then((id) => {
           lease.signal.throwIfAborted();
+          guestEnv = this.provisioner?.bindGithubEnv?.(key);
           const release = this.provisioner?.retain?.(key);
           if (release) lease.signal.addEventListener("abort", release, { once: true });
           return id;
@@ -129,7 +131,7 @@ export class ActorExecutionResolver {
         engine: this.provisioner?.engine,
         container,
         cwd: plan.roots.runtimeWorkspaceRoot,
-        guestEnv: this.provisioner?.githubEnv?.bind(this.provisioner, key),
+        guestEnv: async () => guestEnv?.(),
         ensureReady: provision,
         markUsed: () => {
           read();

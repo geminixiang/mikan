@@ -719,10 +719,7 @@ const localWorkTools = admittedWorkTools(
   async (work) =>
     personalVault?.requestGitHubLogin(work) ??
     "Personal accounts are unavailable. Ask the operator to check OpenConnector before using /pi-login github.",
-  (run) =>
-    run.platform === "slack"
-      ? slackMessagingBot?.handoffs?.reporter(run.conversationId, run.userId)
-      : undefined,
+  (source) => slackMessagingBot?.handoffs?.reporter(source),
 );
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 const installs = privateInstalls({

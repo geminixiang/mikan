@@ -8,6 +8,7 @@ type GithubComputerOwner = NonNullable<ReturnType<GithubEgressInstallation["owne
 interface Registration {
   owner: GithubComputerOwner;
   stamp: string;
+  generation: string | undefined;
   computer: ReturnType<typeof openGithubComputer>;
   path: string;
   account?: Promise<ReturnType<typeof githubGuestAccount>>;
@@ -58,6 +59,7 @@ export class GithubComputerProvisioning {
     if (
       prior &&
       prior.owner === owner &&
+      prior.generation === owner.generation?.() &&
       !prior.computer.needsReattachment &&
       (await this.inspect(key)) === prior.stamp
     )
@@ -67,7 +69,9 @@ export class GithubComputerProvisioning {
   }
   private linked(key: string) {
     const entry = this.registrations.get(key);
-    if (!entry || entry.computer.signal.aborted || !entry.owner.linked()) return undefined;
+    if (!entry || entry.computer.signal.aborted || entry.computer.grantRevoked()) return undefined;
+    if (!entry.owner.current() || !entry.owner.linked()) return undefined;
+    if (entry.generation !== entry.owner.generation?.()) return undefined;
     const read = (path: string) =>
       entry.computer.dispatch({
         connect: "api.github.com:443",
@@ -83,14 +87,27 @@ export class GithubComputerProvisioning {
     const reply = await this.linked(key)?.read(`/repos/${repository}/pulls/${number}`);
     return reply && githubPullTitle(reply.status, reply.body, repository);
   }
-  async guestEnv(key: string) {
-    const linked = this.linked(key);
-    if (!linked) return undefined;
-    const { entry, read } = linked;
-    entry.account ??= read("/user").then((reply) => githubGuestAccount(reply.status, reply.body));
-    const account = await entry.account.catch(() => undefined);
-    if (!account) entry.account = undefined;
-    return githubGuestEnv(entry.path, account);
+  bindGuestEnv(key: string) {
+    const initial = this.registrations.get(key);
+    return async () => {
+      if (!initial && !this.registrations.has(key)) return undefined;
+      const linked = this.linked(key);
+      if (
+        !initial ||
+        !linked ||
+        initial.owner !== linked.entry.owner ||
+        initial.generation !== linked.entry.generation ||
+        initial.computer.grantRevoked()
+      )
+        throw new Error("GitHub account changed before command execution");
+      const { entry, read } = linked;
+      entry.account ??= read("/user").then((reply) => githubGuestAccount(reply.status, reply.body));
+      const account = await entry.account.catch(() => undefined);
+      if (!account) entry.account = undefined;
+      if (this.linked(key)?.entry !== entry)
+        throw new Error("GitHub account changed before command execution");
+      return githubGuestEnv(entry.path, account);
+    };
   }
   async retire(key: string) {
     await this.registrations.get(key)?.computer.retire();
@@ -100,6 +117,7 @@ export class GithubComputerProvisioning {
     await Promise.all([...this.registrations.keys()].map((key) => this.retire(key)));
   }
   async attach(key: string, id: string, owner: GithubComputerOwner) {
+    const generation = owner.generation?.();
     const stamp = await this.inspect(key);
     const [instance, running, started, endpoint, extra] = stamp.split("\t");
     const prefix = SandboxBridges.networkName(key) + "=";
@@ -122,7 +140,7 @@ export class GithubComputerProvisioning {
     });
     try {
       const { stdout } = await this.run(githubGuestInstall(id, this.installation.cert));
-      this.registrations.set(key, { computer, owner, stamp, path: stdout });
+      this.registrations.set(key, { computer, owner, generation, stamp, path: stdout });
       await this.installation.listen(id, computer);
       if (computer.signal.aborted || !owner.current() || (await this.inspect(key)) !== stamp)
         throw new Error("Computer replaced during attachment");

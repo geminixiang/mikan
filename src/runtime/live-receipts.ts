@@ -24,6 +24,7 @@ type Work = NonNullable<ReturnType<Journal["start"]>>;
 
 type RequestGitHubLogin = (work: object) => Promise<string>;
 interface ActiveReceipt {
+  reportOrigin?: string;
   offerInstall?: LiveDelivery["offerInstall"];
   liveOffice?: string;
   reconnect?: (service: string, valid: () => boolean) => Promise<void>;
@@ -361,23 +362,35 @@ export function admittedWorkTools(
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
   requestLogin?: RequestGitHubLogin,
-  report?: (run: ReceiptRun) => ReportPull | undefined,
+  report?: (
+    source: Record<"installation" | "channel" | "owner" | "occurrence", string>,
+  ) => ReportPull | undefined,
 ) {
   const handles = new Map<string, RunningJob>();
   return (run: ReceiptRun) => {
     const admission = issued.get(run);
     if (!admission || admission.journal !== journal || !run.current()) return [];
+    const occurrence = admission.reportOrigin;
     return ownerButtonTool(run, engine).concat(
       installProposal(run, admission, engine),
       registeredWorkTools(run, admission.work, engine, handles, {
         openJobs,
         requestLogin: admission.offerGitHubLogin ? requestLogin : undefined,
-        report: report?.(run),
+        report:
+          run.platform === "slack" && occurrence
+            ? report?.({
+                installation: run.installation,
+                channel: run.conversationId,
+                owner: run.userId,
+                occurrence,
+              })
+            : undefined,
       }),
     );
   };
 }
 interface AdmittedReceipt {
+  githubOrigin?: string;
   offerInstall?: LiveDelivery["offerInstall"];
   directMessage?: boolean;
   authorized?: () => boolean;
@@ -626,8 +639,9 @@ function privateComputerAdmission({
       })
     : undefined;
 }
-function liveLoginPrompts(receipt: AdmittedReceipt, current: () => boolean) {
+function receiptToolContext(receipt: AdmittedReceipt, current: () => boolean) {
   return {
+    reportOrigin: receipt.directMessage ? receipt.work.anchor.occurrenceId : receipt.githubOrigin,
     offerInstall: receipt.directMessage ? receipt.offerInstall : undefined,
     liveOffice: receipt.directMessage ? receipt.work.anchor.privateOfficeId : undefined,
     reconnect: reconnectSender(receipt, current),
@@ -741,7 +755,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
         cleanup,
         computer: admission,
         retired: retirement.signal,
-        ...liveLoginPrompts(receipt, current),
+        ...receiptToolContext(receipt, current),
       });
     try {
       return await consume(input, run);
@@ -1130,6 +1144,7 @@ async function dispatchRegistered({
         owner,
         recovered,
         authorized: () => authorized() === true,
+        githubOrigin: github ? registered?.occurrence : undefined,
         input: { text: recovered ? "" : registered!.text, attachments: [] },
         consume,
       }),

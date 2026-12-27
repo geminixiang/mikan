@@ -21,8 +21,8 @@ interface Ports {
   verify(installation: string, channel: string, user: string): Promise<boolean>;
 }
 type Route = Record<"installation" | "channel" | "owner", string>;
-type Submit = (text: string) => Promise<void>;
-type Act = (action: string, submit: Submit) => Promise<string>;
+type Submit = (text: string, occurrence: string) => Promise<void>;
+type Act = (action: string, submit: Submit, occurrence: string) => Promise<string>;
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, codePointEnd(text, limit - 20))}… [shortened]` : text;
 const section = (type: "mrkdwn" | "plain_text", text: string): KnownBlock => ({
@@ -32,14 +32,28 @@ const section = (type: "mrkdwn" | "plain_text", text: string): KnownBlock => ({
 const escaped = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const quoted = (text: string) => `> ${text.replaceAll(/[\n\r\v\f\u0085\u2028\u2029]+/g, "\n> ")}`;
-const slot = (dm: string, repository: string) => `${dm} ${repository.toLowerCase()}`;
+const startKey = ({ installation, channel, owner }: Route, occurrence: string) =>
+  JSON.stringify([installation, channel, owner, occurrence]);
+interface Pending extends Route {
+  blocks: KnownBlock[];
+  actions: Record<string, string>;
+  act: Act;
+  message: string | undefined;
+  busy: boolean;
+}
+interface Started {
+  channel: string;
+  thread_ts: string;
+  repository: string;
+  busy: boolean;
+}
 function hold<V>(map: Map<string, V>, key: string, value: V) {
   map.set(key, value);
   setTimeout(() => map.get(key) === value && map.delete(key), lifetime).unref();
 }
 export class DmHandoffs {
-  private readonly pending = new Map<string, Route & { blocks: KnownBlock[]; act: Act }>();
-  private readonly started = new Map<string, HandoffRequest>();
+  private readonly pending = new Map<string, Pending>();
+  private readonly started = new Map<string, Started>();
   constructor(private readonly ports: Ports) {}
   private async offer(to: Route, blocks: KnownBlock[], actions: Record<string, string>, act: Act) {
     const value = randomUUID();
@@ -51,9 +65,15 @@ export class DmHandoffs {
     }));
     const text = actions[start] ? "Continue your channel request here?" : "Post to the channel?";
     const posted = [...blocks, { type: "actions" as const, elements }];
-    hold(this.pending, value, { ...to, blocks, act });
+    const entry: Pending = { ...to, blocks, actions, act, message: undefined, busy: false };
+    hold(this.pending, value, entry);
     try {
-      await this.ports.web.chat.postMessage({ channel: to.channel, text, blocks: posted });
+      const ack = await this.ports.web.chat.postMessage({
+        channel: to.channel,
+        text,
+        blocks: posted,
+      });
+      entry.message = ack.ts;
       return true;
     } catch (error) {
       if (!(error instanceof WebAPIPlatformError)) return false;
@@ -106,12 +126,14 @@ export class DmHandoffs {
     ].join("\n\n");
     const to = { installation, channel: dm, owner: actor };
     const actions = { [start]: "Start", [cancel]: "Cancel" };
-    const key = slot(dm, repository);
-    return this.offer(to, blocks, actions, async (action, submit) => {
+    return this.offer(to, blocks, actions, async (action, submit, origin) => {
       if (action !== start) return "Cancelled.";
-      hold(this.started, key, request);
-      await submit(prompt).catch((error: unknown) => {
-        if (this.started.get(key) === request) this.started.delete(key);
+      const key = startKey(to, origin);
+      const entry = { channel, thread_ts: thread ?? occurrence, repository, busy: false };
+      hold(this.started, key, entry);
+      await submit(prompt, origin).catch((error: unknown) => {
+        if (this.started.get(key) !== entry || entry.busy) return;
+        this.started.delete(key);
         throw error;
       });
       return "Started.";
@@ -128,50 +150,73 @@ export class DmHandoffs {
     const same = (["installation", "channel", "owner"] as const).every(
       (field) => entry?.[field] === route[field],
     );
-    if (!entry || !same) return;
+    if (!entry || !same || entry.busy || !Object.hasOwn(entry.actions, action)) return;
+    if (entry.message && entry.message !== message) return;
+    entry.message = message;
+    entry.busy = true;
+    const text = await entry
+      .act(action, submit, `slack:${route.channel}:${message}`)
+      .catch(() => undefined);
+    if (text === undefined) {
+      entry.busy = false;
+      return;
+    }
     this.pending.delete(value);
-    const text = await entry.act(action, submit).catch(() => undefined);
-    if (text === undefined) return void this.pending.set(value, entry);
     const blocks = [...entry.blocks, section("mrkdwn", text)];
     await this.ports.web.chat
       .update({ channel: entry.channel, ts: message, text, blocks })
       .catch((error: unknown) => logWarning("Handoff card was not updated", errorMessage(error)));
   }
-  reporter(dm: string, owner: string) {
-    if (![...this.started.keys()].some((key) => key.startsWith(`${dm} `))) return;
+  reporter(source: Route & { occurrence: string }) {
+    const key = startKey(source, source.occurrence);
+    const entry = this.started.get(key);
+    if (!entry || entry.busy) return;
+    const { channel: dm, installation, owner } = source;
+    const { repository } = entry;
     return async (pullRequest: string) => {
-      const [, account, name, , id] = URL.parse(pullRequest)?.pathname.split("/") ?? [];
-      const number = Number(id);
-      const key = slot(dm, `${account}/${name}`);
-      const request = this.started.get(key);
-      const url = `https://github.com/${request?.repository}/pull/${number}`;
+      if (this.started.get(key) !== entry || entry.busy)
+        throw Error("This handoff is no longer available.");
+      const number = Number(URL.parse(pullRequest)?.pathname.split("/")[4]);
+      const url = `https://github.com/${repository}/pull/${number}`;
       if (
-        request?.actor !== owner ||
         !(Number.isSafeInteger(number) && number > 0) ||
         url.toLowerCase() !== pullRequest.toLowerCase()
       )
         throw Error("Give the URL of a pull request in the repository handed over from a channel.");
-      const { installation, channel, repository } = request;
-      const title = await this.ports.pull(dm, repository, String(number));
-      if (!title) throw Error(`GitHub did not confirm pull request ${number} in ${repository}.`);
-      const link = `${escaped(title.replaceAll(/\s+/g, " "))}\n<${url}>`;
-      const body = [section("mrkdwn", `Post this pull request to <#${channel}>?\n${link}`)];
-      const to = { installation, channel: dm, owner };
-      const offered = await this.offer(to, body, { [report]: "Post to the channel" }, async () => {
-        if (!(await this.member(installation, channel, owner)))
-          return "You are no longer a member of that channel, so nothing was posted.";
-        const thread_ts = request.thread ?? request.occurrence;
-        try {
-          await this.ports.web.chat.postMessage({ channel, thread_ts, text: link });
-        } catch (error) {
-          if (error instanceof WebAPIPlatformError) throw error;
-          return "I could not confirm the post. Check the channel before asking again.";
-        }
-        return "Posted.";
-      });
-      if (!offered) return "The button may not have arrived. Ask the owner to check this DM first.";
-      this.started.delete(key);
-      return "The owner now has a button to post it to the channel. Do not post it yourself.";
+      entry.busy = true;
+      try {
+        const title = await this.ports.pull(dm, repository, String(number));
+        if (!title) throw Error(`GitHub did not confirm pull request ${number} in ${repository}.`);
+        if (this.started.get(key) !== entry) throw Error("This handoff expired.");
+        const offered = await this.offerReport(
+          { installation, channel: dm, owner },
+          entry,
+          title,
+          url,
+        );
+        this.started.delete(key);
+        if (!offered)
+          return "The button may not have arrived. Ask the owner to check this DM first.";
+        return "The owner now has a button to post it to the channel. Do not post it yourself.";
+      } finally {
+        entry.busy = false;
+      }
     };
+  }
+  private offerReport(to: Route, { channel, thread_ts }: Started, title: string, url: string) {
+    const { installation, owner } = to;
+    const link = `${escaped(title.replaceAll(/\s+/g, " "))}\n<${url}>`;
+    const body = [section("mrkdwn", `Post this pull request to <#${channel}>?\n${link}`)];
+    return this.offer(to, body, { [report]: "Post to the channel" }, async () => {
+      if (!(await this.member(installation, channel, owner)))
+        return "You are no longer a member of that channel, so nothing was posted.";
+      try {
+        await this.ports.web.chat.postMessage({ channel, thread_ts, text: link });
+      } catch (error) {
+        if (error instanceof WebAPIPlatformError) throw error;
+        return "I could not confirm the post. Check the channel before asking again.";
+      }
+      return "Posted.";
+    });
   }
 }

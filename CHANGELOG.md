@@ -23,6 +23,12 @@ change in a minor release.
 
 - The sandbox image no longer redirects `git push` for GitHub to a helper that only printed `Git push isn't enabled here.` It was a message, not a security control, and it also blocked people who signed in to GitHub themselves. Without a sign-in, git now shows its own error. Pushing from a DM with a linked account is unchanged.
 
+### Fixed
+
+- If GitHub access changes while a task is running, its next command using the managed environment stops rather than switching accounts. Start a new task to use the new settings. This does not stop processes already running.
+
+- Starting a second Slack request for the same repository no longer redirects the first pull request to the second channel. Only the original task or its confirmed GitHub sign-in continuation can offer a button for the source thread. If Slack does not confirm delivery, mikan does not send a second button.
+
 ## [2.0.0-beta.10]
 
 Prerelease for testing only. Do not deploy to production.

@@ -9,7 +9,8 @@ import {
 } from "@earendil-works/pi-ai";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { MikanModels } from "../harness/models.js";
-import { admittedWorkTools } from "../runtime/live-receipts.js";
+import type { ReceiptRun } from "../runtime/types.js";
+import { admittedOwnerWork, admittedWorkTools } from "../runtime/live-receipts.js";
 import { personalToolInvocations } from "../sessions/session-store.js";
 import { admittedConversationRuntime } from "./fixtures/admitted-conversation.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
@@ -128,8 +129,17 @@ function ledger(Ledger = DmHandoffs) {
   }
   const send = (other: Partial<typeof request> = {}) =>
     handoffs.send({ ...noWork, ...request, ...other });
-  const report = (url: string) => handoffs.reporter("D-U1", "U1")!(url);
+  const reporter = (ts = "500.1", change: Partial<Parameters<DmHandoffs["reporter"]>[0]> = {}) =>
+    handoffs.reporter({
+      installation: "T1",
+      channel: "D-U1",
+      owner: "U1",
+      occurrence: `slack:D-U1:${ts}`,
+      ...change,
+    });
+  const report = (url: string) => reporter()!(url);
   return {
+    reporter,
     during,
     handoffs,
     posted,
@@ -249,16 +259,16 @@ test("the report tool can mount while Start is being submitted; a failed Start t
   const f = ledger();
   await f.send();
   const mounted: unknown[] = [];
-  f.during.submit = () => mounted.push(f.handoffs.reporter("D-U1", "U1"));
+  f.during.submit = () => mounted.push(f.reporter());
   f.fail.submit = Error("journal closed");
   await f.click();
   expect(mounted).toEqual([expect.any(Function)]);
-  expect(f.handoffs.reporter("D-U1", "U1")).toBeUndefined();
+  expect(f.reporter()).toBeUndefined();
   expect(f.updated).toEqual([]);
   f.fail.submit = undefined;
   await f.click();
   expect(f.started).toHaveLength(1);
-  expect(f.handoffs.reporter("D-U1", "U1")).toBeTypeOf("function");
+  expect(f.reporter()).toBeTypeOf("function");
 });
 
 test("a card that Slack would not update is still settled, with a warning instead of a rejection", async () => {
@@ -279,7 +289,7 @@ test("Cancel and expiry both retire the card", async () => {
   await f.click(f.card(), 1);
   await f.click();
   expect(f.started).toEqual([]);
-  expect(f.handoffs.reporter("D-U1", "U1")).toBeUndefined();
+  expect(f.reporter()).toBeUndefined();
   vi.useFakeTimers();
   await f.send();
   vi.advanceTimersByTime(24 * 3_600_000);
@@ -289,7 +299,7 @@ test("Cancel and expiry both retire the card", async () => {
 
 test("a report button appears only for a pull request GitHub confirms, and posts once", async () => {
   const f = ledger();
-  expect(f.handoffs.reporter("D-U1", "U1")).toBeUndefined();
+  expect(f.reporter()).toBeUndefined();
   await f.send();
   await f.click();
   for (const bad of [
@@ -302,7 +312,13 @@ test("a report button appears only for a pull request GitHub confirms, and posts
     "http://github.com/acme/demo/pull/7",
   ])
     await expect(f.report(bad)).rejects.toThrow();
-  await expect(f.handoffs.reporter("D-U1", "U2")!(pr)).rejects.toThrow();
+  for (const change of [
+    { owner: "U2" },
+    { installation: "T2" },
+    { channel: "D-U2" },
+    { occurrence: "slack:D-U1:123.1" },
+  ])
+    expect(f.reporter(undefined, change)).toBeUndefined();
   expect(f.pull).not.toHaveBeenCalled();
   f.state.title = "";
   await expect(f.report(pr)).rejects.toThrow("GitHub did not confirm");
@@ -313,7 +329,7 @@ test("a report button appears only for a pull request GitHub confirms, and posts
   f.fail.post = undefined;
   await f.report("https://github.com/Acme/Demo/pull/7");
   expect(f.pull).toHaveBeenLastCalledWith("D-U1", "acme/demo", "7");
-  expect(f.handoffs.reporter("D-U1", "U1")).toBeUndefined();
+  expect(f.reporter()).toBeUndefined();
   const offer = f.card();
   expect(JSON.stringify(offer.blocks)).toContain(pr);
   await f.click(offer, 0, { owner: "U2" });
@@ -328,24 +344,27 @@ test("a report button appears only for a pull request GitHub confirms, and posts
   });
 });
 
-test("each handoff reports to its own channel, and the latest one wins for the same repository", async () => {
+test("the original Start, not the repository or completion order, selects the source thread", async () => {
   const f = ledger();
-  for (const [channel, repository] of [
-    ["C1", "acme/demo"],
-    ["C2", "acme/other"],
-    ["C3", "acme/demo"],
-  ]) {
-    await f.send({ channel, repository, thread: undefined, occurrence: "200.1" });
-    await f.click();
-  }
-  await f.report("https://github.com/acme/other/pull/3");
+  await f.send({ thread: undefined });
+  await f.click();
+  await f.send({ channel: "C2", repository: "acme/other" });
+  await f.click();
+  await f.send({ channel: "C3", thread: "300.1" });
+  await f.click();
+  await expect(f.report("https://github.com/acme/other/pull/3")).rejects.toThrow();
+  expect(f.pull).not.toHaveBeenCalled();
+  await f.reporter("500.3")!(pr);
   await f.click();
   await f.report(pr);
   await f.click();
-  expect(
-    f.posted.filter((message) => !message.channel.startsWith("D")).map((m) => m.channel),
-  ).toEqual(["C2", "C3"]);
-  expect(f.handoffs.reporter("D-U1", "U1")).toBeUndefined();
+  await f.reporter("500.2")!("https://github.com/acme/other/pull/3");
+  await f.click();
+  expect(f.posted.filter((message) => !message.channel.startsWith("D"))).toMatchObject([
+    { channel: "C3", thread_ts: "300.1" },
+    { channel: "C1", thread_ts: "100.5" },
+    { channel: "C2", thread_ts: "100.1" },
+  ]);
 });
 
 test("a refused post keeps the report button; an unconfirmed one retires it and says to check the channel", async () => {
@@ -524,47 +543,20 @@ test("a verified Start tap enters the DM as the owner's own message; another per
   expect(delivery?.text).toContain(request.text);
   expect(delivery?.thread).toBeNull();
   expect(delivery?.offerGitHubLogin).toBeTypeOf("function");
-  expect(f.handoffs.reporter("D-U1", "U1")).toBeTypeOf("function");
+  expect(f.reporter()).toBeTypeOf("function");
 });
 
-test("the DM tool exists only while the host has a started handoff for that DM", async () => {
-  const root = mkdtempSync(join(tmpdir(), "handoff-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const f = await privateReceiptFixture(root, "Continue", { office: "D1" });
-  const run = f.actual;
+function invocation(run: ReceiptRun) {
   expect(run.attachEngine("fixture", 1)).toBe(true);
   const engine = personalToolInvocations();
-  const invocations = {
+  return {
     ...engine,
     proof: async () => {
       const occurrence = engine.currentOccurrence();
       return occurrence && { occurrence, workId: run.workId, instance: "fixture", conversation: 1 };
     },
   };
-  const report = vi.fn(async (pull: string) => `offered ${pull}`);
-  const url = "https://github.com/acme/demo/pull/7";
-  const asked: [string, string, string][] = [];
-  const tools = (started: boolean) =>
-    admittedWorkTools(f.journal, invocations, undefined, undefined, (work) => {
-      asked.push([work.platform, work.conversationId, work.userId]);
-      return started ? report : undefined;
-    })(run).map((tool) => tool.name);
-  expect(tools(false)).not.toContain("report_to_channel");
-  const tool = admittedWorkTools(
-    f.journal,
-    invocations,
-    undefined,
-    undefined,
-    () => report,
-  )(run).find((candidate) => candidate.name === "report_to_channel");
-  expect(tools(true)).toContain("report_to_channel");
-  expect(asked.at(-1)).toEqual(["slack", "D1", "one"]);
-  expect(JSON.stringify(await runTestTool(tool!, { pull_request: url }, { taskId: 1 }))).toContain(
-    "offered " + url,
-  );
-  await expect(runTestTool(tool!, { pull_request: url }, { taskId: 1 })).rejects.toThrow();
-  expect(report).toHaveBeenCalledExactlyOnceWith(url);
-});
+}
 
 test("a live channel message can call the tool; a viewer of the same channel cannot", async () => {
   const root = mkdtempSync(join(tmpdir(), "handoff-"));
@@ -636,21 +628,11 @@ test("a live channel message can call the tool; a viewer of the same channel can
   }
 });
 
-test("Start becomes ordinary DM work for the owner, recorded once under the card", async () => {
-  const root = mkdtempSync(join(tmpdir(), "handoff-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const f = ledger();
-  const r = await privateReceiptFixture(root, "earlier", { office: "D-one", handoffs: f.handoffs });
-  const seen: string[][] = [];
-  await r.close(async (text, run) => {
-    seen.push([text, run.platform, run.conversationId, run.userId, String(run.thread)]);
-    return "done";
-  });
-  await f.send({ installation: "acme", actor: "one" });
-  const card = f.posted.at(-1)!;
-  expect(card.channel).toBe("D-one");
+type Ledger = ReturnType<typeof ledger>;
+type Receipts = Awaited<ReturnType<typeof privateReceiptFixture>>;
+function tapCard(f: Ledger, r: Receipts, card = f.posted.at(-1)!) {
   const { action, value } = f.button(card);
-  await r.github.click({
+  return r.github.click({
     type: "block_actions",
     team: { id: "acme" },
     user: { id: "one" },
@@ -659,10 +641,59 @@ test("Start becomes ordinary DM work for the owner, recorded once under the card
     message: { ts: card.ts },
     actions: [{ type: "button", action_id: action, value, action_ts: "900.1" }],
   });
-  await r.github.queued()();
-  expect(seen.at(-1)?.slice(1)).toEqual(["slack", "D-one", "one", "null"]);
+}
+
+const dmOwner = { installation: "acme", actor: "one" };
+test("only the verified Start run gets the report tool, not another turn in the same DM", async () => {
+  const root = mkdtempSync(join(tmpdir(), "handoff-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const f = ledger();
+  const r = await privateReceiptFixture(root, "earlier", { office: "D-one", handoffs: f.handoffs });
+  const seen: string[][] = [];
+  await r.close(async (text, run) => {
+    const tools = admittedWorkTools(r.journal, invocation(run), undefined, undefined, (source) =>
+      f.handoffs.reporter(source),
+    )(run);
+    const report = tools.find((tool) => tool.name === "report_to_channel");
+    if (text === "earlier") {
+      expect(report).toBeUndefined();
+      return "done";
+    }
+    seen.push([
+      text,
+      run.platform,
+      run.conversationId,
+      run.userId,
+      String(run.thread),
+      run.occurrence,
+    ]);
+    expect(report).toBeDefined();
+    await expect(runTestTool(report!, { pull_request: pr, channel: "C2" })).rejects.toThrow(
+      "Invalid arguments",
+    );
+    await runTestTool(report!, { pull_request: pr });
+    await expect(runTestTool(report!, { pull_request: pr })).rejects.toThrow("Prior registration");
+    return "done";
+  });
+  await f.send(dmOwner);
+  const card = f.posted.at(-1)!;
+  expect(card.channel).toBe("D-one");
+  await tapCard(f, r);
+  const start = r.github.queued();
+  await r.another();
+  await r.close();
+  await start();
+  expect(seen.at(-1)?.slice(1)).toEqual([
+    "slack",
+    "D-one",
+    "one",
+    "null",
+    `slack:D-one:${card.ts}`,
+  ]);
   expect(seen.at(-1)?.[0]).toContain("My request:\n" + request.text);
   expect(r.journal.recorded("slack", "acme", "D-one", `slack:D-one:${card.ts}`)).toBe(true);
+  expect(f.pull).toHaveBeenCalledOnce();
+  expect(JSON.stringify(f.posted.at(-1)?.blocks)).toContain("<#C1>");
 });
 
 test("a Start the journal accepted but the host saw fail runs once when the kept button is pressed again", async () => {
@@ -671,8 +702,8 @@ test("a Start the journal accepted but the host saw fail runs once when the kept
   let lose = true;
   class LosesFirstReply extends DmHandoffs {
     override click(...[route, message, action, value, submit]: Parameters<DmHandoffs["click"]>) {
-      return super.click(route, message, action, value, async (text) => {
-        await submit(text);
+      return super.click(route, message, action, value, async (text, occurrence) => {
+        await submit(text, occurrence);
         if (!lose) return;
         lose = false;
         throw Error("reply lost");
@@ -689,27 +720,211 @@ test("a Start the journal accepted but the host saw fail runs once when the kept
   const before = r.github.queued();
   await f.send({ installation: "acme", actor: "one" });
   const card = f.posted.at(-1)!;
-  const { action, value } = f.button(card);
-  const tap = () =>
-    r.github.click({
-      type: "block_actions",
-      team: { id: "acme" },
-      user: { id: "one" },
-      channel: { id: "D-one" },
-      container: { channel_id: "D-one", message_ts: card.ts },
-      message: { ts: card.ts },
-      actions: [{ type: "button", action_id: action, value, action_ts: "900.1" }],
-    });
-  await tap();
+  await tapCard(f, r, card);
   const accepted = r.github.queued();
   expect(accepted).not.toBe(before);
   expect(f.updated).toEqual([]);
-  expect(f.handoffs.reporter("D-one", "one")).toBeUndefined();
+  expect(
+    f.handoffs.reporter({
+      installation: "acme",
+      channel: "D-one",
+      owner: "one",
+      occurrence: `slack:D-one:${card.ts}`,
+    }),
+  ).toBeUndefined();
   await accepted();
-  await tap();
-  await tap();
+  await tapCard(f, r, card);
+  await tapCard(f, r, card);
   expect(r.github.queued()).toBe(accepted);
   expect(runs.filter((text) => text.includes(request.text))).toHaveLength(1);
   expect(f.updated.map((message) => message.text)).toEqual(["Started."]);
-  expect(f.handoffs.reporter("D-one", "one")).toBeTypeOf("function");
+  expect(
+    f.handoffs.reporter({
+      installation: "acme",
+      channel: "D-one",
+      owner: "one",
+      occurrence: `slack:D-one:${card.ts}`,
+    }),
+  ).toBeTypeOf("function");
+});
+
+test("a second handoff for the same repository does not redirect a running task's report", async () => {
+  const f = ledger();
+  await f.send();
+  await f.click();
+  const first = f.reporter()!;
+  await f.send({ channel: "C2", thread: "200.1", occurrence: "200.5", task: "Fix search" });
+  await f.click();
+  await first(pr);
+  expect(JSON.stringify(f.card().blocks)).toContain("<#C1>");
+});
+
+test("concurrent callers for one Start can offer only one report button", async () => {
+  const f = ledger();
+  await f.send();
+  await f.click();
+  const first = f.reporter()!,
+    second = f.reporter()!;
+  const attempts = await Promise.allSettled([first(pr), second(pr + "1")]);
+  expect(attempts.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+  expect(f.posted).toHaveLength(2);
+  await expect(first(pr)).rejects.toThrow();
+  expect(f.reporter()).toBeUndefined();
+  await Promise.all([f.click(), f.click()]);
+  expect(f.posted).toHaveLength(3);
+});
+
+test("a lost report card acknowledgement consumes the Start but the delivered button works once", async () => {
+  const f = ledger();
+  await f.send();
+  await f.click();
+  const report = f.reporter()!;
+  f.fail.afterPost = Error("timeout");
+  expect(await report(pr)).toContain("may not have arrived");
+  f.fail.afterPost = undefined;
+  expect(f.reporter()).toBeUndefined();
+  await expect(report(pr)).rejects.toThrow();
+  expect(f.posted).toHaveLength(2);
+  await f.click();
+  await f.click();
+  expect(f.posted).toHaveLength(3);
+  expect(f.posted.at(-1)).toMatchObject({ channel: "C1", thread_ts: "100.1" });
+});
+
+test("a reporter cannot outlive its Start, even during the GitHub read", async () => {
+  vi.useFakeTimers();
+  const f = ledger();
+  await f.send();
+  await f.click();
+  const report = f.reporter()!;
+  const reading = report(pr);
+  vi.advanceTimersByTime(24 * 3_600_000);
+  await expect(reading).rejects.toThrow();
+  await expect(report(pr)).rejects.toThrow();
+  expect(f.posted).toHaveLength(1);
+});
+
+test.each(["confirmed", "revoked", "restarted"])("GitHub continuation: %s", async (mode) => {
+  const root = mkdtempSync(join(tmpdir(), "handoff-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const f = ledger();
+  const host = mode === "restarted" ? ledger() : f;
+  const resumed: string[] = [];
+  const r = await privateReceiptFixture(root, "earlier", {
+    office: "D-one",
+    handoffs: f.handoffs,
+    async onResume(run, journal) {
+      resumed.push(run.occurrence);
+      const tools = admittedWorkTools(journal, invocation(run), undefined, undefined, (source) =>
+        host.handoffs.reporter(source),
+      )(run);
+      const report = tools.find((tool) => tool.name === "report_to_channel");
+      if (mode === "restarted") expect(report).toBeUndefined();
+      else await runTestTool(report!, { pull_request: pr });
+    },
+  });
+  let work = "";
+  await r.close(async (text, run) => {
+    if (text === "earlier") return "done";
+    work = run.workId;
+    const tools = admittedWorkTools(r.journal, invocation(run), undefined, async (candidate) => {
+      const prompt = admittedOwnerWork(r.journal, candidate)?.githubPrompt;
+      if (!prompt) throw Error("Missing login prompt");
+      await prompt.send("https://example.invalid");
+      return "Login sent";
+    })(run);
+    await runTestTool(
+      tools.find((tool) => tool.name === "request_github_login")!,
+      {},
+    );
+    return "waiting";
+  });
+  await f.send(dmOwner);
+  const card = f.posted.at(-1)!;
+  await tapCard(f, r, card);
+  await r.github.queued()();
+  const done = vi.fn();
+  const vault = {
+    githubDecision: async () => undefined,
+    pendingGitHub: () =>
+      done.mock.calls.length
+        ? []
+        : [
+            {
+              installation: "acme",
+              office: "D-one",
+              peer: "one",
+              thread: null,
+              occurrence: `slack:D-one:${card.ts}`,
+              work,
+              version: "confirmed",
+              done,
+            },
+          ],
+    githubCurrent: () => mode !== "revoked",
+  };
+  r.github.connect(vault);
+  r.github.tick();
+  expect(done).toHaveBeenCalledExactlyOnceWith("accepted");
+  if (mode === "restarted") await host.send();
+  await host.send({ ...dmOwner, channel: "C2", thread: "200.1" });
+  const later = host.posted.at(-1)!;
+  await host.click(later, 0, { installation: "acme", channel: "D-one", owner: "one" });
+  expect(
+    host.handoffs.reporter({
+      installation: "acme",
+      channel: "D-one",
+      owner: "one",
+      occurrence: `slack:D-one:${later.ts}`,
+    }),
+  ).toBeTypeOf("function");
+  if (mode === "restarted") await r.github.reopen(vault);
+  else await r.github.drain();
+  expect(resumed).toEqual(mode === "revoked" ? [] : ["github-resume:confirmed"]);
+  if (mode === "confirmed") expect(JSON.stringify(host.posted.at(-1)?.blocks)).toContain("<#C1>");
+  else expect(host.pull).not.toHaveBeenCalled();
+});
+
+test.each(["schedule", "job"] as const)(
+  "a registered %s never inherits the root's reporter",
+  async (kind) => {
+    const root = mkdtempSync(join(tmpdir(), "handoff-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const r = await privateReceiptFixture(root);
+    const child = await r.registered(kind);
+    const resolve = vi.fn(() => async () => "unreachable");
+    const tools = admittedWorkTools(
+      child.journal,
+      personalToolInvocations(),
+      undefined,
+      undefined,
+      resolve,
+    )(child.actual);
+    expect(tools.map((tool) => tool.name)).toContain("schedule_once");
+    expect(resolve).not.toHaveBeenCalled();
+  },
+);
+
+test("a Start value cannot bind a different message in the same DM", async () => {
+  const f = ledger();
+  await f.send();
+  await f.click({ ...f.card(), ts: "100.1" });
+  expect(f.started).toEqual([]);
+  await f.click();
+  expect(f.started).toHaveLength(1);
+});
+
+test("a refusal after expiry cannot restore a report button", async () => {
+  vi.useFakeTimers();
+  const f = ledger();
+  await f.send();
+  await f.click();
+  await f.report(pr);
+  f.fail.post = refused();
+  const posting = f.click();
+  vi.advanceTimersByTime(24 * 3_600_000);
+  await posting;
+  f.fail.post = undefined;
+  await f.click();
+  expect(f.posted).toHaveLength(2);
 });

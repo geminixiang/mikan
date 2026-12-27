@@ -298,7 +298,17 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     expect(bindings.ownerFor({ channel: "shared" })).toBeUndefined();
     const manager = new DockerContainerManager(
       process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64",
-      { engine: "docker", githubEgress: githubEgressInstallation(bindings.ownerFor) },
+      {
+        engine: "docker",
+        githubEgress: githubEgressInstallation(bindings.ownerFor),
+        execFileImpl: (engine, args) => {
+          if (args[0] === "pull") throw Error("Load the fixture image locally before running");
+          if (args[0] === "run") return run(engine, ["run", "--pull=never", ...args.slice(1)]);
+          if (args[0] === "network" && args[1] === "create")
+            return run(engine, ["network", "create", "--internal", ...args.slice(2)]);
+          return run(engine, args);
+        },
+      },
     );
     let office: string | undefined;
     onTestFinished(async () => {
@@ -332,12 +342,21 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
         if (result.value.exitCode) throw Object.assign(Error(`${cmd} failed`), { stdout, stderr });
         return { stdout, stderr };
       };
+      const commandEnv = async () =>
+        (
+          await guest("sh", [
+            "-ec",
+            "command -v gh; env | grep -E '^(PATH|GIT_CONFIG_[^=]*)=' | sort",
+          ])
+        ).stdout;
       const unboundCalls = (await audit()).calls;
-      expect((await guest("env", [])).stdout).not.toContain("github-egress");
+      const nativeEnv = await commandEnv();
+      expect(nativeEnv).not.toContain("/usr/local/lib/mikan");
       expect((await audit()).calls).toBe(unboundCalls);
       connected = true;
       execution.endRun();
       await execution.resolveForRun(admitted);
+      expect(await commandEnv()).toContain("/usr/local/lib/mikan/gh\n");
       const options = { env, cwd: root };
       const bare = join(root, "acme", user + ".git"),
         writer = "/tmp/writer";
@@ -621,7 +640,23 @@ done`);
         connected = false;
         expect(lease).toBeDefined();
         await lease!.revoke();
-        expect((await guest("env", [])).stdout).not.toContain("github-egress");
+        const afterForget = (await audit()).calls;
+        await expect(commandEnv()).rejects.toThrow("GitHub account changed");
+        execution.endRun();
+        await execution.resolveForRun(admitted);
+        expect(await commandEnv()).toBe(nativeEnv);
+        const nativeGit = await guest("sh", [
+          "-ec",
+          `
+git -C /tmp/writer config user.name 'Native author'
+git -C /tmp/writer config user.email native@example.com
+git -C /tmp/writer config credential.helper '!f() { if test "$1" = get; then echo username=native; echo password=inert-placeholder; fi; }; f'
+printf 'protocol=https\\nhost=github.com\\n\\n' | GIT_TERMINAL_PROMPT=0 git -C /tmp/writer credential fill | grep -x username=native
+git -C /tmp/writer commit -q --allow-empty -m 'native'
+git -C /tmp/writer log -1 --format='%an <%ae>'`,
+        ]);
+        expect(nativeGit.stdout).toBe("username=native\nNative author <native@example.com>\n");
+        expect((await audit()).calls).toBe(afterForget);
       }
       if (user === "alice")
         for (const [cmd, args] of [

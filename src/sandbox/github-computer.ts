@@ -37,6 +37,7 @@ interface GithubComputerGrant {
 export interface GithubComputerOwner {
   gitSupported?: boolean;
   linked(): boolean;
+  generation?(): string | undefined;
   signal: AbortSignal;
   current(): boolean;
   grant(): Promise<GithubComputerGrant | undefined>;
@@ -142,13 +143,10 @@ function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
     return true;
   };
   const watch = (grant: GithubComputerGrant) => {
-    if (grant.signal.aborted || (grantSignal && grant.signal !== grantSignal)) {
-      return false;
-    }
-    if (!grantSignal) {
-      grantSignal = grant.signal;
-      grantSignal.addEventListener("abort", () => fence(expired), { once: true, signal });
-    }
+    if (grantSignal) return grantSignal === grant.signal && !grantSignal.aborted;
+    grantSignal = grant.signal;
+    if (grantSignal.aborted) return false;
+    grantSignal.addEventListener("abort", () => fence(expired), { once: true, signal });
     return true;
   };
   return {
@@ -163,6 +161,7 @@ function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
     get denial() {
       return denial;
     },
+    grantRevoked: () => grantSignal?.aborted === true,
     get hadGrant() {
       return !!grantSignal;
     },
@@ -202,6 +201,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
       close();
       await drain();
     },
+    grantRevoked: lifetime.grantRevoked,
     get needsReattachment() {
       return upstreamSignal.aborted;
     },

@@ -16,7 +16,7 @@ async function withGuestEnv(
 ) {
   const given = isRecord(options) ? options : {};
   if (given.inheritEnv === false) return options;
-  const added = await guestEnv().catch(() => undefined);
+  const added = await guestEnv();
   return added
     ? { ...given, env: { ...added, ...(isRecord(given.env) ? given.env : {}) } }
     : options;
@@ -25,13 +25,8 @@ async function withGuestEnv(
 function readiedEnv(
   env: RemoteExecutionEnv,
   ensureReady: () => Promise<string>,
-  markUsed: () => void,
-  guestEnv?: () => Promise<Record<string, string> | undefined>,
+  { markUsed, guestEnv, lease }: ContainerExecutionEnvOptions,
 ): ExecutionEnv {
-  const before = async () => {
-    await ensureReady();
-    markUsed();
-  };
   const guarded = new Proxy(env, {
     get(target, property, receiver) {
       const value: unknown = Reflect.get(target, property, receiver);
@@ -39,7 +34,13 @@ function readiedEnv(
       if (PATH_ONLY.has(property)) return value.bind(target);
       return async (...args: unknown[]) => {
         try {
-          await before();
+          await ensureReady();
+          lease?.throwIfAborted();
+          markUsed?.();
+          if (property === "exec" && guestEnv) {
+            args[1] = await withGuestEnv(args[1], guestEnv);
+            lease?.throwIfAborted();
+          }
         } catch (error) {
           const message = errorMessage(error);
           if (property === "cleanup") return undefined;
@@ -49,7 +50,6 @@ function readiedEnv(
               : new FileError("unknown", message),
           );
         }
-        if (property === "exec" && guestEnv) args[1] = await withGuestEnv(args[1], guestEnv);
         return Reflect.apply(value, target, args);
       };
     },
@@ -128,15 +128,7 @@ export function createContainerExecutionEnv(options: ContainerExecutionEnvOption
     cwd: options.cwd,
     shellEnv: options.env,
   });
-  return readiedEnv(
-    env,
-    ensureReady,
-    () => {
-      options.lease?.throwIfAborted();
-      options.markUsed?.();
-    },
-    options.guestEnv,
-  );
+  return readiedEnv(env, ensureReady, options);
 }
 
 async function ensureContainerRunning(container: string, engine: string): Promise<string> {
