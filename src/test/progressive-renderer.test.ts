@@ -382,6 +382,31 @@ describe("source preparation", () => {
     expect(last).toContain("PREPARED");
     expect(last).not.toContain("RAW");
   });
+
+  test.each<StreamKind>(["buffered", "native"])(
+    "a %s final answer is written prepared once, so ending the work changes nothing",
+    async (kind) => {
+      const { responder, calls } = makeRenderer(kind, undefined, {
+        prepareSource: (text) => text.replace("RAW", "PREPARED"),
+      });
+
+      await responder.replaceResponse("is RAW");
+      await responder.replaceResponse("is RAW", { final: true });
+      await responder.setWorking(false);
+
+      expect(calls).toEqual(
+        kind === "buffered"
+          ? [
+              { operation: "post", id: "message-1", text: "is PREPARED ..." },
+              { operation: "update", id: "message-1", text: "is PREPARED" },
+            ]
+          : [
+              { operation: "start", id: "stream-1", text: "is PREPARED" },
+              { operation: "stop", id: "stream-1" },
+            ],
+      );
+    },
+  );
 });
 
 describe("overflow messages", () => {

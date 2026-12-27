@@ -614,11 +614,11 @@ export class SlackMessagingBot implements MessagingBot {
     threadTs?: string,
     recipientUserId?: string,
   ): Promise<string> {
-    const [head, ...tail] = chunkStreamText(text);
-    const ts = await slackRetry(async () => {
+    if (text.length > MAX_STREAM_TEXT_CHARS) throw Error("Text exceeds one Slack stream");
+    return slackRetry(async () => {
       const result = await this.webClient.apiCall("chat.startStream", {
         channel,
-        markdown_text: this.resolveMentions(head ?? ""),
+        markdown_text: this.resolveMentions(text),
         thread_ts: threadTs || undefined,
         recipient_team_id: this.teamId || undefined,
         recipient_user_id: recipientUserId || undefined,
@@ -638,8 +638,6 @@ export class SlackMessagingBot implements MessagingBot {
       this.#replyHistory.posted(channel, streamTs, threadTs);
       return streamTs;
     });
-    for (const part of tail) await this.appendStreamChunk(channel, ts, part);
-    return ts;
   }
 
   async appendMessageStream(channel: string, ts: string, text: string): Promise<void> {

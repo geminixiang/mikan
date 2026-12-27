@@ -266,8 +266,8 @@ function formatProvisionalSlackText(text: string, working: boolean): string {
 
 function prepareSlackSource(text: string, working: boolean): string {
   text = normalizeSlackCurrencyBold(text);
-  const limit = working ? MAX_MAIN_LENGTH - WORKING_INDICATOR.length : MAX_MAIN_LENGTH;
-  if (text.length <= limit) return text;
+  const limit = MAX_MAIN_LENGTH - WORKING_INDICATOR.length;
+  if (!working || text.length <= limit) return text;
   return `${text.slice(0, codePointEnd(text, limit - TRUNCATION_NOTE_INCREMENTAL.length))}${TRUNCATION_NOTE_INCREMENTAL}`;
 }
 

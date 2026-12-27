@@ -275,14 +275,10 @@ async function closePreviewStream(
     )
     .get(id);
   if (!row || row.phase === "closed") return;
-  if (
-    !stream ||
-    native?.retired?.() ||
-    !db
-      .prepare("UPDATE private_streams SET phase='closing' WHERE work=? AND phase='open'")
-      .run(row.work!).changes
-  )
-    throw Error("Unconfirmed stream close");
+  if (!stream || native?.retired?.()) throw Error("Unconfirmed stream close");
+  db.prepare("UPDATE private_streams SET phase='closing' WHERE work=? AND phase='open'").run(
+    row.work!,
+  );
   await stream.stop(preview);
   if (!closed())
     db.prepare("UPDATE private_streams SET phase='closed' WHERE work=?").run(row.work!);

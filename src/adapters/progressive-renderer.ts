@@ -128,10 +128,9 @@ class ProgressiveRenderer {
 
   private async stopNativeStream(): Promise<void> {
     if (!this.state.streamActive || this.state.responseId === null || !this.platform.stream) return;
-    const streamId = this.state.responseId;
+    await this.platform.stream.stop(this.state.responseId);
     this.state.streamActive = false;
     this.state.streamedSource = "";
-    await this.platform.stream.stop(streamId);
   }
 
   private async renderRaw(
@@ -161,25 +160,20 @@ class ProgressiveRenderer {
   private async renderFinal(text: string, options?: ReplaceResponseOptions): Promise<string> {
     const stream = this.platform.stream;
     if (stream && this.state.streamActive && this.state.responseId !== null) {
-      const streamId = this.state.responseId;
-      const extendsStream = text.startsWith(this.state.streamedSource);
-      this.state.streamActive = false;
+      const extendsStream =
+        !this.state.streamUnavailable && text.startsWith(this.state.streamedSource);
       try {
-        if (extendsStream) {
-          const delta = text.slice(this.state.streamedSource.length);
-          if (delta) await stream.append(streamId, delta);
-        }
-        await stream.stop(streamId);
+        const delta = extendsStream ? text.slice(this.state.streamedSource.length) : "";
+        if (delta) await stream.append(this.state.responseId, delta);
+        await this.stopNativeStream();
       } catch (err) {
         this.state.streamUnavailable = true;
         log.logWarning(
           "Native response streaming unavailable; falling back to message updates",
           errorMessage(err),
         );
-        await stream.stop(streamId).catch(() => undefined);
+        await this.stopNativeStream().catch(() => undefined);
         return this.renderRaw(text, "replace", options);
-      } finally {
-        this.state.streamedSource = "";
       }
       const alreadyComplete =
         extendsStream && !this.showsSuggestions() && !this.platform.needsCanonicalRender?.(text);
@@ -266,8 +260,10 @@ class ProgressiveRenderer {
     this.stopTyping();
     this.cancelFlush();
     this.state.working = false;
-    this.state.source = await this.renderFinal(this.state.source, options);
-    this.state.shown = this.state.source;
+    const { display } = this.view();
+    const written = await this.renderFinal(display, options);
+    if (written !== display) this.state.source = written;
+    this.state.shown = written;
     this.state.lastWriteAt = this.now();
     if (this.state.responseId !== null) {
       this.platform.logBotResponse?.(this.state.source, this.state.responseId);
@@ -295,11 +291,15 @@ class ProgressiveRenderer {
     this.state.flushTimer = null;
   }
 
-  private async renderView(options?: ReplaceResponseOptions): Promise<void> {
-    if (this.state.working && !this.state.source.trim()) return;
+  private view(): { prepared: string; display: string } {
     const prepared =
       this.platform.prepareSource?.(this.state.source, this.state.working) ?? this.state.source;
-    const display = this.provisional(prepared, this.state.working);
+    return { prepared, display: this.provisional(prepared, this.state.working) };
+  }
+
+  private async renderView(options?: ReplaceResponseOptions): Promise<void> {
+    if (this.state.working && !this.state.source.trim()) return;
+    const { prepared, display } = this.view();
     if (display === this.state.shown) return;
     try {
       await this.writeView(prepared, display, options);

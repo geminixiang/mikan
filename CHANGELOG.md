@@ -19,6 +19,12 @@ change in a minor release.
 
 - A recurring reminder no longer queues one run for every tick while its chat platform is not connected. One run waits and starts when the platform connects.
 
+- A Slack DM reply no longer stays unfinished after Slack leaves a stream stop unconfirmed. On the next retry or restart Mikan asks Slack again and edits the same message once Slack confirms that the stream stopped or had already ended; it posts no second copy.
+
+- A Slack thread reply keeps its final answer when Slack does not confirm that the stream stopped: Mikan asks again before the next update instead of treating the stream as closed. A first text too long for one stream is posted as one message instead of a stream beside a second copy.
+
+- A final answer is written once in the form the platform shows. Slack no longer rewrites a reply with bold currency after CJK text a second time or replaces the first part of a split long answer with a truncated copy, and Discord no longer shows a table as raw Markdown before laying it out.
+
 ## [2.0.0-beta.6]
 
 Prerelease for testing only. Do not deploy to production.

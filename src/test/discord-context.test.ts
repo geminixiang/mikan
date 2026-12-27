@@ -4,6 +4,7 @@ import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type { DiscordEvent, DiscordResponseBot } from "../adapters/discord/types.js";
 import { createDiscordResponder } from "../adapters/discord/context.js";
 import { DISCORD_V2_TEXT_LIMIT } from "../adapters/discord/components.js";
+import { formatDiscordMarkdown } from "../adapters/discord/format.js";
 import { createOfficeAddress } from "../office/index.js";
 
 type FakeDiscordBot = DiscordResponseBot &
@@ -473,6 +474,21 @@ describe("streaming lifecycle", () => {
     );
     expect(bot.updateMessageRaw).toHaveBeenLastCalledWith("CH001", "MSG002", "hello final");
   });
+});
+
+test("a final table is written once, already laid out for Discord", async () => {
+  const bot = makeDiscordMessagingBot();
+  const responder = createDiscordResponder(makeEvent({ thread_ts: undefined }), bot, undefined);
+  const table = "| A | B |\n| - | - |\n| 1 | 2 |";
+
+  await responder.replaceResponse(table);
+  await responder.replaceResponse(table, { final: true });
+  await responder.setWorking(false);
+
+  expect(formatDiscordMarkdown(table)).not.toBe(table);
+  expect(vi.mocked(bot.updateMessageRaw).mock.calls).toEqual([
+    ["CH001", "MSG002", formatDiscordMarkdown(table)],
+  ]);
 });
 
 describe("platform info", () => {

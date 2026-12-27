@@ -123,7 +123,8 @@ test.each([
             stop: async (id) => {
               if (!installed) throw Error("sender stopped before submission");
               stopped.push(id);
-              if (mode === "lost settlement close") throw Error("response lost after submission");
+              if (mode === "lost settlement close" && stopped.length === 1)
+                throw Error("response lost after submission");
             },
           })
         : mode === "expired stream"
@@ -444,10 +445,8 @@ test.each([
       const next = await boot(true);
       await next.ready;
       expect(sent).toEqual(stream ? [] : [{ channel: "D", thread_ts: "1", text: "result" }]);
-      expect(stopped).toEqual(stream ? ["confirmed"] : []);
-      expect(edits).toEqual(
-        stream && !lost ? [{ channel: "D", ts: "confirmed", text: "result" }] : [],
-      );
+      expect(stopped).toEqual(stream ? Array(lost ? 2 : 1).fill("confirmed") : []);
+      expect(edits).toEqual(stream ? [{ channel: "D", ts: "confirmed", text: "result" }] : []);
       next.journal.close();
     }
   }

@@ -924,6 +924,62 @@ describe("streaming lifecycle", () => {
     );
   });
 
+  test("CJK bold currency is written once whether the reply streams or not", async () => {
+    const source = "價格**$5**";
+    const shown = "價格 **$5**";
+    const streamed = makeSlackMessagingBot({
+      startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
+    });
+    const buffered = makeSlackMessagingBot({ tryReserveStreamStart: vi.fn(() => false) });
+
+    for (const bot of [streamed, buffered]) {
+      const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot, {
+        replyMode: "thread",
+      });
+      await responder.setWorking(true);
+      await responder.replaceResponse(source);
+      await responder.replaceResponse(source, { final: true });
+      await responder.setWorking(false);
+    }
+
+    expect(vi.mocked(streamed.startMessageStream).mock.calls).toEqual([
+      ["C001", shown, "1000.0001", "U001"],
+    ]);
+    expect(streamed.appendMessageStream).not.toHaveBeenCalled();
+    expect(vi.mocked(streamed.stopMessageStream).mock.calls).toEqual([["C001", "STREAM1"]]);
+    expect(streamed.updateMessage).not.toHaveBeenCalled();
+    expect(vi.mocked(buffered.updateMessage).mock.calls).toEqual([["C001", "T002", shown]]);
+  });
+
+  test.each([
+    ["streamed", true],
+    ["buffered", false],
+  ])(
+    "a %s final answer longer than one message keeps its parts after the work ends",
+    async (_, native) => {
+      const bot = makeSlackMessagingBot({
+        startMessageStream: vi.fn().mockResolvedValue("T002"),
+        tryReserveStreamStart: vi.fn(() => native),
+      });
+      const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot, {
+        replyMode: "thread",
+      });
+      const source = `${"x".repeat(35900)}\n${"y".repeat(200)}END`;
+
+      await responder.replaceResponse(source.slice(0, 100));
+      await responder.replaceResponse(source, { final: true });
+      await responder.setWorking(false);
+
+      const updates = vi.mocked(bot.updateMessage).mock.calls;
+      const [head = "", marker] = updates[0]?.[2].split("\n_(continued 1)_") ?? [];
+      const continuation = vi.mocked(bot.postInThread).mock.calls.at(-1);
+      expect(updates).toHaveLength(1);
+      expect(marker).toBe("");
+      expect(continuation?.slice(0, 2)).toEqual(["C001", "T002"]);
+      expect(`${head}${continuation?.[2]}`).toBe(source);
+    },
+  );
+
   test("a native stream append conflict stops the stream and updates the same message", async () => {
     vi.useFakeTimers();
     const bot = makeSlackMessagingBot({
