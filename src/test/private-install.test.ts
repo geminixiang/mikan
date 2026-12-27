@@ -504,11 +504,10 @@ test("the relay socket directory never outlives an install, even when it cannot 
   const f = fixture(installed);
   const sockets = join(f.root, "sockets");
   mkdirSync(sockets);
-  const previous = process.env.TMPDIR;
   onTestFinished(() => {
-    process.env.TMPDIR = previous;
+    vi.unstubAllEnvs();
   });
-  process.env.TMPDIR = sockets;
+  vi.stubEnv("TMPDIR", sockets);
   await f.run();
   expect(readdirSync(sockets)).toEqual([]);
   f.failStart();
@@ -518,7 +517,7 @@ test("the relay socket directory never outlives an install, even when it cannot 
   } as const;
   await f.run(uv);
   expect(readdirSync(sockets)).toEqual([]);
-  process.env.TMPDIR = join(f.root, "missing");
+  vi.stubEnv("TMPDIR", join(f.root, "missing"));
   await f.run(uv);
   expect(f.reports.slice(1)).toEqual([
     "Nothing was installed in apps/web: the installer could not start. I did not retry.",
