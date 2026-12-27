@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Removed
+
+- The sandbox image no longer redirects `git push` for GitHub to a helper that only printed `Git push isn't enabled here.` It was a message, not a security control, and it also blocked people who signed in to GitHub themselves. Without a sign-in, git now shows its own error. Pushing from a DM with a linked account is unchanged.
+
 ## [2.0.0-beta.10]
 
 Prerelease for testing only. Do not deploy to production.
