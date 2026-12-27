@@ -343,7 +343,11 @@ describe("sandbox environment description", () => {
     expect(prompt).toContain(
       "this channel's computer is shared by all its members, so it cannot use their personal GitHub access",
     );
-    expect(prompt).toContain("one sentence they can paste into their direct messages with mikan");
+    expect(prompt).toContain("When `continue_in_dm` is available, call it once");
+    expect(prompt).not.toContain("paste into their direct messages");
+    expect(prompt).toContain("Do not propose signing in on this shared computer");
+    expect(prompt).toContain("leave the decision to them");
+    expect(prompt).not.toContain("Never use a personal account in a channel");
     expect(prompt).toContain("Say only what you actually tried");
     expect(prompt).not.toContain("slack://");
   });

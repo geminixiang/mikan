@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- In a Slack channel, a request that needs your own GitHub account now arrives as a card in your direct messages with the request, its source and the repository. Press Start to run it there as yourself; when a pull request is open you can post its title and link back to the channel with one button. The channel no longer gives you a sentence to paste. See [ADR 0055](docs/adr/0055-channel-work-continues-in-dm.md).
+
 ### Changed
 
 - In a DM with a linked GitHub account, `git` and `gh` now say what GitHub answered instead of `502 GitHub request failed` ([ADR 0054](docs/adr/0054-channels-read-your-dm-writes.md)). A 403 says GitHub refused the request and why that can happen. A 404 says it was not found or the linked account cannot access it. GitHub being unavailable or rate limiting before anything was written is a 503 that says to try again later. None of them asks you to sign in again. A write that was already sent still says to check GitHub before retrying, and a 401 still asks you to reconnect. An installation without Git transport now says that instead of `Git push isn't enabled here.`

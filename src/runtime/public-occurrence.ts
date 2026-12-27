@@ -59,6 +59,7 @@ interface PublicOffice {
   jobs?: ConversationRuntimeOptions["publicJobs"];
   teamGitHub?: ConversationRuntimeOptions["teamGitHub"];
   teamMetabase?: ConversationRuntimeOptions["teamMetabase"];
+  continueInDm?: ConversationRuntimeOptions["continueInDm"];
   connect: ConnectPublicOffice;
 }
 interface PublicDelivery {
@@ -90,6 +91,7 @@ interface PublicAdmission {
   job?: Message["publicJob"];
   teamGitHub?: Message["teamGitHub"];
   teamMetabase?: Message["teamMetabase"];
+  continueInDm?: Message["continueInDm"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
 interface SettingsOccurrence {
@@ -231,6 +233,9 @@ function liveTeamTurn(
     installation: facts.installation,
     channel: facts.conversation,
     actor: facts.actor,
+    text: facts.text,
+    thread: facts.thread,
+    occurrence: facts.occurrence,
     requestId,
     current,
     session: () => SessionStore.engineRegistration(scope.sessionStorage(), sessionKey),
@@ -316,6 +321,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
         job: jobs,
         teamGitHub: team && officeAccess.teamGitHub?.(team),
         teamMetabase: team && officeAccess.teamMetabase?.live(team),
+        continueInDm: team && officeAccess.continueInDm?.(team),
         viewer: admittedViewer(facts, address, sessionKey),
       });
       try {

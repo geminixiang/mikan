@@ -2,6 +2,7 @@ import { SandboxBridges } from "./bridges.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { openGithubComputer } from "./github-computer.js";
 import { githubGuestAccount, githubGuestEnv, githubGuestInstall } from "./github-guest.js";
+import { isRecord } from "../unknown-values.js";
 import type { ProvisionOptions, GithubEgressInstallation } from "./types.js";
 type GithubComputerOwner = NonNullable<ReturnType<GithubEgressInstallation["ownerFor"]>>;
 interface Registration {
@@ -10,6 +11,17 @@ interface Registration {
   computer: ReturnType<typeof openGithubComputer>;
   path: string;
   account?: Promise<ReturnType<typeof githubGuestAccount>>;
+}
+export function githubPullTitle(status: number, body: Buffer, repository: string) {
+  try {
+    const pull: unknown = JSON.parse(body.toString());
+    if (status !== 200 || !isRecord(pull) || !isRecord(pull.base) || !isRecord(pull.base.repo))
+      return undefined;
+    const named = String(pull.base.repo.full_name).toLowerCase() === repository.toLowerCase();
+    return named && typeof pull.title === "string" ? pull.title : undefined;
+  } catch {
+    return undefined;
+  }
 }
 export const engineEgressFormat =
   "{{.Id}}\t{{.State.Running}}\t{{.State.StartedAt}}\t{{range $name,$net := .NetworkSettings.Networks}}{{$name}}={{$net.NetworkID}}/{{$net.EndpointID}};{{end}}";
@@ -53,19 +65,29 @@ export class GithubComputerProvisioning {
     await this.retire(key);
     if (owner) await this.attach(key, id, owner);
   }
-  async guestEnv(key: string) {
+  private linked(key: string) {
     const entry = this.registrations.get(key);
     if (!entry || entry.computer.signal.aborted || !entry.owner.linked()) return undefined;
-    entry.account ??= entry.computer
-      .dispatch({
+    const read = (path: string) =>
+      entry.computer.dispatch({
         connect: "api.github.com:443",
         sni: "api.github.com",
         authority: "api.github.com",
         method: "GET",
-        path: "/user",
+        path,
         body: Buffer.alloc(0),
-      })
-      .then((reply) => githubGuestAccount(reply.status, reply.body));
+      });
+    return { entry, read };
+  }
+  async pullTitle(key: string, repository: string, number: string) {
+    const reply = await this.linked(key)?.read(`/repos/${repository}/pulls/${number}`);
+    return reply && githubPullTitle(reply.status, reply.body, repository);
+  }
+  async guestEnv(key: string) {
+    const linked = this.linked(key);
+    if (!linked) return undefined;
+    const { entry, read } = linked;
+    entry.account ??= read("/user").then((reply) => githubGuestAccount(reply.status, reply.body));
     const account = await entry.account.catch(() => undefined);
     if (!account) entry.account = undefined;
     return githubGuestEnv(entry.path, account);

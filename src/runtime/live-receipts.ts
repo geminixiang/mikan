@@ -128,6 +128,8 @@ const privateToolDescriptions: Partial<Record<string, string>> = {
     "For overlapping runs, verify which report belongs to each result; never infer it from completion order alone.",
   ].join(" "),
   stop_job: "Request a stop for this DM job. Acceptance does not confirm exit.",
+  report_to_channel:
+    "After opening the pull request for work that came from a channel, give its URL. The host confirms it with GitHub and offers the owner a button to post the title and link to that channel. Never post it yourself.",
 };
 
 async function registerOnce(
@@ -141,16 +143,18 @@ async function registerOnce(
   if (!run.acknowledge(task, digest)) throw new Error("Registration outcome unknown");
   return result;
 }
+type ReportPull = (pullRequest: string) => Promise<string>;
 interface WorkToolOptions {
   openJobs?: OpenJobs;
   requestLogin?: RequestGitHubLogin;
+  report?: ReportPull;
 }
 function registeredWorkTools(
   run: ReceiptRun,
   work: Work,
   engine: PersonalInvocation,
   handles: Map<string, RunningJob>,
-  { openJobs, requestLogin }: WorkToolOptions,
+  { openJobs, requestLogin, report }: WorkToolOptions,
 ): ToolRegistration[] {
   async function currentWork() {
     return (await verifyWorkInvocation(engine, run))?.() ? run : undefined;
@@ -201,6 +205,8 @@ function registeredWorkTools(
     }),
   ];
   if (requestLogin) tools.push(tool("request_github_login", [], () => requestLogin(run)));
+  if (report)
+    tools.push(tool("report_to_channel", ["pull_request"], (args) => report(args.pull_request!)));
   if (openJobs)
     tools.push(
       tool("start_job", ["command"], async ({ command }) => {
@@ -355,6 +361,7 @@ export function admittedWorkTools(
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
   requestLogin?: RequestGitHubLogin,
+  report?: (run: ReceiptRun) => ReportPull | undefined,
 ) {
   const handles = new Map<string, RunningJob>();
   return (run: ReceiptRun) => {
@@ -365,6 +372,7 @@ export function admittedWorkTools(
       registeredWorkTools(run, admission.work, engine, handles, {
         openJobs,
         requestLogin: admission.offerGitHubLogin ? requestLogin : undefined,
+        report: report?.(run),
       }),
     );
   };

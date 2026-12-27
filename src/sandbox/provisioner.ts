@@ -268,6 +268,10 @@ export class DockerContainerManager {
     }
   }
 
+  githubPullTitle(containerKey: string, repository: string, number: string) {
+    return this.github?.pullTitle(containerKey, repository, number) ?? Promise.resolve(undefined);
+  }
+
   githubEnv(containerKey: string): Promise<Record<string, string> | undefined> {
     return this.github?.guestEnv(containerKey) ?? Promise.resolve(undefined);
   }

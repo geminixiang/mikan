@@ -135,6 +135,7 @@ import type { PlatformName } from "./office/types.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
 import { teamGitHubTool } from "./runtime/team-github.js";
+import { continueInDmTool } from "./runtime/dm-handoff.js";
 import { teamMetabaseTools } from "./runtime/team-metabase.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
@@ -718,6 +719,10 @@ const localWorkTools = admittedWorkTools(
   async (work) =>
     personalVault?.requestGitHubLogin(work) ??
     "Personal accounts are unavailable. Ask the operator to check OpenConnector before using /pi-login github.",
+  (run) =>
+    run.platform === "slack"
+      ? slackMessagingBot?.handoffs?.reporter(run.conversationId, run.userId)
+      : undefined,
 );
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
 const installs = privateInstalls({
@@ -877,6 +882,13 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
       },
     }),
     teamMetabase,
+    continueInDm: continueInDmTool({
+      engine: personalToolInvocations(),
+      available: () => !!personalVault,
+      verify: async (team, channel, user) =>
+        slackMessagingBot?.verifyTeamChannel(team, channel, user) ?? false,
+      send: async (request) => (await slackMessagingBot?.handoffs?.send(request)) ?? "failed",
+    }),
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),
@@ -1010,6 +1022,14 @@ if (hasSlack) {
     },
     connectPublic,
     installHost: installs,
+    handoff: {
+      pull: (dm, repository, number) =>
+        provisioner.githubPullTitle(
+          workspace.office(createOfficeAddress("slack", dm)).key,
+          repository,
+          number,
+        ),
+    },
     installIntake: (lookup) =>
       installations.installSlackIntake(
         lookup,

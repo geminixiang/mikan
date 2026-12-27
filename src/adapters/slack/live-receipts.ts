@@ -28,8 +28,10 @@ interface PersonalSlashRouting {
 import type { renderSlackBlocks } from "./blocks.js";
 
 import { installAction, installConfirmation } from "./install-confirmation.js";
+import { handoffActions, type DmHandoffs } from "./dm-handoff.js";
 import type { InstallHost } from "./types.js";
 interface SlackReceiptTransport {
+  handoffs?: DmHandoffs;
   installHost?: InstallHost;
   stream?: (channel: string, thread: string, peer: string, installation: string) => PrivateStream;
   messagingInfo?: () => NativeDisplay;
@@ -423,7 +425,7 @@ function slackButtonSender(
     return { channel: sent.channel, message: sent.ts };
   };
 }
-interface ActionListenerOptions {
+interface ActionListenerOptions extends Pick<SlackReceiptTransport, "handoffs" | "current"> {
   approvals?: ReturnType<typeof installConfirmation>;
   web: SlackReceiptTransport["web"];
   installation: string;
@@ -439,8 +441,37 @@ function personalAction(a: unknown) {
       a.action_id === cancelAction)
   );
 }
+type Route = Parameters<DmHandoffs["click"]>[0] & Record<"action" | "value", string>;
+type Tap = Route & { thread: string | null };
+function hostedTap(options: ActionListenerOptions, tap: Tap, card: Record<string, unknown>) {
+  const { web, capture } = options;
+  const { installation, channel, owner, action, value } = tap;
+  const message = String(card.ts);
+  if (action === installAction) return void options.approvals?.confirm(tap, card, value);
+  return options.handoffs?.click(tap, message, action, value, (text) =>
+    capture(
+      {
+        office: { platform: "slack", conversationId: channel },
+        installation,
+        user: owner,
+        peer: owner,
+        kind: "direct",
+        occurrence: `slack:${channel}:${message}`,
+        origin: "own_message",
+      },
+      {
+        text,
+        thread: null,
+        materialize: async () => [],
+        offerGitHubLogin: githubLoginSender(options, channel, null, owner),
+        replyWithButton: slackButtonSender(web, channel, null),
+        reply: slackReply(web, channel, null, () => options.current?.(installation)),
+      },
+    ),
+  );
+}
 function ownerActionListener(options: ActionListenerOptions) {
-  const { web, installation, ordinary, capture, approvals } = options;
+  const { web, installation, ordinary, capture } = options;
   return async (args: SlackSocketEventArgs) => {
     const body = args.body;
     if (!isRecord(body) || !Array.isArray(body.actions)) return ordinary(args);
@@ -488,9 +519,9 @@ function ownerActionListener(options: ActionListenerOptions) {
         !channel.startsWith("D"))
     )
       return;
-    const install = a.action_id === installAction;
+    const hosted = a.action_id === installAction || handoffActions.includes(a.action_id);
     const button =
-      github || install
+      github || hosted
         ? { actionId: a.action_id, value: a.value }
         : nativeOwnerButton(`${a.action_id}:${a.value}`);
     if (
@@ -507,10 +538,8 @@ function ownerActionListener(options: ActionListenerOptions) {
       return;
     const peer = await verifiedPeer({ web, installation, channel });
     if (!peer || peer !== body.user.id) return;
-    if (install) {
-      approvals?.confirm({ installation, channel, thread, owner: peer }, body.message, a.value);
-      return;
-    }
+    const tap = { installation, channel, owner: peer, thread, action: a.action_id, value: a.value };
+    if (hosted) return hostedTap(options, tap, body.message);
     await capture(
       {
         office: { platform: "slack", conversationId: channel },
@@ -822,6 +851,7 @@ export async function listenSlackReceipts({
   web,
   installIntake,
   installHost,
+  handoffs,
   slash,
   download,
   current,
@@ -875,6 +905,8 @@ export async function listenSlackReceipts({
           web,
           installation,
           approvals,
+          handoffs,
+          current,
           ordinary: ordinaryAction,
           capture,
         });

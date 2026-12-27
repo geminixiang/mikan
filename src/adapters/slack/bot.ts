@@ -31,6 +31,7 @@ import { evaluateWithJev, JevNotConfiguredError } from "../../harness/jev.js";
 import type { EventScheduler } from "../../events/scheduler.js";
 import * as log from "../../log.js";
 import { SlackSocketAgent } from "./socket-agent.js";
+import { DmHandoffs } from "./dm-handoff.js";
 import type {
   SlackBlockAction,
   SlackBlockActionBody,
@@ -266,6 +267,7 @@ export class SlackMessagingBot implements MessagingBot {
   readonly #connectLive: SlackMessagingBotOptions["connectLive"];
   readonly #installIntake: SlackMessagingBotOptions["installIntake"];
   readonly #installHost: SlackMessagingBotOptions["installHost"];
+  readonly handoffs: DmHandoffs | undefined;
   private botToken: string;
   private botUserId: string | null = null;
   private botId: string | null = null;
@@ -351,6 +353,14 @@ export class SlackMessagingBot implements MessagingBot {
       rejectRateLimitedCalls: true,
       fetch: config.fetch,
     });
+    this.handoffs =
+      config.handoff &&
+      new DmHandoffs({
+        ...config.handoff,
+        web: this.statusClient,
+        name: (user) => this.getUser(user)?.userName ?? user,
+        verify: this.verifyTeamChannel.bind(this),
+      });
     this.singleAttemptClient = config.webApi
       ? undefined
       : new WebClient(config.botToken, {
@@ -1132,6 +1142,7 @@ export class SlackMessagingBot implements MessagingBot {
           ordinaryChannel: (payload, peer) => this.#handleMessageEvent(payload, false, peer),
           installIntake: this.#installIntake,
           installHost: this.#installHost,
+          handoffs: this.handoffs,
           download: this.downloadSlackFile.bind(this),
           current: (installation) => !this.stopped && this.teamId === installation,
         }),

@@ -389,8 +389,9 @@ function bindSubmissionTools(registrations: readonly ToolRegistration[], current
   );
 }
 
-function admittedTools({ publicJob, teamGitHub, teamMetabase = [] }: ConversationMessage) {
-  return [publicJob, teamGitHub, ...teamMetabase].filter((tool) => tool !== undefined);
+function admittedTools(m: ConversationMessage) {
+  const tools = [m.publicJob, m.teamGitHub, m.continueInDm, ...(m.teamMetabase ?? [])];
+  return tools.filter((tool) => tool !== undefined);
 }
 function historyWriter(store: SessionStore) {
   return Object.freeze({

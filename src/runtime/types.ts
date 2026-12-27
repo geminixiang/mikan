@@ -25,6 +25,7 @@ import type { AdminCommandReply } from "./admin-command-reply.js";
 export type PrivateReply = string | AdminCommandReply | undefined;
 import type { teamGitHubTool } from "./team-github.js";
 import type { teamMetabaseTools } from "./team-metabase.js";
+import type { continueInDmTool } from "./dm-handoff.js";
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -351,6 +352,7 @@ export interface ConversationRuntimeOptions extends Omit<
   };
   teamGitHub?: ReturnType<typeof teamGitHubTool>;
   teamMetabase?: Pick<ReturnType<typeof teamMetabaseTools>, "live">;
+  continueInDm?: ReturnType<typeof continueInDmTool>;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: Journal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
@@ -431,6 +433,7 @@ export interface ConversationMessage {
   publicJob?: ToolRegistration;
   teamGitHub?: ToolRegistration;
   teamMetabase?: readonly ToolRegistration[];
+  continueInDm?: ToolRegistration;
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;
   id: string;

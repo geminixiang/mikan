@@ -15,6 +15,7 @@ import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
 import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../../office/types.js";
 import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
+import type { DmHandoffs } from "./dm-handoff.js";
 
 export interface SlackWebApi {
   auth: Pick<WebClient["auth"], "test">;
@@ -70,6 +71,7 @@ interface LiveIntakeMessage {
 }
 import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
+  handoff?: Pick<ConstructorParameters<typeof DmHandoffs>[0], "pull">;
   installHost?: InstallHost;
   channelStreams?: {
     opened(team: string, bot: string, channel: string, ts: string): void;
