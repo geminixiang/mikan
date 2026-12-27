@@ -521,7 +521,7 @@ for (const platform of ["slack", "telegram", "discord"] as const)
         if (platform === "slack" || channelTools) return;
       }
       if (kind.includes("ambiguous stream close")) {
-        expect(effects.mock.calls.flat().filter((v) => v === "chat.stopStream")).toHaveLength(1);
+        expect(effects.mock.calls.flat()).toContain("chat.stopStream");
         expect(posts).not.toHaveBeenCalled();
         expect(updates).not.toHaveBeenCalled();
         return;

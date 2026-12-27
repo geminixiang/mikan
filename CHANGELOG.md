@@ -11,6 +11,12 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.7]
+
+Prerelease for testing only. Do not deploy to production.
+
+From beta.6, back up state and workspace together, stop the daemon and install this version. From beta.5, follow the cutover steps under beta.6 first.
+
 ### Fixed
 
 - Parallel `git clone` and large fetches in a personal DM no longer end early with `expected 'packfile'` when Node collects memory while a reply is starting.
@@ -24,6 +30,14 @@ change in a minor release.
 - A Slack thread reply keeps its final answer when Slack does not confirm that the stream stopped: Mikan asks again before the next update instead of treating the stream as closed. A first text too long for one stream is posted as one message instead of a stream beside a second copy.
 
 - A final answer is written once in the form the platform shows. Slack no longer rewrites a reply with bold currency after CJK text a second time or replaces the first part of a split long answer with a truncated copy, and Discord no longer shows a table as raw Markdown before laying it out.
+
+### Known limitations
+
+- Personal `git` and `gh` need an OpenConnector fork, tested at [`7b5a2b11`](https://github.com/geminixiang/open-connector/commit/7b5a2b11d42fc9cab9766a8643e20a0c2853465a); stock OpenConnector does not provide Git over HTTPS.
+- Schedules run in the conversation's main session, so frequent schedules add to its context and token use. Version 1.8 ran each one separately.
+- MCP servers with credentials in `settings.json`, such as an API key header, stay disconnected. Schedules and channels that depend on them stop getting that data.
+- Installing private Artifact Registry packages in a conversation is not available.
+- Slack stream expiry and unconfirmed stops are tested against a simulated Slack only (#157). Live Discord, live Telegram and two linked GitHub owners are untested.
 
 ## [2.0.0-beta.6]
 
