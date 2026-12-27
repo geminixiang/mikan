@@ -1887,6 +1887,53 @@ describe("Slack team isolation", () => {
     }
     expect(await verify()).toBe(true);
   });
+
+  test("a schedule's channel check needs the same internal unshared channel and no person", async () => {
+    const { bot, web } = await startSlackHarness({ handler: makeHandler(), workspace });
+    cleanup(() => bot.stop());
+    const channel = {
+      id: "C101",
+      context_team_id: TEAM_ID,
+      is_channel: true,
+      is_member: true,
+      is_archived: false,
+      is_shared: false,
+      is_ext_shared: false,
+      is_org_shared: false,
+      is_pending_ext_shared: false,
+    };
+    const verify = () => bot.verifyInternalChannel(TEAM_ID, "C101");
+    vi.mocked(web.conversations.info).mockResolvedValue({ ok: true, channel });
+    vi.mocked(web.users.info!).mockClear();
+    expect(await verify()).toBe(true);
+    expect(await bot.verifyInternalChannel("T999", "C101")).toBe(false);
+    for (const change of [
+      { id: "C102" },
+      { is_member: false },
+      { context_team_id: "other" },
+      { is_ext_shared: true },
+      { is_shared: true },
+      { is_pending_ext_shared: true },
+      { is_org_shared: true },
+      { is_archived: true },
+      { is_mpim: true },
+      { is_im: true },
+      { is_channel: false },
+      { is_shared: undefined },
+    ]) {
+      vi.mocked(web.conversations.info).mockResolvedValueOnce({
+        ok: true,
+        channel: { ...channel, ...change },
+      });
+      expect(await verify()).toBe(false);
+    }
+    vi.mocked(web.conversations.info).mockResolvedValueOnce({ ok: false, channel });
+    expect(await verify()).toBe(false);
+    expect(await verify()).toBe(true);
+    expect(web.users.info).not.toHaveBeenCalled();
+    await bot.stop();
+    expect(await verify()).toBe(false);
+  });
   async function startTeam(handler: MessagingEventHandler) {
     const people = ["U101", "U102", "U103", "U104"];
     const rooms = [

@@ -129,6 +129,7 @@ workspace の `skills/` と conversation 自身の `skills/` にある skill は
 | `mikan office list`                            | 各 office key とそのプラットフォーム・conversation id を一覧表示                   |
 | `mikan office storage`                         | 登録済みの会話を履歴ファイルのバイト数が多い順に表示                               |
 | `mikan office sessions [office-key]`           | 指定した会話または全登録会話のセッションと分岐を表示                               |
+| `mikan office schedules [office-key]`          | 定期スケジュールと、運用者が承認する定義ハッシュを表示                             |
 
 ローカルの所有者が実行します。ホスト上の `log.jsonl`、`sessions.db` と付随ファイル（`-wal`、`-shm`、`-journal`）の合計を表示します。SQLite やチャット本文は読みません。`-` はファイルなし、`0` はゼロバイト、`?` は確認不能です。確認不能な会話は合計から除外し、終了コードは 1 になります。ファイル長はディスク使用量、バックアップ時点の値、セッション数、データベースの健全性を示すものではありません。ワークスペース、旧ログ、未登録のディレクトリは対象外です。
 

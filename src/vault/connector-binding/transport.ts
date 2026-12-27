@@ -1,8 +1,9 @@
 import { mediaType } from "../../media-type.js";
 import { createParser } from "eventsource-parser";
 import { githubGitRoute, gitRename } from "../../github-smart-http.js";
-import type { TeamGitHubRead } from "./types.js";
+import type { TeamGitHubRead, TeamMetabaseCall } from "./types.js";
 import { teamAction } from "./team-github.js";
+import { teamMetabasePlan } from "./team-metabase.js";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
 import { isHttpsOrLoopbackUrl } from "../private-database.js";
@@ -30,6 +31,7 @@ export type ConnectorDeployment = Readonly<{
   githubSmartHttp: boolean;
   cloudDownloads: boolean;
   readTeamGitHub(request: TeamGitHubRead): Promise<string>;
+  callTeamMetabase(request: TeamMetabaseCall): Promise<string>;
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const authProbe = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -595,41 +597,61 @@ async function prepareJournals(options: PrepareOpenConnectorOptions, endpoint: E
   await endpoint.checkAuthentication();
   return { journal, publicJournal };
 }
-async function readTeamGitHub(
-  endpoint: Endpoint,
-  journal: Journal | undefined,
-  request: TeamGitHubRead,
-) {
+interface TeamAccess {
+  connection: string;
+  current(): boolean;
+  signal: AbortSignal;
+}
+interface TeamPlan {
+  scope: string;
+  action: string;
+  body: string;
+  read(result: unknown): string;
+  refusal?(result: unknown): string;
+}
+interface TeamAction {
+  endpoint: Endpoint;
+  journal: Journal | undefined;
+  request: TeamAccess;
+  service: string;
+  timeoutMs: number;
+  plan(app: unknown): TeamPlan;
+}
+async function runTeamAction({ endpoint, journal, request, service, timeoutMs, plan }: TeamAction) {
   if (!journal || !request.current() || !isTokenId(request.connection))
-    throw Error("Team GitHub is unavailable");
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30000)]);
+    throw Error(`Team ${service} is unavailable`);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
   const lookup = async () => {
     const detail = await readInventory(
       endpoint,
       `/v1/connections/by-id/${request.connection}`,
-      "GitHub App lookup",
+      `${service} connection lookup`,
       signal,
     );
-    if (schemaField(detail, "success") !== true) throw Error("GitHub App lookup failed");
-    return teamAction(request, schemaField(detail, "data"));
+    if (schemaField(detail, "success") !== true) throw Error(`${service} connection lookup failed`);
+    return plan(schemaField(detail, "data"));
   };
-  const plan = await lookup();
+  const planned = await lookup();
   if (!request.current()) throw Error("Channel access retired");
   const token = await mintScopedToken(
     endpoint,
     journal,
-    { teamConnection: request.connection, action: plan.action },
-    plan.scope,
+    { teamConnection: request.connection, action: planned.action },
+    planned.scope,
     signal,
   );
   try {
     if (!request.current()) throw Error("Channel access retired");
-    const reply = await token.ownerPost(plan.body, signal);
-    const result = rpcResult(await json(reply, "team GitHub", MAX_REPLY_BYTES, signal));
-    if (result.isError || !request.current()) throw Error("GitHub read unavailable");
-    const output = plan.read(result.structuredContent);
-    if ((await lookup()).body !== plan.body || !request.current())
-      throw Error("GitHub App changed");
+    const reply = await token.ownerPost(planned.body, signal);
+    const result = rpcResult(await json(reply, `team ${service}`, MAX_REPLY_BYTES, signal));
+    if ((result.isError && !planned.refusal) || !request.current())
+      throw Error(`${service} read unavailable`);
+    const output =
+      result.isError && planned.refusal
+        ? planned.refusal(result.structuredContent)
+        : planned.read(result.structuredContent);
+    if ((await lookup()).body !== planned.body || !request.current())
+      throw Error(`${service} connection changed`);
     return output;
   } finally {
     await token.revoke();
@@ -642,7 +664,26 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   const gitContract = contracts?.git;
   return {
     githubSmartHttp: gitContract !== undefined,
-    readTeamGitHub: (request: TeamGitHubRead) => readTeamGitHub(endpoint, publicJournal, request),
+    readTeamGitHub: (request: TeamGitHubRead) =>
+      runTeamAction({
+        endpoint,
+        journal: publicJournal,
+        request,
+        service: "GitHub",
+        timeoutMs: 30000,
+        plan: (app) => teamAction(request, app),
+      }),
+    async callTeamMetabase(request: TeamMetabaseCall) {
+      const plan = teamMetabasePlan(request);
+      return runTeamAction({
+        endpoint,
+        journal: publicJournal,
+        request,
+        service: "Metabase",
+        timeoutMs: 90000,
+        plan,
+      });
+    },
     async localOAuthServices(signal = AbortSignal.timeout(10000)) {
       const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
       const configs = await json(reply, "OAuth services", MAX_REPLY_BYTES, signal);
@@ -1025,6 +1066,7 @@ export async function prepareOpenConnector(
     githubSmartHttp: runtime.githubSmartHttp,
     cloudDownloads: runtime.downloads,
     readTeamGitHub: runtime.readTeamGitHub,
+    callTeamMetabase: runtime.callTeamMetabase,
   });
   deployments.set(deployment, runtime);
   return deployment;

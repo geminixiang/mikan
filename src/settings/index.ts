@@ -56,6 +56,18 @@ import type { SlackAutoReplyMode } from "./types.js";
 
 const STORED_AUTO_REPLY_MODES: Exclude<SlackAutoReplyMode, "off">[] = ["on", "jev"];
 
+const channelConnection = {
+  team: Type.String({ pattern: "^T[A-Z0-9]+$" }),
+  channel: Type.String({ pattern: "^[CG][A-Z0-9]+$" }),
+  connection: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$" }),
+};
+const ApprovedSchedule = Type.Object(
+  {
+    file: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\\.json$" }),
+    sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  },
+  { additionalProperties: false },
+);
 const SettingsFileSchema = Type.Object({
   llm: Type.Optional(
     Type.Object({
@@ -81,11 +93,18 @@ const SettingsFileSchema = Type.Object({
       githubApp: Type.Optional(
         Type.Array(
           Type.Object(
+            { ...channelConnection, repos: Type.Array(Type.String(), { minItems: 1 }) },
+            { additionalProperties: false },
+          ),
+        ),
+      ),
+      metabase: Type.Optional(
+        Type.Array(
+          Type.Object(
             {
-              team: Type.String({ pattern: "^T[A-Z0-9]+$" }),
-              channel: Type.String({ pattern: "^[CG][A-Z0-9]+$" }),
-              connection: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$" }),
-              repos: Type.Array(Type.String(), { minItems: 1 }),
+              ...channelConnection,
+              sql: Type.Optional(Type.Boolean()),
+              schedules: Type.Optional(Type.Array(ApprovedSchedule)),
             },
             { additionalProperties: false },
           ),
@@ -205,8 +224,10 @@ function unusedSettingsKeys(file: SettingsFile, scope: "global" | "conversation"
   }
   const used = Value.Clean(SettingsFileSchema, structuredClone(settings));
   if (scope === "global" && isRecord(used) && isRecord(used.slack)) delete used.slack.autoReply;
-  if (scope === "conversation" && isRecord(used) && isRecord(used.slack))
+  if (scope === "conversation" && isRecord(used) && isRecord(used.slack)) {
     delete used.slack.githubApp;
+    delete used.slack.metabase;
+  }
   return unusedKeys(settings, used, "");
 }
 
@@ -238,7 +259,23 @@ function requireGlobalSettings(file: SettingsFile): SettingsFileConfig {
   if (!config) {
     throw new MissingGlobalSettingsError(file.path);
   }
+  requireOneMetabaseKeyPerChannel(config.slack?.metabase ?? [], file.path);
   return config;
+}
+
+type MetabaseBinding = NonNullable<NonNullable<SettingsFileConfig["slack"]>["metabase"]>[number];
+function requireOneMetabaseKeyPerChannel(bindings: readonly MetabaseBinding[], path: string) {
+  for (const [index, { team, channel, connection }] of bindings.entries()) {
+    const earlier = bindings.slice(0, index);
+    if (earlier.some((other) => other.connection === connection))
+      throw new Error(
+        `Invalid settings file at ${path}: slack.metabase connection ${connection} is bound to more than one channel. Metabase query handles belong to the API key, so give each channel its own Metabase API key and OpenConnector connection.`,
+      );
+    if (earlier.some((other) => other.team === team && other.channel === channel))
+      throw new Error(
+        `Invalid settings file at ${path}: slack.metabase lists team ${team} channel ${channel} in more than one Metabase binding. Keep one binding per channel.`,
+      );
+  }
 }
 
 function requireString(value: string | undefined, path: string): string {
@@ -284,6 +321,11 @@ export function slackGitHubBinding(store: SettingsStore, team: string, channel: 
     (entry) => entry.team === team && entry.channel === channel,
   );
   return matches?.length === 1 ? matches[0] : undefined;
+}
+export function slackMetabaseBinding(store: SettingsStore, team: string, channel: string) {
+  return requireGlobalSettings(globalFile(store)).slack?.metabase?.find(
+    (entry) => entry.team === team && entry.channel === channel,
+  );
 }
 export function loadGithubPolicy(store: SettingsStore) {
   return parseGithubPolicy(requireGlobalSettings(globalFile(store)).github);

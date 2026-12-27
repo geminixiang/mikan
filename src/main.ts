@@ -37,7 +37,7 @@ import { SLACK_BLOCKKIT_TOOL } from "./adapters/slack/tools/blockkit.js";
 import type { PlatformToolPackFactory } from "./harness/tools/types.js";
 import { OfficeEventStore, personalScheduleFiles } from "./events/index.js";
 import { createEventTool } from "./harness/tools/event.js";
-import { EventScheduler } from "./events/scheduler.js";
+import { EventScheduler, periodicRunDefinition } from "./events/scheduler.js";
 import { BackgroundJobs } from "./events/jobs.js";
 import * as log from "./log.js";
 import { createProcessShutdownHandler, runShutdownSteps } from "./cli/process-lifecycle.js";
@@ -54,6 +54,7 @@ import {
   findUnusedSettings,
   loadGithubPolicy,
   slackGitHubBinding,
+  slackMetabaseBinding,
   loadGlobalSettings,
   MissingGlobalSettingsError,
 } from "./settings/index.js";
@@ -134,6 +135,7 @@ import type { PlatformName } from "./office/types.js";
 import type { PublicConnection } from "./adapters/types.js";
 import { createRunner } from "./harness/runner.js";
 import { teamGitHubTool } from "./runtime/team-github.js";
+import { teamMetabaseTools } from "./runtime/team-metabase.js";
 import { publicOfficeJobs } from "./runtime/public-job.js";
 import { createRegistrationSource, noticeTransportRegistry } from "./runtime/registered-notice.js";
 import type { ConnectNotices, ConversationRuntime } from "./runtime/types.js";
@@ -661,10 +663,30 @@ const journal = startTurnJournal(
     publicFileReceipt: (message) => publicFileReceipt(handler, message),
   },
 );
+const teamMetabase = teamMetabaseTools({
+  engine: personalToolInvocations(),
+  policy: (team, channel) =>
+    personalVault ? slackMetabaseBinding(settingsStore, team, channel) : undefined,
+  verify: async (team, channel, user) =>
+    slackMessagingBot?.verifyTeamChannel(team, channel, user) ?? false,
+  verifyChannel: async (team, channel) =>
+    slackMessagingBot?.verifyInternalChannel(team, channel) ?? false,
+  schedule: (address, occurrence, sessionKey) =>
+    periodicRunDefinition(workspace.office(address).eventFiles(), address, occurrence, sessionKey),
+  async call(request) {
+    if (!personalVault) throw Error("OpenConnector unavailable");
+    return personalVault.callTeamMetabase(request);
+  },
+});
 const noticeTransports = noticeTransportRegistry(
   journal,
   officeRecords,
   installations.conflictsWithScheduledInstallation,
+  (run) =>
+    teamMetabase.scheduled({
+      ...run,
+      session: () => SessionStore.engineRegistration(run.sessionStorage(), run.sessionKey),
+    }),
 );
 const identity = createIdentity({
   evidence: readNativeEvidence,
@@ -854,6 +876,7 @@ const handler: ConversationRuntime = createConversationRuntime<VerifiedInteracti
         return personalVault.readTeamGitHub(request);
       },
     }),
+    teamMetabase,
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),

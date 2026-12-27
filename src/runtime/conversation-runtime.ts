@@ -278,6 +278,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               bindGithubIssue: options.bindGithubIssue,
               jobs: options.publicJobs,
               teamGitHub: options.teamGitHub,
+              teamMetabase: options.teamMetabase,
             }
           : undefined,
         { githubCapabilities: options.githubCapabilities, failure },
@@ -811,6 +812,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               blockKit: admission?.blockKit,
               publicJob: admission?.job,
               teamGitHub: admission?.teamGitHub,
+              teamMetabase: admission?.teamMetabase,
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
                 data: { messageId: context.message.id, userId: context.message.userId },

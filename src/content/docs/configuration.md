@@ -134,6 +134,7 @@ See [Platform adapters](/platform-adapters/) for platform-specific setup and per
 | `mikan office list`                            | List each office key with its platform and conversation id                                         |
 | `mikan office storage`                         | Inspect registered history file sizes in bytes, largest first                                      |
 | `mikan office sessions [office-key]`           | List sessions and fork lineage for one office or all registered offices                            |
+| `mikan office schedules [office-key]`          | List recurring schedules with the definition hash an operator approves                             |
 
 Run as the local installation owner. The report counts host `log.jsonl`, `sessions.db` and the combined `-wal`, `-shm` and `-journal` files. It does not open SQLite or read chat bodies. `-` means absent, `0` means zero bytes, `?` means unavailable. An unavailable office is excluded from the total and produces exit code 1. This is a live observation of file lengths, not disk allocation, a backup snapshot, a session count or a check of database health. It excludes workspaces, legacy logs and unregistered directories.
 

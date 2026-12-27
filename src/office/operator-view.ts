@@ -1,11 +1,18 @@
 import { mountPreflight } from "./mount-preflight.js";
 import { inspectSessionIndex } from "../sessions/session-index.js";
-import { copyRegisteredSessions, historyFootprint } from "./registered-file.js";
+import { copyRegisteredSessions, historyFootprint, scheduleDirectory } from "./registered-file.js";
+import { periodicDefinitions } from "../events/index.js";
 import { REGISTRY_FILENAME } from "./registry-file.js";
 import type { pinOperatorInstallation } from "../env-manifest.js";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { globalSettingsPath } from "../settings/index.js";
-import { OfficeRegistry, officeKey, parseRegistryState, registryWriter } from "./index.js";
+import {
+  OfficeRegistry,
+  officeKey,
+  officeStateDir,
+  parseRegistryState,
+  registryWriter,
+} from "./index.js";
 import type { WorkspaceFiles } from "./index.js";
 import type { OfficeAddress, OfficeKey } from "./types.js";
 
@@ -38,6 +45,12 @@ export function openGithubOperator(
     },
   };
 }
+function select(rows: readonly OfficeListRow[], key?: string) {
+  const selected = key === undefined ? rows : rows.filter((r) => r.key === key);
+  if (key !== undefined && !selected.length)
+    throw Error("Unknown office key; use mikan office list");
+  return selected;
+}
 export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstallation) {
   async function inspect<T>(read: (rows: readonly OfficeListRow[], identity: string) => T) {
     const root = operatorInstallation(stateDir, pin);
@@ -66,11 +79,18 @@ export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstall
     preflight: (workspace: string) =>
       inspect((rows) => mountPreflight(stateDir, workspace, new Set(rows.map((r) => r.key)))),
     list: () => inspect((rows) => rows),
+    schedules: (key?: string) =>
+      inspect((rows, identity) =>
+        select(rows, key).map((office) => ({
+          office: office.key,
+          schedules: periodicDefinitions(
+            scheduleDirectory(join(officeStateDir(stateDir, office), "events"), identity),
+          ),
+        })),
+      ),
     sessions: (key?: string) =>
       inspect(async (rows, identity) => {
-        const selected = key === undefined ? rows : rows.filter((r) => r.key === key);
-        if (key !== undefined && !selected.length)
-          throw Error("Unknown office key; use mikan office list");
+        const selected = select(rows, key);
         const result = [];
         for (const office of selected) {
           const sessions = await inspectSessionIndex(office.conversationId, (file) =>

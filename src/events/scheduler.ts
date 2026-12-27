@@ -6,8 +6,14 @@ import * as log from "../log.js";
 import { officeKey } from "../office/index.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress, ScheduleScan } from "../office/types.js";
-import { takeEventRegistration, eventRunId, eventRunName, parseStoredEvent } from "./index.js";
-import { makeScheduledRunSessionKey } from "../sessions/session-key.js";
+import {
+  takeEventRegistration,
+  eventRunId,
+  eventRunName,
+  parseStoredEvent,
+  periodicDefinition,
+} from "./index.js";
+import { makeScheduledRunSessionKey, scheduledRunEventOf } from "../sessions/session-key.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { isRecord } from "../unknown-values.js";
 
@@ -279,6 +285,29 @@ export class EventScheduler implements EventScheduleSink {
       },
     });
   }
+}
+
+export function periodicRunDefinition(
+  files: Parameters<typeof periodicDefinition>[0],
+  address: OfficeAddress,
+  occurrence: string,
+  sessionKey: string,
+) {
+  const name = scheduledRunEventOf(sessionKey);
+  if (name === undefined || eventRunName(occurrence) !== name) return undefined;
+  const file = `${name}.json`;
+  const definition = eventRunId(file) === occurrence ? periodicDefinition(files, file) : undefined;
+  if (!definition) return undefined;
+  const { payload, summary } = definition;
+  const platform = (payload.platform ?? address.platform).toLowerCase();
+  if (platform !== address.platform || payload.conversationId !== address.conversationId)
+    return undefined;
+  const conversationKind = payload.conversationKind ?? "shared";
+  return {
+    file,
+    sha256: summary.sha256,
+    prompt: buildEventPrompt({ ...payload, platform, conversationKind }),
+  };
 }
 
 export function buildEventPrompt(event: MikanEvent): string {

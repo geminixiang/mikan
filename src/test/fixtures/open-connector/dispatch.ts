@@ -133,7 +133,9 @@ export function openConnectorFixture(
           service,
           auth: [
             {
-              type: ["openai", "anthropic", "openrouter", "gemini", "vercel"].includes(service)
+              type: ["openai", "anthropic", "openrouter", "gemini", "vercel", "metabase"].includes(
+                service,
+              )
                 ? "api_key"
                 : "oauth2",
             },

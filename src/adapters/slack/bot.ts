@@ -1710,15 +1710,11 @@ export class SlackMessagingBot implements MessagingBot {
     );
   }
 
-  async verifyTeamChannel(team: string, channel: string, actor: string) {
+  async verifyInternalChannel(team: string, channel: string) {
     const web = this.singleAttemptClient ? this.statusClient : this.webClient;
-    if (this.stopped || team !== this.teamId || !web.users.info) return false;
-    const [room, person] = await Promise.all([
-      web.conversations.info({ channel }),
-      web.users.info({ user: actor }),
-    ]);
-    const c = room.channel,
-      u = person.user;
+    if (this.stopped || team !== this.teamId) return false;
+    const room = await web.conversations.info({ channel });
+    const c = room.channel;
     return Boolean(
       !this.stopped &&
       this.teamId === team &&
@@ -1733,7 +1729,21 @@ export class SlackMessagingBot implements MessagingBot {
       c.is_org_shared === false &&
       c.is_pending_ext_shared === false &&
       !c.is_im &&
-      !c.is_mpim &&
+      !c.is_mpim,
+    );
+  }
+  async verifyTeamChannel(team: string, channel: string, actor: string) {
+    const web = this.singleAttemptClient ? this.statusClient : this.webClient;
+    if (this.stopped || team !== this.teamId || !web.users.info) return false;
+    const [internal, person] = await Promise.all([
+      this.verifyInternalChannel(team, channel),
+      web.users.info({ user: actor }),
+    ]);
+    const u = person.user;
+    return Boolean(
+      internal &&
+      !this.stopped &&
+      this.teamId === team &&
       person.ok &&
       u?.id === actor &&
       u.team_id === team &&

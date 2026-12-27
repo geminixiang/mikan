@@ -58,6 +58,7 @@ interface PublicOffice {
   bindGithubIssue?: ConversationRuntimeOptions["bindGithubIssue"];
   jobs?: ConversationRuntimeOptions["publicJobs"];
   teamGitHub?: ConversationRuntimeOptions["teamGitHub"];
+  teamMetabase?: ConversationRuntimeOptions["teamMetabase"];
   connect: ConnectPublicOffice;
 }
 interface PublicDelivery {
@@ -88,6 +89,7 @@ interface PublicAdmission {
   blockKit?: Message["blockKit"];
   job?: Message["publicJob"];
   teamGitHub?: Message["teamGitHub"];
+  teamMetabase?: Message["teamMetabase"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
 interface SettingsOccurrence {
@@ -211,8 +213,8 @@ function slackDelivery(facts: DispatchAdmission["facts"]) {
     ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
     : undefined;
 }
-function admitTeamGitHub(
-  { facts, officeAccess, requestId, sessionKey }: DispatchAdmission,
+function liveTeamTurn(
+  { facts, requestId, sessionKey }: DispatchAdmission,
   scope: Scope,
   current: () => boolean,
 ) {
@@ -225,14 +227,14 @@ function admitTeamGitHub(
     !(facts.type === "message" || facts.type === "mention")
   )
     return;
-  return officeAccess?.teamGitHub?.({
+  return {
     installation: facts.installation,
     channel: facts.conversation,
     actor: facts.actor,
     requestId,
     current,
     session: () => SessionStore.engineRegistration(scope.sessionStorage(), sessionKey),
-  });
+  };
 }
 async function dispatchAdmitted(admission: DispatchAdmission) {
   const { actual, facts, sessionKey, officeAccess, turn, dispatch, requestId, stagedAttachments } =
@@ -284,6 +286,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
               withOffice: (fn) => enter(actual, fn),
             })
           : undefined;
+      const team = liveTeamTurn(admission, scope, () => live);
       const settings = instruction ? scope.commandSettings?.() : undefined;
       if (settings)
         commands.set(message, {
@@ -311,7 +314,8 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
         githubIssue: message.githubIssue,
         blockKit: message.blockKit,
         job: jobs,
-        teamGitHub: admitTeamGitHub(admission, scope, () => live),
+        teamGitHub: team && officeAccess.teamGitHub?.(team),
+        teamMetabase: team && officeAccess.teamMetabase?.live(team),
         viewer: admittedViewer(facts, address, sessionKey),
       });
       try {

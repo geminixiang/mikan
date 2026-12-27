@@ -388,6 +388,11 @@ async function fixture(
       ownerAdmission = (candidate) => admittedOwnerWork(job.journal, candidate);
       return job.actual;
     },
+    async registeredPeriodic() {
+      const schedule = await receipt.registered("periodic");
+      ownerAdmission = (candidate) => admittedOwnerWork(schedule.journal, candidate);
+      return schedule.actual;
+    },
     useFamily(next: string) {
       family = next;
       if (next !== initialFamily && !oc.accounts.some((c) => c.id === next + "-" + ownerA.id))
@@ -1134,6 +1139,47 @@ test("forget of an issuer-managed service does not claim it was absent or delete
   expect(f.retirements).toEqual([]);
   expect(f.accounts.get(other.id)).toEqual(other);
 });
+test("a DM owner cannot link a Metabase API key, but one an operator placed in their scope reaches owner MCP unrestricted, also from schedule_periodic", async () => {
+  const f = await fixture(undefined, undefined, undefined, "metabase");
+  f.setReceipt({ office: "DM-one" });
+  expect(await f.enroll()).toContain("API-key enrollment is disabled in this DM");
+  expect(await f.openMcp()).toBeUndefined();
+  expect(await f.tokenIds()).toEqual([]);
+  f.oc.settings.apps = (scope) => [
+    {
+      id: "account-a",
+      scope,
+      alias: "alice",
+      providerAccountId: "metabase.example.com",
+      service: "metabase",
+      status: "active",
+      authType: "api_key",
+    },
+  ];
+  const grants = async () =>
+    (
+      await f.oc.fetch(new URL("/api/runtime-tokens", "http://127.0.0.1:3737"), {
+        headers: { Authorization: "Bearer test-admin-canary" },
+      })
+    ).json();
+  const unrestricted = [
+    expect.objectContaining({
+      allowedConnections: ["account-a"],
+      allowedActions: [],
+      blockedActions: ["google_cloud.*"],
+    }),
+  ];
+  const live = await f.openMcp();
+  expect(live).toBeDefined();
+  expect(await grants()).toEqual(unrestricted);
+  await live!.revoke();
+  const scheduled = await f.openMcp(await f.registeredPeriodic());
+  expect(scheduled).toBeDefined();
+  expect(await grants()).toEqual(unrestricted);
+  await scheduled!.revoke();
+  expect(await f.tokenIds()).toEqual([]);
+});
+
 test("opening a confirmed owner's MCP does not read another owner's broken consent", async () => {
   const f = await fixture();
   await f.enroll();

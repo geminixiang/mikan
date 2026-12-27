@@ -3,7 +3,7 @@ import {
   assertSessionKeyBelongsToConversation,
   scheduledRunEventOf,
 } from "../sessions/session-key.js";
-import type { PlatformName } from "../office/types.js";
+import type { BoundSessionStorage, PlatformName } from "../office/types.js";
 import type {
   BindNoticeTarget,
   ConnectNotices,
@@ -59,9 +59,22 @@ type NoticeOffice = (
   record: RegisteredDestination,
   consume: (scope: {
     workspaceProjection(): NonNullable<ConversationMessage["projection"]>;
+    sessionStorage(): BoundSessionStorage;
     chat: { append(entry: Readonly<{ text: string; ts?: string }>): Promise<void> };
   }) => Promise<T>,
 ) => Promise<T>;
+interface ScheduledRunFacts {
+  address: NoticeRoute["address"];
+  kind: NoticeTarget["kind"];
+  installation: string | undefined;
+  occurrence: string;
+  sessionKey: string;
+  requestId: string;
+  text: string;
+  current(): boolean;
+  sessionStorage(): BoundSessionStorage;
+}
+type ScheduledTools = (run: ScheduledRunFacts) => ConversationMessage["teamMetabase"];
 type InstallationConflict = (
   office: NoticeRoute["address"],
   installation: string | undefined,
@@ -70,6 +83,7 @@ export function noticeTransportRegistry(
   journal: NoticeJournal,
   connectOffice: NoticeOffice,
   installationConflict: InstallationConflict,
+  scheduledTools?: ScheduledTools,
 ) {
   const readyPlatforms = new Set<PlatformName>();
   type Receivers = Map<string, Set<(outcome: QueueOutcome) => void>>;
@@ -135,6 +149,7 @@ export function noticeTransportRegistry(
         waitForTransport,
         installationConflict,
         connectOffice,
+        scheduledTools,
       });
     },
   };
@@ -150,6 +165,7 @@ interface NoticeDeliveryOptions {
     notice: Notice,
   ) => Promise<QueueOutcome> | undefined;
   connectOffice: NoticeOffice;
+  scheduledTools?: ScheduledTools;
 }
 interface ScheduledAnswer {
   enter: ReturnType<NoticeOffice>;
@@ -171,6 +187,60 @@ async function recordScheduledAnswer({
     logWarning("Scheduled answer was not recorded in chat history"),
   );
 }
+interface AdmittedNotice {
+  enter: ReturnType<NoticeOffice>;
+  actual: RegisteredDestination;
+  facts: NoticeRegistration;
+  target: NoticeTarget;
+  requestId: string;
+  text: string;
+  execute: NoticeDeliveryOptions["execute"];
+  scheduledTools?: ScheduledTools;
+}
+async function executeAdmitted({
+  enter,
+  actual,
+  facts,
+  target,
+  requestId,
+  text,
+  execute,
+  scheduledTools,
+}: AdmittedNotice) {
+  const { address, kind, occurrence, sessionKey, thread } = facts;
+  let live = true;
+  try {
+    return await enter(actual, (scope) =>
+      execute({
+        projection: scope.workspaceProjection(),
+        address,
+        sessionKey,
+        id: occurrence,
+        requestId,
+        threadTs: thread,
+        conversationKind: target.kind,
+        userId: kind === "scheduled" ? "EVENT" : "JOB",
+        text,
+        teamMetabase:
+          kind === "scheduled"
+            ? scheduledTools?.({
+                address,
+                kind: target.kind,
+                installation: target.installation,
+                occurrence,
+                sessionKey,
+                requestId,
+                text,
+                current: () => live,
+                sessionStorage: () => scope.sessionStorage(),
+              })
+            : undefined,
+      }),
+    );
+  } finally {
+    live = false;
+  }
+}
 function bindRegisteredNotice({
   lookup,
   bind,
@@ -179,11 +249,12 @@ function bindRegisteredNotice({
   waitForTransport,
   installationConflict,
   connectOffice,
+  scheduledTools,
 }: NoticeDeliveryOptions) {
   return (actual: RegisteredDestination): Deliver => {
     const facts = lookup(actual);
     if (!facts) return async () => "closed";
-    const { address, kind, occurrence, sessionKey, thread } = facts;
+    const { address, kind, sessionKey, thread } = facts;
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
     const target = bind(actual, Object.freeze({ address, sessionKey, thread }));
     const requestId = noticeId(facts);
@@ -216,19 +287,16 @@ function bindRegisteredNotice({
           candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
         );
         try {
-          result = await enter(actual, (scope) =>
-            execute({
-              projection: scope.workspaceProjection(),
-              address,
-              sessionKey,
-              id: occurrence,
-              requestId,
-              threadTs: thread,
-              conversationKind: target.kind,
-              userId: kind === "scheduled" ? "EVENT" : "JOB",
-              text,
-            }),
-          );
+          result = await executeAdmitted({
+            enter,
+            actual,
+            facts: facts!,
+            target,
+            requestId,
+            text,
+            execute,
+            scheduledTools,
+          });
         } catch (error) {
           fail("Scheduled event work failed", error);
         }

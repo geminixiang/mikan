@@ -24,6 +24,7 @@ import type { SlackBlockKitScope } from "../office/scope.js";
 import type { AdminCommandReply } from "./admin-command-reply.js";
 export type PrivateReply = string | AdminCommandReply | undefined;
 import type { teamGitHubTool } from "./team-github.js";
+import type { teamMetabaseTools } from "./team-metabase.js";
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -103,6 +104,12 @@ export interface PersonalInvocation {
   >;
   currentTask(): number | undefined;
   wrap(tool: ToolRegistration): ToolRegistration;
+}
+
+export interface TeamWork {
+  requestId: string;
+  current(): boolean;
+  session(): Promise<{ instance: string; conversation: number } | undefined>;
 }
 
 export interface PrivateStream {
@@ -334,6 +341,7 @@ export interface ConversationRuntimeOptions extends Omit<
     install(connect: ConnectNotices): void;
   };
   teamGitHub?: ReturnType<typeof teamGitHubTool>;
+  teamMetabase?: Pick<ReturnType<typeof teamMetabaseTools>, "live">;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: Journal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
@@ -413,6 +421,7 @@ export interface ConversationMessage {
   githubIssue?: object;
   publicJob?: ToolRegistration;
   teamGitHub?: ToolRegistration;
+  teamMetabase?: readonly ToolRegistration[];
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;
   id: string;

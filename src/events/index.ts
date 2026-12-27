@@ -199,6 +199,44 @@ export function buildEventPayload(input: EventPayloadInput): EventFilePayload {
   }
 }
 
+interface ScheduleDefinition {
+  channel: string;
+  text: string;
+  cron: string;
+  timezone: string;
+}
+export function scheduleDefinitionHash({ channel, text, cron, timezone }: ScheduleDefinition) {
+  const canonical = JSON.stringify([
+    "mikan-schedule-v1",
+    channel,
+    cron.split(" ").filter(Boolean).join(" "),
+    timezone.trim(),
+    text.normalize("NFC").replaceAll("\r\n", "\n").trim(),
+  ]);
+  return createHash("sha256").update(canonical).digest("hex");
+}
+interface EventFileReader {
+  read(name: string): { content: string };
+}
+export function periodicDefinition(files: EventFileReader, file: string) {
+  try {
+    const stored = parseStoredEvent(files.read(validateEventFilename(file)).content, file);
+    const { payload } = stored;
+    if (stored.personalSchedule || payload.type !== "periodic") return undefined;
+    const { conversationId: channel, text, schedule: cron, timezone } = payload;
+    const sha256 = scheduleDefinitionHash({ channel, text, cron, timezone });
+    return { payload, summary: { file, channel, sha256, cron, timezone, text } };
+  } catch {
+    return undefined;
+  }
+}
+export function periodicDefinitions(files: EventFileReader & { list(): string[] }) {
+  return files
+    .list()
+    .toSorted()
+    .flatMap((file) => periodicDefinition(files, file)?.summary ?? []);
+}
+
 export function upcomingRuns(schedule: string, timezone: string, count: number): Date[] {
   try {
     return new Cron(schedule, { timezone, paused: true }).nextRuns(count);
@@ -212,7 +250,7 @@ export function upcomingRuns(schedule: string, timezone: string, count: number):
 
 import type { BoundEventFiles } from "../office/types.js";
 import type { RegisteredEventFile } from "./types.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 type PrivateTiming =
   | { text: string; at: string }

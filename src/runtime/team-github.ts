@@ -2,16 +2,14 @@ import type { TeamGitHubRead } from "../vault/connector-binding/types.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { repositoryName } from "../vault/connector-binding/team-github.js";
-import type { PersonalInvocation } from "./types.js";
+import type { PersonalInvocation, TeamWork } from "./types.js";
+import { guardedTeamCall } from "./team-guard.js";
 import { LABEL_PARAMETER } from "../harness/tools/host-fn-tool.js";
 
-interface TeamRoute {
+interface TeamRoute extends TeamWork {
   installation: string;
   channel: string;
   actor: string;
-  requestId: string;
-  current(): boolean;
-  session(): Promise<{ instance: string; conversation: number } | undefined>;
 }
 interface Ports {
   engine: PersonalInvocation;
@@ -42,51 +40,27 @@ export function teamGitHubTool({ engine, policy, verify, read }: Ports) {
           throw Error("Invalid team GitHub request");
         const { view } = args;
         const repository = args.repository.toLowerCase();
-        const occurrence = engine.currentOccurrence(),
-          task = engine.currentTask();
         const signal = context.abortSignal ?? AbortSignal.timeout(30000);
-        const current = () => {
-          if (
-            !route.current() ||
-            signal.aborted ||
-            !occurrence ||
-            task === undefined ||
-            engine.currentOccurrence() !== occurrence ||
-            engine.currentTask() !== task
-          )
-            return false;
-          const live = policy(installation, channel);
-          return (
-            live?.connection === binding.connection &&
-            live.repos.some((repo) => repo.toLowerCase() === repository) &&
-            binding.repos.some((repo) => repo.toLowerCase() === repository)
-          );
-        };
+        const approves = (candidate: ReturnType<Ports["policy"]>) =>
+          candidate?.connection === binding.connection &&
+          candidate.repos.some((repo) => repo.toLowerCase() === repository);
         try {
-          if (!current()) throw Error();
-          const proof = await engine.proof(signal);
-          if (!proof || proof.workId !== route.requestId || proof.occurrence !== occurrence)
-            throw Error();
-          const session = await route.session();
-          if (
-            !session ||
-            session.instance !== proof.instance ||
-            session.conversation !== proof.conversation ||
-            !current() ||
-            !(await verify(installation, channel, actor)) ||
-            !current()
-          )
-            throw Error();
-          const text = await read({
-            connection: binding.connection,
-            installation,
-            repository,
-            view,
-            current,
+          const text = await guardedTeamCall({
+            engine,
+            work: route,
             signal,
+            permitted: () => approves(policy(installation, channel)) && approves(binding),
+            verify: () => verify(installation, channel, actor),
+            call: (current) =>
+              read({
+                connection: binding.connection,
+                installation,
+                repository,
+                view,
+                current,
+                signal,
+              }),
           });
-          if (!current() || !(await verify(installation, channel, actor)) || !current())
-            throw Error();
           return { output: [{ type: "text", text }], details: undefined };
         } catch {
           throw Error(

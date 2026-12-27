@@ -1148,20 +1148,21 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
 }
 function teamReads({ deployment, signal }: Kernel) {
   const pending = new Set<Promise<string>>();
-  return {
-    async read(request: Parameters<typeof deployment.readTeamGitHub>[0]) {
+  function tracked<R extends { signal: AbortSignal }>(call: (request: R) => Promise<string>) {
+    return async (request: R) => {
       signal.throwIfAborted();
-      const task = deployment.readTeamGitHub({
-        ...request,
-        signal: AbortSignal.any([signal, request.signal]),
-      });
+      const task = call({ ...request, signal: AbortSignal.any([signal, request.signal]) });
       pending.add(task);
       try {
         return await task;
       } finally {
         pending.delete(task);
       }
-    },
+    };
+  }
+  return {
+    read: tracked(deployment.readTeamGitHub),
+    metabase: tracked(deployment.callTeamMetabase),
     async drain() {
       await Promise.allSettled(pending);
     },
@@ -1226,6 +1227,7 @@ export async function mountPersonalVault(options: Options) {
   return Object.freeze({
     ...githubLoginHandlers(kernel),
     readTeamGitHub: team.read,
+    callTeamMetabase: team.metabase,
     openOwnerMcp: mountOwnerMcp(kernel),
     cloudDownloads: deployment.cloudDownloads,
     cloudAccount: cloudAccount(kernel),

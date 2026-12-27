@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { listenSlackReceipts } from "../../adapters/slack/live-receipts.js";
 import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
 import {
@@ -234,7 +234,7 @@ export async function privateReceiptFixture(
       reopened.close();
     }
   }
-  async function registered(kind: "job" | "schedule") {
+  async function registered(kind: "job" | "schedule" | "periodic") {
     const occurrence = {};
     if (!first.attachEngine("parent-engine", 1)) throw Error("Unadmitted parent");
     const engine = {
@@ -259,14 +259,15 @@ export async function privateReceiptFixture(
         },
       },
     }));
-    const tool = workTools(first).find(
-      (t) => t.name === (kind === "job" ? "start_job" : "schedule_once"),
-    )!;
+    const registrations = {
+      job: ["start_job", { command: "inventory" }],
+      schedule: ["schedule_once", { text: "inventory", at: new Date(0).toISOString() }],
+      periodic: ["schedule_periodic", { text: "inventory", cron: "* * * * * *", timezone: "UTC" }],
+    } as const;
+    const [name, args] = registrations[kind];
     await runTestTool(
-      tool,
-      kind === "job"
-        ? { command: "inventory" }
-        : { text: "inventory", at: new Date(0).toISOString() },
+      workTools(first).find((t) => t.name === name)!,
+      args,
     );
     await close("registered");
     journal.close();
@@ -277,7 +278,7 @@ export async function privateReceiptFixture(
       undefined,
       { connectSchedules: registeredScheduleFiles(dir, "acme", ["dm-one"]) },
     );
-    let tick!: () => void, queued!: () => Promise<void>;
+    let tick!: () => void, queued: (() => Promise<void>) | undefined;
     let admit!: (run: ReceiptRun) => void, release!: () => void;
     const ready = new Promise<ReceiptRun>((r) => {
         admit = r;
@@ -305,8 +306,14 @@ export async function privateReceiptFixture(
         return "finished";
       },
     });
-    tick();
-    const done = queued();
+    await vi.waitFor(
+      () => {
+        tick();
+        expect(queued).toBeDefined();
+      },
+      { timeout: 5000, interval: 100 },
+    );
+    const done = queued!();
     const finishChild = async () => {
       release();
       await done;

@@ -11,6 +11,14 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- Optionally let a Slack channel query Metabase through OpenConnector with a Metabase API key of its own. `slack.metabase` in the host `settings.json` binds one workspace and channel to one connection and gives live member turns `team_metabase_read`, limited to nine fixed read tools, and, only with `sql: true`, `team_metabase_sql`. SQL runs as written: it is read-only only if the database account behind Metabase is. A recurring reminder gets these tools only when the operator lists its file name and definition hash, and loses them the moment its text, schedule or time zone changes. `mikan office schedules` prints each recurring reminder with that hash. A connection bound to two channels is refused. Needs an OpenConnector build with the `metabase.call_read_tool` and `metabase.execute_sql` actions. See [setup and limitations](docs/testing/team-metabase.md) and [ADR 0053](docs/adr/0053-team-metabase-reads.md).
+
+### Known limitations
+
+- Channel Metabase access is tested with simulated Slack and a simulated Metabase server only. A run that read Metabase data can send it out through the sandbox's network access; scope each channel's key to what its whole audience may see.
+
 ## [2.0.0-beta.8]
 
 Prerelease for testing only. Do not deploy to production.

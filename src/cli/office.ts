@@ -113,28 +113,16 @@ export async function runOfficeCommand(
       result = unavailable ? 1 : 0;
     });
   command
+    .command("schedules [office-key]")
+    .description("List periodic schedules with the definition hash an operator approves")
+    .action(async (key?: string) => {
+      result = await reportSchedules(view, key);
+    });
+  command
     .command("storage")
     .description("Show host chat and session file sizes by office, largest first")
     .action(async () => {
-      const rows = await view.storage();
-      let total = 0n,
-        unavailable = 0;
-      console.log("CHAT_BYTES\tDB_BYTES\tSIDECAR_BYTES\tTOTAL_BYTES\tOFFICE");
-      for (const { key, bytes } of rows) {
-        if (!bytes) {
-          unavailable++;
-          console.log(`?\t?\t?\t?\t${key}`);
-          continue;
-        }
-        total += BigInt(bytes.total);
-        console.log(
-          `${bytes.chat ?? "-"}\t${bytes.db ?? "-"}\t${bytes.sidecars}\t${bytes.total}\t${key}`,
-        );
-      }
-      console.log(
-        `${rows.length} registered offices; ${total} observed bytes; ${unavailable} unavailable. - = absent, ? = unavailable`,
-      );
-      result = unavailable ? 1 : 0;
+      result = await reportStorage(view);
     });
   command
     .command("rebind-github")
@@ -163,4 +151,32 @@ async function reportPreflight(view: ReturnType<typeof operatorOffices>, workspa
     `${issues.length} findings. Limited scan: office logs, memory, top-level skills and scratch checkouts. Review other scripts and scheduled paths separately.`,
   );
   return issues.length ? 1 : 0;
+}
+async function reportSchedules(view: ReturnType<typeof operatorOffices>, key?: string) {
+  for (const { office, schedules } of await view.schedules(key)) {
+    console.log(`${office}  ${schedules.length} periodic schedules`);
+    for (const schedule of schedules) console.log("  " + JSON.stringify(schedule));
+  }
+  return 0;
+}
+async function reportStorage(view: ReturnType<typeof operatorOffices>) {
+  const rows = await view.storage();
+  let total = 0n,
+    unavailable = 0;
+  console.log("CHAT_BYTES\tDB_BYTES\tSIDECAR_BYTES\tTOTAL_BYTES\tOFFICE");
+  for (const { key, bytes } of rows) {
+    if (!bytes) {
+      unavailable++;
+      console.log(`?\t?\t?\t?\t${key}`);
+      continue;
+    }
+    total += BigInt(bytes.total);
+    console.log(
+      `${bytes.chat ?? "-"}\t${bytes.db ?? "-"}\t${bytes.sidecars}\t${bytes.total}\t${key}`,
+    );
+  }
+  console.log(
+    `${rows.length} registered offices; ${total} observed bytes; ${unavailable} unavailable. - = absent, ? = unavailable`,
+  );
+  return unavailable ? 1 : 0;
 }

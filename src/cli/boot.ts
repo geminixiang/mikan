@@ -91,6 +91,7 @@ Commands:
   mikan office sessions [office-key]   List sessions and fork lineage from temporary copies.
   mikan office preflight <workspace>  Check offline 1.8 guest paths before upgrading.
   mikan office storage       Show host chat and session file sizes, largest first.
+  mikan office schedules [office-key]  List periodic schedules with their definition sha256.
   mikan office list          List office keys with their platform and conversation id.
   mikan env                  Show environment-variable inventory.
   mikan slack token          Store a Slack configuration token; mikan then keeps the Slack app configured.

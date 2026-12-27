@@ -389,6 +389,9 @@ function bindSubmissionTools(registrations: readonly ToolRegistration[], current
   );
 }
 
+function admittedTools({ publicJob, teamGitHub, teamMetabase = [] }: ConversationMessage) {
+  return [publicJob, teamGitHub, ...teamMetabase].filter((tool) => tool !== undefined);
+}
 function historyWriter(store: SessionStore) {
   return Object.freeze({
     getEntries: store.getEntries.bind(store),
@@ -452,11 +455,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
             });
             const registrations = message.taskFence
               ? params.registrations
-              : [
-                  ...params.registrations,
-                  ...(message.publicJob ? [message.publicJob] : []),
-                  ...(message.teamGitHub ? [message.teamGitHub] : []),
-                ];
+              : [...params.registrations, ...admittedTools(message)];
             const history = withSecretRedaction(
               createHistoryTool({ office, sessionKey: params.sessionKey, chat: message.chat }),
             );

@@ -39,6 +39,8 @@ One office owns a main Pi conversation and one managed computer. A thread uses t
   context, logs, and chat. Host-side tool calls and GitHub egress use the
   admitted owner's connection, not a shared fallback. An explicitly approved
   internal Slack channel can use [three fixed GitHub App reads](adr/0045-team-github-app.md)
-  through OC, never the personal credential or a general-purpose proxy.
+  through OC, never the personal credential or a general-purpose proxy. A channel
+  bound to its own Metabase API key can use [nine fixed Metabase read tools](adr/0053-team-metabase-reads.md),
+  also from a recurring schedule an operator approved by file and content hash.
 - Boundary tests in [`src/test`](../src/test) check workspace visibility, owner
   admission, credential isolation, and delivery to the original route.
