@@ -11,9 +11,15 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.11]
+
+Prerelease for testing only. Do not deploy to production.
+
+For a fresh test install, run `npm install -g @geminixiang/mikan@2.0.0-beta.11`. For upgrades, stop the daemon and back up state and workspace together first. From beta.5 or 1.8, follow the [manual cutover guide](src/content/docs/upgrade-2.0.0.md). To roll back, stop the daemon and restore the matching backup and previous binary. Preserve newer work separately.
+
 ### Added
 
-- In a Slack channel, a request that needs your own GitHub account now arrives as a card in your direct messages with the request, its source and the repository. Press Start to run it there as yourself; when a pull request is open you can post its title and link back to the channel with one button. The channel no longer gives you a sentence to paste. See [ADR 0055](docs/adr/0055-channel-work-continues-in-dm.md).
+- In an internal Slack channel, Mikan can now send a request that needs your own GitHub account as a card in your direct messages with the request, its source and the repository. Press Start to run it there as yourself; when a pull request is open you can post its title and link back to the channel with one button. The channel no longer gives you a sentence to paste. See [ADR 0055](docs/adr/0055-channel-work-continues-in-dm.md).
 
 ### Changed
 
@@ -21,13 +27,21 @@ change in a minor release.
 
 ### Removed
 
-- The sandbox image no longer redirects `git push` for GitHub to a helper that only printed `Git push isn't enabled here.` It was a message, not a security control, and it also blocked people who signed in to GitHub themselves. Without a sign-in, git now shows its own error. Pushing from a DM with a linked account is unchanged.
+- Removed the GitHub `pushInsteadOf` redirect and its error-only helper from the sandbox Dockerfile. This does not grant GitHub access or change the linked DM relay.
 
 ### Fixed
 
 - If GitHub access changes while a task is running, its next command using the managed environment stops rather than switching accounts. Start a new task to use the new settings. This does not stop processes already running.
 
 - Starting a second Slack request for the same repository no longer redirects the first pull request to the second channel. Only the original task or its confirmed GitHub sign-in continuation can offer a button for the source thread. If Slack does not confirm delivery, mikan does not send a second button.
+
+### Known limitations
+
+- The 36 local Docker checks used simulated providers and the older beta.9 image. They did not exercise a rebuilt beta.11 image. The handoff flow ran on live Slack before the final routing fix; the same-repository routing fix was tested with simulated Slack only.
+- Start and report buttons expire after 24 hours or a restart. If the report button is gone, share the verified PR link yourself. Channels do not inherit your sign-in or get private GitHub cloning through Mikan.
+- If work is interrupted during a push or PR creation, check GitHub before continuing. Pi does not replay the interrupted shell call, but a resumed model can issue a new call with the same effect. This was reproduced with a scripted model and a simulated receiver.
+- The image change requires a new sandbox. A linked DM still supplies Git and `gh` defaults. Removing the image redirect does not switch those tools to a separate native login.
+- Managed Git requires a compatible OpenConnector build, tested with the [integration fork](https://github.com/geminixiang/open-connector/commit/18df426613ce2d8475735f8d1536643450704e17). Other beta.10 limitations still apply except for the GitHub error messages described above.
 
 ## [2.0.0-beta.10]
 
