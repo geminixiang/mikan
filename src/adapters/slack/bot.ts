@@ -264,6 +264,7 @@ export class SlackMessagingBot implements MessagingBot {
   readonly #installJoinedHistory: SlackMessagingBotOptions["installJoinedHistory"];
   readonly #connectLive: SlackMessagingBotOptions["connectLive"];
   readonly #installIntake: SlackMessagingBotOptions["installIntake"];
+  readonly #installHost: SlackMessagingBotOptions["installHost"];
   private botToken: string;
   private botUserId: string | null = null;
   private botId: string | null = null;
@@ -321,6 +322,7 @@ export class SlackMessagingBot implements MessagingBot {
     });
     this.#installJoinedHistory = config.installJoinedHistory;
     this.#installIntake = config.installIntake;
+    this.#installHost = config.installHost;
     this.botToken = config.botToken;
     this.fetchFn = config.fetch ?? ((input, init) => fetch(input, init));
     this.socketClient =
@@ -1119,6 +1121,7 @@ export class SlackMessagingBot implements MessagingBot {
           ordinaryAction: blockAction,
           ordinaryChannel: (payload, peer) => this.#handleMessageEvent(payload, false, peer),
           installIntake: this.#installIntake,
+          installHost: this.#installHost,
           download: this.downloadSlackFile.bind(this),
           current: (installation) => !this.stopped && this.teamId === installation,
         }),

@@ -49,6 +49,11 @@ export type PublicConnection = (source: {
   lookup: PublicLookup;
 }) => (actual: PublicOccurrence) => () => Promise<void>;
 export interface NativeDelivery {
+  offerInstall?(
+    intent: Readonly<{ manager: "npm" | "uv"; directory: string; source: string }>,
+    active: () => boolean,
+    originOpen: () => boolean,
+  ): Promise<void>;
   offerGitHubLogin?(url: string): Promise<void>;
   ephemeral?(text: string): Promise<void>;
   replyWithButton?(

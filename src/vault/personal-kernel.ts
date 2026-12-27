@@ -62,8 +62,16 @@ interface Family {
   family: string;
   service: string;
 }
+export interface InstallAdmission {
+  person: Owner;
+  office: string;
+  account: string;
+  generation: string;
+  allows(segments: readonly string[]): boolean;
+  current(): boolean;
+  onClose(close: () => Promise<void>): () => void;
+}
 interface OwnerAdmission {
-  liveOffice?: string;
   person: Owner;
   reconnect?: { office: string; send(service: string, valid: () => boolean): Promise<void> };
   githubPrompt?: {
@@ -79,6 +87,7 @@ interface OwnerAdmission {
 interface Options extends ParametersOfJournal {
   issuerIdentity: string;
   ownerAdmission?(work: object): OwnerAdmission | undefined;
+  installAdmission?(holder: object): InstallAdmission | undefined;
   computerAdmission?(projection: object): ComputerAdmission | undefined;
   pageOrigin: string;
   issueLinkToken: () => string;
@@ -991,29 +1000,49 @@ type DownloadRequest = Pick<
   Parameters<typeof forwardCloudDownload>[0],
   "segments" | "signal" | "write" | "maxBytes"
 >;
-function mountCloudDownload({ options, store, intents, leases, signal, deployment }: Kernel) {
-  return async (work: object, request: DownloadRequest) => {
-    const admission = options.ownerAdmission?.(work);
+function cloudRecord({ store }: Kernel, person: Owner, office: string) {
+  const scope = officeKey({ person, peer: person.user, office });
+  if (!scope) return;
+  const row = store.row(scope, googleCloudService, "confirmed");
+  const binding: unknown = row && JSON.parse(row.body);
+  if (!row || !Value.Check(cloudBinding, binding) || binding[2] !== store.scopes.existing(person))
+    return;
+  return { scope, row, binding };
+}
+function cloudAccount(kernel: Kernel) {
+  return (person: Owner, office: string) => {
+    if (kernel.signal.aborted || kernel.store.consents.pendingFor(person)) return;
+    const found = cloudRecord(kernel, person, office);
+    return (
+      found && { account: found.binding[0], generation: found.row.version, label: found.binding[1] }
+    );
+  };
+}
+function mountCloudDownload(kernel: Kernel) {
+  const { options, store, intents, leases, signal, deployment } = kernel;
+  return async (holder: object, request: DownloadRequest) => {
+    const admission = options.installAdmission?.(holder);
     if (
-      !admission?.liveOffice ||
+      !admission ||
       admission.person.platform !== "slack" ||
       !admission.current() ||
       signal.aborted
     )
-      throw Error("No live DM");
-    const { person, liveOffice } = admission;
-    const scope = officeKey({ person, peer: person.user, office: liveOffice });
-    if (!scope) throw Error("No live DM");
-    const record = () => store.row(scope, googleCloudService, "confirmed");
-    const active = record();
-    const binding: unknown = active && JSON.parse(active.body);
+      throw Error("No install admission");
+    const { person, office } = admission;
+    const found = cloudRecord(kernel, person, office);
+    if (!found) throw Error("Missing Cloud binding");
+    const { scope, row: active } = found;
+    const [id, alias, ownerScope, principal, proof] = found.binding;
+    const artifact = request.segments.at(-1) ?? "";
     if (
-      !active ||
-      !Value.Check(cloudBinding, binding) ||
-      binding[2] !== store.scopes.existing(person)
+      id !== admission.account ||
+      active.version !== admission.generation ||
+      !(artifact.endsWith(".tgz") || artifact.endsWith(".whl")) ||
+      !admission.allows(request.segments)
     )
-      throw Error("Missing Cloud binding");
-    const [id, alias, ownerScope, principal, proof] = binding;
+      throw Error("Unapproved download");
+    const record = () => store.row(scope, googleCloudService, "confirmed");
     const key = JSON.stringify([scope, googleCloudService]);
     const controller = new AbortController();
     const lifetime = AbortSignal.any([controller.signal, request.signal, signal]);
@@ -1069,7 +1098,7 @@ function mountCloudDownload({ options, store, intents, leases, signal, deploymen
         },
       });
     } finally {
-      detach?.();
+      detach();
     }
   };
 }
@@ -1198,6 +1227,8 @@ export async function mountPersonalVault(options: Options) {
     ...githubLoginHandlers(kernel),
     readTeamGitHub: team.read,
     openOwnerMcp: mountOwnerMcp(kernel),
+    cloudDownloads: deployment.cloudDownloads,
+    cloudAccount: cloudAccount(kernel),
     downloadCloud: mountCloudDownload(kernel),
     githubOwnerFor: computers.ownerFor,
     handlePage: pages.handle,

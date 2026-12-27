@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
+import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
+import { isRecord } from "../unknown-values.js";
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -861,3 +866,201 @@ test.each(["login alone", "repeat login", "other tool first", "other tool last"]
     }
   },
 );
+
+async function approvalSlack() {
+  const handlers = new Map<string, (args: SlackSocketEventArgs) => unknown>();
+  const dispatch = vi.fn();
+  const posted: { ts: string; text: string; blocks: unknown[] }[] = [];
+  let serial = 0;
+  const source = await listenSlackReceipts({
+    current: () => true,
+    installHost: {
+      available: () => true,
+      review: ({ manager }) => {
+        const digest = (name: string) =>
+          createHash("sha256")
+            .update(readFileSync(join(workingDir, name)))
+            .digest("hex");
+        return {
+          account: "test",
+          generation: "1",
+          label: "test",
+          digest: digest(manager === "npm" ? "package-lock.json" : "uv.lock"),
+          manifestDigest: digest(manager === "npm" ? "package.json" : "pyproject.toml"),
+        };
+      },
+      dispatch,
+    },
+    socket: { on: (name, fn) => handlers.set(name, fn) },
+    ordinaryAction: async () => {
+      throw Error("Unexpected ordinary action");
+    },
+    web: {
+      auth: { test: async () => ({ ok: true, team_id: "fixture", user_id: "bot" }) },
+      conversations: {
+        info: async ({ channel }) => ({
+          ok: true,
+          channel: { id: channel, is_im: true, user: "U1" },
+        }),
+      },
+      users: {
+        info: async () => ({
+          ok: true,
+          user: { id: "U1", team_id: "fixture", is_bot: false, is_app_user: false },
+        }),
+      },
+      chat: {
+        postMessage: async (input) => {
+          const ts = "200." + String(++serial);
+          if ("blocks" in input && Array.isArray(input.blocks) && typeof input.text === "string")
+            posted.push({ ts, text: input.text, blocks: input.blocks });
+          return { ok: true, channel: input.channel, ts };
+        },
+      },
+    },
+  });
+  const ack = async () => {};
+  const message = (ts: string) =>
+    handlers.get("message")!({
+      ack,
+      body: { team_id: "fixture" },
+      event: {
+        type: "message",
+        channel_type: "im",
+        channel: "D1",
+        ts,
+        user: "U1",
+        text: "Please set up the dependencies.",
+      },
+    });
+  function click(index: number, actionIndex = index) {
+    const msg = posted[index]!;
+    const block = posted[actionIndex]?.blocks.at(-1);
+    if (!isRecord(block) || !Array.isArray(block.elements) || !isRecord(block.elements[0]))
+      throw Error("No button");
+    return handlers.get("block_actions")!({
+      ack,
+      body: {
+        type: "block_actions",
+        team: { id: "fixture" },
+        channel: { id: "D1" },
+        user: { id: "U1" },
+        message: msg,
+        container: { channel_id: "D1", message_ts: msg.ts },
+        actions: [{ ...block.elements[0], action_ts: "300." + String(actionIndex + 1) }],
+      },
+    });
+  }
+  return { source, dispatch, posted, message, click };
+}
+
+test("native install approval: Pi tasks, crossed taps, replay and a reopened journal", async () => {
+  const { models, faux } = createFauxModels();
+  const stateDir = join(workingDir, "state");
+  const workspace = createWorkspace({ root: workingDir, stateDir });
+  workspace.office(createOfficeAddress("slack", "D1")).ensure();
+  const slack = await approvalSlack();
+  const open = () =>
+    startTurnJournal(
+      join(stateDir, "approval.sqlite"),
+      storedOfficeRecords(stateDir, installSessionStorage, workspace),
+      slack.source.evidence,
+    );
+  const journal = open();
+  const personal = admittedWorkTools(journal, personalToolInvocations());
+  const commits: (() => Promise<void>)[] = [];
+  const offices: (string | undefined)[] = [];
+  const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+    {
+      ...runtimeServices(stateDir),
+      models,
+      runnerFactory: localRunnerFactory(workspace, models),
+      personalTools: (run) => {
+        offices.push(admittedOwnerWork(journal, run)?.liveOffice);
+        return personal(run);
+      },
+    },
+    (install) =>
+      install({
+        source: slack.source,
+        journal,
+        ...createIdentity({
+          evidence: slack.source.evidence,
+          hostRecords: journal.facts,
+          clock: Date.now,
+        }),
+        queue: (fn) => commits.push(fn),
+      }),
+  );
+  async function ask(n: number, manager: string) {
+    const control = manager === "ordinary";
+    const call = control
+      ? fauxToolCall("owner_button", { actionId: "install_confirm", text: "Confirm installation" })
+      : fauxToolCall("propose_install", {
+          manager,
+          directory: ".",
+          source: `https://us-central1-${manager === "npm" ? "npm" : "python"}.pkg.dev/acme-lab-1234/internal`,
+        });
+    faux.setResponses([
+      fauxAssistantMessage(call, { stopReason: "toolUse" }),
+      fauxAssistantMessage("Please review."),
+    ]);
+    await slack.message("100." + n);
+    expect(commits).toHaveLength(1);
+    await commits.shift()!();
+    expect(slack.posted).toHaveLength(n);
+  }
+  try {
+    for (const file of ["package.json", "package-lock.json", "pyproject.toml", "uv.lock"])
+      writeFileSync(join(workingDir, file), file);
+    await ask(1, "uv");
+    await ask(2, "npm");
+    await slack.click(0, 1);
+    await slack.click(1, 0);
+    expect(slack.dispatch).not.toHaveBeenCalled();
+    await Promise.all([slack.click(0), slack.click(0)]);
+    expect(slack.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ manager: "uv", occurrence: "100.1" }),
+      expect.any(Object),
+      expect.any(Function),
+    );
+    await slack.click(1);
+    expect(slack.dispatch).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ manager: "npm", occurrence: "100.2" }),
+      expect.any(Object),
+      expect.any(Function),
+    );
+    await ask(3, "npm");
+    writeFileSync(join(workingDir, "package.json"), "changed");
+    await slack.click(2);
+    writeFileSync(join(workingDir, "package.json"), "package.json");
+    await slack.click(2);
+    await ask(4, "uv");
+    writeFileSync(join(workingDir, "uv.lock"), "changed");
+    await slack.click(3);
+    await ask(5, "ordinary");
+    await slack.click(4);
+    expect(commits).toHaveLength(1);
+    faux.setResponses([fauxAssistantMessage("No installation.")]);
+    await commits.shift()!();
+    expect(offices).toEqual(["D1", "D1", "D1", "D1", "D1", undefined]);
+    await ask(6, "npm");
+    await slack.message("100.6");
+    expect(commits).toHaveLength(0);
+    expect(slack.dispatch).toHaveBeenCalledTimes(2);
+  } finally {
+    await runtime.shutdown();
+    journal.close();
+  }
+  const reopened = open();
+  try {
+    expect(reopened.recorded("slack", "fixture", "D1", "slack:D1:100.6")).toBe(true);
+    await slack.click(5);
+    await slack.click(0);
+    expect(slack.dispatch).toHaveBeenCalledTimes(2);
+    expect(commits).toHaveLength(0);
+  } finally {
+    reopened.close();
+  }
+});

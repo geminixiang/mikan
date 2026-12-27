@@ -101,6 +101,8 @@ import { enrollmentRouting } from "./runtime/enrollment-routing.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
 import { connectOwnerMcp } from "./harness/mcp.js";
 import { mountPersonalVault } from "./vault/personal-kernel.js";
+import { installAdmission, privateInstalls } from "./runtime/private-install.js";
+import { freeInstallBytes, sweepInstallStages } from "./office/install-stage.js";
 import { openInstallationSigningKey } from "./vault/signing-key.js";
 import { pinOperatorInstallation } from "./env-manifest.js";
 import { mutateOfficeSkill } from "./infrastructure/skill-tree.js";
@@ -572,6 +574,8 @@ const backgroundJobs = new BackgroundJobs(bindJobRecovery(workspace), connectNot
 
 if (provisioner) {
   await provisioner.reconcile(workspace.root);
+  const stages = sweepInstallStages(workspace.root);
+  if (stages) log.logInfo(`Removed ${stages} interrupted install stages`);
   backgroundJobs.restore();
   await provisioner.stopIdle(MANAGED_SANDBOX_IDLE_TIMEOUT_MS);
   setInterval(
@@ -694,6 +698,25 @@ const localWorkTools = admittedWorkTools(
     "Personal accounts are unavailable. Ask the operator to check OpenConnector before using /pi-login github.",
 );
 let personalVault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
+const installs = privateInstalls({
+  workspaceRoot: () => workspace.root,
+  office(channel) {
+    try {
+      const { key, dir } = workspace.office(createOfficeAddress("slack", channel));
+      return { key, dir };
+    } catch {
+      return undefined;
+    }
+  },
+  available: () => !!personalVault?.cloudDownloads,
+  cloudAccount: (person, office) => personalVault?.cloudAccount(person, office),
+  async downloadCloud(holder, request) {
+    if (!personalVault) throw Error("OpenConnector unavailable");
+    await personalVault.downloadCloud(holder, request);
+  },
+  installer: (options) => provisioner.installer(options),
+  freeBytes: freeInstallBytes,
+});
 let personalVaultFiles: ReturnType<typeof bindOwnedFiles> | undefined;
 let personalVaultPoll: NodeJS.Timeout | undefined;
 const PERSONAL_VAULT_POLL_MS = 5_000;
@@ -748,6 +771,7 @@ async function startPersonalVault(): Promise<void> {
       pageOrigin,
       clock: () => Date.now(),
       ownerAdmission: (work) => admittedOwnerWork(journal, work),
+      installAdmission,
       connectNotices: enrollmentNoticeDelivery(noticeRoutes),
       installReceipt: enrollment.installReceipt,
       readReceipt: enrollment.readReceipt,
@@ -962,6 +986,7 @@ if (hasSlack) {
       if (slackStartupInspect) slackStartupTarget = bind(slackStartupInspect);
     },
     connectPublic,
+    installHost: installs,
     installIntake: (lookup) =>
       installations.installSlackIntake(
         lookup,
@@ -1190,6 +1215,7 @@ const shutdown = createProcessShutdownHandler({
         },
       },
       { name: "conversation work", run: () => drainConversationWork(intakeStop) },
+      { name: "private installs", run: () => installs.close() },
       { name: "personal vault", run: () => closePersonalVault() },
     ]);
   },

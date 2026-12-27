@@ -11,5 +11,6 @@ pi-env 1.8 accepts its stdout synchronization marker only in argv. Sandbox passe
 - `provisioner.ts`: `DockerContainerManager` creates, starts, stops, and replaces an office's container (`provision`, `stopIdle`, `reconcile`, `exec`, `retain`).
 - `container.ts`: `createContainerExecutionEnv` returns the Pi `ExecutionEnv` for a container.
 - `engine.ts`: `containerEngine()` is the detected engine (`nerdctl`, `podman`, or `docker`), or `CONTAINER_ENGINE`.
+- `installer.ts`: `startInstaller` runs the disposable container of [ADR 0052](../../docs/adr/0052-approved-private-install.md); `install-relay.ts` serves its one approved host. `DockerContainerManager.installer` gives it its own bridge and `reconcile` removes leftovers.
 - `registry.ts`: `parseSandboxArg` reads `--sandbox`; `layout.ts`: guest paths; `desktop.ts`: `OfficeDesktop`.
 - Tests: `npx vitest --run --config .config/vitest.config.ts src/test/provisioner.test.ts src/test/container-execution-env.test.ts src/test/sandbox.test.ts`; `src/test/container-provisioner-engine.test.ts` runs against a real engine when one is available.

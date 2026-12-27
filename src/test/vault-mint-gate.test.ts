@@ -154,6 +154,7 @@ async function setup(format = "binary") {
     options,
     chunks,
     config,
+    deployment,
     run: () => forwardCloudDownload(options),
     controller,
     revoke: () => revoke(),
@@ -172,6 +173,8 @@ test("exact isolated grant and normal cleanup", async () => {
 });
 test.each(["old", "text"])("unsupported spec %s never mints", async (kind) => {
   const f = await setup(kind);
+  expect(f.deployment.cloudDownloads).toBe(false);
+  expect((await setup()).deployment.cloudDownloads).toBe(true);
   await expect(f.run()).rejects.toThrow();
   expect(f.state.mint).toBe(0);
 });
@@ -319,6 +322,28 @@ test("accept an exact declared length", async () => {
   await f.run();
   expect(f.chunks).toEqual([1, 2]);
 });
+test.each([
+  ["files/a.tgz", "application/gzip", true],
+  ["files/a.tgz", "application/x-gzip", true],
+  ["files/a.tgz", "application/zip", false],
+  ["files/a.tgz", "application/gzip; charset=binary", false],
+  ["files/a-1.0.0-py3-none-any.whl", "application/zip", true],
+  ["files/a-1.0.0-py3-none-any.whl", "application/gzip", false],
+  ["project/repo/simple/my-lib/", "text/html", false],
+  ["project/repo/@bound%2fname", "application/json", false],
+] as const)(
+  "%s as %s is delivered only for its own artifact type",
+  async (path, type, delivered) => {
+    const f = await setup();
+    f.state.expectedPath = path;
+    f.state.headers.set("content-type", type);
+    const transfer = forwardCloudDownload({ ...f.options, segments: path.split("/") });
+    if (delivered) await transfer;
+    else await expect(transfer).rejects.toThrow("Download rejected");
+    expect(f.chunks).toEqual(delivered ? [1, 2] : []);
+    expect(f.state).toMatchObject({ mint: 1, get: 1, del: 1 });
+  },
+);
 
 test.each([0, -1, 1.5, Infinity, NaN])(
   "invalid byte budget %s fails before mint",

@@ -80,6 +80,7 @@ interface LiveSource<H> {
         thread: string | null;
         reply(text: string): Promise<void>;
         ephemeral?(text: string): Promise<void>;
+        offerInstall?: NativeDelivery["offerInstall"];
         offerGitHubLogin?(url: string): Promise<void>;
         replyWithButton?(
           text: string,

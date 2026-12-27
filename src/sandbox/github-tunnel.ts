@@ -22,7 +22,7 @@ const gitLimit = 128 * 1024 * 1024;
 const maxActive = 6;
 const maxWaiting = 128;
 let buffered = 0;
-function requestGate() {
+export function requestGate() {
   let active = 0;
   const waiting: (() => void)[] = [];
   return {

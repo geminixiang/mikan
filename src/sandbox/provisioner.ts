@@ -55,6 +55,7 @@ import { createContainerExecutionEnv } from "./container.js";
 import { helperMount } from "./helper.js";
 import { SandboxBridges, managedLabel, imageLabel, keyLabel, workspaceLabel } from "./bridges.js";
 import { containerEngine } from "./engine.js";
+import { startInstaller, sweepInstallers } from "./installer.js";
 
 export class DockerContainerManager {
   private readonly github?: GithubComputerProvisioning;
@@ -147,6 +148,44 @@ export class DockerContainerManager {
         ]);
       },
     });
+  }
+
+  async installer(options: {
+    mounts: ContainerMount[];
+    workdir: string;
+    host: string;
+    lifetimeSeconds: number;
+    computer: string;
+  }) {
+    const image = await this.pulledImageId();
+    const computer = await this.inspectContainer(options.computer);
+    if (computer?.imageId && computer.imageId !== image)
+      throw Error("Conversation computer runs another image");
+    const token = randomUUID();
+    const key = `installer-${token}`;
+    const network = await this.bridges.ensure(key);
+    try {
+      const started = await startInstaller({
+        ...options,
+        run: (args) => this.run(args),
+        engine: this.engine,
+        image,
+        token,
+        network,
+        owner: this.bridges.workspaceOwner,
+        isolation: [...isolationArgs, ...this.resourceLimitArgs(this.limits)],
+      });
+      return {
+        ...started,
+        remove: async () => {
+          await started.remove();
+          await this.bridges.remove(key);
+        },
+      };
+    } catch (error) {
+      await this.bridges.remove(key).catch(() => undefined);
+      throw error;
+    }
   }
 
   static containerName(containerKey: string): string {
@@ -359,6 +398,8 @@ export class DockerContainerManager {
       this.state.set(containerKey, { status, lastUsed });
     }
 
+    const installers = await sweepInstallers((args) => this.run(args), this.bridges.workspaceOwner);
+    if (installers) log.logInfo(`Removed ${installers} interrupted installer containers`);
     await this.bridges.reconcile((key) =>
       this.containerExists(DockerContainerManager.containerName(key)),
     );

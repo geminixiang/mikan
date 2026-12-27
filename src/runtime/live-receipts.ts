@@ -24,6 +24,7 @@ type Work = NonNullable<ReturnType<Journal["start"]>>;
 
 type RequestGitHubLogin = (work: object) => Promise<string>;
 interface ActiveReceipt {
+  offerInstall?: LiveDelivery["offerInstall"];
   liveOffice?: string;
   reconnect?: (service: string, valid: () => boolean) => Promise<void>;
   current(): boolean;
@@ -280,6 +281,75 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
     },
   };
 }
+const proposalSchema = Type.Object(
+  {
+    manager: Type.Union([Type.Literal("npm"), Type.Literal("uv")]),
+    directory: Type.String({
+      maxLength: 160,
+      pattern: "^(?:[.]|[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*)$",
+    }),
+    source: Type.String({ maxLength: 200 }),
+  },
+  { additionalProperties: false },
+);
+function installProposal(
+  run: ReceiptRun,
+  receipt: ActiveReceipt,
+  engine: PersonalInvocation,
+): ToolRegistration[] {
+  const { offerInstall, computer } = receipt;
+  if (
+    !offerInstall ||
+    !computer ||
+    !receipt.liveOffice ||
+    run.platform !== "slack" ||
+    run.recovered ||
+    run.fileInputOnly
+  )
+    return [];
+  return [
+    engine.wrap({
+      name: "propose_install",
+      description: [
+        "Ask this DM owner to approve one npm ci or uv sync --locked in one relative directory, using their Google Artifact Registry access for one repository.",
+        "source is that repository's exact HTTPS root, for example https://us-central1-npm.pkg.dev/project/repository.",
+        "This tool cannot approve or install; the owner taps a button and the host reports the result in this thread.",
+        "pnpm, pip, install scripts, source builds and an existing node_modules or .venv are not supported.",
+      ].join(" "),
+      parameters: proposalSchema,
+      async execute(args, _api, context) {
+        const task = engine.currentTask();
+        const current = await verifyWorkInvocation(engine, run);
+        const active = () =>
+          !!current?.() && !context.abortSignal?.aborted && !receipt.retired.aborted;
+        if (task === undefined || !active() || !Value.Check(proposalSchema, args))
+          throw Error("Invalid install proposal");
+        const intent = Object.freeze({
+          manager: args.manager,
+          directory: args.directory,
+          source: args.source,
+        });
+        if (!(await computer.verify()) || !active() || receipt.offerInstall !== offerInstall)
+          throw Error("Inactive proposal");
+        receipt.offerInstall = undefined;
+        const text = await registerOnce(
+          run,
+          task,
+          JSON.stringify(["propose_install", intent]),
+          async () => {
+            await offerInstall(
+              intent,
+              active,
+              receipt.journal.ownsPrivateWork.bind(receipt.journal, run.workId),
+            );
+            return "Confirmation requested; not installed.";
+          },
+        );
+        return { output: [{ type: "text", text }], details: undefined };
+      },
+    }),
+  ];
+}
 export function admittedWorkTools(
   journal: Journal,
   engine: PersonalInvocation,
@@ -291,6 +361,7 @@ export function admittedWorkTools(
     const admission = issued.get(run);
     if (!admission || admission.journal !== journal || !run.current()) return [];
     return ownerButtonTool(run, engine).concat(
+      installProposal(run, admission, engine),
       registeredWorkTools(run, admission.work, engine, handles, {
         openJobs,
         requestLogin: admission.offerGitHubLogin ? requestLogin : undefined,
@@ -299,6 +370,7 @@ export function admittedWorkTools(
   };
 }
 interface AdmittedReceipt {
+  offerInstall?: LiveDelivery["offerInstall"];
   directMessage?: boolean;
   authorized?: () => boolean;
   offerGitHubLogin?: ActiveReceipt["offerGitHubLogin"];
@@ -548,6 +620,7 @@ function privateComputerAdmission({
 }
 function liveLoginPrompts(receipt: AdmittedReceipt, current: () => boolean) {
   return {
+    offerInstall: receipt.directMessage ? receipt.offerInstall : undefined,
     liveOffice: receipt.directMessage ? receipt.work.anchor.privateOfficeId : undefined,
     reconnect: reconnectSender(receipt, current),
     offerGitHubLogin: receipt.offerGitHubLogin,
@@ -792,7 +865,11 @@ async function admitDmInput(
     return;
   }
   if (staged && !staged.finishAttachments(input.attachments)) return;
-  return { work, input };
+  return {
+    work,
+    input,
+    offerInstall: hasAttachments || input.attachments.length ? undefined : delivery.offerInstall,
+  };
 }
 export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const {

@@ -293,7 +293,12 @@ async function fixture(
   const commandAdmitted = barrier();
   let receive!: (handle: object) => Promise<string | undefined>;
   let ownerAdmission = (candidate: object) => admittedOwnerWork(receipt.journal, candidate);
+  type InstallGrant = NonNullable<
+    ReturnType<NonNullable<Parameters<typeof mountPersonalVault>[0]["installAdmission"]>>
+  >;
+  const installs = new WeakMap<object, InstallGrant>();
   const k = await mountPersonalVault({
+    installAdmission: (holder) => installs.get(holder),
     ownerAdmission: (candidate) => ownerAdmission?.(candidate),
     readGitHubDecision: receipt.github.read,
     issuerIdentity: "fixture-issuer",
@@ -349,6 +354,30 @@ async function fixture(
   };
   return {
     close,
+    install(change: Partial<InstallGrant> = {}) {
+      const account = k.cloudAccount({ ...person }, office);
+      if (!account) throw Error("No confirmed Cloud account");
+      const closers = new Set<() => Promise<void>>();
+      const holder = {};
+      installs.set(holder, {
+        person: { ...person },
+        office,
+        account: account.account,
+        generation: account.generation,
+        allows: () => true,
+        current: () => true,
+        onClose(retire) {
+          closers.add(retire);
+          return () => closers.delete(retire);
+        },
+        ...change,
+      });
+      return {
+        holder,
+        account,
+        close: () => Promise.all([...closers].map((retire) => retire())),
+      };
+    },
     github: receipt.github,
     vault: k,
     pendingGitHub: k.pendingGitHub,
@@ -553,9 +582,9 @@ test.each([
 async function cloudFixture() {
   const f = await fixture(undefined, undefined, undefined, "google_cloud");
   const bytes: number[] = [];
-  const read = (work: object = f.work, afterWrite?: () => Promise<void>) =>
-    f.vault.downloadCloud(work, {
-      segments: ["files", "a.tgz"],
+  const read = async (holder?: object, afterWrite?: () => Promise<void>, path = "files/a.tgz") =>
+    f.vault.downloadCloud(holder ?? f.install().holder, {
+      segments: path.split("/"),
       signal: new AbortController().signal,
       maxBytes: 2,
       async write(chunk) {
@@ -572,7 +601,7 @@ async function cloudFixture() {
     const first = barrier(),
       resume = barrier();
     const done = expect(
-      read(f.work, () => {
+      read(undefined, () => {
         first.resolve();
         return resume.promise;
       }),
@@ -583,19 +612,103 @@ async function cloudFixture() {
   return { ...f, bytes, read, account, parkWriter };
 }
 
-test("Cloud download requires DM confirmation and the original owner's live work", async () => {
+test("Cloud download requires DM confirmation and a host-registered install grant", async () => {
   const f = await cloudFixture();
   await f.enroll(false);
-  await expect(f.read()).rejects.toThrow();
+  await expect(f.read()).rejects.toThrow("No confirmed Cloud account");
   await f.confirm();
-  await expect(f.read({ ...f.work })).rejects.toThrow();
-  await expect(f.read(await f.anotherOwner())).rejects.toThrow();
+  await expect(f.read(f.work)).rejects.toThrow("No install admission");
+  await expect(f.read({ ...f.install().holder })).rejects.toThrow("No install admission");
+  await expect(f.read(await f.anotherOwner())).rejects.toThrow("No install admission");
   expect(f.download).not.toHaveBeenCalled();
   expect(f.tokenDeletes).toHaveLength(0);
   await f.read();
   expect(f.bytes).toEqual([1, 2]);
   expect(f.download).toHaveBeenCalledTimes(1);
   expect(await f.tokenIds()).toEqual([]);
+});
+
+test.each([
+  ["another connection", { account: "account-b" }, undefined],
+  ["another generation", { generation: "stale" }, undefined],
+  ["a path outside the approved source", { allows: () => false }, undefined],
+  ["a retired grant", { current: () => false }, undefined],
+  [
+    "another owner's DM",
+    { person: { platform: "slack", installation: "acme", user: "two" } },
+    undefined,
+  ],
+  ["another office", { office: "dm-two" }, undefined],
+  ["package metadata", {}, "project/repo/@bound%2fname"],
+  ["a simple index", {}, "project/repo/simple/my-lib/"],
+] as const)("an install grant cannot download with %s", async (_name, change, path) => {
+  const f = await cloudFixture();
+  await f.enroll();
+  await expect(f.read(f.install(change).holder, undefined, path)).rejects.toThrow();
+  expect(f.download).not.toHaveBeenCalled();
+  expect(f.tokenDeletes).toHaveLength(0);
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test("an install grant is pinned to the generation its owner approved", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const approved = f.install();
+  await f.read(approved.holder);
+  await f.enroll();
+  expect(f.install().account.generation).not.toBe(approved.account.generation);
+  await expect(f.read(approved.holder)).rejects.toThrow("Unapproved download");
+  expect(f.download).toHaveBeenCalledTimes(1);
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test("a login awaiting its provider pauses an approved install before mint and between chunks", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const approved = f.install();
+  const parked = await f.parkWriter();
+  f.useFamily("sentry");
+  const link = await f.requestEnrollment();
+  if (!link) throw Error("No login link");
+  await f.page(
+    new Request(link, {
+      method: "POST",
+      headers: {
+        origin: "https://mikan.example.com",
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: "",
+    }),
+  );
+  parked.release();
+  await parked.done;
+  expect(f.bytes).toEqual([1]);
+  expect(await f.tokenIds()).toEqual([]);
+  const revoked = f.tokenDeletes.length;
+  await expect(f.read(approved.holder)).rejects.toThrow("Download retired");
+  expect(() => f.install()).toThrow("No confirmed Cloud account");
+  expect(f.download).toHaveBeenCalledTimes(1);
+  expect(f.tokenDeletes).toHaveLength(revoked);
+});
+
+test("closing an install grant retires its stream before the next chunk", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const grant = f.install();
+  const first = barrier(),
+    resume = barrier();
+  const done = expect(
+    f.read(grant.holder, () => {
+      first.resolve();
+      return resume.promise;
+    }),
+  ).rejects.toThrow();
+  await first.promise;
+  await grant.close();
+  expect(await f.tokenIds()).toEqual([]);
+  resume.resolve();
+  await done;
+  expect(f.bytes).toEqual([1]);
 });
 
 test("Cloud download rejects a registered job even after the owner confirms", async () => {

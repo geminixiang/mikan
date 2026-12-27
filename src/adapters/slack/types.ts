@@ -10,7 +10,7 @@ export interface RecentLine {
 }
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { PublicConnection } from "../types.js";
-import type { ConnectNativeSource } from "../types.js";
+import type { ConnectNativeSource, NativeDelivery } from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
 import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../../office/types.js";
 import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
@@ -70,6 +70,7 @@ interface LiveIntakeMessage {
 }
 import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
+  installHost?: InstallHost;
   channelStreams?: {
     opened(team: string, bot: string, channel: string, ts: string): void;
     closed(team: string, bot: string, channel: string, ts: string): void;
@@ -323,3 +324,28 @@ export type SlackAppSyncResult =
   | { status: "failed"; reason: string }
   | { status: "unchanged"; appId: string }
   | { status: "updated"; appId: string; missingScopes: string[] };
+export type InstallRoute = Readonly<{
+  installation: string;
+  channel: string;
+  thread: string | null;
+  owner: string;
+  occurrence: string;
+}>;
+export type InstallTarget = InstallRoute &
+  Parameters<NonNullable<NativeDelivery["offerInstall"]>>[0];
+export interface InstallReview {
+  account: string;
+  generation: string;
+  label: string;
+  digest: string;
+  manifestDigest: string;
+}
+export interface InstallHost<Reviewed extends InstallReview = InstallReview> {
+  available(): boolean;
+  review(target: InstallTarget): Reviewed | string;
+  dispatch(
+    target: InstallTarget,
+    approved: Reviewed,
+    report: (text: string) => Promise<void>,
+  ): void;
+}

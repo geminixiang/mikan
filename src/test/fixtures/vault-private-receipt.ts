@@ -23,6 +23,8 @@ import { registeredScheduleFiles } from "./registered-schedule-files.js";
 import { startTurnJournal } from "../../runtime/turn-journal.js";
 
 interface ReceiptFixtureOptions {
+  installHost?: Parameters<typeof listenSlackReceipts>[0]["installHost"];
+  thread?: string;
   firstSequence?: number;
   peer?: (channel: string) => string | Promise<string>;
   installation?: string;
@@ -34,6 +36,8 @@ export async function privateReceiptFixture(
   dir: string,
   text = "probe",
   {
+    installHost,
+    thread,
     firstSequence = 0,
     installation = "acme",
     office,
@@ -67,6 +71,7 @@ export async function privateReceiptFixture(
     finish = r;
   });
   const source = await listenSlackReceipts({
+    installHost,
     socket: {
       on(event, listener) {
         if (event === "slash_commands") slash = listener;
@@ -118,6 +123,7 @@ export async function privateReceiptFixture(
           return {
             ok: true,
             channel: message.channel,
+            message: { thread_ts: message.thread_ts },
             ts: `500.${String(messages.length).padStart(6, "0")}`,
           };
         },
@@ -183,6 +189,7 @@ export async function privateReceiptFixture(
       event: {
         type: "message",
         channel_type: "im",
+        thread_ts: thread,
         channel: office ?? `dm-${user}`,
         user,
         ts: `100.${++sequence}`,

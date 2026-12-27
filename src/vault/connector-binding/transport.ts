@@ -28,6 +28,7 @@ export type ConnectorDeployment = Readonly<{
   enrollment(service: string): Promise<unknown[]>;
   [deploymentBrand]: true;
   githubSmartHttp: boolean;
+  cloudDownloads: boolean;
   readTeamGitHub(request: TeamGitHubRead): Promise<string>;
 }>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
@@ -1022,6 +1023,7 @@ export async function prepareOpenConnector(
     localOAuthServices: runtime.localOAuthServices,
     enrollment: runtime.enrollment,
     githubSmartHttp: runtime.githubSmartHttp,
+    cloudDownloads: runtime.downloads,
     readTeamGitHub: runtime.readTeamGitHub,
   });
   deployments.set(deployment, runtime);
@@ -1113,7 +1115,7 @@ export async function forwardCloudDownload(options: CloudDownload): Promise<void
     }
   }
   async function deliver(reply: Response) {
-    const { reader, expected, limit } = openDownload(reply, maxBytes);
+    const { reader, expected, limit } = openDownload(reply, maxBytes, parts.at(-1) ?? "");
     let bytes = 0;
 
     try {
@@ -1139,15 +1141,23 @@ export async function forwardCloudDownload(options: CloudDownload): Promise<void
     }
   }
 }
-function openDownload(reply: Response, maxBytes: number) {
+const binary = "application/octet-stream";
+const artifactTypes = [
+  [".tgz", [binary, "application/gzip", "application/x-gzip"]],
+  [".whl", [binary, "application/zip"]],
+] as const;
+function openDownload(reply: Response, maxBytes: number, artifact: string) {
   const header = reply.headers.get("content-length");
   const expected = header === null ? undefined : Number(header);
   const limit = expected ?? maxBytes;
+  const types: readonly string[] = artifactTypes.find(([suffix]) =>
+    artifact.endsWith(suffix),
+  )?.[1] ?? [binary];
 
   if (
     reply.status !== 200 ||
     !reply.body ||
-    reply.headers.get("content-type") !== "application/octet-stream" ||
+    !types.includes(reply.headers.get("content-type") ?? "") ||
     reply.headers.has("content-encoding") ||
     (header !== null &&
       (!/^\d+$/.test(header) || !Number.isSafeInteger(expected) || limit > maxBytes))

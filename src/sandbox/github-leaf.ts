@@ -23,18 +23,24 @@ function utcTime(date: Date) {
 }
 
 export function createGithubLeaf(now = new Date()) {
+  const end = new Date(now);
+  end.setUTCFullYear(end.getUTCFullYear() + 5);
+  return selfSigned(hosts, "mikan GitHub egress", now, end);
+}
+export function createRelayLeaf(host: string, now = new Date()) {
+  const end = new Date(now);
+  end.setUTCDate(end.getUTCDate() + 1);
+  return selfSigned([host], "mikan install relay", now, end);
+}
+function selfSigned(dnsNames: readonly string[], commonName: string, now: Date, end: Date) {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const algorithm = sequence(oid("2a8648ce3d040302"));
-  const name = sequence(
-    der(0x31, sequence(oid("550403"), der(0x0c, Buffer.from("mikan GitHub egress")))),
-  );
+  const name = sequence(der(0x31, sequence(oid("550403"), der(0x0c, Buffer.from(commonName)))));
   const serial = randomBytes(16);
   serial[0] = (serial[0]! & 0x7f) | 0x40;
   const start = new Date(now);
   start.setUTCDate(start.getUTCDate() - 1);
-  const end = new Date(now);
-  end.setUTCFullYear(end.getUTCFullYear() + 5);
-  const names = sequence(...hosts.map((host) => der(0x82, Buffer.from(host))));
+  const names = sequence(...dnsNames.map((host) => der(0x82, Buffer.from(host))));
   const body = sequence(
     der(0xa0, der(0x02, Buffer.from([2]))),
     der(0x02, serial),

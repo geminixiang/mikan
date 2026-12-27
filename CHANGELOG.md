@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- In a Slack DM, the agent can ask the owner to approve one `npm ci` or `uv sync --locked` that reads private packages from a Google Artifact Registry repository. The install runs in a separate disposable container without credentials, with install scripts and source builds off, and only into a directory that has no `node_modules` or `.venv` yet. It needs the download-capable OpenConnector fork; pnpm and pip are not supported. See [ADR 0052](docs/adr/0052-approved-private-install.md).
+
 ### Changed
 
 - Each run of a recurring reminder starts in its own session, as in 1.8: it sees its task, not the conversation's history, and no longer waits behind or delays people's turns. The answer still goes to the conversation; ask about it later and the `history` tool finds it. `stop` at the top level also stops running recurring reminders. One-time and personal reminders are unchanged. See [ADR 0051](docs/adr/0051-scheduled-run-sessions.md).

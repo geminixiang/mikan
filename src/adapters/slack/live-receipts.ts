@@ -27,7 +27,10 @@ interface PersonalSlashRouting {
 }
 import type { renderSlackBlocks } from "./blocks.js";
 
+import { installAction, installConfirmation } from "./install-confirmation.js";
+import type { InstallHost } from "./types.js";
 interface SlackReceiptTransport {
+  installHost?: InstallHost;
   stream?: (channel: string, thread: string, peer: string, installation: string) => PrivateStream;
   messagingInfo?: () => NativeDisplay;
   renderReply?: (text: string, buttons?: readonly string[]) => ReturnType<typeof renderSlackBlocks>;
@@ -421,12 +424,23 @@ function slackButtonSender(
   };
 }
 interface ActionListenerOptions {
+  approvals?: ReturnType<typeof installConfirmation>;
   web: SlackReceiptTransport["web"];
   installation: string;
   ordinary: NonNullable<SlackReceiptTransport["ordinaryAction"]>;
   capture: (facts: EdgeFacts, delivery: Delivery) => Promise<void>;
 }
-function ownerActionListener({ web, installation, ordinary, capture }: ActionListenerOptions) {
+function personalAction(a: unknown) {
+  return (
+    isRecord(a) &&
+    typeof a.action_id === "string" &&
+    (a.action_id.startsWith(OWNER_BUTTON_PREFIX) ||
+      a.action_id === confirmAction ||
+      a.action_id === cancelAction)
+  );
+}
+function ownerActionListener(options: ActionListenerOptions) {
+  const { web, installation, ordinary, capture, approvals } = options;
   return async (args: SlackSocketEventArgs) => {
     const body = args.body;
     if (!isRecord(body) || !Array.isArray(body.actions)) return ordinary(args);
@@ -436,14 +450,7 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
       body.actions[0].action_id === githubLoginAction
     )
       return args.ack();
-    const marked = body.actions.filter(
-      (a: unknown) =>
-        isRecord(a) &&
-        typeof a.action_id === "string" &&
-        (a.action_id.startsWith(OWNER_BUTTON_PREFIX) ||
-          a.action_id === confirmAction ||
-          a.action_id === cancelAction),
-    );
+    const marked = body.actions.filter(personalAction);
     if (!marked.length) return ordinary(args);
     await args.ack();
     const [a] = marked;
@@ -481,9 +488,11 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
         !channel.startsWith("D"))
     )
       return;
-    const button = github
-      ? { actionId: a.action_id, value: a.value }
-      : nativeOwnerButton(`${a.action_id}:${a.value}`);
+    const install = a.action_id === installAction;
+    const button =
+      github || install
+        ? { actionId: a.action_id, value: a.value }
+        : nativeOwnerButton(`${a.action_id}:${a.value}`);
     if (
       !occurrence ||
       !button ||
@@ -498,6 +507,10 @@ function ownerActionListener({ web, installation, ordinary, capture }: ActionLis
       return;
     const peer = await verifiedPeer({ web, installation, channel });
     if (!peer || peer !== body.user.id) return;
+    if (install) {
+      approvals?.confirm({ installation, channel, thread, owner: peer }, body.message, a.value);
+      return;
+    }
     await capture(
       {
         office: { platform: "slack", conversationId: channel },
@@ -570,6 +583,7 @@ interface MessageListenerOptions extends Pick<
     object,
     NonNullable<ReturnType<Parameters<NonNullable<SlackMessagingBotOptions["installIntake"]>>[0]>>
   >;
+  approvals?: ActionListenerOptions["approvals"];
   capture: ActionListenerOptions["capture"];
 }
 interface VerifiedDmFiles {
@@ -624,6 +638,18 @@ function verifiedDmFiles(
       return saved;
     }));
   };
+}
+function installOffer(options: MessageListenerOptions, dm: VerifiedDmFiles) {
+  const { channel, user, ts, thread, files, origin } = dm;
+  return origin === "own_message" && files?.length === 0
+    ? options.approvals?.offer({
+        installation: options.installation,
+        channel,
+        thread: thread ?? null,
+        owner: user,
+        occurrence: ts,
+      })
+    : undefined;
 }
 function messageListener(options: MessageListenerOptions) {
   const { web, ordinaryChannel, installation, botUser, capture } = options;
@@ -684,7 +710,7 @@ function messageListener(options: MessageListenerOptions) {
       await ordinaryChannel({ body, event, ack }, privatePeer);
       return;
     }
-    const materialize = verifiedDmFiles(options, {
+    const dm = {
       channel,
       user,
       ts,
@@ -693,7 +719,7 @@ function messageListener(options: MessageListenerOptions) {
       privatePeer,
       files,
       origin,
-    });
+    };
     await capture(
       {
         office: { platform: "slack", conversationId: channel },
@@ -707,6 +733,7 @@ function messageListener(options: MessageListenerOptions) {
       {
         thread,
         text,
+        offerInstall: installOffer(options, dm),
         offerGitHubLogin:
           origin === "own_message"
             ? githubLoginSender(options, channel, thread, privatePeer)
@@ -714,7 +741,7 @@ function messageListener(options: MessageListenerOptions) {
         replyWithButton:
           origin === "own_message" ? slackButtonSender(web, channel, thread) : undefined,
         hasAttachments: files === undefined || files.length > 0,
-        materialize,
+        materialize: verifiedDmFiles(options, dm),
         reply: slackReply(web, channel, thread, () => options.current?.(installation)),
       },
     );
@@ -794,6 +821,7 @@ export async function listenSlackReceipts({
   socket,
   web,
   installIntake,
+  installHost,
   slash,
   download,
   current,
@@ -809,6 +837,10 @@ export async function listenSlackReceipts({
   const botUser = auth.user_id;
   if (!auth.ok || !installation?.trim() || !botUser?.trim())
     throw new Error("Slack intake requires an authenticated installation");
+  const approvals =
+    installHost && ordinaryAction && current
+      ? installConfirmation(installHost, web.chat, () => current(installation))
+      : undefined;
   const facts = new WeakMap<VerifiedInteraction, EdgeFacts>();
   const receipts: MessageListenerOptions["receipts"] = new WeakMap();
   const enter = installIntake?.((actual) => {
@@ -842,6 +874,7 @@ export async function listenSlackReceipts({
         const listener = ownerActionListener({
           web,
           installation,
+          approvals,
           ordinary: ordinaryAction,
           capture,
         });
@@ -854,6 +887,7 @@ export async function listenSlackReceipts({
           web,
           enter,
           receipts,
+          approvals,
           download,
           current,
           ordinaryChannel,

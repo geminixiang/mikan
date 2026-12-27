@@ -124,10 +124,12 @@ interface RelayOptions {
   engine: string;
   instance: string;
   path: string;
+  listen: number;
   signal: AbortSignal;
   failed(): void;
 }
-function startRelay({ engine, instance, path, signal, failed }: RelayOptions): Promise<void> {
+export function startRelay(options: RelayOptions): Promise<void> {
+  const { engine, instance, path, listen, signal, failed } = options;
   return new Promise((ready, reject) => {
     if (signal.aborted) {
       reject(new Error("Retired computer"));
@@ -135,7 +137,7 @@ function startRelay({ engine, instance, path, signal, failed }: RelayOptions): P
     }
     const child = spawn(
       engine,
-      ["exec", "-i", instance, "/usr/local/bin/node", "-e", relay(maxConnections, port)],
+      ["exec", "-i", instance, "/usr/local/bin/node", "-e", relay(maxConnections, listen)],
       { stdio: ["pipe", "pipe", "pipe"] },
     );
     let ended = false;
@@ -150,7 +152,7 @@ function startRelay({ engine, instance, path, signal, failed }: RelayOptions): P
       live.close();
       child.stdin.destroy();
       child.kill();
-      reject(new Error("GitHub computer attachment unavailable"));
+      reject(new Error("Computer relay unavailable"));
       if (!signal.aborted) failed();
     }
     signal.addEventListener("abort", stop, { once: true });
@@ -195,7 +197,7 @@ export function githubComputerListener(
       server.listen(path);
       await once(server, "listening", { signal: computer.signal });
       const { signal, close: failed } = computer;
-      await startRelay({ engine, instance, path, signal, failed });
+      await startRelay({ engine, instance, path, listen: port, signal, failed });
     } catch (error) {
       computer.close();
       throw error;
