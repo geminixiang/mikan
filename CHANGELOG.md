@@ -11,15 +11,21 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.6]
+
+Prerelease for testing only. Do not deploy to production.
+
+**Upgrading from beta.5 is a manual cutover.** Stop the daemon, back up state and workspace together, run the new `mikan office preflight` on a copy, then follow the [host history cutover](src/content/docs/upgrade-2.0.0.md#host-history-cutover). Startup refuses old chat logs left in the workspace. Check saved scripts, skills and schedules for `/workspace/public/`, `/workspace/skills/`, `/workspace/MEMORY.md` and `gws`. To go back, restore the matching backup; do not open upgraded data with beta.5. Upgrade and rollback have been rehearsed with synthetic data only.
+
 ### Added
 
 - Optionally authorize a Slack channel to read README files and open PR and issue summaries from exact repositories using a read-only GitHub App through OpenConnector. See [setup and limitations](docs/testing/team-github.md).
 
 - Slack DM owners can confirm or cancel a proactive GitHub login. A login-only turn can continue the original request once without asking the user to repeat it. See [ADR 0044](docs/adr/0044-github-login-continuation.md).
 
-- After `/login github`, `git` and `gh` work in that person's DM, including DMs from earlier versions. The token stays on the host. Commits use the person's GitHub identity. This needs an OpenConnector build with Git over HTTPS. See [ADR 0043](docs/adr/0043-login-gives-git-in-dm.md).
+- After linking GitHub in a DM (`/pi-login github` on Slack, `/login github` elsewhere), `git` and `gh` work in that person's DM, including DMs from earlier versions. The token stays on the host. Commits use the person's GitHub identity. This needs an OpenConnector build with Git over HTTPS. See [ADR 0043](docs/adr/0043-login-gives-git-in-dm.md).
 
-- Protect the 2.x office, host history and guest path conventions with regression tests and a recorded migration and rollback requirement for changes to the baseline. No installation changes are required.
+- Protect the 2.x office, host history and guest path conventions with regression tests and a recorded migration and rollback requirement for changes to the baseline.
 
 - `mikan office preflight <workspace>` reports 1.8 chat and sandbox path hazards offline, including linked Git checkouts. It does not run Git, change files or certify an upgrade.
 
@@ -28,6 +34,8 @@ change in a minor release.
 - `mikan office storage` lists registered offices by host history size, including SQLite sidecars. It reports unavailable offices separately and never opens a session database.
 
 ### Fixed
+
+- Slack replaces a finished stream with the final rendering whenever the two differ, including legacy links, replies with more than 50 headings and very long replies.
 
 - Git requests keep their original method and path while awaiting authorization. Repository renames cannot switch Git operations.
 
@@ -91,6 +99,14 @@ change in a minor release.
 - Reject the retired `mikan migrate` command instead of starting a daemon in the wrong directory. Use `./migrate` for a literal workspace name.
 
 - In the 2.0 beta, unlink a service in your DM with `/pi-login forget <service>` on Slack or `/login forget <service>` on Discord and Telegram. Mikan revokes its access, not the account connection in your team’s OpenConnector. Ask the operator if you want that connection removed too.
+
+### Known limitations
+
+- Personal `git` and `gh` need an OpenConnector fork, tested at [`7b5a2b11`](https://github.com/geminixiang/open-connector/commit/7b5a2b11d42fc9cab9766a8643e20a0c2853465a); stock OpenConnector does not provide Git over HTTPS. One earlier test run completed only three of four parallel clones; the cause is unknown.
+- Installing private Artifact Registry packages in a conversation is not available.
+- Slack streams that expire after about five minutes are handled in simulation but not yet observed on live Slack (#157).
+- This build has not been tested on live Discord or Telegram, or with two linked GitHub owners.
+- Saved schedules that rely on `gws`, `sentry-cli` or a shared GitHub login need review before upgrading.
 
 ## [2.0.0-beta.5]
 
