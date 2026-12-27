@@ -34,6 +34,8 @@ import {
   type Extension,
   type HookRegistration,
   type LiveState,
+  type SettledSubmissionRecord,
+  type SubmissionId,
   type ToolRegistration,
   type UsageState,
 } from "@earendil-works/pi-durable";
@@ -154,6 +156,13 @@ function ownerDispatchConfirmed(
   );
 }
 
+function submissionStatus(settled: SettledSubmissionRecord): SessionRunStatus {
+  if (settled.status === "done") return "completed";
+  if (settled.reason === "aborted") return "aborted";
+  if (settled.reason === "model_error") return "failed";
+  throw new Error(`Pi run failed: ${settled.reason}`);
+}
+
 export class MikanAgentSession {
   readonly sessionStore: SessionStore;
   readonly model: Model<Api>;
@@ -163,6 +172,7 @@ export class MikanAgentSession {
   private attached: AttachedSessionHarness | undefined;
   private runActive = false;
   private runAborted = false;
+  private runningConversation: Conversation | undefined;
   private cancellation: Promise<void> | undefined;
   private cancellationError: unknown;
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -300,6 +310,15 @@ export class MikanAgentSession {
     let retireOwner: (() => Promise<void>) | undefined;
     let status: SessionRunStatus = "completed";
     try {
+      const prior =
+        options?.requestId === undefined || options.continueInterrupted
+          ? undefined
+          : await this.sessionStore.submissionByRequest(options.requestId);
+      if (prior?.status === "queued") throw new Error("Pi input is still queued");
+      if (prior?.status === "done" || prior?.status === "unanswered") {
+        status = submissionStatus(prior);
+        return;
+      }
       if (!(await this.checkCallBudget())) return;
       this.armDeadline();
       const auth = await this.options.models.getAuth(this.model);
@@ -365,14 +384,13 @@ export class MikanAgentSession {
       watch.start(async (call) => {
         if (call.kind === "value") await this.followView(call.value);
       });
-      status = options?.continueInterrupted
-        ? await this.continueRun(options.transcriptPin, options.taskFence)
-        : await this.drive(attached, text, options);
+      status = await this.drive(attached, text, options, prior?.id);
     } catch (error) {
       runFailure = { error };
       status = "failed";
       throw error;
     } finally {
+      this.runningConversation = undefined;
       acceptingTools = false;
       if (status !== "failed" && this.runAborted) status = "aborted";
       try {
@@ -403,45 +421,51 @@ export class MikanAgentSession {
     return owner;
   }
 
-  private async continueRun(
-    pin?: object,
-    fence?: RunOptions["taskFence"],
+  private async drive(
+    attached: AttachedSessionHarness,
+    text: string,
+    options?: RunOptions,
+    prior?: SubmissionId,
   ): Promise<SessionRunStatus> {
-    const continued = await this.sessionStore.continueInterruptedRun(pin);
-    if (!continued && fence?.resume) fence.onRecoveryRefused?.();
-    if (continued && this.attached) await this.followRunToEnd(this.attached.conversation);
-    return this.runAborted ? "aborted" : "completed";
+    const submission =
+      options?.continueInterrupted || prior !== undefined
+        ? await this.sessionStore.continueInterruptedRun(options?.transcriptPin, prior)
+        : await this.submit(attached, text, options);
+    if (!submission) {
+      if (prior !== undefined) {
+        const record = await attached.harness.commit((tx) => tx.submission(prior), context);
+        if (record?.status === "done" || record?.status === "unanswered")
+          return submissionStatus(record);
+      }
+      if (options?.taskFence?.resume) options.taskFence.onRecoveryRefused?.();
+      return "aborted";
+    }
+    this.runningConversation = attached.conversation;
+    if (this.runAborted) this.requestCancellation();
+    const settled = await submission.wait(context);
+    await this.followRunToEnd(attached.conversation);
+    return submissionStatus(settled);
   }
 
-  private async drive(
+  private async submit(
     { harness, conversation }: AttachedSessionHarness,
     text: string,
     options?: RunOptions,
-  ): Promise<SessionRunStatus> {
+  ) {
     const requestId = options?.requestId;
-    if (requestId !== undefined && (await this.sessionStore.hasRequest(requestId))) {
-      return this.continueRun();
-    }
     const images = options?.images;
+    if (this.runAborted) return;
     await this.sessionStore.whenContinued();
     const interrupted = (await harness.snapshot(LiveDoc, conversation.id, context))?.run;
+    if (this.runAborted) return;
     if (interrupted) {
       log.logWarning("Aborting a run interrupted before this process started");
       await conversation.abort(context);
+      if (this.runAborted) return;
     }
     const content: string | (TextContent | ImageContent)[] =
       images && images.length > 0 ? [{ type: "text", text }, ...images] : text;
-    const submission = await conversation.submit(
-      { type: "input", content, whenBusy: "reject", requestId },
-      context,
-    );
-    if (this.runAborted) this.requestCancellation();
-    const settled = await submission.wait(context);
-    await this.followRunToEnd(conversation);
-    if (settled.status === "done") return "completed";
-    if (this.runAborted || settled.reason === "aborted") return "aborted";
-    if (settled.reason === "model_error") return "failed";
-    throw new Error(`Pi run failed: ${settled.reason}`);
+    return conversation.submit({ type: "input", content, whenBusy: "reject", requestId }, context);
   }
 
   private async cleanupRun(
@@ -492,8 +516,8 @@ export class MikanAgentSession {
   }
 
   private requestCancellation(): void {
-    if (!this.attached || this.cancellation) return;
-    this.cancellation = this.attached.conversation.abort(context).catch((error: unknown) => {
+    if (!this.runningConversation || this.cancellation) return;
+    this.cancellation = this.runningConversation.abort(context).catch((error: unknown) => {
       this.cancellationError = error;
     });
   }

@@ -749,6 +749,22 @@ describe("PiAgentWrapper.run", () => {
     },
   );
 
+  test("a redelivered model failure reports the same outcome without another reply", async () => {
+    const { runner, faux } = await createTestRunner();
+    const message = makeMessage({ requestId: "slack:C123:1000.1" });
+    faux.setResponses([
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 bad request" }),
+    ]);
+    const original = await runner.run(message, makeResponder(), platform);
+    expect(original.stopReason).toBe("error");
+    const reply = makeResponder();
+    const replay = await runner.run(message, reply, platform);
+    expect(replay.stopReason).toBe("error");
+    expect(faux.state.callCount).toBe(1);
+    expect(reply.replaceResponse).not.toHaveBeenCalled();
+    expect(reply.respondDiagnostic).not.toHaveBeenCalled();
+  });
+
   test("an error keeps provider details out of the reply", async () => {
     const { runner, faux } = await createTestRunner();
     faux.setResponses([

@@ -11,7 +11,7 @@ import type { Api, Model, MutableModels } from "@earendil-works/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { LiveDoc } from "@earendil-works/pi-durable";
+import { CompactionTask, ConversationBusy, LiveDoc } from "@earendil-works/pi-durable";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
@@ -162,8 +162,8 @@ test("a replacement task under the same session key cannot resume using the orig
   const replacement = await SessionStore.open(env.office, key);
   env.faux.setResponses([fauxAssistantMessage("replacement")]);
   try {
-    expect(await replacement.continueInterruptedRun(first!.pin)).toBe(false);
-    expect(await replacement.continueInterruptedRun(second!.pin)).toBe(true);
+    expect(await replacement.continueInterruptedRun(first!.pin)).toBeUndefined();
+    expect(await replacement.continueInterruptedRun(second!.pin)).toBeDefined();
   } finally {
     await replacement.close();
   }
@@ -181,10 +181,8 @@ test.each([true, false])(
       b = await SessionStore.open(env.office, pb!.sessionKey);
     try {
       const { harness, conversation } = await a.bindHarness({ models: env.models.models });
-      const other = await b.bindHarness({ models: env.models.models });
+      await b.bindHarness({ models: env.models.models });
       const resume = vi.spyOn(harness, "resume").mockImplementation(() => {});
-      vi.spyOn(conversation, "waitForIdle").mockResolvedValue(undefined);
-      vi.spyOn(other.conversation, "waitForIdle").mockResolvedValue(undefined);
       const waiting = a.continueInterruptedRun(pa!.pin);
       await new Promise((resolve) => setImmediate(resolve));
       expect(resume).not.toHaveBeenCalled();
@@ -205,7 +203,7 @@ test.each([true, false])(
       expect(await pa!.withOffice((scope) => pa!.current(scope.sessionStorage()))).toBe(!replace);
       const result = await Promise.all([waiting, b.continueInterruptedRun(pb!.pin)]);
       expect(resume).toHaveBeenCalledTimes(replace ? 0 : 1);
-      expect(result).toEqual([!replace, !replace]);
+      expect(result.map(Boolean)).toEqual([!replace, !replace]);
     } finally {
       await a.close();
       await b.close();
@@ -241,7 +239,7 @@ test("all tasks are pinned before enumeration yields its first transcript", asyn
     expect(
       await second.value.withOffice((scope) => second.value.current(scope.sessionStorage())),
     ).toBe(false);
-    expect(await stores[1]!.continueInterruptedRun(second.value.pin)).toBe(false);
+    expect(await stores[1]!.continueInterruptedRun(second.value.pin)).toBeUndefined();
   } finally {
     b!.abort();
     await running;
@@ -443,6 +441,124 @@ test("a run interrupted by a close continues in the same turn after reopening", 
   expect((await SessionStore.inspectExecution(env.office, "C123:1.000001")).open).toBe(false);
 });
 
+test("a pinned restart and a later duplicate report the original model failure", async () => {
+  const env = setup();
+  const key = "C123:1.000001";
+  const requestId = "original";
+  env.office.ensure();
+  await interrupt(env, [key], requestId);
+  const [record] = await collect(startup(env.office.workspace)());
+  const store = await SessionStore.open(env.office, key);
+  try {
+    const session = env.wrap(store);
+    const before = env.faux.state.callCount;
+    env.faux.setResponses([
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 bad request" }),
+    ]);
+    await session.continueInterrupted({ transcriptPin: record!.pin });
+    expect(record!.resumed()).toBe(true);
+    expect(session.lastRunMessages.at(-1)).toMatchObject({
+      stopReason: "error",
+      errorMessage: "400 bad request",
+    });
+    expect(session.getLastRunStats().status).toBe("failed");
+    await session.prompt("changed text", { requestId });
+    expect(session.getLastRunStats().status).toBe("failed");
+    expect(session.lastRunMessages).toEqual([]);
+    expect(env.faux.state.callCount - before).toBe(1);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a duplicate observes the original settlement if a sibling advances the office during auth", async () => {
+  const env = setup("D1");
+  const key = "D1:1";
+  const requestId = "original";
+  env.office.ensure();
+  await interrupt(env, [key], requestId);
+  const journal = startTurnJournal(join(dir, "check.sqlite"), scopes(env.office.workspace));
+  try {
+    const work = journal.start({
+      platform: "slack",
+      installation: "acme",
+      privateOfficeId: "D1",
+      ownerUserId: "one",
+      privatePeerId: "one",
+      occurrenceId: "check",
+      replyThreadId: "2",
+      encodedCause: "fixture",
+    })!;
+    await work.withOffice((scope) =>
+      SessionStore.whileCheckingInterruption(scope.sessionStorage(), async () => {
+        const store = await SessionStore.open(env.office, key);
+        const sibling = await SessionStore.open(env.office, "D1:2");
+        try {
+          const session = env.wrap(store);
+          const auth = env.models.getAuth.bind(env.models);
+          vi.spyOn(env.models, "getAuth").mockImplementationOnce(async (model) => {
+            const prior = await store.submissionByRequest(requestId);
+            expect(prior?.status).toBe("placed");
+            env.faux.setResponses([fauxAssistantMessage("sibling answer")]);
+            await env.wrap(sibling).prompt("sibling");
+            await vi.waitFor(async () =>
+              expect(await store.submissionByRequest(requestId)).toMatchObject({
+                id: prior!.id,
+                status: "unanswered",
+                reason: "faulted",
+              }),
+            );
+            return auth(model);
+          });
+          await expect
+            .soft(session.prompt("duplicate", { requestId }))
+            .rejects.toThrow("Pi run failed: faulted");
+          expect(session.getLastRunStats().status).toBe("failed");
+          expect(session.lastRunMessages).toEqual([]);
+        } finally {
+          await Promise.all([store.close(), sibling.close()]);
+        }
+      }),
+    );
+  } finally {
+    journal.close();
+  }
+});
+
+test("redelivering an aborted request neither resumes nor cancels the interrupted successor", async () => {
+  const env = setup();
+  const key = "C123:1.000001";
+  const first = await SessionStore.open(env.office, key);
+  const prior = env.wrap(first);
+  env.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("slow", {}), { stopReason: "toolUse" }),
+  ]);
+  const started = env.toolStarted();
+  const run = prior.prompt("old", { requestId: "old" });
+  await started;
+  prior.abort();
+  await run;
+  await first.close();
+  await interrupt(env, [key], "current");
+  expect(await SessionStore.continueInterrupted(env.office)).toEqual([key]);
+  const store = await SessionStore.open(env.office, key);
+  try {
+    const session = env.wrap(store);
+    const before = env.faux.state.callCount;
+    env.faux.setResponses([fauxAssistantMessage("current answer")]);
+    await session.prompt("old", { requestId: "old" });
+    expect(env.faux.state.callCount).toBe(before);
+    expect(session.lastRunMessages).toEqual([]);
+    expect(session.getLastRunStats().status).toBe("aborted");
+    expect((await SessionStore.inspectExecution(env.office, key)).open).toBe(true);
+    await session.prompt("current", { requestId: "current" });
+    expect(session.getLastRunStats().status).toBe("completed");
+    expect(JSON.stringify(session.lastRunMessages)).toContain("current answer");
+  } finally {
+    await store.close();
+  }
+});
+
 test("a resumed Pi task cannot upload regenerated content after a lost ACK", async () => {
   const { office, wrap, faux } = setup("D1");
   const key = "D1:1";
@@ -565,9 +681,128 @@ test("every interrupted run of an office continues, even when another session se
   expect(env.faux.state.callCount - callsBefore).toBe(3);
 });
 
-test("other sessions of an office wait to start until every interrupted run is bound", async () => {
+async function leaveQueuedInput(env: ReturnType<typeof setup>, key: string) {
+  const store = await SessionStore.open(env.office, key);
+  const { conversation } = await store.bindHarness({ models: env.models.models });
+  const model = env.faux.getModel();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  try {
+    await conversation.configure(
+      { model: { provider: model.provider, modelId: model.id } },
+      BACKGROUND_CONTEXT,
+    );
+    env.faux.setResponses([
+      async () => {
+        await gate;
+        return fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 bad request" });
+      },
+    ]);
+    const original = await conversation.submit(
+      { type: "input", content: "first" },
+      BACKGROUND_CONTEXT,
+    );
+    const queued = await conversation.submit(
+      { type: "input", content: "second", requestId: "queued", whenBusy: "steer" },
+      BACKGROUND_CONTEXT,
+    );
+    release();
+    expect(await original.wait(BACKGROUND_CONTEXT)).toMatchObject({ reason: "model_error" });
+    expect((await queued.status(BACKGROUND_CONTEXT)).status).toBe("queued");
+    return queued.id;
+  } finally {
+    release();
+    await store.close();
+  }
+}
+
+test("a queued duplicate with no run is not settled or cancelled by redelivery", async () => {
   const env = setup();
-  await interrupt(env, ["C123:1.000001", "C123:2.000002"]);
+  const key = "C123:1.000001";
+  const id = await leaveQueuedInput(env, key);
+  const store = await SessionStore.open(env.office, key);
+  try {
+    const before = env.faux.state.callCount;
+    expect((await SessionStore.inspectExecution(env.office, key)).open).toBe(false);
+    const session = env.wrap(store);
+    await expect(session.prompt("duplicate", { requestId: "queued" })).rejects.toThrow(/queued/);
+    expect(await store.submissionByRequest("queued")).toMatchObject({ id, status: "queued" });
+    expect(env.faux.state.callCount).toBe(before);
+  } finally {
+    await store.close();
+  }
+});
+
+test("redelivery follows the exact placed input after an earlier queued steer joins the run", async () => {
+  const env = setup();
+  const key = "C123:1.000001";
+  await leaveQueuedInput(env, key);
+  await interrupt(env, [key], "current");
+  expect(await SessionStore.continueInterrupted(env.office)).toEqual([key]);
+  const store = await SessionStore.open(env.office, key);
+  try {
+    const session = env.wrap(store);
+    const before = env.faux.state.callCount;
+    const input = await store.submissionByRequest("current");
+    expect(input?.status).toBe("placed");
+    expect((await store.submissionByRequest("queued"))?.status).toBe("placed");
+    env.faux.setResponses([fauxAssistantMessage("joint answer")]);
+    await session.prompt("duplicate", { requestId: "current" });
+    expect(session.getLastRunStats().status).toBe("completed");
+    expect(await store.submissionByRequest("current")).toMatchObject({
+      id: input!.id,
+      status: "done",
+    });
+    expect(env.faux.state.callCount - before).toBe(1);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a planned manual compaction without an input releases the office barrier", async () => {
+  const env = setup();
+  const key = "C123:1.000001";
+  const other = "C123:2.000002";
+  env.office.ensure();
+  for (const name of [other, key]) {
+    const store = await SessionStore.open(env.office, name);
+    const { conversation } = await store.bindHarness({ models: env.models.models });
+    await conversation.commit(
+      (tx) =>
+        tx.createTask(
+          CompactionTask,
+          { reason: "manual" },
+          {
+            ownership: { kind: "conversation" },
+            background: name === other,
+          },
+        ),
+      BACKGROUND_CONTEXT,
+    );
+    await store.close();
+  }
+  expect(await collect(startup(env.office.workspace)())).toEqual([]);
+  expect(await SessionStore.continueInterrupted(env.office)).toEqual([key]);
+  const store = await SessionStore.open(env.office, key);
+  try {
+    const { harness } = await store.bindHarness({ models: env.models.models });
+    expect((await harness.inspect(BACKGROUND_CONTEXT)).submissions).toEqual([]);
+    const started = vi.fn();
+    const sibling = await SessionStore.open(env.office, other);
+    const waiting = sibling.whenContinued().then(started);
+    await sibling.close();
+    expect(await store.continueInterruptedRun()).toBeUndefined();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(started).toHaveBeenCalledOnce();
+    await waiting;
+  } finally {
+    await store.close();
+  }
+});
+
+test("a pending duplicate joins the office barrier before waiting for settlement", async () => {
+  const env = setup();
+  await interrupt(env, ["C123:1.000001", "C123:2.000002"], (key) => key);
   await SessionStore.continueInterrupted(env.office);
   const other = await SessionStore.open(env.office, "C123:3.000003");
   const first = await SessionStore.open(env.office, "C123:1.000001");
@@ -575,12 +810,17 @@ test("other sessions of an office wait to start until every interrupted run is b
   let started = false;
   const waiting = other.whenContinued().then(() => (started = true));
 
-  const firstBound = first.continueInterruptedRun();
+  const before = env.faux.state.callCount;
+  const session = env.wrap(first);
+  const firstBound = session.prompt("duplicate", { requestId: "C123:1.000001" });
   await new Promise((resolve) => setImmediate(resolve));
   expect(started).toBe(false);
+  expect(env.faux.state.callCount).toBe(before);
   env.faux.setResponses([fauxAssistantMessage("a"), fauxAssistantMessage("b")]);
-  await Promise.all([firstBound, second.continueInterruptedRun(), waiting]);
+  await Promise.all([firstBound, env.wrap(second).continueInterrupted(), waiting]);
   expect(started).toBe(true);
+  expect(session.getLastRunStats().status).toBe("completed");
+  expect(env.faux.state.callCount - before).toBe(2);
   await Promise.all([other, first, second].map((store) => store.close()));
 });
 
@@ -603,6 +843,49 @@ test("a prompt waits for the office's interrupted runs before it starts the mode
   expect(env.faux.state.callCount).toBe(callsBefore + 1);
 });
 
+test("fresh work cannot wait on its own missing binding or displace the planned input", async () => {
+  const env = setup();
+  const key = "C123:1.000001";
+  await interrupt(env, [key], "original");
+  expect(await SessionStore.continueInterrupted(env.office)).toEqual([key]);
+  const store = await SessionStore.open(env.office, key);
+  try {
+    const session = env.wrap(store);
+    await expect(session.prompt("new", { requestId: "new" })).rejects.toBeInstanceOf(
+      ConversationBusy,
+    );
+    expect(await store.submissionByRequest("new")).toBeUndefined();
+    env.faux.setResponses([fauxAssistantMessage("original answer")]);
+    await session.prompt("duplicate", { requestId: "original" });
+    expect(session.getLastRunStats().status).toBe("completed");
+  } finally {
+    await store.close();
+  }
+});
+
+test("stopping a fresh prompt at the office barrier leaves no durable input", async () => {
+  const env = setup();
+  const key = "C123:1.000001";
+  await interrupt(env, [key]);
+  expect(await SessionStore.continueInterrupted(env.office)).toEqual([key]);
+  const first = await SessionStore.open(env.office, key);
+  const other = await SessionStore.open(env.office, "C123:2.000002");
+  try {
+    const session = env.wrap(other);
+    const waiting = vi.spyOn(other, "whenContinued");
+    const run = session.prompt("cancel before submit", { requestId: "cancel" });
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+    session.abort();
+    env.faux.setResponses([fauxAssistantMessage("resumed")]);
+    await Promise.all([run, env.wrap(first).continueInterrupted()]);
+    expect(session.getLastRunStats().status).toBe("aborted");
+    expect(await other.submissionByRequest("cancel")).toBeUndefined();
+    expect(await other.getEntries()).toEqual([]);
+  } finally {
+    await Promise.all([first.close(), other.close()]);
+  }
+});
+
 test("an office that was not planned for continuation aborts its interrupted work when opened", async () => {
   const env = setup();
   await interrupt(env, ["C123:1.000001"]);
@@ -611,6 +894,22 @@ test("an office that was not planned for continuation aborts its interrupted wor
   await store.close();
 
   expect(await SessionStore.continueInterrupted(env.office)).toEqual([]);
+});
+
+test("a duplicate observes Durable's abort even without a local stop", async () => {
+  const env = setup();
+  const key = "C123:1.000001";
+  await interrupt(env, [key], "original");
+  const store = await SessionStore.open(env.office, key);
+  try {
+    const session = env.wrap(store);
+    const before = env.faux.state.callCount;
+    await session.prompt("duplicate", { requestId: "original" });
+    expect(session.getLastRunStats().status).toBe("aborted");
+    expect(env.faux.state.callCount).toBe(before);
+  } finally {
+    await store.close();
+  }
 });
 
 test("an office idle longer than the continuation window is not continued", async () => {
@@ -710,7 +1009,7 @@ test("a missing private binding times out mixed recovery without waking unbound 
       const result = legacy.continueInterruptedRun(pins[0]!.pin);
       await new Promise((resolve) => setImmediate(resolve));
       await vi.advanceTimersByTimeAsync(61000);
-      expect(await result).toBe(false);
+      expect(await result).toBeUndefined();
       expect(resume).not.toHaveBeenCalled();
       expect(pins[0]!.resumed()).toBe(false);
       expect((await SessionStore.inspectExecution(env.office, "D1")).open).toBe(true);
@@ -745,7 +1044,9 @@ test("two journal-owned Slack sessions resume together without generic delivery 
     await new Promise((resolve) => setImmediate(resolve));
     expect(resume).not.toHaveBeenCalled();
     await second.bindHarness({ models: env.models.models });
-    expect(await Promise.all([a, second.continueInterruptedRun()])).toEqual([true, true]);
+    const submissions = await Promise.all([a, second.continueInterruptedRun()]);
+    const settled = await Promise.all(submissions.map((input) => input?.wait(BACKGROUND_CONTEXT)));
+    expect(settled.map((input) => input?.requestId)).toEqual(keys.map((key) => "work-" + key));
     expect(resume).toHaveBeenCalledOnce();
     expect(env.faux.state.callCount - before).toBe(2);
   } finally {

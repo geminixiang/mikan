@@ -1284,7 +1284,7 @@ test.each([
       fauxAssistantMessage("recovered result"),
     ]);
     if (fault === "refused-resume")
-      vi.spyOn(SessionStore.prototype, "continueInterruptedRun").mockResolvedValueOnce(false);
+      vi.spyOn(SessionStore.prototype, "continueInterruptedRun").mockResolvedValueOnce(undefined);
     const second = await start();
     try {
       if (file) {

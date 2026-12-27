@@ -17,6 +17,7 @@ import {
   AssistantEntry,
   ResetEntry,
   CompactionEntry,
+  ConversationBusy,
   Harness,
   LiveDoc,
   MemoryStorage,
@@ -35,6 +36,7 @@ import {
   type HarnessSettings,
   type Registry,
   type Storage,
+  type SubmissionId,
   type TaskId,
   type ToolExecutionApi,
   type ToolRegistration,
@@ -417,7 +419,8 @@ class OfficeStorage {
     }
     return planned.started;
   }
-  async whenContinued(): Promise<void> {
+  async whenContinued(id: ConversationId): Promise<void> {
+    if (this.continuation?.unbound.has(id)) throw new ConversationBusy(id);
     await this.continuation?.started;
   }
   private async startContinuation(): Promise<void> {
@@ -1348,8 +1351,13 @@ export class SessionStore implements SessionInspection {
     });
   }
 
-  hasRequest(requestId: string): Promise<boolean> {
-    return admitted(this.storage, this.conversation.id, requestId);
+  async submissionByRequest(requestId: string) {
+    const record = await this.storage.harness.commit(
+      (tx) => tx.submissionByRequest(this.conversation.id, requestId),
+      context,
+    );
+    if (record && record.type !== "input") throw new Error("Request is not an input");
+    return record;
   }
 
   static async list(office: Office): Promise<SessionListing[]> {
@@ -1526,31 +1534,30 @@ export class SessionStore implements SessionInspection {
     return this.mcp?.servers ?? [];
   }
 
-  async continueInterruptedRun(pin?: object): Promise<boolean> {
+  async continueInterruptedRun(pin?: object, prior?: SubmissionId) {
+    const { id } = this.conversation;
+    const { harness } = this.storage;
+    const expected = pin && transcriptPins.get(pin);
     if (pin !== undefined) {
-      const expected = transcriptPins.get(pin);
       if (
         !expected ||
         expected.storage !== this.storage ||
-        expected.conversation !== this.conversation.id ||
+        expected.conversation !== id ||
         !(await currentPin(expected))
       )
-        return false;
+        return;
       transcriptPins.delete(pin);
-      if (!(await this.storage.continueConversation(this.conversation.id, expected))) return false;
-      resumedTranscripts.add(expected);
-      await this.conversation.waitForIdle(context);
-      return true;
     }
-    const live = await this.storage.harness.snapshot(LiveDoc, this.conversation.id, context);
-    if (!(await this.storage.continueConversation(this.conversation.id))) return false;
-    if (live?.run === undefined) return false;
-    await this.conversation.waitForIdle(context);
-    return true;
+    const run = (await harness.snapshot(LiveDoc, id, context))?.run;
+    if (prior !== undefined && !run?.inputs.includes(prior)) return;
+    const input = prior ?? run?.inputs[0];
+    if (!(await this.storage.continueConversation(id, expected)) || input === undefined) return;
+    if (expected) resumedTranscripts.add(expected);
+    return harness.submission(input, context);
   }
 
   whenContinued(): Promise<void> {
-    return this.storage.whenContinued();
+    return this.storage.whenContinued(this.conversation.id);
   }
 
   acquireOwnedSlot(signal?: AbortSignal): Promise<() => void> {

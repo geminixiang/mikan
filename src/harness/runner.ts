@@ -307,7 +307,8 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
   if (params.signal?.aborted) return { stopReason: "aborted" };
   await dispatchPreparedTurn(params);
   await presentation.wait();
-  if (session.getLastRunStats().status === "aborted") runState.stopReason = "aborted";
+  const status = session.getLastRunStats().status;
+  if (status === "aborted") runState.stopReason = "aborted";
 
   await finalizeRunResponse(responder, session, runState, {
     triggerSessionLink: isEventRunId(message.id) ? responder.eventSessionLink?.() : undefined,
@@ -327,7 +328,7 @@ async function runPreparedTurn(params: PreparedTurnParams): Promise<{
     waitForQueue: presentation.wait,
   });
   return {
-    stopReason: runState.stopReason,
+    stopReason: status === "failed" ? "error" : runState.stopReason,
     errorMessage: runState.errorMessage,
   };
 }

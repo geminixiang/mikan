@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- A duplicate request now keeps its original result instead of waiting for the conversation to go idle. A later task’s answer no longer goes to the earlier request, and a failed or cancelled submission is not reported as successful.
+
 ## [2.0.0-beta.11]
 
 Prerelease for testing only. Do not deploy to production.
