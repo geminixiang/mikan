@@ -11,19 +11,34 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.8]
+
+Prerelease for testing only. Do not deploy to production.
+
+From beta.6 or beta.7, stop the daemon, back up state and workspace together, then install this version. From beta.5, follow the cutover steps under beta.6 first. To go back, stop the daemon, restore the matching backup and reinstall the version that wrote it.
+
 ### Added
 
-- In a Slack DM, the agent can ask the owner to approve one `npm ci` or `uv sync --locked` that reads private packages from a Google Artifact Registry repository. The install runs in a separate disposable container without credentials, with install scripts and source builds off, and only into a directory that has no `node_modules` or `.venv` yet. It needs the download-capable OpenConnector fork; pnpm and pip are not supported. See [ADR 0052](docs/adr/0052-approved-private-install.md).
+- In a Slack DM, the agent can ask the owner to approve one `npm ci` or `uv sync --locked` that reads private packages from a Google Artifact Registry repository. The install runs in a separate disposable container; the Google credential stays in OpenConnector and never enters it. It runs with install scripts and source builds off, and only into a directory that has no `node_modules` or `.venv` yet. It needs the download-capable OpenConnector fork; pnpm and pip are not supported. See [ADR 0052](docs/adr/0052-approved-private-install.md).
 
 ### Changed
 
-- Each run of a recurring reminder starts in its own session, as in 1.8: it sees its task, not the conversation's history, and no longer waits behind or delays people's turns. The answer still goes to the conversation; ask about it later and the `history` tool finds it. `stop` at the top level also stops running recurring reminders. One-time and personal reminders are unchanged. See [ADR 0051](docs/adr/0051-scheduled-run-sessions.md).
+- Each run of a recurring reminder starts in its own session, as in 1.8: it sees its task, not the conversation's history, and no longer waits behind or delays people's turns. The answer still goes to the conversation; ask about it later and the `history` tool finds it. `stop` at the top level also stops running recurring reminders. One-time and personal reminders keep using the main session. See [ADR 0051](docs/adr/0051-scheduled-run-sessions.md).
 
 ### Fixed
 
 - A failure while a chat platform connects no longer leaves a recurring reminder skipping every later run.
 
 - Startup warns once for each reminder file it skips because of unsafe permissions, ownership or links, naming the path and mode.
+
+### Known limitations
+
+- Approved private installs are tested with simulated Slack, Google and Artifact Registry on Docker for arm64 only. The first install into a missing `node_modules` or `.venv` is supported; updating an existing one is not.
+- The host checks `package-lock.json` sources before asking for approval but does not parse `uv.lock`.
+- Mikan does not block sandbox access to private networks or cloud metadata addresses. Block them with the host firewall.
+- MCP servers with credentials in `settings.json` stay disconnected, and, as in earlier betas, no reminder run connects to installation MCP servers. Move reports that need such data to a host job before upgrading.
+- Personal `git`, `gh` and private installs need an OpenConnector fork, tested at [`7b5a2b11`](https://github.com/geminixiang/open-connector/commit/7b5a2b11d42fc9cab9766a8643e20a0c2853465a).
+- Slack stream expiry is tested against a simulated Slack only (#157). Live Discord, live Telegram and two linked GitHub owners are untested.
 
 ## [2.0.0-beta.7]
 
