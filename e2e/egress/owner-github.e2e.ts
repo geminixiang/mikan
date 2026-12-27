@@ -399,7 +399,9 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
       const effectsBefore = (await audit()).effects;
       await expect(
         guest("git", ["-C", writer, "push", `https://github.com/acme/${foreign}.git`, "HEAD:main"]),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining("remote: GitHub refused this request (403). "),
+      });
       expect((await audit()).effects).toEqual(effectsBefore);
       const clone = "/tmp/clone";
       await guest("git", ["clone", `https://github.com/acme/${user}.git`, clone]);
@@ -557,6 +559,26 @@ done`);
         expect(parallel.stdout.trim().split("\n"), "parallel clone exit status and HEAD").toEqual(
           Array(8).fill(expectedHead),
         );
+        const later = "GitHub is not answering right now. Try again later.";
+        for (const [name, command, expected] of [
+          [
+            "a repository GitHub cannot find",
+            "git ls-remote https://github.com/acme/missing",
+            "remote: GitHub could not find this (404): ",
+          ],
+          ["GitHub unavailable", "git ls-remote https://github.com/acme/down", `remote: ${later}`],
+          ["gh while GitHub is unavailable", "gh api fixture/down", `gh: ${later} (HTTP 503)`],
+        ] as const) {
+          const refusal: { stderr: string } = await sh(command).then(
+            () => ({ stderr: "succeeded" }),
+            (error) => error,
+          );
+          expect.soft(refusal.stderr, name).toContain(expected);
+          expect.soft(refusal.stderr, name).not.toMatch(/reconnect|pi-login|sign in/i);
+        }
+        expect((await sh(`git ls-remote ${url} refs/heads/main | cut -f1`)).stdout.trim()).toBe(
+          expectedHead,
+        );
         for (const [name, command, expected] of [
           ["pages", "gh api --paginate fixture/list --jq '.[].page' | tr '\\n' ' '", "1 2 3 "],
           [
@@ -602,9 +624,13 @@ done`);
         expect((await guest("env", [])).stdout).not.toContain("github-egress");
       }
       if (user === "alice")
-        await expect(guest("gh", ["api", "user"])).rejects.toMatchObject({
-          stderr: expect.stringContaining("Reconnect GitHub in your DM."),
-        });
+        for (const [cmd, args] of [
+          ["gh", ["api", "user"]],
+          ["git", ["ls-remote", `https://github.com/acme/${user}`]],
+        ] as const)
+          await expect(guest(cmd, [...args])).rejects.toMatchObject({
+            stderr: expect.stringContaining("Reconnect GitHub in your DM"),
+          });
       expect(await instance()).toBe(started);
       execution.endRun();
     });

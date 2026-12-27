@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- In a DM with a linked GitHub account, `git` and `gh` now say what GitHub answered instead of `502 GitHub request failed` ([ADR 0054](docs/adr/0054-channels-read-your-dm-writes.md)). A 403 says GitHub refused the request and why that can happen. A 404 says it was not found or the linked account cannot access it. GitHub being unavailable or rate limiting before anything was written is a 503 that says to try again later. None of them asks you to sign in again. A write that was already sent still says to check GitHub before retrying, and a 401 still asks you to reconnect. An installation without Git transport now says that instead of `Git push isn't enabled here.`
+
 ### Removed
 
 - The sandbox image no longer redirects `git push` for GitHub to a helper that only printed `Git push isn't enabled here.` It was a message, not a security control, and it also blocked people who signed in to GitHub themselves. Without a sign-in, git now shows its own error. Pushing from a DM with a linked account is unchanged.

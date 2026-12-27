@@ -55,7 +55,15 @@ const origins = new Set([
 const failure = (status: number, text: string) => ({ status, body: Buffer.from(text) });
 const refused = () => failure(403, "Personal GitHub access is only available in your verified DM.");
 const expired = () => failure(401, "Reconnect GitHub in your DM.");
-const gitDisabled = () => failure(422, "Git push isn't enabled here.");
+const gitDisabled = () =>
+  failure(
+    422,
+    "Git over HTTPS is not supported on this installation. Ask the operator to enable it.",
+  );
+const answers: Record<number, string> = {
+  403: "GitHub refused this request (403). The linked account may lack permission for it, or the repository may be archived or restricted by its organization.",
+  404: "GitHub could not find this (404): it does not exist, or the linked account cannot access it. Check the name and the account's access.",
+};
 const unavailable = () =>
   failure(
     401,
@@ -89,6 +97,13 @@ function route(request: GithubEgressRequest) {
   const git = githubGitRoute(method, path);
   if (!git) return;
   return { service: "git" as const, path: git.path, git };
+}
+function unsuccessful(status: number, sent: boolean) {
+  const answer = answers[status];
+  if (answer) return failure(status, answer);
+  if (!sent && (status === 429 || status >= 500))
+    return failure(503, "GitHub is not answering right now. Try again later.");
+  return failure(502, `GitHub request failed. ${githubRetryGuidance}`);
 }
 function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
   const retired = new AbortController();
@@ -251,7 +266,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
         if (service === "api" && reply.status >= 400 && reply.status < 500 && reply.body.length)
           return { status: reply.status, body: reply.body, headers: reply.headers };
         if (reply.status < 200 || reply.status >= 300)
-          return failure(502, `GitHub request failed. ${githubRetryGuidance}`);
+          return unsuccessful(reply.status, submittedWrite);
         const contentType =
           service === "git" &&
           /^application\/x-git-(?:receive|upload)-pack-(?:advertisement|result)$/.test(

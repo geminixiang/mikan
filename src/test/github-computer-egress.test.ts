@@ -215,8 +215,11 @@ test("git push without git capability gives installation guidance, never an API 
     path: "/acme/repo.git/git-receive-pack",
   });
   expect(out.status).toBe(422);
-  expect(out.body.toString()).toBe("Git push isn't enabled here.");
+  expect(out.body.toString()).toBe(
+    "Git over HTTPS is not supported on this installation. Ask the operator to enable it.",
+  );
   expect(send).not.toHaveBeenCalled();
+  expect((await live.dispatch(request)).status).toBe(200);
 });
 test("an upstream 413 advises a smaller request and checking write outcome", async () => {
   const { live, send } = rig();
@@ -279,4 +282,82 @@ test("Git RPC forwards the original method and canonical .git path after grant s
   expect(send).toHaveBeenCalledWith(
     expect.objectContaining({ method: "POST", path: "/acme/demo.git/git-upload-pack" }),
   );
+});
+
+const clone = {
+  connect: "github.com:443",
+  sni: "github.com",
+  authority: "github.com",
+  method: "GET",
+  path: "/acme/example.git/info/refs?service=git-upload-pack",
+  body: Buffer.alloc(0),
+};
+const push = { ...clone, path: "/acme/example.git/info/refs?service=git-receive-pack" };
+const pack = { ...clone, method: "POST", path: "/acme/example.git/git-receive-pack" };
+function gitRig() {
+  const built = rig();
+  const git = vi.fn(
+    async (): Promise<{ status: number; body: Buffer }> => ({
+      status: 200,
+      body: Buffer.alloc(0),
+    }),
+  );
+  Object.assign(built.grant, { git });
+  return { ...built, git };
+}
+const refusedText = /^GitHub refused this request \(403\)\. /;
+const missingText = /^GitHub could not find this \(404\): /;
+const laterText = /^GitHub is not answering right now\. Try again later\.$/;
+test.each([
+  ["a clone GitHub cannot find", clone, 404, 404, missingText],
+  ["a clone GitHub refuses", clone, 403, 403, refusedText],
+  ["a push GitHub refuses", push, 403, 403, refusedText],
+  ["a push to a repository GitHub cannot find", push, 404, 404, missingText],
+  ["a clone while GitHub is unavailable", clone, 503, 503, laterText],
+  ["a clone the gateway could not complete", clone, 502, 503, laterText],
+  ["a rate-limited clone", clone, 429, 503, laterText],
+  ["a GraphQL call refused without a GitHub answer", request, 403, 403, refusedText],
+  ["an API read the gateway could not find", { ...request, method: "GET" }, 404, 404, missingText],
+] as const)(
+  "%s says only what GitHub answered, hides the upstream body and leaves the computer usable",
+  async (_name, input, upstream, status, text) => {
+    const { live, send, git } = gitRig();
+    const canary = "private-upstream-canary https://oc.internal/v1 oct_secret";
+    const refusal = { status: upstream, body: Buffer.alloc(0), headers: { "x-private": canary } };
+    (input.sni === "github.com" ? git : send).mockResolvedValueOnce(refusal);
+    const reply = await live.dispatch(input);
+    expect(reply.status).toBe(status);
+    expect(reply.body.toString()).toMatch(text);
+    expect(JSON.stringify(reply)).not.toContain("canary");
+    expect(reply.body.toString()).not.toMatch(
+      /reconnect|sign|log ?in|push|read-only|install|check whether the write/i,
+    );
+    expect(live.needsReattachment).toBe(false);
+    expect((await live.dispatch(request)).status).toBe(200);
+    expect((await live.dispatch(clone)).status).toBe(200);
+  },
+);
+test.each([
+  ["a git push", { ...pack, body: Buffer.from("0000") }],
+  ["an API POST", { ...request, path: "/repos/acme/example/pulls" }],
+] as const)("%s that was sent is never called retryable", async (_name, input) => {
+  for (const answer of [503, 500, 429, 409, "dropped"] as const) {
+    const { live, send, git } = gitRig();
+    for (const forward of [send, git])
+      forward.mockImplementationOnce(async (req?: { submitted?: () => void }) => {
+        req?.submitted?.();
+        if (answer === "dropped") throw Error("socket hang up");
+        return { status: answer, body: Buffer.alloc(0) };
+      });
+    const reply = await live.dispatch(input);
+    expect(reply.status, String(answer)).toBe(502);
+    expect(reply.body.toString(), String(answer)).toMatch(/before retrying/);
+    expect(reply.body.toString(), String(answer)).not.toMatch(/try again later/i);
+  }
+});
+test("GitHub's own API refusals still reach gh unchanged", async () => {
+  const { live, send } = rig();
+  const body = Buffer.from('{"message":"Not Found","status":"404"}');
+  send.mockResolvedValueOnce({ status: 404, body });
+  expect(await live.dispatch({ ...request, method: "GET" })).toMatchObject({ status: 404, body });
 });

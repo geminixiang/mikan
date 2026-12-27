@@ -50,6 +50,14 @@ const upstream = createServer(
       res
         .writeHead(status, { "content-type": "application/json", ...headers })
         .end(typeof body === "string" ? body : JSON.stringify(body));
+    if (parsed.pathname.startsWith("/acme/missing.git/")) {
+      res.writeHead(404, { "content-type": "text/plain" }).end("Repository not found.");
+      return;
+    }
+    if (parsed.pathname.startsWith("/acme/down.git/") || parsed.pathname === "/fixture/down") {
+      res.writeHead(503).end();
+      return;
+    }
     if (parsed.pathname.startsWith("/fixture/")) {
       const storage = "https://objects.githubusercontent.com/storage/";
       if (parsed.pathname === "/fixture/list") {
