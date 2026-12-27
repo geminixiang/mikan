@@ -13,6 +13,12 @@ change in a minor release.
 
 ### Fixed
 
+- Slack history reads at startup and on joining a channel now wait as long as Slack's rate limit asks and try again, up to six attempts per request. Before, one rate-limited request dropped that conversation's history for the whole run, and it held back replies for the wait. A conversation that still cannot be read is named in the log with Slack's reason and is read again at the next start. Messages read from history are recorded and never answered, as before; requests that write to Slack are still sent once.
+
+- A message recorded late, such as one sent while mikan was down and read from history after a newer message was already answered, now reaches the session's context once. Before, the session never saw it. Only messages from the session's first message onward are added; older history read later stays in the chat log, where the history tool finds it.
+
+- In a channel with more than 200 threads among its newest messages, startup now reads the replies of the newest 200 threads instead of the oldest 200.
+
 - A chat message recorded without a message ID enters a session once. Before, it could be added again at every later message, and it reset the point chat sync continues from.
 
 - With Slack's thread reply mode, a follow-up in the thread now sees the answer the bot posted there. The answer reaches the thread's context when the thread starts or, if it is recorded later, with the next message, once.
@@ -28,6 +34,8 @@ change in a minor release.
 - A reply to a reminder no longer shows two signatures when the model ends its last line with its own `_Triggered by [event: …]_` under a shorter event name.
 
 ### Changed
+
+- The [upgrade guide](src/content/docs/upgrade-2.0.0.md) now says that a question sent while mikan is stopped is not run after it starts, so people need to mention it again, and that the first start of 2.0 does not record what was said during the outage.
 
 - In a channel, a request to clone, push or open a pull request that needs someone's own GitHub access now gets a short explanation that the channel's computer is shared, with a sentence to paste into a DM, instead of commands to run by hand. Public repositories are still handled in the channel.
 

@@ -13,7 +13,7 @@ import { SlackReplyHistory } from "./reply-history.js";
 type ReplyHistory = ReturnType<SlackReplyHistory["forTarget"]>;
 import { SocketModeClient } from "@slack/socket-mode";
 import type { KnownBlock } from "@slack/types";
-import { WebAPIRateLimitedError, WebClient } from "@slack/web-api";
+import { WebAPIRateLimitedError, WebClient, retryPolicies } from "@slack/web-api";
 import { createReadStream } from "node:fs";
 import { basename } from "node:path";
 import type {
@@ -255,6 +255,7 @@ interface SlackControlEntry {
 export class SlackMessagingBot implements MessagingBot {
   private socketClient: SlackSocketConnection;
   private webClient: SlackWebApi;
+  private readonly readClient: Pick<SlackWebApi, "conversations" | "users">;
   private readonly statusClient: WebClient;
   private readonly singleAttemptClient: WebClient | undefined;
   private readonly fetchFn: typeof fetch;
@@ -335,6 +336,15 @@ export class SlackMessagingBot implements MessagingBot {
     this.webClient =
       config.webApi ??
       new WebClient(config.botToken, { retryConfig: { retries: 0 }, fetch: config.fetch });
+    this.readClient =
+      config.webApi ??
+      new WebClient(config.botToken, {
+        retryConfig: retryPolicies.fiveRetriesInFiveMinutes,
+        fetch: (input, init) => {
+          if (this.stopped) throw new Error("Slack reads stopped");
+          return this.fetchFn(input, init);
+        },
+      });
     this.statusClient = new WebClient(config.botToken, {
       timeout: 3000,
       retryConfig: { retries: 0 },
@@ -1772,12 +1782,20 @@ export class SlackMessagingBot implements MessagingBot {
               {
                 id: channel,
                 kind: "shared",
-                fetch: () => this.fetchHistoryEntries(channel, latest),
+                fetch: () => this.readOfficeHistory(channel, latest),
               },
             ],
           },
     );
     await this.backfillAllChannels(run);
+  }
+
+  private async readOfficeHistory(channel: string, latest?: string) {
+    try {
+      return await this.fetchHistoryEntries(channel, latest);
+    } catch (error) {
+      throw new Error(`${channel}: ${errorMessage(error)}`, { cause: error });
+    }
   }
 
   private async fetchHistoryEntries(channel: string, latest?: string) {
@@ -1787,9 +1805,10 @@ export class SlackMessagingBot implements MessagingBot {
       let cursor: string | undefined;
       for (let page = 0; page < 3; page++) {
         const args = { channel, cursor, latest, limit: 1000 };
+        if (this.stopped) throw new Error("Slack reads stopped");
         const response = thread
-          ? await this.webClient.conversations.replies({ ...args, ts: thread })
-          : await this.webClient.conversations.history(args);
+          ? await this.readClient.conversations.replies({ ...args, ts: thread })
+          : await this.readClient.conversations.history(args);
         if (!response.ok) throw new Error("Cannot fetch Slack history");
         for (const message of response.messages ?? []) {
           if (!message.ts || (thread && message.ts === thread)) continue;
@@ -1802,7 +1821,7 @@ export class SlackMessagingBot implements MessagingBot {
     };
     await collect();
     messages.reverse();
-    for (const thread of [...threads].slice(-THREAD_READ_LIMIT)) await collect(thread);
+    for (const thread of [...threads].slice(0, THREAD_READ_LIMIT)) await collect(thread);
     return messages.flatMap((message) => {
       const input = this.normalize(message, channel, "history");
       if (!input) return [];
@@ -1845,10 +1864,12 @@ export class SlackMessagingBot implements MessagingBot {
     const start = Date.now();
     let count = 0;
     for await (const handle of history()) {
+      if (this.stopped) return;
       try {
         count += await handle.appendFetched();
       } catch (error) {
-        log.logWarning("Failed to backfill office history", errorMessage(error));
+        if (this.stopped) return;
+        log.logWarning("Slack history not read; the next start tries again", errorMessage(error));
       }
     }
     log.logBackfillComplete(count, Date.now() - start);
@@ -1857,7 +1878,7 @@ export class SlackMessagingBot implements MessagingBot {
   private async fetchUsers(): Promise<void> {
     let cursor: string | undefined;
     do {
-      const result = await this.webClient.users.list({ limit: 200, cursor });
+      const result = await this.readClient.users.list({ limit: 200, cursor });
       const members = result.members as
         | Array<{
             id?: string;
@@ -1885,7 +1906,7 @@ export class SlackMessagingBot implements MessagingBot {
     const listed = new Map<string, "shared" | "direct">();
     let cursor: string | undefined;
     do {
-      const result = await this.webClient.conversations.list({
+      const result = await this.readClient.conversations.list({
         types: "public_channel,private_channel",
         exclude_archived: true,
         limit: 200,
@@ -1913,7 +1934,7 @@ export class SlackMessagingBot implements MessagingBot {
 
     cursor = undefined;
     do {
-      const result = await this.webClient.conversations.list({
+      const result = await this.readClient.conversations.list({
         types: "im",
         limit: 200,
         cursor,
@@ -1932,7 +1953,7 @@ export class SlackMessagingBot implements MessagingBot {
     return [...listed].map(([id, kind]) => ({
       id,
       kind,
-      fetch: () => this.fetchHistoryEntries(id),
+      fetch: () => this.readOfficeHistory(id),
     }));
   }
 }

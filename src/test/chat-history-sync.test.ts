@@ -1,5 +1,12 @@
 import { historyReader } from "./fixtures/history-reader.js";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -1194,6 +1201,165 @@ describe("ChatHistorySync", () => {
   );
 
   test.each([
+    ["a thread", REPLY_THREAD, "2000.0001"],
+    ["the main session", "C123", undefined],
+  ])(
+    "in %s a person's message the history read records late is added once, though a newer message was synced first",
+    async (_label, sessionKey, threadTs) => {
+      writeLog([
+        { ...at(1), ts: "2000.0001", user: "U1", userName: "alice", text: "root question" },
+      ]);
+      const say = (second: number, text: string, ts: string) =>
+        logged({ ...at(second), ts, threadTs, user: "U1", userName: "alice", text });
+      const manager = new ChatHistorySync({ isCommandText });
+      const sync = (currentMessageId?: string) =>
+        syncViaRuntimePath(manager, office, sessionKey, sessionKey, currentMessageId);
+      say(10, "before the outage", "2000.0010");
+      await manager.resolveSessionScope({
+        office,
+        chat: historyReader(office),
+        sessionKey,
+        currentMessageId: "2000.0099",
+      });
+      say(40, "typed after the restart", "2000.0040");
+      say(41, "the question that runs", "2000.0041");
+      await sync("2000.0041");
+
+      say(20, "SENT WHILE MIKAN WAS DOWN", "2000.0020");
+      logged({
+        ...at(21),
+        ts: "2000.0021",
+        threadTs,
+        user: "bot:B9",
+        displayName: "deploy-bot",
+        isMessagingBot: true,
+        text: "ANOTHER APP WHILE MIKAN WAS DOWN",
+      });
+      say(50, "the next question", "2000.0050");
+      await sync("2000.0050");
+      await sync();
+      await sync();
+
+      const text = await readContextText(sessionKey);
+      for (const once of [
+        "SENT WHILE MIKAN WAS DOWN",
+        "ANOTHER APP WHILE MIKAN WAS DOWN",
+        "before the outage",
+        "typed after the restart",
+      ])
+        expect(count(text, once), once).toBe(1);
+    },
+  );
+
+  const before = (minutes: number) => ({
+    date: new Date(Date.parse("2026-05-01T00:00:00.000Z") - minutes * 60_000).toISOString(),
+  });
+
+  test("history recorded late from before the session's first message stays in the log and out of the session", async () => {
+    writeLog([{ ...at(1), ts: "2000.0001", user: "U1", userName: "alice", text: "root question" }]);
+    const say = (when: { date: string }, text: string, ts: string) =>
+      logged({ ...when, ts, user: "U1", userName: "alice", text });
+    const manager = new ChatHistorySync({ isCommandText });
+    const sync = (currentMessageId?: string) =>
+      syncViaRuntimePath(manager, office, "C123", "C123", currentMessageId);
+    await manager.resolveSessionScope({
+      office,
+      chat: historyReader(office),
+      sessionKey: "C123",
+      currentMessageId: "2000.0099",
+    });
+    say(at(40), "typed after the restart", "2000.0040");
+    say(at(41), "the question that runs", "2000.0041");
+    await sync("2000.0041");
+
+    for (let page = 0; page < 300; page++)
+      say(before(300 - page), `OLD HISTORY ${page}`, `1900.${String(page).padStart(4, "0")}`);
+    say(at(20), "SENT WHILE MIKAN WAS DOWN", "2000.0020");
+    say(at(50), "the next question", "2000.0050");
+    await sync("2000.0050");
+    await sync();
+
+    const text = await readContextText("C123");
+    expect(count(text, "OLD HISTORY")).toBe(0);
+    expect(count(text, "SENT WHILE MIKAN WAS DOWN")).toBe(1);
+    expect(count(text, "typed after the restart")).toBe(1);
+    expect(count(readFileSync(office.logPath, "utf8"), "OLD HISTORY")).toBe(300);
+  });
+
+  test("a session that began with a live message takes in what it missed since, not the older history read afterwards", async () => {
+    const say = (when: { date: string }, text: string, ts: string) =>
+      logged({ ...when, ts, user: "U1", userName: "alice", text });
+    const manager = new ChatHistorySync({ isCommandText });
+    const sync = (currentMessageId?: string) =>
+      syncViaRuntimePath(manager, office, "C123", "C123", currentMessageId);
+    say(at(30), "first message this office ever logged", "2000.0030");
+    await manager.resolveSessionScope({
+      office,
+      chat: historyReader(office),
+      sessionKey: "C123",
+      currentMessageId: "2000.0030",
+    });
+    const session = await SessionStore.open(office, "C123");
+    try {
+      await session.appendCustomEntry(RUN_CAUSE_CUSTOM_TYPE, { messageId: "2000.0030" });
+      await session.appendMessage({
+        role: "user",
+        content: [{ type: "text", text: "first message this office ever logged" }],
+        timestamp: Date.parse(at(30).date),
+      });
+    } finally {
+      await session.close();
+    }
+    say(at(45), "a later remark", "2000.0045");
+    await sync();
+
+    say(before(60), "OLD HISTORY", "1900.0001");
+    say(at(40), "SENT WHILE MIKAN WAS DOWN", "2000.0040");
+    await sync();
+    await sync();
+
+    const text = await readContextText("C123");
+    expect(count(text, "OLD HISTORY")).toBe(0);
+    expect(count(text, "SENT WHILE MIKAN WAS DOWN")).toBe(1);
+    expect(count(text, "a later remark")).toBe(1);
+  });
+
+  test("another session's answer recorded late still reaches a thread, whatever time it carries", async () => {
+    threadReplyModeChannel();
+    logged({
+      ...at(20),
+      ts: "2000.0006",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "follow-up",
+    });
+    await startReplyThread("2000.0006");
+    logged({
+      ...at(30),
+      ts: "2000.0008",
+      threadTs: "2000.0001",
+      user: "U1",
+      userName: "alice",
+      text: "second follow-up",
+    });
+    await syncReplyThread();
+
+    logged({
+      ...before(5),
+      ts: "1999.0500",
+      threadTs: "2000.0001",
+      ...fromBot("C123"),
+      replyTo: "2000.0001",
+      text: "MAIN ANSWER stamped before the thread began",
+    });
+    await syncReplyThread();
+    await syncReplyThread();
+
+    expect(count(await readContextText(REPLY_THREAD), "MAIN ANSWER stamped before")).toBe(1);
+  });
+
+  test.each([
     ["in separate syncs", true],
     ["in one sync", false],
   ])(
@@ -2118,48 +2284,56 @@ describe("ChatHistorySync", () => {
 import { fauxProvider, type MutableModels } from "@earendil-works/pi-ai";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
-test("Pi Durable compacts old imported history before generation and reopening does not replay it", async () => {
-  const key = "C123";
-  const manager = new ChatHistorySync({ isCommandText });
-  const history = Array.from({ length: 240 }, (_, i) => ({
-    date: "2020-01-01T00:00:00.000Z",
-    ts: `${100 + i}.1`,
-    user: "U1",
-    text: `old-entry-${i}-boundary ${"text ".repeat(20)}`,
-    isMessagingBot: false,
-  }));
-  writeLog(history);
-  await resolveScope(manager, { office, sessionKey: key });
+async function promptWithSmallWindow(store: SessionStore, answers: string[]): Promise<string[]> {
   const models = MikanModels.create({ modelsJsonPath: join(root, "models.json") });
   const faux = fauxProvider({ models: [{ id: "small-window", contextWindow: 4096 }] });
   (models.models as MutableModels).setProvider(faux.provider);
+  const requests: string[] = [];
+  const session = new MikanAgentSession({
+    model: faux.getModel(),
+    models,
+    sessionStore: store,
+    tools: [],
+    thinkingLevel: "off",
+    systemPrompt: "test",
+    settings: {
+      compaction: {
+        enabled: true,
+        reserveTokens: 512,
+        keepRecentTokens: 256,
+        backgroundTokens: 0,
+      },
+    },
+  });
+  faux.setResponses(
+    answers.map((text) => (ctx) => {
+      requests.push(JSON.stringify(ctx.messages));
+      return fauxAssistantMessage(text);
+    }),
+  );
+  await session.prompt("continue here");
+  return requests;
+}
+
+const wordy = (minute: number, ts: string, text: string) => ({
+  date: new Date(Date.parse("2020-01-01T00:00:00.000Z") + minute * 60_000).toISOString(),
+  ts,
+  user: "U1",
+  text: `${text} ${"text ".repeat(20)}`,
+  isMessagingBot: false,
+});
+
+test("Pi Durable compacts old imported history before generation and reopening does not replay it", async () => {
+  const key = "C123";
+  const manager = new ChatHistorySync({ isCommandText });
+  writeLog(
+    Array.from({ length: 240 }, (_, i) => wordy(0, `${100 + i}.1`, `old-entry-${i}-boundary`)),
+  );
+  await resolveScope(manager, { office, sessionKey: key });
   const store = await SessionStore.open(office, key);
   const id = store.getSessionId();
-  const requests: string[] = [];
   try {
-    const session = new MikanAgentSession({
-      model: faux.getModel(),
-      models,
-      sessionStore: store,
-      tools: [],
-      thinkingLevel: "off",
-      systemPrompt: "test",
-      settings: {
-        compaction: {
-          enabled: true,
-          reserveTokens: 512,
-          keepRecentTokens: 256,
-          backgroundTokens: 0,
-        },
-      },
-    });
-    faux.setResponses(
-      ["summary-of-old-entries", "final-answer"].map((text) => (ctx) => {
-        requests.push(JSON.stringify(ctx.messages));
-        return fauxAssistantMessage(text);
-      }),
-    );
-    await session.prompt("continue here");
+    const requests = await promptWithSmallWindow(store, ["summary-of-old-entries", "final-answer"]);
     expect(requests).toHaveLength(2);
     expect(requests[0]).toContain("old-entry-0-boundary");
     expect(requests[1]).toContain("summary-of-old-entries");
@@ -2177,5 +2351,38 @@ test("Pi Durable compacts old imported history before generation and reopening d
     expect(entries.filter((e) => e.type === "message" && e.history)).toHaveLength(240);
   } finally {
     await again.close();
+  }
+});
+
+test("history a session takes in late is compacted before generation like any other history", async () => {
+  const key = "C123";
+  const manager = new ChatHistorySync({ isCommandText });
+  writeLog([wordy(0, "100.1", "before-the-outage")]);
+  await resolveScope(manager, { office, sessionKey: key });
+  appendFileSync(office.logPath, `${JSON.stringify(wordy(900, "900.1", "typed-after-restart"))}\n`);
+  await syncViaRuntimePath(manager, office, key, key);
+  for (let i = 0; i < 240; i++)
+    appendFileSync(
+      office.logPath,
+      `${JSON.stringify(wordy(1 + i, `${200 + i}.1`, `late-entry-${i}-boundary`))}\n`,
+    );
+  await syncViaRuntimePath(manager, office, key, key);
+
+  const store = await SessionStore.open(office, key);
+  try {
+    expect(
+      (await store.getEntries()).filter((e) => e.type === "message" && e.history),
+    ).toHaveLength(242);
+    const requests = await promptWithSmallWindow(store, [
+      "summary-of-late-entries",
+      "final-answer",
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toContain("late-entry-0-boundary");
+    expect(requests[1]).toContain("summary-of-late-entries");
+    expect(requests[1]).not.toContain("late-entry-0-boundary");
+    expect(requests[1]).toContain("continue here");
+  } finally {
+    await store.close();
   }
 });

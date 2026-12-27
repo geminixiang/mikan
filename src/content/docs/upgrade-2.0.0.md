@@ -38,6 +38,10 @@ Before stopping 1.8, pause new submissions and scheduled starts. Let active runs
 
 Let in-flight Slack work finish before shutting down 1.8. Version 2.0 does not use 1.8 Slack receipts as a resume point. History backfill still fills the chat log; it does not resume the work.
 
+Tell people before the outage: a question sent to mikan while it is stopped is not run when 2.0 starts, however recent it is. Version 1.8 answered the newest mention of the last hour after a restart; 2.0 does not. After the upgrade, mention mikan again, or send the message again in the DM.
+
+The first start of 2.0 does not record what was said in Slack during the outage. A conversation's history is read at startup only after that conversation has received a message on 2.0. From the next restart on, its newest messages are read into the chat log; they are recorded and never answered.
+
 ## 2. Verify the old engine has no managed containers
 
 Keep the old service stopped. Record the engine, connection and user the old service actually used. A successful check on the wrong Docker context, socket, or nerdctl namespace does not count. Check each old engine target that could still contain legacy sandboxes. If a target is shared, confirm all managed containers belong to instances covered by the outage before running the removal.

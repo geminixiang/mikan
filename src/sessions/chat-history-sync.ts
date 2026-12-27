@@ -298,11 +298,15 @@ async function syncSessionManagerFromLog(
     : -1;
   const lastSynced = eligibleRecords[lastSyncedIndex];
   const unsynced = eligibleRecords.slice(lastSyncedIndex + 1);
+  const began = firstMessageTime(existingEntries);
   const recordedLate = eligibleRecords
     .slice(0, lastSyncedIndex + 1)
     .filter(
       ({ index, message }) =>
-        message.sessionAnswer && !!message.ts && !!lastSynced && index > lastSynced.index,
+        !!message.ts &&
+        !!lastSynced &&
+        index > lastSynced.index &&
+        (message.sessionAnswer || (parseMessageTimestamp(message) ?? -Infinity) >= began),
     );
   const syncCandidates = [...recordedLate, ...unsynced];
   if (syncCandidates.length === 0) return;
@@ -340,6 +344,14 @@ async function syncSessionManagerFromLog(
     sessionManager,
     newRecords,
     markAfter(unsynced, lastSyncedMessageId),
+  );
+}
+
+function firstMessageTime(entries: SessionEntry[]): number {
+  return entries.reduce(
+    (earliest, entry) =>
+      entry.type === "message" ? Math.min(earliest, entry.timestamp) : earliest,
+    Infinity,
   );
 }
 
