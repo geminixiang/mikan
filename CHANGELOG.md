@@ -11,6 +11,12 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.10]
+
+Prerelease for testing only. Do not deploy to production.
+
+From beta.6 or later, stop the daemon, back up state and workspace together, then install this version. From beta.5, follow the cutover steps under beta.6 first. To go back, stop the daemon, restore the matching backup and reinstall the version that wrote it; conversations after the backup are lost.
+
 ### Fixed
 
 - Slack history reads at startup and on joining a channel now wait as long as Slack's rate limit asks and try again, up to six attempts per request. Before, one rate-limited request dropped that conversation's history for the whole run, and it held back replies for the wait. A conversation that still cannot be read is named in the log with Slack's reason and is read again at the next start. Messages read from history are recorded and never answered, as before; requests that write to Slack are still sent once.
@@ -38,6 +44,16 @@ change in a minor release.
 - The [upgrade guide](src/content/docs/upgrade-2.0.0.md) now says that a question sent while mikan is stopped is not run after it starts, so people need to mention it again, and that the first start of 2.0 does not record what was said during the outage.
 
 - In a channel, a request to clone, push or open a pull request that needs someone's own GitHub access now gets a short explanation that the channel's computer is shared, with a sentence to paste into a DM, instead of commands to run by hand. Public repositories are still handled in the channel.
+
+### Known limitations
+
+- A thread opened in a DM on an answer that is still being written starts without that answer and the earlier conversation. Wait for the answer to finish.
+- After a restart, an unfinished channel message stays as it was; the full answer is posted as a new message below it.
+- Mentions sent while mikan was down are recorded but not answered. Mention it again.
+- Every start reads recent Slack history again. In a workspace with hundreds of conversations this can take hours in the background; live messages are still answered.
+- In a DM, a repository that GitHub refuses can show a generic 502 error. Reconnecting does not help when the GitHub App is not installed on that repository.
+- Channels cannot clone or push private repositories.
+- OpenConnector features need the fork, tested at [`18df4266`](https://github.com/geminixiang/open-connector/commit/18df426613ce2d8475735f8d1536643450704e17). The remaining limitations listed under beta.8 and beta.9 still apply, except Slack stream expiry: replies longer than Slack's ten-minute stream now finish correctly on live Slack (#157).
 
 ## [2.0.0-beta.9]
 
