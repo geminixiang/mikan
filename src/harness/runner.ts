@@ -452,6 +452,7 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
               sessionUuid,
               triggerAttribution: prepared.triggerAttribution,
               publishRunEvent: undefined,
+              signal,
             });
             const registrations = message.taskFence
               ? params.registrations

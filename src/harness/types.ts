@@ -115,6 +115,7 @@ export interface RunPresentationContext {
   sessionUuid: string;
   triggerAttribution: string | undefined;
   publishRunEvent?: RunEventListener;
+  signal?: AbortSignal;
 }
 
 export interface PlatformToolRoles {

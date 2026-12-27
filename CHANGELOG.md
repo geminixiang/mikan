@@ -11,6 +11,12 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- `stop` now ends with "Stopped." when the recurring reminder it interrupts fails as its command is killed. Before, the message stayed at "Stopping…". A reminder stopped by a person is no longer logged as failed work, and a top-level `stop` waits for every run it stopped.
+
+- A reply to a reminder no longer shows two signatures when the model ends its last line with its own `_Triggered by [event: …]_` under a shorter event name.
+
 ## [2.0.0-beta.9]
 
 Prerelease for testing only. Do not deploy to production.

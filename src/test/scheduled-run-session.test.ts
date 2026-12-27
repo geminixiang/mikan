@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,9 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import { OfficeEventStore } from "../events/index.js";
+import * as log from "../log.js";
+import { reportUserFacingError } from "../observability/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { MikanModels } from "../harness/models.js";
 import { runHistory } from "../harness/tools/history.js";
@@ -29,6 +32,7 @@ import type {
   ConversationRuntimeOptions,
   MessagingBot,
   NoticeRoute,
+  RunnerFactory,
 } from "../runtime/types.js";
 import type { BoundSessionStorage, WorkspaceProjection } from "../office/types.js";
 import { makeScheduledRunSessionKey } from "../sessions/session-key.js";
@@ -58,7 +62,26 @@ const address = { platform: "slack", conversationId: "C123" } as const;
 const EVERY_SECOND = "* * * * * *";
 const POSTED_ID = "1700000000.000200";
 
-function installation() {
+type Runner = Awaited<ReturnType<RunnerFactory>>;
+function runnerWith(run: Runner["run"]): Runner {
+  return {
+    run,
+    syncChatHistory: async () => {},
+    dispose: async () => {},
+    compact: async () => ({ compacted: false }),
+  };
+}
+function failsWhenStopped() {
+  const run = vi.fn<Runner["run"]>(
+    (_message, _responder, _platform, _submission, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("command was killed")));
+      }),
+  );
+  return { run, runner: runnerWith(run) };
+}
+
+function installation(scheduledRunner?: Runner) {
   const dir = mkdtempSync(join(tmpdir(), "mikan-scheduled-run-"));
   const stateDir = join(dir, "state");
   mkdirSync(stateDir, { recursive: true });
@@ -84,7 +107,10 @@ function installation() {
   const runtime = createConversationRuntime({
     ...runtimeServices(stateDir),
     models,
-    runnerFactory: localRunnerFactory(workspace, models),
+    runnerFactory: (input) =>
+      scheduledRunner && input.sessionKey !== "C123"
+        ? Promise.resolve(scheduledRunner)
+        : localRunnerFactory(workspace, models)(input),
     notices: {
       connect: ports.connect,
       install: (fn) => {
@@ -93,6 +119,7 @@ function installation() {
     },
   });
   const posts: { thread: string | undefined; sessionKey: string; text: string }[] = [];
+  const commits: Promise<string>[] = [];
   ports.install("slack", (inspect) => (actual) => {
     const route = inspect(actual);
     if (!route) return undefined;
@@ -100,7 +127,12 @@ function installation() {
       installation: "T1",
       kind: "shared",
       offer: (commit) => {
-        void commit();
+        commits.push(
+          commit().then(
+            () => "settled",
+            () => "rejected",
+          ),
+        );
         return "accepted";
       },
       reply: async (text) => {
@@ -119,7 +151,7 @@ function installation() {
     journal.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { office, faux, runtime, ports, connect, scheduler, posts };
+  return { office, faux, runtime, ports, connect, scheduler, posts, commits };
 }
 
 const bot: MessagingBot = {
@@ -317,6 +349,134 @@ test("stop at the top level of the conversation ends a running periodic run with
   );
   expect(runtime.getRunningSessions()).toHaveLength(0);
   expect(posts.map((post) => post.text).join()).not.toContain("LATE-REPORT");
+});
+
+function stopTransport() {
+  return {
+    ...bot,
+    postMessage: vi.fn(async (_channel: string, _text: string) => "TS"),
+    updateMessage: vi.fn(),
+  };
+}
+
+test("stopping a periodic run whose command fails when killed still reports Stopped and no failure", async () => {
+  const { run, runner } = failsWhenStopped();
+  const { office, runtime, ports, connect, scheduler, posts, commits } = installation(runner);
+  await periodic(office, "PERIODIC-TASK");
+  scheduler.start();
+  await ports.ready("slack", connect);
+  await vi.waitFor(() => expect(run).toHaveBeenCalled(), { timeout: 5000 });
+  scheduler.stop();
+  const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+  onTestFinished(() => warning.mockRestore());
+  const transport = stopTransport();
+
+  await runtime.handleStop(address, "C123", transport);
+
+  expect(transport.updateMessage).toHaveBeenCalledWith(
+    "C123",
+    "TS",
+    expect.stringContaining("Stopped."),
+  );
+  expect(new Set(await Promise.all(commits))).toEqual(new Set(["settled"]));
+  expect(warning.mock.calls).toEqual([]);
+  expect(reportUserFacingError).not.toHaveBeenCalled();
+  expect(posts).toEqual([]);
+  expect(runtime.getRunningSessions()).toHaveLength(0);
+});
+
+test("a periodic run that fails without a stop is still reported as failed", async () => {
+  const run = vi.fn<Runner["run"]>(async () => {
+    throw new Error("sandbox unavailable");
+  });
+  const { office, ports, connect, scheduler, commits } = installation(runnerWith(run));
+  const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+  onTestFinished(() => warning.mockRestore());
+  await periodic(office, "PERIODIC-TASK");
+  scheduler.start();
+  await ports.ready("slack", connect);
+  await vi.waitFor(() => expect(run).toHaveBeenCalled(), { timeout: 5000 });
+  scheduler.stop();
+
+  expect((await Promise.all(commits))[0]).toBe("rejected");
+  expect(warning.mock.calls).toContainEqual(["Scheduled event work failed"]);
+});
+
+test("a top-level stop waits for every stopped run when one of them fails", async () => {
+  const { run, runner } = failsWhenStopped();
+  const { office, faux, runtime, ports, connect, scheduler } = installation(runner);
+  let started = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  faux.setResponses([
+    async () => {
+      started = true;
+      await gate;
+      return fauxAssistantMessage("MAIN-ANSWER");
+    },
+  ]);
+  const person = personTurn(office, "1000.1", "long task");
+  const main = runtime.handleEvent(person.event, bot, person.context);
+  await vi.waitFor(() => expect(started).toBe(true), { timeout: 5000 });
+  await periodic(office, "PERIODIC-TASK");
+  scheduler.start();
+  await ports.ready("slack", connect);
+  await vi.waitFor(() => expect(run).toHaveBeenCalled(), { timeout: 5000 });
+  scheduler.stop();
+  const before = runtime.getRunningSessions().length;
+  expect(before).toBeGreaterThanOrEqual(2);
+  const transport = stopTransport();
+
+  const stop = runtime.handleStop(address, "C123", transport).then(
+    () => "stopped",
+    () => "stop failed",
+  );
+  await vi.waitFor(() => expect(runtime.getRunningSessions()).toHaveLength(1));
+  expect(runtime.isRunning(address, "C123")).toBe(true);
+  expect(transport.updateMessage).not.toHaveBeenCalled();
+  release();
+  expect(await stop).toBe("stopped");
+  await main;
+  expect(transport.updateMessage).toHaveBeenCalledWith(
+    "C123",
+    "TS",
+    expect.stringContaining("Stopped."),
+  );
+  expect(runtime.getRunningSessions()).toHaveLength(0);
+});
+
+test("stopping a periodic run in the middle of a command reports Stopped and no failure", async () => {
+  const { office, faux, runtime, ports, connect, scheduler, posts, commits } = installation();
+  const marker = join(office.dir, "command-started");
+  faux.setResponses([
+    fauxAssistantMessage(
+      fauxToolCall("bash", { label: "wait", command: "touch command-started; sleep 30" }),
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage("LATE-REPORT"),
+  ]);
+  await periodic(office, "PERIODIC-TASK");
+  scheduler.start();
+  await ports.ready("slack", connect);
+  await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 5000 });
+  scheduler.stop();
+
+  const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+  onTestFinished(() => warning.mockRestore());
+  const transport = {
+    ...bot,
+    postMessage: vi.fn(async (_channel: string, _text: string) => "TS"),
+    updateMessage: vi.fn(),
+  };
+  await runtime.handleStop(address, "C123", transport);
+  expect
+    .soft(transport.updateMessage)
+    .toHaveBeenCalledWith("C123", "TS", expect.stringContaining("Stopped."));
+  expect(await Promise.all(commits)).toEqual(["settled"]);
+  expect(warning.mock.calls).toEqual([]);
+  expect(reportUserFacingError).not.toHaveBeenCalled();
+  expect(posts).toEqual([]);
+  expect(runtime.getRunningSessions()).toHaveLength(0);
 });
 
 test.each([

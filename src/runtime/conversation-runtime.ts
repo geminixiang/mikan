@@ -302,7 +302,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         options.startupTranscripts,
         options.slackStartup,
         async (message, current) => {
-          const result = await this.#runNotice(message, current);
+          const { result } = await this.#runNotice(message, current);
           return result?.stopReason === "aborted" ? undefined : result?.response;
         },
       );
@@ -310,7 +310,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 
   async #registeredReply(message: ConversationMessage) {
-    const result = await this.#runNotice(message);
+    const { result, stoppedByRequest } = await this.#runNotice(message);
+    if (stoppedByRequest) return undefined;
     if (result?.stopReason === "aborted" && (result.hadProgress || result.response !== undefined))
       throw new Error("Registered notice interrupted");
     return result?.response;
@@ -318,12 +319,17 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   async #runNotice(message: ConversationMessage, current?: () => Promise<boolean>) {
     let result: Awaited<ReturnType<typeof collectedReply>> | undefined;
+    let stoppedByRequest = false;
     const { address, sessionKey } = message;
     await this.sessions.enqueue(address, sessionKey, async () => {
       if (this.isShuttingDown) return;
       const lease = await this.acquireState({ address, sessionKey, trustModel: "open-trigger" });
+      const settleStop = (error?: unknown) => {
+        stoppedByRequest = lease.state.stopRequested;
+        if (error !== undefined && !stoppedByRequest) throw error;
+      };
       try {
-        await this.sessions.settle(lease.state, async () => {
+        const run = this.sessions.settle(lease.state, async () => {
           let live = true;
           try {
             if (!current || (await current()))
@@ -353,11 +359,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             live = false;
           }
         });
+        await run.then(() => settleStop(), settleStop);
       } finally {
         lease.release();
       }
     });
-    return result;
+    return { result, stoppedByRequest };
   }
 
   private liveCommandReply(text: string, actual: ReceiptRun) {
@@ -618,7 +625,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
     try {
       const ts = await post(formatStopping(bot));
-      await Promise.all(settlements);
+      await Promise.allSettled(settlements);
       const stoppedText = formatStopped(bot);
       await bot.updateMessage(address.conversationId, ts, stoppedText);
     } finally {

@@ -109,6 +109,41 @@ describe("append trigger attribution", () => {
     expect(appendTriggerAttribution(text, "@david")).toBe("Done.\n\n_Triggered by @david_");
   });
 
+  test.each([
+    "暗號=無. _Triggered by [event: qa9tick]_",
+    "暗號=無. _Triggered by [event: qa9tick]",
+    "暗號=無. Triggered by [event: qa9tick]",
+    "暗號=無._Triggered by [event: qa9tick-1798300000000]_",
+    "暗號=無.\n\n_Triggered by [event: another-name]_",
+  ])("replaces an event signature the model wrote under a different event name: %s", (text) => {
+    expect(appendTriggerAttribution(text, "[event: qa9tick-1798367000000]")).toBe(
+      "暗號=無.\n\n_Triggered by [event: qa9tick-1798367000000]_",
+    );
+  });
+
+  test.each([
+    "The job was Triggered by cron.",
+    "It was Triggered by [event: nightly] and then retried.",
+    "It was Triggered by [event: nightly] on [two hosts]",
+    "See _Triggered by [event: nightly]_\nfor details.",
+  ])("keeps event-run text that only mentions a trigger: %s", (text) => {
+    expect(appendTriggerAttribution(text, "[event: daily]")).toBe(
+      `${text}\n\n_Triggered by [event: daily]_`,
+    );
+  });
+
+  test("keeps a person's sentence that ends by naming an event", () => {
+    expect(appendTriggerAttribution("It was Triggered by [event: nightly]", "@bob")).toBe(
+      "It was Triggered by [event: nightly]\n\n_Triggered by @bob_",
+    );
+  });
+
+  test("an event run keeps a sentence that ends by naming another event", () => {
+    expect(appendTriggerAttribution("It was Triggered by [event: nightly]", "[event: daily]")).toBe(
+      "It was Triggered by [event: nightly]\n\n_Triggered by [event: daily]_",
+    );
+  });
+
   test("keeps a sentence that merely mentions the phrase mid-line", () => {
     expect(appendTriggerAttribution("The job was Triggered by cron.", "@bob")).toBe(
       "The job was Triggered by cron.\n\n_Triggered by @bob_",

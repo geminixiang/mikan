@@ -131,6 +131,7 @@ export function activateRunPresentation(
         try {
           await fn();
         } catch (err) {
+          if (context.signal?.aborted) return;
           const errMsg = errorMessage(err);
           log.logWarning(`API error (${errorContext})`, errMsg);
           try {

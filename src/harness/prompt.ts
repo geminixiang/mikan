@@ -279,13 +279,35 @@ export function buildTurnInstructions(eventName: string | undefined): string {
 - If the event text includes tone, brevity, or language instructions, follow them literally.`;
 }
 
+const EVENT_ATTRIBUTION = "[event: ";
+
+function withoutTrailingEventSignature(text: string): string {
+  const opening = `Triggered by ${EVENT_ATTRIBUTION}`;
+  const start = text.lastIndexOf(opening);
+  if (start === -1) return text;
+  const rest = text.slice(start + opening.length);
+  const name = rest.endsWith("]_")
+    ? rest.slice(0, -2)
+    : rest.endsWith("]")
+      ? rest.slice(0, -1)
+      : "";
+  if (!name || name.includes("]") || name.includes("\n")) return text;
+  const before = text.slice(0, start);
+  if (before.endsWith("_")) return before.slice(0, -1).trimEnd();
+  const body = before.trimEnd();
+  const separate = !body || before.endsWith("\n") || ".!?。！？".includes(body.slice(-1));
+  return separate ? body : text;
+}
+
 export function appendTriggerAttribution(
   text: string,
   triggerAttribution: string | undefined,
   sessionLink?: string,
 ): string {
   if (!triggerAttribution) return text;
-  const trimmed = text.trimEnd();
+  const trimmed = triggerAttribution.startsWith(EVENT_ATTRIBUTION)
+    ? withoutTrailingEventSignature(text.trimEnd())
+    : text.trimEnd();
   const signature = `_Triggered by ${triggerAttribution}_`;
   const suffix = sessionLink ? `${signature} · session: ${sessionLink}` : signature;
   const echoed = `Triggered by ${triggerAttribution}`;

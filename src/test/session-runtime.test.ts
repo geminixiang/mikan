@@ -788,6 +788,45 @@ describe("ConversationRuntime lifecycle", () => {
     },
   );
 
+  test.each([
+    ["the main session", "C123", undefined],
+    ["a thread", "C123:1000.9", "1000.9"],
+  ])(
+    "stop in %s reports Stopped and settles the turn when the stopped run fails instead of finishing",
+    async (_label, sessionKey, thread) => {
+      const runner = fakeRunner();
+      vi.mocked(runner.run).mockImplementation(
+        (_message, _responder, _platform, _hooks, signal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(new Error("command was killed")));
+          }),
+      );
+      const runtime = makeRuntime({ runnerFactory: fakeRunnerFactory(runner) });
+      const transport = { ...bot, updateMessage: vi.fn(), postInThread: vi.fn(async () => "TS") };
+      const { event, context } = makeEventAndContext("1000.9");
+      const run = runtime
+        .handleEvent({ ...event, sessionKey, thread_ts: thread }, transport, {
+          ...context,
+          message: { ...context.message, sessionKey, threadTs: thread },
+        })
+        .then(
+          () => "finished",
+          () => "failed",
+        );
+      await vi.waitFor(() => expect(runner.run).toHaveBeenCalledOnce());
+
+      await runtime.handleStop(testAddress, sessionKey, transport, thread);
+
+      expect(transport.updateMessage).toHaveBeenCalledWith(
+        "C123",
+        "TS",
+        expect.stringContaining("Stopped."),
+      );
+      expect(await run).toBe("finished");
+      expect(runtime.isRunning(testAddress, sessionKey)).toBe(false);
+    },
+  );
+
   test("force stop keeps a session running until its run settles", async () => {
     const { models, faux } = createFauxModels();
     const runtime = makeRuntime({ models });

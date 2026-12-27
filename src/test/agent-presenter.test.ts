@@ -14,6 +14,7 @@ import type {
   RunEvent,
 } from "../harness/types.js";
 import { startOperationSpan } from "../observability/index.js";
+import * as log from "../log.js";
 
 vi.mock("../observability/index.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../observability/index.js")>();
@@ -730,4 +731,29 @@ describe("presenter event routing", () => {
       next.dispose();
     }
   });
+});
+
+test.each([
+  ["while the turn is live", false, 1],
+  ["after the turn was cancelled", true, 0],
+])("a failed progress update %s", async (_label, cancelled, reports) => {
+  const responder = makeResponder();
+  responder.replaceResponse.mockRejectedValue(new Error("update refused"));
+  const cancellation = new AbortController();
+  const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+  if (cancelled) cancellation.abort();
+  const runState = createRunState();
+  const presentation = activateRunPresentation(runState, {
+    responder,
+    sessionConversation: "C1",
+    userName: "alice",
+    sessionUuid: "session-1",
+    triggerAttribution: undefined,
+    signal: cancellation.signal,
+  });
+  runState.queue?.enqueue(() => responder.replaceResponse("progress"), "tool progress update");
+  await presentation.wait();
+
+  expect(warning.mock.calls.filter(([text]) => text.startsWith("API error"))).toHaveLength(reports);
+  expect(responder.respondDiagnostic).toHaveBeenCalledTimes(reports);
 });
