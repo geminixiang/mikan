@@ -24,7 +24,7 @@ OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
 
 ## Conversation lifetime
 
-One office owns a main Pi conversation and one managed computer. A thread uses the same workspace and branches context at a registered, confirmed reply. An unverified root only imports the thread’s own chat. This is a context boundary, not filesystem isolation. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.
+One office owns a main Pi conversation and one managed computer. A thread uses the same workspace and branches context at a registered, confirmed reply. An unverified root only imports the thread’s own chat. Each run of a recurring reminder is such a side conversation, started empty and answered in the main conversation ([ADR 0051](adr/0051-scheduled-run-sessions.md)). This is a context boundary, not filesystem isolation. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.
 
 `ChatHistorySync` only selects eligible messages, deduplicates, respects pre-existing reset markers and excludes the triggering message and later queued events. Pi Durable owns compaction. This replaces the age and message-count window in ADR 0035 without changing platform history acquisition limits.
 

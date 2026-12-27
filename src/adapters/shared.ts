@@ -6,7 +6,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type { BindNoticeTarget, MessagingEventHandler } from "../runtime/types.js";
 import type { OfficeAddress, PlatformName } from "../office/types.js";
 import { sameOffice } from "../office/index.js";
-import { resolveChatSessionKey } from "../sessions/session-key.js";
+import { resolveChatSessionKey, scheduledRunEventOf } from "../sessions/session-key.js";
 import * as log from "../log.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type {
@@ -178,10 +178,8 @@ export class MessagingQueueMap {
         installation: installation?.() ?? undefined,
         kind: kind(channel),
         offer: (commit) => (closed() ? "closed" : queue.offerNotice(commit)),
-        reply: async (text) => {
-          if (thread && postInThread) await postInThread(channel, thread, text);
-          else await post(channel, text);
-        },
+        reply: (text) =>
+          thread && postInThread ? postInThread(channel, thread, text) : post(channel, text),
       };
     };
   }
@@ -265,7 +263,15 @@ export function resolveStopTarget(input: ResolveStopTargetInput): string | null 
 
   if (sessionKey && handler.isRunning(address, sessionKey)) return sessionKey;
   if (handler.isRunning(address, address.conversationId)) return address.conversationId;
-  return null;
+  const topLevel = sessionKey === undefined || sessionKey === address.conversationId;
+  const scheduledRun = handler
+    .getRunningSessions()
+    .some(
+      (session) =>
+        sameOffice(session.address, address) &&
+        scheduledRunEventOf(session.sessionKey) !== undefined,
+    );
+  return topLevel && scheduledRun ? address.conversationId : null;
 }
 
 export function resolveOnlyScopedStopTarget(

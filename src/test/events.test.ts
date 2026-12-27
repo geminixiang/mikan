@@ -4,7 +4,10 @@ import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import {
   chmodSync,
   existsSync,
+  linkSync,
+  readdirSync,
   readFileSync,
+  symlinkSync,
   renameSync,
   mkdirSync,
   mkdtempSync,
@@ -93,6 +96,58 @@ describe("event payload parsing", () => {
 });
 
 describe("EventScheduler", () => {
+  test.skipIf(process.platform === "win32")(
+    "warns once per reminder file skipped for unsafe permissions or links, naming the path and mode only",
+    async () => {
+      const owner = office("slack", "C1");
+      const store = new OfficeEventStore(owner.eventFiles());
+      const payload = {
+        type: "periodic" as const,
+        platform: "slack",
+        conversationId: "C1",
+        schedule: "0 8 * * *",
+        timezone: "UTC",
+        text: "private reminder text",
+      };
+      for (const name of ["writable.json", "linked.json", "healthy.json"])
+        await store.create(name, payload);
+      const events = join(owner.stateDir, "events");
+      chmodSync(join(events, "writable.json"), 0o664);
+      linkSync(join(events, "linked.json"), join(dir, "second-link"));
+      symlinkSync(join(events, "healthy.json"), join(events, "pointer.json"));
+      const { bot } = makeMessagingBot("slack");
+      const scheduler = new EventScheduler(
+        bindScheduleRecovery(workspace(), readOfficeSchedules),
+        observeNotices({ slack: bot }),
+      );
+      const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+      try {
+        scheduler.start();
+        expect(scheduler.scheduledCount()).toBe(1);
+        const uid = process.getuid?.();
+        expect(warning.mock.calls.toSorted()).toEqual([
+          [
+            `Skipping unsafe reminder file ${join(events, "linked.json")} (mode 600, uid ${uid}, links 2)`,
+          ],
+          [`Skipping unsafe reminder file ${join(events, "pointer.json")} (symbolic link)`],
+          [
+            `Skipping unsafe reminder file ${join(events, "writable.json")} (mode 664, uid ${uid}, links 1)`,
+          ],
+        ]);
+        expect(JSON.stringify(warning.mock.calls)).not.toContain("private reminder text");
+        expect(readdirSync(events).toSorted()).toEqual([
+          "healthy.json",
+          "linked.json",
+          "pointer.json",
+          "writable.json",
+        ]);
+      } finally {
+        scheduler.stop();
+        warning.mockRestore();
+      }
+    },
+  );
+
   test("warns once when reminder files are inaccessible and scans them again on restart", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2025-01-01T00:00:00Z"));
@@ -120,6 +175,7 @@ describe("EventScheduler", () => {
       return {
         records: scan.records.filter((r) => r.filename === "healthy.json"),
         accessDenied: true,
+        unsafe: scan.unsafe,
       };
     };
     const recover = bindScheduleRecovery(
@@ -193,7 +249,7 @@ describe("EventScheduler", () => {
           ...entry,
           record: { ...entry.record, file: { ...entry.record.file, retire } },
         };
-        return { records: recovered, accessDenied: scan.accessDenied };
+        return { records: recovered, accessDenied: scan.accessDenied, unsafe: scan.unsafe };
       };
       const { bot, enqueueEvent } = makeMessagingBot("slack");
       const scheduler = new EventScheduler(
@@ -244,9 +300,10 @@ describe("EventScheduler", () => {
       const retire = vi.fn(fail);
       const scheduler = new EventScheduler(
         () => {
-          const { records, accessDenied } = recover();
+          const { records, accessDenied, unsafe } = recover();
           return {
             accessDenied,
+            unsafe,
             records: records.map(({ address, record }) => ({
               address,
               record: { ...record, file: { ...record.file, retire } },
@@ -284,6 +341,7 @@ describe("EventScheduler", () => {
     const scheduler = new EventScheduler(
       () => ({
         accessDenied: false,
+        unsafe: [],
         records: [
           {
             address: createOfficeAddress("slack", "C1"),

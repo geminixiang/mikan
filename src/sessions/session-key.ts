@@ -75,6 +75,37 @@ export function deriveSessionKey(event: {
     : assertSessionConversationId(conversationId);
 }
 
+const SCHEDULED_RUN_PREFIX = "event-run-";
+
+export function makeScheduledRunSessionKey(
+  conversationId: string,
+  eventName: string,
+  tick: string,
+): string {
+  return makeThreadSessionKey(
+    conversationId,
+    `${SCHEDULED_RUN_PREFIX}${Date.parse(tick)}-${encodeURIComponent(eventName)}`,
+  );
+}
+
+export function scheduledRunEventOf(sessionKey: string): string | undefined {
+  const suffix = threadSuffixOf(sessionKey);
+  if (!suffix?.startsWith(SCHEDULED_RUN_PREFIX)) return undefined;
+  const run = suffix.slice(SCHEDULED_RUN_PREFIX.length);
+  const separator = run.indexOf("-");
+  if (separator < 1 || !Number.isInteger(Number(run.slice(0, separator)))) return undefined;
+  try {
+    return decodeURIComponent(run.slice(separator + 1));
+  } catch {
+    return undefined;
+  }
+}
+
+export function platformThreadOf(sessionKey: string): string | undefined {
+  if (scheduledRunEventOf(sessionKey) !== undefined) return undefined;
+  return threadSuffixOf(sessionKey) ?? undefined;
+}
+
 export function isThreadSessionKey(sessionKey: string): boolean {
   return sessionKey.includes(":");
 }

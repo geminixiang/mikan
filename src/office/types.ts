@@ -58,9 +58,15 @@ export interface AdminOfficeScope {
   };
 }
 
+export interface UnsafeScheduleFile {
+  readonly path: string;
+  readonly reason: string;
+}
+
 export interface ScheduleScan<T> {
   readonly records: readonly T[];
   readonly accessDenied: boolean;
+  readonly unsafe: readonly UnsafeScheduleFile[];
 }
 
 export type OfficeScheduleScan<T> = ScheduleScan<T> | { readonly leafReadDenied: unknown };

@@ -86,6 +86,11 @@ function enterRegisteredDirectory(
 class ScheduleLeafReadDenied {
   constructor(readonly error: unknown) {}
 }
+class UnsafeScheduleRecord extends Error {
+  constructor(readonly reason: string) {
+    super("Unsafe schedule record");
+  }
+}
 function readScheduleLeaf<T>(read: () => T): T {
   try {
     return read();
@@ -103,23 +108,28 @@ export function readOfficeSchedules(
   try {
     const scanDirectory = (dir: string) => {
       const records = [];
+      const unsafe = [];
       let accessDenied = false;
       const entries = readScheduleLeaf(() => readdirSync(dir, { withFileTypes: true }));
       for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        if (!entry.name.endsWith(".json")) continue;
+        const path = join(eventsDir, entry.name);
+        if (entry.isSymbolicLink()) unsafe.push({ path, reason: "symbolic link" });
+        if (!entry.isFile()) continue;
         try {
           records.push({ filename: entry.name, file: bindFile(enter, entry.name) });
         } catch (error) {
           if ((error as NodeJS.ErrnoException | null)?.code === "EACCES") accessDenied = true;
+          if (error instanceof UnsafeScheduleRecord) unsafe.push({ path, reason: error.reason });
         }
       }
-      return { records, accessDenied };
+      return { records, accessDenied, unsafe };
     };
     return enter(scanDirectory, false, (path) => readScheduleLeaf(() => openDirectory(path)));
   } catch (error) {
     if (error instanceof ScheduleLeafReadDenied) return { leafReadDenied: error.error };
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return { records: [], accessDenied: false };
+      return { records: [], accessDenied: false, unsafe: [] };
     throw error;
   }
 }
@@ -214,7 +224,9 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
         (before.mode & 0o022n) !== 0n ||
         before.nlink !== 1n
       )
-        throw new Error("Unsafe schedule record");
+        throw new UnsafeScheduleRecord(
+          `mode ${(before.mode & 0o7777n).toString(8)}, uid ${before.uid}, links ${before.nlink}`,
+        );
       const content = readFileSync(fd, "utf8");
       const matches = (path: string) => {
         const current = lstatSync(path, { bigint: true });

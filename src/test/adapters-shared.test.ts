@@ -61,6 +61,21 @@ describe("shared stop-target helpers", () => {
     expect(resolveStopTarget({ handler, address: slack, sessionKey: "C123:9999.0001" })).toBeNull();
   });
 
+  test("a top-level stop reaches the conversation's running periodic runs; a thread stop does not", () => {
+    const run = "C123:event-run-1798344000000-hourly-report";
+    const handler = makeHandler(inSlack(run, "C123:event-run-1798344000000-daily", "C123:1000.1"));
+
+    expect(resolveStopTarget({ handler, address: slack })).toBe("C123");
+    expect(resolveStopTarget({ handler, address: slack, sessionKey: "C123" })).toBe("C123");
+    expect(resolveStopTarget({ handler, address: slack, sessionKey: "C123:9999.0001" })).toBeNull();
+    expect(
+      resolveStopTarget({
+        handler: makeHandler([{ address: createOfficeAddress("slack", "C999"), sessionKey: run }]),
+        address: slack,
+      }),
+    ).toBeNull();
+  });
+
   test("resolveOnlyScopedStopTarget returns the only scoped running session", () => {
     const handler = makeHandler(inSlack("C123:1000.0001"));
 

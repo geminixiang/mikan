@@ -6,7 +6,10 @@ import {
   conversationIdOf,
   deriveSessionKey,
   isThreadSessionKey,
+  makeScheduledRunSessionKey,
   makeThreadSessionKey,
+  platformThreadOf,
+  scheduledRunEventOf,
   threadSuffixOf,
 } from "../sessions/session-key.js";
 import { createOfficeAddress } from "../office/index.js";
@@ -134,5 +137,37 @@ describe("session-key grammar", () => {
     test("top-level messages keep the main conversation", () => {
       expect(deriveSessionKey({ address: createOfficeAddress("slack", "C1"), ts: "9" })).toBe("C1");
     });
+  });
+});
+
+describe("scheduled-run session keys", () => {
+  test("a periodic run key belongs to its conversation, names its event, and is not a platform thread", () => {
+    const key = makeScheduledRunSessionKey("C123", "weekly report", "2026-12-27T04:00:00.000Z");
+    expect(key).toBe("C123:event-run-1798344000000-weekly%20report");
+    expect(assertSessionKeyBelongsToConversation(key, "C123")).toBe(key);
+    expect(isThreadSessionKey(key)).toBe(true);
+    expect(scheduledRunEventOf(key)).toBe("weekly report");
+    expect(platformThreadOf(key)).toBeUndefined();
+  });
+
+  test("event names with separators or control characters still make a valid key", () => {
+    const key = makeScheduledRunSessionKey("C123", "a\\b\nc-d", "2026-12-27T04:00:00.000Z");
+    expect(assertSessionKeyBelongsToConversation(key, "C123")).toBe(key);
+    expect(scheduledRunEventOf(key)).toBe("a\\b\nc-d");
+  });
+
+  test("a malformed run suffix is an ordinary thread, not an error", () => {
+    for (const suffix of ["event-run-1798344000000-%E0", "event-run-", "event-run-x-report"]) {
+      expect(scheduledRunEventOf(`C123:${suffix}`)).toBeUndefined();
+      expect(platformThreadOf(`C123:${suffix}`)).toBe(suffix);
+    }
+  });
+
+  test("platform threads and main sessions are not scheduled runs", () => {
+    expect(scheduledRunEventOf("C123")).toBeUndefined();
+    expect(scheduledRunEventOf("C123:1000.0001")).toBeUndefined();
+    expect(platformThreadOf("C123")).toBeUndefined();
+    expect(platformThreadOf("C123:1000.0001")).toBe("1000.0001");
+    expect(platformThreadOf("-100:topic-7")).toBe("topic-7");
   });
 });

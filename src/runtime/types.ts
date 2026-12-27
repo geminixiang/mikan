@@ -374,7 +374,7 @@ export interface NoticeTarget {
   readonly installation?: string;
   readonly kind: ConversationKind;
   offer(commit: () => Promise<void>): QueueOutcome;
-  reply(text: string): Promise<void>;
+  reply(text: string): Promise<unknown>;
 }
 export type BindNoticeTarget = (
   inspect: (actual: RegisteredDestination) => NoticeRoute | undefined,

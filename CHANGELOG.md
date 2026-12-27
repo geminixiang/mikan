@@ -11,6 +11,16 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- Each run of a recurring reminder starts in its own session, as in 1.8: it sees its task, not the conversation's history, and no longer waits behind or delays people's turns. The answer still goes to the conversation; ask about it later and the `history` tool finds it. `stop` at the top level also stops running recurring reminders. One-time and personal reminders are unchanged. See [ADR 0051](docs/adr/0051-scheduled-run-sessions.md).
+
+### Fixed
+
+- A failure while a chat platform connects no longer leaves a recurring reminder skipping every later run.
+
+- Startup warns once for each reminder file it skips because of unsafe permissions, ownership or links, naming the path and mode.
+
 ## [2.0.0-beta.7]
 
 Prerelease for testing only. Do not deploy to production.

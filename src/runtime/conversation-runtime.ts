@@ -1,3 +1,4 @@
+import { sameOffice } from "../office/index.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
 import type { PrivateReply } from "./types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
@@ -40,7 +41,9 @@ import { ChatHistorySync, waitForThreadSessionBootstrap } from "../sessions/chat
 import {
   assertSessionKeyBelongsToConversation,
   deriveSessionKey,
-  threadSuffixOf,
+  isThreadSessionKey,
+  platformThreadOf,
+  scheduledRunEventOf,
 } from "../sessions/session-key.js";
 import {
   formatNothingRunning,
@@ -119,7 +122,7 @@ async function postAbortNotice(
   }
   if (!state.stopRequested) return;
   if (state.stopNoticeOwned) return;
-  const thread = threadSuffixOf(state.sessionKey) ?? undefined;
+  const thread = platformThreadOf(state.sessionKey);
   const text = formatStopped(bot);
   if (thread && bot.postInThread) await bot.postInThread(conversationId, thread, text);
   else await bot.postMessage(conversationId, text);
@@ -602,22 +605,38 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             replyTarget && bot.postInThread
               ? bot.postInThread(address.conversationId, replyTarget, text)
               : bot.postMessage(address.conversationId, text);
-    const state = this.sessions.get(address, sessionKey);
-    if (!state?.running) {
+    const states = this.stoppableStates(address, sessionKey);
+    if (states.length === 0) {
       await post(formatNothingRunning(bot));
       return;
     }
-    const settlement = state.runSettlement;
-    state.stopNoticeOwned = true;
-    requestStop(state);
+    const settlements = states.map((state) => state.runSettlement);
+    for (const state of states) {
+      state.stopNoticeOwned = true;
+      requestStop(state);
+    }
     try {
       const ts = await post(formatStopping(bot));
-      await settlement;
+      await Promise.all(settlements);
       const stoppedText = formatStopped(bot);
       await bot.updateMessage(address.conversationId, ts, stoppedText);
     } finally {
-      state.stopNoticeOwned = false;
+      for (const state of states) state.stopNoticeOwned = false;
     }
+  }
+
+  private stoppableStates(address: OfficeAddress, sessionKey: string) {
+    const target = this.sessions.get(address, sessionKey);
+    const scheduledRuns = isThreadSessionKey(sessionKey)
+      ? []
+      : this.sessions
+          .runningStates()
+          .filter(
+            (state) =>
+              sameOffice(state.address, address) &&
+              scheduledRunEventOf(state.sessionKey) !== undefined,
+          );
+    return [...(target?.running ? [target] : []), ...scheduledRuns];
   }
 
   forceStop(address: OfficeAddress, sessionKey: string): void {

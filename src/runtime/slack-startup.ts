@@ -1,4 +1,7 @@
-import { assertSessionKeyBelongsToConversation, threadSuffixOf } from "../sessions/session-key.js";
+import {
+  assertSessionKeyBelongsToConversation,
+  platformThreadOf,
+} from "../sessions/session-key.js";
 import type {
   ConversationRuntimeOptions,
   ConversationMessage,
@@ -34,7 +37,7 @@ export function installSlackStartup(
       withOffice,
     } of enumerate()) {
       assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-      const thread = threadSuffixOf(sessionKey) ?? undefined;
+      const thread = platformThreadOf(sessionKey);
       const actual = Object.freeze({}) as RegisteredDestination;
       routes.set(actual, Object.freeze({ address, sessionKey, thread }));
       const target = (() => {

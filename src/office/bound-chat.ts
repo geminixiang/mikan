@@ -1,6 +1,6 @@
 import type { pinOfficeChat } from "./chat-file.js";
 
-type ChatLine = Readonly<{ text: string }>;
+type ChatLine = Readonly<{ text: string; ts?: string }>;
 type Bounds = Readonly<{ offset: number; limit: number; omitSessionAnswers?: true }>;
 export interface BoundChat {
   append(entry: ChatLine): Promise<void>;
@@ -34,16 +34,18 @@ export function bindChat(
   return Object.freeze({
     async append(entry: ChatLine) {
       const text: unknown = field(entry, "text");
+      const ts: unknown = field(entry, "ts");
       if (
         arguments.length !== 1 ||
         typeof text !== "string" ||
-        Reflect.ownKeys(entry).length !== 1 ||
+        (ts !== undefined && typeof ts !== "string") ||
+        Reflect.ownKeys(entry).length !== (Object.hasOwn(entry, "ts") ? 2 : 1) ||
         !file
       )
         throw new Error("Invalid chat entry");
       const receipt = current();
       file.append(
-        `${JSON.stringify({ text, date: new Date().toISOString(), threadTs: receipt.threadId, replyTo: receipt.occurrence, sessionKey: receipt.sessionKey, isMessagingBot: true })}\n`,
+        `${JSON.stringify({ text, ts, date: new Date().toISOString(), threadTs: receipt.threadId, replyTo: receipt.occurrence, sessionKey: receipt.sessionKey, isMessagingBot: true })}\n`,
       );
     },
     async read(range: Bounds) {

@@ -6,7 +6,11 @@ import { readConversationLog } from "../../sessions/chat-history-sync.js";
 import { formatHistoryLine, formatLocalTimestamp } from "../../sessions/history-line.js";
 import { isEarlierSessionKey } from "../../sessions/session-index.js";
 import { SessionStore } from "../../sessions/session-store.js";
-import { isThreadSessionKey, threadSuffixOf } from "../../sessions/session-key.js";
+import {
+  isThreadSessionKey,
+  scheduledRunEventOf,
+  threadSuffixOf,
+} from "../../sessions/session-key.js";
 import type { SessionEntry, SessionListing } from "../../sessions/types.js";
 import { LABEL_PARAMETER } from "./host-fn-tool.js";
 
@@ -188,7 +192,9 @@ function bounded(header: string, lines: readonly string[], skip: number): string
 
 function sessionKind(info: SessionListing): string {
   if (info.root) return "main, current";
-  return isEarlierSessionKey(info.key) ? "earlier session" : "thread";
+  if (isEarlierSessionKey(info.key)) return "earlier session";
+  const event = scheduledRunEventOf(info.key);
+  return event === undefined ? "thread" : `scheduled run ${clip(event, 120)}`;
 }
 
 function sessionLabel(info: SessionListing, titles: ReadonlyMap<string, string>): string {

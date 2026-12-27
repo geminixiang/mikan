@@ -1,5 +1,8 @@
 import { logWarning } from "../log.js";
-import { assertSessionKeyBelongsToConversation } from "../sessions/session-key.js";
+import {
+  assertSessionKeyBelongsToConversation,
+  scheduledRunEventOf,
+} from "../sessions/session-key.js";
 import type { PlatformName } from "../office/types.js";
 import type {
   BindNoticeTarget,
@@ -56,6 +59,7 @@ type NoticeOffice = (
   record: RegisteredDestination,
   consume: (scope: {
     workspaceProjection(): NonNullable<ConversationMessage["projection"]>;
+    chat: { append(entry: Readonly<{ text: string; ts?: string }>): Promise<void> };
   }) => Promise<T>,
 ) => Promise<T>;
 type InstallationConflict = (
@@ -68,18 +72,22 @@ export function noticeTransportRegistry(
   installationConflict: InstallationConflict,
 ) {
   const readyPlatforms = new Set<PlatformName>();
-  const waiting = new Map<string, Set<(outcome: QueueOutcome) => void>>();
+  type Receivers = Map<string, Set<(outcome: QueueOutcome) => void>>;
+  const waiting = new Map<PlatformName, Receivers>();
   function waitForTransport(
     facts: NoticeRegistration,
     notice: Notice,
   ): Promise<QueueOutcome> | undefined {
-    if (readyPlatforms.has(facts.address.platform)) return;
+    const { platform } = facts.address;
+    if (readyPlatforms.has(platform)) return;
     const id = noticeId(facts);
     if (!journal.deferNotice(id, facts, notice)) return Promise.resolve("accepted");
     return new Promise((resolve) => {
-      const receivers = waiting.get(id) ?? new Set();
+      const held: Receivers = waiting.get(platform) ?? new Map();
+      const receivers = held.get(id) ?? new Set();
       receivers.add(resolve);
-      waiting.set(id, receivers);
+      held.set(id, receivers);
+      waiting.set(platform, held);
     });
   }
   const active = new WeakMap<RegisteredDestination, NoticeRoute>();
@@ -88,11 +96,17 @@ export function noticeTransportRegistry(
     async ready(platform: PlatformName, connect: ConnectNotices) {
       readyPlatforms.add(platform);
       const register = createRegistrationSource(connect);
-      for (const { facts, notice } of journal.pendingNotices(platform)) {
-        const outcome = await register(facts)(notice);
-        const id = noticeId(facts);
-        for (const resolve of waiting.get(id) ?? []) resolve(outcome);
-        waiting.delete(id);
+      const held: Receivers = waiting.get(platform) ?? new Map();
+      waiting.delete(platform);
+      try {
+        for (const { facts, notice } of journal.pendingNotices(platform)) {
+          const outcome = await register(facts)(notice);
+          const id = noticeId(facts);
+          for (const resolve of held.get(id) ?? []) resolve(outcome);
+          held.delete(id);
+        }
+      } finally {
+        for (const receivers of held.values()) for (const resolve of receivers) resolve("closed");
       }
     },
     install(platform: PlatformName, bind: BindNoticeTarget) {
@@ -137,6 +151,26 @@ interface NoticeDeliveryOptions {
   ) => Promise<QueueOutcome> | undefined;
   connectOffice: NoticeOffice;
 }
+interface ScheduledAnswer {
+  enter: ReturnType<NoticeOffice>;
+  actual: RegisteredDestination;
+  sessionKey: string;
+  answer: string;
+  posted: unknown;
+}
+async function recordScheduledAnswer({
+  enter,
+  actual,
+  sessionKey,
+  answer,
+  posted,
+}: ScheduledAnswer) {
+  if (scheduledRunEventOf(sessionKey) === undefined) return;
+  const entry = typeof posted === "string" ? { text: answer, ts: posted } : { text: answer };
+  await enter(actual, (scope) => scope.chat.append(entry)).catch(() =>
+    logWarning("Scheduled answer was not recorded in chat history"),
+  );
+}
 function bindRegisteredNotice({
   lookup,
   bind,
@@ -178,10 +212,10 @@ function bindRegisteredNotice({
         await Promise.resolve();
         if (outcome !== "accepted" || !target) return;
         let result: string | undefined;
+        const enter = connectOffice((candidate) =>
+          candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
+        );
         try {
-          const enter = connectOffice((candidate) =>
-            candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
-          );
           result = await enter(actual, (scope) =>
             execute({
               projection: scope.workspaceProjection(),
@@ -199,11 +233,13 @@ function bindRegisteredNotice({
           fail("Scheduled event work failed", error);
         }
         if (result === undefined) return;
+        let posted: unknown;
         try {
-          await target.reply(result);
+          posted = await target.reply(result);
         } catch (error) {
           fail("Scheduled event reply delivery unconfirmed", error);
         }
+        await recordScheduledAnswer({ enter, actual, sessionKey, answer: result, posted });
       }
       accepted = true;
       try {

@@ -76,3 +76,62 @@ test("an hourly schedule stored before startup runs once, not once per missed ho
   await vi.advanceTimersByTimeAsync(HOUR_MS);
   expect(offered).toEqual(["2025-01-01T03:30:00.000Z", "2025-01-01T04:00:00.000Z"]);
 });
+
+test("a failed delivery while a platform connects releases every held schedule instead of leaving later ticks skipped", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2025-01-01T00:30:00Z"));
+  const dir = mkdtempSync(join(tmpdir(), "mikan-schedule-outage-"));
+  const workspace = createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") });
+  const office = workspace.office({ platform: "slack", conversationId: "C1" });
+  office.ensure();
+  for (const name of ["first.json", "second.json"])
+    await new OfficeEventStore(office.eventFiles()).create(name, {
+      type: "periodic",
+      platform: "slack",
+      conversationId: "C1",
+      text: name,
+      schedule: "0 * * * *",
+      timezone: "UTC",
+    });
+  const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
+  const ports = noticeTransportRegistry(
+    journal,
+    connectOfficeRecords,
+    officeInstallations(workspace, installSessionStorage).conflictsWithScheduledInstallation,
+  );
+  const connect: ConnectNotices = (lookup) => ports.connect(lookup, async () => undefined);
+  const scheduler = new EventScheduler(
+    bindScheduleRecovery(workspace, readOfficeSchedules),
+    connect,
+  );
+  onTestFinished(() => {
+    scheduler.stop();
+    journal.close();
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  scheduler.start();
+  await vi.advanceTimersByTimeAsync(HOUR_MS);
+  expect(journal.pendingNotices("slack")).toHaveLength(2);
+
+  const offered: string[] = [];
+  let failures = 1;
+  ports.install("slack", (inspect) => (actual) => {
+    const route = inspect(actual);
+    if (!route) return undefined;
+    return {
+      installation: "T1",
+      kind: "shared",
+      offer: () => {
+        if (failures-- > 0) throw new Error("synthetic queue failure");
+        offered.push(new Date().toISOString());
+        return "accepted";
+      },
+      reply: async () => {},
+    };
+  });
+  await expect(ports.ready("slack", connect)).rejects.toThrow("synthetic queue failure");
+
+  await vi.advanceTimersByTimeAsync(HOUR_MS);
+  expect(offered).toEqual(["2025-01-01T02:00:00.000Z", "2025-01-01T02:00:00.000Z"]);
+});

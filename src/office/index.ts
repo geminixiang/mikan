@@ -21,6 +21,7 @@ import type {
   OfficeRegistryState,
   OfficeScheduleScan,
   PlatformName,
+  UnsafeScheduleFile,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
 import { JOB_JOURNAL_FILENAME, registeredJobJournals } from "./job-recovery.js";
@@ -773,6 +774,7 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
       const pinned = descriptorDirectory(fd);
       const offices = readRegistryState(join(pinned, REGISTRY_FILENAME)).offices;
       let accessDenied = false;
+      const unsafe: UnsafeScheduleFile[] = [];
       const records = offices.flatMap((address) => {
         const scan = read(
           join(officeStateDir(root, address), "events"),
@@ -784,9 +786,10 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
           return [];
         }
         accessDenied ||= scan.accessDenied;
+        unsafe.push(...scan.unsafe);
         return scan.records.map((record) => ({ address, record }));
       });
-      return { records, accessDenied };
+      return { records, accessDenied, unsafe };
     } finally {
       closeSync(fd);
     }

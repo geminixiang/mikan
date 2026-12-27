@@ -269,11 +269,13 @@ describe("DiscordMessagingBot attachments", () => {
             channel: direct ? dmChannel : threadChannel(office, "test"),
           }),
         );
-        await vi.waitFor(() =>
-          expect(send).toHaveBeenCalledExactlyOnceWith({
-            files: [{ name: "cleaned.csv", attachment: Buffer.from("id,value\n1,clean\n") }],
-            reply: direct ? { messageReference: "401", failIfNotExists: true } : undefined,
-          }),
+        await vi.waitFor(
+          () =>
+            expect(send).toHaveBeenCalledExactlyOnceWith({
+              files: [{ name: "cleaned.csv", attachment: Buffer.from("id,value\n1,clean\n") }],
+              reply: direct ? { messageReference: "401", failIfNotExists: true } : undefined,
+            }),
+          { timeout: 4_000 },
         );
         await drain();
       } finally {

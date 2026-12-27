@@ -6,7 +6,8 @@ import * as log from "../log.js";
 import { officeKey } from "../office/index.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type { OfficeAddress, ScheduleScan } from "../office/types.js";
-import { takeEventRegistration, eventRunId, parseStoredEvent } from "./index.js";
+import { takeEventRegistration, eventRunId, eventRunName, parseStoredEvent } from "./index.js";
+import { makeScheduledRunSessionKey } from "../sessions/session-key.js";
 import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
 import { isRecord } from "../unknown-values.js";
 
@@ -49,8 +50,10 @@ export class EventScheduler implements EventScheduleSink {
   }
 
   start(): void {
-    const { records, accessDenied } = this.recover();
+    const { records, accessDenied, unsafe } = this.recover();
     if (accessDenied) log.logWarning("Some reminders could not be read.");
+    for (const { path, reason } of unsafe)
+      log.logWarning(`Skipping unsafe reminder file ${path} (${reason})`);
     let loaded = 0;
     for (const {
       address,
@@ -219,12 +222,19 @@ export class EventScheduler implements EventScheduleSink {
     if (tick && entry.tickAwaitingDelivery) return;
     entry.tickAwaitingDelivery = tick !== undefined;
     this.scheduled.set(key, entry);
+    const occurrence = eventRunId(filename);
     const deliver = this.#register({
       address,
-      sessionKey: address.conversationId,
+      sessionKey: tick
+        ? makeScheduledRunSessionKey(
+            address.conversationId,
+            eventRunName(occurrence) ?? filename,
+            tick,
+          )
+        : address.conversationId,
       thread: undefined,
       kind: "scheduled",
-      occurrence: eventRunId(filename),
+      occurrence,
       fireId: JSON.stringify([
         entry.registrationId,
         tick ??
