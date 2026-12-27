@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Parallel `git clone` and large fetches in a personal DM no longer end early with `expected 'packfile'` when Node collects memory while a reply is starting.
+
 ## [2.0.0-beta.6]
 
 Prerelease for testing only. Do not deploy to production.

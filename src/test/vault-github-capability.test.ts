@@ -1,3 +1,8 @@
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
+import { buffer } from "node:stream/consumers";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { expect, test } from "vitest";
 import {
   forwardComputerGithub,
@@ -270,4 +275,80 @@ test("Git dispatch keeps the discovery operation used for the grant", async () =
   request.path = discoveryPath.replace("upload", "receive");
   expect((await result).headers?.location).toBe("https://github.com" + discoveryPath);
   expect(calls).toEqual(["mint", gitRoot + discoveryPath]);
+});
+
+const finalized = new FinalizationRegistry<() => void>((done) => done());
+const watchCollection = (done: () => void) => finalized.register({}, done);
+function collectGarbage() {
+  setFlagsFromString("--expose-gc");
+  const collect: () => void = runInNewContext("gc");
+  return new Promise<void>((done) => {
+    watchCollection(done);
+    collect();
+  });
+}
+const bodyWithoutResponse = async (url: string) => (await fetch(url)).body;
+test("an upload-pack reply stays readable after the fetched response is garbage collected", async ({
+  onTestFinished,
+}) => {
+  const [first, rest] = ["0008NAK\n", "pack".repeat(1024)];
+  const type = "application/x-git-upload-pack-result";
+  const open: ServerResponse[] = [];
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": type }).write(first);
+    open.push(res);
+  });
+  onTestFinished(() => {
+    upstream.closeAllConnections();
+    upstream.close();
+  });
+  await once(upstream.listen(0, "127.0.0.1"), "listening");
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw Error("Expected a TCP fixture address");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const oc = openConnectorFixture();
+  const deployment = await prepareOpenConnector({
+    endpoint,
+    adminToken,
+    issuerIdentity: "test-issuer",
+    journalFiles: fixtureJournalFiles(),
+    fetch: async (input, init) => {
+      const req = new Request(input, init);
+      const { pathname } = new URL(req.url);
+      if (pathname === "/openapi.json") return Response.json({ paths: providerSpec });
+      if (!pathname.startsWith("/v1/git/")) return oc.fetch(req);
+      return fetch(origin + pathname, {
+        method: req.method,
+        body: await req.arrayBuffer(),
+        signal: req.signal,
+      });
+    },
+  });
+  const reply = await forwardComputerGithub({
+    deployment,
+    route: "git",
+    connection: {
+      service: "github",
+      scope: "p2:" + "a".repeat(64),
+      id: "account-a",
+      alias: "personal",
+      principal: "123",
+    },
+    current: () => true,
+    verify: async () => true,
+    request: {
+      method: "POST",
+      path: "/owner/repo.git/git-upload-pack",
+      body: Buffer.from("0000"),
+      signal: new AbortController().signal,
+    },
+  });
+  const unlocked = await bodyWithoutResponse(origin);
+  const [upload, witness] = open;
+  if (!upload || !witness || !reply.stream) throw Error("Expected two open replies and a stream");
+  while (!witness.destroyed) await collectGarbage();
+  expect(unlocked?.locked).toBe(false);
+  upload.end(rest);
+  expect(reply.status).toBe(200);
+  expect((await buffer(reply.stream)).toString()).toBe(first + rest);
 });

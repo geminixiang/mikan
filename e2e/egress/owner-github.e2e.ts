@@ -542,20 +542,20 @@ done`,
           });
         }
         const parallel = await sh(`pids=""
-for i in 1 2 3 4; do
-  git clone -q ${url} "many$i" &
+for i in 1 2 3 4 5 6 7 8; do
+  git clone -q ${url} "many$i" 2>"many$i.err" &
   pids="$pids $!"
 done
 i=0
 for pid in $pids; do
   i=$((i+1))
-  if wait "$pid"; then git -C "many$i" rev-parse HEAD; else echo "clone $i failed: $?"; fi
+  if wait "$pid"; then git -C "many$i" rev-parse HEAD; else echo "clone $i failed: $?: $(cat "many$i.err")"; fi
 done`);
         const expectedHead = (
           await guest("git", ["-C", writer, "rev-parse", "HEAD"])
         ).stdout.trim();
         expect(parallel.stdout.trim().split("\n"), "parallel clone exit status and HEAD").toEqual(
-          Array(4).fill(expectedHead),
+          Array(8).fill(expectedHead),
         );
         for (const [name, command, expected] of [
           ["pages", "gh api --paginate fixture/list --jq '.[].page' | tr '\\n' ' '", "1 2 3 "],

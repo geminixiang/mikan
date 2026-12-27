@@ -833,6 +833,9 @@ function githubSnapshot(input: ComputerGithubForward) {
   return { ...snapshot, connection, request, operation };
 }
 type GithubSnapshot = ReturnType<typeof githubSnapshot>;
+async function* bodyKeepingResponseReachable(response: Response) {
+  if (response.body) yield* response.body;
+}
 async function gitRequest(
   endpoint: Endpoint,
   headers: Headers,
@@ -871,7 +874,12 @@ async function gitRequest(
     throw Error("Invalid Git response type");
   }
   if (!discovery && service === "git-upload-pack" && res.body)
-    return { status: 200, contentType: type, body: Buffer.alloc(0), stream: res.body };
+    return {
+      status: 200,
+      contentType: type,
+      body: Buffer.alloc(0),
+      stream: bodyKeepingResponseReachable(res),
+    };
   return {
     status: 200,
     contentType: type,
