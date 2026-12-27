@@ -894,6 +894,36 @@ describe("streaming lifecycle", () => {
     expect(bot.updateMessage).toHaveBeenCalledWith("C001", "STREAM1", table);
   });
 
+  test.each([
+    ["a legacy Slack link", "See <https://example.org|docs>"],
+    [
+      "more headings than Slack shows in one message",
+      Array.from({ length: 51 }, (_, i) => `# Heading ${i}`).join("\n\n"),
+    ],
+  ])("a stopped stream with %s ends as the reply a non-streamed turn shows", async (_, source) => {
+    const streamed = makeSlackMessagingBot({
+      startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
+    });
+    const buffered = makeSlackMessagingBot({ tryReserveStreamStart: vi.fn(() => false) });
+
+    for (const bot of [streamed, buffered]) {
+      const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot, {
+        replyMode: "thread",
+      });
+      await responder.replaceResponse(source);
+      await responder.replaceResponse(source, { final: true });
+      await responder.setWorking(false);
+    }
+
+    expect(buffered.startMessageStream).not.toHaveBeenCalled();
+    expect(buffered.updateMessage).toHaveBeenLastCalledWith("C001", "T002", source);
+    expect(streamed.startMessageStream).toHaveBeenCalledWith("C001", source, "1000.0001", "U001");
+    expect(vi.mocked(streamed.updateMessage).mock.calls).toEqual([["C001", "STREAM1", source]]);
+    expect(vi.mocked(streamed.stopMessageStream).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(streamed.updateMessage).mock.invocationCallOrder[0]!,
+    );
+  });
+
   test("a native stream append conflict stops the stream and updates the same message", async () => {
     vi.useFakeTimers();
     const bot = makeSlackMessagingBot({

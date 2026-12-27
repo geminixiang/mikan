@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 import {
+  displayWidth,
   extractMarkdownTables,
   normalizeMarkdownTables,
   renderMonospaceTable,
@@ -24,7 +25,7 @@ function convertTables(source: string): string {
     out.push(...lines.slice(cursor, table.startLine));
     const rendered = renderMonospaceTable(table);
     if (
-      rendered.split("\n").reduce((max, line) => Math.max(max, line.length), 0) >
+      rendered.split("\n").reduce((max, line) => Math.max(max, displayWidth(line)), 0) >
       MAX_FENCED_TABLE_WIDTH
     ) {
       out.push(...lines.slice(table.startLine, table.endLine));

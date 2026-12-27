@@ -2,6 +2,7 @@ import type { KnownBlock, MarkdownBlock } from "@slack/types";
 import { describe, expect, test } from "vitest";
 import {
   hasRoomForSlackBlock,
+  needsSlackCanonicalRender,
   renderSlackBlocks,
   resolveSlackMentions,
 } from "../adapters/slack/blocks.js";
@@ -285,6 +286,31 @@ _Triggered by @requester_`;
   test("returns no blocks for blank source", () => {
     expect(renderSlackBlocks("").blocks).toEqual([]);
     expect(renderSlackBlocks("   \n  ").blocks).toEqual([]);
+  });
+});
+
+describe("needsSlackCanonicalRender", () => {
+  const headings = (count: number) =>
+    Array.from({ length: count }, (_, i) => `# Heading ${i}`).join("\n\n");
+
+  test.each([
+    ["plain prose", "See normal"],
+    ["prose with surrounding whitespace", "\n See normal \n"],
+    ["markdown Slack keeps verbatim", "# Title\n\nA **bold** [link](https://example.com)."],
+    ["as many headings as Slack shows in one message", headings(50)],
+    ["empty source", ""],
+    ["blank source", " \n"],
+  ])("%s renders as its own source", (_, source) => {
+    expect(needsSlackCanonicalRender(source)).toBe(false);
+  });
+
+  test.each([
+    ["a legacy Slack link", "See <https://example.org|docs>"],
+    ["a table", "| A | B |\n| - | - |\n| 1 | 2 |"],
+    ["CJK text before bold currency", "價格**$5**"],
+    ["more headings than Slack shows in one message", headings(51)],
+  ])("%s renders differently from its source", (_, source) => {
+    expect(needsSlackCanonicalRender(source)).toBe(true);
   });
 });
 

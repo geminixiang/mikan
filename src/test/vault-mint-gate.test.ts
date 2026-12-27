@@ -395,6 +395,22 @@ test.each([
   "project/repo/simple/name?x/",
   "project/repo/simple/",
   "project/repo/name/",
+  "./repo/files",
+  "project/./files",
+  "project/repo/.",
+  "project/../files",
+  "project/repo/..",
+  "project/%2e%2e/files",
+  "project/repo/%2E%2E",
+  "/project/repo/files",
+  "@bound%2fname/repo/files",
+  "project/repo/bound%2fname",
+  "project/repo/@bound%2f.",
+  "project/repo/@..%2fname",
+  "project/repo/@bound%2fname%2fextra",
+  "project/repo/simple/./",
+  "project/repo/simple/@bound%2fname/",
+  "project/simple/repo/name/",
 ])("denies ambiguous package request %s before mint", async (path) => {
   const f = await setup();
   await expect(forwardCloudDownload({ ...f.options, segments: path.split("/") })).rejects.toThrow();

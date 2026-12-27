@@ -12,7 +12,7 @@ import type {
   SlackResponderBot,
 } from "./types.js";
 import { SLACK_ACTION_TS_PREFIX } from "./session.js";
-import { renderSlackBlocks } from "./blocks.js";
+import { needsSlackCanonicalRender } from "./blocks.js";
 import { normalizeSlackCurrencyBold } from "./markdown.js";
 import { errorMessage } from "../../unknown-values.js";
 
@@ -81,11 +81,6 @@ function closeOpenFences(text: string): string {
     else if (marker[0] === openMarker[0] && marker.length >= openMarker.length) openMarker = null;
   }
   return openMarker ? `${text}\n${openMarker}` : text;
-}
-
-function needsCanonicalRender(text: string): boolean {
-  if (normalizeSlackCurrencyBold(text) !== text) return true;
-  return renderSlackBlocks(text).blocks.some((block) => block.type === "table");
 }
 
 interface SlackResponseLifecycleOptions {
@@ -323,7 +318,7 @@ export function createSlackResponseContext({
             stop: (id) => slack.stopMessageStream(event.channel, id),
           }
         : undefined,
-    needsCanonicalRender,
+    needsCanonicalRender: needsSlackCanonicalRender,
     responseErrorContext: lifecycle.errorContext.bind(lifecycle),
     post: (text) =>
       post(() =>

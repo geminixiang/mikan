@@ -243,3 +243,11 @@ export function renderSlackBlocks(source: string): { text: string; blocks: Known
     blocks: fitSlackBlockLimit(blocks),
   };
 }
+
+export function needsSlackCanonicalRender(source: string): boolean {
+  const streamed = source.trim();
+  if (!streamed) return false;
+  const { blocks } = renderSlackBlocks(source);
+  const [only] = blocks;
+  return blocks.length !== 1 || only?.type !== "markdown" || only.text !== streamed;
+}

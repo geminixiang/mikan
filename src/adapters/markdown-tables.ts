@@ -94,7 +94,7 @@ export function mapMarkdownTables<Cell>(
   source: string,
   cell: (token: Token) => Cell,
 ): MarkdownTable<Cell>[] {
-  const tokens = markdown.parse(source, {});
+  const tokens = markdown.parse(normalizeMarkdownTables(source), {});
   const tables: MarkdownTable<Cell>[] = [];
   for (let index = 0; index < tokens.length; index++) {
     const found = parseOne(tokens, index, cell);

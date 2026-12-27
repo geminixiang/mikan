@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { formatDiscordMarkdown } from "../adapters/discord/format.js";
-import { displayWidth, renderMonospaceTable } from "../adapters/markdown-tables.js";
+import {
+  displayWidth,
+  extractMarkdownTables,
+  normalizeMarkdownTables,
+  renderMonospaceTable,
+} from "../adapters/markdown-tables.js";
 
 describe("formatDiscordMarkdown", () => {
   test("fences a table as aligned columns", () => {
@@ -54,6 +59,25 @@ describe("formatDiscordMarkdown", () => {
 
     expect(out).not.toContain("```");
     expect(out).toContain("| A | B |");
+  });
+
+  test("fences a table whose emoji use more code units than display columns", () => {
+    const emoji = "👩‍💻".repeat(30);
+    const source = ["| a | b |", "| - | - |", `| x | ${emoji} |`].join("\n");
+
+    expect(formatDiscordMarkdown(source).split("\n")).toEqual([
+      "```",
+      "a  b",
+      `─  ${"─".repeat(60)}`,
+      `x  ${emoji}`,
+      "```",
+    ]);
+  });
+
+  test("leaves alone a table whose CJK text is wider than its code units", () => {
+    const source = ["| a | b |", "| - | - |", `| x | ${"中".repeat(70)} |`].join("\n");
+
+    expect(formatDiscordMarkdown(source)).toBe(source);
   });
 
   test("keeps narrow and wide tables intact beside a rule and an image", () => {
@@ -144,6 +168,26 @@ describe("constructs Discord cannot render", () => {
   test("a pipe inside code is not mistaken for a table", () => {
     const source = ["```js", "const a = b | c;", "```"].join("\n");
     expect(formatDiscordMarkdown(source)).toBe(source);
+  });
+});
+
+describe("plus-separated table delimiters", () => {
+  const table = ["| A | B |", "|---+---|", "| 1 | 2 |"];
+  const lines = ["1 + 1 | 2", "", ...table, "", "|---+---|"];
+  const source = lines.join("\n");
+
+  test("are read as a table at its own lines without the caller repairing them first", () => {
+    const tables = extractMarkdownTables(source);
+
+    expect(tables).toEqual([{ headers: ["A", "B"], rows: [["1", "2"]], startLine: 2, endLine: 5 }]);
+    expect(lines.slice(tables[0]?.startLine, tables[0]?.endLine)).toEqual(table);
+  });
+
+  test("are repaired once, and repairing again changes nothing", () => {
+    const repaired = normalizeMarkdownTables(source);
+
+    expect(repaired.split("\n")).toEqual([...lines.slice(0, 3), "|---|---|", ...lines.slice(4)]);
+    expect(normalizeMarkdownTables(repaired)).toBe(repaired);
   });
 });
 
