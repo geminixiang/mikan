@@ -27,6 +27,10 @@ change in a minor release.
 
 - A reply to a reminder no longer shows two signatures when the model ends its last line with its own `_Triggered by [event: …]_` under a shorter event name.
 
+### Changed
+
+- In a channel, a request to clone, push or open a pull request that needs someone's own GitHub access now gets a short explanation that the channel's computer is shared, with a sentence to paste into a DM, instead of commands to run by hand. Public repositories are still handled in the channel.
+
 ## [2.0.0-beta.9]
 
 Prerelease for testing only. Do not deploy to production.

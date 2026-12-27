@@ -325,6 +325,29 @@ describe("sandbox environment description", () => {
     expect(prompt).not.toContain("environment variables of this run");
   });
 
+  test("tells the agent what to do in a channel when a clone, push or pull request needs someone's own GitHub access", () => {
+    const workspace = createWorkspace({ root: workspaceDir, stateDir });
+    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    const prompt = buildSystemPrompt({
+      paths,
+      memory: "(no memory)",
+      platform: PLATFORM,
+      skills: [],
+      projection: promptProjection(office),
+      scratch: NO_SCRATCH,
+    });
+
+    expect(prompt).toContain("clone, push or open a pull request");
+    expect(prompt).toContain("a public repository, do the work here");
+    expect(prompt).toContain("Do not hand them commands to run themselves");
+    expect(prompt).toContain(
+      "this channel's computer is shared by all its members, so it cannot use their personal GitHub access",
+    );
+    expect(prompt).toContain("one sentence they can paste into their direct messages with mikan");
+    expect(prompt).toContain("Say only what you actually tried");
+    expect(prompt).not.toContain("slack://");
+  });
+
   test("offers no way to answer a run without replying", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "C123"));
