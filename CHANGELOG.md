@@ -11,6 +11,12 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.9]
+
+Prerelease for testing only. Do not deploy to production.
+
+From beta.6 or later, stop the daemon, back up state and workspace together, then install this version. From beta.5, follow the cutover steps under beta.6 first. To go back, stop the daemon, restore the matching backup and reinstall the version that wrote it.
+
 ### Added
 
 - Optionally let a Slack channel query Metabase through OpenConnector with a Metabase API key of its own. `slack.metabase` in the host `settings.json` binds one workspace and channel to one connection and gives live member turns `team_metabase_read`, limited to nine fixed read tools, and, only with `sql: true`, `team_metabase_sql`. SQL runs as written: it is read-only only if the database account behind Metabase is. A recurring reminder gets these tools only when the operator lists its file name and definition hash, and loses them the moment its text, schedule or time zone changes. `mikan office schedules` prints each recurring reminder with that hash. A connection bound to two channels is refused. Needs an OpenConnector build with the `metabase.call_read_tool` and `metabase.execute_sql` actions. See [setup and limitations](docs/testing/team-metabase.md) and [ADR 0053](docs/adr/0053-team-metabase-reads.md).
@@ -18,6 +24,8 @@ change in a minor release.
 ### Known limitations
 
 - Channel Metabase access is tested with simulated Slack and a simulated Metabase server only. A run that read Metabase data can send it out through the sandbox's network access; scope each channel's key to what its whole audience may see.
+- `/pi-login` cannot link a personal Metabase API key, so reminders in a DM cannot read Metabase.
+- OpenConnector features need the fork, tested at [`18df4266`](https://github.com/geminixiang/open-connector/commit/18df426613ce2d8475735f8d1536643450704e17). The other limitations listed under beta.8 still apply, except that approved recurring reminders can now read Metabase.
 
 ## [2.0.0-beta.8]
 
