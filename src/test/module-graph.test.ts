@@ -22,8 +22,7 @@ function runtimePath(statement: ts.Statement) {
 
 test("production modules have no static runtime import cycles", () => {
   const graph = new Map<string, string[]>();
-  for (const { file, ast } of scanSourceTree()) {
-    if (!isProductionFile(file)) continue;
+  for (const { file, ast } of scanSourceTree(isProductionFile)) {
     const edges: string[] = [];
     for (const statement of ast.statements) {
       const path = runtimePath(statement);

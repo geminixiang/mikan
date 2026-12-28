@@ -35,11 +35,13 @@ export function listSourceFiles(): string[] {
     .filter((file) => !nonSourcePrefixes.some((prefix) => file.startsWith(prefix)));
 }
 
-export function scanSourceTree(): ScannedSource[] {
-  return listSourceFiles().map((file) => ({
-    file,
-    ast: parseSource(file, readRepositoryFile(file)),
-  }));
+export function scanSourceTree(include: (file: string) => boolean = () => true): ScannedSource[] {
+  return listSourceFiles()
+    .filter(include)
+    .map((file) => ({
+      file,
+      ast: parseSource(file, readRepositoryFile(file)),
+    }));
 }
 
 export function isProductionFile(file: string): boolean {

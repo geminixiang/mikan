@@ -20,7 +20,7 @@ interface FactOwnerGuard {
 }
 
 const minimumProductionFiles = 120;
-const productionSources = scanSourceTree().filter((source) => isProductionFile(source.file));
+const productionSources = scanSourceTree(isProductionFile);
 
 function unwrap(node: ts.Node): ts.Node {
   let current = node;

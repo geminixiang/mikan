@@ -7,7 +7,7 @@ interface Budget {
   reason: string;
 }
 
-const testSources = scanSourceTree().filter((source) => source.file.startsWith("src/test/"));
+const testSources = scanSourceTree((file) => file.startsWith("src/test/"));
 const minimumTestFiles = 150;
 
 const fixedSleepBudget: Record<string, Budget> = {
