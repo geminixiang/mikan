@@ -21,6 +21,14 @@ const providerRoot = root.replace("/github/", "/{service}/");
 const providerSpec = Object.fromEntries(
   Object.entries(githubGitSpec).map(([path, spec]) => [path.replace(root, providerRoot), spec]),
 );
+const officialRoot = "/v1/git/{service}/{connectionId}/{repository}/";
+const officialSpec = Object.fromEntries(
+  Object.entries(githubGitSpec).map(([path, spec]) => [path.replace(root, officialRoot), spec]),
+);
+const grantsSchema = { properties: { allowedGit: { type: "array" } } };
+const components = {
+  schemas: { RuntimeTokenCreateRequest: grantsSchema, RuntimeTokenSummary: grantsSchema },
+};
 test("computer proxy derives one scoped, proxy-only OC token and revokes it after the upstream call", async () => {
   const oc = openConnectorFixture();
   const scope = "p2:" + "a".repeat(64);
@@ -99,6 +107,7 @@ test.each([
     },
     false,
   ],
+  ["official routes without token grants", officialSpec, false],
   ["stock", {}, false],
   ["incomplete", { ...githubGitSpec, [root + "git-receive-pack"]: {} }, false],
 ] as const)(
@@ -127,6 +136,8 @@ test.each([
 );
 
 test.each([
+  ["official", officialSpec],
+  ["mixed", { ...providerSpec, ...officialSpec }],
   ["legacy", githubGitSpec],
   ["provider", providerSpec],
   ["both", { ...githubGitSpec, ...providerSpec }],
@@ -134,6 +145,7 @@ test.each([
   "%s grants push only for receive-pack and never retries a denied operation",
   async (contract, paths) => {
     const oc = openConnectorFixture();
+    const official = contract === "official" || contract === "mixed";
     const grants: unknown[] = [];
     const calls: string[] = [];
     const scope = "p2:" + "a".repeat(64);
@@ -145,7 +157,7 @@ test.each([
       fetch: async (input, init) => {
         const req = new Request(input, init);
         const { pathname, search } = new URL(req.url);
-        if (pathname === "/openapi.json") return Response.json({ paths });
+        if (pathname === "/openapi.json") return Response.json({ paths, components });
         if (pathname === "/api/runtime-tokens" && req.method === "POST")
           grants.push(await req.clone().json());
         if (
@@ -183,7 +195,16 @@ test.each([
           expected.push("github-git-push");
         expect(grants.splice(0)).toEqual([
           expect.objectContaining({
-            allowedProxies: expected,
+            allowedProxies: official ? [] : expected,
+            ...(official && {
+              allowedGit: [
+                {
+                  connectionId: "account-a",
+                  repository: "owner/repo",
+                  access: operation === "git-receive-pack" ? "write" : "read",
+                },
+              ],
+            }),
             scope,
             allowedConnections: ["account-a"],
             blockedActions: ["*"],

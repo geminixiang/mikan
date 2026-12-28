@@ -1,12 +1,12 @@
 # Slack channel reads through a Metabase API key
 
-Disabled by default. See [ADR 0053](../adr/0053-team-metabase-reads.md). A bound channel gets `team_metabase_read`, which calls one of nine fixed Metabase MCP tools (`browse_data`, `browse_collection`, `search`, `get_content`, `get_parameter_values`, `glossary`, `learn`, `execute_query`, `run_saved_question`), and, only with `sql: true`, `team_metabase_sql`, which calls `execute_sql`. Results are cut to 32,000 characters and say so. No write tool, no tool discovery, no personal login.
+Disabled by default. See [ADR 0053](../adr/0053-team-metabase-reads.md). A bound channel gets `team_metabase_read`, which calls one of nine fixed Metabase MCP tools (`browse_data`, `browse_collection`, `search`, `get_content`, `get_parameter_values`, `glossary`, `learn`, `execute_query`, `run_saved_question`), and, only with `sql: true`, `team_metabase_sql`, which calls `execute_sql`. Results are cut to 32,000 characters and say so. No tool discovery or personal login. The tool list alone does not guarantee read-only database access.
 
 ## Configure an isolated test
 
 1. Decide who may see the data. Approve the **entire channel audience and its history**, not just the requester. Do not use a channel with guests, external integrations or Slack Connect. Invite the bot. Use a dedicated private test channel first.
 2. In Metabase create **one group and one API key for this channel only**. Grant the group only the collections and tables that audience may see. Remove native-query permission unless you intend `sql: true`. Query handles belong to the API key: a key shared by two channels lets each read the other's results, so the settings file is refused when one connection appears twice.
-3. `execute_sql` runs the statement as written. It is read-only only if the database account Metabase connects with is read-only. Set `sql: true` only then.
+3. Require a read-only database account even with `sql: false`. Saved questions can run stored native SQL through `run_saved_question` or `execute_query`. Enabling `sql: true` additionally allows the caller to supply SQL directly.
 4. Use an OpenConnector (OC) build that has `metabase.call_read_tool` and `metabase.execute_sql`. On the trusted host, register the key with OC's admin `POST /v1/connections/metabase/connect/api-key`: `scope` is `team:slack:T123` with the real Slack workspace ID, `apiKey` is the key, `extra.instanceUrl` is the instance URL. Supply the key to OC from a protected source. Never put it in chat, the command line, Mikan settings, environment variables or a container. Record the returned `data.id`. Never grant generic runtime clients access to this scope.
 5. Add the binding to **host** `~/.mikan/settings.json`, merging with existing Slack settings:
 

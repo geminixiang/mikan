@@ -23,7 +23,12 @@ export function githubGitRoute(method: string, path: string) {
     name === ".."
   )
     return;
-  return { path: `/${owner}/${name}.git/${suffix}`, service, discovery: method === "GET" };
+  return {
+    repository: `${owner}/${name}`,
+    path: `/${owner}/${name}.git/${suffix}`,
+    service,
+    discovery: method === "GET",
+  };
 }
 
 export function gitRename(

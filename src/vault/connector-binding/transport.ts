@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { mediaType } from "../../media-type.js";
 import { createParser } from "eventsource-parser";
 import { githubGitRoute, gitRename } from "../../github-smart-http.js";
@@ -139,12 +140,9 @@ async function detectContracts(endpoint: Endpoint) {
       await res.body?.cancel();
       return;
     }
-    const paths = schemaField(JSON.parse(await boundedReply(res)), "paths");
-    const git = advertisesGithubGit(paths, "{service}")
-      ? "provider"
-      : advertisesGithubGit(paths, "github")
-        ? "legacy"
-        : undefined;
+    const document: unknown = JSON.parse(await boundedReply(res));
+    const paths = schemaField(document, "paths");
+    const git = githubContract(paths, schemaField(document, "components"));
     const downloads = advertisesBinary(
       paths,
       "/v1/download/{service}/{connection}/{path}",
@@ -156,13 +154,28 @@ async function detectContracts(endpoint: Endpoint) {
     return;
   }
 }
+function githubContract(paths: unknown, components: unknown) {
+  if (advertisesGithubGit(paths, "{service}/{connectionId}/{repository}")) {
+    const supported = ["RuntimeTokenCreateRequest", "RuntimeTokenSummary"].every(
+      (token) =>
+        ["schemas", token, "properties", "allowedGit", "type"].reduce<unknown>(
+          schemaField,
+          components,
+        ) === "array",
+    );
+    return supported ? "repository" : undefined;
+  }
+  if (advertisesGithubGit(paths, "{service}/{connection}/{owner}/{repo}")) return "provider";
+  if (advertisesGithubGit(paths, "github/{connection}/{owner}/{repo}")) return "legacy";
+  return undefined;
+}
 function gitReplyType(service: string, discovery: boolean) {
   return `application/x-${service}-${discovery ? "advertisement" : "result"}`;
 }
-function advertisesGithubGit(paths: unknown, servicePath: "{service}" | "github") {
+function advertisesGithubGit(paths: unknown, prefix: string) {
   return ["git-upload-pack", "git-receive-pack"].every((service) =>
     [true, false].every((discovery) => {
-      const path = `/v1/git/${servicePath}/{connection}/{owner}/{repo}/${discovery ? "info/refs" : service}`;
+      const path = `/v1/git/${prefix}/${discovery ? "info/refs" : service}`;
       const type = gitReplyType(service, discovery);
       return advertisesBinary(paths, path, discovery ? "get" : "post", type);
     }),
@@ -333,6 +346,7 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
 }
 
 type MintAction =
+  | { kind: "git"; connection: string; repository: string; access: "read" | "write" }
   | { kind: "download"; connection: string }
   | { kind: "team"; connection: string; action: string }
   | { kind: "github"; connection: string; access: "api" | "git" | "git-push" }
@@ -362,6 +376,16 @@ function mintPolicy(action: MintAction, scope: string, name: string) {
     allowedActions: team ? [action.action] : [],
     blockedActions: team ? [] : [owner ? `${googleCloudService}.*` : "*"],
     allowedProxies,
+    allowedGit:
+      action.kind === "git"
+        ? [
+            {
+              connectionId: action.connection,
+              repository: action.repository,
+              access: action.access,
+            },
+          ]
+        : undefined,
     allowedTriggers: [],
   };
 }
@@ -452,6 +476,10 @@ async function mintScopedToken(
       !sameStrings(record.allowedConnections, policy.allowedConnections) ||
       !sameStrings(record.allowedActions, policy.allowedActions) ||
       !sameStrings(record.allowedProxies, policy.allowedProxies) ||
+      !isDeepStrictEqual(
+        record.allowedGit === undefined ? [] : record.allowedGit,
+        policy.allowedGit ?? [],
+      ) ||
       !sameStrings(record.allowedTriggers, [])
     ) {
       throw new Error("OpenConnector did not issue the requested scoped token");
@@ -639,6 +667,17 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
     },
     mintGithub(forward: GithubSnapshot) {
       const { connection, operation } = forward;
+      if (contracts?.git === "repository" && operation) {
+        return mint(
+          {
+            kind: "git",
+            connection: connection.id,
+            repository: operation.repository,
+            access: operation.service === "git-receive-pack" ? "write" : "read",
+          },
+          connection.scope,
+        );
+      }
       const push = contracts?.git === "provider" && operation?.service === "git-receive-pack";
       const access = operation ? (push ? "git-push" : "git") : "api";
       return mint({ kind: "github", connection: connection.id, access }, connection.scope);

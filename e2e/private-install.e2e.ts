@@ -45,7 +45,7 @@ const repository = "/acme-lab-1234/internal";
 const npmSource = `https://${npmHost}${repository}`;
 const pySource = `https://${pyHost}${repository}`;
 const files = {
-  demo: "demo-1.0.0.tgz",
+  demo: "demo-1.0.0-RC.1.tgz",
   plain: "plain-dep-1.0.0.tgz",
   wheel: "acme_demo-1.0.0-py3-none-any.whl",
   transit: "transitonly-1.0.0-py3-none-any.whl",
@@ -97,7 +97,7 @@ function projects(dir: string) {
       "package.json": JSON.stringify({
         name: "consumer",
         version: "1.0.0",
-        dependencies: { "@acme/demo": "1.0.0" },
+        dependencies: { "@acme/demo": "1.0.0-RC.1" },
       }),
       "package-lock.json": JSON.stringify({
         name: "consumer",
@@ -105,9 +105,9 @@ function projects(dir: string) {
         lockfileVersion: 3,
         requires: true,
         packages: {
-          "": { name: "consumer", version: "1.0.0", dependencies: { "@acme/demo": "1.0.0" } },
+          "": { name: "consumer", version: "1.0.0", dependencies: { "@acme/demo": "1.0.0-RC.1" } },
           "node_modules/@acme/demo": {
-            version: "1.0.0",
+            version: "1.0.0-RC.1",
             resolved: `${npmSource}/@acme/demo/-/${files.demo}`,
             integrity: integrity(files.demo),
             hasInstallScript: true,

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
+import { isRecord } from "../../src/unknown-values.js";
 import { githubComputerBindings } from "../../src/vault/github-computer-bindings.js";
 import { githubEgressInstallation } from "../../src/sandbox/github-installation.js";
 import { DockerContainerManager } from "../../src/sandbox/provisioner.js";
@@ -121,12 +122,21 @@ test("two DM computers use distinct scoped issuances for actual git pushes and P
     });
   }
   let hold: ((token: string) => Promise<void>) | undefined;
+  let repositoryGrants = false;
   let losePush = false;
   const deployment = await prepareOpenConnector({
     fetch: async (target, init) => {
       const req = new Request(target, init);
       const path = new URL(req.url).pathname;
       const reply = await fetch(req);
+      if (path === "/openapi.json") {
+        const spec = await reply.clone().json();
+        if (!isRecord(spec) || !isRecord(spec.paths)) throw Error("Missing OC paths");
+        repositoryGrants = Object.hasOwn(
+          spec.paths,
+          "/v1/git/{service}/{connectionId}/{repository}/info/refs",
+        );
+      }
       if (hold && path === "/v1/proxy/github" && reply.ok)
         await hold(req.headers.get("authorization")!);
       if (losePush && path.endsWith("/git-receive-pack") && reply.ok) {
@@ -507,10 +517,19 @@ done`,
         const sh = (command: string, cwd = "/tmp") => guest("sh", ["-ec", command], cwd);
         await run("git", ["--git-dir", bare, "config", "uploadpack.allowFilter", "true"], options);
         const url = `https://github.com/acme/${user}`;
+        if (repositoryGrants) {
+          const before = (await audit()).calls;
+          await expect(
+            sh(`git clone -q https://github.com/acme/old-${user} moved`),
+          ).rejects.toThrow();
+          expect((await audit()).calls).toBe(before + 1);
+        }
         for (const [name, command, expected] of [
           [
             "renamed",
-            `git clone -q https://github.com/acme/old-${user} moved && git -C moved rev-parse HEAD`,
+            repositoryGrants
+              ? `git clone -q ${url} moved && git -C moved rev-parse HEAD`
+              : `git clone -q https://github.com/acme/old-${user} moved && git -C moved rev-parse HEAD`,
             "head",
           ],
           [

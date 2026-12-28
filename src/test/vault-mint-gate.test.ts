@@ -209,6 +209,7 @@ test.each([
   { allowedActions: ["example.write"] },
   { allowedProxies: ["google_cloud", "download:google_cloud"] },
   { allowedTriggers: ["*"] },
+  { allowedGit: [{ connectionId: id, repository: "owner/repo", access: "read" }] },
 ])("issuer drift #%# revoked before dispatch", async (change) => {
   const f = await setup();
   f.state.change = change;

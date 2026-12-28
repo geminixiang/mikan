@@ -42,10 +42,10 @@ def tarball(file, package, extra):
 wheel("acme_demo-1.0.0-py3-none-any.whl", "acme-demo", ["transitonly==1.0.0"], "stagepy")
 wheel("transitonly-1.0.0-py3-none-any.whl", "transitonly", [], None)
 tarball(
-    "demo-1.0.0.tgz",
+    "demo-1.0.0-RC.1.tgz",
     {
         "name": "@acme/demo",
-        "version": "1.0.0",
+        "version": "1.0.0-RC.1",
         "bin": {"stagejs": "bin/hello.js"},
         "dependencies": {"plain-dep": "1.0.0"},
         "scripts": {"postinstall": "touch postinstall-ran"},
