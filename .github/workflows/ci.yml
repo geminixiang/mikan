@@ -29,6 +29,13 @@ jobs:
             node scripts/check-contract-change.mjs "$base"
           fi
 
+      - name: Suggest related guides for review
+        continue-on-error: true
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/docs-impact.mjs "$BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     runs-on: ubuntu-latest
     strategy:

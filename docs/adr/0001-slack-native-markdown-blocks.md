@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Slack prose rendering is delegated to Slack via native markdown blocks
 
 The Slack adapter renders response-source prose as native `{type: "markdown"}` Block Kit blocks and lets Slack translate the GFM server-side, instead of owning a renderer. We deliberately do NOT construct `rich_text` blocks ourselves, and we deleted the previous mrkdwn string emission: serializing a parsed AST back into a second markup language forced escaping rules, placeholder link-protection hacks, and a formatting-guide-vs-parser contradiction that produced three production patches in one week (93705ea, 56f385a, 4cb6dfa). Native markdown blocks also use the same Slack-side renderer family as the `markdown_text` streaming API, so streamed and non-streamed renderings converge visually.

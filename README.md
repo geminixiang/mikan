@@ -48,13 +48,15 @@ For session IDs, creation times and verified fork relationships run `mikan offic
 
 ## Quick Start
 
-Follow the [version-matched quickstart](https://geminixiang.github.io/quickstart/) for a new installation. Get a chat bot token and model key first, then run `mikan onboard` in a terminal. Use the start command it prints on every restart. With the recommended image:
+For a new installation, you need `Node.js >=24.15.0` and Docker, Podman or nerdctl. On Linux use a rootless engine under your account. [OpenConnector](https://geminixiang.github.io/sandbox/vault/) and [PM2](https://geminixiang.github.io/deployment/) are optional.
+
+Follow the [version-matched quickstart](https://geminixiang.github.io/quickstart/). Get a chat bot token and model key first, then run `mikan onboard` in a terminal. Use the start command it prints on every restart. With the recommended image:
 
 ```bash
 mikan --env-file ~/.mikan/mikan.env --sandbox=oci
 ```
 
-Wait for the workspace write/read check and bot startup, then send a DM. You need Node.js 24.15 or later and Docker, Podman or nerdctl. On Linux use a rootless engine under your account. [OpenConnector](https://geminixiang.github.io/sandbox/vault/) and [PM2](https://geminixiang.github.io/deployment/) are optional.
+Wait for the workspace write/read check and bot startup, then send a DM.
 
 Upgrading from 1.8? Run `mikan migrate` on 1.8.x and follow the [upgrade guide](https://geminixiang.github.io/upgrade-2.0.0/) before installing or starting 2.0.
 

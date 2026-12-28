@@ -4,7 +4,7 @@ This is the one page of working rules. A rule a check can hold is a test instead
 
 ## Development setup
 
-Requires Node.js >= 24.15.0. CI builds and tests the host on 24.15.0 and the latest 24.x and 26.x releases. Both major versions run the Docker, Podman and nerdctl checks. The Slack E2E workflow takes one host version per manual run.
+Requires `Node.js >=24.15.0`. See the [CI workflow](.github/workflows/ci.yml) for the host and container-engine test matrices. The Slack E2E workflow takes one host version per manual run.
 
 ```bash
 git clone https://github.com/geminixiang/mikan.git
@@ -31,7 +31,7 @@ npm run build         # clean dist/, type check, emit
 npm run typecheck     # tsgo over src/ and e2e/
 npm test              # unit and integration tests (vitest)
 npm run duplication   # duplicated code
-npm run docs:build    # documentation site
+npm run docs:build    # build the site and check rendered links and anchors
 ```
 
 Tests live in `src/test/`; add or update one for any behavior change, and write a failing reproduction first. Tool configuration lives in `.config/`; the build config is `src/tsconfig.build.json`. Husky's pre-commit hook runs lint, format check, knip, build, and tests, so a commit fails as CI would; fix the cause instead of passing `--no-verify`.
@@ -41,6 +41,14 @@ E2E tests (`npm run test:e2e`, `npm run test:e2e:slack`) hit real platforms and 
 ## Architecture
 
 [Architecture overview](docs/architecture.md) describes the main blocks, data flow, and isolation boundaries. Add tests at the affected boundary when behavior changes. Use the [current decision index](docs/adr/README.md) for rationale. When a decision changes, update its callers and remove obsolete instructions rather than leaving conflicting guidance.
+
+### Keep instructions current
+
+Document a behavior where people look for it. Link to its owner instead of copying a configuration table, test inventory or release status. When behavior changes, update its guide, translations and affected decisions in the same change. The [2.0 checklist](docs/2.0.md) alone records release readiness.
+
+Run `node scripts/docs-impact.mjs HEAD` for a working-tree change, or pass a base commit for a branch. The PR summary suggests unchanged guides that mention changed paths and translations sharing a page name. These are review hints, not proof of drift. Check what users can actually do, not just whether a link resolves. No documentation edit is required for an internal change that leaves instructions accurate.
+
+`npm test -- src/test/doc-references.test.ts src/test/doc-facts.test.ts` checks repository links, accepted decisions, command names and the required Node version. Use `npm run docs:build` to validate the rendered pages offline. External URLs and the meaning of prose still need review.
 
 ## Design rules
 

@@ -39,9 +39,8 @@ Each conversation sees only its own files. Attach a file in the other conversati
   `src/adapters/commands/manifest.ts`: Discord's application commands and Telegram's command menu
   are derived from it at startup, and Slack's routing recognizes the manifest's `/pi-*` names.
   Because Discord rejects an option description longer than 100 characters, the manifest's argument
-  descriptions are length-checked by the command tests. Slack commands (`/pi-login`, `/pi-session`,
-  `/pi-desktop`, `/pi-compact`, `/pi-model`, `/pi-auto-reply`, and `/pi-admin`) must also be
-  registered in the Slack App manifest.
+  descriptions are length-checked by the command tests. If you configure the Slack app manually,
+  register the table's `/pi-*` commands in the Slack App manifest.
 </Aside>
 
 ## Credential commands

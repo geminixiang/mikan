@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+import { join } from "node:path";
+import { parseDocument } from "yaml";
+import MarkdownIt from "markdown-it";
 import { describe, expect, test } from "vitest";
 import { missingTarget, repositoryRoot } from "./doc-targets.js";
 
@@ -19,19 +21,11 @@ const instructionFiles = ["docs/office-policy.md"];
 
 const siteDocsDir = "src/content/docs";
 
-function siteDocs(directory = siteDocsDir): string[] {
-  return readdirSync(join(repositoryRoot, directory), { withFileTypes: true }).flatMap((entry) => {
-    const path = `${directory}/${entry.name}`;
-    if (entry.isDirectory()) return siteDocs(path);
-    return /\.mdx?$/.test(entry.name) ? [path] : [];
-  });
-}
-
 function markdownFiles(directory: string): string[] {
   return readdirSync(join(repositoryRoot, directory), { withFileTypes: true }).flatMap((entry) => {
     const path = `${directory}/${entry.name}`;
     if (entry.isDirectory()) return markdownFiles(path);
-    return entry.name.endsWith(".md") ? [path] : [];
+    return /\.mdx?$/.test(entry.name) ? [path] : [];
   });
 }
 
@@ -61,25 +55,54 @@ function brokenPathMentions(
     });
 }
 
-function brokenReferences(file: string, text: string): string[] {
-  const markdownLinks = [...text.matchAll(/\]\(([^)\s]+)\)/g)]
-    .map(([, link = ""]) => link)
-    .filter((link) => !/^[a-z]+:/i.test(link) && !link.startsWith("#"))
-    .map((link) => {
-      const [path = "", fragment] = link.split("#");
-      return { shown: link, target: normalize(join(dirname(file), path)), fragment };
-    });
-  return [
-    ...markdownLinks.flatMap(({ shown, target, fragment }) => {
-      const problem = missingTarget(target, fragment);
-      return problem ? [`${file}: ${shown} (${problem})`] : [];
+const markdown = new MarkdownIt();
+
+function links(text: string): string[] {
+  return markdown.parse(text, {}).flatMap((token) =>
+    (token.children ?? []).flatMap((child) => {
+      const url = child.attrGet(child.type === "image" ? "src" : "href");
+      return url ? [url] : [];
     }),
-    ...brokenPathMentions(file, text),
-  ];
+  );
+}
+
+function brokenLinks(file: string, text: string, site = false): string[] {
+  const base = new URL(file, "https://repo.invalid/");
+  return links(text).flatMap((shown) => {
+    const url = new URL(shown, base);
+    const main =
+      url.origin === "https://github.com" &&
+      /^\/geminixiang\/mikan\/(?:blob|tree)\/main\/(.+)$/.exec(url.pathname);
+    if (!main && (site || url.origin !== base.origin)) return [];
+    const path = decodeURIComponent((main && main[1]) || url.pathname.slice(1));
+    const problem = missingTarget(path, decodeURIComponent(url.hash.slice(1)));
+    return problem ? [`${file}: ${shown} (${problem})`] : [];
+  });
+}
+
+function brokenReferences(file: string, text: string): string[] {
+  return [...brokenLinks(file, text), ...brokenPathMentions(file, text)];
 }
 
 describe("documentation references", () => {
   test("recognizes stale paths, links, and anchors but not placeholders", () => {
+    expect(
+      brokenLinks(
+        "guide.mdx",
+        "[source](https://github.com/geminixiang/mikan/blob/main/src/no-such-module.ts)",
+        true,
+      ),
+    ).toHaveLength(1);
+    expect(
+      brokenLinks(
+        "guide.mdx",
+        "[archive](https://github.com/geminixiang/mikan/blob/abc123/old.md)",
+        true,
+      ),
+    ).toEqual([]);
+    expect(brokenReferences("AGENTS.md", "[here](#missing)")).toHaveLength(1);
+    expect(brokenReferences("AGENTS.md", "[ref][id]\n\n[id]: docs/missing.md")).toHaveLength(1);
+    expect(brokenReferences("AGENTS.md", "`[example](missing.md)`")).toEqual([]);
     expect(brokenReferences("AGENTS.md", "see `src/no-such-module/`")).toHaveLength(1);
     expect(brokenReferences("AGENTS.md", "see [x](docs/no-such.md)")).toHaveLength(1);
     expect(brokenReferences("AGENTS.md", "see [x](CONTRIBUTING.md#no-such-anchor)")).toHaveLength(
@@ -123,13 +146,40 @@ describe("documentation references", () => {
     expect(broken).toEqual([]);
   });
 
+  test("each active decision has a unique number and one index entry", () => {
+    const index = "docs/adr/README.md";
+    const records = markdownFiles("docs/adr").filter((file) => file !== index);
+    const indexed = links(readFileSync(join(repositoryRoot, index), "utf8"))
+      .filter((url) => /^\d{4}-/.test(url))
+      .map((url) => `docs/adr/${url}`);
+    const ids = new Set<string>();
+    for (const file of records) {
+      const id = /^docs\/adr\/(\d{4})-[a-z0-9-]+\.md$/.exec(file)?.[1];
+      expect.assert(id, `Expected a numbered decision: ${file}`);
+      expect(ids.has(id), `Duplicate decision number: ${file}`).toBe(false);
+      ids.add(id);
+      const text = readFileSync(join(repositoryRoot, file), "utf8");
+      const header = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text)?.[1];
+      expect.assert(header, `Missing decision frontmatter: ${file}`);
+      const metadata = parseDocument(header);
+      expect(metadata.errors, file).toEqual([]);
+      expect(metadata.get("status"), `${file}: only accepted decisions belong in docs/adr`).toBe(
+        "accepted",
+      );
+    }
+    expect(indexed.toSorted(), `Update ${index} when adding or retiring a decision`).toEqual(
+      records.toSorted(),
+    );
+  });
+
   test("site docs name repository files that exist", () => {
     const prefixes = repositoryPathPrefixes.filter(
       (prefix) => prefix !== ".config/" && prefix !== ".pi/",
     );
-    const broken = siteDocs().flatMap((file) =>
-      brokenPathMentions(file, readFileSync(join(repositoryRoot, file), "utf8"), prefixes),
-    );
+    const broken = markdownFiles(siteDocsDir).flatMap((file) => {
+      const text = readFileSync(join(repositoryRoot, file), "utf8");
+      return brokenPathMentions(file, text, prefixes).concat(brokenLinks(file, text, true));
+    });
     expect(broken).toEqual([]);
   });
 });

@@ -1,6 +1,9 @@
+---
+status: accepted
+---
+
 # ADR 0007: Standard OTLP observability
 
-- Status: Accepted
 - Date: 2026-09-12
 
 ## Context

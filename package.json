@@ -51,6 +51,7 @@
     "test:e2e:slack:coverage": "vitest --run --coverage --coverage.reportsDirectory=.workspace/coverage --config .config/vitest.e2e.config.ts e2e/slack",
     "docs:dev": "astro dev --config .config/astro.config.mjs",
     "docs:build": "astro build --config .config/astro.config.mjs",
+    "postdocs:build": "node scripts/check-docs-links.mjs",
     "docs:preview": "astro preview --config .config/astro.config.mjs"
   },
   "dependencies": {
@@ -101,6 +102,7 @@
     "knip": "^6.20.0",
     "oxfmt": "^0.60.0",
     "oxlint": "^1.71.0",
+    "parse5": "8.1.1",
     "remark-gfm": "^4.0.1",
     "shx": "^0.4.0",
     "typescript": "^6.0.3",

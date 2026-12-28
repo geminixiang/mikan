@@ -12,6 +12,10 @@
 
 <!-- CI runs lint, build, typecheck, and tests. Describe manual testing: which platform, which sandbox mode, edge cases hit. -->
 
+## Documentation impact
+
+<!-- Which user or operator instructions, translations or decisions changed? Link the updated source or explain why behavior is unchanged. -->
+
 ## Notes for reviewers
 
 <!-- Anything non-obvious: design tradeoffs, follow-ups punted, areas you want a closer look at. -->
