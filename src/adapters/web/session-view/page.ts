@@ -51,6 +51,7 @@ export function renderSessionPage({
         <input type="hidden" name="session" value="${esc(sessionKey)}">
         <input type="hidden" name="sessionKey" value="${esc(sessionKey)}">
         <textarea name="text" rows="1" placeholder="Ask mikan in this session… (replies stay in Session View)" required></textarea>
+        <span class="composer-status" role="status" data-earlier-failure></span>
         <div class="composer-actions">
           <span class="composer-status" data-composer-status></span>
           <button class="composer-send-btn" type="submit" aria-label="Send" title="Send">↑</button>

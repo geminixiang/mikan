@@ -14,10 +14,12 @@ function openComposer() {
   const textarea = Object.assign(new EventTarget(), { value: text, style: {} });
   const button = { disabled: false };
   const status = { textContent: "" };
+  const notice = { textContent: "" };
   const fields = new Map<string, object>([
     ['textarea[name="text"]', textarea],
     ['button[type="submit"]', button],
     ["[data-composer-status]", status],
+    ["[data-earlier-failure]", notice],
   ]);
   const form = Object.assign(new EventTarget(), {
     querySelector: (selector: string) => fields.get(selector),
@@ -52,6 +54,7 @@ function openComposer() {
     send,
     fetch,
     button,
+    notice,
     status,
     textarea,
   };
@@ -244,9 +247,27 @@ test("a queued failure from another link is visible without unlocking the newer 
   composer.textarea.value = "next";
   composer.textarea.dispatchEvent(new Event("input"));
   composer.send({ type: "error", message: "Session message failed", running: false, revision: 0 });
-  expect(composer.status.textContent).toBe("Session message failed");
+  expect(composer.status.textContent).toBe("Thinking…");
+  expect(composer.notice.textContent).toBe("An earlier session message failed.");
   expect(composer.button.disabled).toBe(true);
+  composer.send({ type: "status", running: true, revision: 1 });
+  expect(composer.notice.textContent).toBe("An earlier session message failed.");
   composer.send({ type: "status", running: false, revision: 1 });
   expect(composer.status.textContent).toBe("");
+  expect(composer.notice.textContent).toBe("");
   expect(composer.button.disabled).toBe(false);
+});
+
+test("an unchanged retry after a second tab submitted waits for confirmation without claiming a new run", async () => {
+  const composer = openComposer();
+  composer.submit();
+  composer.completePost(Promise.reject(new Error("offline")));
+  await vi.waitFor(() => expect(composer.status.textContent).toBe("offline"));
+  composer.send({ type: "refresh", running: false, revision: 2 });
+  composer.fetch.mockResolvedValueOnce(accepted(3));
+  composer.submit();
+  await vi.waitFor(() => expect(composer.textarea.value).toBe(""));
+  expect(composer.status.textContent).toBe("Checking submission…");
+  composer.send({ type: "status", running: false, revision: 3 });
+  expect(composer.status.textContent).toBe("");
 });

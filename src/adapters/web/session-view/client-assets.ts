@@ -11,7 +11,7 @@ export const sessionViewScript = `
     let sending = false;
     let draft;
     let revision = 0;
-    let staleFailure = false;
+    const earlierFailure = form?.querySelector('[data-earlier-failure]');
 
     const isNearMessagingBottom = () => window.innerHeight + window.scrollY >= document.body.offsetHeight - 120;
     const scrollToLatest = (behavior = 'smooth') => window.scrollTo({ top: document.body.scrollHeight, behavior });
@@ -27,12 +27,12 @@ export const sessionViewScript = `
     const updateSubmitButtonState = () => {
       if (submitButton) submitButton.disabled = !canSubmit();
     };
-    const setRunning = (value) => {
+    const setRunning = (value, label = 'Running') => {
       running = value;
       document.body.dataset.sessionRunning = value ? 'true' : 'false';
-      if (statusEl) statusEl.textContent = value ? 'Running' : 'Idle';
+      if (statusEl) statusEl.textContent = value ? label : 'Idle';
       updateSubmitButtonState();
-      if (!value && composerStatus?.textContent === 'Thinking…') {
+      if (!value && composerStatus && ['Thinking…', 'Checking submission…'].includes(composerStatus.textContent)) {
         composerStatus.textContent = '';
       }
     };
@@ -101,13 +101,12 @@ export const sessionViewScript = `
           if (entriesEl) entriesEl.textContent = String(payload.entryCount);
           updateFollowState();
         }
-        if (payload.type === 'error' && composerStatus) {
-          composerStatus.textContent = payload.message || 'Something went wrong';
-          staleFailure = payload.revision < revision;
+        if (payload.revision < revision) {
+          if (payload.type === 'error' && earlierFailure) earlierFailure.textContent = 'An earlier session message failed.';
+          return;
         }
-        if (payload.revision < revision) return;
-        if (staleFailure && composerStatus) composerStatus.textContent = '';
-        staleFailure = false;
+        if (earlierFailure && !payload.running) earlierFailure.textContent = '';
+        if (payload.type === 'error' && composerStatus) composerStatus.textContent = payload.message || 'Something went wrong';
         revision = payload.revision;
         setRunning(Boolean(payload.running));
         if (payload.type === 'status' && running && composerStatus) composerStatus.textContent = 'Thinking…';
@@ -117,6 +116,7 @@ export const sessionViewScript = `
     form?.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (!composerStatus || !canSubmit()) return;
+      const retry = draft !== undefined;
       const submissionId = draft ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       const text = textarea.value.trim();
       sending = true;
@@ -137,10 +137,9 @@ export const sessionViewScript = `
         }
         const accepted = Number(response.headers.get('Mikan-Submission-Revision'));
         if (accepted > revision) {
-          staleFailure = false;
           revision = accepted;
-          composerStatus.textContent = 'Thinking…';
-          setRunning(true);
+          composerStatus.textContent = retry ? 'Checking submission…' : 'Thinking…';
+          setRunning(true, retry ? 'Pending' : 'Running');
         }
         if (composerStatus.textContent === 'Sending…') composerStatus.textContent = '';
         scrollToLatest('smooth');
@@ -683,6 +682,7 @@ export const sessionViewStyles = `
   }
 
   .composer-status { color: var(--muted); font-size: 13px; }
+  [data-earlier-failure]:empty { display: none; }
 
   .composer-send-btn {
     display: inline-flex;
